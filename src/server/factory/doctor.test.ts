@@ -754,7 +754,7 @@ describe('sandbox', () => {
     expect(item.id).toBe('sandbox')
     expect(item.repair).toContain('--browser')
     const other = readOf({ name: 'browser', provider: 'vercel', available: false })
-    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('build-e2b-template')
+    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
   })
 
   it('is fine when the template exists, and unknown when it could not be read', () => {
@@ -799,10 +799,8 @@ describe('sandbox', () => {
     const error = "404: template 'aifactory-sandbox:4' not found"
     const item = sandboxItem(readOf({ refusal: { ...refusal, error } }))
     expect(item.status).toBe('blocked')
-    expect(item.repair).toContain('scripts/build-e2b-template.mts')
-    expect(ptBR.doctor.say.sandbox_refused.repair(item.say!.values)).toContain(
-      'scripts/build-e2b-template.mts',
-    )
+    expect(item.repair).toContain('pnpm e2b:template')
+    expect(ptBR.doctor.say.sandbox_refused.repair(item.say!.values)).toContain('pnpm e2b:template')
   })
 
   it('is fine when a sandbox started after the refusal, or at the same instant', () => {

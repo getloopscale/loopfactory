@@ -10,8 +10,8 @@ import { effectiveEnv } from '../factory/settings'
 import { mainProcessOnly } from '../factory/worker-only'
 
 /**
- * Opens a dogfooding round for the newest release of the factory's own repository that has none (`dogfood/`,
- * ADR 0015; `FACTORY_DOGFOOD_MODE`: `off`, `trial` by default, `auto`) and queues the `dogfood-round` job that
+ * Opens a dogfooding round for the newest release of the factory's own repository that has none (`dogfood/`;
+ * `FACTORY_DOGFOOD_MODE`: `off`, `trial` by default, `auto`) and queues the `dogfood-round` job that
  * runs it. A round is opened only when `FACTORY_DOGFOOD_STAGING_URL` and `FACTORY_DOGFOOD_STAGING_TOKEN` are
  * set: without a staging there is nowhere to run it. A round past its limit is ended first.
  */

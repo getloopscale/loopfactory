@@ -1,6 +1,6 @@
 /**
  * The E2B template the factory's sandboxes start from, built from ops/sandbox/Dockerfile by
- * scripts/build-e2b-template.mts. The tag moves with the Dockerfile, so a sandbox never starts from an
+ * `pnpm e2b:template` (src/server/ops/build-e2b-template.ts). The tag moves with the Dockerfile, so a sandbox never starts from an
  * image older than the code that expects it.
  */
 export const E2B_TEMPLATE = 'aifactory-sandbox:6'

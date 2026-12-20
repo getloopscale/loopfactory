@@ -129,7 +129,7 @@
             {
               "severity": "minor",
               "file": "packages/plugin-voice/tests/browser/harness.ts",
-              "issue": "The browser test needs a Chromium binary. It falls back to the `@sparticuz/chromium` devDependency on linux-x64 and otherwise throws instead of skipping, which is correct. CI should still install Chromium or set `LOOPZERO_TEST_CHROMIUM`.",
+              "issue": "The browser test needs a Chromium binary. It falls back to the `@sparticuz/chromium` devDependency on linux-x64 and otherwise throws instead of skipping, which is correct. CI should still install Chromium or set `THEOKIT_TEST_CHROMIUM`.",
               "class": "test-environment"
             },
             {
@@ -196,7 +196,7 @@
       "reviews": [
         {
           "verdict": "approve",
-          "summary": "The only change is a new changeset, `.changeset/i18n-language-switching.md`. It names `loopzero-ui` with a minor bump, and its summary matches the i18n exports and behaviour in the source. No source files, `.github/` files or version numbers changed.",
+          "summary": "The only change is a new changeset, `.changeset/i18n-language-switching.md`. It names `@theokit/ui` with a minor bump, and its summary matches the i18n exports and behaviour in the source. No source files, `.github/` files or version numbers changed.",
           "findings": []
         }
       ]
@@ -380,7 +380,7 @@
             },
             {
               "severity": "minor",
-              "issue": "The issue's real-service check (a LoopClaw or WebChat page switching Settings to Inställningar and back) was not done. Follow-up for a person with access to that service.",
+              "issue": "The issue's real-service check (a TheoClaw or WebChat page switching Settings to Inställningar and back) was not done. Follow-up for a person with access to that service.",
               "class": "missing-real-service-check"
             },
             {
@@ -397,12 +397,12 @@
         },
         {
           "verdict": "approve",
-          "summary": "The earlier blockers are answered. The spec's only change since f19c889 is a pre-bundling and cache setup that removes a Vite reload race. The builder reports the spec passing in real Chromium, and I did not rerun it here. The README and welcome.stats reverts leave the diff on the five planned files. The issue's real-LoopClaw check is not done.",
+          "summary": "The earlier blockers are answered. The spec's only change since f19c889 is a pre-bundling and cache setup that removes a Vite reload race. The builder reports the spec passing in real Chromium, and I did not rerun it here. The README and welcome.stats reverts leave the diff on the five planned files. The issue's real-TheoClaw check is not done.",
           "findings": [
             {
               "severity": "minor",
               "file": "packages/ui/tests/visual/i18n.spec.ts",
-              "issue": "The issue's acceptance check against a real LoopClaw/WebChat service has not been run, because that service isn't available here. A person with access should confirm the settings label switches to Inställningar and back. The Ladle demo is only library-level evidence.",
+              "issue": "The issue's acceptance check against a real TheoClaw/WebChat service has not been run, because that service isn't available here. A person with access should confirm the settings label switches to Inställningar and back. The Ladle demo is only library-level evidence.",
               "class": "unverified-evidence"
             }
           ]

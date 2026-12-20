@@ -1,13 +1,13 @@
 // Daily backup of the factory's database, and the check that a backup can be restored.
 //
-//   node scripts/backup.mjs              dump, verify pg_restore reads all of it, prune old ones
-//   node scripts/backup.mjs --check      restore the latest dump into a scratch database and compare counts
+//   pnpm backup          dump, verify pg_restore reads all of it, prune old ones
+//   pnpm backup:check    restore the latest dump into a scratch database and compare counts
 //
 // The dump is made inside the Postgres container (so the client always matches the server), written to
 // BACKUP_DIR with mode 600, and kept for KEEP_DAYS. Rows only ever get added to the tables that are
 // counted, so a restore is right when each count lies between the count taken just before the dump and
-// the one taken just after it.
-import { execFileSync, spawnSync } from 'node:child_process'
+// the one taken just after it. `aifactory-backup.timer` (ops/systemd) runs it every day at 03:30.
+import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process'
 import {
   chmodSync,
   closeSync,
@@ -24,55 +24,65 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// The seconds, since the deploy takes a dump of its own before a migration and may do so in the minute of the daily
-// one. Dumps named before them, to the minute, are still found and pruned.
+// The seconds, since a deploy may take a dump of its own in the minute of the daily one. Dumps named before them, to
+// the minute, are still found and pruned.
 const NAME = /^factory-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})?\.dump$/
 export const COUNTED = ['task', 'evidence', 'stage_event', 'ingress', 'question', 'decision']
 
-export const dumpName = (now) => {
-  const p = (n) => String(n).padStart(2, '0')
+export type BackupConfig = {
+  container: string
+  user: string
+  db: string
+  dir: string
+  keepDays: number
+}
+
+type Counts = Record<string, number>
+
+export const dumpName = (now: Date) => {
+  const p = (n: number) => String(n).padStart(2, '0')
   return `factory-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}-${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}.dump`
 }
 
 /** The dumps to delete: older than `keepDays` by the date in their name. Files that are not dumps are left alone. */
-export function prune(files, now, keepDays) {
+export function prune(files: string[], now: Date, keepDays: number): string[] {
   const limit = now.getTime() - keepDays * 86_400_000
   return files.filter((f) => {
     const m = NAME.exec(f)
-    return m && Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0)) < limit
+    return m !== null && Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0)) < limit
   })
 }
 
 /** The newest dump in a list, by the date in its name. */
-export const latest = (files) =>
+export const latest = (files: string[]): string | undefined =>
   files
     .filter((f) => NAME.test(f))
     .sort()
     .at(-1)
 
-const cfg = () => ({
-  container: process.env.BACKUP_CONTAINER ?? 'aifactory-postgres-1',
-  user: process.env.BACKUP_PG_USER ?? 'factory',
-  db: process.env.BACKUP_DB ?? 'factory',
-  dir: process.env.BACKUP_DIR ?? join(homedir(), 'backups', 'aifactory'),
-  keepDays: Number(process.env.KEEP_DAYS ?? 14),
+export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): BackupConfig => ({
+  container: env.BACKUP_CONTAINER ?? 'aifactory-postgres-1',
+  user: env.BACKUP_PG_USER ?? 'factory',
+  db: env.BACKUP_DB ?? 'factory',
+  dir: env.BACKUP_DIR ?? join(homedir(), 'backups', 'aifactory'),
+  keepDays: Number(env.KEEP_DAYS ?? 14),
 })
 
 // Only for psql, whose answers are a few lines. The dump never passes through here: see `streamed`.
-const docker = (c, args) => execFileSync('docker', ['exec', c.container, ...args])
+const docker = (c: BackupConfig, args: string[]) =>
+  execFileSync('docker', ['exec', c.container, ...args])
 
 /**
  * Runs `docker exec` with the dump on a file descriptor instead of in memory: `stdin` or `stdout` is the open
  * file, so the dump goes between the file and the container however large it is (#950). Throws with `what`
  * and what the command printed when it does not start, is killed or exits other than 0.
  */
-function streamed(c, args, stdio, what) {
+function streamed(c: BackupConfig, args: string[], stdio: StdioOptions, what: string) {
+  const first = Array.isArray(stdio) ? stdio[0] : stdio
   const run = spawnSync(
     'docker',
-    ['exec', ...(stdio[0] === 'ignore' ? [] : ['-i']), c.container, ...args],
-    {
-      stdio,
-    },
+    ['exec', ...(first === 'ignore' ? [] : ['-i']), c.container, ...args],
+    { stdio },
   )
   if (run.error) throw new Error(`${what}: ${run.error.message}`)
   if (run.status !== 0) {
@@ -82,7 +92,12 @@ function streamed(c, args, stdio, what) {
 }
 
 /** Opens `path` with `flags`, hands the descriptor to `use` and always closes it. */
-function withFile(path, flags, mode, use) {
+function withFile<T>(
+  path: string,
+  flags: string,
+  mode: number | undefined,
+  use: (fd: number) => T,
+) {
   const fd = openSync(path, flags, mode)
   try {
     return use(fd)
@@ -92,13 +107,13 @@ function withFile(path, flags, mode, use) {
 }
 
 /** Reads the dump from its file into `pg_restore` run with `args`. */
-const restoreFrom = (c, path, args, what) =>
+const restoreFrom = (c: BackupConfig, path: string, args: string[], what: string) =>
   withFile(path, 'r', undefined, (fd) =>
     streamed(c, ['pg_restore', ...args], [fd, 'ignore', 'pipe'], what),
   )
 
 /** Writes `pg_dump` of the database to `path`, mode 600, and removes what it wrote when the dump fails. */
-export function dumpTo(c, path) {
+export function dumpTo(c: BackupConfig, path: string) {
   try {
     withFile(path, 'w', 0o600, (fd) =>
       streamed(c, ['pg_dump', '-U', c.user, '-Fc', c.db], ['ignore', fd, 'pipe'], `pg_dump failed`),
@@ -110,10 +125,10 @@ export function dumpTo(c, path) {
   chmodSync(path, 0o600)
 }
 
-const sql = (c, db, query) =>
+const sql = (c: BackupConfig, db: string, query: string) =>
   docker(c, ['psql', '-U', c.user, '-d', db, '-tAc', query]).toString().trim()
 
-export function countsOf(c, db) {
+export function countsOf(c: BackupConfig, db: string): Counts {
   const parts = COUNTED.map((t) => `select '${t}', count(*) from ${t}`).join(' union all ')
   return Object.fromEntries(
     sql(c, db, parts)
@@ -128,11 +143,11 @@ export function countsOf(c, db) {
  * so it took a truncated dump for a good one, and it exits before reading the rest of stdin, which broke the
  * pipe once a dump outgrew it (getloopscale/loopfactory#3). Restoring to /dev/null reads every block.
  */
-export function verifyDump(c, path) {
+export function verifyDump(c: BackupConfig, path: string) {
   restoreFrom(c, path, ['-f', '/dev/null'], `${path} cannot be restored`)
 }
 
-export function backup(c = cfg(), now = new Date()) {
+export function backup(c: BackupConfig = configFromEnv(), now = new Date()) {
   mkdirSync(c.dir, { recursive: true, mode: 0o700 })
   const name = dumpName(now)
   const path = join(c.dir, name)
@@ -156,11 +171,14 @@ export function backup(c = cfg(), now = new Date()) {
 }
 
 /** Restores the newest dump into a scratch database and says whether the counts are the ones it was made from. */
-export function restoreCheck(c = cfg()) {
+export function restoreCheck(c: BackupConfig = configFromEnv()) {
   const newest = latest(readdirSync(c.dir))
   if (!newest) throw new Error(`no dump in ${c.dir}`)
   const path = join(c.dir, newest)
-  const { before, after } = JSON.parse(readFileSync(`${path}.counts.json`, 'utf8'))
+  const { before, after } = JSON.parse(readFileSync(`${path}.counts.json`, 'utf8')) as {
+    before: Counts
+    after: Counts
+  }
   const scratch = `${c.db}_restore_check`
   sql(c, 'postgres', `drop database if exists ${scratch}`)
   sql(c, 'postgres', `create database ${scratch}`)
@@ -174,8 +192,7 @@ export function restoreCheck(c = cfg()) {
   }
 }
 
-/** Whether this file is the script node was asked to run: compared as paths, since a URL escapes a space or an accent. */
-export const isEntryPoint = (url, argv1) =>
+const isEntryPoint = (url: string, argv1: string | undefined) =>
   argv1 !== undefined && fileURLToPath(url) === realpathSync(argv1)
 
 if (isEntryPoint(import.meta.url, process.argv[1])) {

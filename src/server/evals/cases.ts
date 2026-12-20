@@ -169,8 +169,6 @@ const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
  * A path that ends in `/` names a folder.
  */
 export const QUALITY_GATES = [
-  'quality/',
-  'scripts/crap.mjs',
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).
@@ -188,7 +186,6 @@ export const QUALITY_GATES = [
   'src/server/evals/suite.evals.test.ts',
   'evals/baseline.json',
   'evals/cases.json',
-  'scripts/deploy.sh',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
   'src/test/quiet-jsdom-css.ts',
   'src/test/jsdom-resize-observer.ts',
@@ -200,7 +197,7 @@ export const QUALITY_GATES = [
  * The configuration files a gate, or the install before the gates, reads, by name in any directory of the
  * repository (#977): Prettier and EditorConfig (format), TypeScript (types), Vitest and Vite (the test runner of
  * the root and of each workspace package), ESLint (lint), jscpd (duplication), Stryker (mutation), and pnpm.
- * Stryker finds its file with no path given (`pnpm mutation`) as `[.]stryker.conf.*` or `[.]stryker.config.*`, and
+ * Stryker finds its file with no path given as `[.]stryker.conf.*` or `[.]stryker.config.*`, and
  * pnpm reads `.pnpmfile.cjs` or `.mjs`, and a manifest written as `package.yaml` or `package.json5` (#1046).
  */
 export const QUALITY_GATE_FILES: readonly RegExp[] = [

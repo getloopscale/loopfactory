@@ -2451,7 +2451,7 @@ export class Run {
       headSha: sha,
       conclusion: verdict.open ? 'success' : 'failure',
       title: verdict.open ? 'All checks passed' : 'Checks did not pass',
-      summary: checkSummary(here, row.repository),
+      summary: checkSummary(here),
     })
     return { results, here, verdict }
   }

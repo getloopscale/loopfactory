@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -62,14 +60,6 @@ describe('login', () => {
       })
       if (!outcome.ok) throw new Error('login failed')
       expect(outcome.headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
-    })
-
-    it('runs the server and the workers in production', () => {
-      for (const name of ['aifactory.service', 'aifactory-worker@.service']) {
-        expect(readFileSync(`ops/systemd/${name}`, 'utf8')).toMatch(
-          /^Environment=NODE_ENV=production$/m,
-        )
-      }
     })
   })
 

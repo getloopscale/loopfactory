@@ -10,7 +10,7 @@ import {
 } from './sandbox-toolchain'
 import { createIsolatedSandbox, restoreIsolatedSandbox, type IsolatedSandbox } from './sandbox'
 
-// Runs real E2B sandboxes: needs E2B_API_KEY and the template from scripts/build-e2b-template.mts. httpbin.org
+// Runs real E2B sandboxes: needs E2B_API_KEY and the template from `pnpm e2b:template`. httpbin.org
 // echoes the headers a request arrived with, which is how the test sees what the egress proxy attached.
 const provider = e2bSandboxProvider()
 const egress = (secret: string) => [

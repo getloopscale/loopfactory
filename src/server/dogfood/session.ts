@@ -14,7 +14,7 @@ import type { AgentRun } from './runner'
 type SandboxBackend = IsolatedSandbox['backend']
 
 /**
- * One agent pass of a dogfooding round (ADR 0015): a sandbox with a headless browser that can reach the staging
+ * One agent pass of a dogfooding round: a sandbox with a headless browser that can reach the staging
  * panel, GitHub and the agent's own provider, and nothing else. The agent is an end user: it gets no clone of
  * any repository and none of the owner's private notes, since what it writes becomes a public issue. The staging
  * session is attached by the firewall, so the agent is signed in and never holds the cookie. No GitHub

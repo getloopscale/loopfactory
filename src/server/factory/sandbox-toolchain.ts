@@ -1,6 +1,6 @@
 /**
  * The toolchain the sandbox image carries, one place for the Docker image and the E2B template, which are
- * both built from ops/sandbox/Dockerfile. sandbox-toolchain.test.ts fails when the Dockerfile names others.
+ * both built from ops/sandbox/Dockerfile.
  */
 export const SANDBOX_TOOLCHAIN = {
   node: '22.23.5',

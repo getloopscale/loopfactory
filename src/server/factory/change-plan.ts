@@ -23,7 +23,7 @@ export function afterPublish(entry: Acceptance): boolean {
 }
 
 export type ChangePlan = {
-  /** What the finished work must do, one behaviour each. A plan stored before ADR 0009's 2026-11-25 note has none. */
+  /** What the finished work must do, one behaviour each. A plan stored before 2026-11-25 has none. */
   acceptance?: Acceptance[]
   files: { path: string; why: string }[]
   order: string[]

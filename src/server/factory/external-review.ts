@@ -32,8 +32,8 @@ import { plain } from './public-text'
 /**
  * The review of a pull request the factory did not open. The code is somebody else's, so it runs only in a
  * sandbox whose firewall never holds the GitHub credential while it runs: the token signs the clone and the
- * fetch, and is taken out before the repository's checks start. This module never pushes and never merges,
- * and a test (`external-review-safety.test.ts`) fails if it names a merge. It posts one `COMMENT` review.
+ * fetch, and is taken out before the repository's checks start. This module never pushes and never merges.
+ * It posts one `COMMENT` review.
  */
 
 export type ExternalReviewDeps = {

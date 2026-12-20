@@ -7,7 +7,7 @@ import { evidenceView } from '../dogfood/evidence'
 import { JOURNEYS } from '../dogfood/journeys'
 
 /**
- * The dogfooding board (ADR 0015): the newest rounds of `repository`, each with its journeys in the order they
+ * The dogfooding board: the newest rounds of `repository`, each with its journeys in the order they
  * were planned and its findings in the order they were seen. It reads and changes nothing.
  */
 export async function dogfoodBoard(

@@ -894,7 +894,7 @@ export const ptBR: Copy = {
           `O provedor de sandbox recusou a última execução deste repositório (tarefa ${v.taskId}, ${v.at}): ${v.error}${v.up ? ` ${v.up} de ${v.limit} sandboxes estão ativos, ${v.atWork} com dono trabalhando.` : ''}`,
         repair: (v) =>
           SANDBOX_TEMPLATE_MISSING.test(v.error ?? '')
-            ? 'Construa o template do sandbox: node --env-file=.env.local scripts/build-e2b-template.mts. A tarefa tenta de novo sozinha quando o provedor o tiver.'
+            ? 'Construa o template do sandbox: pnpm e2b:template. A tarefa tenta de novo sozinha quando o provedor o tiver.'
             : 'Ponha crédito no provedor de sandbox, ou corrija a chave dele no servidor. A tarefa tenta de novo sozinha quando o provedor aceitar.',
       },
       sandbox_image_missing: {
@@ -902,7 +902,7 @@ export const ptBR: Copy = {
           `Este repositório usa a imagem de sandbox ${v.image}, e a conta do provedor ${v.provider} não tem o template dela, então uma execução não consegue começar.`,
         repair: (v) =>
           v.provider === 'e2b'
-            ? 'Construa o template: node --env-file=.env.local scripts/build-e2b-template.mts --browser. Ou escolha a imagem padrão na página do repositório.'
+            ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
       provider_checks_failed: {

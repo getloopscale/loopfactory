@@ -9,7 +9,17 @@ Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
 Environment=FACTORY_SERVER_ONLY=1
 # LoopZero issues the panel's session cookie with Secure only in production; the panel is reached on localhost.
 Environment=NODE_ENV=production
-ExecStart=@ROOT@/scripts/run-server.sh
+Environment=PORT=3000
+Environment=HOST=127.0.0.1
+Environment=DATABASE_URL=postgres://factory:factory@localhost:54329/factory
+# What .env.local sets wins over the lines above.
+EnvironmentFile=@ROOT@/.env.local
+# No process migrates when it starts: a migration the checkout holds and the database lacks stops the start and
+# names it (src/server/db/migration-check.ts). A database that is not up yet fails it too, and Restart= tries again.
+ExecStartPre=@NODE_BIN@/pnpm run --if-present db:check
+# loopzero itself is the service's main process, so a stop's SIGTERM reaches it with no wrapper between
+# (KillMode=mixed signals only the main process). Its shim execs node.
+ExecStart=@ROOT@/node_modules/.bin/loopzero start
 Restart=always
 RestartSec=5
 # A stop signals only loopzero, which closes storage and exits. It holds no run, so two minutes is plenty.

@@ -4,7 +4,7 @@ import { redactSecrets } from '../factory/transcript'
 import type { SeenEvidence } from './answer'
 
 /**
- * The evidence of a journey or a finding (ADR 0015): what an agent did, what the screen showed and the
+ * The evidence of a journey or a finding: what an agent did, what the screen showed and the
  * screenshot it kept, in the order it happened. Pure: it stores and reads nothing. What an agent wrote is kept
  * with secrets redacted; a screenshot is kept as it was taken, which is why it is shown only in the panel and
  * never goes into an issue.

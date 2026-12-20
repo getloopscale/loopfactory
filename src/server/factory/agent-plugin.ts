@@ -1,6 +1,6 @@
 import { PERSONAS, type PersonaRole } from '../../shared/personas'
 
-/** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own (ADR 0012). */
+/** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own. */
 export type CodingRole = Extract<PersonaRole, 'builder' | 'reviewer' | 'planner'>
 
 /** Where a role's plugin is in the sandbox. */

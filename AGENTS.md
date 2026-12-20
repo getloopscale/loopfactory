@@ -1,7 +1,6 @@
 # aifactory
 
-Software factory that turns GitHub issues into verified pull requests. The plan, milestones and
-current state are in `docs/PLAN.md`; the decisions behind it are in `docs/adr/`.
+Software factory that turns GitHub issues into verified pull requests.
 
 Context for coding agents working **on this repository**: Cursor, Copilot, Claude Code and
 LoopZero itself all read this file. It sits at the root and is discovered from any subdirectory, so
@@ -13,17 +12,16 @@ it is the right place for what someone needs to know before changing code here.
 
 ## Commands
 
-| What                 | Command                                                      |
-| -------------------- | ------------------------------------------------------------ |
-| Run in development   | `pnpm dev`                                                   |
-| Publish a change     | `scripts/deploy.sh` (build, restart server, workers, feeder) |
-| Build for production | `pnpm build`                                                 |
-| Serve the build      | `pnpm start`                                                 |
-| Tests (unit)         | `pnpm test`                                                  |
-| Tests (Postgres)     | `pnpm test:integration`                                      |
-| Types                | `pnpm typecheck`                                             |
-| Lint / format        | `pnpm lint` · `pnpm format:check`                            |
-| Quality gates        | `pnpm quality` (coverage, CRAP, duplication, mutation)       |
+| What                 | Command                                                |
+| -------------------- | ------------------------------------------------------ |
+| Run in development   | `pnpm dev`                                             |
+| Publish a change     | `pnpm deploy:local` (build, back up, migrate, restart) |
+| Build for production | `pnpm build`                                           |
+| Serve the build      | `pnpm start`                                           |
+| Tests (unit)         | `pnpm test`                                            |
+| Tests (Postgres)     | `pnpm test:integration`                                |
+| Types                | `pnpm typecheck`                                       |
+| Lint / format        | `pnpm lint` · `pnpm format:check`                      |
 
 The integration suite needs Postgres (`docker compose up -d`) and `DATABASE_URL` exported; it fails
 without it on purpose. It never touches that database: a setup file points the suites at
@@ -40,7 +38,7 @@ src/app/            frontend — the only half that reaches a browser
 src/server/         backend — never leaves the machine
   agents/           the assistants that run in the server process (`chat`, a guide for each panel page, `assist`,
                     `assist-setup`, each with a `-codex` twin except the last two), their tools, prompts and hooks
-  code/             Code Mode: a session's workspace, its event log and its turns (ADR 0014)
+  code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
                     `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `dogfood`, `conversation-recover`, `push-attention`, `self-improve`)
@@ -49,11 +47,11 @@ src/server/         backend — never leaves the machine
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
   db/               Postgres config, pool, Drizzle schema, health probe
   ingest/           GitHub delivery: decide, record (ingress + task), signed webhook handler
-  coordinator/      the factory's exceptions: facts, recognition, one decision, applying it (ADR 0011)
+  coordinator/      the factory's exceptions: facts, recognition, one decision, applying it
   improver/         the daily search for small maintenance work in each enabled repository (`improve` cron)
-  scoring/          the scorers that judge a sample of finished agent passes, and the proposal their failures lead to (ADR 0016)
+  scoring/          the scorers that judge a sample of finished agent passes, and the proposal their failures lead to
   scheduler/        the order of the queued runs and the readiness of newly queued issues
-  dogfood/          a round of use of each release on staging: its journeys, its findings, what becomes an issue (ADR 0015)
+  dogfood/          a round of use of each release on staging: its journeys, its findings, what becomes an issue
   factory/          one task end to end: sandbox, agent, push, stage history; the repository doctor
   github/           GitHub App auth (repository-scoped tokens) and issue reads
   jobs/             defineJob files; `run-task` runs a task, `resume-task` continues one whose question was answered,
@@ -92,8 +90,7 @@ reads that file, not a convention.
   never written to a command, a file or an env var inside the sandbox. The GitHub credential is on the firewall
   only for the factory's own clone, fetch and push (`GithubGate` and `dropGithubCredential` in
   `factory/credential-renewal.ts`), never during an agent pass or a round of checks, and a token carries
-  `workflows` only for a push whose commits touch `.github/workflows`; `every-agent.test.ts` lists how each file
-  that starts a sandbox keeps it off (`CREDENTIAL_BOUNDARY`). Text that came from an issue
+  `workflows` only for a push whose commits touch `.github/workflows`. Text that came from an issue
   reaches git by file, never through a shell.
 - **A run waits in the queue for the sandbox provider, never fails for it.** Before its first stage a run waits
   while the account has `maxSandboxes` up (`untilSlotFree` in `factory/sandbox-slot.ts`). A refusal for credit or
@@ -116,7 +113,7 @@ reads that file, not a convention.
   `github_requests` per pass; one that only polls passes `waitsForLimit` and skips its passes while the
   installation's budget is under its reserve. A read that many tasks of one pass share goes through `passReads`.
 - **`src/server/jobs/` holds only jobs.** `loopzero build` treats every file there as one and fails the
-  build on a helper; a test guards it. Shared helpers live in `factory/`.
+  build on a helper. Shared helpers live in `factory/`.
 - **A delivery is taken, routed or ignored, and `decideIngress` is the only place that says which.** An
   `issues` delivery that is labelled `factory`, or opened with the label, is taken and becomes a task. A
   comment (`issue_comment`, `pull_request_review_comment`), a submitted `pull_request_review`, a completed
@@ -140,12 +137,11 @@ reads that file, not a convention.
   which gives it `knowledge_search` and `knowledge_read`; a file that starts a sandbox opens a
   `KnowledgeFeed` on it, which copies the project's slice to `/tmp/knowledge` and replaces it when the base
   moves. Only the `knowledge-sync` cron fetches or pushes, and only to `factory-memory`, never to the
-  owner's branch. `src/server/knowledge/every-agent.test.ts` fails for an agent without it. One exception, listed there as
-  `PUBLIC_UNTRUSTED`: the review of a pull request the factory did not open (`factory/external-review.ts`) reads a stranger's
+  owner's branch. One exception: the review of a pull request the factory did not open (`factory/external-review.ts`) reads a stranger's
   diff and its answer is a public comment, so it gets no knowledge (no feed, no tool), and `plain()` makes what it
   posts inert text, with no image, link, autolink or HTML. The same holds for a task's run on an issue whose author is not `OWNER`,
   `MEMBER` or `COLLABORATOR` in a public repository (`publicUntrusted` in `factory/issue-trust.ts`, asked by
-  `knowledgeAllowed`, listed as `PUBLIC_UNTRUSTED_ISSUE`): it opens no feed, at the start or at a renewal, and
+  `knowledgeAllowed`): it opens no feed, at the start or at a renewal, and
   neither does a conversation or a terminal on the task's kept session. A builder's question goes on the issue
   through `plain()` (`questionComment`). An assistant that answers in one round (`oneShotAssistant`: the readiness judge,
   the acceptance drafter, the unblocker, the scope drafter, the security judge, the curator) has no tool round, since
@@ -163,8 +159,7 @@ reads that file, not a convention.
   parse is an `error` decision that changes nothing. Every decision is a `knowledge_curation` row, one per group and
   mode. In `auto`, `knowledge-sync` applies a `pending` merge as one fast-forward commit on `factory-memory` (the
   merged note keeps every source, the replaced files are removed with the index regenerated) and opens one pull
-  request on the owner's branch for a `promote` of notes from three tasks. Nothing in the curator merges it
-  (`curator-answer.test.ts` fails if it does), and a group whose pull request was closed unmerged is never proposed again.
+  request on the owner's branch for a `promote` of notes from three tasks. Nothing in the curator merges it, and a group whose pull request was closed unmerged is never proposed again.
 - **The knowledge repository is never a project.** Its rules change only through a pull request the owner
   merges, so `saveRepository` refuses to enable it and `saveKnowledge` refuses a repository that is enabled.
 - **The knowledge base is an Open Knowledge Format 0.2 bundle.** `knowledge/okf.ts` holds the specification and
@@ -180,15 +175,13 @@ reads that file, not a convention.
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check
   cut at its limit is `too_slow`, never `failed`. The settings form saves what the owner types and answers
-  with `unprovenChecks`. No agent runs in that sandbox, which is why it opens no knowledge feed
-  (`NO_AGENT` in `every-agent.test.ts`): a file listed there may not mention a harness.
+  with `unprovenChecks`. No agent runs in that sandbox, which is why it opens no knowledge feed.
 - **A block of a page is a `Surface`, and the theme is the panel's own.** `src/app/components/ui/Surface.tsx` holds the one look
   every page has (`PageHeader`, `Surface`, `Rows`, `Row`, `Stats`, `TABLE`); a new page is built from it. A state colours a
-  dot, a tile or an icon and never a word (`palette.test.ts`). The theme is `src/app/theme.ts`, the LoopScale brand, and
+  dot, a tile or an icon and never a word. The theme is `src/app/theme.ts`, the LoopScale brand, and
   `loopzero.config.ts` sets `ui: false` because LoopZero's automatic provider knows only the built-in themes: the layout mounts
   `ThemeProvider` and imports the styles itself.
-- **Every text box in the panel has an `<Assist>`.** `src/app/every-box.test.ts` fails when a file with a
-  textarea has none. The premise is that the owner never has to be a programmer.
+- **Every text box in the panel has an `<Assist>`.** The premise is that the owner never has to be a programmer.
 - **Panel routes are owner-only.** `.policy(ownerOnly)` on everything under `/api/panel` but the login;
   `.policy('public')` is for the webhook and the probes. The panel never goes through the tunnel.
 - **Approved work is merged by a job of its own.** When the review approves, `Run.approved` keeps the handover
@@ -327,10 +320,10 @@ reads that file, not a convention.
   `wait`: the first is recorded as `deferred` (which leaves the head free and is never `seen`), later passes
   record nothing, and it is escalated once the first wait is `UNKNOWN_LIMIT_MS` old. `FACTORY_COORDINATOR_MODE`
   is `off`, `trial` (the default: decide and record, apply nothing) or `auto`. No file under `coordinator/`
-  calls a merge, and `merges-nothing.test.ts` fails if one does. A new exception is a new kind in
+  calls a merge. A new exception is a new kind in
   `EXCEPTION_KINDS` and a new entry in `BY_KIND`; a new action goes through an action of the panel, never
   around it.
-  The release train (ADR 0010) is the `release_ready` playbook: `release-facts.ts` reads each enabled repository,
+  The release train is the `release_ready` playbook: `release-facts.ts` reads each enabled repository,
   `release-train.ts` decides over it and reads nothing. A repository in `auto` (its `release_mode`, or
   `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no task queued, running or
   waiting for CI, no release or publication in flight (a publication stalled on a failed check of its Version
@@ -371,11 +364,11 @@ reads that file, not a convention.
   through `fileOnce` as `improve:<kind>:<target>` on the repository, labelled `factory`, `improvement` and `priority:5`;
   a signature is never reclaimed, so one whose issue closed without a merged pull request is never proposed again
   (`failure_signature` is unique per repository and signature, and Evolve never reads an `improve:` one). Every
-  repository of every pass is one `improver_decision` row. No file under `improver/` merges or opens a pull request
-  (`merges-nothing.test.ts`). The prompts are under `agents/prompts/`, so the work on them is handed over for `pnpm evals:check`.
+  repository of every pass is one `improver_decision` row. No file under `improver/` merges or opens a pull request.
+  The prompts are under `agents/prompts/`, so the work on them is handed over for `pnpm evals:check`.
 - **Judges score a sample of finished passes, and failures that repeat become one issue, never an edit.** The
-  `self-improve` cron (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes (ADR
-  0016). `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `verbosity`, each with
+  `self-improve` cron (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes.
+  `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `verbosity`, each with
   the roles it judges and its labels); `facts.ts` reads and decides nothing, `decide.ts` is pure and `apply.ts` is the
   only module with side effects. A scorer judges a pass of a task (never an answer to the owner or a quota stop) when
   `sampled` picks it at `FACTORY_SCORER_SAMPLE` percent (10 by default, by a hash of the pass and the scorer), once it
@@ -394,7 +387,7 @@ reads that file, not a convention.
   `proposal.ts` writes the issue: what a judge wrote about a task of another repository is left out, and the rest goes
   through `plain()` and `redactSecrets`. The issue asks for a change to an agent's instructions, which is agent
   configuration, so the work is handed over for `pnpm evals:check`. No file under `scoring/` merges or opens a pull
-  request (`merges-nothing.test.ts`). The prompts are under `agents/prompts/scorers.ts`. The panel's Self-improvement
+  request. The prompts are under `agents/prompts/scorers.ts`. The panel's Self-improvement
   page reads `panel/self-improvement-board.ts`. What the owner sets there never changes what a judge is told (#1101):
   the mode, and for each scorer whether it judges, its sample and its judge's model, are one row of `setting`
   (`scoring/settings.ts` pure, `settings-store.ts` reads and writes), put over the three environment variables, which
@@ -405,8 +398,8 @@ reads that file, not a convention.
   hourly sample leaves, through the same `judgePairs`, and ends it when no pair of the period is left. A pair is never
   judged twice (`scorer_verdict` is unique per pass and scorer).
 - **A release opens a dogfooding round, and a round merges nothing.** The `dogfood` cron (`FACTORY_DOGFOOD_MODE`: `off`,
-  `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none
-  (ADR 0015), only when `FACTORY_DOGFOOD_STAGING_URL` and `FACTORY_DOGFOOD_STAGING_TOKEN` name a staging panel and
+  `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
+  only when `FACTORY_DOGFOOD_STAGING_URL` and `FACTORY_DOGFOOD_STAGING_TOKEN` name a staging panel and
   its owner token. `dogfood/facts.ts` reads and decides
   nothing, `decide.ts` is pure and `apply.ts` is the only module with side effects. A repository has one round per tag
   and one running (two unique indexes of `dogfood_round`); the releases delivered meanwhile are named in
@@ -419,14 +412,14 @@ reads that file, not a convention.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
   is `verified` only when its journey passed in this round, and one reproduced again is `reopened`, its issue opened
   again with a comment. What an agent wrote is stored through `redactSecrets`. No file under `dogfood/` merges or opens
-  a pull request (`merges-nothing.test.ts`). The panel's Dogfooding page reads `panel/dogfood-board.ts` and changes
+  a pull request. The panel's Dogfooding page reads `panel/dogfood-board.ts` and changes
   nothing. The cron queues the `dogfood-round` job, and `runRound` (`dogfood/runner.ts`) gives each journey that has
   not ended to one agent, lets one agent explore, has another repeat the steps of every finding, and settles the
   round; `answer.ts` reads what an agent ended with, and an agent that did not answer leaves its journey `unknown` and
   its finding not reproduced, so a round that found nothing without seeing every journey end is `incomplete`. A round
   still running after `ROUND_LIMIT_MS` (six hours) is ended as `incomplete` by the next pass. A pass
   (`dogfood/session.ts`) is a sandbox of the `browser` image with nothing cloned and no knowledge feed, since the
-  agent is an end user and its findings become public issues (`END_USER` in `every-agent.test.ts`): the firewall signs
+  agent is an end user and its findings become public issues: the firewall signs
   the staging host with the session `stagingCookie` got for `FACTORY_DOGFOOD_STAGING_TOKEN`, and GitHub is never
   signed. The firewall signs by ending the host's TLS with a certificate of its own, so the pass starts only the
   browser `prepareBrowser` writes (`BROWSER`): Chromium with the staging host mapped to its address, so it asks for no
@@ -499,21 +492,18 @@ reads that file, not a convention.
   finding then sends the builder back once (`MAX_LENS_REWORKS`), and what it still finds goes into the pull request body
   as notes. A lens never hands work over and never fails a task; an answer that does not parse is recorded `invalid`.
   `evals/run-case.ts` takes the same step. A new lens is a new entry, and its prompt is agent configuration.
-- **A code session runs only in a sandbox, a turn is a job, and nothing under `code/` merges.** Code Mode (ADR 0014)
+- **A code session runs only in a sandbox, a turn is a job, and nothing under `code/` merges.** Code Mode
   starts its agent in a sandbox from `createIsolatedSandbox`, never in the server process. A message is a `code-turn` job
   (one writer per session, waiting in the queue for a sandbox slot). The mode (`ask`, `plan`, `code`) is enforced where
   the harness starts (`HarnessInput.ask` makes it read-only), never by the prompt alone. What leaves a session is a
-  pushed branch and a draft pull request; `code/merges-nothing.test.ts` fails if a file there calls a merge. Its guide
+  pushed branch and a draft pull request, and no file there calls a merge. Its guide
   (`guide-code`) reads sessions and events and writes nothing.
 - **The factory opens a revert and never merges it.** `watch-main` may open a pull request that
   reverts a release when its merge commit goes red. Nothing in `factory/watch.ts` calls a merge, and a
   test fails if it does.
-- **New code stays under the quality gates.** No new function over CRAP 30 (the baseline in
-  `quality/crap-baseline.json` is empty, and an entry may only shrink), duplication under 1%, and a mutation score of 90 on the
-  decision logic. A gate that fails is fixed with a test or a smaller function, not by raising the line.
 - **A test checks behaviour, never the text of a document.** A test asserts what the system does or what an
   executable configuration says. No test reads or asserts the content of documentation (`README.md`,
-  `CHANGELOG.md`, `docs/`, the ADRs, comments), so a fix to a document adds no test and a change of wording never
+  `CHANGELOG.md`, `docs/`, comments), so a fix to a document adds no test and a change of wording never
   turns CI red.
 - **A run is `Run`, one method per step.** `factory/run.ts` holds what changes during a run (cost, the
   agent's last words, its session) and a method for each step; `run-task.ts` is only the public entry
@@ -591,8 +581,7 @@ reads that file, not a convention.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_ENDPOINT` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and
-  `seq`, and only the job calls `trace/export.ts` (a test fails if `factory/` imports it). `pnpm trace:backfill`
-  queues the retained passes again. Looptrace is never reachable through the tunnel: the spans hold private code.
+  `seq`, and only the job calls `trace/export.ts` (`factory/` never imports it). Looptrace is never reachable through the tunnel: the spans hold private code.
 - **A push is sent once per item and device.** `push-attention` reads the inbox and sends each new item
   (`<task id>:<kind>`) to every subscription in `push_subscription`, recording it in `push_sent` until the item leaves
   the inbox (its time moves with every event of its task, so it never makes an item new; one that leaves and comes

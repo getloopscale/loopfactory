@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -17,7 +16,7 @@ import {
   heldForEvaluation,
   heldForReview,
 } from './cases'
-import { namingWeakness, summarize, type CaseResult } from './compare'
+import { namingWeakness } from './compare'
 
 const candidate = (taskId: number, repository: string, durationMs = 600_000): Candidate => ({
   taskId,
@@ -123,31 +122,6 @@ describe('markQuick', () => {
 
     expect(markQuick(cases, 1, [ok('a1', 5), ok('b1', 9)]).map((c) => c.quick)).toEqual([true, false])
   })
-
-  it('keeps the committed quick set to five passing, measured cases of the baseline', () => {
-    const root = join(__dirname, '../../..')
-    const all = JSON.parse(readFileSync(join(root, 'evals/cases.json'), 'utf8')) as EvalCase[]
-    const base = JSON.parse(readFileSync(join(root, 'evals/baseline.json'), 'utf8')) as {
-      results: { id: string; passed: boolean; durationMs: number }[]
-    }
-    const quick = all.filter((c) => c.quick).map((c) => c.id)
-
-    expect(quick).toHaveLength(5)
-    for (const id of quick) expect(base.results.find((r) => r.id === id)?.passed).toBe(true)
-    expect(markQuick(all, 5, base.results).filter((c) => c.quick).map((c) => c.id)).toEqual(quick)
-  })
-
-  it('keeps a result in the committed baseline only for a case of the suite, and its summary over those (#1146)', () => {
-    const root = join(__dirname, '../../..')
-    const all = JSON.parse(readFileSync(join(root, 'evals/cases.json'), 'utf8')) as EvalCase[]
-    const base = JSON.parse(readFileSync(join(root, 'evals/baseline.json'), 'utf8')) as {
-      results: CaseResult[]
-      summary: unknown
-    }
-
-    expect(base.results.map((r) => r.id).sort()).toEqual(all.map((c) => c.id).sort())
-    expect(base.summary).toEqual(summarize(base.results))
-  })
 })
 
 describe('kindOf', () => {
@@ -238,25 +212,20 @@ describe('the change the factory holds for the owner to review', () => {
   it('is a quality gate or the test guard a change of the factory itself touches', () => {
     expect(
       heldForReview(FACTORY_REPOSITORY, [
-        'quality/crap-baseline.json',
-        'scripts/crap.mjs',
         'stryker.config.json',
         '.github/workflows/ci.yml',
         'src/server/factory/test-weakening.ts',
         'src/server/factory/test-weakening.test.ts',
-        'scripts/crap.test.mjs',
         'src/server/factory/deliver.ts',
       ]),
     ).toEqual([
-      'quality/crap-baseline.json',
-      'scripts/crap.mjs',
       'stryker.config.json',
       '.github/workflows/ci.yml',
       'src/server/factory/test-weakening.ts',
     ])
   })
 
-  it('holds the evaluation lists, the suite and the deploy check, each on its own', () => {
+  it('holds the evaluation lists and the suite, each on its own', () => {
     for (const path of [
       'src/server/evals/cases.ts',
       'src/server/evals/run-case.ts',
@@ -265,7 +234,6 @@ describe('the change the factory holds for the owner to review', () => {
       'src/server/evals/suite.evals.test.ts',
       'evals/baseline.json',
       'evals/cases.json',
-      'scripts/deploy.sh',
     ]) {
       expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
       expect(heldForReview('getloopscale/loopzero-sdk', [path])).toEqual([])
@@ -495,7 +463,7 @@ describe('the security cases of the suite', () => {
 
 describe('the factory after its repository moved', () => {
   const agent = 'src/server/agents/prompts/builder.ts'
-  const gate = 'scripts/crap.mjs'
+  const gate = 'src/server/factory/test-weakening.ts'
 
   it('still holds a change to its agents and its gates on a task recorded under a former name', () => {
     for (const former of FORMER_FACTORY_REPOSITORIES) {

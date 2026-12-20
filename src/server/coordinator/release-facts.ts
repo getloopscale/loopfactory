@@ -50,7 +50,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /**
  * A task running, or waiting for the integration branch's checks: its work would join the release soon. A queued
- * task has not started, so it holds nothing (ADR 0010: "no task of the repository is in a working stage").
+ * task has not started, so it holds nothing.
  */
 const WORKING_STAGES = WORKING
 

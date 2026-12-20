@@ -1092,7 +1092,7 @@ export type AgentEntry = {
   shared: string[]
   /** The files its instructions and tools are written in. */
   source: string[]
-  /** Who the agent is (ADR 0012), for the agents that have a persona. */
+  /** Who the agent is, for the agents that have a persona. */
   persona?: Persona
 }
 

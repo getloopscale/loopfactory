@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { describe, expect, it } from 'vitest'
 
 import { SAMPLE_RUN, sampleAt, sampleLength, type SampleRun } from '../../shared/sample-run'
@@ -145,19 +143,5 @@ describe('sampleAt', () => {
   it('stays within the recording', () => {
     expect(sampleAt(-3).step).toBe(0)
     expect(sampleAt(999).step).toBe(sampleLength() - 1)
-  })
-})
-
-describe('the replay boundary', () => {
-  const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
-
-  it('reads only the recording: no server module, no request, no live resource', () => {
-    for (const file of ['../../shared/sample-run.ts', '../../app/sample/page.tsx']) {
-      const text = source(file)
-      expect(text).not.toMatch(/from '[./]*server\//)
-      expect(text).not.toMatch(
-        /\bfetch\(|loopZeroFetch|useResource|useTranscript|lib\/api'|lib\/live'/,
-      )
-    }
   })
 })

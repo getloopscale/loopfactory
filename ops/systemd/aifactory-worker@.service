@@ -2,7 +2,7 @@
 Description=aifactory worker %i (runs jobs only, so more tasks run at once)
 # Not ordered after aifactory.service: a restart of every process would then stop the workers first and start
 # them only once the main process drained its own run and came back, and the factory ran nothing meanwhile.
-# The workers need Postgres, which run-server.sh waits for, and migrations, which the deploy applies first.
+# The workers need Postgres and the migrations, which the deploy applies first; db:check refuses to start without them.
 
 [Service]
 WorkingDirectory=@ROOT@
@@ -10,7 +10,11 @@ Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
 Environment=FACTORY_WORKER_ONLY=1
 Environment=NODE_ENV=production
 Environment=PORT=300%i
-ExecStart=@ROOT@/scripts/run-server.sh
+Environment=HOST=127.0.0.1
+Environment=DATABASE_URL=postgres://factory:factory@localhost:54329/factory
+EnvironmentFile=@ROOT@/.env.local
+ExecStartPre=@NODE_BIN@/pnpm run --if-present db:check
+ExecStart=@ROOT@/node_modules/.bin/loopzero start
 Restart=always
 RestartSec=5
 # A stop signals only loopzero, which stops taking jobs and waits for the run in progress (up to four hours,

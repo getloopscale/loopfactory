@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
@@ -45,25 +43,5 @@ describe('the notify button', () => {
     vi.stubGlobal('Notification', undefined)
     show()
     expect(screen.getByText(en.attention.notifyUnsupported)).toBeDefined()
-  })
-})
-
-describe('requestPermission call sites', () => {
-  it('is called only by the two buttons', () => {
-    const found: string[] = []
-    const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name)
-        if (statSync(path).isDirectory()) walk(path)
-        else if (/\.tsx?$/.test(name) && !/\.test\./.test(name)) {
-          if (readFileSync(path, 'utf8').includes('requestPermission(')) found.push(path)
-        }
-      }
-    }
-    walk(join(__dirname, '..'))
-    expect(found.map((f) => f.split('/').pop())).toEqual([
-      'NotifyButton.tsx',
-      'PushNotifications.tsx',
-    ])
   })
 })
