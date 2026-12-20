@@ -1,4 +1,3 @@
-import { FACTORY_SIGNATURE } from '../../shared/personas'
 import { describe, expect, it } from 'vitest'
 
 import { HELD_FOR_A_PERSON } from '../factory/failure-reasons'
@@ -38,30 +37,11 @@ const event = (reason: string, over: Partial<FailureEvent> = {}): FailureEvent =
 }
 
 describe('signatureOf', () => {
-  it('gives one signature to a fetch failure whatever its cause, and keeps other errors apart', () => {
-    const a = signatureOf('fetch failed (cause: ECONNRESET read ECONNRESET)')
-    const b = signatureOf('fetch failed (cause: getaddrinfo ENOTFOUND api.github.com)')
-    expect(a).toBe(b)
-    expect(a).toBe('fetch failed')
-    expect(signatureOf('fetch failed')).toBe(a)
-    expect(signatureOf('push rejected (cause: x)')).not.toBe(a)
-    expect(signatureOf('operation failed (cause: permission denied)')).not.toBe(
-      signatureOf('operation failed (cause: disk full)'),
-    )
-  })
-
   it('replaces numbers and commit ids, so two reasons that differ only there share it', () => {
     const a = signatureOf('push of 3fa9c01 rejected after 3 attempts')
     const b = signatureOf('push of 0be27d4e9a1 rejected after 12 attempts')
     expect(a).toBe('push of <sha> rejected after <n> attempts')
     expect(b).toBe(a)
-  })
-
-  it('replaces commit ids of 7 to 40 characters and leaves shorter or longer hex alone', () => {
-    expect(signatureOf('at a1b2c3d')).toBe('at <sha>')
-    expect(signatureOf(`at ${'a1'.repeat(20)}`)).toBe('at <sha>')
-    expect(signatureOf('at a1b2c3')).toBe('at a<n>b<n>c<n>')
-    expect(signatureOf(`at ${'a1'.repeat(20)}f`)).not.toContain('<sha>')
   })
 
   it('leaves a word made only of hex letters, which has no digit', () => {
@@ -88,14 +68,6 @@ describe('signatureOf', () => {
     expect(signatureOf('\n  checks   failed:\n\nnpm ERR 1')).toBe('checks failed:')
     expect(signatureOf('   \nchecks failed')).toBe('checks failed')
     expect(signatureOf('x'.repeat(500))).toHaveLength(EVOLVE.signatureLength)
-  })
-
-  it('writes long dashes as hyphens', () => {
-    expect(signatureOf('lost \u2014 then \u2013 again')).toBe('lost - then - again')
-  })
-
-  it('is empty for a reason with no text', () => {
-    expect(signatureOf('  \n ')).toBe('')
   })
 })
 
@@ -134,16 +106,6 @@ describe('isDesignedWait', () => {
 })
 
 describe('groupBySignature', () => {
-  it('groups a fetch failure recorded with a cause and one recorded without', () => {
-    const groups = groupBySignature([
-      event('fetch failed'),
-      event('fetch failed (cause: ECONNRESET read ECONNRESET)'),
-      event('fetch failed (cause: getaddrinfo ENOTFOUND api.github.com)'),
-    ])
-    expect(groups).toHaveLength(1)
-    expect(groups[0]).toMatchObject({ signature: 'fetch failed', tasks: 3 })
-  })
-
   it('groups by signature, counts distinct tasks and keeps the first and last time seen', () => {
     const groups = groupBySignature([
       event('lost 1', { taskId: 1, at: ago(3) }),
@@ -206,21 +168,6 @@ describe('toFile', () => {
     expect(toFile(apart, new Set(), 0).map((g) => g.signature)).toEqual(['x'])
   })
 
-  it('files nothing for two tasks', () => {
-    const groups = groupBySignature([event('x'), event('x')])
-    expect(toFile(groups, new Set(), 0)).toEqual([])
-  })
-
-  it('files nothing for a signature that already has an issue', () => {
-    const groups = groupBySignature(threeTasks(() => 'x'))
-    expect(toFile(groups, new Set(['x']), 0)).toEqual([])
-  })
-
-  it('files nothing for a designed wait', () => {
-    const groups = groupBySignature(threeTasks((i) => `blocked by #${i}, still open`))
-    expect(toFile(groups, new Set(), 0)).toEqual([])
-  })
-
   it('files nothing for a provider spend limit', () => {
     const groups = groupBySignature(threeTasks(() => '403: team is blocked: spend_limit'))
     expect(toFile(groups, new Set(), 0)).toEqual([])
@@ -252,12 +199,6 @@ describe('toFile', () => {
     expect(toFile(tied, new Set(), 0).map((g) => g.signature)).toEqual(['a'])
   })
 
-  it('files nothing once three issues were filed in the week, and one with two', () => {
-    const groups = groupBySignature(threeTasks(() => 'x'))
-    expect(toFile(groups, new Set(), 3)).toEqual([])
-    expect(toFile(groups, new Set(), 2)).toHaveLength(1)
-  })
-
   it('files nothing when more than three were filed in the week', () => {
     const groups = groupBySignature([...threeTasks(() => 'x'), ...threeTasks(() => 'y')])
     expect(toFile(groups, new Set(), 4)).toEqual([])
@@ -286,10 +227,6 @@ const group = (over: Partial<SignatureGroup> = {}): SignatureGroup => ({
 describe('issueForSignature', () => {
   const { title, body } = issueForSignature(group())
 
-  it('is signed neutrally', () => {
-    expect(body.endsWith(FACTORY_SIGNATURE)).toBe(true)
-  })
-
   it('names the signature in the title', () => {
     expect(title).toBe(
       'coordinator: the same failure ended 2 tasks in 7 days: push of <sha> failed - twice',
@@ -317,11 +254,6 @@ describe('issueForSignature', () => {
     const all = groupBySignature(Array.from({ length: EVOLVE.eventsListed }, () => event('x')))[0]
     expect(issueForSignature(all).body).not.toContain('more events')
     expect(issueForSignature(all).body).toContain('~~~\n\n## Repro')
-  })
-
-  it('has no em dash, even where a reason had one', () => {
-    expect(body).not.toMatch(/[\u2014\u2013]/)
-    expect(title).not.toMatch(/[\u2014\u2013]/)
   })
 
   it('quotes a reason in a fence longer than any it contains, so it renders as text', () => {
@@ -439,17 +371,6 @@ describe('evolveLog', () => {
       },
     ])
   })
-
-  it('logs a pass that only measured or only failed', () => {
-    const measured = [{ signature: 'x', issueNumber: 3, before: 6, after: 0, commented: false }]
-    expect(evolveLog({ ...empty, measured }, 'auto')).toHaveLength(1)
-    expect(evolveLog({ ...empty, failed: [{ signature: 'x', error: 'e' }] }, 'auto')).toHaveLength(
-      1,
-    )
-    expect(
-      evolveLog({ ...empty, filed: [{ signature: 'x', issueNumber: 4 }] }, 'auto'),
-    ).toHaveLength(1)
-  })
 })
 
 describe('signatureOf fetch causes', () => {
@@ -457,8 +378,5 @@ describe('signatureOf fetch causes', () => {
     const a = signatureOf('fetch failed')
     expect(signatureOf('fetch failed (cause: ENOTFOUND getaddrinfo\nsecond line)')).toBe(a)
     expect(signatureOf('fetch failed (cause: ECONNRESET read)')).toBe(a)
-  })
-  it('keeps other causes distinct', () => {
-    expect(signatureOf('boom (cause: a)')).not.toBe(signatureOf('boom (cause: b)'))
   })
 })

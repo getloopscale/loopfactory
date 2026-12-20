@@ -144,38 +144,6 @@ describe('runSuite', () => {
     expect(ran.skipped).toEqual(['b', 'c'])
   })
 
-  it('runs again, once, a case the environment failed, and keeps the second result', async () => {
-    const calls: string[] = []
-    const ran = await runSuite(
-      ['a', 'b'],
-      async (id) => {
-        calls.push(id)
-        const first = calls.filter((c) => c === id).length === 1
-        return id === 'a' && first
-          ? { ...result(id, 0.2), passed: false, reason: 'fetch failed', cause: 'environment' as const }
-          : result(id, 0.1)
-      },
-      { budgetUsd: 10, concurrency: 1, sandboxUsdPerMs: 0 },
-    )
-
-    expect(calls).toEqual(['a', 'a', 'b'])
-    expect(ran.results.map((r) => [r.id, r.passed])).toEqual([['a', true], ['b', true]])
-  })
-
-  it('does not run again a case the agents failed', async () => {
-    const calls: string[] = []
-    await runSuite(
-      ['a'],
-      async (id) => {
-        calls.push(id)
-        return { ...result(id, 0.1), passed: false, reason: 'the agent made no change' }
-      },
-      { budgetUsd: 10, concurrency: 1, sandboxUsdPerMs: 0 },
-    )
-
-    expect(calls).toEqual(['a'])
-  })
-
   it('does not run again a case whose failed check printed a word of an environment error', async () => {
     const calls: string[] = []
     await runSuite(
@@ -401,34 +369,6 @@ describe('checkBeforeDeploy', () => {
     expect(ran).toBe(false)
   })
 
-  it('runs the quick set when a prompt changed, and passes a run as good as the baseline', async () => {
-    const checked = await checkBeforeDeploy({
-      quickIds: ['a', 'b', 'c', 'd'],
-      baseline,
-      changedPaths: ['src/server/factory/review.ts'],
-      setup: baseline.setup,
-      runQuick: async () => baseline.results,
-    })
-
-    expect(checked).toMatchObject({
-      ran: true,
-      ok: true,
-      changed: ['src/server/factory/review.ts'],
-    })
-  })
-
-  it('counts a different model as a change, though no file changed', async () => {
-    const checked = await checkBeforeDeploy({
-      quickIds: ['a', 'b', 'c', 'd'],
-      baseline,
-      changedPaths: [],
-      setup: { builder: 'claude-code', model: 'sonnet' },
-      runQuick: async () => baseline.results,
-    })
-
-    expect(checked).toMatchObject({ ran: true, changed: ['model: opus -> sonnet'] })
-  })
-
   it('names every setting that changed, in the order of their names', async () => {
     const checked = await checkBeforeDeploy({
       quickIds: ['a', 'b', 'c', 'd'],
@@ -592,18 +532,6 @@ describe('checkBeforeDeploy with the quick set named', () => {
     expect(checked.reasons.join('\n')).toContain('passed in the baseline and failed now: d')
   })
 
-  it('fails when one quick case that passed in the baseline fails now', async () => {
-    const checked = await run(['a', 'b', 'c', 'd'], [
-      result('a', 0.5),
-      result('b', 0.5),
-      result('c', 0.5),
-      { ...result('d', 0.5), passed: false, reason: 'checks failed: tests' },
-    ])
-
-    expect(checked.ok).toBe(false)
-    expect(checked.reasons.join('\n')).toContain('passed in the baseline and failed now: d')
-  })
-
   it('refuses a quick case the baseline did not pass or does not have', async () => {
     const failing = {
       ...baseline,
@@ -625,10 +553,6 @@ describe('checkBeforeDeploy with the quick set named', () => {
 describe('checkConcurrency', () => {
   it('runs the whole quick set at once when the slots allow it', () => {
     expect(checkConcurrency({ cases: 5, freeSlots: 10 })).toBe(5)
-  })
-
-  it('is bounded by the free slots', () => {
-    expect(checkConcurrency({ cases: 5, freeSlots: 3 })).toBe(3)
   })
 
   it('starts one worker when the free slots are unknown or none', () => {

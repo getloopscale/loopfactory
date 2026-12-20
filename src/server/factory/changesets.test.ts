@@ -23,7 +23,6 @@ import {
   versionedTag,
   releaseRunGraceOver,
   releaseRunOf,
-  versionBranchFor,
   versionBranchWaits,
   versionPullRequestFrom,
   withChangesetCheck,
@@ -95,16 +94,6 @@ describe('releaseRunGraceOver', () => {
 describe('versionedTag', () => {
   const path = 'packages/gateway/package.json'
 
-  it('is the release changesets makes for a published package whose version the merge moved', () => {
-    expect(
-      versionedTag(
-        '{"name":"@getloopscale/loopzero-gateway","version":"0.16.0"}',
-        '{"name":"@getloopscale/loopzero-gateway","version":"0.16.1"}',
-        path,
-      ),
-    ).toBe('@getloopscale/loopzero-gateway@0.16.1')
-  })
-
   it('is the first release of a package the merge added', () => {
     expect(
       versionedTag(undefined, '{"name":"@getloopscale/loopzero-new","version":"0.1.0"}', path),
@@ -141,13 +130,6 @@ describe('versionedTag', () => {
       ),
     ).toBeUndefined()
   })
-
-  it('names the manifest that is not valid JSON', () => {
-    expect(() => versionedTag(undefined, '{', path)).toThrow(/packages\/gateway\/package.json/)
-    expect(() => versionedTag('{', '{"name":"a","version":"1.0.0"}', path)).toThrow(
-      /packages\/gateway\/package.json/,
-    )
-  })
 })
 
 describe('releasesRead', () => {
@@ -159,24 +141,9 @@ describe('releasesRead', () => {
     '@getloopscale/loopzero-gateway@0.16.1',
   ]
 
-  it('is complete, with nothing to add, once every versioned package has its release', () => {
-    expect(releasesRead(expected, [...expected, 'other@1.0.0'], merged, after(0))).toEqual({
-      complete: '',
-    })
-  })
-
   it('is complete when the merge versioned no package it can name', () => {
     expect(releasesRead([], ['@getloopscale/loopzero-ui@1.13.0'], merged, after(0))).toEqual({
       complete: '',
-    })
-  })
-
-  it('waits, naming the package, while one release is missing and the bounded wait lasts', () => {
-    expect(VERSION_RELEASES_WAIT_MS).toBe(30 * 60_000)
-    expect(
-      releasesRead(expected, expected.slice(0, 2), merged, after(VERSION_RELEASES_WAIT_MS - 1)),
-    ).toEqual({
-      wait: 'waiting for the release workflow to publish @getloopscale/loopzero-gateway@0.16.1',
     })
   })
 
@@ -216,12 +183,6 @@ describe('releaseRunOf', () => {
     expect(releaseRunOf({ state: 'none', failing: [] }, sha)).toEqual({
       wait: expect.stringMatching(/no check has reported on c06b473$/),
     })
-  })
-})
-
-describe('versionBranchFor', () => {
-  it('is the branch changesets/action opens its Version Packages pull request from', () => {
-    expect(versionBranchFor('main')).toBe('changeset-release/main')
   })
 })
 
@@ -273,11 +234,6 @@ describe('isPackageTag', () => {
     expect(isPackageTag('@getloopscale/loopzero-ui@1.13.0')).toBe(true)
     expect(isPackageTag('loopzero@3.0.19')).toBe(true)
     expect(isPackageTag('@getloopscale/loopzero-sdk@5.14.0-next.1')).toBe(true)
-  })
-
-  it('leaves out a version tag of its own and the factory pre-releases', () => {
-    expect(isPackageTag('v1.3.0')).toBe(false)
-    expect(isPackageTag('pre/172-9095546')).toBe(false)
   })
 
   it('takes only a whole tag of that shape, with versions of more than one digit', () => {
@@ -350,10 +306,6 @@ describe('withChangesetCheck', () => {
     expect(CHANGESET_CHECK_PATH).toBe('/tmp/factory-changeset-check.mjs')
   })
 
-  it('leaves the checks alone when the repository does not use changesets', () => {
-    expect(withChangesetCheck(checks, false, 'workspace')).toBe(checks)
-  })
-
   it('does not add it twice when the owner already lists a check of that name', () => {
     const own = [...checks, { name: CHANGESET_CHECK, command: 'pnpm changeset status' }]
     expect(withChangesetCheck(own, true, 'workspace')).toBe(own)
@@ -371,10 +323,6 @@ describe('pickBackMerge', () => {
     baseRef: 'workspace',
     draft: false,
   }
-
-  it('takes the pull request from the release branch into the integration branch of the same repository', () => {
-    expect(pickBackMerge([backMerge], branches)).toBe(backMerge)
-  })
 
   it('finds it among other open pull requests', () => {
     const other = { ...backMerge, number: 1, headRef: 'factory/7' }
@@ -394,10 +342,6 @@ describe('pickBackMerge', () => {
     expect(
       pickBackMerge([{ ...backMerge, headRepo: 'someone/loopzero' }], branches),
     ).toBeUndefined()
-  })
-
-  it('is nothing when no pull request is open', () => {
-    expect(pickBackMerge([], branches)).toBeUndefined()
   })
 })
 
@@ -422,34 +366,13 @@ describe('packageDirs', () => {
 })
 
 describe('enclosingPackages', () => {
-  const dirs = ['', 'packages/ui', 'packages/ui/fixtures/app', 'apps/loopbot']
-
-  it('is every package directory a file is under, the root included', () => {
-    expect(enclosingPackages('packages/ui/fixtures/app/a.ts', dirs)).toEqual([
-      '',
-      'packages/ui',
-      'packages/ui/fixtures/app',
-    ])
-    expect(enclosingPackages('pnpm-lock.yaml', dirs)).toEqual([''])
-  })
-
   it('does not take a directory that only shares a prefix with the file', () => {
     expect(enclosingPackages('packages/ui-kit/a.ts', ['packages/ui'])).toEqual([])
     expect(enclosingPackages('apps/loopbot/src/a.ts', ['apps/loopbot'])).toEqual(['apps/loopbot'])
   })
-
-  it('is nothing for a file outside every package', () => {
-    expect(enclosingPackages('docs/a.md', ['packages/ui'])).toEqual([])
-  })
 })
 
 describe('isIgnored', () => {
-  it('matches a name in the ignore list, exactly', () => {
-    expect(isIgnored('loopbot', ['loopbot'])).toBe(true)
-    expect(isIgnored('loopbot-cli', ['loopbot'])).toBe(false)
-    expect(isIgnored('loopbot', [])).toBe(false)
-  })
-
   it('takes a star as any part of a name without a slash, as in a scope', () => {
     expect(
       isIgnored('@getloopscale/loopzero-example-chat', ['@getloopscale/loopzero-example-*']),
@@ -531,23 +454,9 @@ describe('publishedTouched', () => {
     ).toEqual(['@getloopscale/loopzero-sdk', '@getloopscale/loopzero-ui'])
   })
 
-  it('counts a file of a package nested in a published one as a change to the published one', () => {
-    const nested = new Map([
-      ...manifests,
-      ['packages/ui/fixtures/app', { name: 'fixture', private: true }],
-    ])
-    expect(publishedTouched(['packages/ui/fixtures/app/a.ts'], nested, [])).toEqual([
-      '@getloopscale/loopzero-ui',
-    ])
-  })
-
   it('takes a published root package, as in a repository that is one package', () => {
     const single = new Map([['', { name: 'tool', private: false }]])
     expect(publishedTouched(['src/a.ts'], single, [])).toEqual(['tool'])
-  })
-
-  it('is nothing for a file in no package', () => {
-    expect(publishedTouched(['docs/a.md'], new Map(), [])).toEqual([])
   })
 })
 

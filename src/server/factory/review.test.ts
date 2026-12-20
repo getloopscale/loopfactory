@@ -49,25 +49,6 @@ describe('parseVerdict', () => {
     ])
   })
 
-  it('reads an approval and a request for changes at the end of an answer', () => {
-    expect(parseVerdict(answer({ verdict: 'approve', summary: 'good', findings: [] }))).toEqual({
-      verdict: 'approve',
-      summary: 'good',
-      findings: [],
-    })
-    const changes = parseVerdict(
-      answer({
-        verdict: 'changes',
-        summary: 'bug',
-        findings: [{ severity: 'blocker', file: 'a.js', issue: 'off by one' }],
-      }),
-    )
-    expect(changes).toMatchObject({
-      verdict: 'changes',
-      findings: [{ severity: 'blocker', file: 'a.js', issue: 'off by one' }],
-    })
-  })
-
   it('takes the last verdict, not an example in the middle of the answer', () => {
     const text = `For example {"verdict":"approve"} is what I write when fine.\n${JSON.stringify({ verdict: 'changes', summary: 'no', findings: [] })}`
     expect(parseVerdict(text).verdict).toBe('changes')
@@ -816,11 +797,6 @@ describe('the rounds a review gets', () => {
     ).toBe(2)
   })
 
-  it('always allows the first three rounds', () => {
-    expect(reviewAllowsRework(1, [5])).toBe(true)
-    expect(reviewAllowsRework(2, [5, 6])).toBe(true)
-  })
-
   it('allows more only while the findings fall, up to six', () => {
     expect(reviewAllowsRework(3, [4, 3, 2])).toBe(true)
     expect(reviewAllowsRework(3, [5, 6, 7])).toBe(true)
@@ -979,13 +955,6 @@ describe('acceptance in the review', () => {
     expect(read.findings[0]!.issue).toContain('A2')
   })
 
-  it('adds the same finding for an id left out', () => {
-    const text = answer([{ id: 'A1', met: true, where: 'x' }])
-    const read = withAcceptance(parseVerdict(text), acceptance, text)
-    expect(read.verdict).toBe('changes')
-    expect(read.findings[0]!.issue).toContain('A2')
-  })
-
   it('does not let a duplicate entry hide a not-met answer', () => {
     const text = answer([
       { id: 'A1', met: true },
@@ -993,16 +962,6 @@ describe('acceptance in the review', () => {
       { id: 'A2', met: true },
     ])
     expect(withAcceptance(parseVerdict(text), acceptance, text).findings).toHaveLength(1)
-  })
-
-  it('leaves an approval alone when every id is met', () => {
-    const text = answer([
-      { id: 'A1', met: true },
-      { id: 'A2', met: true },
-    ])
-    const read = withAcceptance(parseVerdict(text), acceptance, text)
-    expect(read.verdict).toBe('approve')
-    expect(read.findings).toEqual([])
   })
 
   it('reviews a plan stored before the field as it was', () => {

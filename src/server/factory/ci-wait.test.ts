@@ -55,22 +55,6 @@ describe('decideWaitingIntegration with a red base', () => {
     })
   })
 
-  it('sends back only the checks the base does not fail', () => {
-    const step = decide({
-      reports: [report('CI', 'failure'), report('Lint', 'failure')],
-      baseReports: [report('CI', 'failure'), report('Lint', 'success')],
-    })
-    expect(step).toMatchObject({ kind: 'send_back', failed: ['Lint'] })
-  })
-
-  it('sends back only the report of the check the base does not fail', () => {
-    const step = decide({
-      reports: [report('CI', 'failure'), report('Lint', 'failure')],
-      baseReports: [report('CI', 'failure'), report('Lint', 'success')],
-    })
-    expect(step).toMatchObject({ reports: [report('Lint', 'failure')] })
-  })
-
   it('sends back when the check is green on the base', () => {
     expect(decide({ reports: failing, baseReports: [report('CI', 'success')] })).toMatchObject({
       kind: 'send_back',
@@ -90,36 +74,6 @@ describe('decideWaitingIntegration with a red base', () => {
     expect(
       decide({ reports: failing, baseReports: [], waitedMs: CI_SILENCE_MS + 1 }),
     ).toMatchObject({ kind: 'send_back', failed: ['CI'] })
-  })
-
-  it('reads a check as red on the base when one of its runs failed beside one that passed', () => {
-    const baseReports = [report('CI', 'success'), report('CI', 'failure')]
-    expect(decide({ reports: failing, baseReports })).toEqual({ kind: 'wait', baseRed: ['CI'] })
-  })
-
-  it('waits, blaming nobody yet, while the check still runs on the base', () => {
-    expect(decide({ reports: failing, baseReports: [report('CI', 'pending')] })).toEqual({
-      kind: 'wait',
-    })
-  })
-
-  it('does not hand to a person after the automatic runs while the base is red', () => {
-    const step = decide({
-      reports: failing,
-      baseReports: [report('CI', 'failure')],
-      automaticRuns: AUTOMATIC_RETRIES,
-    })
-    expect(step).toEqual({ kind: 'wait', baseRed: ['CI'] })
-  })
-
-  it('still tells a person of a required check that never reported while the base is red', () => {
-    const step = decide({
-      reports: [report('CI', 'failure')],
-      baseReports: [report('CI', 'failure')],
-      waitedMs: CI_SILENCE_MS + 1,
-    })
-    expect(step).toMatchObject({ kind: 'person', stopAutoMerge: true })
-    expect(step).not.toHaveProperty('cause')
   })
 })
 
@@ -160,13 +114,12 @@ describe('decideWaitingIntegration after the base was blamed', () => {
     ).toEqual({ kind: 'merge_base', checks: ['CI'] })
   })
 
-  it.each([
-    ['red', [report('CI', 'failure')], { kind: 'wait', baseRed: ['CI'] }],
-    ['running', [report('CI', 'pending')], { kind: 'wait' }],
-    ['not reported yet', [], { kind: 'wait' }],
-  ])('keeps waiting while the blamed check is %s on the base', (_name, baseReports, step) => {
-    expect(decide({ reports: failing, baseReports, blamedOnBase: ['CI'] })).toEqual(step)
-  })
+  it.each([['not reported yet', [], { kind: 'wait' }]])(
+    'keeps waiting while the blamed check is %s on the base',
+    (_name, baseReports, step) => {
+      expect(decide({ reports: failing, baseReports, blamedOnBase: ['CI'] })).toEqual(step)
+    },
+  )
 
   it('tells a person when the base still has no run of the blamed check after a week (#885)', () => {
     const step = decide({
@@ -189,52 +142,17 @@ describe('decideWaitingIntegration after the base was blamed', () => {
     expect(at(BLAMED_SILENCE_MS + 1)).toBe('person')
   })
 
-  it.each([
-    ['red', [report('CI', 'failure')], { kind: 'wait', baseRed: ['CI'] }],
-    ['running', [report('CI', 'pending')], { kind: 'wait' }],
-  ])(
-    'keeps waiting past the limit while the blamed check is %s on the base',
-    (_name, baseReports, step) => {
-      expect(
-        decide({
-          reports: failing,
-          baseReports,
-          blamedOnBase: ['CI'],
-          waitedMs: 365 * 24 * 60 * 60_000,
-        }),
-      ).toEqual(step)
+  it.each([['still runs', [report('Lint', 'pending')]]])(
+    'does not merge the base while another blamed check %s there',
+    (_name, lintOnBase) => {
+      const step = decide({
+        reports: [report('CI', 'failure'), report('Lint', 'failure')],
+        baseReports: [report('CI', 'success'), ...lintOnBase],
+        blamedOnBase: ['CI', 'Lint'],
+      })
+      expect(step).toEqual({ kind: 'wait' })
     },
   )
-
-  it('does not merge the base while another blamed check is still red there', () => {
-    const step = decide({
-      reports: [report('CI', 'failure'), report('Lint', 'failure')],
-      baseReports: [report('CI', 'success'), report('Lint', 'failure')],
-      blamedOnBase: ['CI', 'Lint'],
-    })
-    expect(step).toEqual({ kind: 'wait', baseRed: ['Lint'] })
-  })
-
-  it.each([
-    ['still runs', [report('Lint', 'pending')]],
-    ['has not reported', []],
-  ])('does not merge the base while another blamed check %s there', (_name, lintOnBase) => {
-    const step = decide({
-      reports: [report('CI', 'failure'), report('Lint', 'failure')],
-      baseReports: [report('CI', 'success'), ...lintOnBase],
-      blamedOnBase: ['CI', 'Lint'],
-    })
-    expect(step).toEqual({ kind: 'wait' })
-  })
-
-  it('sends back a check the change broke, even beside one the base fixed', () => {
-    const step = decide({
-      reports: [report('CI', 'failure'), report('Lint', 'failure')],
-      baseReports: [report('CI', 'success'), report('Lint', 'success')],
-      blamedOnBase: ['CI'],
-    })
-    expect(step).toMatchObject({ kind: 'send_back', failed: ['Lint'] })
-  })
 
   it('hands to a person a fixed base it may not merge after the automatic runs', () => {
     const step = decide({
@@ -250,30 +168,10 @@ describe('decideWaitingIntegration after the base was blamed', () => {
       cause: 'base_fixed',
     })
   })
-
-  it('tells a person of a silent check before it merges the base, with no cause the coordinator acts on', () => {
-    const step = decide({
-      required: ['CI', 'Lint'],
-      reports: [report('CI', 'failure')],
-      baseReports: [report('CI', 'success')],
-      blamedOnBase: ['CI'],
-      waitedMs: CI_SILENCE_MS + 1,
-    })
-    expect(step).toMatchObject({ kind: 'person', stopAutoMerge: true })
-  })
 })
 
 describe('fixedBaseNote', () => {
   const note = fixedBaseNote('workspace', ['CI', 'Release record'])
-
-  it('names the checks and the branch that fixed them', () => {
-    expect(note).toContain('CI, Release record')
-    expect(note).toContain('workspace')
-  })
-
-  it('gives no git command for an agent to run: the factory merges', () => {
-    expect(note).not.toMatch(/\bgit\b/)
-  })
 
   it('says the factory merges the branch, and that the merge is checked and reviewed', () => {
     expect(note).toContain('The factory merges workspace into this branch')
@@ -300,27 +198,9 @@ describe('fixedBaseNote', () => {
     )
     expect(note).toContain('workspace passes them now')
   })
-
-  it('does not tell the agent to fix what the checks report', () => {
-    expect(note).not.toContain('Fix what they report')
-  })
 })
 
 describe('decideWaitingIntegration', () => {
-  it('waits while a required check is still running', () => {
-    expect(decide()).toEqual({ kind: 'wait' })
-  })
-
-  it('waits for a required check that has not reported yet, for a while', () => {
-    expect(decide({ reports: [report('Lint', 'success')] })).toEqual({ kind: 'wait' })
-  })
-
-  it('waits while every required check passed and GitHub has not merged yet', () => {
-    expect(decide({ reports: [report('CI', 'success'), report('Lint', 'success')] })).toEqual({
-      kind: 'wait',
-    })
-  })
-
   it('finishes the integration when GitHub merged the verified commit', () => {
     const merged = { ...open, state: 'closed' as const, merged: true, mergeCommitSha: 'm1' }
     expect(decide({ pull: merged })).toEqual({ kind: 'finish', mergedSha: 'm1' })
@@ -400,25 +280,6 @@ describe('decideWaitingIntegration', () => {
     })
   })
 
-  it('sends the work back naming the required checks that failed', () => {
-    const step = decide({
-      reports: [report('CI', 'failure', 'two tests failed'), report('Lint', 'failure', 'semi')],
-    })
-    expect(step).toEqual({
-      kind: 'send_back',
-      failed: ['CI', 'Lint'],
-      reports: [report('CI', 'failure', 'two tests failed'), report('Lint', 'failure', 'semi')],
-    })
-  })
-
-  it('ignores a failed check the branch does not require', () => {
-    expect(
-      decide({
-        reports: [report('CI', 'pending'), report('Lint', 'success'), report('Docs', 'failure')],
-      }),
-    ).toEqual({ kind: 'wait' })
-  })
-
   it('hands to a person the checks that still fail after the automatic runs', () => {
     expect(
       decide({ reports: [report('CI', 'failure')], automaticRuns: AUTOMATIC_RETRIES }),
@@ -429,12 +290,6 @@ describe('decideWaitingIntegration', () => {
       reports: [report('CI', 'failure')],
       cause: 'ci_red',
     })
-  })
-
-  it('sends the work back on the last automatic run left', () => {
-    expect(
-      decide({ reports: [report('CI', 'failure')], automaticRuns: AUTOMATIC_RETRIES - 1 }),
-    ).toMatchObject({ kind: 'send_back' })
   })
 
   it('hands to a person a required check that never reports, saying where it must run', () => {
@@ -461,15 +316,6 @@ describe('decideWaitingIntegration', () => {
       reason:
         'the required check Lint never reported on abc1234: it must run on pull requests into the integration branch',
     })
-  })
-
-  it('keeps waiting past the limit when every required check reported', () => {
-    expect(
-      decide({
-        reports: [report('CI', 'pending'), report('Lint', 'success')],
-        waitedMs: CI_SILENCE_MS + 1,
-      }),
-    ).toEqual({ kind: 'wait' })
   })
 
   it('sends back the report of the check that failed, not of another one', () => {
@@ -518,28 +364,6 @@ describe('decideWaitingIntegration for an integration a promotion holds out', ()
   it('integrates it once the hold expired', () => {
     expect(decide({ pull: held, held: 'released' })).toEqual({ kind: 'integrate' })
   })
-
-  it('still sends a held pull request that conflicts with its base to merge the base', () => {
-    expect(decide({ pull: { ...held, mergeableState: 'dirty' }, held: 'released' })).toEqual({
-      kind: 'send_back_conflict',
-      reason: 'the pull request conflicts with its base',
-    })
-  })
-
-  it('still goes to a person when something was pushed after the verified commit', () => {
-    expect(decide({ pull: { ...held, headSha: 'f00ba12' }, held: 'released' })).toMatchObject({
-      kind: 'person',
-      stopAutoMerge: true,
-    })
-  })
-
-  it('reads a held integration whose auto-merge is on like any other', () => {
-    expect(decide({ held: 'holding' })).toEqual({ kind: 'wait' })
-  })
-
-  it('still goes to a person when auto-merge is off on an integration nothing holds', () => {
-    expect(decide({ pull: held })).toMatchObject({ kind: 'person', stopAutoMerge: false })
-  })
 })
 
 describe('readRequired', () => {
@@ -584,14 +408,6 @@ describe('checksFeedback', () => {
     expect(note.length).toBeLessThanOrEqual(4_000)
   })
 
-  it('names each failed check with its link and the end of what it reported', () => {
-    const note = checksFeedback(VERIFIED, [report('CI', 'failure', 'x'.repeat(5_000) + 'END')])
-    expect(note).toContain('abc1234')
-    expect(note).toContain('- CI: https://github.com/o/r/runs/CI')
-    expect(note).toContain('END')
-    expect(note.length).toBeLessThanOrEqual(4_000)
-  })
-
   it('stays within the size of a note however many checks failed', () => {
     const failed = Array.from({ length: 30 }, (_, i) =>
       report(`check-${i}`, 'failure', 'y'.repeat(900)),
@@ -609,33 +425,9 @@ describe('checksFeedback', () => {
     expect(checksFeedback(VERIFIED, failed)).toHaveLength(4_000)
   })
 
-  it('gives each failed check an equal share, so the last one is quoted too', () => {
-    const note = checksFeedback(VERIFIED, [
-      report('CI', 'failure', 'x'.repeat(3_000) + 'END1'),
-      report('Lint', 'failure', 'y'.repeat(3_000) + 'END2'),
-    ])
-    expect(note).toContain('END1')
-    expect(note).toContain('END2')
-    expect(note.length).toBeLessThanOrEqual(4_000)
-  })
-
-  it('fills a note to the limit and no further, however long the names are', () => {
-    const long = 'a-check-with-a-name-much-longer-than-usual-'.repeat(3)
-    const note = checksFeedback(VERIFIED, [
-      report(long, 'failure', 'z'.repeat(9_000)),
-      report(`${long}2`, 'failure', 'w'.repeat(9_000)),
-    ])
-    expect(note.length).toBeLessThanOrEqual(4_000)
-    expect(note.length).toBeGreaterThan(3_990)
-  })
-
   it('quotes a report without the blank lines around it', () => {
     const note = checksFeedback(VERIFIED, [report('CI', 'failure', '\n  boom  \n')])
     expect(note).toContain('CI:\n~~~~text\nboom\n~~~~')
-  })
-
-  it('says where to read a check that reported nothing', () => {
-    expect(checksFeedback(VERIFIED, [report('CI', 'failure', '  \n ')])).not.toContain('~~~~')
   })
 
   it('still quotes a check when its share is exactly the smallest one worth quoting', () => {

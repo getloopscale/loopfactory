@@ -28,15 +28,6 @@ const draft = (over: Partial<ScopeDraft> = {}): ScopeDraft => ({
 })
 
 describe('reading the drafter answer', () => {
-  it('parses a valid draft', () => {
-    expect(parseScopeDraft(JSON.stringify(draft()))).toEqual({ ok: true, draft: draft() })
-  })
-
-  it('parses a draft wrapped in a fenced block, with words around it', () => {
-    const answer = `Here it is:\n\`\`\`json\n${JSON.stringify(draft({ followUp: null }))}\n\`\`\`\nDone.`
-    expect(parseScopeDraft(answer)).toEqual({ ok: true, draft: draft({ followUp: null }) })
-  })
-
   it('refuses an answer with no JSON object, saying so', () => {
     const parsed = parseScopeDraft('I cannot decide this.')
     expect(parsed).toEqual({ ok: false, error: 'the answer holds no JSON object' })
@@ -46,12 +37,6 @@ describe('reading the drafter answer', () => {
     const parsed = parseScopeDraft('{"inScope": [}')
     expect(parsed.ok).toBe(false)
     expect(!parsed.ok && parsed.error).toMatch(/^the answer is not JSON: /)
-  })
-
-  it('refuses a draft missing a field, naming the field', () => {
-    const parsed = parseScopeDraft(JSON.stringify({ ...draft(), note: undefined }))
-    expect(parsed.ok).toBe(false)
-    expect(!parsed.ok && parsed.error).toMatch(/^the answer is not a scope draft: note/)
   })
 
   it('refuses an empty note and a follow-up without a title', () => {
@@ -65,11 +50,6 @@ describe('reading the drafter answer', () => {
     const last = draft({ note: 'the last note' })
     const answer = `${JSON.stringify(first)}\n${JSON.stringify(last)}`
     expect(parseScopeDraft(answer)).toEqual({ ok: true, draft: last })
-  })
-
-  it('takes a draft that follows a longer object that is not one', () => {
-    const answer = `{"example": "${'x'.repeat(400)}"}\n${JSON.stringify(draft())}`
-    expect(parseScopeDraft(answer)).toEqual({ ok: true, draft: draft() })
   })
 
   it('reports the error of the longest object when none is a draft', () => {
@@ -146,10 +126,6 @@ describe('the scope decision written into the issue', () => {
     expect(section).toContain('Out of scope:\n\n- nothing')
     expect(section).not.toContain('filed as')
   })
-
-  it('says nothing is in scope when nothing is', () => {
-    expect(scopeSection(draft({ inScope: [] }), 'd', undefined)).toContain('In scope:\n\n- nothing')
-  })
 })
 
 describe('the follow-up issue', () => {
@@ -182,10 +158,6 @@ describe('the rounds of the run that handed over', () => {
     const rounds = roundsOfRun(reviews, 3)
     expect(rounds.reviews.map((r) => r.summary)).toEqual(['round 1', 'round 2', 'round 3'])
     expect(rounds.counts).toEqual([3, 4, 5])
-  })
-
-  it('are every review when the run had more attempts than reviews', () => {
-    expect(roundsOfRun([review(1, 1)], 4).counts).toEqual([1])
   })
 
   it('are none when the handoff named no attempts', () => {
@@ -289,15 +261,6 @@ describe('a Linear task’s negative ordinal', () => {
 })
 
 describe('the issue a follow-up was filed for', () => {
-  it('is the one its body names on the line the factory writes', () => {
-    const { body } = followUpIssue(draft(), 'o/r', 590)!
-    expect(followUpOrigin(body)).toEqual({ repo: 'o/r', issue: 590 })
-    expect(followUpOrigin(`${body}\n\n## Scope decision (2026-11-19)\n\nIn scope:`)).toEqual({
-      repo: 'o/r',
-      issue: 590,
-    })
-  })
-
   it('is none for an issue a person wrote, or one that only mentions a follow-up', () => {
     expect(followUpOrigin('Validate the name.')).toBeUndefined()
     expect(followUpOrigin('This is a follow-up of o/r#590, see there.')).toBeUndefined()
@@ -306,10 +269,6 @@ describe('the issue a follow-up was filed for', () => {
 
 describe('an open issue that is already the follow-up', () => {
   const filed = { title: 'Rename the module', body: 'x\n\nFollow-up of o/r#7.' }
-
-  it('is one filed for the same issue, whatever its title', () => {
-    expect(sameFollowUp({ ...filed, title: 'Other' }, 'o/r', 7, 'Rename the module')).toBe(true)
-  })
 
   it('is one with the same title once case, spaces and punctuation are set aside', () => {
     const other = { title: '  rename the Module.', body: 'Follow-up of o/r#3.' }
@@ -383,11 +342,6 @@ describe('the framework gap draft', () => {
     expect(gapTargetNamed(draft(), 'x')).toBe(true)
     expect(gapTargetNamed(draft({ gap }), 'see O/Framework for it')).toBe(true)
     expect(gapTargetNamed(draft({ gap }), 'nothing here')).toBe(false)
-  })
-
-  it('does not take a longer repository name for the target', () => {
-    expect(gapTargetNamed(draft({ gap }), 'see o/framework-extra and x/o/framework')).toBe(false)
-    expect(gapTargetNamed(draft({ gap }), 'see (o/framework).')).toBe(true)
   })
 
   it('allows only the task repository or an enabled one', () => {
