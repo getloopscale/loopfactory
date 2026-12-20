@@ -3,14 +3,14 @@ import type { OpenPullRequest, PullRequestDetail } from '../github/pulls'
 import { PRE_RELEASE_BRANCH } from './branches'
 
 /**
- * The promotion of the integration branch into the pre-release branch through pinned auto-merge (ADR 0010,
- * section 3), as decisions over what was read. Nothing here reads or writes: `promotion-merge.ts` does.
+ * The promotion of the integration branch into the pre-release branch through pinned auto-merge,
+ * as decisions over what was read. Nothing here reads or writes: `promotion-merge.ts` does.
  */
 
 /**
  * How long new integrations are held out of the integration branch while its promotion waits for the
  * pre-release branch's required checks. The longest of them took a little over 30 minutes on the largest
- * repository when ADR 0010 was written, and every integration in that window would restart them.
+ * repository at the time, and every integration in that window would restart them.
  */
 export const PROMOTION_HOLD_MS = 45 * 60_000
 

@@ -68,6 +68,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The systemd units in `ops/systemd` start `loopzero start` directly, with `.env.local` as their environment file, and refuse to start while a migration is pending through `pnpm db:check` (`ExecStartPre`). They no longer wait for Postgres themselves: a start that cannot reach it fails and systemd tries again.
+- The daily backup runs as `pnpm backup` (`pnpm backup:check` restores the newest dump and compares the counts), and the E2B template is built with `pnpm e2b:template` (`--browser` for the browser image). The doctor names that command.
+- A dogfooding round moves staging to its tag from the factory's own code, with the same steps and refusals as before.
+- `pnpm push:keys` prints the key pair in the format of the `web-push` command line.
+- A local deploy is `pnpm deploy:local`: install, build, back up, migrate and restart the server and the workers. It no longer runs the evaluation on a copy of the database first, holds no lock and does not wait for the health answers.
 - The installed app, its notifications and the tab icon shown while something waits use the LoopScale mark instead of the old purple T
 - The factory runs on the LoopZero packages published without a scope (`loopzero` 0.8.0, `loopzero-agents` 0.7.0, `loopzero-sdk` 0.6.0, `loopzero-ui` 0.3.1), which replace the deprecated `@getloopscale/loopzero*` 0.1.0, and on react-router 8, lucide-react 1, `@vercel/sandbox` 5 and `@xterm/xterm` 6. A checkout needs `pnpm install` before its next start (#1115)
 - The `self-improve` cron runs every ten minutes instead of once an hour, still at most ten verdicts a pass, so one skipped tick costs ten minutes and not an hour (#1101)
@@ -115,6 +120,11 @@ All notable changes to this project are documented here. The format follows
 - A builder sent back by a review works through the findings one by one. It writes a test that fails without each fix to behaviour, reads its own change since the commit the reviewer read (the only code where a later round may raise a new blocker) before it finishes, says what is missing for a finding it cannot fix inside the issue instead of half-fixing it, and lists in its summary each finding with what it changed and the reason for every file outside its plan. The same prompt runs in the evaluation suite (#207)
 - The evaluation suite tells a change from chance and a broken environment from a worse agent. A case the sandbox, the network or a provider's limit failed runs once more, and when it fails again it is left out of the comparison and named; a run where that happened to more than one case in five is refused as one that measured too little. Cases that got worse are weighed against cases that got better with an exact sign test, and a run is refused when its regressions would come by chance less than once in twenty, even under the 20-point drop (#164)
 - From the second review round on, the reviewer is given the blocking findings of the round before and the commit it read. It checks each of them first, reads what changed since with `git diff <earlier sha> HEAD`, and raises a new blocker or major finding only on code that changed since or on a bug that would break code already in use. Before, every round reviewed the whole change as if it were the first, and a later round often asked for something new. A run that continues after a question or a send-back reads the earlier round from the `review` table, and evaluation cases do the same (#155)
+
+### Removed
+
+- The scripts that registered and checked the GitHub App, pointed its webhook, swapped the Claude account, fed the backlog, backfilled traces and installed the services. The backlog feeder unit is gone with them.
+- The CRAP, duplication and mutation gates, their CI jobs and the line on a check run that listed which of them the factory had not run.
 
 ### Fixed
 

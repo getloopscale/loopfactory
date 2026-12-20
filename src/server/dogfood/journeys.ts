@@ -1,5 +1,5 @@
 /**
- * The journeys of a dogfooding round (ADR 0015): what an end user does with the factory, each with the oracle
+ * The journeys of a dogfooding round: what an end user does with the factory, each with the oracle
  * written before it runs. Closed: a feature the owner can see adds or changes an entry here, and a change to an
  * oracle is read by a person. A journey says what the user does and sees, never how the code does it.
  */

@@ -1,10 +1,18 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { deployFromEnv, readServed, servedReason, stagingPreflight, type Served } from './staging'
+import {
+  type DeployCommand,
+  deployFromEnv,
+  deployStaging,
+  readServed,
+  servedReason,
+  stagingPreflight,
+  type Served,
+} from './staging'
 
 const SHA = 'b'.repeat(40)
 const OLD = 'ab40351b'.padEnd(40, '0')
@@ -121,39 +129,155 @@ describe('readServed', () => {
   })
 })
 
-describe('deployFromEnv', () => {
+const STAGING_DB = 'postgres://staging:s@localhost:54329/staging'
+const CALLER_DB = 'postgres://factory:f@localhost:54329/factory'
+
+describe('deployStaging', () => {
   const roots: string[] = []
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   })
-  function checkout(script: string) {
+
+  /**
+   * A staging checkout beside this one, with git, pnpm and systemctl replaced by a recorder of how they were called
+   * and the DATABASE_URL they saw. `fails` names the call that fails.
+   */
+  function setup({
+    fails,
+    envFile = `DATABASE_URL=${STAGING_DB}\n`,
+  }: { fails?: string; envFile?: string | null } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'staging-deploy-'))
     roots.push(root)
-    mkdirSync(join(root, 'scripts'))
-    writeFileSync(join(root, 'scripts', 'deploy-staging.sh'), `#!/usr/bin/env bash\n${script}\n`)
-    chmodSync(join(root, 'scripts', 'deploy-staging.sh'), 0o755)
-    return root
+    const staging = join(root, 'staging')
+    const here = join(root, 'production')
+    mkdirSync(staging)
+    mkdirSync(here)
+    if (envFile !== null) writeFileSync(join(staging, '.env.local'), envFile)
+    const calls: string[] = []
+    const run: DeployCommand = async (command, args, { cwd, env }) => {
+      const call = [command, ...args].join(' ')
+      calls.push(call)
+      expect(cwd).toBe(realpathSync(staging))
+      expect(env.DATABASE_URL).toBe(STAGING_DB)
+      if (call === fails) throw new Error('it failed')
+      return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
+    }
+    const env = {
+      DATABASE_URL: CALLER_DB,
+      FACTORY_DOGFOOD_STAGING_DIR: staging,
+      FACTORY_DOGFOOD_STAGING_SERVICE: 'aifactory-staging.service',
+    }
+    return { staging, here, calls, run, env }
   }
 
+  it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
+    const { here, calls, run, env } = setup()
+    expect(await deployStaging('v0.24.0', env, here, run)).toBe(SHA)
+    expect(calls).toEqual([
+      'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
+      'git checkout --detach refs/tags/v0.24.0^{commit}',
+      'git rev-parse HEAD',
+      'pnpm install --frozen-lockfile',
+      'pnpm build',
+      'pnpm db:migrate',
+      'systemctl --user restart aifactory-staging.service',
+    ])
+  })
+
+  it('fetches from the remote it is given', async () => {
+    const { here, calls, run, env } = setup()
+    await deployStaging(
+      'v1.0.0',
+      { ...env, FACTORY_DOGFOOD_STAGING_REMOTE: 'https://github.com/o/r.git' },
+      here,
+      run,
+    )
+    expect(calls[0]).toBe(
+      'git fetch --force https://github.com/o/r.git refs/tags/v1.0.0:refs/tags/v1.0.0',
+    )
+  })
+
+  it.each([
+    ['pnpm build', 'the build of v0.24.0 failed', 'pnpm db:migrate'],
+    [
+      'pnpm db:migrate',
+      'the migrations of v0.24.0 failed',
+      'systemctl --user restart aifactory-staging.service',
+    ],
+    [
+      'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
+      'could not fetch v0.24.0',
+      'git checkout --detach refs/tags/v0.24.0^{commit}',
+    ],
+  ])('stops at a failed %s and says so', async (failing, said, never) => {
+    const { here, calls, run, env } = setup({ fails: failing })
+    await expect(deployStaging('v0.24.0', env, here, run)).rejects.toThrow(said)
+    expect(calls).not.toContain(never)
+  })
+
+  it.each([
+    ['no tag', '', {}, 'give the tag to deploy'],
+    ['a tag that is an option', '--upload-pack=x', {}, 'give the tag to deploy'],
+    [
+      'no staging checkout',
+      'v1.0.0',
+      { FACTORY_DOGFOOD_STAGING_DIR: '' },
+      'FACTORY_DOGFOOD_STAGING_DIR is not set',
+    ],
+    [
+      'no staging service',
+      'v1.0.0',
+      { FACTORY_DOGFOOD_STAGING_SERVICE: '' },
+      'FACTORY_DOGFOOD_STAGING_SERVICE is not set',
+    ],
+    [
+      'the production unit',
+      'v1.0.0',
+      { FACTORY_DOGFOOD_STAGING_SERVICE: 'aifactory.service' },
+      'is a production unit',
+    ],
+    [
+      'a production worker',
+      'v1.0.0',
+      { FACTORY_DOGFOOD_STAGING_SERVICE: 'aifactory-worker@3.service' },
+      'is a production unit',
+    ],
+  ])('changes nothing with %s', async (_case, tag, extra, said) => {
+    const { here, calls, run, env } = setup()
+    await expect(deployStaging(tag, { ...env, ...extra }, here, run)).rejects.toThrow(said)
+    expect(calls).toEqual([])
+  })
+
+  it('changes nothing when the staging checkout is this one', async () => {
+    const { staging, calls, run, env } = setup()
+    await expect(deployStaging('v1.0.0', env, staging, run)).rejects.toThrow('is this checkout')
+    expect(calls).toEqual([])
+  })
+
+  it('never migrates the caller’s database', async () => {
+    const same = setup({ envFile: `DATABASE_URL=${CALLER_DB}\n` })
+    await expect(deployStaging('v1.0.0', same.env, same.here, same.run)).rejects.toThrow(
+      'the staging database is the caller',
+    )
+    expect(same.calls).toEqual([])
+
+    const none = setup({ envFile: 'PORT=3100\n' })
+    await expect(deployStaging('v1.0.0', none.env, none.here, none.run)).rejects.toThrow(
+      'names no DATABASE_URL',
+    )
+    expect(none.calls).toEqual([])
+  })
+
+  it('refuses a staging checkout with no environment of its own', async () => {
+    const { here, calls, run, env } = setup({ envFile: null })
+    await expect(deployStaging('v1.0.0', env, here, run)).rejects.toThrow('.env.local is missing')
+    expect(calls).toEqual([])
+  })
+})
+
+describe('deployFromEnv', () => {
   it('deploys nothing when no staging checkout is configured', () => {
     expect(deployFromEnv({})).toBeUndefined()
     expect(deployFromEnv({ FACTORY_DOGFOOD_STAGING_DIR: ' ' })).toBeUndefined()
-  })
-
-  it('runs the repository’s staging deploy with the tag', async () => {
-    const root = checkout('echo "$1 $FACTORY_DOGFOOD_STAGING_DIR" > "$(dirname "$0")/ran"')
-    const deploy = deployFromEnv({ FACTORY_DOGFOOD_STAGING_DIR: '/srv/staging' }, root)!
-    await deploy('v0.24.0')
-    expect(readFileSync(join(root, 'scripts', 'ran'), 'utf8')).toBe('v0.24.0 /srv/staging\n')
-  })
-
-  it('fails with what the deploy printed last', async () => {
-    const root = checkout(
-      'echo "building" >&2; echo "staging was not deployed: the build failed" >&2; exit 1',
-    )
-    const deploy = deployFromEnv({ FACTORY_DOGFOOD_STAGING_DIR: '/srv/staging' }, root)!
-    await expect(deploy('v0.24.0')).rejects.toThrow(
-      'building\nstaging was not deployed: the build failed',
-    )
   })
 })

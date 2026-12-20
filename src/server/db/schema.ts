@@ -1515,7 +1515,7 @@ export const pullRequestCiCooldown = pgTable('pull_request_ci_cooldown', {
 })
 
 /**
- * One dogfooding round (`dogfood/`, ADR 0015): a team of agents uses one released version on staging as an end
+ * One dogfooding round (`dogfood/`): a team of agents uses one released version on staging as an end
  * user would. A repository has at most one round per tag, and at most one that has not ended.
  */
 export const dogfoodRound = pgTable(

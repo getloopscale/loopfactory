@@ -102,7 +102,7 @@ export type Summary = {
 }
 
 /**
- * How much worse a run may be than the baseline before it is refused (ADR 0008). A pass rate may fall by
+ * How much worse a run may be than the baseline before it is refused. A pass rate may fall by
  * one case in five, since a model answers differently from one run to the next; two cases in five is a
  * change. Cost never refuses a run: work that passes is ready whatever it cost, and each model has a price of
  * its own, so a run on another model than the baseline's costs another amount by the owner's choice. A cost

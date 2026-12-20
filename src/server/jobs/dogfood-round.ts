@@ -8,7 +8,7 @@ import { withLeaseHeartbeat } from '../factory/lease'
 import { effectiveEnv } from '../factory/settings'
 
 /**
- * Runs one dogfooding round to its end (`dogfood/runner.ts`, ADR 0015). A second delivery goes on from the
+ * Runs one dogfooding round to its end (`dogfood/runner.ts`). A second delivery goes on from the
  * journeys that have not ended, so a worker that stopped costs the passes it was in and no more.
  */
 export default defineJob('dogfood-round', {

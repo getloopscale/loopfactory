@@ -18,7 +18,7 @@ node_modules/
 !.loopzero/hooks.json
 dist/
 
-# credentials written by scripts/github-app-setup.mjs
+# the GitHub App's private key
 .secrets/
 
 # vercel (project link written by `vercel link`)
@@ -65,7 +65,7 @@ reports/
 # the mirror of the knowledge repository the factory keeps on this host
 .state/
 
-# runs of the evaluation suite (ADR 0008); the baseline is in evals/
+# runs of the evaluation suite; the baseline is in evals/
 .evals/
 
 # the desktop client's installers

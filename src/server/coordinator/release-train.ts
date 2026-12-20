@@ -7,7 +7,7 @@ import type { CoordinatorOutcome } from './decide'
 import type { ExceptionKind, ReleasedIssue, TaskException } from './exceptions'
 
 /**
- * The release train of ADR 0010, as the coordinator's `release_ready` playbook: when a repository is ready
+ * The release train, as the coordinator's `release_ready` playbook: when a repository is ready
  * for a release, which bump it takes, and which refusal is tried once more. Everything here decides over
  * facts `release-facts.ts` read, and reads nothing. A repository is not a task, so its exception is recorded
  * on its oldest task with integrated work, keyed by the head of the pre-release branch.

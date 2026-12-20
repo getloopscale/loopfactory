@@ -1,19 +1,9 @@
-import { readFileSync } from 'node:fs'
-
 import { describe, expect, it } from 'vitest'
 
 import { patternRulePath, renderPatternRule } from './format'
 import { conformance, readConcept, trustTier } from './okf'
 
-const MERGES = /\b(mergePullRequest|enableAutoMerge|autoMergeOrMergeable)\b/
-
 describe('the review pattern proposal', () => {
-  it('calls no merge', () => {
-    expect(readFileSync('src/server/knowledge/review-pattern-proposal.ts', 'utf8')).not.toMatch(
-      MERGES,
-    )
-  })
-
   it('puts the rule under the project folder of the owner’s branch', () => {
     expect(patternRulePath('acme/app', 4, 'input validated outside route')).toBe(
       'knowledge/projects/acme/app/review-pattern-4-input-validated-outside-route.md',

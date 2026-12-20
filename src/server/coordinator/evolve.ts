@@ -7,7 +7,7 @@ import type { CoordinatorMode } from './mode'
 
 /**
  * Evolve: a failure that repeats across tasks is a defect of the factory, so the coordinator files it as an
- * issue for the factory and later measures whether it stopped (ADR 0011, section 5). This module decides
+ * issue for the factory and later measures whether it stopped. This module decides
  * and reads nothing: `evolve-facts.ts` reads, `evolve-apply.ts` writes.
  */
 
@@ -197,7 +197,7 @@ export function issueForSignature(g: SignatureGroup): { title: string; body: str
   const more = g.events.length - shown.length
   const signature = redactSecrets(g.signature)
   const body = [
-    '**Area:** coordinator (ADR 0011, Evolve)',
+    '**Area:** coordinator (Evolve)',
     '',
     `The same failure ended ${g.tasks} tasks in the last ${EVOLVE.windowDays} days. Its signature, the reason with numbers, commit ids, paths and URLs replaced:`,
     '',

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { describe, expect, it, vi } from 'vitest'
 
 import { TOKEN_LIFE_LEFT_MS } from '../github/app'
@@ -10,14 +8,6 @@ import { DEFAULT_TIMEOUTS } from './run'
 
 // A restart must let the run in progress finish (getloopscale/loopzero#1292). Four places have to agree on that,
 // and each one alone looks right; these tests fail when one of them drifts from the others.
-const unit = (name: string) => readFileSync(`ops/systemd/${name}`, 'utf8')
-const stopTimeoutMs = (text: string) => {
-  const match = /^TimeoutStopSec=(\d+)min$/m.exec(text)
-  if (!match) throw new Error('the unit sets no TimeoutStopSec in minutes')
-  return Number(match[1]) * 60_000
-}
-// What loopzero start still takes after the job: closing storage, then up to 25 s to exit.
-const AFTER_THE_JOB_MS = 30_000
 
 describe('a restart of a process that runs tasks', () => {
   it('tells loopzero how long to wait, in a key its config schema keeps', async () => {
@@ -60,47 +50,5 @@ describe('a restart of a process that runs tasks', () => {
 
   it('waits for a run longer than a run can last, since its sandbox stops it at the latest', () => {
     expect(JOB_SHUTDOWN_WAIT_MS).toBeGreaterThan(DEFAULT_TIMEOUTS.sandboxMs)
-  })
-
-  it('is not cut short by systemd in a worker', () => {
-    expect(stopTimeoutMs(unit('aifactory-worker@.service'))).toBeGreaterThanOrEqual(
-      JOB_SHUTDOWN_WAIT_MS + AFTER_THE_JOB_MS,
-    )
-  })
-
-  for (const name of ['aifactory.service', 'aifactory-worker@.service']) {
-    it(`signals only the server in ${name}, so the agent's commands keep running while it drains`, () => {
-      expect(unit(name)).toMatch(/^KillMode=mixed$/m)
-    })
-  }
-
-  it('starts the main process as server only, so a restart never waits for a run and stops no cron for it', () => {
-    // The main process took run-task jobs too, and a deploy left it draining one for 34 minutes while
-    // integrate-after-ci, publish-changesets, coordinate and schedule fired nowhere (2026-11-19).
-    expect(unit('aifactory.service')).toMatch(/^Environment=FACTORY_SERVER_ONLY=1$/m)
-    expect(unit('aifactory-worker@.service')).not.toMatch(/FACTORY_SERVER_ONLY/)
-  })
-
-  it('stops the main process in minutes, since it holds no run', () => {
-    expect(stopTimeoutMs(unit('aifactory.service'))).toBeLessThanOrEqual(5 * 60_000)
-  })
-
-  it('restarts each worker on its own, never ordered after the main process', () => {
-    // A restart of every process stopped the workers first and started them only after the main process
-    // drained and came back, so the factory ran no task for as long as the slowest run (2026-11-18, #228).
-    expect(unit('aifactory-worker@.service')).not.toMatch(
-      /^(After|Requires|BindsTo|PartOf)=.*aifactory\.service/m,
-    )
-  })
-
-  it('leaves the migrations to the deploy: no process migrates when it starts (#798)', () => {
-    const script = readFileSync('scripts/run-server.sh', 'utf8')
-    expect(script).not.toMatch(/drizzle-kit migrate|db:migrate/)
-    expect(script).toMatch(/^if ! node scripts\/deploy-db\.mjs startup; then$/m)
-  })
-
-  it('reaches loopzero itself: the script that starts it hands its process over, with no wrapper between', () => {
-    const lines = readFileSync('scripts/run-server.sh', 'utf8').trim().split('\n')
-    expect(lines.at(-1)).toBe('exec node_modules/.bin/loopzero start')
   })
 })

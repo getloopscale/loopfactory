@@ -9,7 +9,7 @@ export function botAuthor(env: NodeJS.ProcessEnv): { name: string; email: string
   const id = env.GITHUB_APP_BOT_USER_ID
   if (!id) {
     throw new Error(
-      `GITHUB_APP_BOT_USER_ID is not set: it is the id of the user ${slug}[bot], which scripts/github-app-setup.mjs writes`,
+      `GITHUB_APP_BOT_USER_ID is not set: it is the id of the user ${slug}[bot], as https://api.github.com/users/${slug}%5Bbot%5D reports it`,
     )
   }
   if (!/^\d+$/.test(id)) {

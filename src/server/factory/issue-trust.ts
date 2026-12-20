@@ -36,7 +36,7 @@ export type IssueTrustFacts = {
 
 /**
  * The GitHub user id of the factory's own App (`<slug>[bot]`), from `GITHUB_APP_BOT_USER_ID`, which
- * `scripts/github-app-setup.mjs` writes. Undefined when it is not set or not a number, so nothing is trusted for it.
+ * `.env.local` sets. Undefined when it is not set or not a number, so nothing is trusted for it.
  */
 export function appBotUserId(env: NodeJS.ProcessEnv = process.env): number | undefined {
   const id = env.GITHUB_APP_BOT_USER_ID

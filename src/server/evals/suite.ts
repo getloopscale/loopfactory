@@ -423,7 +423,7 @@ export type RecordedCheck = DeployCheck & {
 }
 
 /**
- * The check with the record of passes around it (docs/adr/0008). A fingerprint that matches a recorded pass
+ * The check with the record of passes around it. A fingerprint that matches a recorded pass
  * accepts it and runs nothing. Otherwise the check and the readiness judge run, and a pass is recorded only
  * when both completed whole and the fingerprint, taken again, is still the one the run started with.
  * `runJudge` answers the failures of the judge's cases; this is the only place that writes a record.

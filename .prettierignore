@@ -20,6 +20,6 @@ reports
 # writes them.
 templates/knowledge
 
-# Written by `pnpm evals:cases` and a baseline run (docs/adr/0008); versioned, but generated.
+# Written by `pnpm evals:cases` and a baseline run; versioned, but generated.
 evals
 .evals

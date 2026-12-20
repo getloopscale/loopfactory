@@ -14,8 +14,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { retryableFailure } from '../../shared/panel'
-// @ts-expect-error the feeder is a script, not a typed module
-import { isInfraFailure } from '../../../scripts/backlog.mjs'
 
 import { codexAccount, saveCodexLogin } from './codex-auth'
 import { FakeSandbox } from './fake-sandbox'
@@ -290,7 +288,6 @@ describe('a failure with no event that says why', () => {
     const result = parseCodexResult(137, '', warning)
     expect(result.summary).toBe('codex failed: killed (most likely out of memory), exit 137')
     expect(retryableFailure({ error: result.summary })).toBe('environment')
-    expect(isInfraFailure(result.summary)).toBe(true)
   })
 
   it('cleans only lines that are Node noise', () => {

@@ -1,5 +1,5 @@
 /**
- * Posts an OTLP JSON payload to Looptrace. Only the `export-trace` job calls it (`import-boundary.test.ts`):
+ * Posts an OTLP JSON payload to Looptrace. Only the `export-trace` job calls it:
  * a run never waits for the export. The endpoint is the complete traces URL, `/v1/traces` included.
  */
 

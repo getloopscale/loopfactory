@@ -94,7 +94,7 @@ describe('the setup report', () => {
     const report = await setupReport({ env: full, github: undefined, enabledRepositories: 1 })
     expect(report.ready).toBe(false)
     expect(item(report, 'github')).toMatchObject({ status: 'missing' })
-    expect(item(report, 'github').detail).toContain('github-app-setup')
+    expect(item(report, 'github').detail).toContain('Register a GitHub App')
     expect(report.items.some((i) => i.id === 'webhook')).toBe(false)
   })
 

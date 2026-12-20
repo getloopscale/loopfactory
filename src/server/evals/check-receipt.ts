@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { AGENT_CONFIGURATION } from './cases'
 
 /**
- * A recorded pass of the deploy check (docs/adr/0008): what a check that measured the whole quick set, and the
+ * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
  * readiness judge, leaves behind so the next deploy of the same agent configuration runs no case again.
  *
  * The records live in the git common directory, which no working tree holds: a worktree and the main checkout

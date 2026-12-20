@@ -1,7 +1,7 @@
 import type { Journey } from '../../dogfood/journeys'
 
 /**
- * What the dogfooding agents are told (ADR 0015). They use the factory the way its owner does, through the
+ * What the dogfooding agents are told. They use the factory the way its owner does, through the
  * staging panel and GitHub, and never read its code: a finding says what a user did and saw.
  */
 

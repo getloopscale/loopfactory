@@ -1,5 +1,5 @@
 /**
- * What dogfooding does with a release, a journey and a finding (ADR 0015). Pure: `facts.ts` reads what these
+ * What dogfooding does with a release, a journey and a finding. Pure: `facts.ts` reads what these
  * functions decide over, and `apply.ts` does what they say.
  */
 import type { CoordinatorMode } from '../coordinator/mode'
