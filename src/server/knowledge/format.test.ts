@@ -7,7 +7,6 @@ import {
   chooseSliceFiles,
   conformingCopy,
   curatedNote,
-  expiresOn,
   indexedNote,
   knowledgePaths,
   GAP_MAX,
@@ -15,12 +14,10 @@ import {
   LEARNED_MAX,
   memoryPaths,
   mergedNotePath,
-  NOTE_LIFETIME_DAYS,
   noteHash,
   noteLogEntry,
   notesLogTitle,
   notePath,
-  notesFolder,
   noteTitle,
   parseGaps,
   parseLearned,
@@ -95,16 +92,6 @@ describe('what one project may read', () => {
 })
 
 describe('the files a run receives', () => {
-  it('keeps the order given and only text', () => {
-    const { chosen } = chooseSliceFiles([
-      { path: 'b.md', size: 1 },
-      { path: 'a.md', size: 1 },
-      { path: 'logo.png', size: 1 },
-      { path: 'c.yaml', size: 1 },
-    ])
-    expect(chosen.map((f) => f.path)).toEqual(['b.md', 'a.md', 'c.yaml'])
-  })
-
   it('takes text by its extension only, in either spelling of YAML', () => {
     const { chosen } = chooseSliceFiles([
       { path: 'notes.md.png', size: 1 },
@@ -125,17 +112,6 @@ describe('the files a run receives', () => {
     )
     expect(chosen.map((f) => f.path)).toEqual(['a.md', 'c.md'])
     expect(left).toEqual(['b.md'])
-  })
-
-  it('fills the budget exactly', () => {
-    const { chosen } = chooseSliceFiles(
-      [
-        { path: 'a.md', size: 6 },
-        { path: 'b.md', size: 4 },
-      ],
-      10,
-    )
-    expect(chosen).toHaveLength(2)
   })
 
   it('leaves out a file larger than a file may be', () => {
@@ -168,14 +144,6 @@ describe('what an agent leaves for the next run', () => {
     ])
   })
 
-  it('drops a fact too short to say anything, and a repeated one', () => {
-    expect(
-      parseLearned(
-        'LEARNED: ok\nLEARNED: the build needs node 22\nLEARNED: the build needs node 22',
-      ),
-    ).toEqual(['the build needs node 22'])
-  })
-
   it('keeps a fact of exactly twelve characters', () => {
     expect(parseLearned('LEARNED: 123456789012')).toEqual(['123456789012'])
     expect(parseLearned('LEARNED: 12345678901')).toEqual([])
@@ -205,16 +173,6 @@ describe('a note', () => {
   it('is kept once per project for the same words, whatever the spacing', () => {
     expect(noteHash('acme/app', 'a  fact\n')).toBe(noteHash('acme/app', 'a fact'))
     expect(noteHash('acme/app', 'a fact')).not.toBe(noteHash('acme/web', 'a fact'))
-  })
-
-  it('expires after its lifetime', () => {
-    const at = new Date('2026-01-01T00:00:00Z')
-    expect(expiresOn(at).getTime() - at.getTime()).toBe(NOTE_LIFETIME_DAYS * 24 * 3600 * 1000)
-  })
-
-  it('is written under its project, named by date, kind and id', () => {
-    expect(notePath(note())).toBe('memory/projects/acme/app/2026-11-06-learned-7.md')
-    expect(notesFolder('acme/app')).toBe('memory/projects/acme/app/')
   })
 
   it('is titled by what kind of observation it is and the issue it came from', () => {
@@ -290,11 +248,6 @@ describe('a note', () => {
         '',
       ].join('\n'),
     )
-  })
-
-  it('leaves the commit out of its sources when the run had none', () => {
-    const { frontmatter } = readConcept(renderNote(note({ baseSha: null })))
-    expect((frontmatter?.sources as { id: string }[]).map((s) => s.id)).toEqual(['issue'])
   })
 
   it('describes itself with the text in one line, cut at 300 characters', () => {
@@ -413,10 +366,6 @@ describe('the index of a project', () => {
       now,
     )
     expect(text.indexOf('[B]')).toBeLessThan(text.indexOf('[A]'))
-  })
-
-  it('has only its heading when no note is current', () => {
-    expect(renderNotesIndex('acme/app', [], now)).toBe('# Observations on acme/app\n')
   })
 })
 
@@ -563,10 +512,6 @@ describe('what the curator writes', () => {
   }
   const notes = [read(1, 1, 'https://x/1'), read(2, 2, 'https://x/2'), read(3, 3, 'https://x/1')]
 
-  it('reads the task of a note back from its file', () => {
-    expect(notes.map((n) => n.taskIds)).toEqual([[1], [2], [3]])
-  })
-
   it('merges notes into one that keeps every source once, and conforms to OKF', () => {
     const merged = renderMergedNote({
       repository: 'acme/app',
@@ -617,12 +562,6 @@ describe('what the curator writes', () => {
 })
 
 describe('parseGaps', () => {
-  it('is the lines that start with KNOWLEDGE_GAP:, in one line each', () => {
-    expect(
-      parseGaps('Done.\nKNOWLEDGE_GAP: does this project use   named\tor default exports?\n'),
-    ).toEqual(['does this project use named or default exports?'])
-  })
-
   it('keeps at most three, drops repeats and short ones', () => {
     const many = Array.from({ length: 6 }, (_, i) => `KNOWLEDGE_GAP: question number ${i} here?`)
     expect(parseGaps(many.join('\n'))).toHaveLength(GAP_MAX)

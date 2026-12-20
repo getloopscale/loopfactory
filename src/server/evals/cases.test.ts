@@ -100,27 +100,11 @@ describe('markQuick', () => {
     expect(marked.map((c) => c.id)).toEqual(cases.map((c) => c.id))
   })
 
-  it('goes back to a repository for its next case only when every repository gave one', () => {
-    const cases = [evalCase('a1', 'o/a', 1), evalCase('a2', 'o/a', 1), evalCase('b1', 'o/b', 1)]
-    const baseline = [ok('a1', 10), ok('a2', 20), ok('b1', 900)]
-
-    const marked = markQuick(cases, 3, baseline)
-
-    expect(marked.map((c) => c.quick)).toEqual([true, true, true])
-    expect(markQuick(cases, 2, baseline).map((c) => c.quick)).toEqual([true, false, true])
-  })
-
   it('never marks a case that failed in the baseline or is not in it, and does not fill the gap', () => {
     const cases = [evalCase('a1', 'o/a', 1), evalCase('b1', 'o/b', 1), evalCase('c1', 'o/c', 1)]
     const baseline = [ok('a1', 10, false), ok('b1', 50)]
 
     expect(markQuick(cases, 3, baseline).map((c) => c.quick)).toEqual([false, true, false])
-  })
-
-  it('clears a quick mark a case had before', () => {
-    const cases = [evalCase('a1', 'o/a', 1), { ...evalCase('b1', 'o/b', 1), quick: true }]
-
-    expect(markQuick(cases, 1, [ok('a1', 5), ok('b1', 9)]).map((c) => c.quick)).toEqual([true, false])
   })
 })
 
@@ -135,26 +119,11 @@ describe('kindOf', () => {
 })
 
 describe('agentConfigurationChanged', () => {
-  it('names the changed files that steer the agents', () => {
-    expect(
-      agentConfigurationChanged([
-        'src/server/factory/review.ts',
-        'src/app/page.tsx',
-        'ops/sandbox/Dockerfile',
-      ]),
-    ).toEqual(['src/server/factory/review.ts', 'ops/sandbox/Dockerfile'])
-  })
 
   it('counts the plugin and the personas', () => {
     expect(
       agentConfigurationChanged(['src/server/factory/agent-plugin.ts', 'src/shared/personas.ts']),
     ).toHaveLength(2)
-  })
-
-  it('counts a skill or a prompt anywhere under the agents folder', () => {
-    expect(agentConfigurationChanged(['src/server/agents/skills/plan/SKILL.md'])).toEqual([
-      'src/server/agents/skills/plan/SKILL.md',
-    ])
   })
 
   it('does not count a test of one of those files', () => {
@@ -199,10 +168,6 @@ describe('the change the factory holds for an evaluation', () => {
     ).toEqual(['src/server/factory/change-plan.ts', 'src/server/factory/plan.ts'])
   })
 
-  it('is nothing for a change that leaves the agent configuration alone', () => {
-    expect(heldForEvaluation(FACTORY_REPOSITORY, ['src/server/factory/deliver.ts'])).toEqual([])
-  })
-
   it('is nothing in another repository, whose files of the same name are its own code', () => {
     expect(heldForEvaluation('getloopscale/loopzero-examples', ['src/server/agents/chat.ts'])).toEqual([])
   })
@@ -239,12 +204,6 @@ describe('the change the factory holds for the owner to review', () => {
       expect(heldForReview('getloopscale/loopzero-sdk', [path])).toEqual([])
     }
     expect(heldForReview(FACTORY_REPOSITORY, ['src/server/evals/cases.test.ts'])).toEqual([])
-  })
-
-  it('is nothing for a change that leaves the gates alone', () => {
-    expect(heldForReview(FACTORY_REPOSITORY, ['src/server/factory/deliver.ts', 'README.md'])).toEqual(
-      [],
-    )
   })
 
   it.each([

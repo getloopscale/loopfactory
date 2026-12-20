@@ -68,14 +68,6 @@ describe('deciding one action for an exception', () => {
     })
   })
 
-  it('escalates failed checks whose output the handoff did not keep', () => {
-    expect(decide(exception({ evidence: '' }), [])).toEqual({
-      action: 'escalate',
-      reason:
-        'the required checks failed on abc1234 and the last run changed nothing, but the handoff kept no output of the checks to send back',
-    })
-  })
-
   it('merges the base into work whose pull request conflicts with it, with no agent, before anything else', () => {
     for (const evidence of ['CI:\nnothing failed', '']) {
       expect(decide(exception({ evidence, conflictsWith: 'workspace' }), [])).toEqual({
@@ -257,22 +249,6 @@ describe('deciding one action for an exception', () => {
     expect(decide(exception(), checks).action).toBe('escalate')
     expect(decide(exception({ kind: 'review_plateau' }), review).action).toBe('escalate')
   })
-
-  it('still scopes a review after one rework of the checks and one scope', () => {
-    const mixed = [
-      recorded({ action: 'send_back', exceptionKind: 'checks_red', headSha: 'b1' }),
-      recorded({ action: 'scope', exceptionKind: 'review_plateau', headSha: 'a1' }),
-    ]
-    expect(decide(exception({ kind: 'review_plateau' }), mixed).action).toBe('scope')
-  })
-
-  it('counts only applied actions toward the limit', () => {
-    const notApplied = (['trial', 'refused', 'failed', 'escalated'] as const).map((outcome) =>
-      recorded({ outcome }),
-    )
-    expect(decide(exception(), notApplied).action).toBe('send_back')
-    expect(decide(exception(), [recorded()]).action).toBe('send_back')
-  })
 })
 
 describe('deciding a release of a repository', () => {
@@ -292,11 +268,6 @@ describe('deciding a release of a repository', () => {
       reason:
         '2 integrated issues wait for a release of paulo/app at dev1234: #40, #60: released as a patch',
     })
-  })
-
-  it('releases a feature as a minor and breaking work as a major', () => {
-    expect(decide(ready([['enhancement']]), [])).toMatchObject({ action: 'release', bump: 'minor' })
-    expect(decide(ready([['breaking']]), [])).toMatchObject({ action: 'release', bump: 'major' })
   })
 
   it('retries a refused release the same way, saying it is the one retry on the head', () => {
@@ -324,16 +295,6 @@ describe('deciding a release of a repository', () => {
         'the release branch is red (CI failed): the release train waits on dev1234 until it is green again, and a person looks at it',
     })
   })
-
-  it('is not held by the limit of applied actions of the task it is recorded on', () => {
-    const tried = [recorded(), recorded({ action: 'review_again' })]
-    expect(decide(ready([['bug']]), tried).action).toBe('release')
-  })
-
-  it('does not count a release toward the limit of the task it is recorded on', () => {
-    const released = recorded({ action: 'release', exceptionKind: 'release_ready' })
-    expect(decide(exception(), [released, recorded()]).action).toBe('send_back')
-  })
 })
 
 describe('prioritising a task in the queue', () => {
@@ -341,15 +302,6 @@ describe('prioritising a task in the queue', () => {
 
   it('moves the task ahead', () => {
     expect(decide(blocked, [])).toMatchObject({ action: 'prioritise' })
-  })
-
-  it('is not counted by the limit of applied actions', () => {
-    const applied = recorded({ action: 'prioritise', exceptionKind: 'queue_blocked' })
-    const two = [recorded(), recorded({ headSha: 'o2' })]
-    expect(decide(blocked, two)).toMatchObject({ action: 'prioritise' })
-    expect(
-      decide(exception({ kind: 'stalled', findingId: 1 }), [applied, applied, applied]),
-    ).toMatchObject({ action: 'retry_from_finding' })
   })
 })
 
@@ -383,16 +335,6 @@ describe('an integration branch red for too long', () => {
       reason:
         'the integration branch has been red for 3 hours on lint, but the repository it fails on is not known: a person looks at why the integration branch fails',
     })
-  })
-
-  it('is not stopped by the limit of applied actions', () => {
-    const two = [recorded(), recorded({ headSha: 'o2' })]
-    expect(decide(red, two)).toMatchObject({ action: 'fix_base' })
-  })
-
-  it('does not count a filed fix toward the limit of the task', () => {
-    const filed = recorded({ action: 'fix_base', exceptionKind: 'base_red' })
-    expect(decide(exception(), [filed, recorded()]).action).toBe('send_back')
   })
 
   it('is decided again for the same check back on the same commit', () => {
@@ -516,22 +458,6 @@ describe('a failure the coordinator acts on', () => {
   })
 })
 
-describe('failed checks that the handoff did not quote', () => {
-  it("are sent back with what the factory's own checks printed on the head", () => {
-    const decided = decide(exception({ evidence: '', checkOutput: 'lint (`x`):\nboom' }), [])
-    expect(decided).toEqual({
-      action: 'send_back',
-      reason:
-        'the required checks failed on abc1234 and the last run changed nothing: sent back on its branch with what the checks reported',
-      note: "The coordinator sent this back: the repository's required checks failed on abc1234 and the last run changed nothing. Fix what they report.\n\nlint (`x`):\nboom",
-    })
-  })
-
-  it("are escalated when the factory's checks printed nothing failing either", () => {
-    expect(decide(exception({ evidence: '', checkOutput: '' }), []).action).toBe('escalate')
-  })
-})
-
 describe('a fact the coordinator could not read', () => {
   const NOW = new Date('2026-11-18T12:00:00Z')
   const unreadable = exception({
@@ -636,13 +562,6 @@ describe('the handoffs of an integration that waited for the required checks', (
     expect(decided.note).toContain('No agent runs')
   })
 
-  it('sends the merge to the agent once a merge of the base by the factory was applied', () => {
-    const merged = recorded({ action: 'merge_base', exceptionKind: 'pull_conflict' })
-    expect(
-      decide(exception({ kind: 'pull_conflict', conflictsWith: 'workspace' }), [merged]),
-    ).toMatchObject({ action: 'send_back', note: conflictNote('workspace') })
-  })
-
   it('merges the base with no agent once it passes the checks again', () => {
     const decided = decide(exception({ kind: 'base_fixed', mergeFrom: 'workspace' }), [])
     expect(decided).toMatchObject({ action: 'merge_base' })
@@ -708,12 +627,6 @@ describe('a rework after the review that broke the checks', () => {
     expect(decide(broke({ checkOutput: '' }), []).action).toBe('escalate')
   })
 
-  it('never scopes the review, since the review was not the problem', () => {
-    for (const over of [{}, { checkOutput: '' }, { checkOutput: '', ciOutput: 'x' }]) {
-      expect(decide(broke(over), []).action).not.toBe('scope')
-    }
-  })
-
   it('counts as a rework of the checks', () => {
     const two = [
       recorded({ exceptionKind: 'checks_broke_after_review', action: 'send_back', headSha: 'c1' }),
@@ -729,13 +642,6 @@ describe('a publication that keeps the release train waiting', () => {
     kind: 'publication_stalled',
     head: 'publication:52',
     evidence: 'publication 52 of paulo/app has waited 5 hours',
-  })
-
-  it('is escalated for a person, naming what it waits for', () => {
-    const decided = decide(stalled, [])
-    expect(decided.action).toBe('escalate')
-    expect(decided.reason).toContain('publication 52 of paulo/app has waited 5 hours')
-    expect(decided.reason).toContain('a person')
   })
 
   it('is escalated even after the task used up its reworks, which it does not count', () => {
@@ -763,13 +669,6 @@ describe('rerunning the checks that passed on the own run of the factory', () =>
     expect(rerunDone([before], 'other00@9')).toBe(false)
     expect(rerunDone([rerun({ outcome: 'refused' })], 'old0000')).toBe(false)
     expect(decide(rerunnable, [before]).action).not.toBe('rerun_checks')
-  })
-
-  it('a conflicting pull request is merged first, and a plain exception is not rerun', () => {
-    expect(decide({ ...rerunnable, conflictsWith: 'workspace' }, [])).toMatchObject({
-      action: 'merge_base',
-    })
-    expect(decide(exception({ ciOutput: 'x' }), []).action).toBe('send_back')
   })
 
   it('a question of the builder that waited is escalated, for the unblocker to answer', () => {

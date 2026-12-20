@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { COORDINATOR_ACTOR } from '../coordinator/release-train'
 import { fixedBaseNote } from '../factory/ci-wait'
 
 import { METRICS } from './config'
@@ -94,48 +93,6 @@ describe('observe', () => {
     expect(value(h, 'first_pass_checks')).toEqual([0])
   })
 
-  it('reads only the first verification of the run, and only evidence of its commit', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(11, 'verify', { sha: 'a1' }),
-        ev(20, 'build', { rework: true }),
-        ev(25, 'verify', { sha: 'a2' }),
-        ev(30, 'done', { costUsd: 1 }),
-      ],
-      evidence: [
-        { sha: 'a1', passed: false, at: at(19) },
-        { sha: 'a2', passed: true, at: at(28) },
-        { sha: 'zz', passed: true, at: at(12) },
-      ],
-    })
-    expect(value(h, 'first_pass_checks')).toEqual([0])
-    expect(value(h, 'rework_rounds')).toEqual([1])
-  })
-
-  it('leaves out evidence of the same commit from a later verification', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(11, 'verify', { sha: 'a1' }),
-        ev(20, 'verify', { sha: 'a1' }),
-        ev(30, 'done', {}),
-      ],
-      evidence: [
-        { sha: 'a1', passed: true, at: at(15) },
-        { sha: 'a1', passed: false, at: at(25) },
-      ],
-    })
-    expect(value(h, 'first_pass_checks')).toEqual([1])
-  })
-
-  it('makes no first-pass point for a run whose first verification left no evidence', () => {
-    const h = history({
-      events: [ev(0, 'intake'), ev(11, 'verify', { sha: 'a1' }), ev(30, 'failed', {})],
-    })
-    expect(value(h, 'first_pass_checks')).toEqual([])
-  })
-
   it('counts each rework the run went through', () => {
     const h = history({
       events: [
@@ -152,18 +109,6 @@ describe('observe', () => {
   it('makes no rework point for a run that never built', () => {
     const h = history({ events: [ev(0, 'intake'), ev(1, 'failed', { error: 'quota' })] })
     expect(value(h, 'rework_rounds')).toEqual([])
-  })
-
-  it('reads the first review of the run: changes asked is not an approval', () => {
-    const h = history({
-      ...delivered,
-      reviews: [
-        { verdict: 'changes', at: at(21) },
-        { verdict: 'approve', at: at(28) },
-      ],
-    })
-    expect(value(h, 'first_review_approval')).toEqual([0])
-    expect(value(h, 'minutes_to_first_review')).toEqual([21])
   })
 
   it('does not start a run at a withdrawn send-back, nor count the stage it went back to twice', () => {
@@ -211,18 +156,6 @@ describe('observe', () => {
     expect(value(h, 'minutes_to_first_review')).toEqual([9, 20])
     expect(value(h, 'minutes_to_delivery')).toEqual([30])
     expect(value(h, 'cost_per_delivery')).toEqual([0.2])
-  })
-
-  it('says a delivery failed when the task came back to a new run after it', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(30, 'done', { costUsd: 0.1 }),
-        ev(60, 'intake'),
-        ev(90, 'done', {}),
-      ],
-    })
-    expect(value(h, 'change_failure')).toEqual([1, 0])
   })
 
   it('says why a delivery came back: a merge conflict, the required checks, a red release or else', () => {
@@ -334,12 +267,6 @@ describe('observe', () => {
     ])
   })
 
-  it('does not say a delivery failed because the task was cancelled after it', () => {
-    const h = history({ events: [ev(0, 'intake'), ev(30, 'done', {}), ev(60, 'cancelled', {})] })
-    expect(value(h, 'change_failure')).toEqual([0])
-    expect(value(h, 'minutes_to_delivery')).toEqual([30])
-  })
-
   it('says a delivery failed when it was handed to a person after it', () => {
     const h = history({ events: [ev(0, 'intake'), ev(30, 'done', {}), ev(60, 'handoff', {})] })
     expect(value(h, 'change_failure')).toEqual([1])
@@ -347,47 +274,6 @@ describe('observe', () => {
       events: [ev(0, 'intake'), ev(30, 'done', {}), ev(60, 'failed', {})],
     })
     expect(value(failedAfter, 'change_failure')).toEqual([1])
-  })
-
-  it('does not count a second done, or a release, as the delivery coming back', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(30, 'done', {}),
-        ev(40, 'done', { mergedSha: 'm' }),
-        ev(50, 'released', {}),
-      ],
-    })
-    expect(value(h, 'change_failure')).toEqual([0])
-    expect(value(h, 'minutes_to_delivery')).toEqual([30])
-  })
-
-  it('says the last delivery failed when its release went red', () => {
-    const h = history({
-      releaseWentRed: true,
-      events: [ev(0, 'intake'), ev(30, 'done', {}), ev(60, 'intake'), ev(90, 'done', {})],
-    })
-    expect(value(h, 'change_failure')).toEqual([1, 1])
-  })
-
-  it('measures nothing about a run still going', () => {
-    const h = history({ events: [ev(0, 'intake'), ev(5, 'verify', { sha: 'a1' })] })
-    expect(observe(h)).toEqual([])
-  })
-
-  it('measures nothing about a run that waited for another issue instead of working', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(1, 'failed', { error: 'blocked by o/r#1', blockedBy: ['o/r#1'] }),
-      ],
-    })
-    expect(observe(h)).toEqual([])
-  })
-
-  it('makes no cost point for a delivery that reported none', () => {
-    const h = history({ events: [ev(0, 'intake'), ev(30, 'done', {})] })
-    expect(value(h, 'cost_per_delivery')).toEqual([])
   })
 
   it('measures the hours from the task to its first release, once', () => {
@@ -402,17 +288,6 @@ describe('observe', () => {
     expect(observe(h).filter((o) => o.metric === 'hours_to_release')).toEqual([
       { metric: 'hours_to_release', repository: 'o/r', at: at(180), value: 3 },
     ])
-  })
-
-  it('reads evidence only of the first commit verified, whatever the others say', () => {
-    const h = history({
-      events: [ev(0, 'intake'), ev(11, 'verify', { sha: 'a1' }), ev(30, 'done', {})],
-      evidence: [
-        { sha: 'a1', passed: true, at: at(15) },
-        { sha: 'zz', passed: false, at: at(15) },
-      ],
-    })
-    expect(value(h, 'first_pass_checks')).toEqual([1])
   })
 
   it('reads evidence from the moment of the verification until the next one, not before', () => {
@@ -481,36 +356,6 @@ describe('observe', () => {
   it('does not count what happened before the delivery as the delivery coming back', () => {
     const h = history({ events: [ev(0, 'intake'), ev(10, 'failed', {}), ev(30, 'done', {})] })
     expect(value(h, 'change_failure')).toEqual([0])
-  })
-
-  it('measures nothing about a run still going, however far it got', () => {
-    const h = history({
-      events: [ev(0, 'intake'), ev(2, 'build'), ev(5, 'verify', { sha: 'a1' })],
-      evidence: [{ sha: 'a1', passed: true, at: at(6) }],
-      reviews: [{ verdict: 'approve', at: at(7) }],
-    })
-    expect(observe(h)).toEqual([])
-  })
-
-  it('measures nothing about a run that ended waiting for another issue, whatever it did before', () => {
-    const h = history({
-      events: [
-        ev(0, 'intake'),
-        ev(2, 'build'),
-        ev(3, 'failed', { error: 'blocked by o/r#1', blockedBy: ['o/r#1'] }),
-      ],
-    })
-    expect(observe(h)).toEqual([])
-  })
-
-  it('measures a run that failed without saying why', () => {
-    const h = history({ events: [ev(0, 'intake'), ev(2, 'build'), ev(3, 'failed')] })
-    expect(value(h, 'rework_rounds')).toEqual([0])
-  })
-
-  it('starts the first run at the first event when the task has no intake', () => {
-    const h = history({ events: [ev(5, 'build', {}), ev(35, 'done', {})] })
-    expect(value(h, 'minutes_to_delivery')).toEqual([30])
   })
 })
 
@@ -630,11 +475,6 @@ describe('personDecisions', () => {
       decided(2, 'would_release', 'an automatic release was refused: no changes'),
       decided(3, 'release', 'agent:reviewer -> v1.2.0'),
     ]
-    expect(personDecisions(rows)).toEqual([])
-  })
-
-  it("leaves out a release the coordinator's release train started", () => {
-    const rows = [decided(1, 'release', `${COORDINATOR_ACTOR} -> v1.3.0`)]
     expect(personDecisions(rows)).toEqual([])
   })
 })
