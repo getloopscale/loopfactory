@@ -59,8 +59,9 @@ export default function Page() {
   if (board.data) last.current = board.data
   const view = board.data ?? last.current
   return (
-    // The board takes the height of the window, and each column scrolls by itself: the page never does.
-    <div data-layout="board" className="flex h-[calc(100vh-8.75rem)] min-h-80 flex-col">
+    // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
+    // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
+    <div data-layout="board" className="flex h-full min-h-0 flex-col">
       <PageHeader
         title={t.requests.title}
         lede={t.requests.lede}

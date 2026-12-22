@@ -128,8 +128,12 @@ describe('the business board', () => {
     expect(row.parentElement!.className).toContain('overflow-x-auto')
     for (const region of regions)
       expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
+    // It takes the height its frame gives and nothing more, so a short window never makes the page scroll.
     const page = row.closest('[data-layout="board"]')!
-    expect(page.className).toContain('h-[calc(100vh-8.75rem)]')
+    expect(page.className.split(' ')).toEqual(
+      expect.arrayContaining(['h-full', 'min-h-0', 'flex-col']),
+    )
+    expect(page.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
   })
 
   it('shows the older live requests when asked, and only the recent ones again', async () => {
