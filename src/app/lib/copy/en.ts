@@ -1,5 +1,6 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
+import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   layout: {
@@ -2329,11 +2330,11 @@ export const en = {
         'Settled passes of the last 30 days and every pass you labelled. A pass that went badly comes first.',
       noCandidates: 'No pass to label yet.',
       signals: {
-        rework: 'sent back',
+        sent_back: 'sent back',
         error: 'ended with an error',
         review_rounds: 'many review rounds',
         out_of_time: 'ran out of time',
-      } as Record<string, string>,
+      } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
         `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,

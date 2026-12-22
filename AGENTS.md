@@ -400,7 +400,8 @@ reads that file, not a convention.
   A judge's failures file an issue only once it is calibrated against a person (#1235). The owner labels passes with
   the scorer's own judged labels (`scorer_calibration_label`, one per pass and scorer, with who and when), from
   candidates that put the passes that went badly first (`signalsOf`: sent back, which `sentBackRuns` reads from the
-  `request_changes` intake events, never from the attempt; an error; many review rounds; out of time), every labelled
+  `request_changes` intake events not withdrawn (`isSendBack`), on the last pass of each role a scorer judges, never
+  from the attempt; an error; many review rounds; out of time), every labelled
   pass always listed. A calibration run (`scorer_calibration`) copies the labelled set into its entries
   (`scorer_calibration_result`) and pins the judge's model and `instructionsFingerprint`; the cron judges up to
   `CALIBRATION_PER_PASS` entries a pass through the same `askJudge` as a verdict, apart from `PER_PASS`, and records

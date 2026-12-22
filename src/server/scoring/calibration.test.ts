@@ -7,6 +7,7 @@ import {
   labelProblem,
   outOfTime,
   rerunDue,
+  reviewRoundsOf,
   sentBackRuns,
   signalsOf,
   trusted,
@@ -179,8 +180,50 @@ describe('the passes offered for a label (#1235)', () => {
       { runId: 4, taskId: 2, role: 'builder', at: at(0) },
       { runId: 5, taskId: 2, role: 'builder', at: at(10) },
     ]
-    const sent = sentBackRuns(passes, [{ taskId: 1, at: at(10) }])
+    const sent = sentBackRuns(passes, [
+      { taskId: 1, at: at(10), detail: { decision: 'request_changes', note: 'redo' } },
+    ])
     expect([...sent].sort()).toEqual([1, 2])
+  })
+
+  it('gives a send-back to the last pass a scorer may judge, past a conversation or a quota stop', () => {
+    const at = (minutes: number) => new Date(Date.UTC(2026, 11, 22, 10, minutes))
+    const passes = [
+      { runId: 1, taskId: 1, role: 'builder', at: at(0) },
+      // The owner talked to the builder, recorded as a builder pass, then sent the work back.
+      { runId: 2, taskId: 1, role: 'builder', at: at(5), conversation: true },
+      { runId: 3, taskId: 1, role: 'builder', at: at(6), quota: true },
+    ]
+    const back = { taskId: 1, at: at(10), detail: { decision: 'request_changes' } }
+    expect([...sentBackRuns(passes, [back])]).toEqual([1])
+  })
+
+  it('counts only a send-back that stands: neither a withdrawn one nor a retry', () => {
+    const at = (minutes: number) => new Date(Date.UTC(2026, 11, 22, 10, minutes))
+    const passes = [{ runId: 1, taskId: 1, role: 'builder', at: at(0) }]
+    const event = (detail: Record<string, unknown>) => ({ taskId: 1, at: at(10), detail })
+    expect(
+      sentBackRuns(passes, [event({ decision: 'request_changes', withdrawn: true })]).size,
+    ).toBe(0)
+    expect(sentBackRuns(passes, [event({ decision: 'retry' })]).size).toBe(0)
+    expect(
+      sentBackRuns(passes, [event({ decision: 'request_changes', automatic: true })]).size,
+    ).toBe(1)
+  })
+
+  it('counts the review rounds of a task without the conversations and quota stops', () => {
+    const at = new Date(Date.UTC(2026, 11, 22, 10))
+    const rounds = reviewRoundsOf([
+      { runId: 1, taskId: 1, role: 'reviewer', at },
+      { runId: 2, taskId: 1, role: 'reviewer', at, conversation: true },
+      { runId: 3, taskId: 1, role: 'reviewer', at, quota: true },
+      { runId: 4, taskId: 1, role: 'builder', at },
+      { runId: 5, taskId: 2, role: 'reviewer', at },
+    ])
+    expect([...rounds]).toEqual([
+      [1, 1],
+      [2, 1],
+    ])
   })
 
   it('reads an out-of-time failure as the coordinator does', () => {

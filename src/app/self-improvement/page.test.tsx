@@ -4,15 +4,17 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type {
-  CalibrationCandidate,
-  ScorerCalibrationView,
-  ScorerRateView,
-  ScorerVerdictView,
-  SelfImprovementBoard,
+import {
+  CALIBRATION_SIGNALS,
+  type CalibrationCandidate,
+  type ScorerCalibrationView,
+  type ScorerRateView,
+  type ScorerVerdictView,
+  type SelfImprovementBoard,
 } from '../../shared/panel'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 
 import Page from './page'
 
@@ -800,7 +802,7 @@ describe('the calibration of the judges (#1235)', () => {
     attempt: 3,
     ok: false,
     at: new Date().toISOString(),
-    signals: ['rework', 'out_of_time'],
+    signals: ['sent_back', 'out_of_time'],
     labels: [],
   }
 
@@ -906,8 +908,8 @@ describe('the calibration of the judges (#1235)', () => {
     const calls = calibrationPanel(board())
     render(<Page />)
     await open()
-    expect(await screen.findByText(k.signals.out_of_time!)).toBeDefined()
-    expect(screen.getByText(k.signals.rework!)).toBeDefined()
+    expect(await screen.findByText(k.signals.out_of_time)).toBeDefined()
+    expect(screen.getByText(k.signals.sent_back)).toBeDefined()
     const name = c.scorers.efficiency ?? ''
     const select = screen.getByLabelText(k.labelOf(name, 41)) as HTMLSelectElement
     // Only the scorer's judged labels: the one for "cannot tell" is no label to compare a judge with.
@@ -928,6 +930,15 @@ describe('the calibration of the judges (#1235)', () => {
     )
     fireEvent.click(screen.getAllByRole('button', { name: k.showEvidence })[0]!)
     expect(await screen.findByText(/starting/)).toBeDefined()
+  })
+
+  it('names every signal the server sends in both languages', () => {
+    for (const signal of CALIBRATION_SIGNALS) {
+      expect(en.selfImprovement.calibration.signals[signal]).toMatch(/\S/)
+      expect(ptBR.selfImprovement.calibration.signals[signal]).toMatch(/\S/)
+      expect(ptBR.selfImprovement.calibration.signals[signal]).not.toBe(signal)
+      expect(en.selfImprovement.calibration.signals[signal]).not.toBe(signal)
+    }
   })
 
   it('saves the false-pass threshold the owner sets, as a share', async () => {

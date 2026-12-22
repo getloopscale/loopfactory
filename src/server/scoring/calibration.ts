@@ -1,7 +1,7 @@
 import { NO_TIME_LEFT } from '../factory/failure-reasons'
-import { AGENT_OUT_OF_TIME } from '../../shared/panel'
+import { AGENT_OUT_OF_TIME, CALIBRATION_SIGNALS, type CalibrationSignal } from '../../shared/panel'
 
-import { failed, labelOf, type Scorer } from './scorers'
+import { failed, isScoredRole, labelOf, type Scorer } from './scorers'
 
 /**
  * The calibration of a judge (#1235): a person labels passes with the scorer's own labels, the judge reads the same
@@ -162,8 +162,8 @@ export function rerunDue(input: {
 }
 
 /** Why a pass is worth a person's label: it went badly in a way a judge should see. */
-export const CANDIDATE_SIGNALS = ['sent_back', 'error', 'review_rounds', 'out_of_time'] as const
-export type CandidateSignal = (typeof CANDIDATE_SIGNALS)[number]
+export const CANDIDATE_SIGNALS = CALIBRATION_SIGNALS
+export type CandidateSignal = CalibrationSignal
 
 /** A task with this many review passes went through more rounds than the work usually needs. */
 export const MANY_REVIEW_ROUNDS = 3
@@ -188,19 +188,44 @@ export function signalsOf(pass: {
   return CANDIDATE_SIGNALS.filter((signal) => on[signal])
 }
 
+/** A pass of a task as the candidates read it; a conversation or a quota stop is no pass a scorer judges. */
+export type TaskPass = {
+  runId: number
+  taskId: number
+  role: string
+  at: Date
+  conversation?: boolean
+  quota?: boolean
+}
+
+/** Whether a scorer may judge the pass: not an answer to the owner, not a quota stop, of a role it scores. */
+const eligible = (pass: TaskPass) => !pass.conversation && !pass.quota && isScoredRole(pass.role)
+
 /**
- * The passes whose work was sent back: for each recorded send-back (an `intake` event whose decision is
- * `request_changes`, a person's or the factory's), the last pass of each role of its task before it. The attempt
- * number says nothing of it: a send-back may start a run at attempt 1, and a retry of the checks reaches attempt 2.
+ * Whether an `intake` event's detail is a send-back that stands: its decision is `request_changes`, a person's or
+ * the factory's, and it was not withdrawn (`withdrawSendBack` marks the intake `withdrawn`).
+ */
+export function isSendBack(detail: unknown): boolean {
+  const d = (detail ?? {}) as { decision?: unknown; withdrawn?: unknown }
+  return d.decision === 'request_changes' && d.withdrawn !== true
+}
+
+/**
+ * The passes whose work was sent back: for each send-back that stands (`isSendBack`), the last pass a scorer may
+ * judge of each role of its task before it. The attempt number says nothing of it: a send-back may start a run at
+ * attempt 1, and a retry of the checks reaches attempt 2. A conversation recorded before the send-back is skipped,
+ * so it never takes the signal away from the pass that was sent back.
  */
 export function sentBackRuns(
-  passes: readonly { runId: number; taskId: number; role: string; at: Date }[],
-  sendBacks: readonly { taskId: number; at: Date }[],
+  passes: readonly TaskPass[],
+  intakes: readonly { taskId: number; at: Date; detail: unknown }[],
 ): Set<number> {
   const sent = new Set<number>()
-  for (const back of sendBacks) {
-    const last = new Map<string, { runId: number; at: Date }>()
-    for (const pass of passes) {
+  const judged = passes.filter(eligible)
+  for (const back of intakes) {
+    if (!isSendBack(back.detail)) continue
+    const last = new Map<string, TaskPass>()
+    for (const pass of judged) {
       if (pass.taskId !== back.taskId || pass.at > back.at) continue
       const seen = last.get(pass.role)
       if (
@@ -214,6 +239,16 @@ export function sentBackRuns(
     for (const pass of last.values()) sent.add(pass.runId)
   }
   return sent
+}
+
+/** The review passes of each task a scorer may judge: a conversation with the reviewer is no round. */
+export function reviewRoundsOf(passes: readonly TaskPass[]): Map<number, number> {
+  const rounds = new Map<number, number>()
+  for (const pass of passes) {
+    if (pass.role !== 'reviewer' || !eligible(pass)) continue
+    rounds.set(pass.taskId, (rounds.get(pass.taskId) ?? 0) + 1)
+  }
+  return rounds
 }
 
 /** Candidates with signals first, the most signals first, then the newest. */

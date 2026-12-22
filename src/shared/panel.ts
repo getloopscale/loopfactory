@@ -1593,6 +1593,13 @@ export type ScorerCalibrationView = {
   last: CalibrationRunView | null
 }
 
+/**
+ * Why a pass is worth a person's label (#1235): its work was sent back, it ended with an error, its task took many
+ * review rounds, or it ran out of time. The server emits only these, and the panel names each in every language.
+ */
+export const CALIBRATION_SIGNALS = ['sent_back', 'error', 'review_rounds', 'out_of_time'] as const
+export type CalibrationSignal = (typeof CALIBRATION_SIGNALS)[number]
+
 /** A pass a person may label, the ones that went badly first. */
 export type CalibrationCandidate = {
   runId: number
@@ -1603,8 +1610,8 @@ export type CalibrationCandidate = {
   attempt: number
   ok: boolean
   at: string
-  /** Why it is worth a label: `rework`, `error`, `review_rounds`, `out_of_time`. */
-  signals: string[]
+  /** Why it is worth a label, in the order of `CALIBRATION_SIGNALS`. */
+  signals: CalibrationSignal[]
   labels: { scorer: string; label: string; by: string; at: string }[]
 }
 

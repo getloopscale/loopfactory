@@ -266,7 +266,7 @@ function Candidates({ rules, onSaved }: { rules: ScorerRuleView[]; onSaved: () =
                     className="flex items-center gap-1 rounded border border-border px-1.5 text-xs"
                   >
                     <Dot tone="warning" />
-                    {k.signals[signal] ?? signal}
+                    {k.signals[signal]}
                   </span>
                 ))}
               </div>

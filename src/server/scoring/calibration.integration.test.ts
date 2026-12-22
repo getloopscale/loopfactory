@@ -145,6 +145,24 @@ describe('the labels of a person (#1235)', () => {
   })
 })
 
+describe('a label of a pass no scorer judges (#1235)', () => {
+  it('refuses an answer to the owner and a quota stop', async () => {
+    const taskId = await aTask(1)
+    const conversation = await aPass(taskId, { conversation: true })
+    const quota = await aPass(taskId, { quota: true })
+    for (const runId of [conversation, quota]) {
+      const refused = await saveLabel(getDb(), {
+        runId,
+        scorer: 'efficiency',
+        label: 'efficient',
+        by: 'owner',
+      }).catch((error: unknown) => error)
+      expect(refused).toMatchObject({ problem: 'pass' })
+    }
+    expect(await getDb().select().from(scorerCalibrationLabel)).toEqual([])
+  })
+})
+
 describe('the passes offered for a label (#1235)', () => {
   it('puts the passes that went badly first, with what went badly, and keeps a labelled one', async () => {
     const calm = await aPass(await aTask(1))
@@ -208,6 +226,36 @@ describe('the passes offered for a label (#1235)', () => {
     await aPass(taskId, { attempt: 2 })
     const list = await candidates(getDb(), NOW)
     expect(list.map((c) => c.signals)).toEqual([[], []])
+  })
+
+  it('gives a send-back to the pass that was sent back, past a conversation, and not when withdrawn', async () => {
+    const talked = await aTask(1)
+    const worked = await aPass(talked, { at: new Date(NOW.getTime() - 4 * HOUR) })
+    // The owner talked to the builder (a builder pass of the conversation), then sent the work back.
+    await aPass(talked, { conversation: true, at: new Date(NOW.getTime() - 3 * HOUR) })
+    const withdrawn = await aTask(2)
+    const kept = await aPass(withdrawn, { at: new Date(NOW.getTime() - 4 * HOUR) })
+    await getDb()
+      .insert(stageEvent)
+      .values([
+        {
+          taskId: talked,
+          stage: 'intake',
+          detail: { decision: 'request_changes', note: 'redo', decisionId: 1 },
+          at: new Date(NOW.getTime() - 2 * HOUR),
+        },
+        {
+          taskId: withdrawn,
+          stage: 'intake',
+          detail: { decision: 'request_changes', note: 'redo', decisionId: 2, withdrawn: true },
+          at: new Date(NOW.getTime() - 2 * HOUR),
+        },
+      ])
+    const list = await candidates(getDb(), NOW)
+    expect(list.map((c) => [c.runId, c.signals])).toEqual([
+      [worked, ['sent_back']],
+      [kept, []],
+    ])
   })
 
   it('always offers every labelled pass, however many newer passes there are', async () => {

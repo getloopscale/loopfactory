@@ -1,4 +1,4 @@
-import { SANDBOX_TEMPLATE_MISSING } from '../../../shared/panel'
+import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
 import { settingsOff, type DoctorTriedSentences } from '../../../shared/doctor-say'
 
 import type { Copy } from './en'
@@ -2646,11 +2646,11 @@ export const ptBR: Copy = {
         'Passagens concluídas dos últimos 30 dias e todas as que você rotulou. As que deram errado vêm primeiro.',
       noCandidates: 'Nenhuma passagem para rotular ainda.',
       signals: {
-        rework: 'devolvida',
+        sent_back: 'devolvida',
         error: 'terminou com erro',
         review_rounds: 'muitas rodadas de revisão',
         out_of_time: 'ficou sem tempo',
-      } as Record<string, string>,
+      } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
         `${o.role} · ${o.repository}#${o.issue} · tentativa ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Seu rótulo da passagem ${run} para ${scorer}`,

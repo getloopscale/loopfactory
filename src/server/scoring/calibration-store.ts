@@ -17,6 +17,7 @@ import {
   labelProblem,
   outOfTime,
   rerunDue,
+  reviewRoundsOf,
   sentBackRuns,
   signalsOf,
   type CalibrationEntry,
@@ -60,10 +61,16 @@ export async function saveLabel(
   const scorer = scorerOf(input.scorer)
   if (!scorer) throw new LabelRefused('scorer')
   const [run] = await db
-    .select({ role: agentRun.role, taskId: agentRun.taskId })
+    .select({
+      role: agentRun.role,
+      taskId: agentRun.taskId,
+      conversation: agentRun.conversation,
+      quota: agentRun.quota,
+    })
     .from(agentRun)
     .where(eq(agentRun.id, input.runId))
-  if (!run || run.taskId === null) throw new LabelRefused('pass')
+  // Only a pass a scorer judges: an answer to the owner or a quota stop is never offered, so it is never labelled.
+  if (!run || run.taskId === null || run.conversation || run.quota) throw new LabelRefused('pass')
   const problem = labelProblem(scorer, run.role, input.label)
   if (problem) throw new LabelRefused(problem)
   const at = input.now ?? new Date()
@@ -160,6 +167,8 @@ export async function candidates(
           taskId: agentRun.taskId,
           role: agentRun.role,
           at: agentRun.at,
+          conversation: agentRun.conversation,
+          quota: agentRun.quota,
         })
         .from(agentRun)
         .where(inArray(agentRun.taskId, taskIds))
@@ -177,15 +186,13 @@ export async function candidates(
           and(inArray(stageEvent.taskId, taskIds), inArray(stageEvent.stage, ['failed', 'intake'])),
         )
     : []
-  const detailOf = (detail: unknown) => (detail ?? {}) as { error?: unknown; decision?: unknown }
+  const detailOf = (detail: unknown) => (detail ?? {}) as { error?: unknown }
+  const taskPasses = passes.map((p) => ({ ...p, taskId: p.taskId! }))
   const sentBack = sentBackRuns(
-    passes.map((p) => ({ ...p, taskId: p.taskId! })),
-    events.filter((e) => e.stage === 'intake' && detailOf(e.detail).decision === 'request_changes'),
+    taskPasses,
+    events.filter((e) => e.stage === 'intake'),
   )
-  const reviewRounds = new Map<number, number>()
-  for (const p of passes) {
-    if (p.role === 'reviewer') reviewRounds.set(p.taskId!, (reviewRounds.get(p.taskId!) ?? 0) + 1)
-  }
+  const reviewRounds = reviewRoundsOf(taskPasses)
   const timedOut = new Set(
     events
       .filter((e) => {
