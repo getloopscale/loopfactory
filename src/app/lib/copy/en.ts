@@ -1148,6 +1148,22 @@ export const en = {
       partlyReported: (reported: number, runs: number) => `(${reported} of ${runs} reported)`,
       none: 'No agent has run yet.',
     },
+    selfDeploy: {
+      title: 'Production deploys',
+      none: 'No release has been decided over yet.',
+      outcome: {
+        blocked: 'not deployed',
+        waiting: 'waiting for running tasks',
+        trial: 'trial, not deployed',
+        deploying: 'deploying',
+        deployed: 'deployed',
+        rolled_back: 'rolled back',
+        failed: 'failed',
+      },
+      commits: (before: string, target: string) => `from ${before} to ${target}`,
+      after: (commit: string) => `now serves ${commit}`,
+      unknown: 'unknown',
+    },
   },
   watch: {
     title: 'Default branch after the release',
@@ -1914,6 +1930,8 @@ export const en = {
         'Groups the knowledge notes that say the same thing, to merge them or propose them as rules.',
       'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
+      'self-deploy':
+        'Moves production to the newest release of the factory once its release check round on staging passed, and rolls back when it does not come up.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
       'watch-promotions':
