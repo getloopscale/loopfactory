@@ -17,6 +17,7 @@ import { ActionRefused, type ActionDeps } from './actions'
 import type { ConversationDeps } from './conversation'
 import { repositoryDoctor, type DoctorDeps } from './doctor'
 import type { RunProofDeps, StartProofDeps } from './prove'
+import type { BusinessDeps } from './business-board'
 import type { WorkDeps } from './work'
 import { readFileSync } from 'node:fs'
 
@@ -148,4 +149,14 @@ export function refusal(error: unknown): Response {
     return Response.json({ error: 'refused', message: error.message }, { status: 409 })
   }
   throw error
+}
+
+/** What the business board writes with (#1193): the App's token of the repository, its issues and its comments. */
+export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps {
+  return {
+    db: getDb(),
+    github: githubAppFromEnv(env),
+    issues: createIssuesApi(),
+    api: createGithubApi(),
+  }
 }

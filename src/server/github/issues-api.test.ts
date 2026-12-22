@@ -87,6 +87,22 @@ describe('labels and milestones', () => {
   })
 })
 
+describe('taking a label off an issue', () => {
+  it('deletes the label, encoded, and takes a label the issue lacks as done', async () => {
+    const { api, calls } = serve(200, [])
+    await api.removeLabel('o/r', 't', 9, 'priority:2')
+    expect(calls[0]).toMatchObject({
+      url: 'https://api.github.com/repos/o/r/issues/9/labels/priority%3A2',
+      method: 'DELETE',
+      auth: 'Bearer t',
+    })
+    await expect(serve(404).api.removeLabel('o/r', 't', 9, 'priority:2')).resolves.toBeUndefined()
+    await expect(serve(403).api.removeLabel('o/r', 't', 9, 'priority:2')).rejects.toThrow(
+      'GitHub answered 403 removing priority:2 from o/r#9',
+    )
+  })
+})
+
 describe('rewriting the body of an issue', () => {
   it('patches the issue with the new body, with the repository token', async () => {
     const { api, calls } = serve(200, { number: 9 })

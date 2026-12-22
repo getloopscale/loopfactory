@@ -1742,3 +1742,45 @@ export const panelPersonChange = pgTable(
   },
   (t) => [index('panel_person_change_person').on(t.personId, t.id)],
 )
+
+/**
+ * A request a person created from the business board (#1193): the issue the factory's App opened for it, and who
+ * asked. It is keyed by repository and issue number, not by task, so it holds whether the `issues` delivery arrives
+ * before or after the issue is created, and the task is found by the same pair.
+ */
+export const businessRequest = pgTable(
+  'business_request',
+  {
+    id: serial('id').primaryKey(),
+    repository: text('repository').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    /** The person who created it (`panel_person.id`), null when the owner did. Not a reference: a removed person's request stays. */
+    personId: integer('person_id'),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    url: text('url').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
+    index('business_request_person').on(t.personId, t.id),
+  ],
+)
+
+/**
+ * An answer typed on the business board (#1193): the comment the App posted with the question's answer marker. Only a
+ * comment recorded here (or by the coordinator) counts as the factory's answer in `poll-answers`. One per question.
+ */
+export const requestAnswer = pgTable(
+  'request_answer',
+  {
+    id: serial('id').primaryKey(),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => question.id),
+    commentId: text('comment_id').notNull(),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('request_answer_question').on(t.questionId)],
+)

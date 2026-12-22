@@ -58,9 +58,12 @@ export function Assist({
   text,
   repository,
   context,
+  audience = 'owner',
   onUse,
 }: {
   kind: AssistKind
+  /** `business` for the business board, whose people may not talk to the owner's assistant. */
+  audience?: 'owner' | 'business'
   /** What the owner has typed so far. */
   text: string
   repository?: string
@@ -69,7 +72,7 @@ export function Assist({
   onUse: (proposal: Proposal) => void
 }) {
   const { t, language } = useCopy()
-  const agent = useAgent<{ message: string }>(agentFor(kind), {
+  const agent = useAgent<{ message: string }>(agentFor(kind, audience), {
     headers: { 'x-loopzero-action': '1' },
   })
   const [instruction, setInstruction] = useState('')

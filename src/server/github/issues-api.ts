@@ -25,6 +25,8 @@ export type IssuesApi = {
     milestone: { title: string; description: string },
   ): Promise<number>
   addLabels(repo: string, token: string, issueNumber: number, labels: string[]): Promise<void>
+  /** Takes a label off an issue. One the issue does not carry is not an error. */
+  removeLabel(repo: string, token: string, issueNumber: number, label: string): Promise<void>
   /** Replaces the body of an issue with `body`. */
   updateIssueBody(repo: string, token: string, issueNumber: number, body: string): Promise<void>
   /** Opens a closed issue again. One that is open stays open. */
@@ -93,6 +95,22 @@ export function createIssuesApi(
         await call(repo, token, `/issues/${issueNumber}/labels`, { labels }),
         `labelling ${repo}#${issueNumber}`,
         [200],
+      )
+    },
+
+    async removeLabel(repo, token, issueNumber, label) {
+      refuseTracked(repo, issueNumber, 'labelling')
+      // 404 is a label the issue does not carry, which is what was asked for.
+      await expect(
+        await call(
+          repo,
+          token,
+          `/issues/${issueNumber}/labels/${encodeURIComponent(label)}`,
+          undefined,
+          'DELETE',
+        ),
+        `removing ${label} from ${repo}#${issueNumber}`,
+        [200, 404],
       )
     },
 

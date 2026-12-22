@@ -392,10 +392,14 @@ function panelAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       change:
         'FACTORY_ASSIST_MODEL, no arquivo de ambiente, com a chave do provedor do modelo. Só vale depois de reiniciar o painel, porque o framework fixa o modelo dos agentes do painel quando o servidor sobe.',
     },
-    when: `Embaixo de cada caixa de texto do painel. Propõe um texto e nada muda até você apertar "Use this". ${PANEL_WHERE}`,
+    when: `Embaixo de cada caixa de texto do painel. Propõe um texto e nada muda até você apertar "Use this". No quadro de pedidos, as pessoas com papel requester ou pm falam com a mesma configuração em assist-business. ${PANEL_WHERE}`,
     tools: toolsOf({ tools: { propose: proposeTool }, asks: {} }),
     shared: ['loopzero', 'knowledge'],
-    source: ['src/server/agents/assist.ts', 'src/server/agents/prompts/assist.ts'],
+    source: [
+      'src/server/agents/assist.ts',
+      'src/server/agents/assist-business.ts',
+      'src/server/agents/prompts/assist.ts',
+    ],
     prompts: [
       fixed(
         'system',

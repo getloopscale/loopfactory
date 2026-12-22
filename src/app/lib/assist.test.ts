@@ -30,6 +30,11 @@ describe('agentFor', () => {
       expect(agentFor(kind)).toBe('/api/agents/assist')
     }
   })
+
+  it('sends the business board to its own assistant, never the owner one (#1193)', () => {
+    expect(agentFor('job', 'business')).toBe('/api/agents/assist-business')
+    expect(agentFor('job', 'owner')).toBe('/api/agents/assist')
+  })
 })
 
 describe('buildMessage', () => {

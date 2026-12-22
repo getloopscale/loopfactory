@@ -431,7 +431,8 @@ export async function saveRepository(
 }
 
 /** The repository's row when it is enabled, or the reason the owner has to fix first. */
-async function enabledRepository(deps: WorkDeps, fullName: string) {
+/** The saved row of an enabled repository; anything else is refused. */
+export async function enabledRepository(deps: Pick<WorkDeps, 'db'>, fullName: string) {
   const [row] = await deps.db
     .select()
     .from(repository)
@@ -444,7 +445,11 @@ async function enabledRepository(deps: WorkDeps, fullName: string) {
 
 const FOOTER = (what: string) => `\n\n---\n_${what} from the aifactory panel._`
 
-async function readyFactoryLabel(deps: WorkDeps, repo: string, token: string) {
+export async function readyFactoryLabel(
+  deps: { issues: Pick<IssuesApi, 'ensureLabel'> },
+  repo: string,
+  token: string,
+) {
   await deps.issues.ensureLabel(repo, token, FACTORY_LABEL_SPEC)
 }
 

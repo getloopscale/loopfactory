@@ -2,7 +2,7 @@ import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
 import type { Database } from '../db'
-import { coordinatorAction, question, task } from '../db/schema'
+import { coordinatorAction, question, requestAnswer, task } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import type { GithubApi, IssueComment } from '../github/pulls'
 
@@ -287,7 +287,7 @@ export async function freeSnapshot(
     .where(and(eq(question.id, q.id), eq(question.snapshotId, snapshotId)))
 }
 
-/** The ids of the comments the coordinator answered this question with, from what it recorded. */
+/** The ids of the comments the factory answered this question with: the coordinator's, and those typed on the board. */
 async function answersOf(db: Database, q: typeof question.$inferSelect): Promise<Set<string>> {
   const rows = await db
     .select({ id: sql<string | null>`${coordinatorAction.draft}->>'answerCommentId'` })
@@ -300,7 +300,12 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
         sql`${coordinatorAction.draft}->>'questionId' = ${String(q.id)}`,
       ),
     )
-  return new Set(rows.flatMap((r) => (r.id ? [r.id] : [])))
+  // An answer typed on the business board (#1193) is posted by the App too, and recorded the same way.
+  const board = await db
+    .select({ id: requestAnswer.commentId })
+    .from(requestAnswer)
+    .where(eq(requestAnswer.questionId, q.id))
+  return new Set([...rows.flatMap((r) => (r.id ? [r.id] : [])), ...board.map((r) => r.id)])
 }
 
 /**

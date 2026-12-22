@@ -1,0 +1,21 @@
+import { route, type RouteSubject } from 'loopzero/server/define'
+import { z } from 'zod'
+
+import { answerRequest } from '../../../panel/business-board'
+import { businessDeps, refusal } from '../../../panel/deps'
+import { roles } from '../../../panel/policy'
+
+/** Answers the question a request waits on; a requester only on a request they created. */
+export const POST = route()
+  .policy(roles('requester', 'pm'))
+  .params(z.object({ task: z.coerce.number().int().positive() }))
+  .body(z.object({ questionId: z.number().int().positive(), text: z.string().max(4_000) }))
+  .handler(async ({ params, body, ctx }) => {
+    try {
+      const subject = (ctx as { subject?: RouteSubject }).subject
+      return await answerRequest(businessDeps(), subject, params.task, body.questionId, body.text)
+    } catch (error) {
+      return refusal(error)
+    }
+  })
+  .build()
