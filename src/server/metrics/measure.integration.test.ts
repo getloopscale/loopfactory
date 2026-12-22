@@ -6,11 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  businessRequest,
   decision,
   evidence,
   ingress,
   metricPoint,
   metricSignal,
+  requestReview,
   review,
   stageEvent,
   task,
@@ -557,5 +559,61 @@ describe('metricsReport', () => {
       band: 'in_band',
     })
     expect(report.signals).toEqual([])
+  })
+})
+
+describe('requests accepted (#1194)', () => {
+  const day = (d: number) => new Date(FIRST + d * DAY_MS).toISOString().slice(0, 10)
+  const point = async (d: number) =>
+    (await getDb().select().from(metricPoint).where(eq(metricPoint.metric, 'requests_accepted')))
+      .filter((r) => r.repository === 'paulo/app')
+      .find((r) => r.day === day(d))
+
+  /** A task delivered on day `d`, live an hour later, asked for on the business board when `requested`. */
+  async function live(d: number, requested = true) {
+    const id = await delivered(d, 1)
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId: id, stage: 'released', detail: { tag: 'v1.0.0' }, at: dayAt(d, 90) })
+    const [t] = await getDb().select().from(task).where(eq(task.id, id))
+    if (requested)
+      await getDb()
+        .insert(businessRequest)
+        .values({
+          submissionId: `s-${id}`,
+          repository: 'Paulo/App',
+          issueNumber: t.issueNumber,
+          personId: 1,
+          kind: 'bug',
+          title: 't',
+          digest: 'd',
+        })
+    return id
+  }
+  const reviewed = (taskId: number, outcome: 'accepted' | 'changes_requested', at: Date) =>
+    getDb()
+      .insert(requestReview)
+      .values({ taskId, outcome, actor: 'person:1', versions: ['v1.0.0'], at })
+
+  it('reads what each requester made of a live request, and counts seven days of silence as not accepted', async () => {
+    await reviewed(await live(5), 'accepted', dayAt(6, 0))
+    await reviewed(await live(5), 'changes_requested', dayAt(6, 10))
+    // Nobody answered: not accepted at the end of its seven days, and an acceptance after them changes nothing.
+    const late = await live(2)
+    await reviewed(late, 'accepted', dayAt(11, 0))
+    await live(4)
+    // Still inside its wait: nothing yet.
+    await live(17)
+    // Neither asked for nor reviewed on the board: not a request.
+    await live(3, false)
+
+    await measure({ db: getDb(), now: () => NOW })
+
+    expect(await point(6)).toMatchObject({ value: 0.5, samples: 2 })
+    expect(await point(9)).toMatchObject({ value: 0, samples: 1 })
+    expect(await point(11)).toMatchObject({ value: 0, samples: 1 })
+    expect(await point(10)).toBeUndefined()
+    expect(await point(17)).toBeUndefined()
+    expect(await point(3)).toBeUndefined()
   })
 })

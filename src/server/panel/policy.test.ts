@@ -46,6 +46,8 @@ const BUSINESS: Record<string, ('pm' | 'requester')[]> = {
   'requests.ts GET': ['pm', 'requester'],
   'requests.ts POST': ['pm', 'requester'],
   'requests/[task]/answer.ts POST': ['pm', 'requester'],
+  'requests/[task]/accept.ts POST': ['pm', 'requester'],
+  'requests/[task]/changes.ts POST': ['pm', 'requester'],
   'requests/claims/[submission].ts POST': ['pm', 'requester'],
   'requests/[task]/priority.ts POST': ['pm'],
   'requests/rounds/[id].ts GET': ['pm'],

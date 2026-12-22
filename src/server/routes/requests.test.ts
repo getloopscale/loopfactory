@@ -30,12 +30,22 @@ vi.mock('../panel/business-board', () => ({
     calls.list.push(['settle', ...args])
     return { released: true }
   },
+  acceptRequest: async (...args: unknown[]) => {
+    calls.list.push(['accept', ...args])
+    return { taskId: args[2] }
+  },
+  askForChanges: async (...args: unknown[]) => {
+    calls.list.push(['changes', ...args])
+    return { taskId: args[2], existing: false }
+  },
   businessRound: async (_db: unknown, id: number) => (id === 1 ? { id, journeys: [] } : undefined),
 }))
 
 const { GET, POST } = await import('./requests')
 const answer = await import('./requests/[task]/answer')
 const priority = await import('./requests/[task]/priority')
+const accept = await import('./requests/[task]/accept')
+const changes = await import('./requests/[task]/changes')
 const round = await import('./requests/rounds/[id]')
 const claims = await import('./requests/claims/[submission]')
 
@@ -107,5 +117,23 @@ describe('the business board routes', () => {
       released: true,
     })
     expect(calls.list).toEqual([['settle', 'deps', ALICE, submission]])
+  })
+
+  it('lets a requester and a PM accept or ask for changes, with who asks, and nobody signed out (#1194)', async () => {
+    for (const built of [accept.POST, changes.POST]) {
+      expect(await allowed(built, ALICE)).toBe(true)
+      expect(await allowed(built, PM)).toBe(true)
+      expect(await allowed(built, null)).toBe(false)
+    }
+    await run(accept.POST, { ctx: { subject: ALICE }, params: { task: 3 } })
+    await run(changes.POST, {
+      ctx: { subject: PM },
+      params: { task: 3 },
+      body: { note: 'The header is missing' },
+    })
+    expect(calls.list).toEqual([
+      ['accept', 'deps', ALICE, 3],
+      ['changes', 'deps', PM, 3, 'The header is missing'],
+    ])
   })
 })

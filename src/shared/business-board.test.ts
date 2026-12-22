@@ -7,6 +7,8 @@ import {
   columnSince,
   eventColumn,
   mayTakeMoreRounds,
+  REVIEW_WAIT_MS,
+  reviewState,
   shipmentOf,
   STAGE_COLUMN,
   STALLED_MS,
@@ -260,5 +262,21 @@ describe('the risk hint', () => {
     expect(mayTakeMoreRounds(['performance'])).toBe(true)
     expect(mayTakeMoreRounds(['documentation'])).toBe(false)
     expect(mayTakeMoreRounds(['configuration', 'feature'])).toBe(false)
+  })
+})
+
+describe('the review of a live request (#1194)', () => {
+  const since = '2026-12-01T00:00:00.000Z'
+  const start = Date.parse(since)
+  it('waits seven days, then is not reviewed, never accepted', () => {
+    expect(reviewState(since, null, start + REVIEW_WAIT_MS - 1)).toBe('awaiting')
+    expect(reviewState(since, null, start + REVIEW_WAIT_MS)).toBe('not_reviewed')
+    expect(reviewState(since, null, start + 100 * REVIEW_WAIT_MS)).toBe('not_reviewed')
+  })
+  it('is what its first action says', () => {
+    expect(reviewState(since, { outcome: 'accepted' }, start)).toBe('accepted')
+    expect(reviewState(since, { outcome: 'changes_requested' }, start + 2 * REVIEW_WAIT_MS)).toBe(
+      'changes_requested',
+    )
   })
 })

@@ -6,17 +6,20 @@ import type { RouteSubject } from 'loopzero/server/define'
 import type { Database } from '../db'
 import {
   businessRequest,
+  panelPerson,
   question,
   releaseCheckJourney,
   releaseCheckRound,
   repository,
   requestAnswer,
   requestPriority,
+  requestReview,
   schedulerDecision,
   stageEvent,
   task,
 } from '../db/schema'
 import { byFactory } from '../factory/issue-trust'
+import { plain } from '../factory/public-text'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
 import type { ListedIssue } from '../github/issues'
@@ -31,6 +34,7 @@ import {
   mayTakeMoreRounds,
   PRIORITIES,
   REQUEST_KINDS,
+  reviewState,
   shipmentOf,
   stalled,
   type BusinessBoardView,
@@ -55,6 +59,12 @@ export type BusinessDeps = {
   readLabels: (repo: string, issueNumber: number, token: string) => Promise<string[]>
   /** Every issue of a repository updated since a time, open or closed, with their authors (`listIssuesSince`). */
   listIssuesSince: (repo: string, since: Date, token: string) => Promise<ListedIssue[]>
+  /** Whether an issue is open now; undefined when GitHub did not say, which is never taken as closed. */
+  readIssueState: (
+    repo: string,
+    issueNumber: number,
+    token: string,
+  ) => Promise<'open' | 'closed' | undefined>
   /** The GitHub user id of the factory's App: only what it wrote is the factory's. */
   botUserId: number | undefined
   /** One transaction that can queue the resume or the run an answer starts, as `poll-answers` uses. */
@@ -289,6 +299,8 @@ export async function businessBoard(
     ),
   )
 
+  const reviewed = await reviewsOf(db, ids)
+
   const cards: BusinessCard[] = shaped.map(({ card, list, shipment, q, answered, column }) => {
     const request = byIssue.get(keyOf(card.repository, card.issueNumber))
     const since = columnSince(
@@ -321,6 +333,9 @@ export async function businessBoard(
       versions,
       releaseCheck: round ?? null,
       mayTakeMoreRounds: mayTakeMoreRounds(labels),
+      review: column === 'live' ? reviewState(since, reviewed.first.get(card.id), now) : null,
+      acceptance: reviewed.accepted.get(card.id) ?? null,
+      followUp: reviewed.followUp.get(card.id) ?? null,
       priority: currentPriority(card, observed),
       mine: me !== null && request?.personId === me,
     }
@@ -355,6 +370,9 @@ export async function businessBoard(
       versions: [],
       releaseCheck: null,
       mayTakeMoreRounds: mayTakeMoreRounds([r.kind]),
+      review: null,
+      acceptance: null,
+      followUp: null,
       priority: null,
       mine: me !== null && mine,
     })
@@ -366,6 +384,54 @@ export async function businessBoard(
     .where(eq(repository.enabled, true))
     .orderBy(asc(repository.fullName))
   return { role, cards, repositories: enabled.map((r) => r.fullName) }
+}
+
+/**
+ * What the requesters made of the tasks (#1194): the first review of each (what `reviewState` reads), its acceptance
+ * with the name of who accepted (null for the owner), and its newest follow-up.
+ */
+async function reviewsOf(db: Database, ids: number[]) {
+  const first = new Map<number, { outcome: 'accepted' | 'changes_requested' }>()
+  const accepted = new Map<number, { by: string | null; at: string }>()
+  const followUp = new Map<number, { issueNumber: number | null; url: string }>()
+  if (ids.length === 0) return { first, accepted, followUp }
+  const rows = await db
+    .select()
+    .from(requestReview)
+    .where(inArray(requestReview.taskId, ids))
+    .orderBy(asc(requestReview.id))
+  const people = rows
+    .map((r) => /^person:(\d+)$/.exec(r.actor)?.[1])
+    .filter((id): id is string => id !== undefined)
+    .map(Number)
+  const labels = new Map(
+    (people.length
+      ? await db
+          .select({ id: panelPerson.id, label: panelPerson.label })
+          .from(panelPerson)
+          .where(inArray(panelPerson.id, people))
+      : []
+    ).map((p) => [`person:${p.id}`, p.label]),
+  )
+  for (const r of rows) {
+    if (!first.has(r.taskId)) first.set(r.taskId, { outcome: r.outcome })
+    if (r.outcome === 'accepted')
+      accepted.set(r.taskId, {
+        by: r.actor.startsWith('owner') ? null : (labels.get(r.actor) ?? r.actor),
+        at: r.at.toISOString(),
+      })
+  }
+  const asked = await db
+    .select()
+    .from(businessRequest)
+    .where(inArray(businessRequest.followUpOf, ids))
+    .orderBy(asc(businessRequest.id))
+  for (const r of asked)
+    followUp.set(r.followUpOf!, {
+      issueNumber: r.issueNumber,
+      url: r.url ?? (r.issueNumber === null ? '' : issueUrl(r.repository, r.issueNumber)),
+    })
+  return { first, accepted, followUp }
 }
 
 /** The passed Release check rounds of the shipped versions, by `<repository>@<tag>`, the repository lower-cased. */
@@ -563,29 +629,59 @@ export async function createRequest(
   const me = personOf(subject)
   const row = await enabledRepository(deps, input.repository)
   const title = input.title.trim()
-  const digest = requestDigest({ ...input, repository: row.fullName })
-  const at = nowOf(deps)
-  let [claim] = await deps.db
-    .insert(businessRequest)
-    .values({
+  return openRequest(
+    deps,
+    {
       submissionId: input.submissionId,
       repository: row.fullName,
       personId: me,
       kind: input.kind,
       title,
-      digest,
-      claimedAt: at,
-    })
+      digest: requestDigest({ ...input, repository: row.fullName }),
+    },
+    {
+      title,
+      body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
+      labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
+    },
+    (existing) => {
+      if (existing.personId !== me) throw new ActionRefused('this submission is not yours')
+      // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
+      // record an issue it did not open, so it is refused.
+      if (existing.digest !== requestDigest({ ...input, repository: row.fullName }))
+        throw new ActionRefused(
+          'this form was already sent with other words or another repository: send it as a new request',
+        )
+    },
+  )
+}
+
+/**
+ * The claim-then-open steps of `createRequest`, for a new request and a follow-up alike. `retry` refuses a claim of
+ * the same submission that may not be taken again (another person's, or one that asks something else).
+ */
+async function openRequest(
+  deps: BusinessDeps,
+  values: Pick<
+    typeof businessRequest.$inferInsert,
+    'submissionId' | 'repository' | 'personId' | 'kind' | 'title' | 'digest' | 'followUpOf'
+  >,
+  issue: { title: string; body: string; labels: string[] },
+  retry: (existing: RequestRow) => void,
+): Promise<Created> {
+  const at = nowOf(deps)
+  let [claim] = await deps.db
+    .insert(businessRequest)
+    .values({ ...values, claimedAt: at })
     .onConflictDoNothing()
     .returning()
   if (!claim) {
-    const existing = await ownClaim(deps, subject, input.submissionId)
-    // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
-    // record an issue it did not open, so it is refused.
-    if (existing.digest !== digest)
-      throw new ActionRefused(
-        'this form was already sent with other words or another repository: send it as a new request',
-      )
+    const [existing] = await deps.db
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.submissionId, values.submissionId))
+    if (!existing) throw new ActionRefused('this submission is not yours')
+    retry(existing)
     if (existing.issueNumber !== null) return createdOf(existing)
     const seen = await reconcile(deps, existing)
     if ('found' in seen) return seen.found
@@ -619,8 +715,8 @@ export async function createRequest(
       )
   let token: string
   try {
-    token = (await deps.github.installationToken(row.fullName)).token
-    await readyFactoryLabel(deps, row.fullName, token)
+    token = (await deps.github.installationToken(values.repository)).token
+    await readyFactoryLabel(deps, values.repository, token)
   } catch (error) {
     // Nothing was asked of GitHub's issues yet.
     await giveBack()
@@ -628,11 +724,7 @@ export async function createRequest(
   }
   let created: { number: number; url: string }
   try {
-    created = await deps.issues.createIssue(row.fullName, token, {
-      title,
-      body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
-      labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
-    })
+    created = await deps.issues.createIssue(values.repository, token, issue)
   } catch (error) {
     if (refusedByGithub(error)) await giveBack()
     throw error
@@ -641,7 +733,7 @@ export async function createRequest(
     .update(businessRequest)
     .set({ issueNumber: created.number, url: created.url })
     .where(eq(businessRequest.id, claim.id))
-  return { repository: row.fullName, ...created }
+  return { repository: values.repository, ...created }
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
@@ -886,4 +978,174 @@ export async function setPriority(
     })
   if (failure !== undefined) throw failure
   return { taskId, priority: effective }
+}
+
+/**
+ * The versions a task is live in: those of its last `released` event, when that shipped (`shipmentOf`), the same reading
+ * that puts its card in "Live". Anything else is refused: only a live request is accepted or sent back.
+ */
+async function liveVersions(db: Database, row: typeof task.$inferSelect): Promise<string[]> {
+  const [last] =
+    row.stage === 'released'
+      ? await db
+          .select({ detail: stageEvent.detail })
+          .from(stageEvent)
+          .where(and(eq(stageEvent.taskId, row.id), eq(stageEvent.stage, 'released')))
+          .orderBy(desc(stageEvent.id))
+          .limit(1)
+      : []
+  const shipment = shipmentOf(last?.detail as Record<string, unknown> | null | undefined)
+  if (!shipment.shipped) throw new ActionRefused('only a live request is reviewed')
+  return shipment.versions
+}
+
+/**
+ * Accepts a live request (#1194): its requester on their own, a PM and the owner on any. Recorded once per task, with
+ * who and when; accepting it again answers the acceptance already recorded.
+ */
+export async function acceptRequest(
+  deps: Pick<BusinessDeps, 'db' | 'now'>,
+  subject: RouteSubject | null | undefined,
+  taskId: number,
+): Promise<{ taskId: number; actor: string; at: string }> {
+  if (!roleOf(subject)) throw new ActionRefused('sign in to the panel')
+  const row = await taskFor(deps.db, subject, taskId)
+  const versions = await liveVersions(deps.db, row)
+  await deps.db
+    .insert(requestReview)
+    .values({ taskId, outcome: 'accepted', actor: actorOf(subject), versions, at: nowOf(deps) })
+    .onConflictDoNothing()
+  const [accepted] = await deps.db
+    .select()
+    .from(requestReview)
+    .where(and(eq(requestReview.taskId, taskId), eq(requestReview.outcome, 'accepted')))
+  return { taskId, actor: accepted.actor, at: accepted.at.toISOString() }
+}
+
+/** The longest note a request for changes takes: `plain()` keeps no more. */
+export const CHANGES_NOTE_MAX = 2_000
+
+/** The submission of a task's `n`th follow-up: the same for every person and every retry, so two asks claim one. */
+export function followUpSubmission(repository: string, taskId: number, n: number): string {
+  const hex = createHash('sha256')
+    .update(`follow-up:${repository.toLowerCase()}:${taskId}:${n}`)
+    .digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+/**
+ * Asks for changes to a live request (#1194): its requester on their own, a PM and the owner on any. It files a
+ * follow-up request in the same repository, labelled `factory`, naming the original issue and the versions it shipped
+ * in, with the note as its body through `plain()`, and the original's requester as its requester; it then starts in
+ * "Queued" like any request. While the newest follow-up is open (or still being opened) it is answered instead of
+ * filing a second; a new one is filed only once GitHub says it is closed. A state GitHub does not give is never taken
+ * as closed. Each follow-up is recorded once as a `changes_requested` review of the task.
+ */
+export async function askForChanges(
+  deps: BusinessDeps,
+  subject: RouteSubject | null | undefined,
+  taskId: number,
+  note: string,
+): Promise<{ taskId: number; followUp: Created; existing: boolean }> {
+  if (!roleOf(subject)) throw new ActionRefused('sign in to the panel')
+  const text = note.trim()
+  if (text === '') throw new ActionRefused('say what is missing')
+  if (text.length > CHANGES_NOTE_MAX)
+    throw new ActionRefused(
+      `the note is longer than ${CHANGES_NOTE_MAX.toLocaleString('en')} characters`,
+    )
+  const row = await taskFor(deps.db, subject, taskId)
+  if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes a follow-up here')
+  const versions = await liveVersions(deps.db, row)
+  const followUps = await deps.db
+    .select()
+    .from(businessRequest)
+    .where(eq(businessRequest.followUpOf, taskId))
+    .orderBy(asc(businessRequest.id))
+  const record = async (followUp: Created) => {
+    const [r] = await deps.db
+      .select({ id: businessRequest.id })
+      .from(businessRequest)
+      .where(
+        and(
+          eq(businessRequest.followUpOf, taskId),
+          eq(businessRequest.issueNumber, followUp.number),
+        ),
+      )
+    if (r)
+      await deps.db
+        .insert(requestReview)
+        .values({
+          taskId,
+          outcome: 'changes_requested',
+          actor: actorOf(subject),
+          versions,
+          followUpRequestId: r.id,
+          at: nowOf(deps),
+        })
+        .onConflictDoNothing()
+  }
+  const last = followUps.at(-1)
+  let n = followUps.length
+  if (last && last.issueNumber === null) n -= 1
+  else if (last) {
+    const { token } = await deps.github.installationToken(last.repository)
+    const state = await deps.readIssueState(last.repository, last.issueNumber!, token)
+    if (state === undefined)
+      throw new ActionRefused(
+        `GitHub did not say whether the follow-up #${last.issueNumber} is still open: try again later`,
+      )
+    if (state === 'open') {
+      const open = createdOf(last)
+      await record(open)
+      return { taskId, followUp: open, existing: true }
+    }
+  }
+  const [original] = await deps.db
+    .select()
+    .from(businessRequest)
+    .where(
+      and(
+        sql`lower(${businessRequest.repository}) = lower(${row.repository})`,
+        eq(businessRequest.issueNumber, row.issueNumber),
+      ),
+    )
+  const kind = (REQUEST_KINDS as readonly string[]).includes(original?.kind ?? '')
+    ? (original!.kind as RequestKind)
+    : 'feature'
+  const submissionId = followUpSubmission(row.repository, taskId, n)
+  const digest = createHash('sha256').update(submissionId).digest('hex')
+  const title = `Changes to #${row.issueNumber}: ${row.issueTitle}`.slice(0, 200)
+  const released = versions.join(', ')
+  const followUp = await openRequest(
+    deps,
+    {
+      submissionId,
+      repository: row.repository,
+      personId: original?.personId ?? null,
+      kind,
+      title,
+      digest,
+      followUpOf: taskId,
+    },
+    {
+      title,
+      body: [
+        `Follow-up of #${row.issueNumber}, released in ${released}: what is still missing, in the words of who asked.`,
+        '',
+        plain(text),
+        '',
+        '---',
+        '_Changes asked for from the aifactory business board._',
+        requestMarker(submissionId),
+      ].join('\n'),
+      labels: [FACTORY_LABEL, KIND_LABELS[kind]],
+    },
+    (existing) => {
+      if (existing.followUpOf !== taskId || existing.digest !== digest)
+        throw new ActionRefused('this follow-up is not of this request')
+    },
+  )
+  await record(followUp)
+  return { taskId, followUp, existing: false }
 }

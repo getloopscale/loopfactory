@@ -1766,6 +1766,11 @@ export const businessRequest = pgTable(
     /** What the submission asks (`requestDigest`): a retry of the same submission must ask the same. */
     digest: text('digest').notNull(),
     url: text('url'),
+    /**
+     * The task whose live request this one asks changes to (#1194), null for a new request. Its person is the original
+     * request's, whoever asked for the changes.
+     */
+    followUpOf: integer('follow_up_of').references(() => task.id),
     /** When the issue was last asked of GitHub for this submission. */
     claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1774,6 +1779,39 @@ export const businessRequest = pgTable(
     uniqueIndex('business_request_submission').on(t.submissionId),
     uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
     index('business_request_person').on(t.personId, t.id),
+    index('business_request_follow_up').on(t.followUpOf, t.id),
+  ],
+)
+
+export const REVIEW_OUTCOMES = ['accepted', 'changes_requested'] as const
+
+/**
+ * What the person who asked made of a live request on the business board (#1194): accepted, or changes asked for in a
+ * follow-up request (`follow_up_request_id`). A live task with no row for `REVIEW_WAIT_MS` is not reviewed, never
+ * accepted; the `requests_accepted` indicator reads both.
+ */
+export const requestReview = pgTable(
+  'request_review',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id),
+    outcome: text('outcome', { enum: REVIEW_OUTCOMES }).notNull(),
+    actor: text('actor').notNull(),
+    /** The versions the task was live in when it was reviewed. */
+    versions: jsonb('versions').$type<string[]>().notNull(),
+    /** The follow-up request of a `changes_requested`. */
+    followUpRequestId: integer('follow_up_request_id').references(() => businessRequest.id),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // A task is accepted once; each follow-up is recorded once.
+    uniqueIndex('request_review_accepted')
+      .on(t.taskId)
+      .where(sql`${t.outcome} = 'accepted'`),
+    uniqueIndex('request_review_follow_up').on(t.followUpRequestId),
+    index('request_review_task').on(t.taskId, t.id),
   ],
 )
 

@@ -171,6 +171,29 @@ export function stalled(column: BusinessColumn, since: string, now: number): boo
   return WAITING_ON_A_PERSON.includes(column) && now - Date.parse(since) >= STALLED_MS
 }
 
+/**
+ * How long a live request waits for its requester to accept it or ask for changes (#1194). Past it, a request with
+ * neither is not reviewed: it never counts as accepted.
+ */
+export const REVIEW_WAIT_MS = 7 * 24 * 60 * 60 * 1000
+
+/** What the person who asked made of a live request, as the card and the `requests_accepted` indicator read it. */
+export type ReviewState = 'accepted' | 'changes_requested' | 'awaiting' | 'not_reviewed'
+
+/**
+ * The review of a request live since `liveSince`, from the first action recorded on it: that action, when one was
+ * taken; else `awaiting` until `REVIEW_WAIT_MS` has passed and `not_reviewed` from then on. Only an action says
+ * anything: time alone never accepts.
+ */
+export function reviewState(
+  liveSince: string,
+  first: { outcome: 'accepted' | 'changes_requested' } | null | undefined,
+  now: number,
+): ReviewState {
+  if (first) return first.outcome
+  return now - Date.parse(liveSince) >= REVIEW_WAIT_MS ? 'not_reviewed' : 'awaiting'
+}
+
 /** The kinds of request the board offers, each the label its issue gets. */
 export const REQUEST_KINDS = [
   'bug',
@@ -226,6 +249,12 @@ export type BusinessCard = {
   /** A passed Release check round of the same repository and one of those versions, if one passed. */
   releaseCheck: { roundId: number; tag: string; passedAt: string } | null
   mayTakeMoreRounds: boolean
+  /** In "Live", what its requester made of it (`reviewState`); null in any other column. */
+  review: ReviewState | null
+  /** Who accepted it (a person's name, null for the owner) and when, once accepted. */
+  acceptance: { by: string | null; at: string } | null
+  /** The newest follow-up asked for from it, with its issue once GitHub opened it. */
+  followUp: { issueNumber: number | null; url: string } | null
   priority: number | null
   /** Whether the person asking created it. */
   mine: boolean

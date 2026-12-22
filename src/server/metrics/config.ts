@@ -24,6 +24,7 @@ export const METRIC_NAMES = [
   'net_lines_per_delivery',
   'test_share_of_change',
   'repeat_touch_share',
+  'requests_accepted',
 ] as const
 export type MetricName = (typeof METRIC_NAMES)[number]
 
@@ -160,6 +161,14 @@ export const METRICS: Record<MetricName, MetricSpec> = {
     unit: 'share',
     worse: 'up',
     minSamples: 3,
+  },
+  // The business board's (#1194): each live request counts once, when its requester answered or at the end of the
+  // seven days it waits for them; one nobody answered in that time is not accepted.
+  requests_accepted: {
+    label: 'Live requests the person who asked accepted within seven days',
+    unit: 'share',
+    worse: 'down',
+    minSamples: 1,
   },
 }
 

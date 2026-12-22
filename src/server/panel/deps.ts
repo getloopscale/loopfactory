@@ -168,6 +168,8 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
     readLabels: async (repo, issueNumber, token) =>
       (await fetchIssue(repo, issueNumber, token)).labels,
     listIssuesSince: (repo, since, token) => listIssuesSince(repo, since, token),
+    readIssueState: async (repo, issueNumber, token) =>
+      (await fetchIssue(repo, issueNumber, token)).state,
     botUserId: appBotUserId(env),
     inTransaction: inTransactionForAnswer,
     answerTtlMs: SNAPSHOT_TTL_MS,

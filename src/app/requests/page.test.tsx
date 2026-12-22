@@ -48,6 +48,9 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   versions: [],
   releaseCheck: null,
   mayTakeMoreRounds: false,
+  review: null,
+  acceptance: null,
+  followUp: null,
   priority: null,
   mine: true,
   ...over,
@@ -384,5 +387,80 @@ describe('the business board', () => {
     expect((first.body as { submissionId: string }).submissionId).not.toBe(
       (second.body as { submissionId: string }).submissionId,
     )
+  })
+
+  it('lets a requester accept their live request, and shows who accepted it', async () => {
+    const calls = serve(
+      { cards: [card({ column: 'live', versions: ['v1.2.0'], review: 'awaiting' })] },
+      { 'POST /api/requests/1/accept': { taskId: 1 } },
+    )
+    render(<Page />)
+    expect(await screen.findByText(en.requests.awaitingReview)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.accept }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.url === '/api/requests/1/accept')).toBe(
+        true,
+      ),
+    )
+    cleanup()
+    serve({
+      cards: [
+        card({
+          column: 'live',
+          review: 'accepted',
+          acceptance: { by: 'Ana', at: new Date().toISOString() },
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText(/^Accepted by Ana/)).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.accept })).toBeNull()
+  })
+
+  it('asks for changes with the assistant, and links the follow-up', async () => {
+    const calls = serve(
+      {
+        role: 'pm',
+        cards: [
+          card({
+            column: 'live',
+            mine: false,
+            review: 'awaiting',
+            followUp: { issueNumber: 12, url: 'https://github.com/paulo/app/issues/12' },
+          }),
+        ],
+      },
+      {
+        'POST /api/requests/1/changes': {
+          taskId: 1,
+          followUp: { number: 12, url: 'u', repository: 'paulo/app' },
+          existing: true,
+        },
+      },
+    )
+    render(<Page />)
+    expect((await screen.findByText(en.requests.followUp(12))).getAttribute('href')).toBe(
+      'https://github.com/paulo/app/issues/12',
+    )
+    fireEvent.click(screen.getByRole('button', { name: en.requests.askForChanges }))
+    fireEvent.change(screen.getByLabelText(en.requests.changesLabel), {
+      target: { value: 'The PDF has no header' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.request_other }))
+    expect(sent.at(-1)).toContain('context: what is missing from the live request')
+    fireEvent.click(screen.getByRole('button', { name: en.requests.sendChanges }))
+    expect(await screen.findByText(en.requests.changesOpen(12))).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      note: 'The PDF has no header',
+    })
+    expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('offers no review of a request that is not the requester’s, and says when nobody reviewed it', async () => {
+    serve({ cards: [card({ column: 'live', mine: false, review: 'not_reviewed' })] })
+    render(<Page />)
+    expect(await screen.findByText(en.requests.notReviewed)).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.accept })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.askForChanges })).toBeNull()
   })
 })

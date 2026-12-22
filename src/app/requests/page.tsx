@@ -183,6 +183,9 @@ export function RequestCard({
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
       {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
+      {card.column === 'live' && card.taskId !== null ? (
+        <Review card={card} taskId={card.taskId} role={role} now={now} onChange={onChange} />
+      ) : null}
       {card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
@@ -300,6 +303,141 @@ function Live({
             </li>
           ))}
         </ul>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * What the person who asked makes of a live request (#1194): accept it, or say what is missing in a follow-up request.
+ * Its requester acts on their own request, a PM and the owner on any.
+ */
+export function Review({
+  card,
+  taskId,
+  role,
+  now,
+  onChange,
+}: {
+  card: BusinessCard
+  taskId: number
+  role: BusinessBoardView['role']
+  now: number
+  onChange: () => void
+}) {
+  const { t } = useCopy()
+  const [writing, setWriting] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string>()
+  const mayAct = role !== 'requester' || card.mine
+  const fail = (e: unknown) => setMessage(e instanceof Error ? e.message : String(e))
+  return (
+    <div className="space-y-1.5">
+      {card.acceptance ? (
+        <p className="flex items-center gap-1.5 text-xs">
+          <span aria-hidden className="size-2 rounded-full bg-success" />
+          {t.requests.acceptedBy(card.acceptance.by, ago(card.acceptance.at, now, t.time))}
+        </p>
+      ) : card.review === 'not_reviewed' ? (
+        <p className="flex items-center gap-1.5 text-xs">
+          <span aria-hidden className="size-2 rounded-full bg-warning" />
+          {t.requests.notReviewed}
+        </p>
+      ) : card.review === 'awaiting' && mayAct ? (
+        <p className="text-xs text-muted-foreground">{t.requests.awaitingReview}</p>
+      ) : null}
+      {card.followUp ? (
+        card.followUp.url ? (
+          <a
+            href={card.followUp.url}
+            target="_blank"
+            rel="noreferrer"
+            className="block text-xs hover:underline"
+          >
+            {t.requests.followUp(card.followUp.issueNumber)}
+          </a>
+        ) : (
+          <p className="text-xs">{t.requests.followUp(card.followUp.issueNumber)}</p>
+        )
+      ) : null}
+      {mayAct ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {card.acceptance ? null : (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true)
+                setMessage(undefined)
+                post(`/api/requests/${taskId}/accept`)
+                  .then(onChange, fail)
+                  .finally(() => setBusy(false))
+              }}
+            >
+              {t.requests.accept}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => setWriting((open) => !open)}
+          >
+            {writing ? t.requests.cancelChanges : t.requests.askForChanges}
+          </Button>
+        </div>
+      ) : null}
+      {mayAct && writing ? (
+        <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+          <label className="block">
+            <span className="text-xs text-foreground">{t.requests.changesLabel}</span>
+            <Textarea
+              aria-label={t.requests.changesLabel}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={3}
+              className="mt-1 w-full"
+            />
+          </label>
+          <Assist
+            kind="request_other"
+            text={note}
+            repository={card.repository}
+            context={`what is missing from the live request: ${card.title}`}
+            onUse={(p) => setNote(p.text)}
+          />
+          <Button
+            size="sm"
+            disabled={busy || note.trim() === ''}
+            onClick={() => {
+              setBusy(true)
+              setMessage(undefined)
+              post<{ followUp: { number: number }; existing: boolean }>(
+                `/api/requests/${taskId}/changes`,
+                { note },
+              )
+                .then((answer) => {
+                  setWriting(false)
+                  setNote('')
+                  setMessage(
+                    answer.existing
+                      ? t.requests.changesOpen(answer.followUp.number)
+                      : t.requests.changesFiled(answer.followUp.number),
+                  )
+                  onChange()
+                }, fail)
+                .finally(() => setBusy(false))
+            }}
+          >
+            {t.requests.sendChanges}
+          </Button>
+        </div>
+      ) : null}
+      {message ? (
+        <p role="status" className="text-xs">
+          {message}
+        </p>
       ) : null}
     </div>
   )

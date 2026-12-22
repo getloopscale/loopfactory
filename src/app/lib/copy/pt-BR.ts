@@ -124,6 +124,19 @@ export const ptBR: Copy = {
     answered: 'Resposta enviada. O trabalho continua.',
     priority: 'Prioridade',
     noPriority: 'Nenhuma',
+    accept: 'Aceitar',
+    acceptedBy: (who: string | null, when: string) => `Aceito por ${who ?? 'o dono'} ${when}`,
+    askForChanges: 'Pedir mudanças',
+    changesLabel: 'O que falta',
+    sendChanges: 'Enviar as mudanças',
+    cancelChanges: 'Cancelar',
+    changesFiled: (n: number) => `Pedido de continuação #${n} criado. Ele começa em Na fila.`,
+    changesOpen: (n: number) =>
+      `O pedido de continuação #${n} ainda está aberto, então nenhum outro foi criado.`,
+    followUp: (n: number | null) =>
+      n === null ? 'Pedido de continuação sendo aberto' : `Mudanças pedidas em #${n}`,
+    awaitingReview: 'É o que você pediu? Aceite ou peça mudanças.',
+    notReviewed: 'Não revisado: no ar há sete dias sem resposta de quem pediu.',
     form: {
       title: 'Novo pedido',
       repository: 'Produto',

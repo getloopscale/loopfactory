@@ -13,6 +13,7 @@ import {
   releaseCheckRound,
   repository,
   requestAnswer,
+  requestReview,
   schedulerDecision,
   stageEvent,
   task,
@@ -23,7 +24,9 @@ import type { Issue } from '../github/issues'
 import type { IssueComment } from '../github/pulls'
 
 import {
+  acceptRequest,
   answerRequest,
+  askForChanges,
   boardAnswerMarker,
   businessBoard,
   businessRound,
@@ -96,6 +99,8 @@ function github(start: string[] = []) {
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
+    /** What GitHub says of each issue's state; an issue it was not told of is open. */
+    states: {} as Record<number, 'open' | 'closed' | undefined>,
   }
   const deps: BusinessDeps = {
     db: getDb(),
@@ -165,6 +170,7 @@ function github(start: string[] = []) {
       world.issues
         .filter((i) => i.repo.toLowerCase() === repo.toLowerCase())
         .map((i) => ({ ...i, createdAt: i.createdAt ?? new Date() })),
+    readIssueState: async (_repo, n) => (n in world.states ? world.states[n] : 'open'),
     botUserId: APP,
     inTransaction,
     answerTtlMs: 7 * 86_400_000,
@@ -798,5 +804,108 @@ describe('a request that is live', () => {
     expect(view).toMatchObject({ tag: 'v1.2.0', journeys: [{ state: 'passed' }] })
     expect(JSON.stringify(view)).not.toContain('evidence')
     expect(JSON.stringify(view)).not.toContain('shot')
+  })
+})
+
+describe('reviewing a live request (#1194)', () => {
+  const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+  const live = { stage: 'released', detail: { tag: 'v1.2.0' } }
+  /** Alice's request, #100, live in v1.2.0. */
+  async function aliceLive(deps: BusinessDeps) {
+    await createRequest(deps, ALICE, { ...request(), kind: 'feature' })
+    return aTask(100, ['intake', merged, live])
+  }
+
+  it('lets the requester accept their own live request once, and shows who and when', async () => {
+    const { deps } = github()
+    const taskId = await aliceLive(deps)
+    await expect(acceptRequest(deps, BOB, taskId)).rejects.toThrow('no such request')
+    const first = await acceptRequest(deps, ALICE, taskId)
+    expect(first).toMatchObject({ taskId, actor: 'person:1' })
+    expect(await acceptRequest(deps, PM, taskId)).toEqual(first)
+    expect(await getDb().select().from(requestReview)).toHaveLength(1)
+    expect((await cardsOf(ALICE)).find((c) => c.taskId === taskId)).toMatchObject({
+      column: 'live',
+      review: 'accepted',
+      acceptance: { by: 'person:1', at: first.at },
+    })
+  })
+
+  it('refuses a request that is not live', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    const taskId = await aTask(100, ['intake', merged])
+    await expect(acceptRequest(deps, ALICE, taskId)).rejects.toThrow('only a live request')
+    await expect(askForChanges(deps, PM, taskId, 'more')).rejects.toThrow('only a live request')
+    const failed = await aTask(101, [
+      'intake',
+      merged,
+      { stage: 'released', detail: { releaseError: 'x' } },
+    ])
+    await expect(acceptRequest(deps, OWNER, failed)).rejects.toThrow('only a live request')
+  })
+
+  it('files one follow-up naming the issue and its version, with the note made inert, for the requester', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await expect(askForChanges(deps, BOB, taskId, 'mine')).rejects.toThrow('no such request')
+    // A PM asks on Alice's request: the follow-up is still Alice's.
+    const asked = await askForChanges(deps, PM, taskId, 'The PDF needs @team and [a](https://x.y)')
+    expect(asked).toMatchObject({ existing: false, followUp: { number: 101 } })
+    const issue = world.issues[1]
+    expect(issue.labels).toEqual(['factory', 'feature'])
+    expect(issue.title).toContain('#100')
+    expect(issue.body).toContain('Follow-up of #100, released in v1.2.0')
+    expect(issue.body).not.toContain('@team')
+    expect(issue.body).not.toContain('[a]')
+    const [followUp] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(followUp).toMatchObject({ personId: 1, issueNumber: 101 })
+    const cards = await cardsOf(ALICE)
+    expect(cards.find((c) => c.taskId === taskId)).toMatchObject({
+      review: 'changes_requested',
+      followUp: { issueNumber: 101, url: 'https://github.com/paulo/app/issues/101' },
+    })
+    expect(cards.find((c) => c.issueNumber === 101)).toMatchObject({
+      column: 'queued',
+      mine: true,
+    })
+
+    // Asked again while it is open, from the same card: the open follow-up, never a second.
+    expect(await askForChanges(deps, ALICE, taskId, 'and more')).toMatchObject({
+      existing: true,
+      followUp: { number: 101 },
+    })
+    expect(world.issues).toHaveLength(2)
+    // GitHub does not say: nothing is filed.
+    world.states[101] = undefined
+    await expect(askForChanges(deps, ALICE, taskId, 'again')).rejects.toThrow('did not say')
+    // Once it closed, a new one is filed.
+    world.states[101] = 'closed'
+    expect(await askForChanges(deps, ALICE, taskId, 'again')).toMatchObject({
+      existing: false,
+      followUp: { number: 102 },
+    })
+    expect(await getDb().select().from(requestReview)).toHaveLength(2)
+  })
+
+  it('files one follow-up for two asks at once, and for one whose answer GitHub lost', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await Promise.allSettled([
+      askForChanges(deps, ALICE, taskId, 'one'),
+      askForChanges(deps, PM, taskId, 'two'),
+    ])
+    expect(world.issues).toHaveLength(2)
+    world.states[101] = 'closed'
+    world.create = 'lose_answer'
+    await expect(askForChanges(deps, ALICE, taskId, 'three')).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    expect(await askForChanges(deps, ALICE, taskId, 'three')).toMatchObject({
+      followUp: { number: 102 },
+    })
+    expect(world.issues).toHaveLength(3)
   })
 })

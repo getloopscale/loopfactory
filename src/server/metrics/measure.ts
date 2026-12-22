@@ -2,11 +2,14 @@ import { and, between, eq, gte, inArray, isNotNull, notLike, or, sql } from 'dri
 
 import { LENS_PREFIX } from '../factory/lens-review'
 import type { Database } from '../db'
+import { REVIEW_WAIT_MS, shipmentOf } from '../../shared/business-board'
 import {
+  businessRequest,
   decision,
   evidence,
   metricPoint,
   metricSignal,
+  requestReview,
   review,
   stageEvent,
   task,
@@ -33,6 +36,7 @@ import {
   type DecisionRow,
   type TaskHistory,
 } from './history'
+import { reviewObservations, type ReviewFact } from './business-review'
 import { REPEAT_DAYS, repeatTouches } from './repeat-touch'
 import { ALL_REPOSITORIES, dailySeries, type Series } from './series'
 
@@ -126,6 +130,55 @@ export async function loadHistories(db: Database, since: Date): Promise<TaskHist
     reviews: reviews.filter((r) => r.taskId === t.id),
     evidence: checks.filter((c) => c.taskId === t.id),
     releaseWentRed: redIds.has(t.id),
+  }))
+}
+
+/**
+ * What the `requests_accepted` indicator reads (#1194): every task asked for on the business board, or reviewed there,
+ * that went live since `since`, with its first review. Read from the tasks, never from the stage events of the
+ * window, so a request that went quiet once live is still counted when its wait ends.
+ */
+export async function loadReviewFacts(db: Database, since: Date): Promise<ReviewFact[]> {
+  const live = await db
+    .select({
+      taskId: stageEvent.taskId,
+      repository: task.repository,
+      at: stageEvent.at,
+      detail: stageEvent.detail,
+    })
+    .from(stageEvent)
+    .innerJoin(task, eq(task.id, stageEvent.taskId))
+    .where(
+      and(
+        eq(stageEvent.stage, 'released'),
+        // A request that went live before the window can still be reviewed, or left unreviewed, inside it.
+        gte(stageEvent.at, new Date(since.getTime() - REVIEW_WAIT_MS)),
+        or(
+          sql`exists (select 1 from ${businessRequest} where lower(${businessRequest.repository}) = lower(${task.repository}) and ${businessRequest.issueNumber} = ${task.issueNumber})`,
+          sql`exists (select 1 from ${requestReview} where ${requestReview.taskId} = ${task.id})`,
+        ),
+      ),
+    )
+    .orderBy(stageEvent.id)
+  const firstLive = new Map<number, { repository: string; at: Date }>()
+  for (const e of live) {
+    if (firstLive.has(e.taskId)) continue
+    if (shipmentOf(e.detail as Record<string, unknown> | null).shipped)
+      firstLive.set(e.taskId, { repository: e.repository, at: e.at })
+  }
+  const ids = [...firstLive.keys()]
+  if (ids.length === 0) return []
+  const reviews = await db
+    .select({ taskId: requestReview.taskId, outcome: requestReview.outcome, at: requestReview.at })
+    .from(requestReview)
+    .where(inArray(requestReview.taskId, ids))
+    .orderBy(requestReview.id)
+  const first = new Map<number, ReviewFact['first']>()
+  for (const r of reviews) if (!first.has(r.taskId)) first.set(r.taskId, r)
+  return ids.map((id) => ({
+    repository: firstLive.get(id)!.repository,
+    liveAt: firstLive.get(id)!.at,
+    first: first.get(id) ?? null,
   }))
 }
 
@@ -357,15 +410,17 @@ export async function measure(deps: MeasureDeps): Promise<MeasureResult> {
   const metrics = deps.metrics ?? METRICS
   const now = (deps.now ?? (() => new Date()))()
   const since = firstDay(now, config)
-  const [histories, decisions] = await Promise.all([
+  const [histories, decisions, reviews] = await Promise.all([
     // The repeat touches look back past the window, so the histories start earlier than the points do.
     loadHistories(deps.db, new Date(since.getTime() - REPEAT_DAYS * DAY_MS)),
     loadDecisions(deps.db, since),
+    loadReviewFacts(deps.db, since),
   ])
   const observations = [
     ...histories.flatMap(observe),
     ...repeatTouches(histories.flatMap(deliveriesOf)),
     ...personDecisions(decisions),
+    ...reviewObservations(reviews, now),
   ].filter((o) => o.at >= since && o.at <= now)
   const series = dailySeries(observations, metrics)
   const points = await savePoints(deps.db, series)

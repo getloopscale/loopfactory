@@ -46,6 +46,18 @@ export const en = {
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',
     noPriority: 'None',
+    accept: 'Accept',
+    acceptedBy: (who: string | null, when: string) => `Accepted by ${who ?? 'the owner'} ${when}`,
+    askForChanges: 'Ask for changes',
+    changesLabel: 'What is missing',
+    sendChanges: 'Send the changes',
+    cancelChanges: 'Cancel',
+    changesFiled: (n: number) => `Follow-up #${n} filed. It starts in Queued.`,
+    changesOpen: (n: number) => `Follow-up #${n} is still open, so no second one was filed.`,
+    followUp: (n: number | null) =>
+      n === null ? 'Follow-up being opened' : `Changes asked for in #${n}`,
+    awaitingReview: 'Is it what you asked for? Accept it or ask for changes.',
+    notReviewed: 'Not reviewed: live for seven days with no answer from who asked.',
     form: {
       title: 'New request',
       repository: 'Product',
