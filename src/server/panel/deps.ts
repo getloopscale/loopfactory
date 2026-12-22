@@ -7,9 +7,16 @@ import { AHEAD_OF_RUNS, jobBackend } from '../factory/job-backend'
 import { githubAppFromEnv } from '../factory/deps'
 import { harnessRegistry } from '../factory/harness-registry'
 import { readRecipe } from '../factory/recipe'
-import { inTransactionForPlan, inTransactionForRun } from '../factory/resume-queue'
+import {
+  inTransaction as inTransactionForAnswer,
+  inTransactionForPlan,
+  inTransactionForRun,
+} from '../factory/resume-queue'
+import { appBotUserId } from '../factory/issue-trust'
+import { SNAPSHOT_TTL_MS } from '../factory/vercel-sandbox'
 import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import { createGithubApp } from '../github/app'
+import { fetchIssue, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
 
@@ -17,6 +24,7 @@ import { ActionRefused, type ActionDeps } from './actions'
 import type { ConversationDeps } from './conversation'
 import { repositoryDoctor, type DoctorDeps } from './doctor'
 import type { RunProofDeps, StartProofDeps } from './prove'
+import type { BusinessDeps } from './business-board'
 import type { WorkDeps } from './work'
 import { readFileSync } from 'node:fs'
 
@@ -148,4 +156,20 @@ export function refusal(error: unknown): Response {
     return Response.json({ error: 'refused', message: error.message }, { status: 409 })
   }
   throw error
+}
+
+/** What the business board writes with (#1193): the App's token of the repository, its issues and its comments. */
+export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps {
+  return {
+    db: getDb(),
+    github: githubAppFromEnv(env),
+    issues: createIssuesApi(),
+    api: createGithubApi(),
+    readLabels: async (repo, issueNumber, token) =>
+      (await fetchIssue(repo, issueNumber, token)).labels,
+    listIssuesSince: (repo, since, token) => listIssuesSince(repo, since, token),
+    botUserId: appBotUserId(env),
+    inTransaction: inTransactionForAnswer,
+    answerTtlMs: SNAPSHOT_TTL_MS,
+  }
 }

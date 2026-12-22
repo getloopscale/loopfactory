@@ -1,6 +1,7 @@
 import { Avatar, DropdownMenu, Tooltip } from '@getloopscale/ui'
 import {
   Bot,
+  Briefcase,
   Code,
   Factory,
   FlaskConical,
@@ -66,7 +67,15 @@ function Place({
   count,
   attention,
 }: {
-  id: GuideId | 'history' | 'releaseCheck' | 'selfImprovement' | 'automations' | 'cockpit' | 'code'
+  id:
+    | GuideId
+    | 'history'
+    | 'releaseCheck'
+    | 'selfImprovement'
+    | 'automations'
+    | 'cockpit'
+    | 'code'
+    | 'requests'
   to: string
   icon: Icon
   label: string
@@ -85,7 +94,8 @@ function Place({
     id === 'selfImprovement' ||
     id === 'automations' ||
     id === 'cockpit' ||
-    id === 'code'
+    id === 'code' ||
+    id === 'requests'
       ? pathname.startsWith(to)
       : place === id
   const tone = attention?.tone ?? (count ? mark : undefined)
@@ -176,6 +186,7 @@ export function Rail({
         />
         <Place id="cockpit" to="/cockpit" icon={Factory} label={t.cockpit.name} />
         <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
+        <Place id="requests" to="/requests" icon={Briefcase} label={t.places.requests} />
         <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
         <Place
           id="releaseCheck"

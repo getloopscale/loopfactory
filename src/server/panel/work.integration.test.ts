@@ -104,6 +104,9 @@ const issues: IssuesApi = {
   async addLabels(_r, _t, issue, labels) {
     world.added.push({ issue, labels })
   },
+  async removeLabel() {
+    throw new Error('the repositories page takes no label off')
+  },
   async updateIssueBody() {
     throw new Error('the panel does not rewrite an issue body')
   },

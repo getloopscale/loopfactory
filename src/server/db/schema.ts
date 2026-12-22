@@ -1745,6 +1745,79 @@ export const panelPersonChange = pgTable(
 )
 
 /**
+ * A request a person created from the business board (#1193), and who asked. `submission_id` is the form's own id,
+ * claimed (`claimed_at`) before the App opens the issue, so a retried or doubled submission never opens a second one.
+ * The issue's number is written once GitHub answers; when that answer was lost, the claim is settled from GitHub: an
+ * open issue the App itself opened with the submission's marker in its body (`settleClaim`). Keyed by repository and
+ * issue number, not by task, so it holds whichever of the issue's creation and its delivery comes first.
+ */
+export const businessRequest = pgTable(
+  'business_request',
+  {
+    id: serial('id').primaryKey(),
+    submissionId: text('submission_id').notNull(),
+    repository: text('repository').notNull(),
+    /** Null while the issue is being opened, or when what GitHub answered was lost. */
+    issueNumber: integer('issue_number'),
+    /** The person who created it (`panel_person.id`), null when the owner did. Not a reference: a removed person's request stays. */
+    personId: integer('person_id'),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    /** What the submission asks (`requestDigest`): a retry of the same submission must ask the same. */
+    digest: text('digest').notNull(),
+    url: text('url'),
+    /** When the issue was last asked of GitHub for this submission. */
+    claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('business_request_submission').on(t.submissionId),
+    uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
+    index('business_request_person').on(t.personId, t.id),
+  ],
+)
+
+/**
+ * An answer typed on the business board (#1193). The answer itself is the question's, stored by `takeBoardAnswer`
+ * in the same transaction as this row; this row records who gave it and the comment that tells the issue, null until
+ * GitHub confirmed it.
+ */
+export const requestAnswer = pgTable(
+  'request_answer',
+  {
+    id: serial('id').primaryKey(),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => question.id),
+    commentId: text('comment_id'),
+    /** When a pass started to post the comment: one pass at a time posts it (`publishAnswer`). */
+    postingAt: timestamp('posting_at', { withTimezone: true }),
+    /** When the first pass asked GitHub for the comment: a comment it may have made is looked for from there. */
+    firstPostingAt: timestamp('first_posting_at', { withTimezone: true }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('request_answer_question').on(t.questionId)],
+)
+
+/**
+ * The priority a request's issue had after a PM changed it from the board (#1193): read again from GitHub after the
+ * change, so a change that failed halfway records what the labels say now. Null when no label gives one.
+ */
+export const requestPriority = pgTable(
+  'request_priority',
+  {
+    id: serial('id').primaryKey(),
+    repository: text('repository').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    priority: integer('priority'),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('request_priority_issue').on(t.repository, t.issueNumber)],
+)
+
+/**
  * One decision of the `self-deploy` cron about a release of the factory's own repository (#1188), and what became
  * of it: a deploy that ran, or why one did not. A deploy's transient unit writes its result to a file outside the
  * database, since a rollback may restore a backup taken before this row changed; the next pass reads it here.

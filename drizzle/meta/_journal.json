@@ -575,6 +575,13 @@
       "when": 1797971583294,
       "tag": "0084_self_deploy",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797975073759,
+      "tag": "0085_business_board",
+      "breakpoints": true
     }
   ]
 }

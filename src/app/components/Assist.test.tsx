@@ -207,6 +207,20 @@ describe('the assistant under a text box', () => {
     expect(healthReads).toBe(0)
   })
 
+  it.each(['request_bug', 'request_feature', 'request_other', 'answer'] as const)(
+    'never reads the owner-only health report when the business assistant fails (%s), for a requester as for a PM',
+    async (kind) => {
+      assistProviders = [creditRefusal]
+      agent.status = 'error'
+      agent.error = new Error('socket hang up')
+      mount({ kind, text: 'the export button does nothing' })
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        en.assistProblems.couldNot('socket hang up'),
+      )
+      expect(healthReads).toBe(0)
+    },
+  )
+
   it('says the error as it came when the health report cannot be read', async () => {
     vi.stubGlobal(
       'fetch',
