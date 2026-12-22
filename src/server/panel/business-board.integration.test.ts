@@ -82,7 +82,8 @@ const nextSubmission = () => `00000000-0000-4000-8000-${String(++submissions).pa
 function github(start: string[] = []) {
   const world = {
     issues: [] as (Issue & { repo: string; createdAt?: Date })[],
-    comments: [] as IssueComment[],
+    /** Each comment with the issue it is on; one with no issue shows on every issue. */
+    comments: [] as (IssueComment & { issue?: number })[],
     labels: [...start],
     create: 'ok' as 'ok' | 'refuse' | 'lose_answer' | 'drop',
     comment: 'ok' as 'ok' | 'lose_answer' | 'drop',
@@ -134,13 +135,14 @@ function github(start: string[] = []) {
       },
     },
     api: {
-      async commentOnIssue(_r, _t, _n, body) {
+      async commentOnIssue(_r, _t, n, body) {
         if (world.comment === 'drop') throw new Error('fetch failed')
         world.onComment?.()
         await world.commentGate
         const id = String(500 + world.comments.length)
         world.comments.push({
           id,
+          issue: n,
           body,
           author: 'factory[bot]',
           authorType: 'Bot',
@@ -151,7 +153,8 @@ function github(start: string[] = []) {
         if (world.comment === 'lose_answer') throw new Error('socket hang up')
         return id
       },
-      listIssueComments: async () => world.comments,
+      listIssueComments: async (_r, _t, n) =>
+        world.comments.filter((c) => c.issue === undefined || c.issue === n),
     },
     readLabels: async () => [...world.labels],
     listIssuesSince: async (repo) =>
@@ -644,6 +647,24 @@ describe('answering from the board', () => {
     await expect(answerRequest(failing, PM, id, q.id, '')).rejects.toThrow('502')
     // The turn is given back as it was, so the comment the first pass made is still looked for.
     expect(await answerRequest(deps, PM, id, q.id, '')).toMatchObject({ commentId: '500' })
+    expect(world.comments).toHaveLength(1)
+  })
+
+  it('posts nothing again after a lost answer whose comment lost its marker', async () => {
+    const { world, deps } = github()
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    world.comment = 'lose_answer'
+    await answerRequest(deps, PM, id, q.id, 'blue')
+    world.comment = 'ok'
+    // Somebody edited the App's comment and took its marker out.
+    world.comments[0].body = 'blue'
+    later(world)
+    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('may be this answer')
+    expect(world.comments).toHaveLength(1)
+    // The claim stays: a later retry still refuses rather than posting.
+    world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('may be this answer')
     expect(world.comments).toHaveLength(1)
   })
 

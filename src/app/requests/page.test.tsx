@@ -251,6 +251,27 @@ describe('the business board', () => {
     expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
   })
 
+  it('creates a request in Brazilian Portuguese: the hints, the criteria and the assistant', async () => {
+    serve({})
+    render(<Page />, 'pt-BR')
+    fireEvent.click(await screen.findByRole('button', { name: ptBR.requests.newRequest }))
+    expect(screen.getByText(ptBR.requests.form.hintBug)).toBeDefined()
+    fireEvent.change(screen.getByRole('textbox', { name: ptBR.requests.form.titleField }), {
+      target: { value: 'A exportação não funciona' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: ptBR.assist.label.request_bug }))
+    expect(sent.at(-1)).toContain('kind: request_bug')
+    expect(sent.at(-1)).toContain('language: pt-BR')
+    fireEvent.change(screen.getByLabelText(ptBR.requests.form.kind), {
+      target: { value: 'feature' },
+    })
+    expect(screen.getByText(ptBR.requests.form.hintFeature)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.assist.label.request_feature }))
+    expect(sent.at(-1)).toContain('kind: request_feature')
+    expect(sent.at(-1)).toContain('language: pt-BR')
+    expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
   it('asks the assistant for a one-sentence bug for a bug report', async () => {
     serve({})
     render(<Page />)

@@ -670,7 +670,8 @@ async function taskFor(db: Database, subject: RouteSubject | null | undefined, t
  * Tells the issue the answer typed on the board, once. One pass at a time posts it: a pass takes the answer's
  * `posting_at`, and another finds it taken for `CLAIM_WAIT_MS` (no call to GitHub lasts that long). A pass after one
  * whose answer was lost first looks for the comment that pass may have left (the App's, by its author's id, never a
- * login, with the question's marker), and posts nothing when the factory cannot tell its App's comments apart. A
+ * login, with the question's marker). It posts nothing when the factory cannot tell its App's comments apart, or
+ * when a comment the App left since, that is no question or answer it recorded, may be that one without its marker. A
  * refusal of GitHub (`refusedByGithub`) gives the turn back at once.
  */
 async function postAnswer(
@@ -719,17 +720,50 @@ async function postAnswer(
       .set({ postingAt })
       .where(and(eq(requestAnswer.id, rec.id), eq(requestAnswer.postingAt, at)))
   if (mayBePosted) {
-    let comments
+    let found: { id: string } | { maybe: string } | undefined
     try {
-      comments = await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
+      const comments = await deps.api.listIssueComments(
+        row.repository,
+        token,
+        row.issueNumber,
+        q.askedAt,
+      )
+      const ours = comments.filter((c) => byFactory(c.authorId, deps.botUserId))
+      const marked = ours.find((c) => c.body.includes(boardAnswerMarker(q.id)))
+      if (marked) found = { id: marked.id }
+      else {
+        // Its marker may have been edited away: any comment the App left since that pass, that is no question the
+        // factory asked and no other answer it recorded, may be this one.
+        const known = new Set([
+          ...(
+            await deps.db
+              .select({ id: question.commentId })
+              .from(question)
+              .where(eq(question.taskId, row.id))
+          ).map((r) => r.id),
+          ...(
+            await deps.db
+              .select({ id: requestAnswer.commentId })
+              .from(requestAnswer)
+              .innerJoin(question, eq(question.id, requestAnswer.questionId))
+              .where(eq(question.taskId, row.id))
+          ).map((r) => r.id),
+        ])
+        const from = rec.postingAt!.getTime() - CLOCK_SKEW_MS
+        const maybe = ours.find((c) => c.createdAt.getTime() >= from && !known.has(c.id))
+        if (maybe) found = { maybe: maybe.id }
+      }
     } catch (error) {
       await giveBack(rec.postingAt)
       throw error
     }
-    const already = comments.find(
-      (c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)),
-    )
-    if (already) return record(already.id)
+    if (found && 'id' in found) return record(found.id)
+    if (found) {
+      await giveBack(rec.postingAt)
+      throw new ActionRefused(
+        `the issue has a comment of the App (${found.maybe}) that may be this answer without its mark, so it is not posted again: ask the owner`,
+      )
+    }
   }
   try {
     return await record(
