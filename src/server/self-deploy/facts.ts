@@ -1,7 +1,8 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { delivery, dogfoodRound, selfDeploy, task } from '../db/schema'
+import { ROUND_STATES } from '../dogfood/decide'
+import { selfDeploy, task } from '../db/schema'
 
 import type { NewSelfDeployRow, SelfDeployRow, SelfDeployStore } from './apply'
 import {
@@ -11,6 +12,7 @@ import {
   type SelfDeployFacts,
   type SelfDeployOutcome,
 } from './decide'
+import { releasesQuery } from './deploy'
 
 /** Reads what `decide.ts` decides over, and decides nothing. */
 
@@ -44,39 +46,16 @@ export async function selfDeployFacts(
   repository: string,
   env: { served: string | null; git: Git; remote: string },
 ): Promise<SelfDeployFacts> {
-  const delivered = await db
-    .select({ tag: delivery.tag, sha: delivery.sha, at: delivery.at })
-    .from(delivery)
-    .innerJoin(task, eq(task.id, delivery.taskId))
-    .where(and(eq(task.repository, repository), eq(delivery.kind, 'release')))
-    .orderBy(desc(delivery.at))
-    .limit(RELEASES_READ * 10)
-  const byTag = new Map<string, { tag: string; sha: string; at: Date }>()
-  // Newest first, so the last row written for a tag is its earliest delivery: when the release came out.
-  for (const row of delivered) byTag.set(row.tag, row)
-  const newest = [...byTag.values()]
-    .sort((a, b) => b.at.getTime() - a.at.getTime())
-    .slice(0, RELEASES_READ)
-  const rounds = newest.length
-    ? await db
-        .select({ tag: dogfoodRound.tag, sha: dogfoodRound.sha, state: dogfoodRound.state })
-        .from(dogfoodRound)
-        .where(
-          and(
-            eq(dogfoodRound.repository, repository),
-            inArray(
-              dogfoodRound.tag,
-              newest.map((r) => r.tag),
-            ),
-          ),
-        )
-    : []
-  const roundOf = new Map(rounds.map((r) => [r.tag, r]))
-  // A round names the commit it tested: that is the one production gets.
-  const releases: ReleaseFact[] = newest.map((r) => {
-    const round = roundOf.get(r.tag)
-    return { tag: r.tag, sha: round?.sha ?? r.sha, round: round?.state ?? null }
-  })
+  // One query with the unit's (`releasesQuery`): grouped by tag before the limit, so a release delivered again
+  // late never looks newer than it is, however many deliveries came between.
+  const { rows } = await db.execute<{ tag: string; sha: string; state: string }>(
+    sql.raw(releasesQuery(repository, RELEASES_READ)),
+  )
+  const releases: ReleaseFact[] = rows.map((r) => ({
+    tag: r.tag,
+    sha: r.sha,
+    round: ROUND_STATES.find((state) => state === r.state) ?? null,
+  }))
 
   const servedIsAncestorOf: Record<string, boolean | null> = {}
   // Only the newest release can be deployed, so only its order against production is asked.

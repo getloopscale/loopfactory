@@ -75,7 +75,7 @@ async function main(planPath: string) {
     result = await selfDeploy(plan, {
       run: runCommand,
       env,
-      served: (url) => readServed(url),
+      served: (url, limitMs) => readServed(url, fetch, limitMs),
       busyTasks: async () =>
         countOf(query(backups, `select count(*) from task where stage in (${stages})`)),
       superseded: async () => supersededBy(query(backups, newest), plan),

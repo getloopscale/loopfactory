@@ -192,8 +192,15 @@ export function restoreCheck(c: BackupConfig = configFromEnv()) {
   }
 }
 
-/** A name Postgres keeps as written, so the database dropped and restored is the one pg_dump read. */
-export const isDatabaseName = (name: string) => /^[a-z_][a-z0-9_]*$/.test(name)
+/** The databases the restore connects to (or Postgres needs), which it therefore cannot drop. */
+const MAINTENANCE = new Set(['postgres', 'template0', 'template1'])
+
+/**
+ * A database the restore can drop and create again as pg_dump read it: a name Postgres keeps as written (an unquoted
+ * `Factory` would be folded to `factory`), and not one the restore itself connects to.
+ */
+export const isDatabaseName = (name: string) =>
+  /^[a-z_][a-z0-9_]*$/.test(name) && !MAINTENANCE.has(name)
 
 /**
  * Puts the factory's database back as `path` holds it (#1188): a self-deploy whose migrations ran and whose release
@@ -209,7 +216,8 @@ export function restoreDatabase(c: BackupConfig, path: string) {
   if (!existsSync(path)) throw new Error(`${path} does not exist`)
   // Only a name Postgres keeps as written: an unquoted `Factory` would be folded to `factory`, another database
   // than the one pg_dump read. Quoted as well, so the statement names exactly that one.
-  if (!isDatabaseName(c.db)) throw new Error(`${JSON.stringify(c.db)} is not a database name`)
+  if (!isDatabaseName(c.db))
+    throw new Error(`${JSON.stringify(c.db)} is not a database the restore can replace`)
   sql(c, 'postgres', `drop database if exists "${c.db}" with (force)`)
   sql(c, 'postgres', `create database "${c.db}"`)
   restoreFrom(c, path, ['-U', c.user, '-d', c.db, '--no-owner'], 'pg_restore failed')

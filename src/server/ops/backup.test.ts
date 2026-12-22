@@ -226,8 +226,18 @@ exit 0
     writeFileSync(process.env.WHOLE!, '2048')
     const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
     writeFileSync(process.env.SQL_LOG!, '')
-    for (const db of ['Factory', 'fac-tory', 'factory;drop', ''])
-      expect(() => restoreDatabase({ ...c, db }, made), db).toThrow(/is not a database name/)
+    for (const db of [
+      'Factory',
+      'fac-tory',
+      'factory;drop',
+      '',
+      'postgres',
+      'template0',
+      'template1',
+    ])
+      expect(() => restoreDatabase({ ...c, db }, made), db).toThrow(
+        /is not a database the restore can replace/,
+      )
     expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
   })
 

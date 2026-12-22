@@ -8,6 +8,7 @@ import type { Served } from '../dogfood/staging'
 
 import {
   newestReleaseQuery,
+  releasesQuery,
   PRODUCTION_URL,
   readResult,
   resolveProduction,
@@ -49,6 +50,10 @@ type Options = {
   superseded?: (string | undefined)[]
   /** What `/api/health` answers; by default what was last checked out, while the server runs. */
   serves?: (checkedOut: string) => Served
+  /** How long each health read takes, on the fake clock. */
+  readMs?: (checkedOut: string) => number
+  /** The limit each health read was given. */
+  limits?: number[]
 }
 
 /**
@@ -86,8 +91,10 @@ function host(options: Options = {}) {
       if (line.startsWith('systemctl --user stop') && line.includes(W1)) othersRunning = false
       return ''
     },
-    served: async (url) => {
+    served: async (url, limitMs) => {
       urls.add(url)
+      options.limits?.push(limitMs)
+      clock += options.readMs?.(checkedOut) ?? 0
       return options.serves ? options.serves(checkedOut) : { commit: checkedOut }
     },
     busyTasks: async () => busy.shift() ?? 0,
@@ -183,6 +190,22 @@ describe('the deploy of production to a release (#1188)', () => {
     ])
     expect(writersBetween(calls, 'backup', `restore ${DUMP}`)).toEqual([])
     expect(calls.indexOf('gate open')).toBeGreaterThan(calls.indexOf(`restore ${DUMP}`))
+  })
+
+  it('rolls back when the release answers only after HEALTH_WAIT_MS, never accepting a late answer', async () => {
+    // The fake's wait is 10 s: the first read on the release ends at 10.001 s, with the right commit.
+    const limits: number[] = []
+    const { calls, deps } = host({
+      readMs: (checkedOut) => (checkedOut === TARGET ? 10_001 : 0),
+      limits,
+    })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'rolled_back', after: BEFORE })
+    expect(result.reason).toMatch(/answered only after the wait/)
+    expect(calls).toContain(`restore ${DUMP}`)
+    expect(writersBetween(calls, 'backup', `restore ${DUMP}`)).toEqual([])
+    // Each read is given no more than what is left of the wait.
+    expect(Math.max(...limits)).toBeLessThanOrEqual(10_000)
   })
 
   it('restores the backup when the server does not even start on the release', async () => {
@@ -289,6 +312,11 @@ describe('whether the plan is still the newest passed release', () => {
       "t.repository = 'getloopscale/loopfactory'",
     )
     expect(() => newestReleaseQuery("o/r' or '1'='1")).toThrow(/is not a repository name/)
+    expect(newestReleaseQuery('o/r')).toBe(releasesQuery('o/r', 1))
+    expect(releasesQuery('o/r', 20)).toMatch(
+      /group by d.tag\s+\) n .*order by n.first desc, n.tag\s+limit 20$/s,
+    )
+    expect(() => releasesQuery('o/r', 0)).toThrow(/is not a number of releases/)
   })
 })
 
@@ -367,19 +395,27 @@ describe('the database a deploy reaches, refused before anything is stopped', ()
       ).rejects.toThrow(/carries connection parameters/)
   })
 
-  it('takes PGPORT for a URL with no port, as the client does', async () => {
-    await expect(
-      resolveWith('DATABASE_URL=postgres://factory:x@localhost/factory\nPGPORT=54330\n'),
-    ).rejects.toThrow(/at port 54330/)
-    await expect(
-      resolveWith('DATABASE_URL=postgres://factory:x@localhost/factory\nPGPORT=54329\n'),
-    ).resolves.toBeDefined()
+  it('refuses a URL with no port, whatever PGPORT says: the factory reads 5432 then, the migration client PGPORT', async () => {
+    for (const extra of ['', 'PGPORT=54329\n', 'PGPORT=5432\n'])
+      await expect(
+        resolveWith(
+          `DATABASE_URL=postgres://factory:x@localhost/factory\n${extra}`,
+          '0.0.0.0:5432\n',
+        ),
+      ).rejects.toThrow(/names no port/)
+  })
+
+  it('refuses a maintenance database, which the restore connects to and so cannot drop', async () => {
+    for (const db of ['postgres', 'template0', 'template1'])
+      await expect(
+        resolveWith(`DATABASE_URL=postgres://factory:x@localhost:54329/${db}\nBACKUP_DB=${db}\n`),
+      ).rejects.toThrow(/not a database the restore can replace/)
   })
 
   it('refuses a database the restore could not replace as it was dumped', async () => {
     await expect(
       resolveWith('DATABASE_URL=postgres://factory:x@localhost:54329/Factory\nBACKUP_DB=Factory\n'),
-    ).rejects.toThrow(/"Factory" is not a database name the restore can replace/)
+    ).rejects.toThrow(/"Factory" is not a database the restore can replace/)
   })
 })
 

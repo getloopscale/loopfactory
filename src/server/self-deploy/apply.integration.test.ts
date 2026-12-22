@@ -100,6 +100,29 @@ describe('self-deploy on Postgres (#1188)', () => {
     expect(rows).toEqual([['v2', V2, 'passed']])
   })
 
+  it('keeps a release delivered again late behind the newer one, past any number of deliveries between', async () => {
+    const done = await seedTask(1)
+    await release(done, 'v1', V1, new Date('2026-12-01T00:00:00Z'))
+    await release(done, 'v2', V2, new Date('2026-12-02T00:00:00Z'))
+    // 250 later deliveries of v1, more than a read limited before grouping would keep.
+    await getDb()
+      .insert(delivery)
+      .values(
+        Array.from({ length: 250 }, (_, i) => ({
+          taskId: done,
+          kind: 'release' as const,
+          tag: 'v1',
+          sha: V1,
+          url: `u/v1/${i}`,
+          actor: 'factory',
+          at: new Date(Date.UTC(2026, 11, 3, 0, i)),
+        })),
+      )
+    expect((await readFacts()).releases.map((r) => r.tag)).toEqual(['v2', 'v1'])
+    const { rows } = await getPool().query({ text: newestReleaseQuery(REPO), rowMode: 'array' })
+    expect(rows).toEqual([['v2', V2, '']])
+  })
+
   it('in trial records a passed release once and launches nothing; the health page lists it', async () => {
     const done = await seedTask(1)
     await release(done, 'v1', V1, new Date('2026-12-20T10:00:00Z'))

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 
 import { readDatabaseUrl } from '../db/config'
-import type { DeployCommand, Served } from '../dogfood/staging'
+import { HEALTH_READ_MS, type DeployCommand, type Served } from '../dogfood/staging'
 import { configFromEnv, isDatabaseName, type BackupConfig } from '../ops/backup'
 
 /**
@@ -70,8 +70,8 @@ export type DeployDeps = {
   run: DeployCommand
   /** The production environment, from `resolveProduction`. */
   env: NodeJS.ProcessEnv
-  /** What `/api/health` at `url` says it serves. */
-  served: (url: string) => Promise<Served>
+  /** What `/api/health` at `url` says it serves, read within `limitMs`. */
+  served: (url: string, limitMs: number) => Promise<Served>
   /** How many tasks are in a stage of `BUSY_STAGES`, read from the database. */
   busyTasks: () => Promise<number>
   /** Why the plan is no longer the newest passed release, read from the database; nothing while it is. */
@@ -89,7 +89,11 @@ export type DeployDeps = {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Waits for `url` to serve `sha`; the reason it does not, or nothing once it does. */
+/**
+ * Waits for `url` to serve `sha`; the reason it does not, or nothing once it does. The wait is `HEALTH_WAIT_MS` in
+ * all: each read is given only what is left of it, and an answer that comes back after it counts for nothing, even
+ * the right one.
+ */
 async function untilServed(
   deps: DeployDeps,
   url: string,
@@ -98,14 +102,18 @@ async function untilServed(
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const deadline = now() + (deps.waitMs ?? HEALTH_WAIT_MS)
+  let last = `${url}/api/health was not read`
   for (;;) {
-    const served = await deps.served(url)
+    const left = deadline - now()
+    if (left <= 0) return last
+    const served = await deps.served(url, Math.min(left, HEALTH_READ_MS))
+    if (now() > deadline) return `${url}/api/health answered only after the wait`
     if ('commit' in served && served.commit === sha) return undefined
-    if (now() >= deadline)
-      return 'error' in served
+    last =
+      'error' in served
         ? `${url}/api/health did not answer: ${served.error}`
         : `${url}/api/health serves ${served.commit ?? 'no named commit'}, not ${sha}`
-    await sleep(HEALTH_POLL_MS)
+    await sleep(Math.max(0, Math.min(HEALTH_POLL_MS, deadline - now())))
   }
 }
 
@@ -119,17 +127,28 @@ export const writerUnits = (listed: string) =>
     .map((line) => line.trim().split(/\s+/)[0] ?? '')
     .filter((unit) => /^aifactory-worker@[A-Za-z0-9_.:-]+\.service$/.test(unit) || unit === TUNNEL)
 
-/** The query of the newest release of `repository` and its round, as `facts.ts` reads it. */
-export function newestReleaseQuery(repository: string) {
+/**
+ * The newest releases of `repository`, newest first, each with the commit and the state of its round: `tag`, `sha`
+ * (the round's, or the tag's first delivery's) and `state` (empty with no round). A release counts from its first
+ * delivery, grouped over every delivery before the limit, ties broken by tag. The cron (`facts.ts`) and the unit
+ * (`superseded`) both read this one query, so they cannot disagree on which release is the newest.
+ */
+export function releasesQuery(repository: string, limit: number) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
     throw new Error(`${JSON.stringify(repository)} is not a repository name`)
-  return `select n.tag, coalesce(r.sha, n.sha), coalesce(r.state, '') from (
-    select d.tag, (array_agg(d.sha order by d.at))[1] as sha, min(d.at) as first
+  if (!Number.isInteger(limit) || limit < 1) throw new Error(`${limit} is not a number of releases`)
+  return `select n.tag, coalesce(r.sha, n.sha) as sha, coalesce(r.state, '') as state from (
+    select d.tag, (array_agg(d.sha order by d.at, d.id))[1] as sha, min(d.at) as first
     from delivery d join task t on t.id = d.task_id
     where t.repository = '${repository}' and d.kind = 'release'
-    group by d.tag order by first desc limit 1
-  ) n left join dogfood_round r on r.repository = '${repository}' and r.tag = n.tag`
+    group by d.tag
+  ) n left join dogfood_round r on r.repository = '${repository}' and r.tag = n.tag
+  order by n.first desc, n.tag
+  limit ${limit}`
 }
+
+/** The newest release alone, as the unit reads it. */
+export const newestReleaseQuery = (repository: string) => releasesQuery(repository, 1)
 
 /** Why the newest release psql printed (`tag|sha|state`) is not the plan's passed release; nothing when it is. */
 export function supersededBy(printed: string, plan: Pick<DeployPlan, 'tag' | 'sha'>) {
@@ -347,7 +366,7 @@ export async function resolveProduction(
     )
   const backups = configFromEnv(env)
   if (!isDatabaseName(backups.db))
-    throw new Error(`${JSON.stringify(backups.db)} is not a database name the restore can replace`)
+    throw new Error(`${JSON.stringify(backups.db)} is not a database the restore can replace`)
   const database = decodeURIComponent(url.pathname.slice(1))
   const user = decodeURIComponent(url.username)
   if (database !== backups.db)
@@ -358,8 +377,11 @@ export async function resolveProduction(
     throw new Error(`DATABASE_URL is on ${url.hostname}, not the backup's container on this host`)
   const published = await run('docker', ['port', backups.container, '5432/tcp'], options)
   const ports = [...published.matchAll(/:(\d+)\s*$/gm)].map((m) => m[1])
-  // Without a port in the URL the client takes PGPORT, then 5432.
-  const port = url.port || env.PGPORT || '5432'
+  // Without a port the factory reads 5432 (`storageFromUrl`) while the migration client takes PGPORT first: the two
+  // could reach different databases, so the port must be written.
+  if (!url.port)
+    throw new Error('DATABASE_URL names no port, so the database it reaches cannot be told')
+  const port = url.port
   if (!ports.includes(port))
     throw new Error(
       `DATABASE_URL is at port ${port}, the container ${backups.container} publishes ${ports.join(', ') || 'none'}`,
