@@ -1330,7 +1330,7 @@ export type HistoryReport =
 export type HistoryError = { error: 'trace_unavailable'; message: string }
 
 /** One piece of evidence of a journey or a finding: what an agent did and saw, and its screenshot. */
-export type DogfoodEvidenceView = {
+export type ReleaseCheckEvidenceView = {
   /** `step` for the agent that went through it, `second_pass` for the one that repeated it. */
   kind: 'step' | 'second_pass'
   /** The pass that kept it; null for evidence stored before passes were named. */
@@ -1338,12 +1338,12 @@ export type DogfoodEvidenceView = {
   did: string | null
   saw: string
   url: string | null
-  /** The screenshot, served at `/api/panel/dogfood/shots/<id>`; null when none was kept. */
+  /** The screenshot, served at `/api/panel/release-check/shots/<id>`; null when none was kept. */
   shotId: number | null
 }
 
-/** One journey of a dogfooding round, as the board shows it. */
-export type DogfoodJourneyView = {
+/** One journey of a release check round, as the board shows it. */
+export type ReleaseCheckJourneyView = {
   journey: string
   /** What the journey is called; its key when the list of journeys no longer has it. */
   title: string
@@ -1352,11 +1352,11 @@ export type DogfoodJourneyView = {
   observed: string | null
   /** What the user does, in order; empty when the list of journeys no longer has it. */
   steps: string[]
-  evidence: DogfoodEvidenceView[]
+  evidence: ReleaseCheckEvidenceView[]
 }
 
-/** One finding of a dogfooding round, as the board shows it. */
-export type DogfoodFindingView = {
+/** One finding of a release check round, as the board shows it. */
+export type ReleaseCheckFindingView = {
   id: number
   source: string
   title: string
@@ -1375,11 +1375,11 @@ export type DogfoodFindingView = {
   expected: string
   actual: string
   issueNumber: number | null
-  evidence: DogfoodEvidenceView[]
+  evidence: ReleaseCheckEvidenceView[]
 }
 
-/** One dogfooding round with what it went through and what it found. */
-export type DogfoodRoundView = {
+/** One release check round with what it went through and what it found. */
+export type ReleaseCheckRoundView = {
   id: number
   tag: string
   sha: string
@@ -1390,17 +1390,17 @@ export type DogfoodRoundView = {
   endedAt: string | null
   /** Why the round ended before any agent ran (staging not deployed, or serving another commit), or null. */
   reason: string | null
-  journeys: DogfoodJourneyView[]
-  findings: DogfoodFindingView[]
+  journeys: ReleaseCheckJourneyView[]
+  findings: ReleaseCheckFindingView[]
 }
 
-/** The dogfooding board: the repository it tests, how it is set, and its rounds, newest first. */
-export type DogfoodBoard = {
+/** The release check board: the repository it tests, how it is set, and its rounds, newest first. */
+export type ReleaseCheckBoard = {
   repository: string
   mode: 'off' | 'trial' | 'auto'
   /** Whether a staging panel is configured: without one no round starts. */
   staging: boolean
-  rounds: DogfoodRoundView[]
+  rounds: ReleaseCheckRoundView[]
 }
 
 /** How often a scorer answered one of its labels. */

@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The Dogfooding page is now Release check (Verificação de release in Portuguese), at `/release-check` with `G` then `D`, because it is a check of each release on staging and the old word meant nothing to the owner. The rest follows the name: the variables are `FACTORY_RELEASE_CHECK_*` (formerly `FACTORY_DOGFOOD_*`, which are no longer read), the cron is `release-check`, the job `release-check-round`, the issue label `release-check` and the tables `release_check_*`. A migration renames the tables and the signatures already recorded, so no finding is filed twice
 - The reviewer is another agent than the builder by default when one can start: Codex reviews the work of Claude Code and the other way round. With only one agent connected, the builder's own agent reviews in a fresh session, and the pull request says so instead of calling the review independent (#1179)
 
 - The Self-improvement page has a Settings tab: the mode, and for each scorer whether it judges, the share of finished passes it samples and its judge's model. What is saved there goes over `FACTORY_SELF_IMPROVEMENT_MODE`, `FACTORY_SCORER_SAMPLE` and `FACTORY_SCORER_MODEL`, which stay the default. "Score past passes" judges the passes of a period with one scorer: the page shows how many already have a verdict, how many the request adds, how many stay unjudged and an estimated cost, and nothing runs before the owner confirms (#1101)

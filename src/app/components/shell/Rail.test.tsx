@@ -57,7 +57,7 @@ describe('the folded menu', () => {
       [t.floor.name, '/floor'],
       [t.places.board, '/work'],
       [t.places.plans, '/plans'],
-      [t.places.dogfood, '/dogfood'],
+      [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],
       [t.places.automations, '/automations'],
       [t.places.code, '/code'],

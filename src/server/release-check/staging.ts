@@ -1,0 +1,206 @@
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseEnv } from 'node:util'
+
+/**
+ * Before a round's first agent, staging is moved to the round's release and must serve the commit of its tag
+ * (#1143). A staging that serves another build, or will not say which, makes every finding describe code the
+ * round is not about, so the round ends `incomplete` with the reason instead.
+ */
+
+/** How long staging has to answer with the tag's commit after a deploy restarted it. */
+export const HEALTH_WAIT_MS = 120_000
+/** One read of `/api/health`. */
+export const HEALTH_READ_MS = 5_000
+/** A deploy installs and builds a release: long, but not unbounded. */
+export const DEPLOY_LIMIT_MS = 30 * 60_000
+
+export type Served = { commit: string | null } | { error: string }
+
+export type PreflightDeps = {
+  /** Moves staging to the tag; nothing when no staging checkout is configured. Throws with why it failed. */
+  deploy?: (tag: string) => Promise<void>
+  /** What staging's `/api/health` says it serves. */
+  served: () => Promise<Served>
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  waitMs?: number
+}
+
+const short = (sha: string) => sha.slice(0, 12)
+
+/** Why staging does not serve `sha`, or nothing when it does. An unknown commit is never a match. */
+export function servedReason(served: Served, round: { tag: string; sha: string }) {
+  if ('error' in served) return `staging did not say which commit it serves: ${served.error}`
+  if (served.commit === round.sha) return undefined
+  const what = served.commit
+    ? `commit ${short(served.commit)}`
+    : 'a build that does not name its commit'
+  return `staging serves ${what}, not ${round.tag} (${short(round.sha)})`
+}
+
+/** Deploys the tag when staging can be deployed, then waits for it to serve the tag's commit. */
+export async function stagingPreflight(
+  deps: PreflightDeps,
+  round: { tag: string; sha: string },
+): Promise<string | undefined> {
+  if (deps.deploy) {
+    try {
+      await deps.deploy(round.tag)
+    } catch (error) {
+      return `staging could not be deployed to ${round.tag}: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const deadline = now() + (deps.deploy ? (deps.waitMs ?? HEALTH_WAIT_MS) : 0)
+  for (;;) {
+    const reason = servedReason(await deps.served(), round)
+    if (!reason || now() >= deadline) return reason
+    await sleep(2_000)
+  }
+}
+
+/** Reads `/api/health` of staging, bounded in time. */
+export async function readServed(
+  url: string,
+  fetcher: typeof fetch = fetch,
+  limitMs = HEALTH_READ_MS,
+): Promise<Served> {
+  try {
+    const response = await fetcher(new URL('/api/health', url), {
+      signal: AbortSignal.timeout(limitMs),
+    })
+    if (!response.ok) return { error: `/api/health answered ${response.status}` }
+    const body = (await response.json()) as { commit?: unknown }
+    return { commit: typeof body.commit === 'string' ? body.commit : null }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** The last lines a failed command printed, enough to say why without the whole build log. */
+const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
+
+/** Runs one command of a deploy; rejects with what it printed last when it fails. */
+export type DeployCommand = (
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+) => Promise<string>
+
+const runCommand: DeployCommand = (command, args, { cwd, env }) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      { cwd, env, timeout: DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (!error) return resolve(String(stdout))
+        reject(new Error(tail(String(stderr)) || error.message))
+      },
+    )
+  })
+
+/** Thrown when staging was not deployed; the message says why and what was left changed. */
+export class StagingDeployError extends Error {
+  constructor(reason: string) {
+    super(`staging was not deployed: ${reason}`)
+    this.name = 'StagingDeployError'
+  }
+}
+
+const PRODUCTION_UNITS = /^(aifactory(\.service)?|aifactory-worker@.*|aifactory-feeder.*)$/
+
+/**
+ * Moves staging to one release (#1143): fetches the tag into the staging checkout, checks it out, installs, builds
+ * (which records the commit `/api/health` reports), migrates the staging database and restarts the staging service.
+ * Production is never touched: the checkout, the service and the database are staging's own, named by the
+ * environment, and a deploy that cannot tell them apart from production's changes nothing.
+ *
+ *   FACTORY_RELEASE_CHECK_STAGING_DIR      the staging checkout (not this one)
+ *   FACTORY_RELEASE_CHECK_STAGING_SERVICE  its systemd user unit, restarted after the build
+ *   FACTORY_RELEASE_CHECK_STAGING_REMOTE   where the tag is fetched from (a remote name or a URL; default origin)
+ *
+ * The staging database is the DATABASE_URL of the staging checkout's own .env.local, never the caller's.
+ */
+export async function deployStaging(
+  tag: string,
+  env: NodeJS.ProcessEnv,
+  root = process.cwd(),
+  run: DeployCommand = runCommand,
+): Promise<string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tag))
+    throw new StagingDeployError(
+      `give the tag to deploy, as in v1.2.3 (got ${JSON.stringify(tag)})`,
+    )
+  const configured = env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()
+  const service = env.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim()
+  const remote = env.FACTORY_RELEASE_CHECK_STAGING_REMOTE?.trim() || 'origin'
+  if (!configured) throw new StagingDeployError('FACTORY_RELEASE_CHECK_STAGING_DIR is not set')
+  if (!service) throw new StagingDeployError('FACTORY_RELEASE_CHECK_STAGING_SERVICE is not set')
+  if (!existsSync(configured) || !statSync(configured).isDirectory())
+    throw new StagingDeployError(`${configured} is not a directory`)
+  const dir = realpathSync(configured)
+  if (dir === realpathSync(root))
+    throw new StagingDeployError(
+      "FACTORY_RELEASE_CHECK_STAGING_DIR is this checkout, not staging's",
+    )
+  const envFile = join(dir, '.env.local')
+  if (!existsSync(envFile))
+    throw new StagingDeployError(`${envFile} is missing, so the staging database is unknown`)
+  if (PRODUCTION_UNITS.test(service))
+    throw new StagingDeployError(`${service} is a production unit`)
+
+  // Staging's own environment, and nothing of the caller's database.
+  const own = parseEnv(readFileSync(envFile, 'utf8'))
+  if (!own.DATABASE_URL) throw new StagingDeployError(`${envFile} names no DATABASE_URL`)
+  if (own.DATABASE_URL === env.DATABASE_URL)
+    throw new StagingDeployError("the staging database is the caller's; nothing was changed")
+  const stagingEnv: NodeJS.ProcessEnv = { ...env, ...own }
+  const step = async (args: [string, ...string[]], failure: string) => {
+    try {
+      return await run(args[0], args.slice(1), { cwd: dir, env: stagingEnv })
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error)
+      throw new StagingDeployError(`${failure}: ${why}`)
+    }
+  }
+
+  await step(
+    ['git', 'fetch', '--force', remote, `refs/tags/${tag}:refs/tags/${tag}`],
+    `could not fetch ${tag} from ${remote}`,
+  )
+  await step(
+    ['git', 'checkout', '--detach', `refs/tags/${tag}^{commit}`],
+    `could not check out ${tag} in ${dir}`,
+  )
+  const commit = (await step(['git', 'rev-parse', 'HEAD'], 'could not read the commit')).trim()
+  await step(
+    ['pnpm', 'install', '--frozen-lockfile'],
+    `the install of ${tag} failed; the checkout is at ${commit}`,
+  )
+  await step(['pnpm', 'build'], `the build of ${tag} failed; the database was not migrated`)
+  await step(
+    ['pnpm', 'db:migrate'],
+    `the migrations of ${tag} failed; ${service} was not restarted`,
+  )
+  await step(['systemctl', '--user', 'restart', service], `could not restart ${service}`)
+  return commit
+}
+
+/**
+ * The staging deploy (`deployStaging`) when `FACTORY_RELEASE_CHECK_STAGING_DIR` names the staging checkout; nothing
+ * otherwise, and the round only checks what staging serves.
+ */
+export function deployFromEnv(
+  env: NodeJS.ProcessEnv,
+  root = process.cwd(),
+  run: DeployCommand = runCommand,
+): ((tag: string) => Promise<void>) | undefined {
+  if (!env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()) return undefined
+  return async (tag) => {
+    await deployStaging(tag, env, root, run)
+  }
+}

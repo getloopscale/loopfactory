@@ -10,7 +10,7 @@ export const en = {
   places: {
     automations: 'Automations',
     history: 'History',
-    dogfood: 'Dogfooding',
+    releaseCheck: 'Release check',
     selfImprovement: 'Self-improvement',
     board: 'Board',
     plans: 'Plans',
@@ -1885,7 +1885,7 @@ export const en = {
         'Once a day, proposes at most one small maintenance issue for each enabled repository.',
       'knowledge-curator':
         'Groups the knowledge notes that say the same thing, to merge them or propose them as rules.',
-      dogfood:
+      'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
@@ -1916,14 +1916,14 @@ export const en = {
       'prune-ingress': 'Deletes the ignored webhook deliveries older than the catch-up window.',
     },
   },
-  dogfood: {
-    heading: 'Dogfooding',
+  releaseCheck: {
+    heading: 'Release check',
     intro:
       'After every release, agents use the factory on staging the way an owner would. What two of them see becomes an issue.',
     rounds: 'Rounds',
     empty: 'No round has run yet.',
-    off: 'Dogfooding is off (FACTORY_DOGFOOD_MODE), so no round starts.',
-    noStaging: 'No staging panel is set (FACTORY_DOGFOOD_STAGING_URL), so no round starts.',
+    off: 'Release check is off (FACTORY_RELEASE_CHECK_MODE), so no round starts.',
+    noStaging: 'No staging panel is set (FACTORY_RELEASE_CHECK_STAGING_URL), so no round starts.',
     mustSee: 'Must see',
     seen: 'Seen',
     expected: 'Expected',

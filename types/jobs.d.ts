@@ -39,8 +39,8 @@ declare module 'loopzero/server/jobs' {
      * or its integration checks.
      */
     'prove-checks': { repository: string; at: string; kind?: 'checks' | 'integration' }
-    /** Runs one dogfooding round on staging: its journeys, the second pass over each finding, and what is filed. */
-    'dogfood-round': { roundId: number }
+    /** Runs one release check round on staging: its journeys, the second pass over each finding, and what is filed. */
+    'release-check-round': { roundId: number }
   }
 }
 

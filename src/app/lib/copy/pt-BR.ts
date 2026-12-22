@@ -87,7 +87,7 @@ export const ptBR: Copy = {
   places: {
     automations: 'Automações',
     history: 'Histórico',
-    dogfood: 'Dogfooding',
+    releaseCheck: 'Verificação de release',
     selfImprovement: 'Automelhoria',
     board: 'Quadro',
     plans: 'Planos',
@@ -2189,7 +2189,7 @@ export const ptBR: Copy = {
         'Uma vez por dia, propõe no máximo uma pequena issue de manutenção para cada repositório habilitado.',
       'knowledge-curator':
         'Agrupa as notas de conhecimento que dizem a mesma coisa, para juntá-las ou propô-las como regras.',
-      dogfood:
+      'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
@@ -2223,15 +2223,15 @@ export const ptBR: Copy = {
         'Apaga as entregas de webhooks ignoradas mais antigas que a janela de recuperação.',
     },
   },
-  dogfood: {
-    heading: 'Dogfooding',
+  releaseCheck: {
+    heading: 'Verificação de release',
     intro:
       'Depois de cada release, agentes usam a fábrica no staging como um dono usaria. O que dois deles veem vira issue.',
     rounds: 'Rodadas',
     empty: 'Nenhuma rodada aconteceu ainda.',
-    off: 'O dogfooding está desligado (FACTORY_DOGFOOD_MODE), então nenhuma rodada começa.',
+    off: 'A verificação de release está desligada (FACTORY_RELEASE_CHECK_MODE), então nenhuma rodada começa.',
     noStaging:
-      'Nenhum painel de staging foi definido (FACTORY_DOGFOOD_STAGING_URL), então nenhuma rodada começa.',
+      'Nenhum painel de staging foi definido (FACTORY_RELEASE_CHECK_STAGING_URL), então nenhuma rodada começa.',
     mustSee: 'Precisa ver',
     seen: 'Visto',
     expected: 'Esperado',

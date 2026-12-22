@@ -60,7 +60,8 @@ function Place({
   attention,
   tone = 'waiting',
 }: {
-  id: GuideId | 'onboarding' | 'history' | 'dogfood' | 'selfImprovement' | 'automations' | 'code'
+  id:
+    GuideId | 'onboarding' | 'history' | 'releaseCheck' | 'selfImprovement' | 'automations' | 'code'
   to: string
   icon: Icon
   label: string
@@ -74,7 +75,7 @@ function Place({
   const active =
     id === 'onboarding' ||
     id === 'history' ||
-    id === 'dogfood' ||
+    id === 'releaseCheck' ||
     id === 'selfImprovement' ||
     id === 'automations' ||
     id === 'code'
@@ -296,7 +297,12 @@ export function Sidebar({
             </Link>
             <Place id="board" to="/work" icon={LayoutDashboard} label={t.places.board} />
             <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
-            <Place id="dogfood" to="/dogfood" icon={FlaskConical} label={t.places.dogfood} />
+            <Place
+              id="releaseCheck"
+              to="/release-check"
+              icon={FlaskConical}
+              label={t.places.releaseCheck}
+            />
             <Place
               id="selfImprovement"
               to="/self-improvement"

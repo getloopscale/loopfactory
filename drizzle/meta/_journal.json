@@ -554,6 +554,13 @@
       "when": 1797351499419,
       "tag": "0081_factory_repository_renamed",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797351499519,
+      "tag": "0082_release_check",
+      "breakpoints": true
     }
   ]
 }

@@ -24,7 +24,7 @@ export function crumbs(pathname: string, t: Copy): string[] {
     return [t.menu.groups.operation, t.floor.name, t.floor.views[view ?? 'line']]
   }
   if (pathname.startsWith('/code')) return [t.menu.groups.operation, t.places.code]
-  if (pathname.startsWith('/dogfood')) return [t.menu.groups.operation, t.places.dogfood]
+  if (pathname.startsWith('/release-check')) return [t.menu.groups.operation, t.places.releaseCheck]
   if (pathname.startsWith('/self-improvement'))
     return [t.menu.groups.operation, t.places.selfImprovement]
   if (pathname.startsWith('/automations')) return [t.menu.groups.operation, t.places.automations]
