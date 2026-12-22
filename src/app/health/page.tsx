@@ -1,12 +1,21 @@
 import { useRef, useState } from 'react'
 import { Button } from '@getloopscale/ui'
-import { CircleDollarSign, KeyRound, Settings2, Stethoscope, TriangleAlert } from 'lucide-react'
+import {
+  CircleDollarSign,
+  KeyRound,
+  Rocket,
+  Settings2,
+  Stethoscope,
+  TriangleAlert,
+} from 'lucide-react'
 import { Link } from 'react-router'
 
 import type {
   AssistProviderRefusal,
   FindingView,
   HealthReport,
+  SelfDeployOutcome,
+  SelfDeployView,
   SetupReport,
 } from '../../shared/panel'
 import { AgentIcon } from '../components/cockpit/AgentIcon'
@@ -22,6 +31,7 @@ import {
   Stats,
   Surface,
   TABLE,
+  type Tone,
   Workbench,
 } from '../components/ui/Surface'
 import { post } from '../lib/api'
@@ -185,6 +195,42 @@ function SetupMissingRow() {
   )
 }
 
+const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
+  blocked: 'neutral',
+  waiting: 'info',
+  trial: 'info',
+  deploying: 'primary',
+  deployed: 'success',
+  rolled_back: 'warning',
+  failed: 'destructive',
+}
+
+const shortSha = (sha: string | null, unknown: string) => (sha ? sha.slice(0, 12) : unknown)
+
+/** One decision of the `self-deploy` cron: the release, the commits it moves between, what became of it and why. */
+function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
+  const { t } = useCopy()
+  const s = t.health.selfDeploy
+  return (
+    <Row
+      lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
+      title={`${attempt.tag} · ${s.outcome[attempt.outcome]}`}
+      meta={
+        <>
+          {s.commits(
+            shortSha(attempt.commitBefore, s.unknown),
+            shortSha(attempt.commitTarget, s.unknown),
+          )}
+          {attempt.commitAfter ? ` · ${s.after(shortSha(attempt.commitAfter, s.unknown))}` : null}
+          {' · '}
+          {ago(attempt.at, Date.now(), t.time)}
+        </>
+      }
+      detail={attempt.reason}
+    />
+  )
+}
+
 /** Some runs reported a cost and some did not. */
 const partlyReported = (g: { reportedRuns: number; runs: number }) =>
   g.reportedRuns !== 0 && g.reportedRuns < g.runs
@@ -301,6 +347,17 @@ export default function HealthPage() {
           </Pane>
 
           <Pane>
+            <Surface title={h.selfDeploy.title} icon={Rocket} count={data.selfDeploys.length}>
+              {data.selfDeploys.length === 0 ? (
+                <Quiet>{h.selfDeploy.none}</Quiet>
+              ) : (
+                <Rows>
+                  {data.selfDeploys.map((a) => (
+                    <SelfDeployRow key={a.id} attempt={a} />
+                  ))}
+                </Rows>
+              )}
+            </Surface>
             <MetricsSection />
           </Pane>
         </>
