@@ -12,6 +12,9 @@ it asks on the issue and waits for someone with write access.
   <img src="assets/loopfactory-flow.svg" alt="An issue labelled factory runs in an isolated sandbox, a coding agent works on it, checks must pass on the pushed commit and an independent reviewer must approve before the pull request opens" width="100%">
 </p>
 
+Watch a recorded run, from a labelled issue to the release, on the
+[LoopFactory page](https://www.getloopscale.com/loopfactory/).
+
 It is open source (Apache-2.0), single-tenant and self-hosted, with support for several projects. LoopScale uses
 it on its own repositories, this one included. Built with
 [LoopZero](https://github.com/getloopscale/loopzero).
