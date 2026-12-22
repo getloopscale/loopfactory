@@ -95,7 +95,9 @@ const SETUP_REPORT = z.object({ ready: z.boolean(), items: z.array(SETUP_ITEM) }
 export function setupReason(read: SetupRead): string | undefined {
   if ('error' in read) return `staging's Setup could not be read: ${read.error}`
   const missing = PREREQUISITES.flatMap((id) => {
-    const item = read.report.items.find((i) => i.id === id)
+    const found = read.report.items.filter((i) => i.id === id)
+    if (found.length > 1) return [`${id}: reported ${found.length} times, so it cannot be told`]
+    const item = found.at(0)
     if (!item) return [`${id}: not in the report`]
     return item.status === 'missing' ? [`${item.label}: ${item.detail}`] : []
   })

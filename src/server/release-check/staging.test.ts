@@ -168,6 +168,28 @@ describe('setupReason', () => {
       "staging's Setup could not be read: the staging panel answered 401 to the sign-in",
     )
   })
+
+  it('never takes a prerequisite reported twice for a present one, in either order', () => {
+    const missing = {
+      id: 'github',
+      label: 'GitHub App',
+      status: 'missing' as const,
+      detail: 'Not set.',
+    }
+    const rest = [ok('secret', 'Webhook secret'), ok('sandbox', 'Sandbox')]
+    for (const pair of [
+      [ok('github', 'GitHub App'), missing],
+      [missing, ok('github', 'GitHub App')],
+    ]) {
+      expect(setupReason({ report: { ready: true, items: [...pair, ...rest] } })).toBe(
+        'staging is not set up for a journey: github: reported 2 times, so it cannot be told',
+      )
+    }
+    const twiceOk = [ok('github', 'GitHub App'), ok('github', 'GitHub App'), ...rest]
+    expect(setupReason({ report: { ready: true, items: twiceOk } })).toContain(
+      'github: reported 2 times',
+    )
+  })
 })
 
 describe('stagingPreflight and Setup', () => {
@@ -186,6 +208,20 @@ describe('stagingPreflight and Setup', () => {
     expect(
       await stagingPreflight({ ...clock([{ commit: SHA }]), setup: async () => READY }, ROUND),
     ).toBeUndefined()
+  })
+
+  it('ends with a useful reason when Setup cannot be read or is not a report', async () => {
+    for (const error of [
+      'the staging panel answered 401 to the sign-in',
+      '/api/panel/setup answered something that is not a report',
+    ]) {
+      expect(
+        await stagingPreflight(
+          { ...clock([{ commit: SHA }]), setup: async () => ({ error }) },
+          ROUND,
+        ),
+      ).toBe(`staging's Setup could not be read: ${error}`)
+    }
   })
 
   it('reads no Setup of a staging that serves another commit', async () => {
