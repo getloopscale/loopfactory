@@ -163,7 +163,7 @@ describe('what the command says once the App exists', () => {
     id: 7,
     slug: 'acme-factory',
     client_id: 'Iv1.x',
-    pem: '-----BEGIN RSA PRIVATE KEY-----',
+    pem: 'not-a-key',
     webhook_secret: 'shh',
   }
   const pemPath = '.secrets/acme-factory.pem'
