@@ -1143,6 +1143,99 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
   })
 })
 
+describe('approved work with nothing beyond the integration branch (#1230)', () => {
+  const WORK = 'a'.repeat(40)
+  const HEAD = 'c'.repeat(40)
+  const APPROVED = { verdict: 'approve' as const, summary: 'fine', findings: [] }
+
+  /**
+   * A Run at the approval of #1219: the integration head was fetched and merged, and `git merge-base --is-ancestor`
+   * answers `exitCode` for the work against that head.
+   */
+  function approving(exitCode: number) {
+    enterMerge.mockClear()
+    stages.entered = []
+    const comments: string[] = []
+    const backend = new FakeBackend((command) =>
+      command.includes('merge-base --is-ancestor')
+        ? { exitCode, stderr: exitCode > 1 ? 'fatal: Not a valid commit name' : '' }
+        : undefined,
+    )
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = {
+      deps: {},
+      taskId: 1,
+      row: { repository: 'o/r', issueNumber: 1219 },
+      issue: { title: 'T', body: 'B' },
+      repo: {},
+      branch: 'factory/1219',
+      state: { current: 'review' },
+      token: 't',
+      api: {
+        commentOnIssue: async (_r: string, _t: string, _n: number, body: string) =>
+          void comments.push(body),
+      },
+    }
+    run.sandbox = { backend }
+    run.repoDir = '/work/repo'
+    run.builder = { name: 'builder' }
+    run.reviewer = { name: 'reviewer' }
+    run.cost = 0
+    run.summary = 'I made no code change: this is how the staging host is configured.'
+    run.touched = []
+    run.gateScripts = []
+    run.resolutionPaths = []
+    run.lensNotes = []
+    run.secured = async () => undefined
+    run.lensed = async () => undefined
+    run.reopenedOrEmpty = async () => undefined
+    run.checksAt = async () => []
+    run.artifactLinksAt = async () => []
+    run.mergedBeforeIntegration = async () => {
+      run.integrationHead = HEAD
+      return WORK
+    }
+    const approved = () =>
+      (run as unknown as { approved: (...a: unknown[]) => Promise<unknown> }).approved(
+        WORK,
+        1,
+        [],
+        APPROVED,
+      )
+    return { approved, comments, backend }
+  }
+
+  it('hands over with the answer on the issue, and opens no pull request', async () => {
+    const { approved, comments, backend } = approving(0)
+    expect(await approved()).toMatchObject({ status: 'handoff', sha: WORK, pullRequestUrl: null })
+    expect(backend.commands.at(-1)).toContain(`merge-base --is-ancestor ${WORK} ${HEAD}`)
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toHaveLength(1)
+    expect(comments[0]).toContain('how the staging host is configured')
+    expect(stages.entered).toEqual([
+      expect.objectContaining({
+        stage: 'handoff',
+        detail: expect.objectContaining({ cause: 'approved_no_change', sha: WORK }),
+      }),
+    ])
+  })
+
+  it('goes on to merge work that has commits beyond the integration head', async () => {
+    const { approved, comments } = approving(1)
+    expect(await approved()).toMatchObject({ status: 'merging', sha: WORK })
+    expect(enterMerge).toHaveBeenCalledTimes(1)
+    expect(comments).toEqual([])
+  })
+
+  it('fails rather than call work empty when git cannot compare', async () => {
+    const { approved, comments } = approving(128)
+    await expect(approved()).rejects.toThrow(StageFailure)
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toEqual([])
+    expect(stages.entered).toEqual([])
+  })
+})
+
 describe('a conflict whose merge agent starts in a renewed session (#1213)', () => {
   const WORK = 'a'.repeat(40)
   const HEAD = 'c'.repeat(40)
