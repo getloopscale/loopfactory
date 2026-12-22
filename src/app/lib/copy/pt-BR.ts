@@ -83,6 +83,10 @@ export const ptBR: Copy = {
     loading: 'Carregando…',
     ownerName: 'dono',
     ownerRole: 'dono da fábrica',
+    personTitle: 'Você entrou',
+    personRole: (role: string) => `Seu papel neste painel: ${role}.`,
+    personNothingYet: 'Ainda não há nada aqui para o seu papel. O dono avisa quando houver.',
+    signOut: 'Sair',
   },
   places: {
     automations: 'Automações',

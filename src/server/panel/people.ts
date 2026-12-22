@@ -204,9 +204,17 @@ export async function removePerson(db: Database, id: number, actor: string): Pro
   })
 }
 
-/** Who made a change, as `context.ts` named the owner's session. */
-export const actorOf = (ctx: unknown) =>
-  String((ctx as { subject?: { actor?: unknown } }).subject?.actor ?? 'owner')
+/**
+ * Who made a change, as `context.ts` named the session: `owner:token`, `owner:github:<id>`,
+ * `owner:google:<address>`, or `owner:legacy` for a cookie written before sessions named their account. A context
+ * with no actor is a bug, never an anonymous owner, so it throws instead of recording a guess.
+ */
+export function actorOf(ctx: unknown): string {
+  const actor = (ctx as { subject?: { actor?: unknown } } | undefined)?.subject?.actor
+  if (typeof actor !== 'string' || actor === '')
+    throw new Error('a change to the list needs who made it')
+  return actor
+}
 
 /** A refusal of the list as the page reads it: 404 for a person that is gone, 409 for a duplicate, else 400. */
 export function refusal(error: unknown): Response {

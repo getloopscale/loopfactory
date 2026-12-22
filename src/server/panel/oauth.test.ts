@@ -1,3 +1,5 @@
+import { createSign, generateKeyPairSync } from 'node:crypto'
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -87,8 +89,17 @@ describe('enabledProviders', () => {
     expect(enabledProviders({ ...env, FACTORY_PANEL_SECRET: 'short' })).toEqual([])
   })
 
-  it('hides a provider with no owner account of its kind, since it would refuse everyone', () => {
-    expect(enabledProviders({ ...env, FACTORY_OWNER_GOOGLE_EMAILS: '' })).toEqual(['github'])
+  it('offers a provider with no owner account of its kind, for the people on the list (#1192)', () => {
+    expect(enabledProviders({ ...env, FACTORY_OWNER_GOOGLE_EMAILS: '' })).toEqual([
+      'github',
+      'google',
+    ])
+    expect(enabledProviders({ ...env, FACTORY_OWNER_GITHUB_IDS: '' })).toEqual(['github', 'google'])
+  })
+
+  it('offers both when only the token proves the owner', () => {
+    const tokenOnly = { ...env, FACTORY_OWNER_GITHUB_IDS: '', FACTORY_OWNER_GOOGLE_EMAILS: '' }
+    expect(enabledProviders(tokenOnly)).toEqual(['github', 'google'])
   })
 
   it('hides a provider whose client secret is missing', () => {
@@ -130,20 +141,19 @@ describe('ownerAccounts', () => {
 describe('panelSessions', () => {
   it('writes the same cookie the token login writes, which signs the owner in', async () => {
     const headers = new Headers()
-    await panelSessions(SECRET).createSessionWeb?.(headers, { kind: 'owner' })
+    await panelSessions(SECRET).createSessionWeb?.(headers, { kind: 'owner', via: 'github:1' })
     const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string
     expect(cookie).toMatch(/^aifactory_panel=/)
     expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
   })
 
-  it('refuses to write a session for a member the list does not hold', async () => {
-    for (const memberId of ['m', '99']) {
-      const write = panelSessions(SECRET, NOBODY).createSessionWeb?.(new Headers(), {
-        kind: 'member',
-        memberId,
-      })
-      await expect(write).rejects.toThrow(/only its owner and the people on its list/)
-    }
+  it('refuses to write a session for a person the list no longer holds', async () => {
+    const write = panelSessions(SECRET, NOBODY).createSessionWeb?.(new Headers(), {
+      kind: 'member',
+      person: 99,
+      role: 'pm',
+    })
+    await expect(write).rejects.toThrow(/only its owner and the people on its list/)
   })
 })
 
@@ -167,6 +177,11 @@ describe('the GitHub sign-in', () => {
     const session = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
     expect(session).toBeDefined()
     expect(await ownerFromNodeRequest({ headers: { cookie: session } } as never, env)).toBe(true)
+    // The account that proved the owner, by its numeric id, never the name GitHub shows.
+    expect(await sessionFromNodeRequest({ headers: { cookie: session } } as never, env)).toEqual({
+      owner: true,
+      via: `github:${OWNER_ID}`,
+    })
   })
 
   it('refuses any other account: back to the login page with the code, and no session cookie', async () => {
@@ -250,5 +265,135 @@ describe('the GitHub sign-in', () => {
     expect(start.headers.get('location')).toBe(
       'https://factory.example.com/login?error=github_not_configured',
     )
+  })
+})
+
+const GOOGLE_BASE = 'http://127.0.0.1:4555'
+const KEYS = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const JWK = { ...KEYS.publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }
+const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
+
+/** A Google ID token for the address, signed with the key the fake JWKS serves. */
+function idToken(email: string, verified: boolean, nonce: string) {
+  const now = Math.floor(Date.now() / 1000)
+  const head = `${b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${b64({
+    iss: GOOGLE_BASE,
+    aud: env.FACTORY_GOOGLE_OAUTH_CLIENT_ID,
+    sub: `sub-${email}`,
+    email,
+    email_verified: verified,
+    iat: now,
+    exp: now + 600,
+    nonce,
+  })}`
+  const signature = createSign('RSA-SHA256')
+    .update(head)
+    .sign(KEYS.privateKey)
+    .toString('base64url')
+  return `${head}.${signature}`
+}
+
+/** Google's whole round trip, answered for the address, as a browser makes it. */
+async function signInWithGoogle(
+  e: NodeJS.ProcessEnv,
+  people: PeopleLookup,
+  email: string,
+  verified = true,
+) {
+  vi.stubEnv('MOCK_GOOGLE_OIDC_BASE_URL', GOOGLE_BASE)
+  let nonce = ''
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.endsWith('/.well-known/openid-configuration'))
+        return Response.json({
+          issuer: GOOGLE_BASE,
+          authorization_endpoint: `${GOOGLE_BASE}/auth`,
+          token_endpoint: `${GOOGLE_BASE}/token`,
+          jwks_uri: `${GOOGLE_BASE}/jwks`,
+        })
+      if (url.endsWith('/token'))
+        return Response.json({ access_token: 'at', id_token: idToken(email, verified, nonce) })
+      if (url.endsWith('/jwks')) return Response.json({ keys: [JWK] })
+      return new Response('unexpected', { status: 500 })
+    }),
+  )
+  const start = await startSignIn(
+    'google',
+    new Request('https://factory.example.com/api/panel/auth/google/start'),
+    e,
+  )
+  const location = new URL(start.headers.get('location') ?? '')
+  nonce = location.searchParams.get('nonce') ?? ''
+  const state = location.searchParams.get('state') ?? ''
+  const callback = new Request(
+    `https://factory.example.com/api/panel/auth/google/callback?code=c&state=${state}`,
+    { headers: { cookie: cookiesOf(start).join('; ') } },
+  )
+  const end = await finishSignIn('google', callback, e, people)
+  const cookie = cookiesOf(end).find(
+    (c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel=',
+  )
+  return { end, cookie }
+}
+
+describe('the Google sign-in (#1192)', () => {
+  const githubOwnerOnly = { ...env, FACTORY_OWNER_GOOGLE_EMAILS: '' }
+  const REQUESTER = listOf({ 'google:ana@example.com': { id: 8, role: 'requester' } })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('signs a listed, verified address in as its role when the owner has only GitHub', async () => {
+    const { end, cookie } = await signInWithGoogle(githubOwnerOnly, REQUESTER, 'Ana@Example.com')
+    expect(end.headers.get('location')).toBe('/')
+    expect(await sessionFromNodeRequest({ headers: { cookie } } as never, env)).toEqual({
+      person: 8,
+      role: 'requester',
+    })
+  })
+
+  it('signs a listed address in when only the token proves the owner', async () => {
+    const tokenOnly = { ...env, FACTORY_OWNER_GITHUB_IDS: '', FACTORY_OWNER_GOOGLE_EMAILS: '' }
+    const { cookie } = await signInWithGoogle(tokenOnly, REQUESTER, 'ana@example.com')
+    expect(await sessionFromNodeRequest({ headers: { cookie } } as never, env)).toEqual({
+      person: 8,
+      role: 'requester',
+    })
+  })
+
+  it('refuses an address on no list with the google error and no session cookie', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { end, cookie } = await signInWithGoogle(githubOwnerOnly, REQUESTER, 'eve@example.com')
+    expect(end.headers.get('location')).toBe('/login?error=google_not_allowed')
+    expect(cookie).toBeUndefined()
+  })
+
+  it('refuses a listed address Google did not verify, with no session cookie', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { end, cookie } = await signInWithGoogle(env, REQUESTER, 'ana@example.com', false)
+    expect(end.headers.get('location')).toMatch(/^\/login\?error=google_/)
+    expect(cookie).toBeUndefined()
+  })
+
+  it('signs the owner address in as the owner, recorded by the address', async () => {
+    const { cookie } = await signInWithGoogle(env, REQUESTER, 'OWNER@example.com')
+    expect(await sessionFromNodeRequest({ headers: { cookie } } as never, env)).toEqual({
+      owner: true,
+      via: 'google:owner@example.com',
+    })
+  })
+})
+
+describe('the GitHub sign-in of a person when the owner has only Google (#1192)', () => {
+  it('signs a listed GitHub account in as its role', async () => {
+    githubAnswersAs(PM_ID)
+    const people = listOf({ [`github:${PM_ID}`]: { id: 3, role: 'pm' } })
+    const { end } = await signInWithGithub({ ...env, FACTORY_OWNER_GITHUB_IDS: '' }, people)
+    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    expect(await sessionFromNodeRequest({ headers: { cookie } } as never, env)).toEqual({
+      person: 3,
+      role: 'pm',
+    })
   })
 })

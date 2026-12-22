@@ -139,7 +139,7 @@ export async function subjectOfSession(
 ): Promise<PanelSubject | null> {
   if (!session) return null
   if ('owner' in session)
-    return { id: 'owner', role: 'owner', actor: `owner:${session.via ?? 'token'}` }
+    return { id: 'owner', role: 'owner', actor: `owner:${session.via ?? 'legacy'}` }
   const person = await personById(session.person)
   if (!person) return null
   return {

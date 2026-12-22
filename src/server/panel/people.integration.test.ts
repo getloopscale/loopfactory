@@ -15,6 +15,7 @@ import {
   personById,
   removePerson,
 } from './people'
+import { subjectOfSession } from './session'
 
 const env = { FACTORY_OWNER_GITHUB_IDS: '10' }
 
@@ -31,29 +32,36 @@ afterAll(async () => {
   await getDb().delete(panelPersonChange)
 })
 
+/** The actor a session records, as `context.ts` builds it for the request. */
+const actorFor = async (via: string | undefined) =>
+  (await subjectOfSession(via ? { owner: true, via } : { owner: true }, async () => null))
+    ?.actor as string
+
 const changes = () => getDb().select().from(panelPersonChange).orderBy(asc(panelPersonChange.id))
 
 describe('the list of people (#1192)', () => {
   it('records every addition, role change and removal with who made it and when', async () => {
+    const token = await actorFor('token')
+    const github = await actorFor('github:10')
     const added = await addPerson(
       getDb(),
       { provider: 'github', account: '4242', label: 'ana', role: 'requester' },
-      'owner:token',
+      token,
       env,
     )
     expect(await personByAccount(getDb(), 'github', '4242')).toMatchObject({ role: 'requester' })
-    await changeRole(getDb(), added.id, 'pm', 'owner:Ana Owner')
-    await changeRole(getDb(), added.id, 'pm', 'owner:Ana Owner')
+    await changeRole(getDb(), added.id, 'pm', github)
+    await changeRole(getDb(), added.id, 'pm', github)
     expect(await personById(getDb(), added.id)).toMatchObject({ role: 'pm' })
-    await removePerson(getDb(), added.id, 'owner:token')
+    await removePerson(getDb(), added.id, await actorFor(undefined))
     expect(await personById(getDb(), added.id)).toBeNull()
     expect((await listPeople(getDb())).people).toEqual([])
 
     const rows = await changes()
     expect(rows.map((r) => [r.action, r.roleBefore, r.roleAfter, r.actor])).toEqual([
       ['add', null, 'requester', 'owner:token'],
-      ['change', 'requester', 'pm', 'owner:Ana Owner'],
-      ['remove', 'pm', null, 'owner:token'],
+      ['change', 'requester', 'pm', 'owner:github:10'],
+      ['remove', 'pm', null, 'owner:legacy'],
     ])
     expect(rows.every((r) => r.personId === added.id && r.at instanceof Date)).toBe(true)
   })

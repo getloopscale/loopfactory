@@ -6,6 +6,11 @@ export const en = {
     loading: 'Loading…',
     ownerName: 'owner',
     ownerRole: 'factory owner',
+    personTitle: 'You are signed in',
+    personRole: (role: string) => `Your role in this panel: ${role}.`,
+    personNothingYet:
+      'There is nothing here for your role yet. The owner will tell you when there is.',
+    signOut: 'Sign out',
   },
   places: {
     automations: 'Automations',

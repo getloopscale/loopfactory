@@ -4,6 +4,7 @@ import 'loopzero-ui/styles.css'
 import '@getloopscale/ui/components.css'
 import './globals.css'
 
+import { Button } from '@getloopscale/ui'
 import { ThemeProvider } from 'loopzero-ui'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
@@ -11,6 +12,7 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import type {
   HealthReport,
   InboxItem,
+  PersonRole,
   PulseReport,
   RepositoriesView,
   SetupReport,
@@ -210,6 +212,24 @@ function Page({
   return <p className="p-6 text-sm text-muted-foreground">{t.layout.loading}</p>
 }
 
+/**
+ * What a person on the owner's list sees once signed in (#1192): who they are and the way out. The board that
+ * gives them work is another issue; until then nothing of the owner's panel is shown or asked.
+ */
+function PersonSignedIn({ role, onSignOut }: { role: PersonRole; onSignOut: () => void }) {
+  const { t } = useCopy()
+  return (
+    <main className="mx-auto max-w-xl space-y-3 p-6 text-sm text-foreground">
+      <h1 className="text-lg font-medium">{t.layout.personTitle}</h1>
+      <p>{t.layout.personRole(t.setup.people.roles[role])}</p>
+      <p className="text-muted-foreground">{t.layout.personNothingYet}</p>
+      <Button size="sm" variant="secondary" onClick={onSignOut}>
+        {t.layout.signOut}
+      </Button>
+    </main>
+  )
+}
+
 /** The frame of every page: the menu on the left, the bar on top, and the way to the login. */
 export default function RootLayout() {
   return (
@@ -230,11 +250,18 @@ function Shell() {
   // Who is there is read once, and kept fresh only for the owner: the stream and the rest of the panel's API
   // refuse everyone else, so nothing below is asked before a session exists (#1106). The login reloads the page.
   const [owner, setOwner] = useState(false)
-  const me = useResource<{ owner: boolean; name?: string; language?: string }>('/api/panel/me', {
+  const me = useResource<{
+    owner: boolean
+    role?: PersonRole
+    name?: string
+    language?: string
+  }>('/api/panel/me', {
     everyMs: owner ? 60_000 : 0,
     stream: false,
   })
   const signedIn = me.data?.owner === true
+  // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
+  const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[] }>('/api/panel/inbox', {
     enabled: signedIn,
@@ -274,7 +301,9 @@ function Shell() {
   useEffect(() => adopt(savedLanguage), [savedLanguage, adopt])
 
   useEffect(() => {
-    if (me.data && !me.data.owner && !onLogin) void navigate('/login', { replace: true })
+    if (me.data && !me.data.owner && !me.data.role && !onLogin)
+      void navigate('/login', { replace: true })
+    if (me.data?.role && !me.data.owner && onLogin) void navigate('/', { replace: true })
   }, [me.data, onLogin, navigate])
 
   const [palette, setPalette] = useState(false)
@@ -301,6 +330,14 @@ function Shell() {
       me.reload()
       void navigate('/login')
     })
+
+  if (person) {
+    return (
+      <ThemeProvider themes={THEMES} defaultTheme={loopscale.name} defaultMode="dark">
+        <PersonSignedIn role={person} onSignOut={signOut} />
+      </ThemeProvider>
+    )
+  }
 
   const menu = (
     <Sidebar
