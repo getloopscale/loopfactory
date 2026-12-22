@@ -112,6 +112,14 @@ git; move those lines into `.env`, restart the factory and install the App from 
 starts inactive and you set it in the App's settings later. `GITHUB_TOKEN` is only used to read the App's bot user; without it GitHub may refuse that read, and the
 command then prints how to fill `GITHUB_APP_BOT_USER_ID` yourself.
 
+A staging panel needs a GitHub App of its own, or its Repositories page says the App is not connected and a
+release check round cannot enable a repository. Run the command again from the staging checkout with a name of
+its own (production's App and key stay production's), move the `GITHUB_APP_*` lines into that checkout's
+`.env.local` (the file the staging deploy reads), with `GITHUB_APP_PRIVATE_KEY_PATH` pointing to a key the
+staging service's user can read, restart the staging unit, and install the App from staging's Repositories page
+on the test repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES`. Staging's Setup page then stops asking
+for the App, and Refresh lists those repositories.
+
 ## First steps, from the panel
 
 1. On the Setup page, press "Watch the sample run" to see a recorded task go from the issue to the
