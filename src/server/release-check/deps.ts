@@ -5,7 +5,7 @@ import { actionDeps } from '../panel/deps'
 
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
-import { deployFromEnv, readServed, readSetup, stagingPreflight } from './staging'
+import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
 
 /** What release check reads from the environment. A round runs only when the address and the token are both set. */
 export type StagingEnv = { url: string; token: string; repositories: string[] }
@@ -45,6 +45,10 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
           deploy: deployFromEnv(env),
           served: () => readServed(staging.url),
           setup: () => readSetup({ url: staging.url, token: staging.token }),
+          repositories: {
+            read: () => readRepositories({ url: staging.url, token: staging.token }),
+            designated: staging.repositories,
+          },
         },
         round,
       ),

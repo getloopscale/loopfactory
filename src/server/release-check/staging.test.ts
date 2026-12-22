@@ -8,8 +8,10 @@ import {
   type DeployCommand,
   deployFromEnv,
   deployStaging,
+  readRepositories,
   readServed,
   readSetup,
+  repositoriesReason,
   servedReason,
   setupReason,
   stagingPreflight,
@@ -232,6 +234,128 @@ describe('stagingPreflight and Setup', () => {
     )
     expect(reason).toContain('staging serves commit')
     expect(reads).toBe(0)
+  })
+})
+
+const TEST_REPO = 'getloopscale/factory-test'
+const listed = (...repositories: { fullName: string; reachable: boolean }[]) => ({
+  repositories,
+  error: null,
+})
+
+describe('repositoriesReason', () => {
+  it('is nothing when every designated test repository is listed as reachable', () => {
+    const read = listed({ fullName: 'GetLoopScale/Factory-Test', reachable: true })
+    expect(repositoriesReason(read, [TEST_REPO])).toBeUndefined()
+  })
+
+  it('names the test repositories an App that reaches only unrelated repositories lacks', () => {
+    const read = listed(
+      { fullName: 'someone/unrelated', reachable: true },
+      { fullName: 'getloopscale/other-test', reachable: false },
+    )
+    expect(repositoriesReason(read, [TEST_REPO, 'getloopscale/other-test'])).toBe(
+      "staging's GitHub App does not reach the test repositories getloopscale/factory-test, getloopscale/other-test",
+    )
+  })
+
+  it('with no test repository designated, needs one reachable repository', () => {
+    expect(repositoriesReason(listed({ fullName: 'a/b', reachable: true }), [])).toBeUndefined()
+    expect(repositoriesReason(listed({ fullName: 'a/b', reachable: false }), [])).toBe(
+      "staging's GitHub App reaches no repository the owner could enable",
+    )
+  })
+
+  it('never takes an unconnected App, a failed GitHub read or no list for a ready staging', () => {
+    const unconnected = { repositories: [], error: null, notConfigured: 'github_app' }
+    expect(repositoriesReason(unconnected, [TEST_REPO])).toBe(
+      "staging's Repositories says the GitHub App is not connected",
+    )
+    const saved = { ...listed({ fullName: TEST_REPO, reachable: true }), error: 'GitHub said no' }
+    expect(repositoriesReason(saved, [TEST_REPO])).toBe(
+      "staging's Repositories could not ask GitHub: GitHub said no",
+    )
+    expect(repositoriesReason({ error: '/api/panel/repositories answered 500' }, [])).toBe(
+      "staging's Repositories could not be read: /api/panel/repositories answered 500",
+    )
+  })
+})
+
+describe('stagingPreflight and Repositories', () => {
+  const unrelated = async () => listed({ fullName: 'someone/unrelated', reachable: true })
+
+  it('refuses a ready Setup whose App reaches only unrelated repositories', async () => {
+    const reason = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        setup: async () => READY,
+        repositories: { read: unrelated, designated: [TEST_REPO] },
+      },
+      ROUND,
+    )
+    expect(reason).toBe(
+      "staging's GitHub App does not reach the test repository getloopscale/factory-test",
+    )
+  })
+
+  it('goes on when the test repositories are listed, and reads no list when Setup is missing', async () => {
+    const reachable = async () => listed({ fullName: TEST_REPO, reachable: true })
+    expect(
+      await stagingPreflight(
+        {
+          ...clock([{ commit: SHA }]),
+          setup: async () => READY,
+          repositories: { read: reachable, designated: [TEST_REPO] },
+        },
+        ROUND,
+      ),
+    ).toBeUndefined()
+    let reads = 0
+    const reason = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        setup: async () => UNCONFIGURED,
+        repositories: { read: async () => (reads++, await unrelated()), designated: [] },
+      },
+      ROUND,
+    )
+    expect(reason).toContain('GitHub App: GITHUB_APP_ID')
+    expect(reads).toBe(0)
+  })
+})
+
+describe('readRepositories', () => {
+  const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
+  const staging = (list: () => Response) => {
+    const asked: { url: string; cookie: string | null }[] = []
+    const fetcher = (async (url: URL, init?: RequestInit) => {
+      asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
+      return String(url).endsWith('/login')
+        ? new Response('{}', { headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/' } })
+        : list()
+    }) as unknown as typeof fetch
+    return { asked, fetcher }
+  }
+
+  it('signs in as the owner and reads the list with the session', async () => {
+    const view = { ...listed({ fullName: TEST_REPO, reachable: true }), agents: [] }
+    const s = staging(() => new Response(JSON.stringify(view)))
+    expect(await readRepositories(ACCESS, s.fetcher)).toEqual(
+      listed({ fullName: TEST_REPO, reachable: true }),
+    )
+    expect(s.asked.at(-1)).toEqual({
+      url: 'https://staging.example/api/panel/repositories',
+      cookie: 'aifactory_panel=sealed',
+    })
+  })
+
+  it('is an error for a refusal or an answer that is not a list', async () => {
+    expect(
+      await readRepositories(ACCESS, staging(() => new Response('', { status: 500 })).fetcher),
+    ).toEqual({ error: '/api/panel/repositories answered 500' })
+    expect(await readRepositories(ACCESS, staging(() => new Response('<html>')).fetcher)).toEqual({
+      error: '/api/panel/repositories answered something that is not a list of repositories',
+    })
   })
 })
 
