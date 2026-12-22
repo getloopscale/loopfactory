@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { fileOnce } from '../coordinator/file-once'
 import type { CoordinatorMode } from '../coordinator/mode'
 import type { Database } from '../db'
-import { agentRun, improvementProposal, scorerBackfill, scorerVerdict } from '../db/schema'
+import { agentRun, improvementProposal, scorerBackfill, scorerVerdict, task } from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import { loadPass } from '../trace/record'
 
@@ -17,7 +17,7 @@ import {
   type GroupDecision,
   type Pair,
 } from './decide'
-import { judgeMessage, type PassIssue } from './evidence'
+import { judgeMessage, reworkSeen, taskJudgeMessage, type PassIssue } from './evidence'
 import {
   groupFacts,
   judgeable,
@@ -26,11 +26,20 @@ import {
   openFailures,
   pendingBackfills,
   rateOf,
+  taskHistory,
   type IssueState,
 } from './facts'
 import type { ScorerJudge } from './judge'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
-import { SCORERS, failed, scorerOf, type ScorerKey } from './scorers'
+import {
+  SCORERS,
+  failed,
+  judgesTask,
+  labelOf,
+  scorerOf,
+  type Scorer,
+  type ScorerKey,
+} from './scorers'
 
 /**
  * The only module of the self-improvement with side effects (#1098, #1100): it asks the judges, records every
@@ -84,6 +93,22 @@ const unjudged = (
 /** One verdict, or undefined when the pass should be asked about again on a later pass. */
 async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | undefined> {
   const scorer = scorerOf(pair.scorer)!
+  if (judgesTask(scorer)) {
+    const [owner] = await deps.db
+      .select({ id: task.id, repository: task.repository, issueNumber: task.issueNumber })
+      .from(agentRun)
+      .innerJoin(task, eq(task.id, agentRun.taskId))
+      .where(eq(agentRun.id, pair.runId))
+    if (!owner) return undefined
+    const base = {
+      runId: pair.runId,
+      taskId: owner.id,
+      scorer: scorer.key,
+      role: pair.role,
+      judgeModel: deps.modelOf(scorer.key),
+    }
+    return judgeTask(deps, scorer, owner, base)
+  }
   const pass = await loadPass(deps.db, pair.runId)
   if (!pass) return undefined
   const base = {
@@ -97,6 +122,49 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
     ? await deps.readIssue(pass.task.repository, pass.task.issueNumber)
     : undefined
   const { response, cost } = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
+  return verdictOf(scorer, base, response, cost)
+}
+
+type VerdictBase = Pick<VerdictRow, 'runId' | 'taskId' | 'scorer' | 'role' | 'judgeModel'>
+
+/** The label a scorer of a task records, with no judge, for a task approved in its first round with no rework. */
+const NO_REWORK = 'no_avoidable_rework'
+
+/**
+ * The verdict of a scorer of a whole task (#1236), recorded on the task's first builder pass. A task that shows no
+ * rework at all passes without a judge: there is nothing it could have avoided.
+ */
+async function judgeTask(
+  deps: ScoringDeps,
+  scorer: Scorer,
+  owner: { id: number; repository: string; issueNumber: number },
+  base: VerdictBase,
+): Promise<VerdictRow> {
+  const history = await taskHistory(deps.db, owner.id)
+  const clean = labelOf(scorer, NO_REWORK)
+  if (!reworkSeen(history) && clean) {
+    return {
+      ...base,
+      outcome: 'judged',
+      label: clean.value,
+      score: clean.score,
+      judged: clean.judged,
+      failed: failed(clean),
+      reason: 'approved in its first review round with no rework: no judge was asked',
+      cause: null,
+      costUsd: 0,
+    }
+  }
+  const issue = scorer.needsIssue
+    ? await deps.readIssue(owner.repository, owner.issueNumber)
+    : undefined
+  const { response, cost } = await deps.judge(scorer.key)(
+    taskJudgeMessage({ scorer, task: owner, history, issue }),
+  )
+  return verdictOf(scorer, base, response, cost)
+}
+
+function verdictOf(scorer: Scorer, base: VerdictBase, response: string, cost: number): VerdictRow {
   const answer = parseVerdict(scorer, response)
   if (!answer) {
     return { ...base, ...unjudged('the judge gave no verdict that reads'), costUsd: cost }
@@ -269,12 +337,8 @@ type Propose = Extract<GroupDecision, { action: 'propose' }>
 type ProposalRow = typeof improvementProposal.$inferInsert
 
 /** Records one proposal and, in `auto`, files it and marks the verdicts it lists as covered. */
-async function proposeOne(
-  deps: ScoringDeps,
-  decision: Propose,
-  mode: 'trial' | 'auto',
-  now: Date,
-): Promise<ProposalRow> {
+async function proposeOne(deps: ScoringDeps, decision: Propose, now: Date): Promise<ProposalRow> {
+  const { mode } = decision
   const scorer = scorerOf(decision.scorer)!
   const signature = proposalSignature(decision.scorer, decision.role, decision.verdictIds)
   const rate = await rateOf(deps.db, decision, now)
@@ -331,7 +395,7 @@ async function proposeDue(
   const facts = await groupFacts(deps.db, deps.repository, deps.issueState)
   for (const decision of decideGroups(failures, facts, mode, now)) {
     if (decision.action !== 'propose') continue
-    const row = await proposeOne(deps, decision, mode, now)
+    const row = await proposeOne(deps, decision, now)
     await deps.db.transaction(async (tx) => {
       const [proposal] = await tx
         .insert(improvementProposal)

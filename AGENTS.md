@@ -377,7 +377,13 @@ reads that file, not a convention.
   coordinator's model): it reads the numbers of the pass and its stored steps (`evidence.ts`, the start and the end of
   a long one), and the issue only for a scorer with `needsIssue`. `parseVerdict` reads `{"label","reason","cause"}`
   with a label of the scorer's own; anything else is an `error` verdict. Every verdict is a `scorer_verdict` row, one
-  per pass and scorer. A label that says the judge could not tell, like an error, has `judged` false and counts in no
+  per pass and scorer. A scorer with `subject: 'task'` (`rework`, #1236) judges a whole task instead of
+  one pass: only a task in `done` or `released` whose last stage is `SETTLE_MS` old (`FINISHED_STAGES`, `finishedTaskPasses`
+  in `facts.ts`), once, with its verdict on the task's first builder pass, so the sample, a backfill and the funnel count
+  tasks for it. Its judge reads the issue and the task's history (`taskHistory`, `historyOf` in `evidence.ts`: the review
+  rounds with their findings, lenses left out, the stages and the passes), and a task with no rework at all
+  (`reworkSeen`) passes with no judge. A scorer with `calibrated: false` has its proposals decided and recorded as in
+  `trial` whatever the mode (`proposalMode`), so it files nothing until it is calibrated (#1235). A label that says the judge could not tell, like an error, has `judged` false and counts in no
   rate; a judge or an issue read that throws records nothing, so the next pass asks again. Failed verdicts no proposal
   covers are due for their scorer and role at `FAILURES_DUE` (10), or at `FAILURES_MIN` once the oldest waited
   `FAILURES_AGE_MS`, and never while the issue of the group's last proposal is open or unread. A proposal is an

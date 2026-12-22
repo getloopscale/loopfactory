@@ -1,7 +1,32 @@
-import { and, asc, avg, desc, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  avg,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  min,
+  notExists,
+  notLike,
+  sql,
+} from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { agentRun, improvementProposal, scorerBackfill, scorerVerdict, task } from '../db/schema'
+import {
+  agentRun,
+  improvementProposal,
+  review,
+  scorerBackfill,
+  scorerVerdict,
+  stageEvent,
+  task,
+  type TaskStage,
+} from '../db/schema'
 
 import {
   JUDGE_WINDOW_MS,
@@ -11,6 +36,7 @@ import {
   type JudgeablePass,
   type OpenFailure,
 } from './decide'
+import type { TaskHistory } from './evidence'
 import type { ListedVerdict, Rate } from './proposal'
 import { SCORED_ROLES, isScoredRole, scorerOf, type ScoredRole, type ScorerKey } from './scorers'
 
@@ -35,7 +61,7 @@ export async function judgeableBetween(
 ): Promise<{ passes: JudgeablePass[]; judged: Set<string> }> {
   const settled = new Date(Math.min(to.getTime(), now.getTime() - SETTLE_MS))
   const rows = await db
-    .select({ runId: agentRun.id, role: agentRun.role })
+    .select({ runId: agentRun.id, role: agentRun.role, taskId: agentRun.taskId })
     .from(agentRun)
     .where(
       and(
@@ -49,9 +75,15 @@ export async function judgeableBetween(
     )
     .orderBy(desc(agentRun.id))
     .limit(PASSES_READ)
-  const passes = rows.flatMap((row) =>
-    isScoredRole(row.role) ? [{ runId: row.runId, role: row.role }] : [],
-  )
+  const anchors = await finishedTaskPasses(db, rows, settled)
+  const passes = rows.flatMap((row): JudgeablePass[] => {
+    if (!isScoredRole(row.role)) return []
+    return [
+      anchors.has(row.runId)
+        ? { runId: row.runId, role: row.role, finishedTask: true }
+        : { runId: row.runId, role: row.role },
+    ]
+  })
   const ids = passes.map((pass) => pass.runId)
   const done = ids.length
     ? await db
@@ -60,6 +92,49 @@ export async function judgeableBetween(
         .where(inArray(scorerVerdict.runId, ids))
     : []
   return { passes, judged: new Set(done.map((row) => pairKey(row.runId, row.scorer))) }
+}
+
+/**
+ * The stages after which a task is finished for a scorer of a task: its work was approved. A failed or handed
+ * over task is left out, since it is often sent back and its rework is not over.
+ */
+export const FINISHED_STAGES: readonly TaskStage[] = ['done', 'released']
+
+/**
+ * Of the builder passes in `rows`, the ones that stand for a finished task: the first builder pass of a task
+ * (not a conversation, not stopped by its quota) whose stage is finished and that recorded no stage after
+ * `settled`, so a task still moving is never judged.
+ */
+async function finishedTaskPasses(
+  db: Database,
+  rows: readonly { runId: number; role: string; taskId: number | null }[],
+  settled: Date,
+): Promise<Set<number>> {
+  const taskIds = [
+    ...new Set(rows.flatMap((row) => (row.role === 'builder' && row.taskId ? [row.taskId] : []))),
+  ]
+  if (taskIds.length === 0) return new Set()
+  const first = await db
+    .select({ runId: min(agentRun.id) })
+    .from(agentRun)
+    .innerJoin(task, eq(task.id, agentRun.taskId))
+    .where(
+      and(
+        inArray(agentRun.taskId, taskIds),
+        eq(agentRun.role, 'builder'),
+        eq(agentRun.conversation, false),
+        eq(agentRun.quota, false),
+        inArray(task.stage, [...FINISHED_STAGES]),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(stageEvent)
+            .where(and(eq(stageEvent.taskId, task.id), gt(stageEvent.at, settled))),
+        ),
+      ),
+    )
+    .groupBy(agentRun.taskId)
+  return new Set(first.flatMap((row) => (row.runId === null ? [] : [row.runId])))
 }
 
 /** The passes the hourly sample looks at: the ones of the last `JUDGE_WINDOW_MS`. */
@@ -189,4 +264,53 @@ export async function rateOf(db: Database, group: Group, now: Date): Promise<Rat
       ),
     )
   return { judged: rows.length, passed: rows.filter((row) => !row.failed).length }
+}
+
+/** The longest history of a task a judge reads: its newest stages and reviews past this are left out. */
+const HISTORY_ROWS = 200
+
+/**
+ * What a scorer of a task reads (#1236): its review rounds with their findings, oldest first (a lens is not a
+ * round of review), its stages with what they recorded, and the passes of its builder and merger.
+ */
+export async function taskHistory(db: Database, taskId: number): Promise<TaskHistory> {
+  const reviews = await db
+    .select({
+      round: review.round,
+      sha: review.sha,
+      verdict: review.verdict,
+      summary: review.summary,
+      findings: review.findings,
+      at: review.at,
+    })
+    .from(review)
+    .where(and(eq(review.taskId, taskId), notLike(review.reviewer, 'lens:%')))
+    .orderBy(asc(review.id))
+    .limit(HISTORY_ROWS)
+  const stages = await db
+    .select({ stage: stageEvent.stage, detail: stageEvent.detail, at: stageEvent.at })
+    .from(stageEvent)
+    .where(eq(stageEvent.taskId, taskId))
+    .orderBy(asc(stageEvent.id))
+    .limit(HISTORY_ROWS)
+  const passes = await db
+    .select({
+      role: agentRun.role,
+      attempt: agentRun.attempt,
+      ok: agentRun.ok,
+      durationMs: agentRun.durationMs,
+      costUsd: agentRun.costUsd,
+      at: agentRun.at,
+    })
+    .from(agentRun)
+    .where(
+      and(
+        eq(agentRun.taskId, taskId),
+        inArray(agentRun.role, ['builder', 'merger']),
+        eq(agentRun.conversation, false),
+      ),
+    )
+    .orderBy(asc(agentRun.id))
+    .limit(HISTORY_ROWS)
+  return { reviews, stages, passes }
 }
