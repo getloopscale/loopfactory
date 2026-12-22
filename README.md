@@ -103,6 +103,19 @@ Setup said, and no agent runs. Staging needs its own GitHub App installed on the
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
 
+A staging is a factory of its own, and its Setup page must be ready before a round means anything. Two items need
+the staging host itself:
+
+- **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
+  GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
+  set the same value in that App's settings). Keep the file readable only by the unit's user (`chmod 600`), never
+  pass the secret on a command line, and restart the unit (`systemctl --user restart aifactory-staging.service`).
+- **Sandbox.** With `FACTORY_SANDBOX=docker`, the Docker daemon must answer the unit's user: `docker info` run as
+  that user succeeds (start the daemon, or add the user to the `docker` group and log in again). With `e2b` or
+  Vercel, the provider's variables go in the same `.env.local`.
+
+Setup then shows both as ready; a delivery GitHub redelivers from the App's settings gets a 2xx.
+
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
 ## Register the GitHub App
@@ -117,6 +130,14 @@ git; move those lines into `.env`, restart the factory and install the App from 
 `WEBHOOK_URL` sets the webhook when the factory already has a public address; without it the webhook
 starts inactive and you set it in the App's settings later. `GITHUB_TOKEN` is only used to read the App's bot user; without it GitHub may refuse that read, and the
 command then prints how to fill `GITHUB_APP_BOT_USER_ID` yourself.
+
+A staging panel needs a GitHub App of its own, or its Repositories page says the App is not connected and a
+release check round cannot enable a repository. Run the command again from the staging checkout with a name of
+its own (production's App and key stay production's), move the `GITHUB_APP_*` lines into that checkout's
+`.env.local` (the file the staging deploy reads), with `GITHUB_APP_PRIVATE_KEY_PATH` pointing to a key the
+staging service's user can read, restart the staging unit, and install the App from staging's Repositories page
+on the test repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES`. Staging's Setup page then stops asking
+for the App, and Refresh lists those repositories.
 
 ## First steps, from the panel
 

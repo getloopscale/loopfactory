@@ -50,13 +50,14 @@ export const JOURNEYS: readonly Journey[] = [
   {
     key: 'send-work-back',
     title: 'Send work back with a note',
+    // Integrated work cannot be sent back, and staging may hold no other, so the journey makes its own.
     steps: [
-      'Open a delivered task in the panel.',
-      'Ask for changes with a note that names one concrete change.',
+      'Open the Cockpit and pick a task that offers to ask for changes: one handed over to the owner, or one that failed after it pushed work. When there is none, open an issue on a test repository that the factory cannot deliver as written (it asks for a change that keeps a check red), label it `factory`, and follow it until it needs the owner.',
+      'Ask for changes on that task with a note that names one concrete change that lets its checks pass.',
       'Follow the task until it stops moving.',
     ],
     oracle:
-      'The task leaves the delivered column, runs again, and its pull request gains a commit that makes the change the note asked for.',
+      'The task offers to ask for changes, leaves the column it waited in, runs again with the note, and its branch, and its pull request when it has one, gains a commit that makes the change the note asked for.',
   },
   {
     key: 'approve-handed-over-work',
