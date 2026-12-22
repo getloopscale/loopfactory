@@ -1,7 +1,17 @@
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import { ROUTED_EVENTS } from '../ingest/decide'
-import { appManifest, envFileContent, settingsUrl, setupOptions } from './github-app-setup'
+import {
+  appManifest,
+  envFileContent,
+  finishSetup,
+  settingsUrl,
+  setupOptions,
+} from './github-app-setup'
 
 describe('registering the GitHub App', () => {
   it('names the App for the account signed in to GitHub when nothing is set', () => {
@@ -83,5 +93,66 @@ describe('registering the GitHub App', () => {
       '',
     ])
     expect(content).not.toContain('BEGIN RSA')
+  })
+})
+
+describe('finishing the registration once GitHub created the App', () => {
+  const created = {
+    id: 7,
+    slug: 'acme-factory',
+    client_id: 'Iv1.x',
+    pem: '-----BEGIN RSA PRIVATE KEY-----',
+    webhook_secret: 'w',
+  }
+  const answers =
+    (bot: Response, seen: { url: string; auth: string | null }[] = []) =>
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      seen.push({ url, auth: new Headers(init?.headers).get('authorization') })
+      return url.includes('/conversions') ? Response.json(created) : bot
+    }
+
+  it('keeps the private key and the variables when GitHub refuses to show the bot user', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-setup-'))
+
+    const done = await finishSetup('code', {
+      fetch: answers(new Response('rate limited', { status: 403 })),
+      dir,
+      envFile: '.env.acme-factory',
+    })
+
+    expect(readFileSync(join(dir, '.secrets/acme-factory.pem'), 'utf8')).toBe(created.pem)
+    const env = readFileSync(join(dir, '.env.acme-factory'), 'utf8')
+    expect(env).toContain('GITHUB_APP_ID=7')
+    expect(env).toContain('GITHUB_APP_BOT_USER_ID=\n')
+    expect(done.botError).toContain('403')
+  })
+
+  it('writes the bot user id, asking with the token it was given', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-setup-'))
+    const seen: { url: string; auth: string | null }[] = []
+
+    const done = await finishSetup('code', {
+      fetch: answers(Response.json({ id: 99 }), seen),
+      dir,
+      envFile: '.env.acme-factory',
+      token: 'gho_example',
+    })
+
+    expect(done.botError).toBeUndefined()
+    expect(readFileSync(join(dir, '.env.acme-factory'), 'utf8')).toContain(
+      'GITHUB_APP_BOT_USER_ID=99\n',
+    )
+    expect(seen.find((s) => s.url.includes('/users/'))?.auth).toBe('Bearer gho_example')
+  })
+
+  it('writes nothing when GitHub refuses the manifest code', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-setup-'))
+    const refused = async () => new Response('bad code', { status: 404 })
+
+    await expect(finishSetup('code', { fetch: refused, dir, envFile: '.env.x' })).rejects.toThrow(
+      /404 to the manifest conversion/,
+    )
+    expect(existsSync(join(dir, '.secrets'))).toBe(false)
   })
 })

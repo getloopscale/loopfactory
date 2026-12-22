@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `pnpm github-app:setup` registers the factory's GitHub App through GitHub's manifest flow, as the README and the site describe. It saves the key in `.secrets/` and the `GITHUB_APP_*` variables in an env file, both ignored by git, and defaults to an App on the account signed in to GitHub with a name of its own (#1178)
+- `pnpm github-app:setup` registers the factory's GitHub App through GitHub's manifest flow, as the README and the site describe. It saves the key in `.secrets/` and the `GITHUB_APP_*` variables in an env file, both ignored by git, and defaults to an App on the account signed in to GitHub with a name of its own. It writes the key as soon as GitHub creates the App, and reads the App's bot user with `GITHUB_TOKEN` when there is one; when GitHub refuses that read, it leaves the bot user's line empty and prints the command that fills it (#1178)
 - The factory posts its review on the pull request it opens, as a review on the reviewed commit, so GitHub shows it among the pull request's reviews and not only in the description (#1180)
 - The reviewer runs the tests that cover the change and lists each command with its result, which the pull request and the review on GitHub show. A high-risk change it approved without a passing run goes to a person instead of being called reviewed (#1179)
 
