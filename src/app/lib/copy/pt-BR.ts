@@ -1339,6 +1339,12 @@ export const ptBR: Copy = {
     notConfigured:
       'Ninguém consegue entrar ainda: o painel não tem token configurado. Defina FACTORY_PANEL_TOKEN e FACTORY_PANEL_SECRET no .env, cada um com pelo menos 32 caracteres, e reinicie o servidor.',
     statusFailed: 'Não foi possível perguntar ao servidor se a entrada está configurada.',
+    withGithub: 'Entrar com o GitHub',
+    withGoogle: 'Entrar com o Google',
+    orToken: 'ou com o token do painel',
+    refused: 'Esta conta não pode entrar nesta fábrica.',
+    emailNotVerified: 'O Google não verificou o e-mail desta conta, então ela não pode entrar.',
+    providerFailed: 'A entrada não terminou. Tente de novo.',
   },
   errorPage: {
     title: 'Algo deu errado',

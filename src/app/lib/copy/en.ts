@@ -1040,6 +1040,12 @@ export const en = {
     notConfigured:
       'Nobody can sign in yet: the panel has no token configured. Set FACTORY_PANEL_TOKEN and FACTORY_PANEL_SECRET in .env, each at least 32 characters, and restart the server.',
     statusFailed: 'Could not ask the server whether sign-in is configured.',
+    withGithub: 'Sign in with GitHub',
+    withGoogle: 'Sign in with Google',
+    orToken: 'or with the panel token',
+    refused: 'This account cannot sign in to this factory.',
+    emailNotVerified: 'Google has not verified the e-mail of this account, so it cannot sign in.',
+    providerFailed: 'The sign-in did not finish. Try again.',
   },
   errorPage: {
     title: 'Something went wrong',
