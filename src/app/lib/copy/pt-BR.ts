@@ -145,6 +145,17 @@ export const ptBR: Copy = {
       noRepositories: 'Nenhum produto está aberto a pedidos ainda. Fale com o dono.',
       created: (n: number) => `Pedido #${n} criado.`,
     },
+    push: {
+      label: 'Notificações neste dispositivo',
+      on: 'ligadas',
+      off: 'desligadas',
+      turnOn: 'Ligar',
+      turnOff: 'Desligar',
+      help: 'Uma notificação quando um pedido seu precisa da sua resposta ou está no ar.',
+      everyRequest: 'Para todos os pedidos, não só os meus',
+      unsupported: 'Este navegador não recebe notificações.',
+      denied: 'As notificações estão bloqueadas para este site no navegador.',
+    },
   },
   places: {
     requests: 'Pedidos',

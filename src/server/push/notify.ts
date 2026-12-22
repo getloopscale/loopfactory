@@ -1,4 +1,5 @@
 import type { PushPayload } from '../../shared/push'
+import type { BusinessCard } from '../../shared/business-board'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
 export type PushMessage = { identity: string; at: string; payload: PushPayload }
@@ -76,4 +77,74 @@ export function departed(
 ): string[] {
   const present = new Set([...inbox.map(identityOf), ...alerts.map(alertIdentity)])
   return delivered.filter((identity) => !present.has(identity))
+}
+
+/** The columns of the business board a person is told about (#1196): their answer is needed, or the work is live. */
+export const TOLD_COLUMNS = ['needs_answer', 'live'] as const
+type ToldColumn = (typeof TOLD_COLUMNS)[number]
+
+const isTold = (
+  card: BusinessCard,
+): card is BusinessCard & { taskId: number; column: ToldColumn } =>
+  card.taskId !== null && (TOLD_COLUMNS as readonly string[]).includes(card.column)
+
+/** A request in a told column, for one person: `<task>:<column>` under `request:`, apart from the inbox's items. */
+export const requestIdentity = (card: { taskId: number; column: ToldColumn }) =>
+  `request:${card.taskId}:${card.column}`
+
+function requestMessage(
+  card: BusinessCard & { taskId: number; column: ToldColumn },
+  origin: string,
+): PushMessage {
+  const whose = card.mine ? 'Your request' : 'A request'
+  const live = card.column === 'live'
+  return {
+    identity: requestIdentity(card),
+    at: card.since,
+    payload: {
+      title: live ? `${whose} is live` : `${whose} needs your answer`,
+      body:
+        live && card.versions.length > 0
+          ? `${card.title}: shipped in ${card.versions.join(', ')}`
+          : card.title,
+      url: `${origin}/requests`,
+      tag: `request-${card.taskId}`,
+    },
+  }
+}
+
+/**
+ * The messages to send one person's device, from the board cards they are told about and the identities the device
+ * already got: one per request that entered "Needs your answer" or "Live" since. The caller picks the cards: only
+ * the person's own requests, or every one for a PM who chose so.
+ */
+export function boardMessages(
+  cards: BusinessCard[],
+  delivered: string[],
+  origin: string,
+): PushMessage[] {
+  const seen = new Set(delivered)
+  const out = new Map<string, PushMessage>()
+  for (const card of cards) {
+    if (!isTold(card)) continue
+    const message = requestMessage(card, origin)
+    if (!seen.has(message.identity) && !out.has(message.identity))
+      out.set(message.identity, message)
+  }
+  return [...out.values()]
+}
+
+/** The identities a person's device got whose request left that column: a return is a new item. */
+export function boardDeparted(cards: BusinessCard[], delivered: string[]): string[] {
+  const present = new Set(cards.filter(isTold).map(requestIdentity))
+  return delivered.filter((identity) => !present.has(identity))
+}
+
+/** The board cards a person hears about: their own, or every one for a PM who chose every request. */
+export function cardsFor(
+  cards: BusinessCard[],
+  person: { role: 'requester' | 'pm'; pushEveryRequest: boolean },
+): BusinessCard[] {
+  const every = person.role === 'pm' && person.pushEveryRequest
+  return cards.filter((card) => card.mine || every)
 }

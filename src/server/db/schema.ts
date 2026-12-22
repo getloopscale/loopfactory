@@ -1453,6 +1453,11 @@ export const pushSubscription = pgTable('push_subscription', {
   label: text('label').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+  /**
+   * Whose device it is (#1196): null for the owner's, who gets the inbox; a person on the list gets only the business
+   * board's items of their own requests (every request for a PM who chose so). Removing the person removes it.
+   */
+  personId: integer('person_id').references(() => panelPerson.id, { onDelete: 'cascade' }),
 })
 
 /**
@@ -1718,6 +1723,8 @@ export const panelPerson = pgTable(
     account: text('account').notNull(),
     label: text('label').notNull(),
     role: text('role', { enum: PERSON_ROLES }).notNull(),
+    /** A PM's choice (#1196): pushes for every request on the board, not only their own. Read only while a PM. */
+    pushEveryRequest: boolean('push_every_request').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

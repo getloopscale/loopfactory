@@ -49,6 +49,11 @@ const BUSINESS: Record<string, ('pm' | 'requester')[]> = {
   'requests/claims/[submission].ts POST': ['pm', 'requester'],
   'requests/[task]/priority.ts POST': ['pm'],
   'requests/rounds/[id].ts GET': ['pm'],
+  'requests/push.ts GET': ['pm', 'requester'],
+  'requests/push/subscribe.ts POST': ['pm', 'requester'],
+  'requests/push/unsubscribe.ts POST': ['pm', 'requester'],
+  'requests/push/status.ts POST': ['pm', 'requester'],
+  'requests/push/scope.ts POST': ['pm'],
 }
 
 describe('every route of the manifest', () => {

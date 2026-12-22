@@ -67,6 +67,17 @@ export const en = {
       noRepositories: 'No product is open for requests yet. Ask the owner.',
       created: (n: number) => `Request #${n} created.`,
     },
+    push: {
+      label: 'Notifications on this device',
+      on: 'on',
+      off: 'off',
+      turnOn: 'Turn on',
+      turnOff: 'Turn off',
+      help: 'A notification when one of your requests needs your answer or is live.',
+      everyRequest: 'For every request, not only mine',
+      unsupported: 'This browser cannot receive notifications.',
+      denied: 'Notifications are blocked for this site in the browser.',
+    },
   },
   places: {
     requests: 'Requests',

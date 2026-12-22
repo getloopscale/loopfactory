@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '../lib/copy/en'
 
-import { PushNotifications } from './PushNotifications'
+import { BoardNotifications, PushNotifications } from './PushNotifications'
 
 const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
 
@@ -164,5 +164,123 @@ describe('PushNotifications in a browser that receives them', () => {
     render(<PushNotifications />)
     expect((await screen.findByRole('status')).textContent).not.toBe('')
     expect(screen.getByRole('button', { name: en.setup.push.turnOn })).toBeTruthy()
+  })
+})
+
+describe('BoardNotifications (#1196)', () => {
+  const subscription = {
+    endpoint: 'https://push.example/abc',
+    toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }),
+    unsubscribe: vi.fn(async () => true),
+  }
+  let current: typeof subscription | null
+  let posted: { path: string; body: unknown }[]
+  let theirs: boolean
+  let everyRequest: boolean
+  const subscribe = vi.fn(async () => {
+    current = subscription
+    return subscription
+  })
+
+  beforeEach(() => {
+    current = null
+    posted = []
+    theirs = false
+    everyRequest = false
+    subscribe.mockClear()
+    subscription.unsubscribe.mockClear()
+    vi.stubGlobal('Notification', {
+      permission: 'granted',
+      requestPermission: vi.fn(async () => 'granted'),
+    })
+    vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        ready: Promise.resolve({
+          pushManager: { getSubscription: async () => current, subscribe },
+        }),
+      },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body = init.body ? JSON.parse(String(init.body)) : undefined
+          posted.push({ path, body })
+          if (path.endsWith('/status')) return answer({ subscribed: theirs })
+          if (path.endsWith('/subscribe')) theirs = true
+          if (path.endsWith('/unsubscribe')) theirs = false
+          if (path.endsWith('/scope'))
+            everyRequest = (body as { everyRequest: boolean }).everyRequest
+          return answer({})
+        }
+        return answer({ key: { configured: true, publicKey: 'AQID' }, everyRequest })
+      }),
+    )
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  })
+
+  it('shows nothing when the server has no push keys', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => answer({ key: { configured: false }, everyRequest: false })),
+    )
+    const { container } = render(<BoardNotifications role="requester" />)
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(container.textContent).toBe('')
+  })
+
+  it("subscribes this device as the person's own, on the board's routes", async () => {
+    render(<BoardNotifications role="requester" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.push.turnOn }))
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
+    expect(posted.map((p) => p.path)).toContain('/api/requests/push/subscribe')
+    expect(posted.some((p) => p.path.startsWith('/api/panel/'))).toBe(false)
+    expect(screen.queryByText(en.requests.push.everyRequest)).toBeNull()
+  })
+
+  it('counts a subscription another sign-in left on this browser as off, and takes it over', async () => {
+    current = subscription
+    render(<BoardNotifications role="requester" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.push.turnOn }))
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(posted).toContainEqual({
+      path: '/api/requests/push/subscribe',
+      body: subscription.toJSON(),
+    })
+  })
+
+  it("turns this person's device off", async () => {
+    current = subscription
+    theirs = true
+    render(<BoardNotifications role="requester" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.push.turnOff }))
+    await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalledTimes(1))
+    expect(posted).toContainEqual({
+      path: '/api/requests/push/unsubscribe',
+      body: { endpoint: subscription.endpoint },
+    })
+  })
+
+  it('lets a PM choose every request, and back', async () => {
+    render(<BoardNotifications role="pm" />)
+    const box = (await screen.findByLabelText(en.requests.push.everyRequest)) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await waitFor(() =>
+      expect(posted).toContainEqual({
+        path: '/api/requests/push/scope',
+        body: { everyRequest: true },
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(en.requests.push.everyRequest) as HTMLInputElement).checked,
+      ).toBe(true),
+    )
   })
 })

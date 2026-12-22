@@ -140,6 +140,19 @@ describe('the business board', () => {
     expect(calls.some((c) => c.url.includes('/shots/'))).toBe(false)
   })
 
+  it('offers a person notifications on this device, and the owner none (#1196)', async () => {
+    const push = { key: { configured: true, publicKey: 'AQID' }, everyRequest: false }
+    serve({ role: 'requester' }, { 'GET /api/requests/push': push })
+    render(<Page />)
+    expect(await screen.findByRole('region', { name: en.requests.push.label })).toBeDefined()
+    cleanup()
+    const calls = serve({ role: 'owner' }, { 'GET /api/requests/push': push })
+    render(<Page />)
+    expect(await screen.findByText(en.requests.noRequests)).toBeDefined()
+    expect(screen.queryByRole('region', { name: en.requests.push.label })).toBeNull()
+    expect(calls.some((c) => c.url === '/api/requests/push')).toBe(false)
+  })
+
   it('gives a requester no priority and no journeys, and a PM the priority', async () => {
     serve({
       cards: [

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
+import type { BusinessCard } from '../../shared/business-board'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-import { alertIdentity, departed, newMessages } from './notify'
+import {
+  alertIdentity,
+  boardDeparted,
+  boardMessages,
+  cardsFor,
+  departed,
+  newMessages,
+} from './notify'
 import { testMessage } from './pass'
 
 const item = (id: number, kind: InboxItem['kind'], at: string, summary = 's'): InboxItem =>
@@ -115,5 +123,85 @@ describe('testMessage', () => {
       url: ORIGIN,
       tag: 'push-test',
     })
+  })
+})
+
+const card = (over: Partial<BusinessCard>): BusinessCard =>
+  ({
+    taskId: 4,
+    title: 'Export to CSV',
+    column: 'needs_answer',
+    since: '2026-01-01T00:00:00.000Z',
+    versions: [],
+    mine: true,
+    ...over,
+  }) as BusinessCard
+
+describe('boardMessages (#1196)', () => {
+  it('tells a request that needs an answer and one that is live, naming the version', () => {
+    const out = boardMessages(
+      [card({}), card({ taskId: 5, column: 'live', versions: ['v1.4.0'] })],
+      [],
+      ORIGIN,
+    )
+    expect(out.map((m) => m.identity)).toEqual(['request:4:needs_answer', 'request:5:live'])
+    expect(out[0].payload).toEqual({
+      title: 'Your request needs your answer',
+      body: 'Export to CSV',
+      url: 'https://panel.example/requests',
+      tag: 'request-4',
+    })
+    expect(out[1].payload.title).toBe('Your request is live')
+    expect(out[1].payload.body).toBe('Export to CSV: shipped in v1.4.0')
+  })
+
+  it('tells nothing of the other columns, of a request with no task, or of what the device got', () => {
+    expect(
+      boardMessages(
+        [
+          card({ column: 'being_built' }),
+          card({ column: 'queued', taskId: null }),
+          card({ taskId: 6 }),
+        ],
+        ['request:6:needs_answer'],
+        ORIGIN,
+      ),
+    ).toEqual([])
+  })
+
+  it('says a request is not the PM’s own when it is not', () => {
+    expect(boardMessages([card({ mine: false })], [], ORIGIN)[0].payload.title).toBe(
+      'A request needs your answer',
+    )
+  })
+
+  it('forgets a request that left its column, so a return is told again', () => {
+    const delivered = ['request:4:needs_answer', 'request:5:live']
+    expect(boardDeparted([card({ taskId: 5, column: 'live' })], delivered)).toEqual([
+      'request:4:needs_answer',
+    ])
+    expect(boardDeparted([card({ column: 'being_built' })], ['request:4:needs_answer'])).toEqual([
+      'request:4:needs_answer',
+    ])
+  })
+})
+
+describe('cardsFor (#1196)', () => {
+  const cards = [card({ taskId: 1 }), card({ taskId: 2, mine: false })]
+  it('gives a person only their own requests', () => {
+    expect(
+      cardsFor(cards, { role: 'requester', pushEveryRequest: false }).map((c) => c.taskId),
+    ).toEqual([1])
+    expect(cardsFor(cards, { role: 'pm', pushEveryRequest: false }).map((c) => c.taskId)).toEqual([
+      1,
+    ])
+  })
+  it('gives a PM who chose so every request, and never a requester', () => {
+    expect(cardsFor(cards, { role: 'pm', pushEveryRequest: true }).map((c) => c.taskId)).toEqual([
+      1, 2,
+    ])
+    expect(
+      cardsFor(cards, { role: 'requester', pushEveryRequest: true }).map((c) => c.taskId),
+    ).toEqual([1])
   })
 })

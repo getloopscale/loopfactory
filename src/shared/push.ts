@@ -18,3 +18,9 @@ export type PushSubscribeBody = {
 
 /** The notification the worker shows. */
 export type PushPayload = { title: string; body: string; url: string; tag: string }
+
+/**
+ * What the business board's push route answers a person (#1196): the key to subscribe with, and a PM's choice of
+ * pushes for every request, not only their own (always false for a requester).
+ */
+export type BoardPush = { key: PushKey; everyRequest: boolean }

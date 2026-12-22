@@ -1,16 +1,24 @@
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { ingress, pushSubscription, stageEvent, task } from '../db/schema'
+import {
+  businessRequest,
+  ingress,
+  panelPerson,
+  pushSubscription,
+  stageEvent,
+  task,
+} from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 
 import { pushConfig } from './config'
-import { baselineSubscription, pushPass } from './pass'
+import { baselineSubscription, pushPass, sendTest, subscribeDevice } from './pass'
 import type { PushSender } from './send'
-import { saveSubscription } from './store'
+import { isSubscribed, listDevices, saveSubscription, setEveryRequest } from './store'
 
 const SECRET = 'PRIVATE-KEY-DO-NOT-LEAK'
 const config = pushConfig({
@@ -26,7 +34,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table push_sent, push_subscription, stage_event, task, ingress restart identity cascade',
+    'truncate table push_sent, push_subscription, business_request, panel_person, stage_event, task, ingress restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -169,5 +177,198 @@ describe('pushPass', () => {
     const fake = { connect: async () => ({ query, release }) } as never
     await pushPass({ db: getDb(), pool: fake, config, sender: ok })
     expect(release).toHaveBeenCalledWith(true)
+  })
+})
+
+describe('pushPass for the people on the board (#1196)', () => {
+  const UA = 'Mozilla/5.0 (iPhone) Safari/604'
+  const endpoint = (n: number) => `https://fcm.googleapis.com/fcm/send/p${n}`
+
+  async function person(account: string, role: 'requester' | 'pm') {
+    const [row] = await getDb()
+      .insert(panelPerson)
+      .values({ provider: 'github', account, label: account, role })
+      .returning({ id: panelPerson.id })
+    return row.id
+  }
+
+  const device = (n: number, owner: number | null) =>
+    subscribeDevice(getDb(), { endpoint: endpoint(n), keys: { p256dh: 'a', auth: 'b' } }, UA, owner)
+
+  /** A request `personId` created, on issue `issueNumber`, with its task at the last of `events`. */
+  async function request(
+    personId: number,
+    issueNumber: number,
+    events: { stage: string; detail?: Record<string, unknown> }[],
+  ) {
+    const db = getDb()
+    await db.insert(businessRequest).values({
+      submissionId: `s-${issueNumber}`,
+      repository: 'paulo/app',
+      issueNumber,
+      personId,
+      kind: 'bug',
+      title: `Request ${issueNumber}`,
+      digest: 'd',
+    })
+    const [i] = await db
+      .insert(ingress)
+      .values({
+        deliveryId: `d-${issueNumber}`,
+        event: 'issues',
+        repository: 'paulo/app',
+        payload: {},
+        outcome: 'task_created',
+        code: 'c',
+        reason: 'r',
+      })
+      .returning({ id: ingress.id })
+    const [t] = await db
+      .insert(task)
+      .values({
+        ingressId: i.id,
+        repository: 'paulo/app',
+        issueNumber,
+        issueTitle: `Request ${issueNumber}`,
+        stage: events.at(-1)!.stage as never,
+      })
+      .returning({ id: task.id })
+    for (const e of events)
+      await db
+        .insert(stageEvent)
+        .values({ taskId: t.id, stage: e.stage as never, detail: e.detail ?? null })
+    return t.id
+  }
+
+  const waiting = [{ stage: 'intake' }, { stage: 'waiting', detail: { question: 'Which?' } }]
+  const live = [
+    { stage: 'intake' },
+    { stage: 'done', detail: { mergedSha: 'm' } },
+    { stage: 'released', detail: { tag: 'v1.4.0' } },
+  ]
+
+  /** What each endpoint was sent, by its number. */
+  function recorder() {
+    const got = new Map<string, { title: string; body: string }[]>()
+    const sender = vi.fn<PushSender>(async (target, payload) => {
+      const list = got.get(target.endpoint) ?? []
+      list.push({ title: payload.title, body: payload.body })
+      got.set(target.endpoint, list)
+      return { ok: true }
+    })
+    return { sender, of: (n: number) => got.get(endpoint(n)) ?? [] }
+  }
+
+  const pass = (sender: PushSender) => pushPass({ db: getDb(), pool: pool(), config, sender })
+
+  it("never sends a requester's device a push about another person's request", async () => {
+    const alice = await person('alice', 'requester')
+    const bob = await person('bob', 'requester')
+    await device(1, alice)
+    await device(2, bob)
+    await device(3, null)
+    await request(alice, 10, waiting)
+    await request(bob, 11, live)
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1)).toEqual([{ title: 'Your request needs your answer', body: 'Request 10' }])
+    expect(of(2)).toEqual([
+      { title: 'Your request is live', body: 'Request 11: shipped in v1.4.0' },
+    ])
+    // The owner's device gets the inbox as before, and nothing of the board.
+    expect(of(3)).toEqual([{ title: 'A task asks a question', body: 'Which?' }])
+  })
+
+  it('sends a PM their own requests, and every one once they choose so', async () => {
+    const alice = await person('alice', 'requester')
+    const pm = await person('pm', 'pm')
+    await device(1, pm)
+    await request(alice, 10, waiting)
+    await request(pm, 11, live)
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1).map((m) => m.body)).toEqual(['Request 11: shipped in v1.4.0'])
+    await setEveryRequest(getDb(), pm, true)
+    await pass(sender)
+    expect(of(1).map((m) => m.title)).toEqual([
+      'Your request is live',
+      'A request needs your answer',
+    ])
+  })
+
+  it('ignores the choice of every request once the PM is a requester', async () => {
+    const alice = await person('alice', 'requester')
+    const pm = await person('pm', 'requester')
+    await setEveryRequest(getDb(), pm, true)
+    await device(1, pm)
+    await request(alice, 10, waiting)
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1)).toEqual([])
+  })
+
+  it('sends an item once per device, again after it left and came back, and deletes a gone device', async () => {
+    const alice = await person('alice', 'requester')
+    await device(1, alice)
+    await device(2, alice)
+    const id = await request(alice, 10, waiting)
+    const { sender, of } = recorder()
+    await pass(sender)
+    await pass(sender)
+    expect(of(1)).toHaveLength(1)
+    expect(of(2)).toHaveLength(1)
+    await getDb().update(task).set({ stage: 'intake' }).where(eq(task.id, id))
+    await getDb().insert(stageEvent).values({ taskId: id, stage: 'intake' })
+    await pass(sender)
+    await getDb().update(task).set({ stage: 'waiting' }).where(eq(task.id, id))
+    await getDb().insert(stageEvent).values({ taskId: id, stage: 'waiting' })
+    const gone: PushSender = async (target, payload) =>
+      target.endpoint === endpoint(2)
+        ? { ok: false, status: 404, reason: 'gone' }
+        : sender(target, payload)
+    expect(await pass(gone)).toMatchObject({ sent: 1, removed: 1 })
+    expect(of(1)).toHaveLength(2)
+    const left = await getDb().select().from(pushSubscription)
+    expect(left.map((s) => s.endpoint)).toEqual([endpoint(1)])
+  })
+
+  it('a device subscribed while a request waits hears only what is new', async () => {
+    const alice = await person('alice', 'requester')
+    await request(alice, 10, waiting)
+    await device(1, alice)
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1)).toEqual([])
+  })
+
+  it('gives a browser to whoever subscribed it last, and that one hears only their own', async () => {
+    const alice = await person('alice', 'requester')
+    const bob = await person('bob', 'requester')
+    await device(1, alice)
+    await request(alice, 10, waiting)
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1)).toHaveLength(1)
+    await device(1, bob)
+    expect(await isSubscribed(getDb(), endpoint(1), alice)).toBe(false)
+    expect(await isSubscribed(getDb(), endpoint(1), bob)).toBe(true)
+    await request(alice, 12, waiting)
+    await request(bob, 11, waiting)
+    await pass(sender)
+    expect(of(1).map((m) => m.body)).toEqual(['Request 10', 'Request 11'])
+    expect(await getDb().select().from(pushSubscription)).toHaveLength(1)
+  })
+
+  it("keeps a person's devices out of the owner's list and test, and drops them with the person", async () => {
+    const alice = await person('alice', 'requester')
+    await device(1, alice)
+    await device(2, null)
+    expect((await listDevices(getDb())).map((d) => d.id)).toHaveLength(1)
+    const sender = vi.fn(ok)
+    expect(await sendTest({ db: getDb(), config, sender })).toMatchObject({ sent: 1 })
+    expect(sender.mock.calls[0][0].endpoint).toBe(endpoint(2))
+    await getDb().delete(panelPerson).where(eq(panelPerson.id, alice))
+    const left = await getDb().select().from(pushSubscription)
+    expect(left.map((s) => s.endpoint)).toEqual([endpoint(2)])
   })
 })

@@ -12,6 +12,7 @@ import {
   type RequestKind,
 } from '../../shared/business-board'
 import { Assist } from '../components/Assist'
+import { BoardNotifications } from '../components/PushNotifications'
 import type { AssistKind } from '../lib/assist'
 import { PageHeader, Quiet, Rows, STACK, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
@@ -61,6 +62,7 @@ export default function Page() {
           </Button>
         }
       />
+      {view && view.role !== 'owner' ? <BoardNotifications role={view.role} /> : null}
       {notice ? (
         <p role="status" className="text-sm text-foreground">
           {notice}

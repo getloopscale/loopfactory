@@ -6,7 +6,7 @@ import { pushConfig } from '../../../push/config'
 import { sendTest } from '../../../push/pass'
 import { webPushSender } from '../../../push/send'
 
-/** Sends a test notification to every device. */
+/** Sends a test notification to every one of the owner's devices. */
 export const POST = route()
   .policy(ownerOnly)
   .handler(async () => {

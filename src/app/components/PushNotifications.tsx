@@ -1,7 +1,7 @@
 import { Badge, Button } from '@getloopscale/ui'
 import { useCallback, useEffect, useState } from 'react'
 
-import type { PushDevices, PushKey } from '../../shared/push'
+import type { BoardPush, PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 
@@ -164,6 +164,125 @@ export function PushNotifications() {
           )}
         </div>
       ) : null}
+    </section>
+  )
+}
+
+type BoardState = 'loading' | 'hidden' | 'unsupported' | 'denied' | 'off' | 'on'
+
+/**
+ * Web Push on this device for a person on the list, on the business board (#1196): a push when one of their requests
+ * needs their answer or is live, and for a PM the choice of every request. This browser counts as on only when the
+ * server holds its subscription as this person's: a browser shared with another sign-in is not.
+ */
+export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
+  const { t } = useCopy()
+  const c = t.requests.push
+  const [state, setState] = useState<BoardState>('loading')
+  const [push, setPush] = useState<BoardPush>()
+  const [message, setMessage] = useState<string>()
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const answer = await get<BoardPush>('/api/requests/push')
+      setPush(answer)
+      // A person cannot configure the server: with no keys there is nothing to offer.
+      if (!answer?.key?.configured) return setState('hidden')
+      if (!supported()) return setState('unsupported')
+      if (Notification.permission === 'denied') return setState('denied')
+      const existing = await (await registration()).pushManager.getSubscription()
+      if (!existing) return setState('off')
+      const status = await post<{ subscribed: boolean }>('/api/requests/push/status', {
+        endpoint: existing.endpoint,
+      })
+      setState(status.subscribed ? 'on' : 'off')
+    } catch {
+      setState('hidden')
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function run(work: () => Promise<void>) {
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      await work()
+      await load()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const turnOn = () =>
+    run(async () => {
+      if (!push?.key.configured) return
+      if ((await Notification.requestPermission()) !== 'granted') return
+      const manager = (await registration()).pushManager
+      // A subscription another sign-in left on this browser is taken over as it is.
+      const sub =
+        (await manager.getSubscription()) ??
+        (await manager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes(push.key.publicKey) as BufferSource,
+        }))
+      await post('/api/requests/push/subscribe', sub.toJSON())
+    })
+
+  const turnOff = () =>
+    run(async () => {
+      const sub = await (await registration()).pushManager.getSubscription()
+      if (!sub) return
+      await post('/api/requests/push/unsubscribe', { endpoint: sub.endpoint })
+      await sub.unsubscribe()
+    })
+
+  const choose = (everyRequest: boolean) =>
+    run(async () => {
+      await post('/api/requests/push/scope', { everyRequest })
+    })
+
+  if (state === 'loading' || state === 'hidden') return null
+  return (
+    <section aria-label={c.label} className="flex flex-wrap items-center gap-3 text-sm">
+      <Badge variant={state === 'on' ? 'success' : 'outline'} className="whitespace-nowrap">
+        {state === 'on' ? c.on : c.off}
+      </Badge>
+      <span className="font-medium">{c.label}</span>
+      {state === 'off' ? (
+        <Button size="sm" variant="secondary" disabled={busy} onClick={turnOn}>
+          {c.turnOn}
+        </Button>
+      ) : null}
+      {state === 'on' ? (
+        <Button size="sm" variant="secondary" disabled={busy} onClick={turnOff}>
+          {c.turnOff}
+        </Button>
+      ) : null}
+      {role === 'pm' ? (
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={push?.everyRequest ?? false}
+            disabled={busy}
+            onChange={(event) => choose(event.target.checked)}
+          />
+          {c.everyRequest}
+        </label>
+      ) : null}
+      {state === 'on' || state === 'off' ? (
+        <span className="text-muted-foreground">{c.help}</span>
+      ) : null}
+      {state === 'unsupported' ? (
+        <span className="text-muted-foreground">{c.unsupported}</span>
+      ) : null}
+      {state === 'denied' ? <span className="text-muted-foreground">{c.denied}</span> : null}
+      {message ? <p role="status">{message}</p> : null}
     </section>
   )
 }
