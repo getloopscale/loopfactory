@@ -9,6 +9,7 @@ import {
   appManifest,
   envFileContent,
   finishSetup,
+  nextSteps,
   settingsUrl,
   setupOptions,
 } from './github-app-setup'
@@ -154,5 +155,42 @@ describe('finishing the registration once GitHub created the App', () => {
       /404 to the manifest conversion/,
     )
     expect(existsSync(join(dir, '.secrets'))).toBe(false)
+  })
+})
+
+describe('what the command says once the App exists', () => {
+  const app = {
+    id: 7,
+    slug: 'acme-factory',
+    client_id: 'Iv1.x',
+    pem: 'not-a-key',
+    webhook_secret: 'shh',
+  }
+  const pemPath = '.secrets/acme-factory.pem'
+
+  it('names the webhook secret among the lines to move, never its value', () => {
+    const steps = nextSteps({ app, pemPath }, '.env.acme-factory')
+    const move = steps.at(-1)!.text
+
+    expect(move).toContain('.env.acme-factory')
+    expect(move).toContain('GITHUB_WEBHOOK_SECRET')
+    expect(steps.filter((s) => s.warn)).toEqual([])
+    expect(steps.map((s) => s.text).join('\n')).not.toContain('shh')
+  })
+
+  it('warns that every delivery will be refused when GitHub gave no webhook secret', () => {
+    const steps = nextSteps({ app: { ...app, webhook_secret: null }, pemPath }, '.env.x')
+
+    expect(steps.filter((s) => s.warn).map((s) => s.text)).toEqual([
+      expect.stringMatching(/^GITHUB_WEBHOOK_SECRET is empty.*every delivery is refused/),
+    ])
+  })
+
+  it('still says how to fill the bot user id when GitHub would not show it', () => {
+    const steps = nextSteps({ app, pemPath, botError: 'GitHub answered 403' }, '.env.x')
+
+    expect(steps.filter((s) => s.warn).map((s) => s.text)).toEqual([
+      expect.stringContaining('GITHUB_APP_BOT_USER_ID is empty: GitHub answered 403'),
+    ])
   })
 })
