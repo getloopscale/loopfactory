@@ -373,6 +373,8 @@ export class Run {
 
   /** The merge commit the merge agent resolved: the review reads only that resolution (#227). */
   private resolvedMerge: string | undefined
+  /** The head of the integration branch `mergedBeforeIntegration` fetched, which approved work is compared with. */
+  private integrationHead: string | undefined
   /**
    * The paths that resolution decided (#867): the conflicted files, whichever side it kept, and every file it left
    * unlike both parents. The hold is asked again over them, since a diff from the integration branch omits a file
@@ -2217,6 +2219,7 @@ export class Run {
     const extra = this.c.repo.integrationChecks ?? []
     await fetchIntegration(backend, this.repoDir, this.integrationRemote)
     const head = (await must(backend, `git -C ${this.repoDir} rev-parse FETCH_HEAD`)).stdout.trim()
+    this.integrationHead = head
     const held = await backend.execute(
       `git -C ${this.repoDir} merge-base --is-ancestor ${head} ${sha}`,
     )
@@ -2794,6 +2797,7 @@ export class Run {
     const resolved =
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
+    if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
     state.current = 'merge'
     await enterMerge(taskId, {
       branch,
@@ -2829,6 +2833,52 @@ export class Run {
       ...(this.risk ? { risk: this.risk } : {}),
     })
     return { status: 'merging', branch, sha, summary: this.summary }
+  }
+
+  /**
+   * Whether `sha` holds no commit beyond the integration head `mergedBeforeIntegration` fetched: GitHub refuses a
+   * pull request between them (#1230). Only git's own answer counts: an ancestor is nothing ahead, a commit that is
+   * not one has work, and anything else (a missing commit, a failing git) fails the run rather than read as empty.
+   */
+  private async nothingAhead(sha: string): Promise<boolean> {
+    const head = this.integrationHead
+    if (!head) return false
+    const ancestor = await this.backend.execute(
+      `git -C ${this.repoDir} merge-base --is-ancestor ${sha} ${head}`,
+    )
+    if (ancestor.exitCode === 0) return true
+    if (ancestor.exitCode === 1) return false
+    const said = (ancestor.stderr || ancestor.stdout).trim().slice(-500)
+    throw new StageFailure(
+      `could not tell whether ${sha.slice(0, 7)} has commits beyond ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${ancestor.exitCode}: ${said}`,
+    )
+  }
+
+  /**
+   * The review approved work with nothing beyond the integration branch, so there is no pull request to open
+   * (#1230): the agent's answer goes on the issue and the task is handed to a person with a cause of its own, which
+   * the coordinator does not send back to build nothing again.
+   */
+  private async approvedNoChange(sha: string): Promise<RunResult> {
+    const { deps, taskId, row, api, branch } = this.c
+    const base = integrationBranch(this.c.repo)
+    const reason = `the reviewer approved the agent's answer, and ${branch} holds no commit beyond ${base}, so there is no pull request to open: read the answer on the issue and close it, or send the task back with what to change`
+    await api.commentOnIssue(
+      row.repository,
+      this.c.token,
+      row.issueNumber,
+      `The agent changed no code, and the reviewer approved its answer, so no pull request was opened:\n\n${this.summary.slice(0, 3_000)}`,
+    )
+    await enterRunStage(deps.db, taskId, 'handoff', {
+      branch,
+      sha,
+      reason,
+      cause: 'approved_no_change' satisfies HandoffCause,
+      unchanged: true,
+      agentSummary: this.summary.slice(0, 4_000),
+      costUsd: this.cost,
+    })
+    return { status: 'handoff', branch, sha, pullRequestUrl: null, reason }
   }
 
   /**
