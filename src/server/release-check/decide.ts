@@ -73,14 +73,20 @@ export function nextFindingState(
   return FINDING_STEPS[state][event]
 }
 
-/** The release a round would test: the tag, the commit it points at, and when it was delivered. */
-export type Release = { tag: string; sha: string; at: Date }
+/**
+ * A release a round could test: its tag and when it was published. Its commit is read only for the release a
+ * round opens for, so a pass does not ask GitHub for the commit of every release.
+ */
+export type Release = { tag: string; at: Date }
 
 export type RoundFacts = {
   mode: ReleaseCheckMode
   /** The address of the staging panel, or nothing when no staging is configured. */
   stagingUrl: string | undefined
-  /** The repository's releases the factory delivered, in any order. */
+  /**
+   * The repository's published releases, in any order, whoever made them (#1190): no draft, no pre-release
+   * and no `pre/` tag.
+   */
   releases: Release[]
   /** The tags that already have a round. */
   tested: string[]
@@ -93,7 +99,7 @@ export type RoundDecision =
   | { action: 'none'; reason: 'off' | 'no_staging' | 'no_release' | 'tested' | 'round_running' }
 
 /**
- * Whether a round starts, and for which release. Only the newest release is tested: the ones delivered since
+ * Whether a round starts, and for which release. Only the newest release is tested: the ones published since
  * the last round and never tested are named as `skipped`, since their changes are in the newest.
  */
 export function decideRound(facts: RoundFacts): RoundDecision {

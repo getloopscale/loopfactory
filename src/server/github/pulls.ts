@@ -392,6 +392,8 @@ export type GithubApi = {
   commitChecks(repo: string, token: string, sha: string): Promise<CommitChecks>
   /** The first parent of a commit, or null when it has none. Throws when GitHub will not say. */
   firstParent(repo: string, token: string, sha: string): Promise<string | null>
+  /** The commit a ref (a tag, annotated or not, a branch or a commit) points at. Throws when GitHub will not say. */
+  commitOf(repo: string, token: string, ref: string): Promise<string>
   /**
    * Opens a pull request that reverts a merged one. It only opens it: nothing here merges it.
    */
@@ -1173,6 +1175,19 @@ export function createGithubApi(
         ).json()) as { sha: string }
         return { sha: merged.sha }
       }
+    },
+
+    async commitOf(repo, token, ref) {
+      // The commit endpoint peels an annotated tag to its commit, where `git/ref` would answer the tag object.
+      const commit = (await (
+        await ensure(
+          await call(repo, token, `/commits/${encodeURIComponent(ref)}`),
+          `reading the commit of ${ref} on ${repo}`,
+          [200],
+        )
+      ).json()) as { sha?: string }
+      if (!commit.sha) throw new Error(`GitHub named no commit for ${ref} on ${repo}`)
+      return commit.sha
     },
 
     async firstParent(repo, token, sha) {

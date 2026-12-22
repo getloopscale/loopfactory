@@ -1,13 +1,7 @@
-import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import {
-  delivery,
-  releaseCheckFinding,
-  releaseCheckJourney,
-  releaseCheckRound,
-  task,
-} from '../db/schema'
+import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
 
 import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
 
@@ -16,26 +10,30 @@ import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
 /** How many of the newest releases are read: a round names the untested ones among them. */
 const RELEASES_READ = 20
 
+/** What a pass reads of the repository on GitHub. A read that fails fails the pass: no round from part of it. */
+export type ReleaseSource = {
+  /** The full releases (no draft, no pre-release) of the repository, newest first. */
+  releases(repository: string): Promise<{ tag: string; publishedAt: Date }[]>
+  /** The commit a tag points at. */
+  commitOf(repository: string, tag: string): Promise<string>
+}
+
+/** A pre-release tag of the factory (`pre/...`) is never a release, even when published as one. */
+const PRE_RELEASE_TAG = /^pre\//
+
 /**
- * What the next round depends on: the newest releases the factory delivered for `repository` (one per tag,
- * the earliest delivery of each), the tags that already have a round and whether one still runs.
+ * What the next round depends on: the newest releases of `repository` on GitHub, whoever made them (#1190), the
+ * tags that already have a round and whether one still runs.
  */
 export async function roundFacts(
   db: Database,
+  source: ReleaseSource,
   repository: string,
   env: { mode: ReleaseCheckMode; stagingUrl: string | undefined },
 ): Promise<RoundFacts> {
-  const delivered = await db
-    .select({ tag: delivery.tag, sha: delivery.sha, at: delivery.at })
-    .from(delivery)
-    .innerJoin(task, eq(task.id, delivery.taskId))
-    .where(and(eq(task.repository, repository), eq(delivery.kind, 'release')))
-    .orderBy(desc(delivery.at))
-    .limit(RELEASES_READ * 10)
-  const byTag = new Map<string, { tag: string; sha: string; at: Date }>()
-  // Newest first, so the last row written for a tag is its earliest delivery: when the release came out.
-  for (const row of delivered) byTag.set(row.tag, row)
-  const releases = [...byTag.values()]
+  const releases = (await source.releases(repository))
+    .filter((release) => !PRE_RELEASE_TAG.test(release.tag))
+    .map((release) => ({ tag: release.tag, at: release.publishedAt }))
     .sort((a, b) => b.at.getTime() - a.at.getTime())
     .slice(0, RELEASES_READ)
   const rounds = await db
