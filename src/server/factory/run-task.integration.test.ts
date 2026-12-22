@@ -8999,6 +8999,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       integrationExit?: number
       baseExit?: number
       documents?: boolean
+      /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
+      fastForward?: boolean
     } = {},
   ) {
     let merged = false
@@ -9013,7 +9015,13 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           if (options.documents && command.includes('ls-files -z')) {
             return { stdout: 'AGENTS.md\0src/truncate.js\0' }
           }
+          if (options.fastForward && command.endsWith(`merge-base --is-ancestor ${base} ${base}`)) {
+            return { exitCode: 0 }
+          }
           if (command.includes('merge-base --is-ancestor')) return { exitCode: 1 }
+          if (options.fastForward && command.endsWith('rev-parse HEAD') && merged) {
+            return { stdout: `${base}\n` }
+          }
           if (command.includes('merge --no-edit')) {
             if (options.conflict) return { exitCode: 1, stdout: 'CONFLICT' }
             merged = true
@@ -9058,6 +9066,43 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     const approvals = await getDb().select().from(review).where(eq(review.taskId, id))
     expect(approvals.at(-1)).toMatchObject({ sha: merge, verdict: 'approve' })
     expect(approvals.at(-1)!.summary).toContain('was clean')
+  })
+
+  it('opens no pull request for approved work the merge left equal to the integration branch, and hands it over with the answer (#1230)', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ fastForward: true })
+
+    const result = await runTask(deps(world.sandbox), id)
+
+    // Before #1230 the run entered merge and GitHub answered 422: "No commits between workspace and factory/7".
+    expect(result).toMatchObject({ status: 'handoff', sha: base, pullRequestUrl: null })
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(await queuedMerges(id)).toEqual([])
+    const stages = await stagesOf(id)
+    expect(stages).not.toContain('merge')
+    expect(stages).not.toContain('pr')
+    expect(stages.at(-1)).toBe('handoff')
+    expect(
+      world.sandbox.backend.commands.some((c) =>
+        c.endsWith(`merge-base --is-ancestor ${base} ${base}`),
+      ),
+    ).toBe(true)
+    expect(seen.comments).toHaveLength(1)
+    expect(seen.comments[0]).toContain('no pull request was opened')
+    const [handoff] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(handoff.detail).toMatchObject({
+      cause: 'approved_no_change',
+      sha: base,
+      reason: expect.stringContaining('no pull request to open'),
+    })
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.stage).toBe('handoff')
+    expect(row.pullRequestUrl).toBeNull()
   })
 
   it('keeps the approval, not the lens row stored after it, for the merge commit (#870)', async () => {
