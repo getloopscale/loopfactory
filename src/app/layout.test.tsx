@@ -259,6 +259,7 @@ describe('the layout', () => {
     const calls = serve({
       'GET /api/panel/me': { owner: false, role: 'pm' },
       'GET /api/requests': { role: 'pm', cards: [], repositories: [] },
+      'GET /api/requests/push': { key: { configured: false }, everyRequest: false },
       'POST /api/panel/logout': { ok: true },
     })
     renderAt('/')
@@ -268,7 +269,14 @@ describe('the layout', () => {
     expect(screen.queryByText('the login')).toBeNull()
     expect(screen.queryByText('the chat')).toBeNull()
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
-    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
+    // The board's own reads only: the requests and the person's notifications (#1196).
+    await waitFor(() =>
+      expect([...new Set(calls.map((c) => c.url))]).toEqual([
+        '/api/panel/me',
+        '/api/requests',
+        '/api/requests/push',
+      ]),
+    )
 
     fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
