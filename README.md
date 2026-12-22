@@ -101,14 +101,15 @@ The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instea
 ## Register the GitHub App
 
 ```bash
-pnpm github-app:setup    # APP_OWNER=<organization> for an App your organization owns
+GITHUB_TOKEN=$(gh auth token) pnpm github-app:setup    # APP_OWNER=<organization> for an App your organization owns
 ```
 
 Open the address it prints in a browser signed in to GitHub and press "Create GitHub App". The private
 key goes to `.secrets/<name>.pem` and the `GITHUB_APP_*` variables to `.env.<name>`, both ignored by
 git; move those lines into `.env`, restart the factory and install the App from the Repositories page.
 `WEBHOOK_URL` sets the webhook when the factory already has a public address; without it the webhook
-starts inactive and you set it in the App's settings later.
+starts inactive and you set it in the App's settings later. `GITHUB_TOKEN` is only used to read the App's bot user; without it GitHub may refuse that read, and the
+command then prints how to fill `GITHUB_APP_BOT_USER_ID` yourself.
 
 ## First steps, from the panel
 
