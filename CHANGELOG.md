@@ -267,7 +267,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A task sent back whose agent finds nothing to change is no longer delivered, or failed, with work no review approved. When the head of its branch has no approving review (an earlier run fixed what was asked and stopped before a review, or a person pushed the fix), the run goes on to the checks and the review at that head. Work that was already approved is still left as it is, with the agent's reason on the issue (#113)
 - A 5xx from GitHub no longer fails a task for a person. A read is asked again up to three times with a pause; a call that changes something is sent once, and a 5xx from it fails the run as an environment failure, so the task waits under "Will retry itself" and the whole run is repeated. That covers creating the check run, opening the pull request and the GraphQL mutations. A merge is asked again only when GitHub refused it because the base branch moved, never after a 5xx, since the merge may have happened (#83)
 - A task's attempts and its automatic retries are counted from its own events. The count compared against the latest run a person started on any task, so most tasks showed no automatic retry at all: an environment failure was retried past its limit of three, and the board could show the wrong number of attempts (#89)
@@ -316,7 +315,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A merge GitHub refuses for a moment no longer leaves a task done with its pull request open: a 5xx or a 405 that says the base branch was modified is asked again, up to four times (#14)
 - A run starting while another run makes its docker sandbox no longer removes that run's new network and fails it at the sandbox stage: a network counts as an orphan only once it is as old as a stale container (#15)
 - The factory's squash merges no longer gain a `Co-authored-by` trailer for its own bot: each squash commit is named after its pull request, with no body, instead of the message GitHub composes, which lists every commit author; commits are also signed with the bot user's own email, which needs the new `GITHUB_APP_BOT_USER_ID` (#13)
@@ -349,7 +347,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - Claude Code runs on the Docker sandbox no longer fail with `claude: not found` (#1)
 - A run started again after its process died can push its branch again (#2)
 - A clone that stalls is cut after three minutes and tried again, instead of failing the task after ten (#6)
