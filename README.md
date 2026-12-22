@@ -97,6 +97,19 @@ was built outside a git checkout). A release check round runs only on a staging 
 the round moves the staging checkout to that tag first: fetch, check out, install, build, migrate the staging
 database and restart the staging unit (the variables are in `.env.example`).
 
+A staging is a factory of its own, and its Setup page must be ready before a round means anything. Two items need
+the staging host itself:
+
+- **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
+  GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
+  set the same value in that App's settings). Keep the file readable only by the unit's user (`chmod 600`), never
+  pass the secret on a command line, and restart the unit (`systemctl --user restart aifactory-staging.service`).
+- **Sandbox.** With `FACTORY_SANDBOX=docker`, the Docker daemon must answer the unit's user: `docker info` run as
+  that user succeeds (start the daemon, or add the user to the `docker` group and log in again). With `e2b` or
+  Vercel, the provider's variables go in the same `.env.local`.
+
+Setup then shows both as ready; a delivery GitHub redelivers from the App's settings gets a 2xx.
+
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
 ## Register the GitHub App
