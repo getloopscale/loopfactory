@@ -48,13 +48,14 @@ export async function selfDeployFacts(
 ): Promise<SelfDeployFacts> {
   // One query with the unit's (`releasesQuery`): grouped by tag before the limit, so a release delivered again
   // late never looks newer than it is, however many deliveries came between.
-  const { rows } = await db.execute<{ tag: string; sha: string; state: string }>(
+  const { rows } = await db.execute<{ tag: string; sha: string; state: string; round_sha: string }>(
     sql.raw(releasesQuery(repository, RELEASES_READ)),
   )
   const releases: ReleaseFact[] = rows.map((r) => ({
     tag: r.tag,
     sha: r.sha,
     round: ROUND_STATES.find((state) => state === r.state) ?? null,
+    ...(r.round_sha && r.round_sha !== r.sha ? { roundSha: r.round_sha } : {}),
   }))
 
   const servedIsAncestorOf: Record<string, boolean | null> = {}

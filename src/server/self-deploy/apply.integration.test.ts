@@ -8,7 +8,8 @@ import { delivery, dogfoodRound, ingress, selfDeploy, task } from '../db/schema'
 import { health } from '../panel/queries'
 
 import { selfDeployPass } from './apply'
-import { newestReleaseQuery } from './deploy'
+import { decideSelfDeploy } from './decide'
+import { newestReleaseQuery, supersededBy } from './deploy'
 import { selfDeployFacts, selfDeployStore, type Git } from './facts'
 
 const REPO = 'o/factory'
@@ -96,8 +97,8 @@ describe('self-deploy on Postgres (#1188)', () => {
     })
     const { rows } = await getPool().query({ text: newestReleaseQuery(REPO), rowMode: 'array' })
     const [newest] = (await readFacts()).releases
-    expect(rows).toEqual([[newest!.tag, newest!.sha, newest!.round]])
-    expect(rows).toEqual([['v2', V2, 'passed']])
+    expect(rows).toEqual([[newest!.tag, newest!.sha, newest!.round, V2]])
+    expect(rows).toEqual([['v2', V2, 'passed', V2]])
   })
 
   it('keeps a release delivered again late behind the newer one, past any number of deliveries between', async () => {
@@ -120,7 +121,28 @@ describe('self-deploy on Postgres (#1188)', () => {
       )
     expect((await readFacts()).releases.map((r) => r.tag)).toEqual(['v2', 'v1'])
     const { rows } = await getPool().query({ text: newestReleaseQuery(REPO), rowMode: 'array' })
-    expect(rows).toEqual([['v2', V2, '']])
+    expect(rows).toEqual([['v2', V2, '', '']])
+  })
+
+  it('never takes a passed round of the same tag on another commit for the release delivered', async () => {
+    const done = await seedTask(1)
+    await release(done, 'v2', V2, new Date('2026-12-21T10:00:00Z'))
+    // The round of v2 tested V1: the delivery of v2 is V2, so that round says nothing about it.
+    await getDb()
+      .insert(dogfoodRound)
+      .values({ repository: REPO, tag: 'v2', sha: V1, mode: 'auto', state: 'passed' })
+    const facts = await readFacts()
+    expect(facts.releases).toEqual([{ tag: 'v2', sha: V2, round: null, roundSha: V1 }])
+    const decision = decideSelfDeploy(facts)
+    expect(decision).toMatchObject({ kind: 'hold', code: 'not_passed', sha: V2 })
+    expect(decision.reason).toMatch(/its dogfood round tested b+, not c+, the commit it delivered/)
+    const { rows } = await getPool().query({ text: newestReleaseQuery(REPO), rowMode: 'array' })
+    expect(
+      supersededBy(rows.map((r: string[]) => r.join('|')).join('\n'), {
+        tag: 'v2',
+        sha: V2,
+      }),
+    ).toMatch(/round of v2 is gone, not passed/)
   })
 
   it('in trial records a passed release once and launches nothing; the health page lists it', async () => {

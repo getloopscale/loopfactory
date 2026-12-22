@@ -43,6 +43,14 @@ describe('which release production follows (#1188)', () => {
     expect(decision.reason).toMatch(why)
   })
 
+  it('never deploys a release on the strength of a round that tested another commit', () => {
+    const decision = decideSelfDeploy(
+      facts({ releases: [{ tag: 'v1.1.0', sha: sha('b'), round: null, roundSha: sha('e') }] }),
+    )
+    expect(decision).toMatchObject({ kind: 'hold', code: 'not_passed', tag: 'v1.1.0' })
+    expect(decision.reason).toMatch(/its dogfood round tested e+, not b+, the commit it delivered/)
+  })
+
   it('holds when the factory has delivered no release', () => {
     expect(decideSelfDeploy(facts({ releases: [] }))).toMatchObject({
       kind: 'hold',

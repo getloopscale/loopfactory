@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { DEPLOY_LIMIT_MS, readServed, type DeployCommand } from '../dogfood/staging'
+import { DEPLOY_LIMIT_MS, readServed } from '../dogfood/staging'
 import { backup, query, restoreDatabase } from '../ops/backup'
 
 import { BUSY_STAGES } from './decide'
@@ -22,18 +22,19 @@ import {
   supersededBy,
   writeResult,
   type DeployPlan,
+  type ProductionCommand,
   type DeployResult,
 } from './deploy'
 import { openGate, shutGate } from './gate'
 
 const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
 
-const runCommand: DeployCommand = (command, args, { cwd, env }) =>
+const runCommand: ProductionCommand = (command, args, { cwd, env, timeoutMs }) =>
   new Promise((resolve, reject) => {
     execFile(
       command,
       args,
-      { cwd, env, timeout: DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
+      { cwd, env, timeout: timeoutMs ?? DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (!error) return resolve(String(stdout))
         reject(new Error(tail(String(stderr)) || error.message))
@@ -80,8 +81,11 @@ async function main(planPath: string) {
         countOf(query(backups, `select count(*) from task where stage in (${stages})`)),
       superseded: async () => supersededBy(query(backups, newest), plan),
       gate: { shut: () => shutGate(env, plan.attemptId), open: () => openGate(env) },
-      backup: async () => backup(backups).path,
-      restore: async (dump) => restoreDatabase(backups, dump),
+      backup: async () => {
+        const { path, sha256 } = backup(backups)
+        return { path, sha256 }
+      },
+      restore: async (dump) => restoreDatabase(backups, dump.path, dump.sha256),
     }).catch((error: unknown) => {
       // An error selfDeploy did not handle leaves production in a state nobody knows: the gate opens so the person
       // who must look has the panel, as after a failed rollback.

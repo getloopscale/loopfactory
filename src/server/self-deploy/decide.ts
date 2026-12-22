@@ -55,6 +55,8 @@ export type ReleaseFact = {
   sha: string
   /** The state of the release's dogfood round, or null when it has none. */
   round: RoundState | null
+  /** The commit a round of the same tag tested, when it is not `sha`: that round is not this release's. */
+  roundSha?: string
 }
 
 export type SelfDeployFacts = {
@@ -89,7 +91,11 @@ const ROUND_WORDS: Record<RoundState, string> = {
 }
 
 const roundWords = (release: ReleaseFact) =>
-  release.round ? ROUND_WORDS[release.round] : 'it has no dogfood round'
+  release.round
+    ? ROUND_WORDS[release.round]
+    : release.roundSha
+      ? `its dogfood round tested ${short(release.roundSha)}, not ${short(release.sha)}, the commit it delivered`
+      : 'it has no dogfood round'
 
 export function decideSelfDeploy(facts: SelfDeployFacts): SelfDeployDecision {
   const hold = (code: HoldCode, release: ReleaseFact | null, reason: string) =>

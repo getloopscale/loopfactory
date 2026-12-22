@@ -17,6 +17,7 @@ import {
   supersededBy,
   TUNNEL,
   WORKER_PATTERN,
+  WORKER_STOP_MS,
   writerUnits,
   writeResult,
   type DeployDeps,
@@ -26,6 +27,7 @@ import {
 const BEFORE = 'a'.repeat(40)
 const TARGET = 'b'.repeat(40)
 const DUMP = '/backups/factory-20261222-100000.dump'
+const RESTORE = `restore ${DUMP} ${'f'.repeat(64)}`
 const W1 = 'aifactory-worker@1.service'
 const W2 = 'aifactory-worker@2.service'
 
@@ -48,8 +50,14 @@ type Options = {
   busy?: number[]
   /** What `superseded` answers, one read after the other; nothing once they run out. */
   superseded?: (string | undefined)[]
-  /** What `/api/health` answers; by default what was last checked out, while the server runs. */
-  serves?: (checkedOut: string) => Served
+  /** What `/api/health` answers; by default what was last checked out. `restarted` once the deploy started it. */
+  serves?: (checkedOut: string, restarted: boolean) => Served
+  /** What `git rev-parse HEAD` answers, by how many times it was read; the checkout by default. */
+  headAt?: (read: number, checkedOut: string) => string
+  /** The workers still draining after their stop returned (or failed). */
+  draining?: string[]
+  /** The time limit each command was given, by its words. */
+  timeouts?: Map<string, number | undefined>
   /** How long each health read takes, on the fake clock. */
   readMs?: (checkedOut: string) => number
   /** The limit each health read was given. */
@@ -69,12 +77,16 @@ function host(options: Options = {}) {
   let checkedOut = BEFORE
   let othersRunning = true
   let shut = false
+  let restarted = false
+  let heads = 0
   const busy = [...(options.busy ?? [])]
   const superseded = [...(options.superseded ?? [])]
   const deps: DeployDeps = {
     env: {},
-    run: async (command, args) => {
+    run: async (command, args, { timeoutMs }) => {
       const line = [command, ...args].join(' ')
+      options.timeouts?.set(line, timeoutMs)
+      if (line === `systemctl --user start ${SERVICE}`) restarted = true
       calls.push(
         line === `systemctl --user start ${SERVICE}` && shut ? `${line} (gate shut)` : line,
       )
@@ -82,7 +94,14 @@ function host(options: Options = {}) {
         failed = true
         throw new Error(`${command} failed`)
       }
+      if (line === 'git rev-parse HEAD')
+        return `${options.headAt?.(heads++, checkedOut) ?? checkedOut}\n`
       if (line.startsWith('git rev-parse')) return `${options.tagAt ?? TARGET}\n`
+      if (line.startsWith('systemctl --user show -p ActiveState'))
+        return args
+          .slice(5)
+          .map((u) => (options.draining?.includes(u) ? 'deactivating' : 'inactive'))
+          .join('\n')
       if (line.startsWith('git checkout --detach ')) checkedOut = args.at(-1)!
       if (line.includes('list-units'))
         return othersRunning
@@ -95,7 +114,7 @@ function host(options: Options = {}) {
       urls.add(url)
       options.limits?.push(limitMs)
       clock += options.readMs?.(checkedOut) ?? 0
-      return options.serves ? options.serves(checkedOut) : { commit: checkedOut }
+      return options.serves ? options.serves(checkedOut, restarted) : { commit: checkedOut }
     },
     busyTasks: async () => busy.shift() ?? 0,
     superseded: async () => superseded.shift(),
@@ -111,10 +130,10 @@ function host(options: Options = {}) {
     },
     backup: async () => {
       calls.push('backup')
-      return DUMP
+      return { path: DUMP, sha256: 'f'.repeat(64) }
     },
     restore: async (dump) => {
-      calls.push(`restore ${dump}`)
+      calls.push(`restore ${dump.path} ${dump.sha256}`)
     },
     now: () => clock,
     sleep: async (ms) => {
@@ -130,10 +149,13 @@ const OTHERS = `${W1} ${W2} ${TUNNEL}`
 const QUIESCE = [
   `git fetch --force origin refs/tags/v1.2.0:refs/tags/v1.2.0`,
   `git rev-parse refs/tags/v1.2.0^{commit}`,
+  'git rev-parse HEAD',
   LIST,
   `systemctl --user stop ${OTHERS}`,
+  `systemctl --user show -p ActiveState --value ${OTHERS}`,
   `systemctl --user stop ${SERVICE}`,
   'gate shut',
+  'git rev-parse HEAD',
 ]
 const BUILD = [
   `git checkout --detach ${TARGET}`,
@@ -184,12 +206,12 @@ describe('the deploy of production to a release (#1188)', () => {
     expect(result.reason).toMatch(/database restored from \/backups\/factory-20261222-100000\.dump/)
     expect(calls.slice(QUIESCE.length + BUILD.length)).toEqual([
       ...ROLLBACK,
-      `restore ${DUMP}`,
+      RESTORE,
       `systemctl --user start ${SERVICE} (gate shut)`,
       ...REOPEN,
     ])
-    expect(writersBetween(calls, 'backup', `restore ${DUMP}`)).toEqual([])
-    expect(calls.indexOf('gate open')).toBeGreaterThan(calls.indexOf(`restore ${DUMP}`))
+    expect(writersBetween(calls, 'backup', RESTORE)).toEqual([])
+    expect(calls.indexOf('gate open')).toBeGreaterThan(calls.indexOf(RESTORE))
   })
 
   it('rolls back when the release answers only after HEALTH_WAIT_MS, never accepting a late answer', async () => {
@@ -202,8 +224,8 @@ describe('the deploy of production to a release (#1188)', () => {
     const result = await selfDeploy(plan, deps)
     expect(result).toMatchObject({ outcome: 'rolled_back', after: BEFORE })
     expect(result.reason).toMatch(/answered only after the wait/)
-    expect(calls).toContain(`restore ${DUMP}`)
-    expect(writersBetween(calls, 'backup', `restore ${DUMP}`)).toEqual([])
+    expect(calls).toContain(RESTORE)
+    expect(writersBetween(calls, 'backup', RESTORE)).toEqual([])
     // Each read is given no more than what is left of the wait.
     expect(Math.max(...limits)).toBeLessThanOrEqual(10_000)
   })
@@ -213,14 +235,14 @@ describe('the deploy of production to a release (#1188)', () => {
     const result = await selfDeploy(plan, deps)
     expect(result).toMatchObject({ outcome: 'rolled_back', after: BEFORE })
     expect(result.reason).toMatch(/could not start aifactory.service on v1.2.0/)
-    expect(calls).toContain(`restore ${DUMP}`)
-    expect(writersBetween(calls, 'backup', `restore ${DUMP}`)).toEqual([])
+    expect(calls).toContain(RESTORE)
+    expect(writersBetween(calls, 'backup', RESTORE)).toEqual([])
   })
 
   it('restores the backup when a migration failed half way', async () => {
     const { calls, deps } = host({ fails: 'pnpm db:migrate' })
     expect(await selfDeploy(plan, deps)).toMatchObject({ outcome: 'rolled_back' })
-    expect(calls).toContain(`restore ${DUMP}`)
+    expect(calls).toContain(RESTORE)
   })
 
   it('restores nothing when it failed before the migrations, and still goes back to the old build', async () => {
@@ -258,7 +280,7 @@ describe('the deploy of production to a release (#1188)', () => {
     for (const options of [{ busy: [2] }, { superseded: ['v1.3.0 is now the newest release'] }]) {
       const { calls, deps } = host(options)
       expect(await selfDeploy(plan, deps)).toMatchObject({ outcome: 'deferred' })
-      expect(calls).toEqual(QUIESCE.slice(0, 2))
+      expect(calls).toEqual(QUIESCE.slice(0, 3))
     }
   })
 
@@ -281,7 +303,10 @@ describe('the deploy of production to a release (#1188)', () => {
   })
 
   it('fails with both reasons when the rollback fails too, and opens the gate for the person who must look', async () => {
-    const { calls, deps } = host({ serves: () => ({ error: 'connection refused' }) })
+    const { calls, deps } = host({
+      serves: (checkedOut, restarted) =>
+        restarted ? { error: 'connection refused' } : { commit: checkedOut },
+    })
     const result = await selfDeploy(plan, deps)
     expect(result).toMatchObject({ outcome: 'failed', after: null })
     expect(result.reason).toMatch(/did not serve v1.2.0 in time: .*did not answer/)
@@ -342,7 +367,8 @@ describe("production's environment, checked before anything changes", () => {
   it("takes the service's own DATABASE_URL when .env.local sets none, as the unit does", async () => {
     const { calls, done } = resolve('FACTORY_SELF_DEPLOY_MODE=auto\n')
     const { env, backups } = await done
-    expect(env.DATABASE_URL).toBe('postgres://factory:factory@localhost:54329/factory')
+    // `localhost` is taken to the address the container is bound to, so the migrations cannot reach ::1 instead.
+    expect(env.DATABASE_URL).toBe('postgres://factory:factory@127.0.0.1:54329/factory')
     expect(env.FACTORY_SELF_DEPLOY_MODE).toBe('auto')
     expect(backups).toMatchObject({
       db: 'factory',
@@ -374,8 +400,52 @@ describe("production's environment, checked before anything changes", () => {
       resolve('DATABASE_URL=postgres://factory:x@db.example.com:54329/factory\n').done,
     ).rejects.toThrow(/is on db.example.com/)
     await expect(resolve(undefined, '0.0.0.0:5432\n').done).rejects.toThrow(
-      /at port 54329, the container aifactory-postgres-1 publishes 5432/,
+      /at localhost:54329, the container aifactory-postgres-1 publishes 0.0.0.0:5432/,
     )
+  })
+})
+
+describe('the address the migrations reach, the one the container is bound to (#1188)', () => {
+  const SHOWN = 'DATABASE_URL=postgres://factory:x@127.0.0.1:54329/factory'
+  const resolveAt = (url: string, published: string, extra = '') =>
+    resolveProduction(
+      async (command) => (command === 'systemctl' ? '' : published),
+      '/srv/factory',
+      { PGHOST: 'elsewhere', PGHOSTADDR: '10.0.0.9' },
+      () => `DATABASE_URL=${url}\n${extra}`,
+    )
+
+  it('refuses the same port bound on another address, which may be another Postgres', async () => {
+    await expect(
+      resolveAt('postgres://factory:x@127.0.0.1:54329/factory', '127.0.0.2:54329\n'),
+    ).rejects.toThrow(/is at 127.0.0.1:54329, the container .* publishes 127.0.0.2:54329/)
+    await expect(
+      resolveAt('postgres://factory:x@[::1]:54329/factory', '127.0.0.1:54329\n'),
+    ).rejects.toThrow(/publishes 127.0.0.1:54329/)
+  })
+
+  it("accepts the address itself or its family's wildcard, and connects to that very address", async () => {
+    for (const published of ['127.0.0.1:54329\n', '0.0.0.0:54329\n'])
+      expect((await resolveAt(SHOWN.slice(13), published)).env.DATABASE_URL).toBe(SHOWN.slice(13))
+    expect(
+      (await resolveAt('postgres://factory:x@[::1]:54329/factory', '[::]:54329\n')).env
+        .DATABASE_URL,
+    ).toBe('postgres://factory:x@[::1]:54329/factory')
+  })
+
+  it('takes localhost to the one address bound, and refuses it when two loopback addresses are', async () => {
+    const local = 'postgres://factory:x@localhost:54329/factory'
+    expect((await resolveAt(local, '127.0.0.2:54329\n')).env.DATABASE_URL).toBe(
+      'postgres://factory:x@127.0.0.2:54329/factory',
+    )
+    await expect(resolveAt(local, '127.0.0.1:54329\n127.0.0.2:54329\n')).rejects.toThrow(
+      /is at localhost:54329/,
+    )
+  })
+
+  it('leaves no PG* variable that could move the migration client', async () => {
+    const { env } = await resolveAt(SHOWN.slice(13), '127.0.0.1:54329\n', 'PGPORT=5432\n')
+    expect(env.PGHOST ?? env.PGHOSTADDR ?? env.PGPORT).toBeUndefined()
   })
 })
 
@@ -435,5 +505,64 @@ describe('the result a deploy leaves for the cron', () => {
     expect(readResult(file, 4)).toMatchObject({ attemptId: 4, outcome: 'failed' })
     writeFileSync(file, JSON.stringify({ attemptId: 5, outcome: 'deployed', reason: 'x' }))
     expect(readResult(file, 4)).toMatchObject({ outcome: 'failed' })
+  })
+})
+
+describe('a plan that went stale, and the drain of the workers (#1188)', () => {
+  it('defers, stopping nothing, when production no longer serves the commit the plan was made over', async () => {
+    // A deploy by hand moved production to a newer commit between the cron's plan and the unit.
+    const NEWER = 'd'.repeat(40)
+    const { calls, deps } = host({ serves: () => ({ commit: NEWER }) })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'deferred', after: BEFORE })
+    expect(result.reason).toMatch(/production serves d+, not a+, the commit the plan was made over/)
+    expect(calls).toEqual(QUIESCE.slice(0, 3))
+  })
+
+  it('defers, stopping nothing, when the checkout moved since the plan', async () => {
+    const NEWER = 'd'.repeat(40)
+    const { calls, deps } = host({ headAt: () => NEWER })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'deferred', after: NEWER })
+    expect(calls).toEqual(QUIESCE.slice(0, 3))
+  })
+
+  it('never checks out or rolls back over a checkout that moved while the writers stopped, and serves it again', async () => {
+    const NEWER = 'd'.repeat(40)
+    const { calls, deps } = host({
+      headAt: (read) => (read === 0 ? BEFORE : NEWER),
+      serves: (checkedOut, restarted) => ({ commit: restarted ? NEWER : checkedOut }),
+    })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'deferred', after: NEWER })
+    expect(calls.some((c) => c.startsWith('git checkout'))).toBe(false)
+    expect(calls.slice(-3)).toEqual([`systemctl --user start ${SERVICE} (gate shut)`, ...REOPEN])
+  })
+
+  it('gives the stop of the workers their whole drain, longer than the staging limit of 30 minutes', async () => {
+    const timeouts = new Map<string, number | undefined>()
+    const { deps } = host({ timeouts })
+    expect(await selfDeploy(plan, deps)).toMatchObject({ outcome: 'deployed' })
+    const stop = timeouts.get(`systemctl --user stop ${OTHERS}`)
+    expect(stop).toBe(WORKER_STOP_MS)
+    expect(WORKER_STOP_MS).toBeGreaterThan(243 * 60_000)
+    expect(timeouts.get('pnpm build')).toBeUndefined()
+  })
+
+  it('starts nothing again and moves nothing while a worker still drains after its stop failed', async () => {
+    const { calls, deps } = host({ fails: `systemctl --user stop ${OTHERS}`, draining: [W2] })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'failed', after: BEFORE })
+    expect(result.reason).toMatch(/aifactory-worker@2.service is deactivating/)
+    expect(calls.at(-1)).toBe(`systemctl --user show -p ActiveState --value ${OTHERS}`)
+    expect(calls.some((c) => c.startsWith('systemctl --user start'))).toBe(false)
+  })
+
+  it('starts the writers again when their stop failed but every one stopped', async () => {
+    const { calls, deps } = host({ fails: `systemctl --user stop ${OTHERS}` })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'failed', after: BEFORE })
+    expect(result.reason).toMatch(/nothing changed/)
+    expect(calls.slice(-2)).toEqual(REOPEN)
   })
 })

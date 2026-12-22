@@ -19,6 +19,7 @@ import {
   type BackupConfig,
   COUNTED,
   dumpName,
+  dumpTo,
   latest,
   prune,
   restoreCheck,
@@ -196,9 +197,9 @@ exit 0
   it('restores the factory database itself from a dump of the backups, dropped and created again (#1188)', () => {
     process.env.DUMP = '2048'
     writeFileSync(process.env.WHOLE!, '2048')
-    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
     writeFileSync(process.env.SQL_LOG!, '')
-    restoreDatabase(c, made)
+    restoreDatabase(c, made, sha256)
     expect(readFileSync(process.env.SQL_LOG!, 'utf8').trim().split('\n')).toEqual([
       expect.stringMatching(/-d postgres .*drop database if exists "factory" with \(force\)/),
       expect.stringMatching(/-d postgres .*create database "factory"$/),
@@ -210,9 +211,9 @@ exit 0
     writeFileSync(process.env.WHOLE!, '2048')
     process.env.ARGS_LOG = join(dir, 'args.log')
     const other = { ...c, db: 'factory_prod' }
-    const { path: made } = backup(other, at('2026-11-29T03:30:00Z'))
+    const { path: made, sha256 } = backup(other, at('2026-11-29T03:30:00Z'))
     writeFileSync(process.env.SQL_LOG!, '')
-    restoreDatabase(other, made)
+    restoreDatabase(other, made, sha256)
     const args = readFileSync(process.env.ARGS_LOG, 'utf8')
     expect(args).toMatch(/pg_dump -U factory -Fc factory_prod\n/)
     expect(args).toMatch(/pg_restore -U factory -d factory_prod --no-owner\n/)
@@ -224,7 +225,7 @@ exit 0
   it('refuses a database name Postgres would fold or need quoting for, and drops nothing', () => {
     process.env.DUMP = '2048'
     writeFileSync(process.env.WHOLE!, '2048')
-    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
     writeFileSync(process.env.SQL_LOG!, '')
     for (const db of [
       'Factory',
@@ -235,7 +236,7 @@ exit 0
       'template0',
       'template1',
     ])
-      expect(() => restoreDatabase({ ...c, db }, made), db).toThrow(
+      expect(() => restoreDatabase({ ...c, db }, made, sha256), db).toThrow(
         /is not a database the restore can replace/,
       )
     expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
@@ -244,16 +245,54 @@ exit 0
   it('fails the restore with what pg_restore said', () => {
     process.env.DUMP = '2048'
     writeFileSync(process.env.WHOLE!, '2048')
-    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
     process.env.RESTORE_FAILS = '1'
-    expect(() => restoreDatabase(c, made)).toThrow(/pg_restore failed: .*relation exists/)
+    writeFileSync(process.env.SQL_LOG!, '')
+    // The dump is read whole before anything is dropped, so a restore that would fail drops nothing.
+    expect(() => restoreDatabase(c, made, sha256)).toThrow(/cannot be restored: .*relation exists/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
+  })
+
+  it('restores only the very dump the backup made: another content under its name drops nothing', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
+    writeFileSync(made, Buffer.alloc(2048, 1))
+    writeFileSync(process.env.SQL_LOG!, '')
+    expect(() => restoreDatabase(c, made, sha256)).toThrow(/is not the dump the deploy made/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
+  })
+
+  it('refuses a damaged dump before dropping anything, though its digest was recorded', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
+    writeFileSync(process.env.WHOLE!, '4096')
+    writeFileSync(process.env.SQL_LOG!, '')
+    expect(() => restoreDatabase(c, made, sha256)).toThrow(/cannot be restored: .*end of file/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
+  })
+
+  it('never writes over a dump of the same second: the second backup takes the next name', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const first = backup(c, at('2026-11-29T03:30:00Z'))
+    const kept = readFileSync(first.path)
+    process.env.DUMP = '4096'
+    writeFileSync(process.env.WHOLE!, '4096')
+    const second = backup(c, at('2026-11-29T03:30:00Z'))
+    expect(second.path).not.toBe(first.path)
+    expect(second.path).toMatch(/factory-20261129-033001\.dump$/)
+    expect(readFileSync(first.path).equals(kept)).toBe(true)
+    expect(() => dumpTo(c, first.path)).toThrow(/EEXIST/)
+    expect(readFileSync(first.path).equals(kept)).toBe(true)
   })
 
   it('restores only a dump of the backups, and drops nothing for another file', () => {
     dump(2048)
     writeFileSync(process.env.SQL_LOG!, '')
-    expect(() => restoreDatabase(c, path)).toThrow(/is not a dump of/)
-    expect(() => restoreDatabase(c, join(c.dir, 'factory-20261129-033000.dump'))).toThrow(
+    expect(() => restoreDatabase(c, path, '')).toThrow(/is not a dump of/)
+    expect(() => restoreDatabase(c, join(c.dir, 'factory-20261129-033000.dump'), '')).toThrow(
       /does not exist/,
     )
     expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')

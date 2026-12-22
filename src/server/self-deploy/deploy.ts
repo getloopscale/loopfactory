@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 
 import { readDatabaseUrl } from '../db/config'
-import { HEALTH_READ_MS, type DeployCommand, type Served } from '../dogfood/staging'
+import { HEALTH_READ_MS, type Served } from '../dogfood/staging'
 import { configFromEnv, isDatabaseName, type BackupConfig } from '../ops/backup'
 
 /**
@@ -13,11 +13,13 @@ import { configFromEnv, isDatabaseName, type BackupConfig } from '../ops/backup'
  * Nothing that writes runs between the backup and the moment the release is accepted, so a rollback that restores
  * the backup erases nothing anyone was told was kept:
  *
- *   1. the tag is fetched and must still point at the commit its round tested, no task may be in a stage a restart
- *      would cut, and the release must still be the newest one, with its round passed;
+ *   1. the tag is fetched and must still point at the commit its round tested, production must still serve, and its
+ *      checkout still be on, the commit the plan was made over, no task may be in a stage a restart would cut, and
+ *      the release must still be the newest one, with its round passed;
  *   2. the writers that run are named (the workers and the tunnel that brings the webhooks) and stopped: a worker
  *      stops taking jobs at once and lets the run it holds finish (its drain); then the server stops and the gate
- *      (`gate.ts`) is shut. The tasks and the newest release are read again, since the server ran on while the
+ *      (`gate.ts`) is shut. A worker still draining once its stop returned stops the deploy there, with nothing
+ *      started again. The checkout is read again (the rollback goes back to that commit), and the tasks and the newest release are read again, since the server ran on while the
  *      workers drained: a busy task or a newer release defers the deploy, changing nothing;
  *   3. the checkout moves to the commit, detached, and is installed and built;
  *   4. the backup is made, then the migrations run;
@@ -40,6 +42,22 @@ export const WORKER_PATTERN = 'aifactory-worker@*.service'
 export const TUNNEL = 'aifactory-tunnel.service'
 /** Where production answers its health probe: the server on this host, never through the tunnel. */
 export const PRODUCTION_URL = 'http://127.0.0.1:3000'
+/**
+ * How long the stop of the workers may take: a worker drains the run it holds for up to its `TimeoutStopSec`
+ * (243 minutes, `ops/systemd/aifactory-worker@.service`), after which systemd kills it, so the stop always ends
+ * within this. Every other command has the staging limit.
+ */
+export const WORKER_STOP_MS = 250 * 60_000
+
+/** Runs one command of the deploy; rejects with what it printed last when it fails or passes `timeoutMs`. */
+export type ProductionCommand = (
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number },
+) => Promise<string>
+
+/** The dump a deploy made, by its path and its SHA-256: a rollback restores that very file or nothing. */
+export type Dump = { path: string; sha256: string }
 
 export type DeployPlan = {
   attemptId: number
@@ -67,7 +85,7 @@ export type DeployResult = {
 }
 
 export type DeployDeps = {
-  run: DeployCommand
+  run: ProductionCommand
   /** The production environment, from `resolveProduction`. */
   env: NodeJS.ProcessEnv
   /** What `/api/health` at `url` says it serves, read within `limitMs`. */
@@ -79,9 +97,9 @@ export type DeployDeps = {
   /** Shuts and opens the gate (`gate.ts`). */
   gate: { shut: () => void; open: () => void }
   /** Makes the backup, returning the dump. */
-  backup: () => Promise<string>
-  /** Restores the database from that dump. */
-  restore: (dump: string) => Promise<void>
+  backup: () => Promise<Dump>
+  /** Restores the database from that dump, refusing any other file before anything is dropped. */
+  restore: (dump: Dump) => Promise<void>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
@@ -129,7 +147,7 @@ export const writerUnits = (listed: string) =>
 
 /**
  * The newest releases of `repository`, newest first, each with the commit and the state of its round: `tag`, `sha`
- * (the round's, or the tag's first delivery's) and `state` (empty with no round). A release counts from its first
+ * (the tag's first delivery's), `state` (empty with no round, or a round of another commit) and `round_sha`. A release counts from its first
  * delivery, grouped over every delivery before the limit, ties broken by tag. The cron (`facts.ts`) and the unit
  * (`superseded`) both read this one query, so they cannot disagree on which release is the newest.
  */
@@ -137,7 +155,10 @@ export function releasesQuery(repository: string, limit: number) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
     throw new Error(`${JSON.stringify(repository)} is not a repository name`)
   if (!Number.isInteger(limit) || limit < 1) throw new Error(`${limit} is not a number of releases`)
-  return `select n.tag, coalesce(r.sha, n.sha) as sha, coalesce(r.state, '') as state from (
+  // A round counts only for the commit the release delivered: a round of the same tag on another commit tested
+  // something else, so its state is not the release's (`round_sha` names what it tested).
+  return `select n.tag, n.sha, case when r.sha = n.sha then r.state else '' end as state,
+    coalesce(r.sha, '') as round_sha from (
     select d.tag, (array_agg(d.sha order by d.at, d.id))[1] as sha, min(d.at) as first
     from delivery d join task t on t.id = d.task_id
     where t.repository = '${repository}' and d.kind = 'release'
@@ -161,9 +182,13 @@ export function supersededBy(printed: string, plan: Pick<DeployPlan, 'tag' | 'sh
 }
 
 export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<DeployResult> {
-  const step = async (args: [string, ...string[]], what: string) => {
+  const step = async (args: [string, ...string[]], what: string, timeoutMs?: number) => {
     try {
-      return await deps.run(args[0], args.slice(1), { cwd: plan.root, env: deps.env })
+      return await deps.run(args[0], args.slice(1), {
+        cwd: plan.root,
+        env: deps.env,
+        ...(timeoutMs ? { timeoutMs } : {}),
+      })
     } catch (error) {
       throw new Error(`${what}: ${message(error)}`)
     }
@@ -174,8 +199,31 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
     after,
     reason,
   })
-  const systemctl = (verb: string, units: string[], what: string) =>
-    units.length ? step(['systemctl', '--user', verb, ...units], what) : Promise.resolve('')
+  const systemctl = (verb: string, units: string[], what: string, timeoutMs?: number) =>
+    units.length
+      ? step(['systemctl', '--user', verb, ...units], what, timeoutMs)
+      : Promise.resolve('')
+  /** The commit the production checkout is on. */
+  const head = async () =>
+    (await step(['git', 'rev-parse', 'HEAD'], 'could not read the checkout')).trim()
+  /** The units of `units` that have not stopped, with their state; empty once all have. */
+  const running = async (units: string[]) => {
+    if (!units.length) return []
+    const states = (
+      await step(
+        ['systemctl', '--user', 'show', '-p', 'ActiveState', '--value', ...units],
+        'could not read whether the writers stopped',
+      )
+    )
+      .trim()
+      .split('\n')
+    if (states.length !== units.length)
+      throw new Error(`systemd answered ${states.length} state(s) for ${units.length} unit(s)`)
+    return units
+      .map((unit, i) => [unit, states[i].trim()] as const)
+      .filter(([, state]) => state !== 'inactive' && state !== 'failed')
+      .map(([unit, state]) => `${unit} is ${state}`)
+  }
   /** Why the deploy must wait: a busy task or a newer release. */
   const waitReason = async () => {
     const busy = await deps.busyTasks()
@@ -197,6 +245,22 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
         'failed',
         plan.before,
         `${plan.tag} now points at ${tagged}, not ${plan.sha}, the commit its round tested; nothing changed`,
+      )
+    // The plan is only good while production still serves the commit it was made over: a deploy by hand since then
+    // would be downgraded, and a rollback would go back to a commit production no longer served.
+    const checkedOut = await head()
+    if (checkedOut !== plan.before)
+      return result(
+        'deferred',
+        checkedOut,
+        `the checkout moved to ${checkedOut} since the plan, made over ${plan.before}; nothing changed`,
+      )
+    const served = await deps.served(PRODUCTION_URL, HEALTH_READ_MS)
+    if (!('commit' in served) || served.commit !== plan.before)
+      return result(
+        'deferred',
+        plan.before,
+        `production serves ${'commit' in served ? (served.commit ?? 'no named commit') : `nothing it could say (${served.error})`}, not ${plan.before}, the commit the plan was made over; nothing changed`,
       )
     const wait = await waitReason()
     if (wait) return result('deferred', plan.before, `${wait}; nothing changed`)
@@ -231,9 +295,35 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
         'could not list the workers and the tunnel',
       ),
     )
-    await systemctl('stop', others, 'could not stop the workers and the tunnel')
+    let stopError: unknown
+    try {
+      await systemctl('stop', others, 'could not stop the workers and the tunnel', WORKER_STOP_MS)
+    } catch (error) {
+      stopError = error
+    }
+    // Whatever the stop answered, nothing starts again, and nothing moves, while a worker is still draining.
+    const left = await running(others)
+    if (left.length) {
+      const why = stopError ? `${message(stopError)}; ` : ''
+      return result(
+        'failed',
+        plan.before,
+        `${why}${left.join(', ')}: the deploy did not wait for the stop to end, and changed nothing else; a person must look`,
+      )
+    }
+    if (stopError) throw stopError
     await systemctl('stop', [SERVICE], `could not stop ${SERVICE}`)
     deps.gate.shut()
+    // Read again with every writer stopped: the rollback goes back to this very commit.
+    const checkedOut = await head()
+    if (checkedOut !== plan.before) {
+      await serveAndOpen(checkedOut)
+      return result(
+        'deferred',
+        checkedOut,
+        `the checkout moved to ${checkedOut} since the plan, made over ${plan.before}; nothing changed`,
+      )
+    }
     const wait = await waitReason()
     if (wait) {
       await serveAndOpen(plan.before)
@@ -254,7 +344,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
   }
 
   // 3 to 5: behind the shut gate, until production serves the release.
-  let dump: string | undefined
+  let dump: Dump | undefined
   let migrated = false
   let failure: string
   try {
@@ -305,7 +395,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
       try {
         await deps.restore(dump)
       } catch (error) {
-        throw new Error(`the restore of ${dump} failed: ${message(error)}`)
+        throw new Error(`the restore of ${dump.path} failed: ${message(error)}`)
       }
     }
     await serveAndOpen(plan.before)
@@ -318,11 +408,36 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
       `${failure}; the rollback to ${plan.before} failed too: ${message(error)}`,
     )
   }
-  const restored = migrated ? `, database restored from ${dump}` : ''
+  const restored = migrated && dump ? `, database restored from ${dump.path}` : ''
   return result('rolled_back', plan.before, `${failure}; rolled back to ${plan.before}${restored}`)
 }
 
 const LOCAL = new Set(['localhost', '127.0.0.1', '[::1]'])
+const WILDCARD: Record<string, string> = { '0.0.0.0': '127.0.0.1', '[::]': '[::1]', '::': '[::1]' }
+
+/**
+ * The address on this host where `docker port` says the container listens at `port`, and that `hostname` names:
+ * a literal loopback address must be bound itself or by its family's wildcard (127.0.0.2 is not 127.0.0.1, even at
+ * the same port), and `localhost` is taken to the one address the container is bound to for its IPv4 or, failing
+ * that, IPv6 loopback. Nothing when no binding matches, or when `localhost` could mean two different bindings.
+ */
+export function boundAddress(hostname: string, port: string, published: string) {
+  const bound = [...published.matchAll(/^\s*(\S+):(\d+)\s*$/gm)]
+    .filter((m) => m[2] === port)
+    .map((m) => (m[1].includes(':') && !m[1].startsWith('[') ? `[${m[1]}]` : m[1]))
+  const reach = (host: string) => WILDCARD[host] ?? host
+  if (hostname !== 'localhost')
+    return bound.some((host) => host === hostname || reach(host) === hostname)
+      ? hostname
+      : undefined
+  const loopback = [...new Set(bound.map(reach))].filter(
+    (h) => h.startsWith('127.') || h === '[::1]',
+  )
+  const v4 = loopback.filter((h) => h.startsWith('127.'))
+  if (v4.length > 1) return undefined
+  if (v4.length === 1) return v4[0]
+  return loopback.length === 1 ? loopback[0] : undefined
+}
 
 /**
  * The environment production runs with, and the backups of its database, checked before anything changes. The
@@ -333,7 +448,7 @@ const LOCAL = new Set(['localhost', '127.0.0.1', '[::1]'])
  * with what does not match, before anything is stopped or changed.
  */
 export async function resolveProduction(
-  run: DeployCommand,
+  run: ProductionCommand,
   root: string,
   base: NodeJS.ProcessEnv,
   readEnvFile: (path: string) => string | undefined = (path) => {
@@ -375,17 +490,22 @@ export async function resolveProduction(
     throw new Error(`DATABASE_URL connects as ${user}, the backup as ${backups.user}`)
   if (!LOCAL.has(url.hostname))
     throw new Error(`DATABASE_URL is on ${url.hostname}, not the backup's container on this host`)
-  const published = await run('docker', ['port', backups.container, '5432/tcp'], options)
-  const ports = [...published.matchAll(/:(\d+)\s*$/gm)].map((m) => m[1])
   // Without a port the factory reads 5432 (`storageFromUrl`) while the migration client takes PGPORT first: the two
   // could reach different databases, so the port must be written.
   if (!url.port)
     throw new Error('DATABASE_URL names no port, so the database it reaches cannot be told')
-  const port = url.port
-  if (!ports.includes(port))
+  const published = await run('docker', ['port', backups.container, '5432/tcp'], options)
+  const address = boundAddress(url.hostname, url.port, published)
+  if (!address)
     throw new Error(
-      `DATABASE_URL is at port ${port}, the container ${backups.container} publishes ${ports.join(', ') || 'none'}`,
+      `DATABASE_URL is at ${url.hostname}:${url.port}, the container ${backups.container} publishes ${published.trim().split('\n').join(', ') || 'nothing'}`,
     )
+  // The migrations connect to the very address the container is bound to, never to a name that may resolve to
+  // another one (`localhost` is 127.0.0.1 or ::1), and no PG* variable may move them.
+  url.hostname = address
+  env.DATABASE_URL = url.toString()
+  for (const name of ['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGSERVICE'])
+    delete env[name]
   return { env, backups }
 }
 
