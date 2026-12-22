@@ -41,12 +41,23 @@ const OPEN = new Set([
   'panel/auth/[provider]/callback.ts GET',
 ])
 
+/** The business board's routes (#1193), outside `/api/panel`: each admits the roles it names, and the owner. */
+const BUSINESS: Record<string, ('pm' | 'requester')[]> = {
+  'requests.ts GET': ['pm', 'requester'],
+  'requests.ts POST': ['pm', 'requester'],
+  'requests/[task]/answer.ts POST': ['pm', 'requester'],
+  'requests/claims/[submission].ts POST': ['pm', 'requester'],
+  'requests/[task]/priority.ts POST': ['pm'],
+  'requests/rounds/[id].ts GET': ['pm'],
+}
+
 describe('every route of the manifest', () => {
-  it('refuses a pm and a requester session everywhere but the open routes (#1192)', async () => {
+  it('refuses a pm and a requester session everywhere but the open routes and the business board (#1192, #1193)', async () => {
     const routes = scanServerRoutes('src/server')
     expect(routes.length).toBeGreaterThan(50)
     const checked: string[] = []
     const opened: string[] = []
+    const business: string[] = []
     for (const node of routes) {
       const file = relative('src/server/routes', node.filePath).replaceAll('\\', '/')
       const mod = (await import(/* @vite-ignore */ node.filePath)) as Record<
@@ -61,7 +72,21 @@ describe('every route of the manifest', () => {
           continue
         }
         expect(policy, name).toBeTypeOf('function')
-        for (const subject of [PM, ALICE]) {
+        const admitted = BUSINESS[name]
+        if (admitted) {
+          expect(name.startsWith('panel/'), name).toBe(false)
+          for (const subject of [PM, ALICE]) {
+            const decision = await evaluateRoutePolicy(policy as RoutePolicy, input(subject))
+            expect(decision.allowed, `${name} as ${subject.role}`).toBe(
+              admitted.includes(subject.role as 'pm' | 'requester'),
+            )
+          }
+          expect(await evaluateRoutePolicy(policy as RoutePolicy, input(null)), name).toMatchObject(
+            { allowed: false },
+          )
+          business.push(name)
+        }
+        for (const subject of admitted ? [] : [PM, ALICE]) {
           const decision = await evaluateRoutePolicy(policy as RoutePolicy, input(subject))
           expect(decision, `${name} as ${subject.role}`).toMatchObject({ allowed: false })
         }
@@ -83,6 +108,7 @@ describe('every route of the manifest', () => {
       ]),
     )
     expect(opened.sort()).toEqual([...OPEN].sort())
+    expect(business.sort()).toEqual(Object.keys(BUSINESS).sort())
   }, 120_000)
 })
 

@@ -1,6 +1,7 @@
 import { Avatar, DropdownMenu, ScrollArea } from '@getloopscale/ui'
 import {
   Bot,
+  Briefcase,
   Code,
   Download,
   ChevronsUpDown,
@@ -61,7 +62,14 @@ function Place({
   tone = 'waiting',
 }: {
   id:
-    GuideId | 'onboarding' | 'history' | 'releaseCheck' | 'selfImprovement' | 'automations' | 'code'
+    | GuideId
+    | 'onboarding'
+    | 'history'
+    | 'releaseCheck'
+    | 'selfImprovement'
+    | 'automations'
+    | 'code'
+    | 'requests'
   to: string
   icon: Icon
   label: string
@@ -78,7 +86,8 @@ function Place({
     id === 'releaseCheck' ||
     id === 'selfImprovement' ||
     id === 'automations' ||
-    id === 'code'
+    id === 'code' ||
+    id === 'requests'
       ? pathname.startsWith(to)
       : place === id
   return (
@@ -296,6 +305,7 @@ export function Sidebar({
               <span className="truncate">{t.cockpit.name}</span>
             </Link>
             <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
+            <Place id="requests" to="/requests" icon={Briefcase} label={t.places.requests} />
             <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
             <Place
               id="releaseCheck"

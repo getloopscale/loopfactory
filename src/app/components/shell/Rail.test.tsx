@@ -56,6 +56,7 @@ describe('the folded menu', () => {
       [t.places.inbox, '/inbox'],
       [t.cockpit.name, '/cockpit'],
       [t.places.board, '/engineering'],
+      [t.places.requests, '/requests'],
       [t.places.plans, '/plans'],
       [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],

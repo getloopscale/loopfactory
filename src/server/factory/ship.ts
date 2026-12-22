@@ -69,26 +69,27 @@ const onBranchOnly = (s: Shipment, why: string) =>
   ].join('\n')
 
 /**
- * What a task's issue is told. A changesets release names only the published packages the task's merge
- * changed; a task that changed none, or whose packages cannot be read, is told it reached the branch.
+ * The tags of a release that hold a task's change: every tag of a release that is not a changesets one; for a
+ * changesets release, the published packages the task's merge changed. `none` says why no published version holds
+ * it, and `unknown` that it could not be read.
  */
-export async function issueComment(
+export type OwnVersions = { tags: Shipment['tags'] } | { none: string; unknown?: true }
+
+export async function versionsFor(
   api: GithubApi,
   s: Shipment,
   mergedSha: string | null,
-): Promise<string> {
-  if (!isChangesets(s)) return availableIn(s)
-  if (!mergedSha) {
-    return onBranchOnly(s, 'it changed no package, so no published version contains it')
-  }
+): Promise<OwnVersions> {
+  if (!isChangesets(s)) return { tags: s.tags }
+  if (!mergedSha) return { none: 'it changed no package, so no published version contains it' }
   try {
     const files = await api.changedFiles(s.repository, s.token, `${mergedSha}^`, mergedSha)
     const changed = new Set(
       await publishedPackagesChanged(api, s.repository, s.token, { head: mergedSha, files }),
     )
     const tags = s.tags.filter((t) => changed.has(packageOf(t.tag)!))
-    if (tags.length > 0) return availableIn({ ...s, tags })
-    return onBranchOnly(s, 'the packages it changed are not published to npm')
+    if (tags.length > 0) return { tags }
+    return { none: 'the packages it changed are not published to npm' }
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -97,8 +98,27 @@ export async function issueComment(
         error: message(error),
       }),
     )
-    return onBranchOnly(s, 'which published packages contain it could not be determined')
+    return { none: 'which published packages contain it could not be determined', unknown: true }
   }
+}
+
+/** What the `released` stage of a task records of the versions that hold it (`shipmentOf` reads it); nothing when unread. */
+export const versionsDetail = (own: OwnVersions): { versions?: string[] } =>
+  'tags' in own ? { versions: own.tags.map((t) => t.tag) } : own.unknown ? {} : { versions: [] }
+
+/**
+ * What a task's issue is told. A changesets release names only the published packages the task's merge
+ * changed; a task that changed none, or whose packages cannot be read, is told it reached the branch.
+ */
+export async function issueComment(
+  api: GithubApi,
+  s: Shipment,
+  mergedSha: string | null,
+  own?: OwnVersions,
+): Promise<string> {
+  const found = own ?? (await versionsFor(api, s, mergedSha))
+  if ('tags' in found) return availableIn({ ...s, tags: found.tags })
+  return onBranchOnly(s, found.none)
 }
 
 /**
@@ -110,13 +130,14 @@ async function announce(
   s: Shipment,
   issueNumber: number,
   mergedSha: string | null,
+  own: OwnVersions,
 ): Promise<string | undefined> {
   try {
     await api.commentOnIssue(
       s.repository,
       s.token,
       issueNumber,
-      await issueComment(api, s, mergedSha),
+      await issueComment(api, s, mergedSha, own),
     )
     await api.closeIssue(s.repository, s.token, issueNumber)
     return undefined
@@ -322,6 +343,7 @@ export async function shipContained(
         actor: s.actor,
       })),
     )
+    const own = await versionsFor(deps.api, s, t.mergedSha)
     const issueError = readFirst
       ? await closeOpenIssue(
           deps.api,
@@ -329,14 +351,15 @@ export async function shipContained(
           s.repository,
           s.token,
           t.issueNumber,
-          await issueComment(deps.api, s, t.mergedSha),
+          await issueComment(deps.api, s, t.mergedSha, own),
         )
-      : await announce(deps.api, s, t.issueNumber, t.mergedSha)
+      : await announce(deps.api, s, t.issueNumber, t.mergedSha, own)
     await enterStage(deps.db, t.id, 'released', {
       actor: s.actor,
       tag: s.tags.map((tag) => tag.tag).join(', '),
       url: s.tags[0].url,
       mergeSha: s.promotedSha,
+      ...versionsDetail(own),
       ...s.detail,
       ...(issueError ? { issueError } : {}),
     })
@@ -360,6 +383,8 @@ async function shipResolved(
   shipped: Shipped,
 ) {
   const read = deps.fetchIssue ?? fetchIssue
+  // Resolved with no change, a task is in no published package of its own.
+  const own = await versionsFor(deps.api, s, null)
   const resolved = await releaseResolved(deps, {
     afterRelease: async (row) =>
       closeOpenIssue(
@@ -368,7 +393,7 @@ async function shipResolved(
         s.repository,
         s.token,
         row.issueNumber,
-        await issueComment(deps.api, s, null),
+        await issueComment(deps.api, s, null, own),
       ),
     repository: s.repository,
     token: s.token,
@@ -376,7 +401,11 @@ async function shipResolved(
     releaseBranch: s.releaseBranch,
     actor: s.actor,
     mergeSha: s.promotedSha,
-    detail: { tag: s.tags.map((tag) => tag.tag).join(', '), url: s.tags[0].url },
+    detail: {
+      tag: s.tags.map((tag) => tag.tag).join(', '),
+      url: s.tags[0].url,
+      ...versionsDetail(own),
+    },
   })
   shipped.resolved = resolved.released
   shipped.issueErrors.push(...(resolved.issueErrors ?? []))

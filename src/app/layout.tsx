@@ -49,6 +49,7 @@ function useTabSigns(count: number) {
     link.href = count > 0 ? '/favicon-attention.svg' : '/favicon.svg'
   }, [count])
 }
+import RequestsBoard from './requests/page'
 import { loopscale, THEMES } from './theme'
 
 const HIDDEN_KEY = 'aifactory.menu.hidden'
@@ -213,19 +214,21 @@ function Page({
 }
 
 /**
- * What a person on the owner's list sees once signed in (#1192): who they are and the way out. The board that
- * gives them work is another issue; until then nothing of the owner's panel is shown or asked.
+ * What a person on the owner's list sees once signed in (#1192): who they are, the way out, and the business board
+ * (#1193), whatever the address. Nothing of the owner's panel is shown or asked: the board reads `/api/requests` only.
  */
 function PersonSignedIn({ role, onSignOut }: { role: PersonRole; onSignOut: () => void }) {
   const { t } = useCopy()
   return (
-    <main className="mx-auto max-w-xl space-y-3 p-6 text-sm text-foreground">
-      <h1 className="text-lg font-medium">{t.layout.personTitle}</h1>
-      <p>{t.layout.personRole(t.setup.people.roles[role])}</p>
-      <p className="text-muted-foreground">{t.layout.personNothingYet}</p>
-      <Button size="sm" variant="secondary" onClick={onSignOut}>
-        {t.layout.signOut}
-      </Button>
+    <main className="mx-auto max-w-5xl space-y-4 p-6 text-sm text-foreground">
+      <div className="flex items-center gap-3">
+        <h1 className="text-lg font-medium">{t.layout.personTitle}</h1>
+        <p className="text-muted-foreground">{t.layout.personRole(t.setup.people.roles[role])}</p>
+        <Button size="sm" variant="secondary" className="ml-auto" onClick={onSignOut}>
+          {t.layout.signOut}
+        </Button>
+      </div>
+      <RequestsBoard />
     </main>
   )
 }

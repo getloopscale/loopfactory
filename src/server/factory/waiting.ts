@@ -304,6 +304,48 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
 }
 
 /**
+ * Stores an answer typed on the business board (#1193) the way `pollAnswers` stores one written on GitHub, through
+ * `takeAnswer` in one transaction: the resume of the builder's run, or the first run after a readiness question. It
+ * takes the answer only while the task waits, locked, on this question as its newest one, and the question has not
+ * waited longer than `ttlMs` (its snapshot's life, as `pollAnswers` is given it); `record` runs in the same
+ * transaction once the answer is taken. False when it was not taken (answered already, or the task moved on).
+ */
+export async function takeBoardAnswer(
+  inTransaction: PollDeps['inTransaction'],
+  q: typeof question.$inferSelect,
+  answer: { text: string; by: string },
+  now: Date,
+  ttlMs: number,
+  record: (tx: Database) => Promise<void>,
+): Promise<boolean> {
+  // A question that waited longer than its snapshot lives is `pollAnswers`' to fail, never to resume.
+  if (now.getTime() - q.askedAt.getTime() > ttlMs) return false
+  return inTransaction(async (tx, enqueueResume, enqueueRun) => {
+    const [row] = await tx
+      .select({ stage: task.stage })
+      .from(task)
+      .where(eq(task.id, q.taskId))
+      .for('update')
+    if (row?.stage !== 'waiting') return false
+    const [newer] = await tx
+      .select({ id: question.id })
+      .from(question)
+      .where(and(eq(question.taskId, q.taskId), gt(question.id, q.id)))
+      .limit(1)
+    if (newer) return false
+    const taken = await takeAnswer(
+      tx,
+      q,
+      answer,
+      now,
+      q.origin === 'readiness' ? enqueueRun : enqueueResume,
+    )
+    if (taken) await record(tx)
+    return taken
+  })
+}
+
+/**
  * Stores the answer once and queues what goes on from it: the resume of the agent's run, or, for a readiness
  * question, the task's first run, with the task back in `intake`. Nothing is resumed for a readiness question,
  * so it is marked taken at once.

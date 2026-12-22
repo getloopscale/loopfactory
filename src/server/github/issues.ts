@@ -106,6 +106,7 @@ type IssueData = {
   labels?: { name: string }[]
   state?: string
   pull_request?: unknown
+  user?: { id?: unknown } | null
 }
 
 const NEXT_PAGE = /<([^>]+)>;\s*rel="next"/
@@ -151,6 +152,56 @@ export async function listOpenIssues(
         body: data.body ?? '',
         labels: (data.labels ?? []).map((l) => l.name),
         state: 'open',
+      })
+    }
+    url = NEXT_PAGE.exec(response.headers.get('link') ?? '')?.[1]
+  }
+  return issues
+}
+
+/** An issue `listIssuesSince` read, with when it was opened. */
+export type ListedIssue = Issue & { createdAt: Date }
+
+/**
+ * Every issue of a repository updated since `since`, open or closed, whatever its labels, every page of them.
+ * GitHub lists pull requests with issues; they are left out.
+ */
+export async function listIssuesSince(
+  repo: string,
+  since: Date,
+  token: string,
+  fetchImpl: FetchLike = (url, init) => fetch(url, init),
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+): Promise<ListedIssue[]> {
+  const issues: ListedIssue[] = []
+  let url: string | undefined =
+    `https://api.github.com/repos/${repo}/issues?state=all&since=${encodeURIComponent(since.toISOString())}&per_page=100`
+  while (url) {
+    const page = url
+    const response = await retryRead(
+      () =>
+        gated(fetchImpl)(page, {
+          headers: {
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28',
+            authorization: `Bearer ${token}`,
+          },
+        }),
+      wait,
+      true,
+    )
+    if (!response.ok)
+      throw new Error(`GitHub answered ${response.status} listing the issues of ${repo}`)
+    for (const data of (await response.json()) as (IssueData & { created_at?: string })[]) {
+      if (data.pull_request) continue
+      issues.push({
+        number: data.number,
+        title: data.title,
+        body: data.body ?? '',
+        labels: (data.labels ?? []).map((l) => l.name),
+        state: data.state === 'closed' ? 'closed' : 'open',
+        createdAt: new Date(data.created_at ?? 0),
+        ...(typeof data.user?.id === 'number' ? { authorId: data.user.id } : {}),
       })
     }
     url = NEXT_PAGE.exec(response.headers.get('link') ?? '')?.[1]

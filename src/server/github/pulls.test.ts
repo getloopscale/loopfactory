@@ -1485,6 +1485,36 @@ describe('lists read past their first page', () => {
     expect(comments.at(-1)).toMatchObject({ id: '100', body: 'c100', author: 'owner' })
     expect(new URL(seen[1]).searchParams.get('since')).toBe('2026-11-11T00:00:00.000Z')
   })
+
+  it("names a comment's author by GitHub's numeric id when GitHub gives it", async () => {
+    const { fetch } = pages(
+      [
+        {
+          id: 1,
+          body: 'b',
+          user: { login: 'factory[bot]', type: 'Bot', id: 42 },
+          author_association: 'NONE',
+          created_at: '2026-11-12T00:00:00Z',
+        },
+        {
+          id: 2,
+          body: 'c',
+          user: null,
+          author_association: 'NONE',
+          created_at: '2026-11-12T00:00:00Z',
+        },
+      ],
+      [],
+    )
+    const [one, two] = await createGithubApi(fetch).listIssueComments(
+      'o/r',
+      't',
+      7,
+      new Date('2026-11-11T00:00:00Z'),
+    )
+    expect(one.authorId).toBe(42)
+    expect(two.authorId).toBeUndefined()
+  })
 })
 
 describe('checkReports past the first page', () => {

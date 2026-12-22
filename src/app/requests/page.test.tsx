@@ -1,0 +1,388 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { BusinessBoardView, BusinessCard } from '../../shared/business-board'
+import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
+import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
+import Page from './page'
+
+const agents = vi.hoisted(() => [] as string[])
+const sent = vi.hoisted(() => [] as string[])
+vi.mock('loopzero/client', () => ({
+  useAgent: (path: string) => {
+    agents.push(path)
+    return {
+      thread: [],
+      status: 'idle',
+      error: undefined,
+      send: (input: { message: string }) => sent.push(input.message),
+      reset: () => {},
+    }
+  },
+}))
+
+const render = (ui: ReactElement, language = 'en') => {
+  window.localStorage.setItem(LANGUAGE_KEY, language)
+  return rtlRender(<MemoryRouter>{ui}</MemoryRouter>, { wrapper: CopyProvider })
+}
+
+const HOUR = 3_600_000
+const card = (over: Partial<BusinessCard>): BusinessCard => ({
+  taskId: 1,
+  repository: 'paulo/app',
+  issueNumber: 7,
+  opening: null,
+  claim: null,
+  unpostedAnswer: null,
+  url: 'https://github.com/paulo/app/issues/7',
+  title: 'The export button does nothing',
+  column: 'being_built',
+  since: new Date(Date.now() - 5 * HOUR).toISOString(),
+  stalled: false,
+  queuePosition: null,
+  question: null,
+  versions: [],
+  releaseCheck: null,
+  mayTakeMoreRounds: false,
+  priority: null,
+  mine: true,
+  ...over,
+})
+
+type Call = { url: string; method: string; body: unknown }
+function serve(board: Partial<BusinessBoardView>, answers: Record<string, unknown> = {}) {
+  const calls: Call[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      const key = `${method} ${url}`
+      if (key in answers) {
+        const answer = answers[key]
+        // A refusal is given as `{ status, message }` with a status of 400 or more.
+        const status = (answer as { status?: number } | undefined)?.status
+        if (status !== undefined && status >= 400) return Response.json(answer, { status })
+        return Response.json(answer)
+      }
+      return Response.json({ role: 'requester', cards: [], repositories: ['paulo/app'], ...board })
+    }),
+  )
+  return calls
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  agents.length = 0
+  sent.length = 0
+})
+
+describe('the business board', () => {
+  it('puts each request in its column, with its time there, and never a technical reason', async () => {
+    serve({
+      cards: [
+        card({ title: 'Queued one', column: 'queued', queuePosition: 3 }),
+        card({
+          title: 'Handed over',
+          issueNumber: 8,
+          column: 'with_engineering',
+          stalled: true,
+          since: new Date(Date.now() - 50 * HOUR).toISOString(),
+        }),
+        card({ title: 'Slow page', issueNumber: 9, mayTakeMoreRounds: true }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText('Queued one')).toBeDefined()
+    expect(screen.getByText(/Number 3 in the queue/)).toBeDefined()
+    expect(screen.getByText(en.requests.withEngineering)).toBeDefined()
+    expect(screen.getByText(en.requests.stalled)).toBeDefined()
+    expect(screen.getByText(en.requests.inColumn(2, 2))).toBeDefined()
+    expect(screen.getByText(en.requests.mayTakeMoreRounds)).toBeDefined()
+    for (const column of Object.values(en.requests.columns))
+      expect(screen.getByRole('region', { name: column })).toBeDefined()
+  })
+
+  it('names the version of a live request and lets a PM open the journeys of its passed round', async () => {
+    const calls = serve(
+      {
+        role: 'pm',
+        cards: [
+          card({
+            column: 'live',
+            versions: ['v1.2.0'],
+            releaseCheck: { roundId: 4, tag: 'v1.2.0', passedAt: new Date().toISOString() },
+          }),
+        ],
+      },
+      {
+        'GET /api/requests/rounds/4': {
+          id: 4,
+          tag: 'v1.2.0',
+          repository: 'paulo/app',
+          passedAt: null,
+          journeys: [
+            { title: 'Sign in', state: 'passed', steps: ['Open'], oracle: 'o', observed: 'seen' },
+          ],
+        },
+      },
+    )
+    render(<Page />)
+    expect(await screen.findByText(en.requests.version('v1.2.0'))).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.openJourneys }))
+    expect(await screen.findByText('Sign in')).toBeDefined()
+    expect(calls.some((c) => c.url === '/api/requests/rounds/4')).toBe(true)
+    expect(calls.some((c) => c.url.includes('/shots/'))).toBe(false)
+  })
+
+  it('gives a requester no priority and no journeys, and a PM the priority', async () => {
+    serve({
+      cards: [
+        card({
+          column: 'live',
+          versions: ['v1'],
+          releaseCheck: { roundId: 4, tag: 'v1', passedAt: new Date().toISOString() },
+        }),
+      ],
+    })
+    render(<Page />)
+    await screen.findByText(en.requests.version('v1'))
+    expect(screen.queryByRole('button', { name: en.requests.openJourneys })).toBeNull()
+    expect(screen.queryByLabelText(en.requests.priority)).toBeNull()
+    cleanup()
+
+    const calls = serve(
+      { role: 'pm', cards: [card({ priority: 3 })] },
+      { 'POST /api/requests/1/priority': { taskId: 1, priority: 1 } },
+    )
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '1' } })
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+        url: '/api/requests/1/priority',
+        body: { priority: 1 },
+      }),
+    )
+    await waitFor(() => expect(select.disabled).toBe(false))
+    expect(select.value).toBe('1')
+  })
+
+  it('shows the confirmed priority again when the change is refused, and reads the board again', async () => {
+    const calls = serve(
+      { role: 'pm', cards: [card({ priority: 3 })] },
+      { 'POST /api/requests/1/priority': { status: 409, message: 'GitHub refused the label' } },
+    )
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '1' } })
+    expect(await screen.findByText('GitHub refused the label')).toBeDefined()
+    expect(select.value).toBe('3')
+    // A change that failed halfway may have moved the labels: what they give now comes with the next read.
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/requests').length,
+      ).toBeGreaterThan(1),
+    )
+  })
+
+  it('sends the answer to a question from the board', async () => {
+    const calls = serve(
+      {
+        cards: [
+          card({
+            column: 'needs_answer',
+            question: { id: 5, text: 'Which report?' },
+          }),
+        ],
+      },
+      { 'POST /api/requests/1/answer': { ok: true } },
+    )
+    render(<Page />)
+    expect(await screen.findByText('Which report?')).toBeDefined()
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: 'The monthly one' },
+    })
+    // The assistant is asked for an answer, with the question as its context, never for a job.
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.answer }))
+    expect(sent.at(-1)).toContain('kind: answer')
+    expect(sent.at(-1)).toContain('context: the question: Which report?')
+    fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+    expect(await screen.findByText(en.requests.answered)).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      questionId: 5,
+      text: 'The monthly one',
+    })
+    expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('creates a request, with a description that asks for acceptance criteria for a feature', async () => {
+    const calls = serve({}, { 'POST /api/requests': { number: 100, url: 'u' } })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    expect(screen.getByText(en.requests.form.hintBug)).toBeDefined()
+    fireEvent.change(screen.getByLabelText(en.requests.form.kind), {
+      target: { value: 'feature' },
+    })
+    expect(screen.getByText(en.requests.form.hintFeature)).toBeDefined()
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export to CSV' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'Done when: a CSV downloads.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.request_feature }))
+    expect(sent.at(-1)).toContain('kind: request_feature')
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    expect(await screen.findByText(en.requests.form.created(100))).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      repository: 'paulo/app',
+      kind: 'feature',
+      title: 'Export to CSV',
+      description: 'Done when: a CSV downloads.',
+    })
+    expect(agents.length).toBeGreaterThan(0)
+    expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('creates a request in Brazilian Portuguese: the hints, the criteria and the assistant', async () => {
+    serve({})
+    render(<Page />, 'pt-BR')
+    fireEvent.click(await screen.findByRole('button', { name: ptBR.requests.newRequest }))
+    expect(screen.getByText(ptBR.requests.form.hintBug)).toBeDefined()
+    fireEvent.change(screen.getByRole('textbox', { name: ptBR.requests.form.titleField }), {
+      target: { value: 'A exportação não funciona' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: ptBR.assist.label.request_bug }))
+    expect(sent.at(-1)).toContain('kind: request_bug')
+    expect(sent.at(-1)).toContain('language: pt-BR')
+    fireEvent.change(screen.getByLabelText(ptBR.requests.form.kind), {
+      target: { value: 'feature' },
+    })
+    expect(screen.getByText(ptBR.requests.form.hintFeature)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.assist.label.request_feature }))
+    expect(sent.at(-1)).toContain('kind: request_feature')
+    expect(sent.at(-1)).toContain('language: pt-BR')
+    expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('asks the assistant for a one-sentence bug for a bug report', async () => {
+    serve({})
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export is broken' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.request_bug }))
+    expect(sent.at(-1)).toContain('kind: request_bug')
+  })
+
+  it('lets the creator check an unconfirmed request again, and says when GitHub did not open it', async () => {
+    const claim = '00000000-0000-4000-8000-000000000001'
+    const calls = serve(
+      {
+        cards: [
+          card({
+            taskId: null,
+            issueNumber: null,
+            opening: 'unconfirmed',
+            claim,
+            column: 'queued',
+          }),
+        ],
+      },
+      { [`POST /api/requests/claims/${claim}`]: { released: true } },
+    )
+    render(<Page />)
+    expect(await screen.findByText(/not confirmed by GitHub yet/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.checkAgain }))
+    expect(await screen.findByText(en.requests.notOpened)).toBeDefined()
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith(claim))).toBe(true)
+  })
+
+  it('offers to tell the issue again an answer whose comment was not confirmed', async () => {
+    const calls = serve(
+      { cards: [card({ column: 'queued', unpostedAnswer: { questionId: 5 } })] },
+      { 'POST /api/requests/1/answer': { commentId: '9' } },
+    )
+    render(<Page />)
+    expect(await screen.findByText(en.requests.answerNotPosted)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.postAgain }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ questionId: 5, text: '' }),
+    )
+  })
+
+  it('shows a priority a label gives outside the ones a PM picks from', async () => {
+    serve({ role: 'pm', cards: [card({ priority: 0 })] })
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    expect(select.value).toBe('0')
+  })
+
+  it('speaks Brazilian Portuguese', async () => {
+    serve({ cards: [card({ column: 'needs_answer', stalled: true })] })
+    render(<Page />, 'pt-BR')
+    expect(
+      await screen.findByRole('region', { name: ptBR.requests.columns.needs_answer }),
+    ).toBeDefined()
+    expect(screen.getByText(ptBR.requests.stalled)).toBeDefined()
+    expect(screen.getByRole('button', { name: ptBR.requests.newRequest })).toBeDefined()
+  })
+
+  it('sends the same submission id when a refused creation is tried again', async () => {
+    const calls = serve(
+      {},
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'It breaks.' },
+    })
+    const create = screen.getByRole('button', { name: en.requests.form.create })
+    fireEvent.click(create)
+    expect(await screen.findByText('GitHub answered 502')).toBeDefined()
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(create)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((first.body as { submissionId: string }).submissionId).toBe(
+      (second.body as { submissionId: string }).submissionId,
+    )
+  })
+
+  it('sends a new submission id once what a sent form asks was changed', async () => {
+    const calls = serve(
+      {},
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    const title = screen.getByRole('textbox', { name: en.requests.form.titleField })
+    fireEvent.change(title, { target: { value: 'Export' } })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'It breaks.' },
+    })
+    const create = screen.getByRole('button', { name: en.requests.form.create })
+    fireEvent.click(create)
+    expect(await screen.findByText('GitHub answered 502')).toBeDefined()
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.change(title, { target: { value: 'Export to PDF' } })
+    fireEvent.click(create)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((first.body as { submissionId: string }).submissionId).not.toBe(
+      (second.body as { submissionId: string }).submissionId,
+    )
+  })
+})
