@@ -2143,6 +2143,23 @@ describe('a call refused for the rate limit', () => {
   })
 })
 
+describe('commitOf', () => {
+  it('answers the commit a tag points at, annotated or not, through the commit endpoint', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /commits/v1.2.0': { status: 200, body: { sha: 'c0ffee' } },
+    })
+    expect(await createGithubApi(fetch).commitOf('o/r', 't', 'v1.2.0')).toBe('c0ffee')
+    expect(calls.map((c) => [c.method, c.url, c.auth])).toEqual([
+      ['GET', '/commits/v1.2.0', 'Bearer t'],
+    ])
+  })
+
+  it('throws when GitHub will not answer', async () => {
+    const { fetch } = fakeFetch({})
+    await expect(createGithubApi(fetch, noWait).commitOf('o/r', 't', 'v9')).rejects.toThrow(/404/)
+  })
+})
+
 describe('firstParent', () => {
   it('answers the first parent of a commit', async () => {
     const { fetch } = fakeFetch({

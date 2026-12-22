@@ -30,7 +30,7 @@ import {
   type Verification,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
-import { filedBefore, roundFacts, roundProgress, type RoundRead } from './facts'
+import { filedBefore, roundFacts, roundProgress, type ReleaseSource, type RoundRead } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
 
 /** The only module of release check with side effects. It merges nothing and opens no pull request. */
@@ -46,7 +46,7 @@ export async function startRound(
   db: Database,
   repository: string,
   mode: Exclude<ReleaseCheckMode, 'off'>,
-  decision: Extract<RoundDecision, { action: 'start' }>,
+  decision: { action?: 'start'; release: { tag: string; sha: string }; skipped: string[] },
   journeys: readonly Journey[] = JOURNEYS,
 ): Promise<StartedRound | undefined> {
   return db.transaction(async (tx) => {
@@ -116,15 +116,17 @@ export async function endRoundUnrun(
 /** One pass: end a round past its limit, then read, decide, and open the round when the newest release has none. */
 export async function releaseCheckPass(
   db: Database,
+  source: ReleaseSource,
   repository: string,
   env: { mode: ReleaseCheckMode; stagingUrl: string | undefined; now?: Date },
 ): Promise<ReleaseCheckPass> {
-  if (env.mode !== 'off') await endExpiredRounds(db, repository, env.now)
-  const decision = decideRound(await roundFacts(db, repository, env))
-  if (decision.action === 'none' || env.mode === 'off') {
-    return { started: null, reason: decision.action === 'none' ? decision.reason : 'off' }
-  }
-  const started = await startRound(db, repository, env.mode, decision)
+  if (env.mode === 'off') return { started: null, reason: 'off' }
+  await endExpiredRounds(db, repository, env.now)
+  const decision = decideRound(await roundFacts(db, source, repository, env))
+  if (decision.action === 'none') return { started: null, reason: decision.reason }
+  const sha = await source.commitOf(repository, decision.release.tag)
+  const release = { tag: decision.release.tag, sha }
+  const started = await startRound(db, repository, env.mode, { ...decision, release })
   return started ? { started } : { started: null, reason: 'lost_race' }
 }
 
