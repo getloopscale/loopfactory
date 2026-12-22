@@ -561,6 +561,13 @@
       "when": 1797351499519,
       "tag": "0082_release_check",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797964411022,
+      "tag": "0083_people",
+      "breakpoints": true
     }
   ]
 }

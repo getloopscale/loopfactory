@@ -255,6 +255,30 @@ describe('the layout', () => {
     expect(screen.queryByRole('button', { name: t.menu.account })).toBeNull()
   })
 
+  it("shows a person on the owner's list a signed-in page after the callback, and asks nothing else (#1192)", async () => {
+    const calls = serve({
+      'GET /api/panel/me': { owner: false, role: 'pm' },
+      'POST /api/panel/logout': { ok: true },
+    })
+    renderAt('/')
+    await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
+    expect(screen.getByText(t.layout.personRole(t.setup.people.roles.pm))).toBeDefined()
+    expect(screen.queryByText('the login')).toBeNull()
+    expect(screen.queryByText('the chat')).toBeNull()
+    expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
+    expect(calls.map((c) => c.url)).toEqual(['/api/panel/me'])
+
+    fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
+  })
+
+  it('takes a signed-in person off the login page', async () => {
+    serve({ 'GET /api/panel/me': { owner: false, role: 'requester' } })
+    renderAt('/login')
+    await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
+    expect(screen.queryByText('the login')).toBeNull()
+  })
+
   it('shows the login itself without bouncing, and shows loading until it knows who is there', async () => {
     serve({ 'GET /api/panel/me': { owner: false } })
     renderAt('/login')
