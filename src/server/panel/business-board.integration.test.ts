@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl, type Database } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  agentRun,
   businessRequest,
   ingress,
   question,
@@ -430,6 +431,56 @@ describe('who sees what', () => {
     expect((await cardsOf(BOB)).map((c) => c.issueNumber)).toEqual([101])
     expect(await cardsOf(PM)).toHaveLength(3)
     expect(await cardsOf(OWNER)).toHaveLength(3)
+  })
+
+  it('measures only the requests a viewer sees, and gives cost to a PM and the owner only', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    const live = [
+      'intake',
+      'build',
+      { stage: 'done', detail: { mergedSha: 'abc' } },
+      { stage: 'released', detail: { tag: 'v1.0.0' } },
+    ]
+    const alice = await aTask(100, live)
+    await aTask(101, ['intake', 'handoff', ...live.slice(1)])
+    await aTask(7, ['intake', 'build'])
+    await getDb()
+      .insert(agentRun)
+      .values([
+        {
+          taskId: alice,
+          role: 'builder',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 2,
+        },
+        {
+          taskId: alice,
+          role: 'reviewer',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 1,
+        },
+      ])
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000, 90)).metrics
+
+    const mine = await metricsOf(ALICE)
+    expect(mine).toMatchObject({ periodDays: 90, live: 1, open: 0, liveWithoutPerson: 1 })
+    expect(mine.requestToLive).not.toBeNull()
+    expect('costPerRequest' in mine).toBe(false)
+
+    const all = await metricsOf(PM)
+    expect(all).toMatchObject({ live: 2, open: 1, liveWithoutPerson: 0.5, sentBack: 0 })
+    // Bob's request reported no cost: the mean is Alice's, marked incomplete.
+    expect(all.costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
+    expect((await metricsOf(OWNER)).costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
   })
 })
 
