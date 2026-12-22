@@ -8,8 +8,10 @@ import {
   type DeployCommand,
   deployFromEnv,
   deployStaging,
+  readRepositories,
   readServed,
   readSetup,
+  repositoriesReason,
   servedReason,
   setupReason,
   stagingPreflight,
@@ -338,6 +340,145 @@ describe('readSetup', () => {
       throw new Error('fetch failed')
     })
     expect(await readSetup(ACCESS, failing.fetcher)).toEqual({ error: 'fetch failed' })
+  })
+})
+
+const LISTED = {
+  repositories: [
+    { fullName: 'o/test-repo', reachable: true },
+    { fullName: 'o/gone', reachable: false },
+  ],
+}
+
+describe('repositoriesReason', () => {
+  it('is nothing when a configured test repository is listed and reachable, in any case', () => {
+    expect(repositoriesReason(LISTED, ['o/test-repo'])).toBeUndefined()
+    expect(repositoriesReason(LISTED, ['O/Test-Repo', 'o/other'])).toBeUndefined()
+  })
+
+  it('takes any reachable repository when no test repository is configured', () => {
+    expect(repositoriesReason(LISTED, [])).toBeUndefined()
+  })
+
+  it('names the test repositories when none of them is reachable', () => {
+    expect(repositoriesReason(LISTED, ['o/gone', 'o/other'])).toBe(
+      'staging lists none of the test repositories its GitHub App reaches: o/gone, o/other',
+    )
+  })
+
+  it('refuses an empty or unreachable list, and a list that could not be read', () => {
+    expect(repositoriesReason({ repositories: [] }, [])).toBe(
+      'staging lists no repository its GitHub App reaches',
+    )
+    expect(
+      repositoriesReason({ repositories: [{ fullName: 'o/gone', reachable: false }] }, []),
+    ).toBe('staging lists no repository its GitHub App reaches')
+    expect(repositoriesReason({ error: 'fetch failed' }, ['o/test-repo'])).toBe(
+      "staging's repositories could not be read: fetch failed",
+    )
+  })
+})
+
+describe('stagingPreflight and the repositories', () => {
+  it('reads the repositories after Setup is ready, and ends with what is missing', async () => {
+    const order: string[] = []
+    const reason = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        setup: async () => (order.push('setup'), READY),
+        repositories: async () => (order.push('repositories'), { repositories: [] }),
+        testRepositories: ['o/test-repo'],
+      },
+      ROUND,
+    )
+    expect(order).toEqual(['setup', 'repositories'])
+    expect(reason).toBe(
+      'staging lists none of the test repositories its GitHub App reaches: o/test-repo',
+    )
+  })
+
+  it('goes on when a test repository is reachable', async () => {
+    expect(
+      await stagingPreflight(
+        {
+          ...clock([{ commit: SHA }]),
+          setup: async () => READY,
+          repositories: async () => LISTED,
+          testRepositories: ['o/test-repo'],
+        },
+        ROUND,
+      ),
+    ).toBeUndefined()
+  })
+
+  it('reads no repositories when Setup is missing a prerequisite', async () => {
+    let reads = 0
+    const reason = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        setup: async () => UNCONFIGURED,
+        repositories: async () => (reads++, LISTED),
+      },
+      ROUND,
+    )
+    expect(reason).toContain('GitHub App: GITHUB_APP_ID')
+    expect(reads).toBe(0)
+  })
+})
+
+describe('readRepositories', () => {
+  const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
+  const staging = (list: () => Response) => {
+    const asked: { url: string; cookie: string | null }[] = []
+    const fetcher = (async (url: URL, init?: RequestInit) => {
+      asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
+      return String(url).endsWith('/login')
+        ? new Response('{}', { headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/' } })
+        : list()
+    }) as unknown as typeof fetch
+    return { asked, fetcher }
+  }
+  const view = (extra: object) =>
+    new Response(
+      JSON.stringify({ ...LISTED, agents: [], installations: [], error: null, ...extra }),
+    )
+
+  it('signs in as the owner and reads the list with the session', async () => {
+    const s = staging(() => view({}))
+    expect(await readRepositories(ACCESS, s.fetcher)).toEqual(LISTED)
+    expect(s.asked.at(-1)).toEqual({
+      url: 'https://staging.example/api/panel/repositories',
+      cookie: 'aifactory_panel=sealed',
+    })
+  })
+
+  it('is an error when the App is not connected or GitHub could not be asked', async () => {
+    expect(
+      await readRepositories(
+        ACCESS,
+        staging(() => view({ repositories: [], notConfigured: 'github_app' })).fetcher,
+      ),
+    ).toEqual({ error: 'the GitHub App is not connected, so no repository is listed' })
+    expect(
+      await readRepositories(ACCESS, staging(() => view({ error: 'Bad credentials' })).fetcher),
+    ).toEqual({ error: 'GitHub could not be asked: Bad credentials' })
+  })
+
+  it('is an error for a refusal, an answer that is not a list, or a failed read', async () => {
+    const refused = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
+    const read = await readRepositories(ACCESS, refused)
+    expect(read).toEqual({ error: 'the staging panel answered 401 to the sign-in' })
+    expect(JSON.stringify(read)).not.toContain(ACCESS.token)
+    expect(
+      await readRepositories(ACCESS, staging(() => new Response('', { status: 503 })).fetcher),
+    ).toEqual({ error: '/api/panel/repositories answered 503' })
+    expect(await readRepositories(ACCESS, staging(() => new Response('<html>')).fetcher)).toEqual({
+      error: '/api/panel/repositories answered something that is not a list',
+    })
+    const failing = staging(() => {
+      throw new Error('fetch failed')
+    })
+    expect(await readRepositories(ACCESS, failing.fetcher)).toEqual({ error: 'fetch failed' })
   })
 })
 
