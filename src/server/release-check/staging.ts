@@ -31,11 +31,6 @@ export type PreflightDeps = {
   served: () => Promise<Served>
   /** Staging's own Setup report, read once it serves the tag's commit; nothing skips the check. */
   setup?: () => Promise<SetupRead>
-  /**
-   * Staging's own Repositories list, read once Setup has every prerequisite, with the test repositories the
-   * journeys use (`FACTORY_RELEASE_CHECK_REPOSITORIES`): Setup is content with an App that reaches any repository.
-   */
-  repositories?: { read: () => Promise<RepositoriesRead>; designated: string[] }
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
@@ -75,9 +70,7 @@ export async function stagingPreflight(
       continue
     }
     if (reason || !deps.setup) return reason
-    const missing = setupReason(await deps.setup())
-    if (missing || !deps.repositories) return missing
-    return repositoriesReason(await deps.repositories.read(), deps.repositories.designated)
+    return setupReason(await deps.setup())
   }
 }
 
@@ -112,44 +105,6 @@ export function setupReason(read: SetupRead): string | undefined {
   return `staging is not set up for a journey: ${missing.join(' ')}`
 }
 
-export type RepositoriesRead =
-  | {
-      repositories: { fullName: string; reachable: boolean }[]
-      notConfigured?: string
-      error: string | null
-    }
-  | { error: string }
-
-/**
- * Why staging's Repositories page keeps the owner from enabling a test repository (#1215), or nothing when the
- * App lists every designated one as reachable. With none designated, one reachable repository is enough.
- */
-export function repositoriesReason(
-  read: RepositoriesRead,
-  designated: string[],
-): string | undefined {
-  if (!('repositories' in read)) return `staging's Repositories could not be read: ${read.error}`
-  if (read.notConfigured) return "staging's Repositories says the GitHub App is not connected"
-  if (read.error) return `staging's Repositories could not ask GitHub: ${read.error}`
-  const reachable = new Set(
-    read.repositories.filter((r) => r.reachable).map((r) => r.fullName.toLowerCase()),
-  )
-  if (designated.length === 0) {
-    return reachable.size > 0
-      ? undefined
-      : "staging's GitHub App reaches no repository the owner could enable"
-  }
-  const absent = designated.filter((name) => !reachable.has(name.toLowerCase()))
-  if (absent.length === 0) return undefined
-  return `staging's GitHub App does not reach the test repositor${absent.length === 1 ? 'y' : 'ies'} ${absent.join(', ')}`
-}
-
-const REPOSITORIES_VIEW = z.object({
-  repositories: z.array(z.object({ fullName: z.string(), reachable: z.boolean() })),
-  notConfigured: z.string().optional(),
-  error: z.string().nullable(),
-})
-
 /** One sign-in and one read of `/api/panel/setup`; Setup probes GitHub and the sandbox, so it gets longer. */
 export const SETUP_READ_MS = 30_000
 
@@ -162,33 +117,6 @@ export async function readSetup(
   fetcher: typeof fetch = fetch,
   limitMs = SETUP_READ_MS,
 ): Promise<SetupRead> {
-  const read = await readAsOwner(access, '/api/panel/setup', SETUP_REPORT, fetcher, limitMs)
-  return 'value' in read ? { report: read.value } : { error: read.error }
-}
-
-/** Reads staging's Repositories list as its owner, the same way; it asks GitHub, so it is bounded like Setup. */
-export async function readRepositories(
-  access: StagingAccess,
-  fetcher: typeof fetch = fetch,
-  limitMs = SETUP_READ_MS,
-): Promise<RepositoriesRead> {
-  const read = await readAsOwner(
-    access,
-    '/api/panel/repositories',
-    REPOSITORIES_VIEW,
-    fetcher,
-    limitMs,
-  )
-  return 'value' in read ? read.value : { error: read.error }
-}
-
-async function readAsOwner<T>(
-  access: StagingAccess,
-  path: string,
-  schema: z.ZodType<T>,
-  fetcher: typeof fetch,
-  limitMs: number,
-): Promise<{ value: T } | { error: string }> {
   let cookie: string
   try {
     cookie = await stagingCookie(access, fetcher)
@@ -196,20 +124,19 @@ async function readAsOwner<T>(
     return { error: error instanceof Error ? error.message : String(error) }
   }
   try {
-    const response = await fetcher(new URL(path, access.url), {
+    const response = await fetcher(new URL('/api/panel/setup', access.url), {
       headers: { cookie },
       signal: AbortSignal.timeout(limitMs),
     })
-    if (!response.ok) return { error: `${path} answered ${response.status}` }
-    const parsed = schema.safeParse(await response.json().catch(() => undefined))
-    if (!parsed.success) return { error: `${path} answered something that is not ${what(path)}` }
-    return { value: parsed.data }
+    if (!response.ok) return { error: `/api/panel/setup answered ${response.status}` }
+    const parsed = SETUP_REPORT.safeParse(await response.json().catch(() => undefined))
+    if (!parsed.success)
+      return { error: '/api/panel/setup answered something that is not a report' }
+    return { report: parsed.data }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
 }
-
-const what = (path: string) => (path.endsWith('/setup') ? 'a report' : 'a list of repositories')
 
 /** Reads `/api/health` of staging, bounded in time. */
 export async function readServed(
