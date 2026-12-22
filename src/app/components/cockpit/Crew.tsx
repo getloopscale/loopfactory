@@ -27,16 +27,16 @@ export function Crew() {
     return (
       settings.data?.settings.chosenModel[role] ??
       ran.data?.models[role]?.[agent] ??
-      t.floor.modelUnknown
+      t.cockpit.modelUnknown
     )
   }
   return (
     <Surface
-      title={t.floor.crew.heading}
+      title={t.cockpit.crew.heading}
       icon={Users}
       action={
         <Link to="/agents" className="text-muted-foreground underline underline-offset-2">
-          {t.floor.crew.change}
+          {t.cockpit.crew.change}
         </Link>
       }
     >
@@ -51,7 +51,7 @@ export function Crew() {
               <Row key={role} lead={<RowIcon icon={ROLE_ICON[role]} />}>
                 <span className="flex items-center gap-2.5">
                   <span className="w-16 shrink-0 text-xs text-foreground/80">
-                    {t.floor.crew.roles[role]}
+                    {t.cockpit.crew.roles[role]}
                   </span>
                   <AgentIcon agent={agent} size="sm" />
                   <span className="min-w-0 truncate font-mono text-[12px] font-medium">

@@ -139,7 +139,7 @@ describe('E2BBackend', () => {
     })
     expect(calls[0]?.opts).toMatchObject({
       user: 'node',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5_000,
       background: true,
     })

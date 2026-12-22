@@ -74,7 +74,7 @@ describe('a message to a running Claude Code pass', () => {
     }
     const done = await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live,
@@ -107,7 +107,7 @@ describe('a message to a running Claude Code pass', () => {
     const { live } = attached()
     const done = await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live,
@@ -125,7 +125,7 @@ describe('a message to a running Claude Code pass', () => {
     await expect(
       claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
         prompt: 'P',
-        cwd: '/work',
+        cwd: '/engineering',
         timeoutMs: 5,
         onEvent: () => {},
         live,
@@ -143,7 +143,7 @@ describe('a message to a running Claude Code pass', () => {
     const { live, pass } = attached()
     await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live,
@@ -172,7 +172,7 @@ describe('a message to a running Codex pass', () => {
     const { live, pass } = attached()
     const running = codexHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live,
@@ -198,7 +198,7 @@ describe('a message to a running Codex pass', () => {
     const { live, pass } = attached()
     void codexHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live,

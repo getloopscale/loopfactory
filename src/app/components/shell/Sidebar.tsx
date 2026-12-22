@@ -251,7 +251,7 @@ export function Sidebar({
 }) {
   const { chats } = useChats()
   const { t } = useCopy()
-  const onFloor = useLocation().pathname.startsWith('/floor')
+  const onCockpit = useLocation().pathname.startsWith('/cockpit')
   const navigate = useNavigate()
   const onNewChat = useOnNewChat()
   const [searching, setSearching] = useState(startSearching)
@@ -265,7 +265,7 @@ export function Sidebar({
       className="flex h-full w-64 max-w-[40vw] shrink-0 flex-col border-r border-border bg-card"
     >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pl-3 pr-2">
-        <Link to="/floor" className="flex min-w-0 items-center gap-2.5">
+        <Link to="/cockpit" className="flex min-w-0 items-center gap-2.5">
           <BrandMark />
           <span className="truncate text-[15px] font-semibold tracking-tight">LoopFactory</span>
         </Link>
@@ -288,14 +288,14 @@ export function Sidebar({
               <Place id="onboarding" to="/onboarding" icon={Rocket} label={t.onboarding.title} />
             ) : null}
             <Link
-              to="/floor"
-              aria-current={onFloor ? 'page' : undefined}
-              className={`${row} ${onFloor ? HERE : ''}`}
+              to="/cockpit"
+              aria-current={onCockpit ? 'page' : undefined}
+              className={`${row} ${onCockpit ? HERE : ''}`}
             >
-              <Factory className={`size-4 shrink-0 ${onFloor ? '' : 'opacity-80'}`} />
-              <span className="truncate">{t.floor.name}</span>
+              <Factory className={`size-4 shrink-0 ${onCockpit ? '' : 'opacity-80'}`} />
+              <span className="truncate">{t.cockpit.name}</span>
             </Link>
-            <Place id="board" to="/work" icon={LayoutDashboard} label={t.places.board} />
+            <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
             <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
             <Place
               id="releaseCheck"

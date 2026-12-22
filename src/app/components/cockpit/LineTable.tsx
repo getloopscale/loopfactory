@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router'
 
 import type { TaskCard } from '../../../shared/panel'
 import { useCopy } from '../../lib/copy'
-import { LANES, laneOf, shortRepository, type FloorState } from '../../lib/floor'
+import { LANES, laneOf, shortRepository, type CockpitState } from '../../lib/cockpit'
 import { ItemId } from '../ui/ItemId'
 import { ago, money } from '../../lib/format'
 
@@ -15,7 +15,7 @@ import { DOT } from './StageTape'
 /** The columns every row and the header share, so a station is the same place on the whole page. */
 const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_27rem_17rem_5.5rem] items-center gap-x-5'
 /** The edge of the mark of a task that left the line, in the colour of who acts on it. */
-const EDGE: Record<FloorState, string> = {
+const EDGE: Record<CockpitState, string> = {
   moving: 'border-primary',
   owner: 'border-warning',
   factory: 'border-info',
@@ -23,7 +23,7 @@ const EDGE: Record<FloorState, string> = {
   delivered: 'border-success',
 }
 /** The icon of the step a run is in. Words stay in the foreground: no state colour reads as text in both modes. */
-const GLYPH: Record<FloorState, string> = {
+const GLYPH: Record<CockpitState, string> = {
   moving: 'stroke-foreground',
   owner: 'stroke-warning',
   factory: 'stroke-info',
@@ -38,7 +38,7 @@ export function LineHeader() {
     <div
       className={`${COLUMNS} sticky top-0 z-10 border-b border-border bg-background px-4 py-2 font-mono text-[11px] uppercase tracking-wider text-muted-foreground`}
     >
-      <span>{t.floor.columns.task}</span>
+      <span>{t.cockpit.columns.task}</span>
       <span className="grid grid-cols-7">
         {LANES.map((lane) => {
           const Icon = LANE_ICON[lane]
@@ -48,13 +48,13 @@ export function LineHeader() {
               className="flex flex-col items-center gap-1 normal-case tracking-normal"
             >
               <Icon aria-hidden className="size-3.5" />
-              {t.floor.lanesShort[lane]}
+              {t.cockpit.lanesShort[lane]}
             </span>
           )
         })}
       </span>
-      <span>{t.floor.columns.now}</span>
-      <span className="text-right">{t.floor.columns.cost}</span>
+      <span>{t.cockpit.columns.now}</span>
+      <span className="text-right">{t.cockpit.columns.cost}</span>
     </div>
   )
 }
@@ -64,7 +64,7 @@ export function LineHeader() {
  * run works on it the mark is the step it is in (planning, building, fixing, the checks, a review), so it
  * changes as the task goes on, and a ring beats around it.
  */
-function Track({ task, state }: { task: TaskCard; state: FloorState }) {
+function Track({ task, state }: { task: TaskCard; state: CockpitState }) {
   const { t } = useCopy()
   const lane = laneOf(task)
   const at = lane === null ? -1 : LANES.indexOf(lane)
@@ -78,7 +78,7 @@ function Track({ task, state }: { task: TaskCard; state: FloorState }) {
         <span
           className={`relative rounded-full border bg-card px-2.5 py-0.5 text-[11px] text-foreground ${EDGE[state]}`}
         >
-          {t.floor.offLine}
+          {t.cockpit.offLine}
         </span>
       </span>
     )
@@ -88,7 +88,7 @@ function Track({ task, state }: { task: TaskCard; state: FloorState }) {
   return (
     <span
       role="img"
-      aria-label={`${t.floor.lanes[lane]}, ${step ? t.board.steps[step] : t.floor.states[state]}`}
+      aria-label={`${t.cockpit.lanes[lane]}, ${step ? t.board.steps[step] : t.cockpit.states[state]}`}
       className="relative grid grid-cols-7 items-center"
     >
       <span aria-hidden className="absolute inset-x-[7.14%] top-1/2 h-px bg-border" />
@@ -142,7 +142,7 @@ export function LineRow({
   detail,
 }: {
   task: TaskCard
-  state: FloorState
+  state: CockpitState
   /** What is happening to the task, in a few words, and a second line under it. */
   now: string
   detail?: string
@@ -172,7 +172,7 @@ export function LineRow({
             <span className="block truncate font-mono text-[11px] text-muted-foreground">
               {seen?.model ? <span className="text-foreground/80">{seen.model} · </span> : null}
               {shortRepository(task.repository)} · {ago(task.updatedAt, Date.now(), t.time)}
-              {task.attempts > 1 ? ` · ${t.floor.attempts(task.attempts)}` : ''}
+              {task.attempts > 1 ? ` · ${t.cockpit.attempts(task.attempts)}` : ''}
             </span>
           </span>
         </span>
@@ -188,7 +188,7 @@ export function LineRow({
           {task.mainRed ? (
             <span className="flex items-center gap-1 text-xs text-destructive">
               <TriangleAlert aria-hidden className="size-3" />
-              {t.floor.mainRed}
+              {t.cockpit.mainRed}
             </span>
           ) : null}
         </span>
@@ -210,7 +210,7 @@ export function LineSection({
   footer,
   children,
 }: {
-  state: FloorState
+  state: CockpitState
   title: string
   lede: string
   count: number

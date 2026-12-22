@@ -9,7 +9,7 @@ import type {
   HealthReport,
   SetupReport,
 } from '../../shared/panel'
-import { AgentIcon } from '../components/floor/AgentIcon'
+import { AgentIcon } from '../components/cockpit/AgentIcon'
 import { MetricsSection } from '../components/MetricsSection'
 import { readiness } from '../components/shell/StatusBar'
 import {

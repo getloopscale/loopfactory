@@ -3,10 +3,10 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ReturnReason } from '../../../shared/panel'
-import { card } from '../../../test/floor-fixtures'
+import { card } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
 
-import { AgentLine, waitLine } from './FloorCard'
+import { AgentLine, waitLine } from './CockpitCard'
 
 afterEach(cleanup)
 
@@ -32,7 +32,7 @@ describe('waitLine', () => {
       retryAt: new Date(Date.now() + 2 * 3600_000 + 60_000).toISOString(),
     })
 
-    expect(waitLine(task, en)).toBe(`${en.floor.retry.quota} · ${en.time.runsInHours(2)}`)
+    expect(waitLine(task, en)).toBe(`${en.cockpit.retry.quota} · ${en.time.runsInHours(2)}`)
   })
 
   it('says nothing for a failure that repeats at a time nobody set yet', () => {
@@ -44,7 +44,7 @@ describe('waitLine', () => {
   it('says why work was sent back', () => {
     const task = card({ returned: { reason: 'review', at: since, note: null } })
 
-    expect(waitLine(task, en)).toBe(en.floor.returned.review)
+    expect(waitLine(task, en)).toBe(en.cockpit.returned.review)
   })
 
   it('says only that work was sent back for a reason it has no words for', () => {
@@ -52,7 +52,7 @@ describe('waitLine', () => {
       returned: { reason: 'something_new' as ReturnReason, at: since, note: null },
     })
 
-    expect(waitLine(task, en)).toBe(en.floor.returned.other)
+    expect(waitLine(task, en)).toBe(en.cockpit.returned.other)
   })
 
   it('says the place of a queued task', () => {
@@ -103,7 +103,7 @@ describe('AgentLine', () => {
   it('says the default model for an agent that reported none', () => {
     render(<AgentLine task={card({ lastAgent: { agent: 'codex', model: null } })} />)
 
-    expect(screen.getByText(en.floor.defaultModel)).toBeDefined()
+    expect(screen.getByText(en.cockpit.defaultModel)).toBeDefined()
   })
 
   it('shows the agent at work with its model and the step it is in', () => {

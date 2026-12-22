@@ -14,14 +14,14 @@ export const GROUP_OF: Record<GuideId, 'operation' | 'factory'> = {
   code: 'operation',
 }
 
-const FLOOR_VIEWS = ['attention', 'decisions', 'projects'] as const
+const COCKPIT_VIEWS = ['attention', 'decisions', 'projects'] as const
 
 /** The path from the menu to the page the owner is on, as the names the menu uses. */
 export function crumbs(pathname: string, t: Copy): string[] {
   if (pathname === '/' || pathname.startsWith('/chat/')) return [t.topBar.chat]
-  if (pathname.startsWith('/floor')) {
-    const view = FLOOR_VIEWS.find((name) => pathname.startsWith(`/floor/${name}`))
-    return [t.menu.groups.operation, t.floor.name, t.floor.views[view ?? 'line']]
+  if (pathname.startsWith('/cockpit')) {
+    const view = COCKPIT_VIEWS.find((name) => pathname.startsWith(`/cockpit/${name}`))
+    return [t.menu.groups.operation, t.cockpit.name, t.cockpit.views[view ?? 'line']]
   }
   if (pathname.startsWith('/code')) return [t.menu.groups.operation, t.places.code]
   if (pathname.startsWith('/release-check')) return [t.menu.groups.operation, t.places.releaseCheck]

@@ -608,7 +608,7 @@ describe('claudeCodeHarness model and effort', () => {
     }))
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
     const harness = claudeCodeHarness({ kind: 'subscription', secret: 't' }, options)
-    const input = { prompt: 'P', cwd: '/work', timeoutMs: 5 }
+    const input = { prompt: 'P', cwd: '/engineering', timeoutMs: 5 }
     if (resume) await harness.resume!(backend, '11111111-1111-4111-8111-111111111111', input)
     else await harness.run(backend, input)
     return sandbox.backend.commands.at(-1)!
@@ -660,7 +660,7 @@ describe('a watched Claude run', () => {
 
     const result = await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: (event) => seen.push(event),
     })
@@ -682,7 +682,7 @@ describe('a watched Claude run', () => {
       const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
       await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
         prompt: 'P',
-        cwd: '/work',
+        cwd: '/engineering',
         timeoutMs: 5,
         ...(onEvent ? { onEvent } : {}),
       })
@@ -776,7 +776,7 @@ describe('cancelling a watched Claude pass', () => {
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
     const result = await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live: { attach: (p) => (pass = p) },
@@ -791,7 +791,7 @@ describe('cancelling a watched Claude pass', () => {
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
     await claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live: { attach: (p) => (pass = p) },
@@ -817,7 +817,7 @@ describe('the inbox of a watched Claude pass', () => {
     const backend = new ClaudeStreamBackend(() => undefined, script)
     const done = claudeCodeHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
       prompt: 'first',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live: { attach: (p) => (pass = p) },

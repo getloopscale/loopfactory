@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router'
 
 import type { AssistProviderRefusal, InboxItem, InboxReport } from '../../shared/panel'
 import { StageBadge } from '../components/Badges'
-import { INBOX_ICON } from '../components/floor/icons'
+import { INBOX_ICON } from '../components/cockpit/icons'
 import { NotifyButton } from '../components/NotifyButton'
 import { TaskDetailView } from '../components/TaskDetail'
 import {
@@ -21,7 +21,7 @@ import { providerName } from '../lib/assist'
 import { useCopy } from '../lib/copy'
 import { ItemId } from '../components/ui/ItemId'
 import { ago, money } from '../lib/format'
-import { shortRepository } from '../lib/floor'
+import { shortRepository } from '../lib/cockpit'
 import { useResource } from '../lib/live'
 import { useWidth } from '../lib/media'
 

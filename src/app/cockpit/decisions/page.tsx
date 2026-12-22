@@ -4,8 +4,8 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import type { CoordinatorActionView, InboxItem } from '../../../shared/panel'
-import { FloorHeading } from '../../components/floor/FloorNav'
-import { actionIcon } from '../../components/floor/icons'
+import { CockpitHeading } from '../../components/cockpit/CockpitNav'
+import { actionIcon } from '../../components/cockpit/icons'
 import {
   Pane,
   Quiet,
@@ -17,7 +17,7 @@ import {
   type Tone,
 } from '../../components/ui/Surface'
 import { useCopy } from '../../lib/copy'
-import { ownerTasks, shortRepository } from '../../lib/floor'
+import { ownerTasks, shortRepository } from '../../lib/cockpit'
 import { ItemId } from '../../components/ui/ItemId'
 import { ago } from '../../lib/format'
 import { useResource } from '../../lib/live'
@@ -80,24 +80,24 @@ export default function FloorDecisionsPage() {
     <Workbench
       header={
         <>
-          <FloorHeading
-            title={t.floor.decisions.heading}
-            lede={t.floor.decisions.lede}
+          <CockpitHeading
+            title={t.cockpit.decisions.heading}
+            lede={t.cockpit.decisions.lede}
             waiting={ownerTasks(inbox.data?.items ?? []).size}
           />
           {feed.error ? <p className="mb-4 text-sm text-destructive">{feed.error}</p> : null}
         </>
       }
     >
-      <Pane label={t.floor.decisions.heading}>
+      <Pane label={t.cockpit.decisions.heading}>
         <Surface
           title={
-            last === undefined ? t.floor.decisions.firstVisit : t.floor.decisions.unread(unread)
+            last === undefined ? t.cockpit.decisions.firstVisit : t.cockpit.decisions.unread(unread)
           }
           icon={Zap}
           action={
             <Link to="/coordinator" className="text-muted-foreground underline underline-offset-2">
-              {t.floor.decisions.all}
+              {t.cockpit.decisions.all}
             </Link>
           }
         >
@@ -111,7 +111,7 @@ export default function FloorDecisionsPage() {
                 <Fragment key={row.id}>
                   {index === unread && unread > 0 ? (
                     <li className="border-t border-dashed border-warning bg-warning/15 px-4 py-1 font-mono text-[11px] text-foreground">
-                      {t.floor.decisions.readUntilHere}
+                      {t.cockpit.decisions.readUntilHere}
                     </li>
                   ) : null}
                   <Row

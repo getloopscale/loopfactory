@@ -518,7 +518,7 @@ describe('a watched Codex run', () => {
 
     const result = await codexHarness({ kind: 'api-key', secret: 'sk-real' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: (event) => seen.push(event),
     })
@@ -549,7 +549,7 @@ describe('cancelling a watched Codex pass', () => {
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
     const result = await codexHarness({ kind: 'api-key', secret: 'sk-real' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live: { attach: (p) => (pass = p) },
@@ -568,7 +568,7 @@ describe('cancelling a watched Codex pass', () => {
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
     const result = await codexHarness({ kind: 'api-key', secret: 'sk-real' }).run(backend, {
       prompt: 'P',
-      cwd: '/work',
+      cwd: '/engineering',
       timeoutMs: 5,
       onEvent: () => {},
       live: { attach: (p) => void p.cancel?.() },

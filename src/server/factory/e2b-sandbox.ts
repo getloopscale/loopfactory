@@ -45,7 +45,7 @@ import { E2B_SANDBOX_LIMIT, metadataFor } from './sandbox-reaper'
 const TIMED_OUT = 124
 /** The user and directory the image is built for (ops/sandbox/Dockerfile). */
 const USER = 'node'
-const WORKDIR = '/work'
+const WORKDIR = '/engineering'
 const DEFAULT_COMMAND_MS = 10 * 60_000
 /** The most files one request writes, so a large knowledge base never becomes one unbounded request. */
 export const UPLOAD_BATCH = 200

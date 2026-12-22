@@ -3,7 +3,7 @@ import { Bot, Box, type LucideIcon, MessagesSquare } from 'lucide-react'
 import type { AgentEntry } from '../../../shared/panel'
 import { GROUPS } from '../../lib/agents'
 import { useCopy } from '../../lib/copy'
-import { ROLE_ICON } from '../floor/icons'
+import { ROLE_ICON } from '../cockpit/icons'
 import { Surface, SurfaceHeading } from '../ui/Surface'
 
 const ICONS: Record<string, LucideIcon> = ROLE_ICON

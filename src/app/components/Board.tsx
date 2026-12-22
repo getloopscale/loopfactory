@@ -29,13 +29,13 @@ import {
 
 import { PriorityBadge, ReturnedBadge, StageBadge } from './Badges'
 import { CiSummary } from './Ci'
-import { AgentIcon } from './floor/AgentIcon'
+import { AgentIcon } from './cockpit/AgentIcon'
 import { ItemId } from './ui/ItemId'
 import { LANE_WIDTH, LaneSheet } from './ui/Lane'
 import { Surface, TABLE, type Tone } from './ui/Surface'
 
 /** The board's address with a task open in the side panel. */
-export const openTask = (id: number) => ({ pathname: '/work', search: `?task=${id}` })
+export const openTask = (id: number) => ({ pathname: '/engineering', search: `?task=${id}` })
 
 /**
  * Where a queued task stands, why, and what the scheduler made of its issue, in the words of the copy. The

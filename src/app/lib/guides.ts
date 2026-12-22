@@ -24,7 +24,7 @@ export type Guide = {
 
 /** The place as the agent of the guide is told it: part of the context it gets, not of what the owner reads. */
 const AGENT_PLACE: Record<GuideId, string> = {
-  board: 'Quadro',
+  board: 'Engenharia',
   plans: 'Planos',
   repositories: 'Repositórios',
   inbox: 'Caixa de entrada',
@@ -54,7 +54,7 @@ export function guideIn(id: GuideId, t: Copy): Guide {
 }
 
 const PLACES: [RegExp, GuideId][] = [
-  [/^\/(work|tasks)(\/|$)/, 'board'],
+  [/^\/(engineering|tasks)(\/|$)/, 'board'],
   [/^\/plans(\/|$)/, 'plans'],
   [/^\/repositories(\/|$)/, 'repositories'],
   [/^\/inbox(\/|$)/, 'inbox'],
@@ -84,7 +84,9 @@ export function focusOf(
   const fromPath = /^\/(tasks|plans)\/(\d+)$/.exec(pathname)
   if (fromPath) return { kind: fromPath[1] === 'tasks' ? 'task' : 'plan', id: Number(fromPath[2]) }
   const task = /^\d+$/.test(params.get('task') ?? '') ? Number(params.get('task')) : undefined
-  return task !== undefined && pathname.startsWith('/work') ? { kind: 'task', id: task } : undefined
+  return task !== undefined && pathname.startsWith('/engineering')
+    ? { kind: 'task', id: task }
+    : undefined
 }
 
 const OPEN = { task: 'a tarefa', plan: 'o plano' } as const

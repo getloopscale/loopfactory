@@ -4,22 +4,22 @@ import { useCallback, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
 import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
-import { Crew } from '../components/floor/Crew'
-import { waitLine } from '../components/floor/FloorCard'
-import { FloorHeading } from '../components/floor/FloorNav'
-import { actionIcon } from '../components/floor/icons'
-import { LineHeader, LineRow, LineSection } from '../components/floor/LineTable'
+import { Crew } from '../components/cockpit/Crew'
+import { waitLine } from '../components/cockpit/CockpitCard'
+import { CockpitHeading } from '../components/cockpit/CockpitNav'
+import { actionIcon } from '../components/cockpit/icons'
+import { LineHeader, LineRow, LineSection } from '../components/cockpit/LineTable'
 import { TaskDock } from '../components/TaskDock'
 import { TaskDetailView } from '../components/TaskDetail'
 import { useCopy } from '../lib/copy'
 import { useWidth } from '../lib/media'
-import { shortRepository, splitInbox, stateOf, type FloorState } from '../lib/floor'
+import { shortRepository, splitInbox, stateOf, type CockpitState } from '../lib/cockpit'
 import { ItemId } from '../components/ui/ItemId'
 import { ago, stepLine } from '../lib/format'
 import { useResource } from '../lib/live'
 
 /** The groups of the list, in the order the owner reads them: what needs them first, what is done last. */
-const SECTIONS: FloorState[] = ['owner', 'moving', 'factory', 'queued', 'delivered']
+const SECTIONS: CockpitState[] = ['owner', 'moving', 'factory', 'queued', 'delivered']
 const DELIVERIES = 6
 const DECISIONS = 7
 
@@ -65,7 +65,7 @@ export default function FloorPage() {
   )
   const groups = useMemo(() => {
     const waits = new Set(asked.keys())
-    const by: Record<FloorState, TaskCard[]> = {
+    const by: Record<CockpitState, TaskCard[]> = {
       owner: [],
       moving: [],
       factory: [],
@@ -84,33 +84,33 @@ export default function FloorPage() {
   }, [feed.data])
 
   /** What happens to a task now, and a second line under it, by the group it is in. */
-  function status(task: TaskCard, state: FloorState): { now: string; detail?: string } {
+  function status(task: TaskCard, state: CockpitState): { now: string; detail?: string } {
     const step = task.working
     if (state === 'owner') {
       const item = asked.get(task.id)
       return item
         ? { now: t.inbox[item.kind], detail: item.summary }
-        : { now: t.floor.states.owner }
+        : { now: t.cockpit.states.owner }
     }
     if (step?.step === 'checks')
       return { now: t.board.steps.checks, detail: step.checks.join(', ') }
     if (step) return { now: stepLine(step, t.board) }
     if (state === 'delivered')
       return {
-        now: task.release?.tag ?? task.preRelease?.tag ?? t.floor.delivered.integrated,
+        now: task.release?.tag ?? task.preRelease?.tag ?? t.cockpit.delivered.integrated,
       }
-    if (state === 'queued') return { now: waitLine(task, t) || t.floor.queuedNoPlace }
+    if (state === 'queued') return { now: waitLine(task, t) || t.cockpit.queuedNoPlace }
     const wait = waitLine(task, t)
     const reason = decided.get(task.id)?.reason
     if (state === 'factory')
-      return { now: wait || t.floor.handledNoReason, detail: wait ? reason : undefined }
-    return { now: wait || t.floor.waitsMerge }
+      return { now: wait || t.cockpit.handledNoReason, detail: wait ? reason : undefined }
+    return { now: wait || t.cockpit.waitsMerge }
   }
 
   const error = tasks.error ?? inbox.error
   const lead = pulse.data
     ? pulse.data.leadTimeP50Minutes === null
-      ? t.floor.pulse.noDelivery
+      ? t.cockpit.pulse.noDelivery
       : `${Math.round(pulse.data.leadTimeP50Minutes)} min`
     : undefined
 
@@ -124,7 +124,7 @@ export default function FloorPage() {
             : 'xl:flex xl:h-[calc(100vh-8.75rem)] xl:flex-col'
         }
       >
-        <FloorHeading title={t.floor.heading} lede={t.floor.lede} waiting={asked.size} />
+        <CockpitHeading title={t.cockpit.heading} lede={t.cockpit.lede} waiting={asked.size} />
         {error ? <p className="mb-4 text-sm text-destructive">{error}</p> : null}
 
         <div
@@ -149,17 +149,17 @@ export default function FloorPage() {
                     <LineSection
                       key={state}
                       state={state}
-                      title={t.floor.sections[state].title}
-                      lede={t.floor.sections[state].lede}
-                      empty={t.floor.sections[state].empty}
+                      title={t.cockpit.sections[state].title}
+                      lede={t.cockpit.sections[state].lede}
+                      empty={t.cockpit.sections[state].empty}
                       count={rows.length}
                       footer={
                         state === 'delivered' && rows.length > shown.length ? (
                           <Link
-                            to="/work"
+                            to="/engineering"
                             className="text-muted-foreground underline underline-offset-2"
                           >
-                            {t.floor.delivered.all(rows.length)}
+                            {t.cockpit.delivered.all(rows.length)}
                           </Link>
                         ) : undefined
                       }
@@ -179,25 +179,25 @@ export default function FloorPage() {
           <aside className={docked ? 'hidden' : 'space-y-4 xl:min-h-0 xl:overflow-y-auto'}>
             <section className="rounded-xl border border-border bg-card">
               <h2 className="border-b border-border px-4 py-2.5 text-sm font-semibold">
-                {t.floor.today}
+                {t.cockpit.today}
               </h2>
               <div className="divide-y divide-border">
                 <Figure
                   icon={ListOrdered}
-                  label={t.floor.pulse.queued}
+                  label={t.cockpit.pulse.queued}
                   value={pulse.data?.queued}
                 />
                 <Figure
                   icon={Zap}
-                  label={t.floor.pulse.lastHour}
+                  label={t.cockpit.pulse.lastHour}
                   value={pulse.data?.deliveredLastHour}
                 />
                 <Figure
                   icon={PackageCheck}
-                  label={t.floor.pulse.last24Hours}
+                  label={t.cockpit.pulse.last24Hours}
                   value={pulse.data?.deliveredLast24Hours}
                 />
-                <Figure icon={Timer} label={t.floor.pulse.leadTime} value={lead} />
+                <Figure icon={Timer} label={t.cockpit.pulse.leadTime} value={lead} />
               </div>
             </section>
 
@@ -205,12 +205,12 @@ export default function FloorPage() {
 
             <section className="rounded-xl border border-border bg-card">
               <h2 className="flex items-center border-b border-border px-4 py-2.5 text-sm font-semibold">
-                {t.floor.recent.heading}
+                {t.cockpit.recent.heading}
                 <Link
-                  to="/floor/decisions"
+                  to="/cockpit/decisions"
                   className="ml-auto text-xs font-normal text-muted-foreground underline underline-offset-2"
                 >
-                  {t.floor.recent.all}
+                  {t.cockpit.recent.all}
                 </Link>
               </h2>
               <ul className="divide-y divide-border">

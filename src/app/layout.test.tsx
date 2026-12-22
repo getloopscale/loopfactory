@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RootLayout from './layout'
-import WorkPage from './work/page'
+import WorkPage from './engineering/page'
 import { en } from './lib/copy/en'
 import { ptBR } from './lib/copy/pt-BR'
 import { announceChange } from './lib/live'
@@ -62,7 +62,7 @@ function renderAt(path: string, work: ReactElement = <p>the board</p>) {
       <Routes>
         <Route element={<RootLayout />}>
           <Route path="/" element={<p>the chat</p>} />
-          <Route path="/work" element={work} />
+          <Route path="/engineering" element={work} />
           <Route path="/tasks/:id" element={<p>a task</p>} />
           <Route path="/chat/:chatId" element={<p>a chat</p>} />
           <Route path="/login" element={<p>the login</p>} />
@@ -89,7 +89,9 @@ describe('the layout', () => {
     renderAt('/')
     await waitFor(() => expect(screen.getByText('the chat')).toBeDefined())
     expect(screen.getByRole('link', { name: t.menu.newChat })).toBeDefined()
-    expect(screen.getByRole('link', { name: t.places.board }).getAttribute('href')).toBe('/work')
+    expect(screen.getByRole('link', { name: t.places.board }).getAttribute('href')).toBe(
+      '/engineering',
+    )
     for (const [name, href] of [
       [t.places.plans, '/plans'],
       [t.places.code, '/code'],
@@ -493,7 +495,7 @@ describe('the language of the panel', () => {
       },
       'PUT /api/panel/language': { language: 'pt-BR' },
     })
-    renderAt('/work', <WorkPage />)
+    renderAt('/engineering', <WorkPage />)
     await waitFor(() => expect(screen.getByRole('region', { name: en.lanes.todo })).toBeDefined())
     const before = board(calls)
     expect(before).toBeGreaterThan(0)

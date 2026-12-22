@@ -72,7 +72,7 @@ export default function Page() {
       <TaskDetailView
         id={open}
         above={
-          <Link to="/work" className="text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/engineering" className="text-sm text-muted-foreground hover:text-foreground">
             {t.work.backToBoard}
           </Link>
         }
@@ -164,7 +164,7 @@ export default function Page() {
       {docked && open ? (
         <TaskDock
           id={open}
-          full={{ pathname: '/work', search: `?task=${open}&full=1` }}
+          full={{ pathname: '/engineering', search: `?task=${open}&full=1` }}
           onClose={close}
         />
       ) : null}
@@ -175,7 +175,7 @@ export default function Page() {
             <Sheet.Description className="sr-only">{t.work.sheetDescription}</Sheet.Description>
             {open ? (
               <Link
-                to={{ pathname: '/work', search: `?task=${open}&full=1` }}
+                to={{ pathname: '/engineering', search: `?task=${open}&full=1` }}
                 className="text-sm text-foreground underline underline-offset-2"
               >
                 {t.work.openInFull}

@@ -9,10 +9,10 @@ import type {
   MetricsReport,
   TaskCard,
 } from '../../../shared/panel'
-import { AgentIcon } from '../../components/floor/AgentIcon'
-import { FloorHeading } from '../../components/floor/FloorNav'
-import { ROLE_ICON } from '../../components/floor/icons'
-import { StatePill } from '../../components/floor/StageTape'
+import { AgentIcon } from '../../components/cockpit/AgentIcon'
+import { CockpitHeading } from '../../components/cockpit/CockpitNav'
+import { ROLE_ICON } from '../../components/cockpit/icons'
+import { StatePill } from '../../components/cockpit/StageTape'
 import {
   Pane,
   Quiet,
@@ -24,7 +24,7 @@ import {
   Workbench,
 } from '../../components/ui/Surface'
 import { useCopy } from '../../lib/copy'
-import { ownerTasks, stateOf, type FloorState } from '../../lib/floor'
+import { ownerTasks, stateOf, type CockpitState } from '../../lib/cockpit'
 import { duration, metricValue, money } from '../../lib/format'
 import { useResource } from '../../lib/live'
 
@@ -36,9 +36,9 @@ const SHOWN = [
   'handoff_share',
   'cost_per_delivery',
 ]
-const OPEN: FloorState[] = ['moving', 'owner', 'factory', 'queued']
+const OPEN: CockpitState[] = ['moving', 'owner', 'factory', 'queued']
 
-type Project = { repository: string; open: Record<FloorState, number>; metrics: MetricRow[] }
+type Project = { repository: string; open: Record<CockpitState, number>; metrics: MetricRow[] }
 
 const active = (project: Project) => OPEN.reduce((sum, state) => sum + project.open[state], 0)
 /** An average pass, in seconds under a minute: a review is often shorter than one. */
@@ -123,18 +123,18 @@ export default function FloorProjectsPage() {
       columns="grid-cols-[minmax(0,7fr)_minmax(360px,5fr)]"
       header={
         <>
-          <FloorHeading
-            title={t.floor.projects.heading}
-            lede={t.floor.projects.lede}
+          <CockpitHeading
+            title={t.cockpit.projects.heading}
+            lede={t.cockpit.projects.lede}
             waiting={ownerTasks(inbox.data?.items ?? []).size}
           />
           {error ? <p className="mb-4 text-sm text-destructive">{error}</p> : null}
         </>
       }
     >
-      <Pane label={t.floor.projects.heading}>
+      <Pane label={t.cockpit.projects.heading}>
         <Surface
-          title={t.floor.projects.heading}
+          title={t.cockpit.projects.heading}
           icon={FolderGit2}
           count={tasks.data ? projects.length : undefined}
         >
@@ -144,7 +144,7 @@ export default function FloorProjectsPage() {
                 <thead className={TABLE.head}>
                   <tr>
                     <th scope="col" className={TABLE.th}>
-                      {t.floor.projects.heading}
+                      {t.cockpit.projects.heading}
                     </th>
                     {columns.map((column) => (
                       <th key={column.name} scope="col" className={`${TABLE.th} text-right`}>
@@ -165,12 +165,12 @@ export default function FloorProjectsPage() {
                             <StatePill
                               key={state}
                               state={state}
-                              label={`${project.open[state]} ${t.floor.states[state]}`}
+                              label={`${project.open[state]} ${t.cockpit.states[state]}`}
                             />
                           ))}
                           {active(project) === 0 ? (
                             <span className="text-xs text-muted-foreground">
-                              {t.floor.projects.nothingOpen}
+                              {t.cockpit.projects.nothingOpen}
                             </span>
                           ) : null}
                         </span>
@@ -180,7 +180,7 @@ export default function FloorProjectsPage() {
                           colSpan={columns.length}
                           className={`${TABLE.td} text-right text-xs text-muted-foreground`}
                         >
-                          {t.floor.projects.noMetrics}
+                          {t.cockpit.projects.noMetrics}
                         </td>
                       ) : (
                         columns.map((column) => {
@@ -194,11 +194,11 @@ export default function FloorProjectsPage() {
                                   </span>
                                   {row.mean !== null ? (
                                     <span className="block whitespace-nowrap text-[11px] text-muted-foreground">
-                                      {t.floor.projects.usual(metricValue(row.mean, row.unit))}
+                                      {t.cockpit.projects.usual(metricValue(row.mean, row.unit))}
                                     </span>
                                   ) : null}
                                   {row.band === 'show' || row.band === 'act' ? (
-                                    <Badge variant="warning">{t.floor.projects.outOfBand}</Badge>
+                                    <Badge variant="warning">{t.cockpit.projects.outOfBand}</Badge>
                                   ) : null}
                                 </>
                               ) : null}
@@ -211,7 +211,7 @@ export default function FloorProjectsPage() {
                 </tbody>
               </table>
               {columns.length === 0 && projects.length > 0 ? (
-                <Quiet>{t.floor.projects.noMetrics}</Quiet>
+                <Quiet>{t.cockpit.projects.noMetrics}</Quiet>
               ) : null}
             </div>
           ) : (
@@ -219,11 +219,11 @@ export default function FloorProjectsPage() {
           )}
         </Surface>
       </Pane>
-      <Pane label={t.floor.projects.costByRole}>
+      <Pane label={t.cockpit.projects.costByRole}>
         <Surface
-          title={t.floor.projects.costByRole}
+          title={t.cockpit.projects.costByRole}
           icon={Coins}
-          lede={t.floor.projects.costByRoleLede}
+          lede={t.cockpit.projects.costByRoleLede}
         >
           <Rows>
             {roles.map(([name, role]) => (
@@ -232,9 +232,9 @@ export default function FloorProjectsPage() {
                 lead={<RowIcon icon={ROLE_ICON[name as keyof typeof ROLE_ICON] ?? Bot} />}
                 trail={
                   <span className="font-mono text-[11px] tabular-nums">
-                    {money(role.costUsd)} · {t.floor.projects.runs(role.runs)} ·{' '}
+                    {money(role.costUsd)} · {t.cockpit.projects.runs(role.runs)} ·{' '}
                     {passTime(role.runs ? role.ms / role.runs : 0)}
-                    {role.unpriced > 0 ? ` · ${t.floor.projects.unpriced(role.unpriced)}` : ''}
+                    {role.unpriced > 0 ? ` · ${t.cockpit.projects.unpriced(role.unpriced)}` : ''}
                   </span>
                 }
               >

@@ -42,7 +42,7 @@ describe('the crew and the model of each role', () => {
     await screen.findByText('claude-sonnet-5-5')
     expect(screen.queryByText('gpt-6.1-sol')).toBeNull()
     // Four roles use codex, which reported nothing for the reviewer, planner, security or merger.
-    expect(screen.getAllByText(en.floor.modelUnknown)).toHaveLength(4)
+    expect(screen.getAllByText(en.cockpit.modelUnknown)).toHaveLength(4)
   })
 
   it('shows the model the owner chose over the reported one', async () => {

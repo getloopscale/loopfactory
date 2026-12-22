@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CostGroup, InboxItem, MetricRow, TaskCard } from '../../../shared/panel'
-import { card, inboxItem, refusal, servePanel } from '../../../test/floor-fixtures'
+import { card, inboxItem, refusal, servePanel } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
 
 import Page from './page'
@@ -66,7 +66,7 @@ function serve({
 
 const show = () =>
   render(
-    <MemoryRouter initialEntries={['/floor/projects']}>
+    <MemoryRouter initialEntries={['/cockpit/projects']}>
       <Page />
     </MemoryRouter>,
   )
@@ -115,7 +115,7 @@ describe('the projects of the floor', () => {
     expect(row.getByText('1 the factory handles it')).toBeDefined()
     expect(row.getByText('1 queued')).toBeDefined()
     expect(row.queryByText(/delivered/)).toBeNull()
-    expect(row.queryByText(en.floor.projects.nothingOpen)).toBeNull()
+    expect(row.queryByText(en.cockpit.projects.nothingOpen)).toBeNull()
   })
 
   it('says nothing is open in a repository whose tasks were all delivered', async () => {
@@ -123,7 +123,7 @@ describe('the projects of the floor', () => {
 
     show()
 
-    expect((await project('paulo/app')).getByText(en.floor.projects.nothingOpen)).toBeDefined()
+    expect((await project('paulo/app')).getByText(en.cockpit.projects.nothingOpen)).toBeDefined()
   })
 
   it('lists the repository with more open tasks first, and equal ones by name', async () => {
@@ -161,7 +161,7 @@ describe('the projects of the floor', () => {
     show()
 
     await project('paulo/app')
-    expect(screen.getAllByText(en.floor.projects.noMetrics)).toHaveLength(1)
+    expect(screen.getAllByText(en.cockpit.projects.noMetrics)).toHaveLength(1)
     expect(screen.getAllByRole('columnheader')).toHaveLength(1)
   })
 
@@ -171,7 +171,7 @@ describe('the projects of the floor', () => {
     show()
 
     await screen.findByRole('table')
-    expect(screen.queryByText(en.floor.projects.noMetrics)).toBeNull()
+    expect(screen.queryByText(en.cockpit.projects.noMetrics)).toBeNull()
   })
 
   it('gives a column to each indicator it shows that has a point, and to no other', async () => {
@@ -188,7 +188,7 @@ describe('the projects of the floor', () => {
 
     await screen.findByRole('columnheader', { name: 'Rework rounds' })
     expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
-      en.floor.projects.heading,
+      en.cockpit.projects.heading,
       'Approved first',
       'Rework rounds',
     ])
@@ -206,7 +206,7 @@ describe('the projects of the floor', () => {
     const row = await project('paulo/app')
     expect(await row.findByText('80%')).toBeDefined()
     expect(row.getByText('usual 70%')).toBeDefined()
-    expect(row.queryByText(en.floor.projects.outOfBand)).toBeNull()
+    expect(row.queryByText(en.cockpit.projects.outOfBand)).toBeNull()
   })
 
   it('shows no usual value for an indicator with no baseline yet', async () => {
@@ -227,7 +227,7 @@ describe('the projects of the floor', () => {
       show()
 
       expect(
-        await (await project('paulo/app')).findByText(en.floor.projects.outOfBand),
+        await (await project('paulo/app')).findByText(en.cockpit.projects.outOfBand),
       ).toBeDefined()
     },
   )
@@ -263,7 +263,7 @@ describe('the projects of the floor', () => {
     show()
 
     const row = await project('paulo/new')
-    expect(await row.findByText(en.floor.projects.noMetrics)).toBeDefined()
+    expect(await row.findByText(en.cockpit.projects.noMetrics)).toBeDefined()
   })
 
   it('lists a repository that has an indicator and no task', async () => {
@@ -280,7 +280,7 @@ describe('the projects of the floor', () => {
     show()
 
     const row = await project('paulo/app')
-    expect(await row.findByText(en.floor.projects.noMetrics)).toBeDefined()
+    expect(await row.findByText(en.cockpit.projects.noMetrics)).toBeDefined()
     expect(screen.queryByText('50%')).toBeNull()
     expect(screen.getAllByRole('rowheader')).toHaveLength(1)
   })

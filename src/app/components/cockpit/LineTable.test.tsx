@@ -4,9 +4,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { TaskCard } from '../../../shared/panel'
-import { card } from '../../../test/floor-fixtures'
+import { card } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
-import type { FloorState } from '../../lib/floor'
+import type { CockpitState } from '../../lib/cockpit'
 
 import { LineRow } from './LineTable'
 
@@ -20,8 +20,8 @@ function row(
     state = 'moving',
     now = 'building',
     detail,
-    at = '/floor',
-  }: { state?: FloorState; now?: string; detail?: string; at?: string } = {},
+    at = '/cockpit',
+  }: { state?: CockpitState; now?: string; detail?: string; at?: string } = {},
 ) {
   render(
     <MemoryRouter initialEntries={[at]}>
@@ -37,18 +37,18 @@ describe('a row of the line', () => {
   it('links to its task beside the line', () => {
     const link = row(card({ id: 7 }))
 
-    expect(link.getAttribute('href')).toBe('/floor?task=7')
+    expect(link.getAttribute('href')).toBe('/cockpit?task=7')
     expect(link.getAttribute('aria-current')).toBeNull()
   })
 
   it('is marked as the current one while its task is open', () => {
-    const link = row(card({ id: 7 }), { at: '/floor?task=7' })
+    const link = row(card({ id: 7 }), { at: '/cockpit?task=7' })
 
     expect(link.getAttribute('aria-current')).toBe('true')
   })
 
   it('is not marked while another task is open', () => {
-    const link = row(card({ id: 7 }), { at: '/floor?task=8' })
+    const link = row(card({ id: 7 }), { at: '/cockpit?task=8' })
 
     expect(link.getAttribute('aria-current')).toBeNull()
   })
@@ -114,7 +114,7 @@ describe('a row of the line', () => {
   it('says a task that left the line is off it', () => {
     row(card({ stage: 'failed' }), { state: 'factory' })
 
-    expect(screen.getByText(en.floor.offLine)).toBeDefined()
+    expect(screen.getByText(en.cockpit.offLine)).toBeDefined()
   })
 
   it('counts the attempts past the first', () => {
@@ -139,13 +139,13 @@ describe('a row of the line', () => {
   it('warns that the default branch went red after the release', () => {
     row(card({ stage: 'released', mainRed: true }), { state: 'delivered' })
 
-    expect(screen.getByText(en.floor.mainRed)).toBeDefined()
+    expect(screen.getByText(en.cockpit.mainRed)).toBeDefined()
   })
 
   it('does not warn about a default branch that is fine', () => {
     row(card({ stage: 'released' }), { state: 'delivered' })
 
-    expect(screen.queryByText(en.floor.mainRed)).toBeNull()
+    expect(screen.queryByText(en.cockpit.mainRed)).toBeNull()
   })
 
   it('shows what the task cost', () => {

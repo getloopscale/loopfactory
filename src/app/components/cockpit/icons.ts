@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 
 import type { AgentRole, AgentStep, InboxItem } from '../../../shared/panel'
-import type { Lane } from '../../lib/floor'
+import type { Lane } from '../../lib/cockpit'
 
 /** The picture of each station of the line. */
 export const LANE_ICON: Record<Lane, LucideIcon> = {

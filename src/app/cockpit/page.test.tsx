@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
-import { card, decision, inboxItem, refusal, servePanel } from '../../test/floor-fixtures'
+import { card, decision, inboxItem, refusal, servePanel } from '../../test/cockpit-fixtures'
 import { en } from '../lib/copy/en'
 import { WidthContext, type WidthClass } from '../lib/media'
 
@@ -43,7 +43,7 @@ function serve({
   })
 }
 
-function show(at = '/floor', width: WidthClass = 'expanded') {
+function show(at = '/cockpit', width: WidthClass = 'expanded') {
   render(
     <MemoryRouter initialEntries={[at]}>
       <WidthContext.Provider value={width}>
@@ -54,9 +54,9 @@ function show(at = '/floor', width: WidthClass = 'expanded') {
 }
 
 /** The group of rows under a heading, once the tasks arrived. */
-async function section(state: keyof typeof en.floor.sections) {
+async function section(state: keyof typeof en.cockpit.sections) {
   await waitFor(() => expect(screen.queryByText(en.layout.loading)).toBeNull())
-  return within(screen.getByRole('region', { name: en.floor.sections[state].title }))
+  return within(screen.getByRole('region', { name: en.cockpit.sections[state].title }))
 }
 
 describe('the floor', () => {
@@ -74,9 +74,11 @@ describe('the floor', () => {
 
     show()
 
-    expect((await section('owner')).getByText(en.floor.sections.owner.empty)).toBeDefined()
-    expect((await section('queued')).getByText(en.floor.sections.queued.empty)).toBeDefined()
-    expect((await section('delivered')).getByText(en.floor.sections.delivered.empty)).toBeDefined()
+    expect((await section('owner')).getByText(en.cockpit.sections.owner.empty)).toBeDefined()
+    expect((await section('queued')).getByText(en.cockpit.sections.queued.empty)).toBeDefined()
+    expect(
+      (await section('delivered')).getByText(en.cockpit.sections.delivered.empty),
+    ).toBeDefined()
   })
 
   it('shows the error of a read that failed', async () => {
@@ -129,7 +131,7 @@ describe('the floor', () => {
 
     show()
 
-    expect((await section('moving')).getByText(en.floor.waitsMerge)).toBeDefined()
+    expect((await section('moving')).getByText(en.cockpit.waitsMerge)).toBeDefined()
   })
 
   it('says what holds a task on the line when something does', async () => {
@@ -151,7 +153,7 @@ describe('the floor', () => {
     show()
 
     const factory = await section('factory')
-    expect(factory.getByText(en.floor.handledNoReason)).toBeDefined()
+    expect(factory.getByText(en.cockpit.handledNoReason)).toBeDefined()
     expect(factory.queryByText('Escalated before')).toBeNull()
   })
 
@@ -172,7 +174,7 @@ describe('the floor', () => {
     show()
 
     const factory = await section('factory')
-    expect(factory.getByText(en.floor.waitingOnBase('workspace', 1))).toBeDefined()
+    expect(factory.getByText(en.cockpit.waitingOnBase('workspace', 1))).toBeDefined()
     expect(await factory.findByText('The base is red')).toBeDefined()
     expect(factory.queryByText('An older reason')).toBeNull()
   })
@@ -189,7 +191,7 @@ describe('the floor', () => {
 
     const queued = await section('queued')
     expect(queued.getByText('Place 3 in the queue')).toBeDefined()
-    expect(queued.getByText(en.floor.queuedNoPlace)).toBeDefined()
+    expect(queued.getByText(en.cockpit.queuedNoPlace)).toBeDefined()
   })
 
   it('names the release of delivered work, else its pre-release, else says integrated', async () => {
@@ -207,7 +209,7 @@ describe('the floor', () => {
     const delivered = await section('delivered')
     expect(delivered.getByText('v1.2.0')).toBeDefined()
     expect(delivered.getByText('v1.3.0-rc.1')).toBeDefined()
-    expect(delivered.getByText(en.floor.delivered.integrated)).toBeDefined()
+    expect(delivered.getByText(en.cockpit.delivered.integrated)).toBeDefined()
   })
 
   it('lists the rows of a group with the most recently touched first', async () => {
@@ -238,8 +240,8 @@ describe('the floor', () => {
 
     const delivered = await section('delivered')
     expect(delivered.getAllByRole('listitem')).toHaveLength(6)
-    const all = delivered.getByRole('link', { name: en.floor.delivered.all(7) })
-    expect(all.getAttribute('href')).toBe('/work')
+    const all = delivered.getByRole('link', { name: en.cockpit.delivered.all(7) })
+    expect(all.getAttribute('href')).toBe('/engineering')
   })
 
   it('offers no link to the board when every delivery is shown', async () => {
@@ -257,7 +259,7 @@ describe('the floor', () => {
     show()
 
     const tab = await screen.findByRole('link', { name: /^Attention\s*1$/ })
-    expect(tab.getAttribute('href')).toBe('/floor/attention')
+    expect(tab.getAttribute('href')).toBe('/cockpit/attention')
   })
 
   it("shows the day's numbers, with the median lead time in whole minutes", async () => {
@@ -274,7 +276,7 @@ describe('the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.pulse.noDelivery)).toBeDefined()
+    expect(await screen.findByText(en.cockpit.pulse.noDelivery)).toBeDefined()
   })
 
   it("lists the coordinator's latest decisions with what became of each", async () => {
@@ -290,7 +292,7 @@ describe('the floor', () => {
     show()
 
     const one = (await screen.findByText('send_back · Applied')).closest('a')
-    expect(one?.getAttribute('href')).toBe('/floor?task=11')
+    expect(one?.getAttribute('href')).toBe('/cockpit?task=11')
     expect(one?.querySelector('[data-item-id]')?.textContent).toBe('#7')
     expect(one?.textContent).toContain('#7 app One')
     expect(screen.getByText('escalate · Escalated')).toBeDefined()
@@ -313,7 +315,7 @@ describe('the floor', () => {
 
   it('docks an open task beside the line on a wide screen, and closes it', async () => {
     serve({ tasks: [card({ id: 5 })] })
-    show('/floor?task=5')
+    show('/cockpit?task=5')
     expect(screen.getByRole('complementary', { name: en.work.sheetTitle })).toBeDefined()
     expect(screen.queryByRole('dialog')).toBeNull()
 
@@ -326,7 +328,7 @@ describe('the floor', () => {
 
   it('opens a task over the line on a narrow screen, and closes it', async () => {
     serve({ tasks: [card({ id: 5 })] })
-    show('/floor?task=5', 'compact')
+    show('/cockpit?task=5', 'compact')
     const sheet = await screen.findByRole('dialog')
     const full = within(sheet).getByRole('link', { name: en.work.openInFull })
     expect(full.getAttribute('href')).toBe('/tasks/5')
@@ -339,7 +341,7 @@ describe('the floor', () => {
   it('opens no task when the address names none', async () => {
     serve()
 
-    show('/floor', 'compact')
+    show('/cockpit', 'compact')
 
     await section('owner')
     expect(screen.queryByRole('dialog')).toBeNull()

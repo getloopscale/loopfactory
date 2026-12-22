@@ -8,11 +8,11 @@ import { STEP_ICON } from './icons'
 /** What is happening to a task that no agent works on right now, in one line; empty when nothing is. */
 export function waitLine(task: TaskCard, t: ReturnType<typeof useCopy>['t']): string {
   if (task.waitingOnBase)
-    return t.floor.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
+    return t.cockpit.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
   if (task.retryable && task.retryAt)
-    return `${t.floor.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
-  if (task.returned) return t.floor.returned[task.returned.reason] ?? t.floor.returned.other
-  if (task.queue?.position) return t.floor.place(task.queue.position)
+    return `${t.cockpit.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
+  if (task.returned) return t.cockpit.returned[task.returned.reason] ?? t.cockpit.returned.other
+  if (task.queue?.position) return t.cockpit.place(task.queue.position)
   return ''
 }
 
@@ -43,7 +43,7 @@ export function AgentLine({ task }: { task: TaskCard }) {
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5">
           <span className="truncate font-mono text-[11px] font-medium text-foreground">
-            {seen.model ?? t.floor.defaultModel}
+            {seen.model ?? t.cockpit.defaultModel}
           </span>
         </span>
         {Step && step ? (

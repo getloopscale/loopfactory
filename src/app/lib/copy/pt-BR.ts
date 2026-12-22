@@ -89,7 +89,7 @@ export const ptBR: Copy = {
     history: 'Histórico',
     releaseCheck: 'Verificação de release',
     selfImprovement: 'Automelhoria',
-    board: 'Quadro',
+    board: 'Engenharia',
     plans: 'Planos',
     repositories: 'Repositórios',
     inbox: 'Caixa de entrada',
@@ -98,9 +98,9 @@ export const ptBR: Copy = {
     setup: 'Configuração',
     code: 'Modo Código',
   },
-  floor: {
-    name: 'Chão de fábrica',
-    heading: 'Chão de fábrica',
+  cockpit: {
+    name: 'Cockpit',
+    heading: 'Cockpit',
     lede: 'Uma linha por task. A coluna mostra em que estação ela está, e o grupo diz quem age a seguir.',
     views: { line: 'A linha', attention: 'Atenção', decisions: 'Decisões', projects: 'Projetos' },
     lanes: {
@@ -339,7 +339,7 @@ export const ptBR: Copy = {
     board: 'Quadro',
     list: 'Lista',
     viewGroup: 'Visão',
-    backToBoard: '← Quadro',
+    backToBoard: '← Engenharia',
     opened: 'Abriu a',
     issue: (n: number) => `issue #${n}`,
     startedNote: '. A fábrica começa a trabalhar nela em instantes.',
@@ -1673,7 +1673,7 @@ export const ptBR: Copy = {
   },
   guides: {
     names: {
-      board: 'Guia do Quadro',
+      board: 'Guia da Engenharia',
       plans: 'Guia de Planos',
       repositories: 'Guia de Repositórios',
       inbox: 'Guia da Caixa de entrada',

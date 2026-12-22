@@ -16,7 +16,7 @@ export type Lane = (typeof LANES)[number]
  * Who moves a task next: the factory on its normal path (`moving`), the owner (`owner`), the factory handling
  * an exception by itself (`factory`), nobody yet (`queued`), or nobody any more (`delivered`).
  */
-export type FloorState = 'moving' | 'owner' | 'factory' | 'queued' | 'delivered'
+export type CockpitState = 'moving' | 'owner' | 'factory' | 'queued' | 'delivered'
 
 /** The station a task is at, or null for one that left the line: it waits for an answer, was handed over or failed. */
 export function laneOf(task: TaskCard): Lane | null {
@@ -68,7 +68,7 @@ export const ownerTasks = (items: InboxItem[]): Set<number> =>
   new Set(splitInbox(items).decide.map((item) => item.task.id))
 
 /** `waitsForOwner` holds the tasks only the owner can move (`ownerTasks`). */
-export function stateOf(task: TaskCard, waitsForOwner: ReadonlySet<number>): FloorState {
+export function stateOf(task: TaskCard, waitsForOwner: ReadonlySet<number>): CockpitState {
   if (waitsForOwner.has(task.id)) return 'owner'
   const lane = laneOf(task)
   // Work that was sent back and is being reworked right now is moving again.

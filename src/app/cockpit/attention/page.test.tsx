@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CoordinatorActionView, InboxItem, TaskCard } from '../../../shared/panel'
-import { card, decision, inboxItem, refusal, servePanel } from '../../../test/floor-fixtures'
+import { card, decision, inboxItem, refusal, servePanel } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
 
 import Page from './page'
@@ -32,7 +32,7 @@ function serve({
 
 const show = () =>
   render(
-    <MemoryRouter initialEntries={['/floor/attention']}>
+    <MemoryRouter initialEntries={['/cockpit/attention']}>
       <Page />
     </MemoryRouter>,
   )
@@ -47,7 +47,7 @@ describe('the attention view of the floor', () => {
 
     show()
 
-    expect(heading()).toBe(en.floor.views.attention)
+    expect(heading()).toBe(en.cockpit.views.attention)
     expect(screen.getAllByText(en.layout.loading)).toHaveLength(2)
   })
 
@@ -64,9 +64,9 @@ describe('the attention view of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.attention.noneDetail)).toBeDefined()
+    expect(await screen.findByText(en.cockpit.attention.noneDetail)).toBeDefined()
     expect(heading()).toBe('Nothing waits for you')
-    expect(await screen.findByText(en.floor.attention.factoryNone)).toBeDefined()
+    expect(await screen.findByText(en.cockpit.attention.factoryNone)).toBeDefined()
     expect(screen.queryByText(/Release alerts/)).toBeNull()
   })
 
@@ -98,9 +98,9 @@ describe('the attention view of the floor', () => {
     expect(screen.getByText(en.coordinator.escalatedBy('no way on'))).toBeDefined()
     expect(screen.getByText('$1.25')).toBeDefined()
     expect(screen.getByText('gpt-9')).toBeDefined()
-    const open = screen.getByRole('link', { name: en.floor.attention.open.handoff })
+    const open = screen.getByRole('link', { name: en.cockpit.attention.open.handoff })
     expect(open.getAttribute('href')).toBe('/tasks/4')
-    const pull = screen.getByRole('link', { name: en.floor.attention.pullRequest })
+    const pull = screen.getByRole('link', { name: en.cockpit.attention.pullRequest })
     expect(pull.getAttribute('href')).toBe('https://example.test/pull/9')
   })
 
@@ -130,8 +130,8 @@ describe('the attention view of the floor', () => {
     show()
 
     expect(await screen.findByText('Which one?')).toBeDefined()
-    expect(screen.getByRole('link', { name: en.floor.attention.open.question })).toBeDefined()
-    expect(screen.queryByRole('link', { name: en.floor.attention.pullRequest })).toBeNull()
+    expect(screen.getByRole('link', { name: en.cockpit.attention.open.question })).toBeDefined()
+    expect(screen.queryByRole('link', { name: en.cockpit.attention.pullRequest })).toBeNull()
     expect(screen.queryByText(/The coordinator escalated it/)).toBeNull()
   })
 
@@ -141,8 +141,8 @@ describe('the attention view of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.attention.factoryNone)).toBeDefined()
-    expect(screen.getAllByText(en.floor.attention.factory(0)).length).toBeGreaterThan(0)
+    expect(await screen.findByText(en.cockpit.attention.factoryNone)).toBeDefined()
+    expect(screen.getAllByText(en.cockpit.attention.factory(0)).length).toBeGreaterThan(0)
   })
 
   it('shows the release alerts by repository, with the latest one and how many', async () => {
@@ -159,13 +159,13 @@ describe('the attention view of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.attention.alerts(4))).toBeDefined()
+    expect(await screen.findByText(en.cockpit.attention.alerts(4))).toBeDefined()
     const app = within(screen.getByText('v1.2.0 went red').closest('a')!)
     expect(app.getByText('app')).toBeDefined()
-    expect(app.getByText(en.floor.attention.releases(3))).toBeDefined()
+    expect(app.getByText(en.cockpit.attention.releases(3))).toBeDefined()
     expect(screen.getByText('v1.2.0 went red').closest('a')?.getAttribute('href')).toBe('/tasks/2')
     const site = within(screen.getByText('v0.3.0 went red').closest('a')!)
-    expect(site.getByText(en.floor.attention.releases(1))).toBeDefined()
+    expect(site.getByText(en.cockpit.attention.releases(1))).toBeDefined()
     expect(screen.queryByText('v1.0.0 went red')).toBeNull()
     expect(heading()).toBe('Nothing waits for you')
   })
@@ -183,9 +183,9 @@ describe('the attention view of the floor', () => {
     show()
 
     const row = await handled('Out of quota')
-    expect(row.getByText(`${en.floor.retry.quota} · ${en.time.runsInHours(2)}`)).toBeDefined()
+    expect(row.getByText(`${en.cockpit.retry.quota} · ${en.time.runsInHours(2)}`)).toBeDefined()
     await waitFor(() => expect(heading()).toBe('Nothing waits for you'))
-    expect(screen.getAllByText(en.floor.attention.factory(1)).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(en.cockpit.attention.factory(1)).length).toBeGreaterThan(0)
   })
 
   it('says which branch a task held by a red base waits for', async () => {
@@ -206,7 +206,7 @@ describe('the attention view of the floor', () => {
     show()
 
     const row = await handled('Held one')
-    expect(row.getByText(en.floor.waitingOnBase('workspace', 2))).toBeDefined()
+    expect(row.getByText(en.cockpit.waitingOnBase('workspace', 2))).toBeDefined()
   })
 
   it('says why work was sent back', async () => {
@@ -223,7 +223,7 @@ describe('the attention view of the floor', () => {
     show()
 
     const row = await handled('Returned one')
-    expect(row.getByText(en.floor.returned.base_conflict)).toBeDefined()
+    expect(row.getByText(en.cockpit.returned.base_conflict)).toBeDefined()
   })
 
   it("gives the coordinator's latest applied decision as the reason, and names its action", async () => {
@@ -253,7 +253,7 @@ describe('the attention view of the floor', () => {
     show()
 
     const row = await handled('Failed one')
-    expect(row.getByText(en.floor.handledNoReason)).toBeDefined()
+    expect(row.getByText(en.cockpit.handledNoReason)).toBeDefined()
     expect(row.queryByText(/send_back/)).toBeNull()
   })
 

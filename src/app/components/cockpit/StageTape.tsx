@@ -1,7 +1,7 @@
-import { LANES, type FloorState, type Lane } from '../../lib/floor'
+import { LANES, type CockpitState, type Lane } from '../../lib/cockpit'
 
 /** The colour of each state, as a fill. */
-export const DOT: Record<FloorState, string> = {
+export const DOT: Record<CockpitState, string> = {
   moving: 'bg-primary',
   owner: 'bg-warning',
   factory: 'bg-info',
@@ -20,7 +20,7 @@ export function StageTape({
   label,
 }: {
   lane: Lane | null
-  state: FloorState
+  state: CockpitState
   label: string
 }) {
   const at = lane === null ? -1 : LANES.indexOf(lane)
@@ -45,7 +45,7 @@ export function StageTape({
 }
 
 /** The dot and the word for who moves a task next. */
-export function StatePill({ state, label }: { state: FloorState; label: string }) {
+export function StatePill({ state, label }: { state: CockpitState; label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground/80">
       <span aria-hidden className={`size-1.5 rounded-full ${DOT[state]}`} />

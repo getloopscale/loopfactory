@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CoordinatorActionView, InboxItem } from '../../../shared/panel'
-import { card, decision, inboxItem, refusal, servePanel } from '../../../test/floor-fixtures'
+import { card, decision, inboxItem, refusal, servePanel } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
 
 import Page from './page'
@@ -29,7 +29,7 @@ const visitedAt = (iso: string) => window.localStorage.setItem(SEEN_KEY, String(
 
 const show = () =>
   render(
-    <MemoryRouter initialEntries={['/floor/decisions']}>
+    <MemoryRouter initialEntries={['/cockpit/decisions']}>
       <Page />
     </MemoryRouter>,
   )
@@ -99,7 +99,7 @@ describe('the decisions of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.decisions.firstVisit)).toBeDefined()
+    expect(await screen.findByText(en.cockpit.decisions.firstVisit)).toBeDefined()
     expect(rows()).toEqual(['Newest', 'Middle', 'Oldest'])
   })
 
@@ -109,7 +109,7 @@ describe('the decisions of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.decisions.unread(1))).toBeDefined()
+    expect(await screen.findByText(en.cockpit.decisions.unread(1))).toBeDefined()
     expect(rows()).toEqual(['Newest', 'you had read up to here', 'Middle', 'Oldest'])
   })
 
@@ -130,7 +130,7 @@ describe('the decisions of the floor', () => {
 
     show()
 
-    expect(await screen.findByText(en.floor.decisions.unread(3))).toBeDefined()
+    expect(await screen.findByText(en.cockpit.decisions.unread(3))).toBeDefined()
     expect(rows()).toEqual(['Newest', 'Middle', 'Oldest'])
   })
 
@@ -148,7 +148,7 @@ describe('the decisions of the floor', () => {
 
     show()
 
-    const all = screen.getByRole('link', { name: en.floor.decisions.all })
+    const all = screen.getByRole('link', { name: en.cockpit.decisions.all })
     expect(all.getAttribute('href')).toBe('/coordinator')
   })
 

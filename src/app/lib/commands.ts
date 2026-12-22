@@ -5,8 +5,8 @@ import type { Copy } from './copy/en'
 /** The key that follows `G` to go to each place, as a person reads a keyboard: `G` then `I` is the inbox. */
 export const GO_KEYS: Record<string, string> = {
   i: '/inbox',
-  f: '/floor',
-  b: '/work',
+  k: '/cockpit',
+  e: '/engineering',
   p: '/plans',
   r: '/repositories',
   a: '/agents',
@@ -76,8 +76,8 @@ export function commands(a: {
   }
   return [
     place('/inbox', t.places.inbox),
-    place('/floor', t.floor.name),
-    place('/work', t.places.board),
+    place('/cockpit', t.cockpit.name),
+    place('/engineering', t.places.board),
     place('/plans', t.places.plans),
     place('/release-check', t.places.releaseCheck),
     place('/self-improvement', t.places.selfImprovement),

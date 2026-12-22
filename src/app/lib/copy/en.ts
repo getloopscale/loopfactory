@@ -12,7 +12,7 @@ export const en = {
     history: 'History',
     releaseCheck: 'Release check',
     selfImprovement: 'Self-improvement',
-    board: 'Board',
+    board: 'Engineering',
     plans: 'Plans',
     repositories: 'Repositories',
     inbox: 'Inbox',
@@ -21,9 +21,9 @@ export const en = {
     setup: 'Setup',
     code: 'Code Mode',
   },
-  floor: {
-    name: 'Floor',
-    heading: 'Factory floor',
+  cockpit: {
+    name: 'Cockpit',
+    heading: 'Cockpit',
     lede: 'One row per task. The column shows the station it is at, and the group says who acts next.',
     views: {
       line: 'The line',
@@ -267,7 +267,7 @@ export const en = {
     board: 'Board',
     list: 'List',
     viewGroup: 'View',
-    backToBoard: '← Board',
+    backToBoard: '← Engineering',
     opened: 'Opened',
     issue: (n: number) => `issue #${n}`,
     startedNote: '. The factory picks it up in a moment.',
@@ -1371,7 +1371,7 @@ export const en = {
   },
   guides: {
     names: {
-      board: 'Guide of the Board',
+      board: 'Guide of Engineering',
       plans: 'Guide of Plans',
       repositories: 'Guide of Repositories',
       inbox: 'Guide of the Inbox',

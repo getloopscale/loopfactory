@@ -5,7 +5,7 @@ import { Link, useSearchParams } from 'react-router'
 
 import type { RepositoriesView, RepositoryView } from '../../shared/panel'
 import { Assist } from '../components/Assist'
-import { AgentIcon } from '../components/floor/AgentIcon'
+import { AgentIcon } from '../components/cockpit/AgentIcon'
 import { RecipeCard } from '../components/RecipeCard'
 import { ProveChecks, RepositoryDoctor } from '../components/RepositoryDoctor'
 import { ReviewPatterns } from '../components/ReviewPatterns'

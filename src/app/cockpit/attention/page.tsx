@@ -4,10 +4,10 @@ import { useMemo } from 'react'
 import { Link } from 'react-router'
 
 import type { CoordinatorActionView, InboxItem, TaskCard } from '../../../shared/panel'
-import { AgentLine } from '../../components/floor/FloorCard'
-import { FloorHeading } from '../../components/floor/FloorNav'
-import { actionIcon, INBOX_ICON } from '../../components/floor/icons'
-import { StageTape } from '../../components/floor/StageTape'
+import { AgentLine } from '../../components/cockpit/CockpitCard'
+import { CockpitHeading } from '../../components/cockpit/CockpitNav'
+import { actionIcon, INBOX_ICON } from '../../components/cockpit/icons'
+import { StageTape } from '../../components/cockpit/StageTape'
 import {
   Pane,
   Quiet,
@@ -19,7 +19,7 @@ import {
   Workbench,
 } from '../../components/ui/Surface'
 import { useCopy } from '../../lib/copy'
-import { laneOf, shortRepository, splitInbox, stateOf } from '../../lib/floor'
+import { laneOf, shortRepository, splitInbox, stateOf } from '../../lib/cockpit'
 import { ItemId } from '../../components/ui/ItemId'
 import { ago, money, runsAgain } from '../../lib/format'
 import { useResource } from '../../lib/live'
@@ -76,11 +76,11 @@ export default function FloorAttentionPage() {
 
   const why = (task: TaskCard) => {
     if (task.waitingOnBase)
-      return t.floor.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
+      return t.cockpit.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
     if (task.retryable && task.retryAt)
-      return `${t.floor.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
-    if (task.returned) return t.floor.returned[task.returned.reason]
-    return lastAction.get(task.id)?.reason ?? t.floor.handledNoReason
+      return `${t.cockpit.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
+    if (task.returned) return t.cockpit.returned[task.returned.reason]
+    return lastAction.get(task.id)?.reason ?? t.cockpit.handledNoReason
   }
 
   return (
@@ -88,18 +88,20 @@ export default function FloorAttentionPage() {
       columns="grid-cols-[minmax(0,7fr)_minmax(360px,5fr)]"
       header={
         <>
-          <FloorHeading
-            title={inbox.data ? t.floor.attention.heading(items.length) : t.floor.views.attention}
-            lede={t.floor.attention.lede}
+          <CockpitHeading
+            title={
+              inbox.data ? t.cockpit.attention.heading(items.length) : t.cockpit.views.attention
+            }
+            lede={t.cockpit.attention.lede}
             waiting={items.length}
           />
           {inbox.error ? <p className="mb-4 text-sm text-destructive">{inbox.error}</p> : null}
         </>
       }
     >
-      <Pane label={t.floor.attention.owner}>
+      <Pane label={t.cockpit.attention.owner}>
         <Surface
-          title={t.floor.attention.owner}
+          title={t.cockpit.attention.owner}
           icon={UserRound}
           tone="warning"
           count={inbox.data ? items.length : undefined}
@@ -108,8 +110,8 @@ export default function FloorAttentionPage() {
             <Quiet>{t.layout.loading}</Quiet>
           ) : items.length === 0 ? (
             <Quiet>
-              <span className="font-medium text-foreground">{t.floor.attention.none}</span>{' '}
-              {t.floor.attention.noneDetail}
+              <span className="font-medium text-foreground">{t.cockpit.attention.none}</span>{' '}
+              {t.cockpit.attention.noneDetail}
             </Quiet>
           ) : (
             <Rows>
@@ -142,7 +144,11 @@ export default function FloorAttentionPage() {
                   trail={
                     <>
                       <span className="w-28">
-                        <StageTape lane={laneOf(task)} state="owner" label={t.floor.states.owner} />
+                        <StageTape
+                          lane={laneOf(task)}
+                          state="owner"
+                          label={t.cockpit.states.owner}
+                        />
                       </span>
                       <span className="w-14 text-right font-mono tabular-nums">
                         {money(task.costUsd)}
@@ -155,7 +161,7 @@ export default function FloorAttentionPage() {
                         to={`/tasks/${task.id}`}
                         className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground"
                       >
-                        {t.floor.attention.open[kind]}
+                        {t.cockpit.attention.open[kind]}
                       </Link>
                       {task.pullRequestUrl ? (
                         <a
@@ -164,7 +170,7 @@ export default function FloorAttentionPage() {
                           rel="noreferrer"
                           className="text-sm text-muted-foreground underline underline-offset-2"
                         >
-                          {t.floor.attention.pullRequest}
+                          {t.cockpit.attention.pullRequest}
                         </a>
                       ) : null}
                       <AgentLine task={task} />
@@ -176,14 +182,14 @@ export default function FloorAttentionPage() {
           )}
         </Surface>
       </Pane>
-      <Pane label={t.floor.attention.factory(handled.length)}>
+      <Pane label={t.cockpit.attention.factory(handled.length)}>
         {alerts.length > 0 ? (
           <Surface
-            title={t.floor.attention.alerts(split.alerts.length)}
+            title={t.cockpit.attention.alerts(split.alerts.length)}
             icon={Siren}
             tone="destructive"
           >
-            <Note>{t.floor.attention.alertsLede}</Note>
+            <Note>{t.cockpit.attention.alertsLede}</Note>
             <Rows>
               {alerts.map(([repository, { count, latest }]) => (
                 <Row
@@ -193,19 +199,19 @@ export default function FloorAttentionPage() {
                   title={shortRepository(repository)}
                   meta={ago(latest.at, Date.now(), t.time)}
                   detail={<span className="line-clamp-3">{latest.summary}</span>}
-                  trail={<Badge variant="destructive">{t.floor.attention.releases(count)}</Badge>}
+                  trail={<Badge variant="destructive">{t.cockpit.attention.releases(count)}</Badge>}
                 />
               ))}
             </Rows>
           </Surface>
         ) : null}
 
-        <Surface title={t.floor.attention.factory(handled.length)} icon={Wrench} tone="info">
-          <Note>{t.floor.attention.factoryLede}</Note>
+        <Surface title={t.cockpit.attention.factory(handled.length)} icon={Wrench} tone="info">
+          <Note>{t.cockpit.attention.factoryLede}</Note>
           {!tasks.data ? (
             <Quiet>{t.layout.loading}</Quiet>
           ) : handled.length === 0 ? (
-            <Quiet>{t.floor.attention.factoryNone}</Quiet>
+            <Quiet>{t.cockpit.attention.factoryNone}</Quiet>
           ) : (
             <Rows>
               {handled.map((task) => {
@@ -231,7 +237,7 @@ export default function FloorAttentionPage() {
                         <StageTape
                           lane={laneOf(task)}
                           state="factory"
-                          label={t.floor.states.factory}
+                          label={t.cockpit.states.factory}
                         />
                       </span>
                     }

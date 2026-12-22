@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Stage } from '../../shared/panel'
-import { card, inboxItem } from '../../test/floor-fixtures'
+import { card, inboxItem } from '../../test/cockpit-fixtures'
 
-import { byLane, laneOf, ownerTasks, shortRepository, splitInbox, stateOf } from './floor'
+import { byLane, laneOf, ownerTasks, shortRepository, splitInbox, stateOf } from './cockpit'
 
 describe('laneOf', () => {
   it.each<[Stage, string]>([
