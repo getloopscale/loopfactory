@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GET as list } from '../routes/panel/push'
 import { GET as key } from '../routes/panel/push/key'
 import { POST as subscribe } from '../routes/panel/push/subscribe'
+import { POST as ownerStatus } from '../routes/panel/push/status'
 import { POST as test } from '../routes/panel/push/test'
 import { POST as unsubscribe } from '../routes/panel/push/unsubscribe'
 import { GET as boardKey, pushPerson } from '../routes/requests/push'
@@ -29,6 +30,7 @@ describe('the push routes', () => {
     ['subscribe', subscribe],
     ['unsubscribe', unsubscribe],
     ['test', test],
+    ['status', ownerStatus],
   ])('%s is for the owner only', async (_name, route) => {
     const policy = route.policy as RoutePolicy<unknown, unknown, unknown>
     expect(await evaluateRoutePolicy(policy, input(null))).toMatchObject({ allowed: false })

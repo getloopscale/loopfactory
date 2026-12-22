@@ -585,10 +585,7 @@ reads that file, not a convention.
 - **A push is sent once per item and device.** `push-attention` reads the inbox and sends each new item
   (`<task id>:<kind>`) to every subscription in `push_subscription`, recording it in `push_sent` until the item leaves
   the inbox (its time moves with every event of its task, so it never makes an item new; one that leaves and comes
-  back is sent again); a 404 or 410 deletes the device, any other failure is retried next pass. A subscription records whose
-  device it is (`push_subscription.person_id`, null for the owner's, #1196): only the owner's get the inbox, and a person's
-  get only the business board's `request:<task>:needs_answer` and `request:<task>:live` items of their own requests (every
-  request for a PM who chose `push_every_request`), read through `businessBoard`, so they never hear of another's. `push/send.ts` is the only
+  back is sent again); a 404 or 410 deletes the device, any other failure is retried next pass. `push/send.ts` is the only
   module that calls the network and uses the `web-push` package because LoopZero ships no push sender (to be filed on
   `getloopscale/loopzero`). The private VAPID key is never logged or returned. A crash between the push service
   accepting a message and its `push_sent` row can send it twice.

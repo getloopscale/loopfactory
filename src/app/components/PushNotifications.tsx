@@ -26,6 +26,40 @@ function keyBytes(key: string): Uint8Array {
 const registration = () => navigator.serviceWorker.ready
 
 /**
+ * Whether the server holds this browser's subscription as the signed-in one's device. One browser has one
+ * subscription, and whoever subscribed it last holds it (#1196): having one is not having it for oneself.
+ */
+async function ownsThisBrowser(statusPath: string): Promise<boolean> {
+  const existing = await (await registration()).pushManager.getSubscription()
+  if (!existing) return false
+  return (await post<{ subscribed: boolean }>(statusPath, { endpoint: existing.endpoint }))
+    .subscribed
+}
+
+/** This browser's subscription: the one it has, which another sign-in may hold and subscribing takes over, or a new one. */
+async function browserSubscription(publicKey: string): Promise<PushSubscription> {
+  const manager = (await registration()).pushManager
+  return (
+    (await manager.getSubscription()) ??
+    (await manager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: keyBytes(publicKey) as BufferSource,
+    }))
+  )
+}
+
+/**
+ * Removes this browser's subscription on the server, and in the browser only when the server removed it as the
+ * signed-in one's: a subscription another sign-in holds now stays theirs.
+ */
+async function releaseThisBrowser(unsubscribePath: string): Promise<void> {
+  const sub = await (await registration()).pushManager.getSubscription()
+  if (!sub) return
+  const answer = await post<{ removed?: boolean }>(unsubscribePath, { endpoint: sub.endpoint })
+  if (answer.removed) await sub.unsubscribe()
+}
+
+/**
  * Web Push on this device: turn it on or off, send a test, and see or remove the devices subscribed. The
  * browser holds the subscription; the server keeps its address and keys, and only the public key reaches here.
  */
@@ -47,8 +81,7 @@ export function PushNotifications() {
       if (!k.configured) return setState('not_configured')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
-      const existing = await (await registration()).pushManager.getSubscription()
-      setState(existing ? 'on' : 'off')
+      setState((await ownsThisBrowser('/api/panel/push/status')) ? 'on' : 'off')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
       setState(supported() ? 'off' : 'unsupported')
@@ -76,22 +109,10 @@ export function PushNotifications() {
     run(async () => {
       if (!key?.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      const sub = await (
-        await registration()
-      ).pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: keyBytes(key.publicKey) as BufferSource,
-      })
-      await post('/api/panel/push/subscribe', sub.toJSON())
+      await post('/api/panel/push/subscribe', (await browserSubscription(key.publicKey)).toJSON())
     })
 
-  const turnOff = () =>
-    run(async () => {
-      const sub = await (await registration()).pushManager.getSubscription()
-      if (!sub) return
-      await post('/api/panel/push/unsubscribe', { endpoint: sub.endpoint })
-      await sub.unsubscribe()
-    })
+  const turnOff = () => run(() => releaseThisBrowser('/api/panel/push/unsubscribe'))
 
   const test = () =>
     run(async () => {
@@ -191,12 +212,7 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
       if (!answer?.key?.configured) return setState('hidden')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
-      const existing = await (await registration()).pushManager.getSubscription()
-      if (!existing) return setState('off')
-      const status = await post<{ subscribed: boolean }>('/api/requests/push/status', {
-        endpoint: existing.endpoint,
-      })
-      setState(status.subscribed ? 'on' : 'off')
+      setState((await ownsThisBrowser('/api/requests/push/status')) ? 'on' : 'off')
     } catch {
       setState('hidden')
     }
@@ -223,24 +239,11 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
     run(async () => {
       if (!push?.key.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      const manager = (await registration()).pushManager
-      // A subscription another sign-in left on this browser is taken over as it is.
-      const sub =
-        (await manager.getSubscription()) ??
-        (await manager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: keyBytes(push.key.publicKey) as BufferSource,
-        }))
+      const sub = await browserSubscription(push.key.publicKey)
       await post('/api/requests/push/subscribe', sub.toJSON())
     })
 
-  const turnOff = () =>
-    run(async () => {
-      const sub = await (await registration()).pushManager.getSubscription()
-      if (!sub) return
-      await post('/api/requests/push/unsubscribe', { endpoint: sub.endpoint })
-      await sub.unsubscribe()
-    })
+  const turnOff = () => run(() => releaseThisBrowser('/api/requests/push/unsubscribe'))
 
   const choose = (everyRequest: boolean) =>
     run(async () => {

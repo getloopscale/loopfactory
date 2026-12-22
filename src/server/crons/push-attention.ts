@@ -8,8 +8,7 @@ import { webPushSender } from '../push/send'
 
 /**
  * Tells the owner's devices, every minute, about a task that started to want them (a question, a review,
- * a handoff, a failure, a red default branch), and the devices of the people on the list about their requests that
- * need an answer or are live (#1196). Without the push keys it does nothing.
+ * a handoff, a failure, a red default branch). Without the push keys it does nothing.
  */
 export default defineCron('push-attention', {
   schedule: '* * * * *',

@@ -6,6 +6,9 @@ import { panelPerson, pushSent, pushSubscription } from '../db/schema'
 
 export type StoredSubscription = typeof pushSubscription.$inferSelect
 
+/** The database, or a transaction of it: what a write about one device needs. */
+export type Writer = Pick<Database, 'select' | 'insert' | 'update' | 'delete'>
+
 /** A short label from the user agent: the browser and the system, enough to tell the devices apart. */
 export function labelFromUserAgent(ua: string | undefined): string {
   if (!ua) return 'Unknown device'
@@ -43,7 +46,7 @@ const ownedBy = (owner: DeviceOwner) =>
 
 /** One row per endpoint: subscribing again replaces the keys, the label and whose device it is. */
 export async function saveSubscription(
-  db: Database,
+  db: Writer,
   body: PushSubscribeBody,
   userAgent: string | undefined,
   owner: DeviceOwner = null,
@@ -66,14 +69,16 @@ export async function saveSubscription(
   return row
 }
 
-export async function subscriptionByEndpoint(
-  db: Database,
+/** The row of an endpoint, locked until the transaction `tx` ends. */
+export async function lockEndpoint(
+  tx: Writer,
   endpoint: string,
 ): Promise<StoredSubscription | undefined> {
-  const [row] = await db
+  const [row] = await tx
     .select()
     .from(pushSubscription)
     .where(eq(pushSubscription.endpoint, endpoint))
+    .for('update')
   return row
 }
 
@@ -90,13 +95,16 @@ export async function isSubscribed(
   return rows.length > 0
 }
 
-/** Removes `owner`'s device by its endpoint or its id; another's device is left as it is. */
-export const removeOwnedSubscription = (
+/**
+ * Removes `owner`'s device by its endpoint or its id, and says whether it did: another's device is left as it is, so
+ * a browser whose subscription is now someone else's must keep it.
+ */
+export async function removeOwnedSubscription(
   db: Database,
   device: { endpoint: string } | { id: number },
   owner: DeviceOwner,
-) =>
-  db
+): Promise<boolean> {
+  const removed = await db
     .delete(pushSubscription)
     .where(
       and(
@@ -106,8 +114,33 @@ export const removeOwnedSubscription = (
         ownedBy(owner),
       ),
     )
+    .returning({ id: pushSubscription.id })
+  return removed.length > 0
+}
 
-export const removeSubscriptionById = (db: Database, id: number) =>
+/**
+ * Runs `work` on a device while holding its row, only when the device is still `owner`'s, with the row as it is now.
+ * Every delivery, removal and change of whose device it is goes through this row's lock, so a browser that changed
+ * hands after a pass read the list never gets, records or loses what was meant for its previous holder.
+ */
+export function whileOwned<T>(
+  db: Database,
+  subscriptionId: number,
+  owner: DeviceOwner,
+  work: (tx: Writer, sub: StoredSubscription) => Promise<T>,
+): Promise<T | undefined> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(pushSubscription)
+      .where(eq(pushSubscription.id, subscriptionId))
+      .for('update')
+    if (!row || row.personId !== owner) return undefined
+    return work(tx, row)
+  })
+}
+
+export const removeSubscriptionById = (db: Writer, id: number) =>
   db.delete(pushSubscription).where(eq(pushSubscription.id, id))
 
 /** The owner's devices, which get the inbox. */
@@ -137,7 +170,7 @@ const PERSON_FOR_PUSH = {
 }
 
 /** A person on the list as push reads them: the role they have now and a PM's choice of every request. */
-export async function personForPush(db: Database, personId: number) {
+export async function personForPush(db: Writer, personId: number) {
   const [row] = await db
     .select(PERSON_FOR_PUSH)
     .from(panelPerson)
@@ -163,7 +196,7 @@ export async function listDevices(db: Database): Promise<PushDevice[]> {
 }
 
 /** The identities this device was sent and that have not left the inbox since. */
-export const deliveredTo = (db: Database, subscriptionId: number) =>
+export const deliveredTo = (db: Writer, subscriptionId: number) =>
   db
     .select({ identity: pushSent.identity })
     .from(pushSent)
@@ -172,7 +205,7 @@ export const deliveredTo = (db: Database, subscriptionId: number) =>
 
 /** Forgets items that left the inbox, so one that comes back is sent again. */
 export async function forgetDelivered(
-  db: Database,
+  db: Writer,
   subscriptionId: number,
   identities: string[],
 ): Promise<void> {
@@ -183,11 +216,11 @@ export async function forgetDelivered(
 }
 
 /** Forgets every item a device was sent: what its previous holder heard is not what its new one heard. */
-export const forgetAllDelivered = (db: Database, subscriptionId: number) =>
+export const forgetAllDelivered = (db: Writer, subscriptionId: number) =>
   db.delete(pushSent).where(eq(pushSent.subscriptionId, subscriptionId))
 
 export async function recordDelivery(
-  db: Database,
+  db: Writer,
   subscriptionId: number,
   identity: string,
   at: string,

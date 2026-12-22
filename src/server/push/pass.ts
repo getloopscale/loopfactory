@@ -27,11 +27,13 @@ import {
   listSubscriptions,
   personForPush,
   recordDelivery,
+  lockEndpoint,
   removeSubscriptionById,
   saveSubscription,
-  subscriptionByEndpoint,
+  whileOwned,
   type DeviceOwner,
   type StoredSubscription,
+  type Writer,
 } from './store'
 
 type Person = NonNullable<Awaited<ReturnType<typeof personForPush>>>
@@ -80,29 +82,47 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
     )
     if (!taken.rows[0]?.taken) return undefined
     try {
-      const send = (sub: StoredSubscription, messages: PushMessage[]) =>
-        deliver(deps, sub, messages, result, log)
+      // A device is read and each message sent and recorded while its row is held, and only while it is still whose
+      // it was when listed (`whileOwned`): a browser another sign-in took meanwhile gets nothing more. One message is
+      // one transaction, so what was sent stays recorded whatever fails after it.
       const subscriptions = await listSubscriptions(db)
       if (subscriptions.length > 0) {
         const items = await inbox(db)
         const alerts = await inboxAlerts(db)
-        for (const sub of subscriptions) {
-          const delivered = await deliveredTo(db, sub.id)
-          await forgetDelivered(db, sub.id, departed(items, delivered, alerts))
-          await send(sub, newMessages(items, delivered, config.origin, alerts))
+        for (const listed of subscriptions) {
+          await deliver(
+            deps,
+            listed.id,
+            null,
+            result,
+            log,
+            async () => true,
+            (delivered) => ({
+              gone: departed(items, delivered, alerts),
+              messages: newMessages(items, delivered, config.origin, alerts),
+            }),
+          )
         }
       }
       // A person's devices hear only the board items of the requests that person may hear of (#1196).
       const boards = new Map<number, BusinessCard[]>()
-      for (const { subscription: sub, person } of await listPersonSubscriptions(db)) {
+      for (const { subscription: listed, person } of await listPersonSubscriptions(db)) {
         let cards = boards.get(person.id)
         if (!cards) {
           cards = await boardOf(db, person)
           boards.set(person.id, cards)
         }
-        const delivered = await deliveredTo(db, sub.id)
-        await forgetDelivered(db, sub.id, boardDeparted(cards, delivered))
-        await send(sub, boardMessages(cards, delivered, config.origin))
+        const told = cards
+        // The role and the choice the board was read with must still hold: a PM made a requester meanwhile, or one
+        // who chose only their own, hears nothing more of the others; the next pass reads them again.
+        const sameScope = async (tx: Writer) => {
+          const now = await personForPush(tx, person.id)
+          return now?.role === person.role && now.pushEveryRequest === person.pushEveryRequest
+        }
+        await deliver(deps, listed.id, person.id, result, log, sameScope, (delivered) => ({
+          gone: boardDeparted(told, delivered),
+          messages: boardMessages(told, delivered, config.origin),
+        }))
       }
       return result
     } finally {
@@ -116,24 +136,42 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
   }
 }
 
-/** Sends each message to one device, recording it; a gone endpoint is deleted and gets nothing more. */
+/**
+ * Sends one device what it was not told, recording each message; a gone endpoint is deleted and gets nothing more.
+ * Every step holds the device's row and first checks that it is still `owner`'s and that `stillHolds`.
+ */
 async function deliver(
   deps: PushPassDeps,
-  sub: StoredSubscription,
-  messages: PushMessage[],
+  subscriptionId: number,
+  owner: DeviceOwner,
   result: PushPassResult,
   log: (line: Record<string, unknown>) => void,
+  stillHolds: (tx: Writer) => Promise<boolean>,
+  plan: (delivered: string[]) => { gone: string[]; messages: PushMessage[] },
 ): Promise<void> {
-  for (const message of messages) {
-    const outcome = await deps.sender(sub, message.payload)
-    if (outcome.ok) {
-      await recordDelivery(deps.db, sub.id, message.identity, message.at)
-      result.sent++
-    } else if (isGone(outcome)) {
-      await removeSubscriptionById(deps.db, sub.id)
-      result.removed++
-      return
-    } else {
+  const guarded = <T>(work: (tx: Writer, sub: StoredSubscription) => Promise<T>) =>
+    whileOwned(deps.db, subscriptionId, owner, async (tx, sub) =>
+      (await stillHolds(tx)) ? work(tx, sub) : undefined,
+    )
+  const messages = await guarded(async (tx, sub) => {
+    const delivered = await deliveredTo(tx, sub.id)
+    const { gone, messages } = plan(delivered)
+    await forgetDelivered(tx, sub.id, gone)
+    return messages
+  })
+  for (const message of messages ?? []) {
+    const next = await guarded(async (tx, sub) => {
+      const outcome = await deps.sender(sub, message.payload)
+      if (outcome.ok) {
+        await recordDelivery(tx, sub.id, message.identity, message.at)
+        result.sent++
+        return 'next'
+      }
+      if (isGone(outcome)) {
+        await removeSubscriptionById(tx, sub.id)
+        result.removed++
+        return 'stop'
+      }
       result.failed++
       log({
         event: 'push_failed',
@@ -141,37 +179,47 @@ async function deliver(
         status: outcome.status ?? null,
         reason: outcome.reason,
       })
-    }
+      return 'next'
+    })
+    if (next !== 'next') return
   }
+}
+
+type Told = { identity: string; at: string }
+
+/** What the inbox has now, as the items a device that subscribes now holds as already told. */
+async function inboxTold(db: Database): Promise<Told[]> {
+  return [
+    ...(await inbox(db)).map((item) => ({ identity: identityOf(item), at: item.at })),
+    ...(await inboxAlerts(db)).map((alert) => ({
+      identity: alertIdentity(alert),
+      at: alert.since,
+    })),
+  ]
+}
+
+/** What the board tells a person now, as the items a device of theirs that subscribes now holds as already told. */
+async function boardTold(db: Database, personId: number): Promise<Told[]> {
+  const person = await personForPush(db, personId)
+  if (!person) return []
+  return boardMessages(await boardOf(db, person), [], '').map(({ identity, at }) => ({
+    identity,
+    at,
+  }))
 }
 
 /** A device that just subscribed holds what the inbox has now as already told: it hears only what is new. */
 export async function baselineSubscription(db: Database, subscriptionId: number): Promise<void> {
-  for (const item of await inbox(db)) {
-    await recordDelivery(db, subscriptionId, identityOf(item), item.at)
-  }
-  for (const alert of await inboxAlerts(db)) {
-    await recordDelivery(db, subscriptionId, alertIdentity(alert), alert.since)
-  }
-}
-
-/** A person's device that just subscribed holds the board's told items as already told, as the owner's does. */
-export async function baselinePersonSubscription(
-  db: Database,
-  subscriptionId: number,
-  personId: number,
-): Promise<void> {
-  const person = await personForPush(db, personId)
-  if (!person) return
-  for (const message of boardMessages(await boardOf(db, person), [], '')) {
-    await recordDelivery(db, subscriptionId, message.identity, message.at)
+  for (const told of await inboxTold(db)) {
+    await recordDelivery(db, subscriptionId, told.identity, told.at)
   }
 }
 
 /**
  * Keeps this browser's subscription for `owner` (the owner's `null`, or a person). A new endpoint, or one another
  * sign-in held before, forgets what it was sent and hears only what is new from now; subscribing again as the same
- * one changes nothing else.
+ * one changes nothing else. It holds the endpoint's row while it does, as a pass does while it sends to it, so the
+ * change of hands never falls in the middle of a delivery.
  */
 export async function subscribeDevice(
   db: Database,
@@ -179,13 +227,16 @@ export async function subscribeDevice(
   userAgent: string | undefined,
   owner: DeviceOwner,
 ): Promise<StoredSubscription> {
-  const before = await subscriptionByEndpoint(db, body.endpoint)
-  const row = await saveSubscription(db, body, userAgent, owner)
-  if (before && before.personId === owner) return row
-  await forgetAllDelivered(db, row.id)
-  if (owner === null) await baselineSubscription(db, row.id)
-  else await baselinePersonSubscription(db, row.id, owner)
-  return row
+  // Read before the row is held: an item that appears meanwhile is new, and the next pass tells it.
+  const baseline = owner === null ? await inboxTold(db) : await boardTold(db, owner)
+  return db.transaction(async (tx) => {
+    const before = await lockEndpoint(tx, body.endpoint)
+    const row = await saveSubscription(tx, body, userAgent, owner)
+    if (before && before.personId === owner) return row
+    await forgetAllDelivered(tx, row.id)
+    for (const told of baseline) await recordDelivery(tx, row.id, told.identity, told.at)
+    return row
+  })
 }
 
 const NOT_CONFIGURED = { configured: false } as const
@@ -205,13 +256,16 @@ export async function sendTest(
   const { db, config, sender } = deps
   if (!config) return { ...NOT_CONFIGURED, sent: 0, failed: 0, removed: 0 }
   const out = { configured: true, sent: 0, failed: 0, removed: 0 }
-  for (const sub of await listSubscriptions(db)) {
-    const outcome = await sender(sub, testMessage(config.origin))
-    if (outcome.ok) out.sent++
-    else if (isGone(outcome)) {
-      await removeSubscriptionById(db, sub.id)
-      out.removed++
-    } else out.failed++
+  for (const listed of await listSubscriptions(db)) {
+    // Only while the device is still the owner's: a browser a person took meanwhile gets no test.
+    await whileOwned(db, listed.id, null, async (tx, sub) => {
+      const outcome = await sender(sub, testMessage(config.origin))
+      if (outcome.ok) out.sent++
+      else if (isGone(outcome)) {
+        await removeSubscriptionById(tx, sub.id)
+        out.removed++
+      } else out.failed++
+    })
   }
   return out
 }

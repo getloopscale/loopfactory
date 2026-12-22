@@ -12,7 +12,6 @@ export const POST = route()
   .body(z.union([z.object({ endpoint: PushEndpoint }), z.object({ id: z.number().int() })]))
   .handler(async ({ body }) => {
     // Only the owner's devices: a person's device on the list is theirs to remove.
-    await removeOwnedSubscription(getDb(), body, null)
-    return { ok: true }
+    return { ok: true, removed: await removeOwnedSubscription(getDb(), body, null) }
   })
   .build()
