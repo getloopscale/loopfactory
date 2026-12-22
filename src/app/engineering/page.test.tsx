@@ -57,6 +57,19 @@ afterEach(() => {
 })
 
 describe('board', () => {
+  it('is titled with the name the menu gives it', async () => {
+    serve({ tasks: [card({ id: 1, title: 'Building one' })] })
+
+    render(
+      <MemoryRouter>
+        <Page />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByText('Building one')).toBeDefined())
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(en.places.board)
+  })
+
   it('puts each task in the column of its stage', async () => {
     serve({
       tasks: [

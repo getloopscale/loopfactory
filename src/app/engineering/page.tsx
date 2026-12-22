@@ -84,7 +84,7 @@ export default function Page() {
     <div className={fill ? 'flex h-[calc(100vh-8.75rem)] gap-4' : undefined}>
       <div className={fill ? 'flex min-h-0 min-w-0 flex-1 flex-col' : undefined}>
         <PageHeader
-          title={t.work.board}
+          title={t.places.board}
           lede={tasks.data ? t.board.summary(summary.active, summary.needYou) : undefined}
           actions={
             <>
