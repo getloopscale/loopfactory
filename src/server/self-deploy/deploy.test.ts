@@ -1,0 +1,426 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { Served } from '../release-check/staging'
+
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  backupPath,
+  launchDeploy,
+  parseCount,
+  restoreDump,
+  runDeploy,
+  workerUnits,
+  type DeployDeps,
+  type DeployPlan,
+  type RestoreIo,
+} from './deploy'
+
+const BEFORE = 'a'.repeat(40)
+const TARGET = 'b'.repeat(40)
+const DUMP = '/home/factory/backups/aifactory/factory-20261222-100000.dump'
+const WORKERS =
+  'aifactory-worker@1.service loaded active running w\naifactory-worker@2.service loaded active running w\n'
+
+const PLAN: DeployPlan = {
+  attemptId: 4,
+  tag: 'v0.31.0',
+  commit: TARGET,
+  before: BEFORE,
+  dir: '/home/factory/loopfactory',
+  remote: 'origin',
+  healthUrl: 'http://127.0.0.1:3000',
+  waitMs: 10_000,
+  resultFile: '/state/attempt-4.result.json',
+}
+
+type Setup = {
+  /** What `/api/health` answers, in turn; the last one stays. */
+  served: Served[]
+  /** The counts of applied migrations, read before and after `db:migrate`; an Error is a read that fails. */
+  migrations?: (number | Error)[]
+  /** A command that fails: its words, joined by spaces, start with this. */
+  fails?: string
+  /** What the tag points at once fetched. */
+  tagged?: string
+  /** Why the restore fails, when it does. */
+  restoreFails?: string
+}
+
+function deploy(setup: Setup) {
+  const steps: string[] = []
+  let clock = 0
+  const answers = [...setup.served]
+  const counts = [...(setup.migrations ?? [80, 80])]
+  const deps: DeployDeps = {
+    run: async (command, args) => {
+      const line = [command, ...args].join(' ')
+      steps.push(line)
+      if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
+      if (line.startsWith('systemctl --user list-units')) return WORKERS
+      if (line.startsWith('git rev-parse')) return `${setup.tagged ?? TARGET}\n`
+      if (line === 'pnpm backup')
+        return `> aifactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
+      return ''
+    },
+    served: async () => (answers.length > 1 ? answers.shift()! : answers[0]),
+    migrations: async () => {
+      const next = counts.shift()
+      if (next === undefined) throw new Error('read too often')
+      if (next instanceof Error) throw next
+      steps.push(`count migrations: ${next}`)
+      return next
+    },
+    restore: vi.fn(async (backup: string) => {
+      steps.push(`restore ${backup}`)
+      if (setup.restoreFails) throw new Error(setup.restoreFails)
+      return 'factory_before_restore_1'
+    }),
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms
+    },
+  }
+  return { steps, restore: deps.restore, result: runDeploy(PLAN, deps, {}) }
+}
+
+const RESTART = [
+  'systemctl --user restart aifactory.service',
+  'systemctl --user restart --no-block aifactory-worker@1.service aifactory-worker@2.service',
+]
+
+const DEPLOY_STEPS = [
+  'systemctl --user list-units --plain --no-legend --state=active aifactory-worker@*.service',
+  'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
+  'git rev-parse refs/tags/v0.31.0^{commit}',
+  `git checkout --detach ${TARGET}`,
+  'pnpm install --frozen-lockfile',
+  'pnpm build',
+  'pnpm backup',
+  'count migrations: 80',
+  'pnpm db:migrate',
+  'count migrations: 80',
+  ...RESTART,
+]
+
+describe('runDeploy (#1188)', () => {
+  it('fetches, checks out the verified commit, installs, builds, backs up, migrates, restarts and sees it served', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }, { commit: TARGET }] })
+    expect(await run.result).toEqual({
+      outcome: 'deployed',
+      reason: 'production serves v0.31.0 (bbbbbbbbbbbb)',
+      commitAfter: TARGET,
+      migrated: false,
+      backup: DUMP,
+    })
+    expect(run.steps).toEqual(DEPLOY_STEPS)
+  })
+
+  it('deploys nothing when the tag moved after its round passed', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], tagged: 'c'.repeat(40) })
+    expect(await run.result).toMatchObject({
+      outcome: 'failed',
+      commitAfter: BEFORE,
+      reason: 'v0.31.0 points at cccccccccccc, not at bbbbbbbbbbbb, the commit its round passed on',
+    })
+    expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
+  })
+
+  it('rolls back to the commit served before when the health check never reports the tag, with no restore when nothing migrated', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }] })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'rolled_back', commitAfter: BEFORE, migrated: false })
+    expect(result.reason).toMatch(/production serves commit aaaaaaaaaaaa, not v0\.31\.0/)
+    expect(result.reason).toMatch(/production is back at aaaaaaaaaaaa$/)
+    expect(run.steps.slice(DEPLOY_STEPS.length)).toEqual([
+      `git checkout --detach ${BEFORE}`,
+      'pnpm install --frozen-lockfile',
+      'pnpm build',
+      ...RESTART,
+    ])
+    expect(run.restore).not.toHaveBeenCalled()
+  })
+
+  it('stops the server and each worker by name, restores the backup and starts them again when a migration ran', async () => {
+    const run = deploy({
+      served: [
+        { error: 'connection refused' },
+        { error: 'connection refused' },
+        { commit: BEFORE },
+      ],
+      migrations: [80, 81],
+    })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'rolled_back', migrated: true, backup: DUMP })
+    expect(result.reason).toMatch(
+      /the backup was restored \(the migrated database is kept as factory_before_restore_1\)$/,
+    )
+    expect(run.steps.slice(DEPLOY_STEPS.length)).toEqual([
+      `git checkout --detach ${BEFORE}`,
+      'pnpm install --frozen-lockfile',
+      'pnpm build',
+      'systemctl --user stop aifactory.service aifactory-worker@1.service aifactory-worker@2.service',
+      `restore ${DUMP}`,
+      ...RESTART,
+    ])
+  })
+
+  it('does not restore after a migration that failed and changed nothing', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], fails: 'pnpm db:migrate' })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'rolled_back', migrated: false })
+    expect(result.reason).toMatch(/^the migrations of v0\.31\.0 failed: pnpm db:migrate broke/)
+    expect(run.restore).not.toHaveBeenCalled()
+  })
+
+  it('asks again for a count of the migrations that could not be read', async () => {
+    const run = deploy({
+      served: [{ commit: BEFORE }],
+      migrations: [80, new Error('psql: connection refused'), 81],
+    })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'rolled_back', migrated: true })
+    expect(run.restore).toHaveBeenCalledWith(DUMP)
+  })
+
+  it('never restores without reading that a migration ran, and leaves the failure for a person', async () => {
+    const refused = new Error('psql: connection refused')
+    const run = deploy({
+      served: [{ commit: BEFORE }],
+      migrations: [80, refused, refused, refused],
+    })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false, commitAfter: BEFORE })
+    expect(result.reason).toMatch(
+      /could not be told \(psql: connection refused\), so the backup .* was not restored: a person must check the database$/,
+    )
+    expect(run.steps).toContain(`git checkout --detach ${BEFORE}`)
+  })
+
+  it('never restores when the count of migrations went down, and leaves it to a person', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], migrations: [80, 79] })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false })
+    expect(result.reason).toMatch(
+      /could not be told \(the count went down from 80 to 79\), so the backup .* was not restored/,
+    )
+  })
+
+  it('never restores over a count that is not a whole number', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], migrations: [80, -1, Number.NaN, 2.5] })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false })
+    expect(result.reason).toMatch(/not a number: 2\.5\), so the backup/)
+  })
+
+  it('starts production again when the restore failed after it was stopped', async () => {
+    const run = deploy({
+      served: [{ commit: BEFORE }],
+      migrations: [80, 81],
+      restoreFails: 'the dump could not be restored, and the production database was not touched',
+    })
+    const result = await run.result
+    expect(result.outcome).toBe('failed')
+    expect(result.reason).toMatch(
+      /the production database was not touched; production was started again/,
+    )
+    expect(run.steps.slice(-3)).toEqual([`restore ${DUMP}`, ...RESTART])
+  })
+
+  it('rolls back a build that failed, with no restore since nothing migrated', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], fails: 'pnpm build' })
+    const result = await run.result
+    expect(result.outcome).toBe('failed')
+    // The rollback's own build fails the same way, so the failure says both.
+    expect(result.reason).toMatch(
+      /the build of v0\.31\.0 failed: pnpm build broke; the rollback failed/,
+    )
+    expect(run.steps).not.toContain('pnpm db:migrate')
+    expect(run.restore).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing when the tag cannot be fetched', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], fails: 'git fetch' })
+    expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
+    expect(run.steps).toHaveLength(2)
+  })
+
+  it('reports a rollback that did not come back as failed', async () => {
+    const run = deploy({ served: [{ error: 'connection refused' }] })
+    const result = await run.result
+    expect(result.outcome).toBe('failed')
+    expect(result.reason).toMatch(/the rollback did not come back/)
+  })
+})
+
+describe('backupPath and workerUnits', () => {
+  it('reads the path of the dump from what pnpm backup printed', () => {
+    expect(backupPath(`> backup\n${JSON.stringify({ event: 'backup', path: DUMP })}\n`)).toBe(DUMP)
+    expect(backupPath('nothing')).toBeNull()
+  })
+
+  it('reads the worker instances systemd lists', () => {
+    expect(workerUnits(WORKERS)).toEqual([
+      'aifactory-worker@1.service',
+      'aifactory-worker@2.service',
+    ])
+    expect(workerUnits('')).toEqual([])
+  })
+})
+
+describe('restoreDump', () => {
+  const dumpFile = () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'self-deploy-')), 'factory.dump')
+    writeFileSync(path, 'dump')
+    return path
+  }
+  /** A fake Postgres: `fail` names a statement that is refused, as Postgres refuses one. */
+  const io = (fail: { restore?: boolean; refuse?: string } = {}) => {
+    const calls: string[] = []
+    const restoreIo: RestoreIo = {
+      sql: async (db, query) => {
+        calls.push(`${db}: ${query}`)
+        if (fail.refuse && query === fail.refuse) throw new Error('refused')
+        return ''
+      },
+      pgRestore: async (_dump, db) => {
+        calls.push(`pg_restore into ${db}`)
+        if (fail.restore) throw new Error('pg_restore: input file is too short')
+      },
+    }
+    return { calls, restoreIo }
+  }
+
+  it('restores into a database it creates, then puts it in place and keeps the migrated one', async () => {
+    const { calls, restoreIo } = io()
+    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('aifactory_kept_7')
+    expect(calls).toEqual([
+      'postgres: create database aifactory_restore_7',
+      'pg_restore into aifactory_restore_7',
+      "postgres: select pg_terminate_backend(pid) from pg_stat_activity where datname = 'factory' and pid <> pg_backend_pid()",
+      'postgres: alter database factory rename to aifactory_kept_7',
+      'postgres: alter database aifactory_restore_7 rename to factory',
+    ])
+    expect(calls.some((call) => call.includes('drop'))).toBe(false)
+  })
+
+  it('never drops a database of the scratch name that it did not create', async () => {
+    const { calls, restoreIo } = io({ refuse: 'create database aifactory_restore_7' })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/refused/)
+    expect(calls).toEqual(['postgres: create database aifactory_restore_7'])
+  })
+
+  it('keeps every name it uses distinct from a production name of 63 characters', async () => {
+    const long = 'f'.repeat(63)
+    const { calls, restoreIo } = io()
+    expect(await restoreDump(dumpFile(), long, restoreIo, 1_797_971_583_294)).toBe(
+      'aifactory_kept_1797971583294',
+    )
+    for (const name of ['aifactory_restore_1797971583294', 'aifactory_kept_1797971583294']) {
+      expect(name.length).toBeLessThanOrEqual(63)
+      expect(name).not.toBe(long)
+    }
+    expect(calls).toContain(
+      `postgres: alter database ${long} rename to aifactory_kept_1797971583294`,
+    )
+  })
+
+  it('refuses a name Postgres would truncate, fold or that is not plain', async () => {
+    const { calls, restoreIo } = io()
+    for (const db of ['f'.repeat(64), 'Factory', 'factory; drop'])
+      await expect(restoreDump(dumpFile(), db, restoreIo)).rejects.toThrow(/not a plain/)
+    expect(calls).toEqual([])
+  })
+
+  it('touches nothing when the dump cannot be opened', async () => {
+    const { calls, restoreIo } = io()
+    await expect(restoreDump('/nowhere/factory.dump', 'factory', restoreIo)).rejects.toThrow(
+      /ENOENT/,
+    )
+    expect(calls).toEqual([])
+  })
+
+  it('leaves the production database alone and drops only its own database when the dump does not restore', async () => {
+    const { calls, restoreIo } = io({ restore: true })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(
+      /the production database was not touched: pg_restore: input file is too short/,
+    )
+    expect(calls.some((call) => call.includes('rename'))).toBe(false)
+    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
+  })
+
+  it('leaves the production database in place when it cannot be set aside', async () => {
+    const { calls, restoreIo } = io({ refuse: 'alter database factory rename to aifactory_kept_7' })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(
+      /could not be set aside, and was not touched/,
+    )
+    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
+  })
+
+  it('puts the production database back when the restored one cannot take its place', async () => {
+    const { calls, restoreIo } = io({
+      refuse: 'alter database aifactory_restore_7 rename to factory',
+    })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/was put back/)
+    expect(calls.at(-1)).toBe('postgres: alter database aifactory_kept_7 rename to factory')
+  })
+})
+
+describe('parseCount', () => {
+  it('reads only digits, and refuses an empty or other answer', () => {
+    expect(parseCount('81\n')).toBe(81)
+    expect(parseCount('0')).toBe(0)
+    for (const output of ['', '  ', '-1', '8.5', 'ERROR', '1e3'])
+      expect(() => parseCount(output), JSON.stringify(output)).toThrow(/not a number/)
+  })
+})
+
+describe('launchDeploy', () => {
+  it('writes the plan and starts the runner in a transient unit named after the tag', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
+    const commands: { command: string; args: string[]; cwd: string }[] = []
+    const unit = await launchDeploy(
+      { attemptId: 9, tag: 'v0.31.0', commit: TARGET, before: BEFORE },
+      { stateDir: state, env: { PATH: '/usr/bin' }, dir: '/home/factory/loopfactory' },
+      async (command, args, { cwd }) => {
+        commands.push({ command, args, cwd })
+        return ''
+      },
+    )
+    expect(unit).toBe('aifactory-self-deploy-v0.31.0')
+    const planFile = join(state, 'attempt-9.json')
+    expect(commands).toEqual([
+      {
+        command: 'systemd-run',
+        cwd: '/home/factory/loopfactory',
+        args: [
+          '--user',
+          '--unit=aifactory-self-deploy-v0.31.0',
+          '--collect',
+          '--no-block',
+          '--working-directory=/home/factory/loopfactory',
+          '--setenv=PATH=/usr/bin',
+          '/home/factory/loopfactory/node_modules/.bin/tsx',
+          '/home/factory/loopfactory/src/server/self-deploy/runner.ts',
+          planFile,
+        ],
+      },
+    ])
+    expect(JSON.parse(readFileSync(planFile, 'utf8'))).toEqual({
+      attemptId: 9,
+      tag: 'v0.31.0',
+      commit: TARGET,
+      before: BEFORE,
+      dir: '/home/factory/loopfactory',
+      remote: 'origin',
+      healthUrl: 'http://127.0.0.1:3000',
+      waitMs: 180_000,
+      resultFile: join(state, 'attempt-9.result.json'),
+    })
+  })
+})

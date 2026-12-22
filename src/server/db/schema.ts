@@ -18,6 +18,7 @@ import {
 import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../shared/code'
 import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
+import { ATTEMPT_OUTCOMES } from '../self-deploy/decide'
 
 /** Raw bytes: a file a check wrote. */
 const bytea = customType<{ data: Buffer }>({
@@ -1814,4 +1815,38 @@ export const requestPriority = pgTable(
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('request_priority_issue').on(t.repository, t.issueNumber)],
+)
+
+/**
+ * One decision of the `self-deploy` cron about a release of the factory's own repository (#1188), and what became
+ * of it: a deploy that ran, or why one did not. A deploy's transient unit writes its result to a file outside the
+ * database, since a rollback may restore a backup taken before this row changed; the next pass reads it here.
+ */
+export const selfDeployAttempt = pgTable(
+  'self_deploy_attempt',
+  {
+    id: serial('id').primaryKey(),
+    tag: text('tag').notNull(),
+    mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
+    outcome: text('outcome', { enum: ATTEMPT_OUTCOMES }).notNull(),
+    reason: text('reason').notNull(),
+    /** The commit production served when the decision was made, null when it did not say. */
+    commitBefore: text('commit_before'),
+    /** The commit the tag points at. */
+    commitTarget: text('commit_target').notNull(),
+    /** The commit production served once the deploy ended, as its result says. */
+    commitAfter: text('commit_after'),
+    /** The deploy ran a migration, so a rollback restored the backup. */
+    migrated: boolean('migrated'),
+    /** The dump `pnpm backup` made before the migrations. */
+    backup: text('backup'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('self_deploy_attempt_tag').on(t.tag, t.id),
+    uniqueIndex('self_deploy_attempt_one_deploying')
+      .on(t.outcome)
+      .where(sql`${t.outcome} = 'deploying'`),
+  ],
 )

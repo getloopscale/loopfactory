@@ -1509,6 +1509,22 @@ export const ptBR: Copy = {
       partlyReported: (reported: number, runs: number) => `(${reported} de ${runs} informados)`,
       none: 'Nenhum agente rodou ainda.',
     },
+    selfDeploy: {
+      title: 'Deploys em produção',
+      none: 'Nenhuma release foi avaliada ainda.',
+      outcome: {
+        blocked: 'não implantada',
+        waiting: 'esperando tarefas em andamento',
+        trial: 'teste, não implantada',
+        deploying: 'implantando',
+        deployed: 'implantada',
+        rolled_back: 'revertida',
+        failed: 'falhou',
+      },
+      commits: (before: string, target: string) => `de ${before} para ${target}`,
+      after: (commit: string) => `agora serve ${commit}`,
+      unknown: 'desconhecido',
+    },
   },
   watch: {
     title: 'Branch padrão depois da versão final',
@@ -2280,6 +2296,8 @@ export const ptBR: Copy = {
         'Agrupa as notas de conhecimento que dizem a mesma coisa, para juntá-las ou propô-las como regras.',
       'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
+      'self-deploy':
+        'Leva a produção para a release mais nova da fábrica quando a rodada de verificação dela em staging passou, e volta atrás quando ela não sobe.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
       'watch-promotions':

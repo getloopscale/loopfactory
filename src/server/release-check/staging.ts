@@ -31,6 +31,10 @@ export type PreflightDeps = {
   served: () => Promise<Served>
   /** Staging's own Setup report, read once it serves the tag's commit; nothing skips the check. */
   setup?: () => Promise<SetupRead>
+  /** Staging's Repositories list, read once Setup has every prerequisite; nothing skips the check. */
+  repositories?: () => Promise<RepositoriesRead>
+  /** The test repositories the agents are told to stay on; empty means any repository staging reaches. */
+  testRepositories?: string[]
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
@@ -69,8 +73,75 @@ export async function stagingPreflight(
       await sleep(2_000)
       continue
     }
-    if (reason || !deps.setup) return reason
-    return setupReason(await deps.setup())
+    if (reason) return reason
+    if (deps.setup) {
+      const missing = setupReason(await deps.setup())
+      if (missing) return missing
+    }
+    if (!deps.repositories) return undefined
+    return repositoriesReason(await deps.repositories(), deps.testRepositories ?? [])
+  }
+}
+
+/**
+ * A journey opens an issue on a test repository, so staging must list one its GitHub App reaches (#1216). Setup can
+ * say the App is there while it is installed on none of them; the Repositories page is what the agent reads.
+ */
+export type RepositoriesRead =
+  { repositories: { fullName: string; reachable: boolean }[] } | { error: string }
+
+const REPOSITORIES_VIEW = z.object({
+  repositories: z.array(z.object({ fullName: z.string(), reachable: z.boolean() })),
+  error: z.string().nullable().optional(),
+  notConfigured: z.string().optional(),
+})
+
+/** Why no journey could open an issue on staging, or nothing when a test repository is listed and reachable. */
+export function repositoriesReason(
+  read: RepositoriesRead,
+  testRepositories: string[],
+): string | undefined {
+  if ('error' in read) return `staging's repositories could not be read: ${read.error}`
+  const reachable = read.repositories.filter((r) => r.reachable).map((r) => r.fullName)
+  const wanted = testRepositories.map((name) => name.toLowerCase())
+  const usable = wanted.length
+    ? reachable.filter((name) => wanted.includes(name.toLowerCase()))
+    : reachable
+  if (usable.length > 0) return undefined
+  if (wanted.length === 0) return 'staging lists no repository its GitHub App reaches'
+  return `staging lists none of the test repositories its GitHub App reaches: ${testRepositories.join(', ')}`
+}
+
+/**
+ * Reads staging's Repositories list as its owner, bounded in time. A list the panel says it could not build (no App,
+ * or GitHub not answering) is an error with that reason, never an empty list.
+ */
+export async function readRepositories(
+  access: StagingAccess,
+  fetcher: typeof fetch = fetch,
+  limitMs = SETUP_READ_MS,
+): Promise<RepositoriesRead> {
+  let cookie: string
+  try {
+    cookie = await stagingCookie(access, fetcher)
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+  try {
+    const response = await fetcher(new URL('/api/panel/repositories', access.url), {
+      headers: { cookie },
+      signal: AbortSignal.timeout(limitMs),
+    })
+    if (!response.ok) return { error: `/api/panel/repositories answered ${response.status}` }
+    const parsed = REPOSITORIES_VIEW.safeParse(await response.json().catch(() => undefined))
+    if (!parsed.success)
+      return { error: '/api/panel/repositories answered something that is not a list' }
+    if (parsed.data.notConfigured)
+      return { error: 'the GitHub App is not connected, so no repository is listed' }
+    if (parsed.data.error) return { error: `GitHub could not be asked: ${parsed.data.error}` }
+    return { repositories: parsed.data.repositories }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
   }
 }
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8666,6 +8667,62 @@ describe('runTask agent time', () => {
     const renewed = events.find((e) => (e.detail as { renewed?: boolean } | null)?.renewed)
     expect(renewed).toMatchObject({ stage: 'sandbox', detail: { provider: 'fake', renewed: true } })
   })
+
+  it('records a restored sandbox the provider no longer finds at its first command as a failure that retries (#1213)', async () => {
+    const id = await seedTask()
+    const start = Date.now()
+    const sandbox = new FakeSandbox(changed())
+    Object.assign(sandbox, { maxSessionMs: 60 * MIN })
+    // What e2b throws for a command to a sandbox its proxy no longer knows.
+    const gone = new FakeBackend(() => {
+      throw new SandboxNotRunningError(
+        "[unavailable] The sandbox was not found: The sandbox was killed or reached its timeout. You can modify the sandbox timeout by passing 'timeoutMs' when starting the sandbox or calling '.setTimeout' on the sandbox with the desired timeout.",
+      )
+    })
+    const restore = sandbox.restore.bind(sandbox)
+    sandbox.restore = async (snapshotId, spec) => ({
+      ...(await restore(snapshotId, spec)),
+      backend: gone,
+    })
+    const builder = resumableBuilder()
+    const first = builder.run
+    builder.run = async (backend, input) => {
+      vi.spyOn(Date, 'now').mockReturnValue(start + 36 * MIN)
+      return first(backend, input)
+    }
+    const resume = builder.resume!
+    builder.resume = async (backend, sessionId, input) => {
+      // A harness's first step in the sandbox is a command.
+      await backend.execute('claude --resume')
+      return resume(backend, sessionId, input)
+    }
+    const reviewer = reviewerSaying(verdictJson('changes', [finding], 'max=0 slips through'))
+
+    const result = await runTask(
+      deps(sandbox, {
+        harness: builder,
+        reviewer,
+        timeouts: { sandboxMs: 90 * MIN, agentMs: 45 * MIN },
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'failed', stage: 'build' })
+    expect(sandbox.restored).toEqual(['snap-1'])
+    expect(gone.commands).toEqual(['claude --resume'])
+    const events = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(stageEvent.id)
+    const at = events.findIndex((e) => (e.detail as { renewed?: boolean } | null)?.renewed)
+    expect(at).toBeGreaterThan(-1)
+    expect(events.slice(at).map((e) => e.stage)).toEqual(['sandbox', 'build', 'failed'])
+    const failed = events.at(-1)!
+    expect(failed.detail).toMatchObject({ failedAt: 'build' })
+    expect((failed.detail as { error: string }).error).toContain('The sandbox was not found')
+    expect(retryableFailure(failed.detail as Record<string, unknown>)).toBe('environment')
+  })
 })
 
 describe('a run whose issue no longer asks for the work', () => {
@@ -8943,6 +9000,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       integrationExit?: number
       baseExit?: number
       documents?: boolean
+      /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
+      fastForward?: boolean
     } = {},
   ) {
     let merged = false
@@ -8957,7 +9016,13 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           if (options.documents && command.includes('ls-files -z')) {
             return { stdout: 'AGENTS.md\0src/truncate.js\0' }
           }
+          if (options.fastForward && command.endsWith(`merge-base --is-ancestor ${base} ${base}`)) {
+            return { exitCode: 0 }
+          }
           if (command.includes('merge-base --is-ancestor')) return { exitCode: 1 }
+          if (options.fastForward && command.endsWith('rev-parse HEAD') && merged) {
+            return { stdout: `${base}\n` }
+          }
           if (command.includes('merge --no-edit')) {
             if (options.conflict) return { exitCode: 1, stdout: 'CONFLICT' }
             merged = true
@@ -9002,6 +9067,43 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     const approvals = await getDb().select().from(review).where(eq(review.taskId, id))
     expect(approvals.at(-1)).toMatchObject({ sha: merge, verdict: 'approve' })
     expect(approvals.at(-1)!.summary).toContain('was clean')
+  })
+
+  it('opens no pull request for approved work the merge left equal to the integration branch, and hands it over with the answer (#1230)', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ fastForward: true })
+
+    const result = await runTask(deps(world.sandbox), id)
+
+    // Before #1230 the run entered merge and GitHub answered 422: "No commits between workspace and factory/7".
+    expect(result).toMatchObject({ status: 'handoff', sha: base, pullRequestUrl: null })
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(await queuedMerges(id)).toEqual([])
+    const stages = await stagesOf(id)
+    expect(stages).not.toContain('merge')
+    expect(stages).not.toContain('pr')
+    expect(stages.at(-1)).toBe('handoff')
+    expect(
+      world.sandbox.backend.commands.some((c) =>
+        c.endsWith(`merge-base --is-ancestor ${base} ${base}`),
+      ),
+    ).toBe(true)
+    expect(seen.comments).toHaveLength(1)
+    expect(seen.comments[0]).toContain('no pull request was opened')
+    const [handoff] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(handoff.detail).toMatchObject({
+      cause: 'approved_no_change',
+      sha: base,
+      reason: expect.stringContaining('no pull request to open'),
+    })
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.stage).toBe('handoff')
+    expect(row.pullRequestUrl).toBeNull()
   })
 
   it('keeps the approval, not the lens row stored after it, for the merge commit (#870)', async () => {

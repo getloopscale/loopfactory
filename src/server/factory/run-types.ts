@@ -35,6 +35,12 @@ export type HandoffCause =
   | 'ci_red'
   /** The issue's text changed since it was labelled, and its author cannot write to the repository (#843). */
   | 'issue_changed'
+  /**
+   * The review approved work that holds no commit beyond the integration branch (the agent changed nothing, or the
+   * merge of the integration head left the branch equal to it): there is no pull request to open (#1230). The
+   * coordinator has no playbook for it, so a person reads the agent's answer instead of a send-back to build nothing.
+   */
+  | 'approved_no_change'
 
 export type HarnessChoice = CodingHarness | ((labels: string[]) => CodingHarness)
 
@@ -125,7 +131,8 @@ export type RunResult =
       status: 'handoff'
       branch: string
       sha: string
-      pullRequestUrl: string
+      /** Null for approved work with nothing to open a pull request for (`approved_no_change`). */
+      pullRequestUrl: string | null
       reason: string
       preRelease?: string
     }

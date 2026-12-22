@@ -51,6 +51,16 @@ describe('the cause of a handoff', () => {
       causeOf({ reason: 'the reviewer still asked for changes after 3 attempts (5, 6, 7)' }),
     ).toBe('review_plateau')
   })
+
+  it('is a plain handoff for approved work with nothing to open a pull request for (#1230)', () => {
+    const detail = {
+      cause: 'approved_no_change',
+      reason:
+        "the reviewer approved the agent's answer, and factory/1219 holds no commit beyond workspace, so there is no pull request to open",
+    }
+    expect(causeOf(detail)).toBe('handoff')
+    expect(readsChecks('handoff', detail)).toBe(false)
+  })
 })
 
 describe('the output of the failed checks in a handoff reason', () => {

@@ -1143,6 +1143,215 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
   })
 })
 
+describe('approved work with nothing beyond the integration branch (#1230)', () => {
+  const WORK = 'a'.repeat(40)
+  const HEAD = 'c'.repeat(40)
+  const APPROVED = { verdict: 'approve' as const, summary: 'fine', findings: [] }
+
+  /**
+   * A Run at the approval of #1219: the integration head was fetched and merged, and `git merge-base --is-ancestor`
+   * answers `exitCode` for the work against that head.
+   */
+  function approving(exitCode: number) {
+    enterMerge.mockClear()
+    stages.entered = []
+    const comments: string[] = []
+    const backend = new FakeBackend((command) =>
+      command.includes('merge-base --is-ancestor')
+        ? { exitCode, stderr: exitCode > 1 ? 'fatal: Not a valid commit name' : '' }
+        : undefined,
+    )
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = {
+      deps: {},
+      taskId: 1,
+      row: { repository: 'o/r', issueNumber: 1219 },
+      issue: { title: 'T', body: 'B' },
+      repo: {},
+      branch: 'factory/1219',
+      state: { current: 'review' },
+      token: 't',
+      api: {
+        commentOnIssue: async (_r: string, _t: string, _n: number, body: string) =>
+          void comments.push(body),
+      },
+    }
+    run.sandbox = { backend }
+    run.repoDir = '/work/repo'
+    run.builder = { name: 'builder' }
+    run.reviewer = { name: 'reviewer' }
+    run.cost = 0
+    run.summary = 'I made no code change: this is how the staging host is configured.'
+    run.touched = []
+    run.gateScripts = []
+    run.resolutionPaths = []
+    run.lensNotes = []
+    run.secured = async () => undefined
+    run.lensed = async () => undefined
+    run.reopenedOrEmpty = async () => undefined
+    run.checksAt = async () => []
+    run.artifactLinksAt = async () => []
+    run.mergedBeforeIntegration = async () => {
+      run.integrationHead = HEAD
+      return WORK
+    }
+    const approved = () =>
+      (run as unknown as { approved: (...a: unknown[]) => Promise<unknown> }).approved(
+        WORK,
+        1,
+        [],
+        APPROVED,
+      )
+    return { approved, comments, backend }
+  }
+
+  it('hands over with the answer on the issue, and opens no pull request', async () => {
+    const { approved, comments, backend } = approving(0)
+    expect(await approved()).toMatchObject({ status: 'handoff', sha: WORK, pullRequestUrl: null })
+    expect(backend.commands.at(-1)).toContain(`merge-base --is-ancestor ${WORK} ${HEAD}`)
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toHaveLength(1)
+    expect(comments[0]).toContain('how the staging host is configured')
+    expect(stages.entered).toEqual([
+      expect.objectContaining({
+        stage: 'handoff',
+        detail: expect.objectContaining({ cause: 'approved_no_change', sha: WORK }),
+      }),
+    ])
+  })
+
+  it('goes on to merge work that has commits beyond the integration head', async () => {
+    const { approved, comments } = approving(1)
+    expect(await approved()).toMatchObject({ status: 'merging', sha: WORK })
+    expect(enterMerge).toHaveBeenCalledTimes(1)
+    expect(comments).toEqual([])
+  })
+
+  it('fails rather than call work empty when git cannot compare', async () => {
+    const { approved, comments } = approving(128)
+    await expect(approved()).rejects.toThrow(StageFailure)
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toEqual([])
+    expect(stages.entered).toEqual([])
+  })
+})
+
+describe('a conflict whose merge agent starts in a renewed session (#1213)', () => {
+  const WORK = 'a'.repeat(40)
+  const HEAD = 'c'.repeat(40)
+  /** What e2b's `SandboxNotRunningError` says of a sandbox its proxy no longer knows. */
+  const GONE =
+    "[unavailable] The sandbox was not found: The sandbox was killed or reached its timeout. You can modify the sandbox timeout by passing 'timeoutMs' when starting the sandbox or calling '.setTimeout' on the sandbox with the desired timeout."
+  const MINUTE = 60_000
+
+  /**
+   * A Run at a conflict, 40 minutes into a one-hour session: the merge agent's pass needs a new session, which
+   * `renewSession` makes. The sandbox before it answers like E2B once its snapshot stopped it.
+   */
+  function conflicted(restoredGone = false) {
+    let stopped = false
+    const old = new FakeBackend((command) => {
+      if (stopped) throw new Error(GONE)
+      if (command.includes('rev-parse HEAD')) return { stdout: `${WORK}\n` }
+      if (command.includes('merge --no-edit')) return { exitCode: 1, stderr: 'CONFLICT (content)' }
+      return undefined
+    })
+    const renewed = new FakeBackend((command) => {
+      if (restoredGone) throw new Error(GONE)
+      if (command.includes('rev-list --parents')) return { stdout: `m ${WORK} ${HEAD}\n` }
+      return undefined
+    })
+    const given: unknown[] = []
+    const merger = {
+      name: 'fake-merger',
+      run: async (backend: FakeBackend) => {
+        given.push(backend)
+        await backend.execute('claude --print')
+        return { ok: true, summary: 'resolved' }
+      },
+    }
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = {
+      deps: {
+        db: {},
+        sandbox: {
+          name: 'e2b',
+          maxSessionMs: 60 * MINUTE,
+          create: vi.fn(),
+          restore: async () => ({
+            backend: renewed,
+            stop: async () => {},
+            updateEgress: async () => {},
+          }),
+          deleteSnapshot: async () => {},
+        },
+        timeouts: { sandboxMs: 360 * MINUTE, agentMs: 60 * MINUTE },
+        github: { installationToken: async () => ({ token: 't2' }) },
+      },
+      taskId: 1,
+      row: { repository: 'o/r', issueNumber: 7 },
+      issue: { title: 'T', body: 'B' },
+      repo: {},
+      branch: 'factory/7',
+      state: { current: 'push' },
+      token: 't',
+      knowledge: false,
+    }
+    run.spec = { timeoutMs: 60 * MINUTE, cacheKey: 'o/r', egress: [{ domain: 'github.com' }] }
+    run.startedAt = Date.now() - 40 * MINUTE
+    run.sessionStartedAt = Date.now() - 40 * MINUTE
+    run.sandbox = {
+      backend: old,
+      stop: async () => {},
+      snapshot: async () => {
+        stopped = true
+        return 'snap-1'
+      },
+    }
+    run.repoDir = '/work/repo'
+    run.merger = merger
+    run.settle = (
+      _who: unknown,
+      _role: string,
+      _attempt: number,
+      call: (...a: unknown[]) => unknown,
+    ) => call(() => {}, undefined)
+    run.commitAndPush = async () => 'm'
+    const resolve = () =>
+      (
+        run as unknown as {
+          resolveConflicts: (
+            h: string,
+            f: string[],
+            m: string,
+            a: number,
+            d: object,
+          ) => Promise<string>
+        }
+      ).resolveConflicts(HEAD, ['a.ts'], 'Merge', 1, {})
+    return { resolve, old, renewed, given, run }
+  }
+
+  it('gives the merge agent and the checks of its resolution the restored sandbox', async () => {
+    stages.entered = []
+    const { resolve, old, renewed, given } = conflicted()
+    expect(await resolve()).toBe('m')
+    expect(stages.entered.map((e) => e.stage)).toEqual(['sandbox', 'build'])
+    expect(given).toEqual([renewed])
+    // Nothing went to the sandbox the snapshot stopped once it was stopped.
+    expect(old.commands.some((c) => c.includes('claude'))).toBe(false)
+    expect(renewed.commands.some((c) => c.includes('rev-list --parents'))).toBe(true)
+  })
+
+  // How the run records it, and that it retries, is in run-task.integration.test.ts, through `fail`.
+  it("passes the provider's words on when the restored sandbox is gone at its first command", async () => {
+    const { resolve, given, renewed } = conflicted(true)
+    await expect(resolve()).rejects.toThrow(GONE)
+    expect(given).toEqual([renewed])
+    expect(renewed.commands).toEqual(['claude --print'])
+  })
+})
+
 describe('the approval kept for a clean merge (#870)', () => {
   const APPROVAL = {
     id: 1,

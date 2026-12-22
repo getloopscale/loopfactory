@@ -14,7 +14,7 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ROUTED_EVENTS } from '../ingest/decide'
@@ -152,7 +152,8 @@ export async function finishSetup(
   const pemPath = `.secrets/${app.slug}.pem`
   writeFileSync(join(options.dir, pemPath), app.pem, { mode: 0o600 })
   chmodSync(join(options.dir, pemPath), 0o600)
-  const envPath = join(options.dir, options.envFile)
+  // resolve, not join: an absolute ENV_FILE (a scratch file outside the checkout) is taken as it is.
+  const envPath = resolve(options.dir, options.envFile)
   const save = (botUserId: number | undefined) => {
     writeFileSync(envPath, envFileContent(app, botUserId, pemPath), { mode: 0o600 })
     chmodSync(envPath, 0o600)
@@ -175,6 +176,41 @@ export async function finishSetup(
   const { id } = (await bot.json()) as { id: number }
   save(id)
   return { app, pemPath, envPath }
+}
+
+/**
+ * What the command prints once the App exists. The webhook secret is named on its own: it is not a `GITHUB_APP_*`
+ * line, and a factory that leaves it behind refuses every delivery (#1217).
+ */
+export function nextSteps(
+  { app, pemPath, botError }: Pick<FinishedSetup, 'app' | 'pemPath' | 'botError'>,
+  envFile: string,
+): { text: string; warn?: true }[] {
+  const steps: { text: string; warn?: true }[] = [
+    { text: `\nApp "${app.slug}" registered (id ${app.id}).` },
+    {
+      text: `Saved ${pemPath}, and the GITHUB_APP_* variables and GITHUB_WEBHOOK_SECRET in ${envFile}.`,
+    },
+  ]
+  if (botError) {
+    steps.push({
+      warn: true,
+      text: `GITHUB_APP_BOT_USER_ID is empty: ${botError}. Fill it with the output of: gh api "users/${app.slug}[bot]" -q .id`,
+    })
+  }
+  if (!app.webhook_secret) {
+    steps.push({
+      warn: true,
+      text: `GITHUB_WEBHOOK_SECRET is empty: GitHub gave the App no webhook secret. Set one in the App's settings and the same value in GITHUB_WEBHOOK_SECRET, or every delivery is refused.`,
+    })
+  }
+  steps.push({
+    text: `Next: install it where the factory works: https://github.com/apps/${app.slug}/installations/new`,
+  })
+  steps.push({
+    text: `Then move every line of ${envFile}, GITHUB_WEBHOOK_SECRET included, into .env.local and restart the factory.`,
+  })
+  return steps
 }
 
 function run(options: SetupOptions, envFile: string, token: string | undefined) {
@@ -205,17 +241,13 @@ function run(options: SetupOptions, envFile: string, token: string | undefined) 
       return
     }
     finishSetup(code, { fetch, dir: process.cwd(), envFile, token })
-      .then(({ app, pemPath, botError }) => {
+      .then((finished) => {
+        const { app } = finished
         const install = `https://github.com/apps/${app.slug}/installations/new`
-        console.log(`\nApp "${app.slug}" registered (id ${app.id}).`)
-        console.log(`Saved ${pemPath} and the GITHUB_APP_* variables in ${envFile}.`)
-        if (botError) {
-          console.error(
-            `GITHUB_APP_BOT_USER_ID is empty: ${botError}. Fill it with the output of: gh api "users/${app.slug}[bot]" -q .id`,
-          )
+        for (const step of nextSteps(finished, envFile)) {
+          if (step.warn) console.error(step.text)
+          else console.log(step.text)
         }
-        console.log(`Next: install it where the factory works: ${install}`)
-        console.log(`Then move the lines of ${envFile} into .env.local and restart the factory.`)
         page(
           res,
           200,

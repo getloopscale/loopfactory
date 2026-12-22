@@ -3,6 +3,8 @@ import { and, eq, inArray } from 'drizzle-orm'
 import type { Database } from '../db'
 import { stageEvent, task, type TaskStage } from '../db/schema'
 
+import { deployingUnderSharedLock, isBusy } from '../self-deploy/admission'
+
 import { openTerminalOf, underWriterLock } from './terminal-lock'
 import { outcome } from './transitions'
 
@@ -81,6 +83,18 @@ export class TerminalHeld extends Error {
 }
 
 /**
+ * A run reached its first busy stage while a deploy of production runs (#1188): the deploy restarts the workers and
+ * may restore the database, so the run waits in the queue like one held by a terminal, and does not fail.
+ */
+export class DeployHeld extends TerminalHeld {
+  constructor(taskId: number) {
+    super(taskId)
+    this.message = `task ${taskId}: production is being deployed`
+    this.name = 'DeployHeld'
+  }
+}
+
+/**
  * Throws `TaskCancelled` when `transitions.ts` does not let a run record a stage of this task (`run_step`).
  * The task's row stays locked until the caller's transaction ends, so a cancel cannot slip in between.
  */
@@ -113,6 +127,10 @@ export async function enterRunStage(
     await underWriterLock(db, taskId, async (tx) => {
       if (await openTerminalOf(tx, taskId)) throw new TerminalHeld(taskId)
       await refuseUnlessRunMayRecord(tx, taskId)
+      // A task that is not busy yet becomes busy here: decided under the deploy's lock (`self-deploy/admission.ts`).
+      const [row] = await tx.select({ stage: task.stage }).from(task).where(eq(task.id, taskId))
+      if (row && !isBusy(row.stage) && (await deployingUnderSharedLock(tx)))
+        throw new DeployHeld(taskId)
       await enterStage(tx, taskId, stage, detail, patch)
     })
     return
