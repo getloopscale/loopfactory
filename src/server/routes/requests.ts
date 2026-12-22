@@ -29,6 +29,7 @@ export const POST = route()
   .policy(roles('requester', 'pm'))
   .body(
     z.object({
+      submissionId: z.string().uuid(),
       repository: z.string().max(200),
       kind: z.enum(REQUEST_KINDS),
       title: z.string().max(300),

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { requestProblem } from './business-board'
+import { personOf, requestProblem } from './business-board'
 
-const base = { repository: 'paulo/app', kind: 'bug' as const, title: 'T', description: 'D' }
+const base = {
+  submissionId: '00000000-0000-4000-8000-000000000001',
+  repository: 'paulo/app',
+  kind: 'bug' as const,
+  title: 'T',
+  description: 'D',
+}
 
 describe('what a request must say', () => {
   it('takes a title and a description of a known kind', () => {
@@ -12,5 +18,15 @@ describe('what a request must say', () => {
     expect(requestProblem({ ...base, description: ' ' })).toContain('description')
     expect(requestProblem({ ...base, description: 'x'.repeat(10_001) })).toContain('10,000')
     expect(requestProblem({ ...base, kind: 'other' as never })).toContain('unknown kind')
+  })
+})
+
+describe('who a request is recorded for', () => {
+  it('is the person whatever their role, and nobody for the owner or a stranger', () => {
+    expect(personOf({ id: 'person:7', role: 'pm' })).toBe(7)
+    expect(personOf({ id: 'person:1', role: 'requester' })).toBe(1)
+    expect(personOf({ id: 'owner', role: 'owner' })).toBeNull()
+    expect(personOf({ id: 'service:x', role: 'pm' })).toBeNull()
+    expect(personOf(undefined)).toBeNull()
   })
 })

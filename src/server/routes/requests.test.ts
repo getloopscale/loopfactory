@@ -60,7 +60,13 @@ describe('the business board routes', () => {
     expect(await allowed(POST, PM)).toBe(true)
     expect(await allowed(GET, null)).toBe(false)
     await run(GET, { ctx: { subject: ALICE } })
-    const body = { repository: 'paulo/app', kind: 'bug', title: 't', description: 'd' }
+    const body = {
+      submissionId: '00000000-0000-4000-8000-000000000001',
+      repository: 'paulo/app',
+      kind: 'bug',
+      title: 't',
+      description: 'd',
+    }
     await run(POST, { ctx: { subject: ALICE }, body })
     expect(calls.list).toEqual([
       ['board', 'db', ALICE],

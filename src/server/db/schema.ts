@@ -1744,32 +1744,38 @@ export const panelPersonChange = pgTable(
 )
 
 /**
- * A request a person created from the business board (#1193): the issue the factory's App opened for it, and who
- * asked. It is keyed by repository and issue number, not by task, so it holds whether the `issues` delivery arrives
- * before or after the issue is created, and the task is found by the same pair.
+ * A request a person created from the business board (#1193), and who asked. `submission_id` is the form's own id,
+ * claimed before the App opens the issue, so a retried or doubled submission never opens a second one; the issue's
+ * number is filled in once GitHub answers, or, when that write failed, from the issue's delivery, whose body carries
+ * the submission's marker (`adoptPending`). Keyed by repository and issue number, not by task, so it holds whichever
+ * of the issue's creation and its delivery comes first.
  */
 export const businessRequest = pgTable(
   'business_request',
   {
     id: serial('id').primaryKey(),
+    submissionId: text('submission_id').notNull(),
     repository: text('repository').notNull(),
-    issueNumber: integer('issue_number').notNull(),
+    /** Null while the issue is being opened, or when GitHub answered and the number was not written yet. */
+    issueNumber: integer('issue_number'),
     /** The person who created it (`panel_person.id`), null when the owner did. Not a reference: a removed person's request stays. */
     personId: integer('person_id'),
     kind: text('kind').notNull(),
     title: text('title').notNull(),
-    url: text('url').notNull(),
+    url: text('url'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    uniqueIndex('business_request_submission').on(t.submissionId),
     uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
     index('business_request_person').on(t.personId, t.id),
   ],
 )
 
 /**
- * An answer typed on the business board (#1193): the comment the App posted with the question's answer marker. Only a
- * comment recorded here (or by the coordinator) counts as the factory's answer in `poll-answers`. One per question.
+ * An answer typed on the business board (#1193), claimed before the App posts it: one per question, so two answers at
+ * once cannot both be posted. `poll-answers` trusts the comment whose id is recorded here, or, when that write failed
+ * after GitHub took the comment, the App's comment that carries this claim's `token`.
  */
 export const requestAnswer = pgTable(
   'request_answer',
@@ -1778,9 +1784,24 @@ export const requestAnswer = pgTable(
     questionId: integer('question_id')
       .notNull()
       .references(() => question.id),
-    commentId: text('comment_id').notNull(),
+    token: text('token').notNull(),
+    commentId: text('comment_id'),
     actor: text('actor').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('request_answer_question').on(t.questionId)],
+)
+
+/** The priority a PM last gave a request from the board (#1193), once GitHub took the label. */
+export const requestPriority = pgTable(
+  'request_priority',
+  {
+    id: serial('id').primaryKey(),
+    repository: text('repository').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    priority: integer('priority').notNull(),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('request_priority_issue').on(t.repository, t.issueNumber)],
 )

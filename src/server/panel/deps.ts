@@ -10,6 +10,7 @@ import { readRecipe } from '../factory/recipe'
 import { inTransactionForPlan, inTransactionForRun } from '../factory/resume-queue'
 import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import { createGithubApp } from '../github/app'
+import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
 
@@ -158,5 +159,7 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
     github: githubAppFromEnv(env),
     issues: createIssuesApi(),
     api: createGithubApi(),
+    readLabels: async (repo, issueNumber, token) =>
+      (await fetchIssue(repo, issueNumber, token)).labels,
   }
 }

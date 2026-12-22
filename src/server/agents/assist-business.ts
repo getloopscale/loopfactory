@@ -1,4 +1,4 @@
-import { buildAssistant } from '../factory/assistant'
+import { buildAssistant, type AssistantSpec } from '../factory/assistant'
 import { assistModel } from '../factory/models'
 import { roles } from '../panel/policy'
 
@@ -12,13 +12,20 @@ import { proposeTool } from './tools/propose'
 export const policy = roles('requester', 'pm')
 
 /**
- * The assistant under the business board's text boxes, served at `POST /api/agents/assist-business`. It is the
- * owner's `assist` with the same instructions and the one tool that hands a suggestion back (`propose`), opened to the
- * business roles; the owner's own assistant stays owner-only. Like every assistant it reads the knowledge base.
+ * What it may do: write a suggestion and hand it back through `propose`, nothing else. Unlike the owner's `assist`
+ * it gets no knowledge base (`knowledge: false`): the base holds the owner's private rules and the notes of every
+ * project, and a requester may see only their own requests, so nothing of it is theirs to read.
  */
-export default buildAssistant(assistModel(), {
+export const ASSIST_BUSINESS_SPEC: AssistantSpec = {
   system: ASSIST_INSTRUCTIONS,
   tools: { propose: proposeTool },
   asks: {},
   maxInput: 12_000,
-})
+  knowledge: false,
+}
+
+/**
+ * The assistant under the business board's text boxes, served at `POST /api/agents/assist-business`, with the owner's
+ * `assist` instructions. The owner's own assistant stays owner-only.
+ */
+export default buildAssistant(assistModel(), ASSIST_BUSINESS_SPEC, 'assist-business')

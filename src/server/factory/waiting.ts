@@ -17,6 +17,12 @@ export const QUESTION_MARKER = '<!-- aifactory:question -->'
 /** Hidden in the comment the factory answers a question of the builder with: it names the question it answers. */
 export const answerMarker = (questionId: number) => `<!-- aifactory:answer:${questionId} -->`
 
+/**
+ * Hidden in an answer typed on the business board (#1193): the token of the claim recorded before it was posted, so
+ * the comment is the factory's answer even when the write of its id failed after GitHub took it.
+ */
+export const boardAnswerMarker = (token: string) => `<!-- aifactory:board-answer:${token} -->`
+
 const QUESTION_LINE = /^QUESTION:[ \t]*/gm
 const QUESTION_MAX = 1_500
 
@@ -75,11 +81,14 @@ export function pickAnswer(
   comments: IssueComment[],
   asked: { commentId: string; at: Date; questionId?: number },
   factoryAnswers: ReadonlySet<string> = new Set(),
+  boardTokens: readonly string[] = [],
 ): { text: string; by: string } | undefined {
+  const recorded = (c: IssueComment) =>
+    factoryAnswers.has(c.id) ||
+    (c.authorType === 'Bot' &&
+      boardTokens.some((token) => c.body.includes(boardAnswerMarker(token))))
   const fromFactory = (c: IssueComment) =>
-    asked.questionId !== undefined &&
-    factoryAnswers.has(c.id) &&
-    c.body.includes(answerMarker(asked.questionId))
+    asked.questionId !== undefined && recorded(c) && c.body.includes(answerMarker(asked.questionId))
   const mine = comments.filter(
     (c) =>
       c.id !== asked.commentId &&
@@ -196,7 +205,8 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
     const answer = pickAnswer(
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
-      factoryAnswers,
+      factoryAnswers.ids,
+      factoryAnswers.tokens,
     )
     if (!answer) {
       result.waiting += 1
@@ -287,8 +297,14 @@ export async function freeSnapshot(
     .where(and(eq(question.id, q.id), eq(question.snapshotId, snapshotId)))
 }
 
-/** The ids of the comments the factory answered this question with: the coordinator's, and those typed on the board. */
-async function answersOf(db: Database, q: typeof question.$inferSelect): Promise<Set<string>> {
+/**
+ * The ids of the comments the factory answered this question with: the coordinator's, and those typed on the business
+ * board (#1193); and the tokens of the board's claims whose comment id was never written, which the comment carries.
+ */
+async function answersOf(
+  db: Database,
+  q: typeof question.$inferSelect,
+): Promise<{ ids: Set<string>; tokens: string[] }> {
   const rows = await db
     .select({ id: sql<string | null>`${coordinatorAction.draft}->>'answerCommentId'` })
     .from(coordinatorAction)
@@ -300,12 +316,17 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
         sql`${coordinatorAction.draft}->>'questionId' = ${String(q.id)}`,
       ),
     )
-  // An answer typed on the business board (#1193) is posted by the App too, and recorded the same way.
   const board = await db
-    .select({ id: requestAnswer.commentId })
+    .select({ id: requestAnswer.commentId, token: requestAnswer.token })
     .from(requestAnswer)
     .where(eq(requestAnswer.questionId, q.id))
-  return new Set([...rows.flatMap((r) => (r.id ? [r.id] : [])), ...board.map((r) => r.id)])
+  return {
+    ids: new Set([
+      ...rows.flatMap((r) => (r.id ? [r.id] : [])),
+      ...board.flatMap((r) => (r.id ? [r.id] : [])),
+    ]),
+    tokens: board.flatMap((r) => (r.id ? [] : [r.token])),
+  }
 }
 
 /**

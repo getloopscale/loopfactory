@@ -5,6 +5,7 @@ import type { IssueComment } from '../github/pulls'
 
 import {
   answerMarker,
+  boardAnswerMarker,
   answerPrompt,
   dropSnapshot,
   freeSnapshot,
@@ -194,6 +195,21 @@ describe('the answer of the factory', () => {
       pickAnswer([bot({ body: `${answerMarker(6)}\nUse A.` })], asked, new Set(['c9'])),
     ).toBeUndefined()
     expect(pickAnswer([bot({ body: 'Use A.' })], asked, new Set(['c9']))).toBeUndefined()
+  })
+
+  it('is taken from the board by the token of its claim when its id was not recorded, only from a bot (#1193)', () => {
+    const board = bot({
+      id: 'c10',
+      body: `${answerMarker(5)}\n${boardAnswerMarker('tok')}\nUse B.`,
+    })
+    expect(pickAnswer([board], asked, new Set(), ['tok'])?.text).toContain('Use B.')
+    expect(pickAnswer([board], asked, new Set(), ['other'])).toBeUndefined()
+    expect(pickAnswer([board], asked)).toBeUndefined()
+    expect(
+      pickAnswer([{ ...board, authorType: 'User', association: 'NONE' }], asked, new Set(), [
+        'tok',
+      ]),
+    ).toBeUndefined()
   })
 })
 

@@ -108,8 +108,10 @@ export const ptBR: Copy = {
     withEngineering: 'Uma pessoa da engenharia está olhando.',
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
     version: (v: string) => `Entregue na versão ${v}`,
-    noVersion: 'No ar, a versão ainda não é conhecida.',
-    releaseCheckPassed: (when: string) => `Verificação da versão aprovada ${when}`,
+    noVersion: 'Entregue. A entrega não indicou uma versão.',
+    beingOpened: 'sendo aberto',
+    releaseCheckPassed: (tag: string, when: string) =>
+      `Verificação da versão ${tag} aprovada ${when}`,
     openJourneys: 'Ver o que foi verificado',
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',

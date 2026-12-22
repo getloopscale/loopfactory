@@ -35,7 +35,7 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   stalled: false,
   queuePosition: null,
   question: null,
-  version: null,
+  versions: [],
   releaseCheck: null,
   mayTakeMoreRounds: false,
   priority: null,
@@ -52,7 +52,13 @@ function serve(board: Partial<BusinessBoardView>, answers: Record<string, unknow
       const method = init?.method ?? 'GET'
       calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       const key = `${method} ${url}`
-      if (key in answers) return Response.json(answers[key])
+      if (key in answers) {
+        const answer = answers[key]
+        // A refusal is given as `{ status, message }` with a status of 400 or more.
+        const status = (answer as { status?: number } | undefined)?.status
+        if (status !== undefined && status >= 400) return Response.json(answer, { status })
+        return Response.json(answer)
+      }
       return Response.json({ role: 'requester', cards: [], repositories: ['paulo/app'], ...board })
     }),
   )
@@ -98,8 +104,8 @@ describe('the business board', () => {
         cards: [
           card({
             column: 'live',
-            version: 'v1.2.0',
-            releaseCheck: { roundId: 4, passedAt: new Date().toISOString() },
+            versions: ['v1.2.0'],
+            releaseCheck: { roundId: 4, tag: 'v1.2.0', passedAt: new Date().toISOString() },
           }),
         ],
       },
@@ -128,8 +134,8 @@ describe('the business board', () => {
       cards: [
         card({
           column: 'live',
-          version: 'v1',
-          releaseCheck: { roundId: 4, passedAt: new Date().toISOString() },
+          versions: ['v1'],
+          releaseCheck: { roundId: 4, tag: 'v1', passedAt: new Date().toISOString() },
         }),
       ],
     })
@@ -139,17 +145,33 @@ describe('the business board', () => {
     expect(screen.queryByLabelText(en.requests.priority)).toBeNull()
     cleanup()
 
-    const calls = serve({ role: 'pm', cards: [card({ priority: 3 })] })
+    const calls = serve(
+      { role: 'pm', cards: [card({ priority: 3 })] },
+      { 'POST /api/requests/1/priority': { taskId: 1, priority: 1 } },
+    )
     render(<Page />)
-    fireEvent.change(await screen.findByLabelText(en.requests.priority), {
-      target: { value: '1' },
-    })
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '1' } })
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'POST')).toMatchObject({
         url: '/api/requests/1/priority',
         body: { priority: 1 },
       }),
     )
+    await waitFor(() => expect(select.disabled).toBe(false))
+    expect(select.value).toBe('1')
+  })
+
+  it('shows the confirmed priority again when the change is refused', async () => {
+    serve(
+      { role: 'pm', cards: [card({ priority: 3 })] },
+      { 'POST /api/requests/1/priority': { status: 409, message: 'GitHub refused the label' } },
+    )
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '1' } })
+    expect(await screen.findByText('GitHub refused the label')).toBeDefined()
+    expect(select.value).toBe('3')
   })
 
   it('sends the answer to a question from the board', async () => {
@@ -158,7 +180,7 @@ describe('the business board', () => {
         cards: [
           card({
             column: 'needs_answer',
-            question: { id: 5, text: 'Which report?', answered: false },
+            question: { id: 5, text: 'Which report?', answerSent: false },
           }),
         ],
       },
@@ -196,6 +218,7 @@ describe('the business board', () => {
     fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
     expect(await screen.findByText(en.requests.form.created(100))).toBeDefined()
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       repository: 'paulo/app',
       kind: 'feature',
       title: 'Export to CSV',
@@ -213,5 +236,30 @@ describe('the business board', () => {
     ).toBeDefined()
     expect(screen.getByText(ptBR.requests.stalled)).toBeDefined()
     expect(screen.getByRole('button', { name: ptBR.requests.newRequest })).toBeDefined()
+  })
+
+  it('sends the same submission id when a refused creation is tried again', async () => {
+    const calls = serve(
+      {},
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'It breaks.' },
+    })
+    const create = screen.getByRole('button', { name: en.requests.form.create })
+    fireEvent.click(create)
+    expect(await screen.findByText('GitHub answered 502')).toBeDefined()
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(create)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((first.body as { submissionId: string }).submissionId).toBe(
+      (second.body as { submissionId: string }).submissionId,
+    )
   })
 })

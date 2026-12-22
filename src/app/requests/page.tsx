@@ -1,5 +1,5 @@
 import { Button, Input, Textarea } from '@getloopscale/ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   BUSINESS_COLUMNS,
@@ -100,7 +100,7 @@ export default function Page() {
                   <Rows label={t.requests.columns[column]}>
                     {cards.map((card) => (
                       <RequestCard
-                        key={`${card.repository}#${card.issueNumber}`}
+                        key={`${card.repository}#${card.issueNumber ?? card.title}`}
                         card={card}
                         role={view.role}
                         onChange={() => void board.reload()}
@@ -152,7 +152,9 @@ export function RequestCard({
           <span className="font-medium">{card.title}</span>
         )}
         <span className="font-mono text-xs text-muted-foreground">
-          {card.repository}#{card.issueNumber}
+          {card.issueNumber === null
+            ? `${card.repository} · ${t.requests.beingOpened}`
+            : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
       <p className="text-xs text-muted-foreground">
@@ -195,11 +197,15 @@ function Live({
   const check = card.releaseCheck
   return (
     <div className="space-y-1">
-      <p>{card.version ? t.requests.version(card.version) : t.requests.noVersion}</p>
+      <p>
+        {card.versions.length > 0
+          ? t.requests.version(card.versions.join(', '))
+          : t.requests.noVersion}
+      </p>
       {check ? (
         <p className="flex flex-wrap items-center gap-2 text-xs">
           <span aria-hidden className="size-2 rounded-full bg-success" />
-          {t.requests.releaseCheckPassed(ago(check.passedAt, now, t.time))}
+          {t.requests.releaseCheckPassed(check.tag, ago(check.passedAt, now, t.time))}
           {role === 'pm' || role === 'owner' ? (
             <Button
               size="sm"
@@ -250,7 +256,7 @@ function Answer({
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
-  const sent = question.answered || message === t.requests.answered
+  const sent = question.answerSent || message === t.requests.answered
   return (
     <div className="space-y-2 rounded-lg bg-muted/40 p-3">
       <p className="text-xs text-muted-foreground">{t.requests.question}</p>
@@ -301,6 +307,10 @@ function Answer({
   )
 }
 
+/**
+ * The PM's priority of a request. It shows the priority the server confirmed: a choice is shown while it is sent, the
+ * confirmed one once it answers, and the last confirmed one again when it refuses.
+ */
 function Priority({
   taskId,
   priority,
@@ -311,31 +321,47 @@ function Priority({
   onChanged: () => void
 }) {
   const { t } = useCopy()
-  const [value, setValue] = useState(priority)
+  const [confirmed, setConfirmed] = useState(priority)
+  const [pending, setPending] = useState<number>()
   const [error, setError] = useState<string>()
+  // A reload brings what the server holds now.
+  useEffect(() => setConfirmed(priority), [priority])
+  const shown = pending ?? confirmed
   return (
     <label className="flex items-center gap-2 text-xs">
       <span className="text-muted-foreground">{t.requests.priority}</span>
       <select
         aria-label={t.requests.priority}
-        value={value ?? ''}
+        value={shown ?? ''}
+        disabled={pending !== undefined}
         onChange={(e) => {
           const next = Number(e.target.value)
-          setValue(next)
-          post(`/api/requests/${taskId}/priority`, { priority: next }).then(onChanged, (err) =>
-            setError(err instanceof Error ? err.message : String(err)),
-          )
+          setPending(next)
+          setError(undefined)
+          post<{ priority: number }>(`/api/requests/${taskId}/priority`, { priority: next })
+            .then(
+              (answer) => {
+                setConfirmed(answer.priority)
+                onChanged()
+              },
+              (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+            )
+            .finally(() => setPending(undefined))
         }}
         className="h-7 rounded-md border border-border bg-card px-1 text-xs text-foreground"
       >
-        {value === null ? <option value="">{t.requests.noPriority}</option> : null}
+        {shown === null ? <option value="">{t.requests.noPriority}</option> : null}
         {PRIORITIES.map((p) => (
           <option key={p} value={p}>
             {p}
           </option>
         ))}
       </select>
-      {error ? <span className="text-destructive">{error}</span> : null}
+      {error ? (
+        <span role="alert" className="text-destructive">
+          {error}
+        </span>
+      ) : null}
     </label>
   )
 }
@@ -350,6 +376,8 @@ export function NewRequest({
   const { t } = useCopy()
   const [repository, setRepository] = useState(repositories[0] ?? '')
   const [kind, setKind] = useState<RequestKind>('bug')
+  // One id for this form, sent with every try: a retry or a second click never opens a second issue.
+  const [submissionId] = useState(() => crypto.randomUUID())
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -434,7 +462,13 @@ export function NewRequest({
         onClick={() => {
           setBusy(true)
           setMessage(undefined)
-          post<{ number: number }>('/api/requests', { repository, kind, title, description })
+          post<{ number: number }>('/api/requests', {
+            submissionId,
+            repository,
+            kind,
+            title,
+            description,
+          })
             .then(
               (created) => onCreated(created.number),
               (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
