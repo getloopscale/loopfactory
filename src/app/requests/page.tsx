@@ -62,16 +62,18 @@ export default function Page() {
     // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
     // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
     <div data-layout="board" className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title={t.requests.title}
-        lede={t.requests.lede}
-        actions={
-          <Button size="sm" onClick={() => setCreating((open) => !open)}>
-            {t.requests.newRequest}
-          </Button>
-        }
-      />
-      <div className="max-h-[50%] shrink-0 space-y-4 overflow-y-auto empty:hidden">
+      {/* The title, the notices and the form take at most two fifths of the height and scroll there, so the columns
+          always keep the rest, an open form and its draft included. */}
+      <div data-top="" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto">
+        <PageHeader
+          title={t.requests.title}
+          lede={t.requests.lede}
+          actions={
+            <Button size="sm" onClick={() => setCreating((open) => !open)}>
+              {t.requests.newRequest}
+            </Button>
+          }
+        />
         {notice ? (
           <p role="status" className="text-sm text-foreground">
             {notice}
@@ -91,11 +93,11 @@ export default function Page() {
       </div>
       {view ? (
         view.cards.length === 0 && !view.olderLive ? (
-          <Surface padded className="mt-4">
+          <Surface padded className="mt-2">
             <Quiet>{t.requests.noRequests}</Quiet>
           </Surface>
         ) : (
-          <div className="mt-4 min-h-0 flex-1 overflow-x-auto pb-2">
+          <div className="mt-2 min-h-0 flex-1 overflow-x-auto pb-1">
             <div
               data-testid="request-columns"
               className="grid h-full grid-rows-[minmax(0,1fr)] gap-2.5"

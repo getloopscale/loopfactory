@@ -137,19 +137,56 @@ describe('the business board', () => {
   })
 
   it('shows the older live requests when asked, and only the recent ones again', async () => {
-    const calls = serve({
-      cards: [card({ title: 'Shipped yesterday', column: 'live', versions: ['v2.0.0'] })],
-      olderLive: 4,
+    const recentCard = card({ title: 'Shipped yesterday', column: 'live', versions: ['v2.0.0'] })
+    const olderCard = card({
+      title: 'Shipped last month',
+      issueNumber: 3,
+      column: 'live',
+      versions: ['v1.0.0'],
     })
+    const calls = serve(
+      { cards: [recentCard], olderLive: 1 },
+      {
+        'GET /api/requests?older=1': {
+          role: 'requester',
+          cards: [recentCard, olderCard],
+          repositories: ['paulo/app'],
+          olderLive: 1,
+        },
+      },
+    )
     render(<Page />)
     expect(await screen.findByText('Shipped yesterday')).toBeDefined()
+    expect(screen.queryByText('Shipped last month')).toBeNull()
     expect(calls.map((c) => c.url)).toEqual(['/api/requests'])
-    fireEvent.click(screen.getByRole('button', { name: en.requests.olderLive(4) }))
-    const recent = await screen.findByRole('button', { name: en.requests.recentLive })
-    expect(calls.some((c) => c.url === '/api/requests?older=1')).toBe(true)
-    fireEvent.click(recent)
-    expect(await screen.findByRole('button', { name: en.requests.olderLive(4) })).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: en.requests.olderLive(1) }))
+    expect(await screen.findByText('Shipped last month')).toBeDefined()
+    expect(screen.getByText('Shipped yesterday')).toBeDefined()
+    expect(calls.at(-1)!.url).toBe('/api/requests?older=1')
+
+    fireEvent.click(screen.getByRole('button', { name: en.requests.recentLive }))
+    await waitFor(() => expect(screen.queryByText('Shipped last month')).toBeNull())
+    expect(screen.getByText('Shipped yesterday')).toBeDefined()
+    expect(screen.getByRole('button', { name: en.requests.olderLive(1) })).toBeDefined()
     expect(calls.at(-1)!.url).toBe('/api/requests')
+  })
+
+  it('keeps room for the columns however tall the form is: the title, the notices and the form share a capped part that scrolls (#1237)', async () => {
+    serve({ cards: [card({ title: 'Building' })] })
+    render(<Page />)
+    expect(await screen.findByText('Building')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.newRequest }))
+    const form = await screen.findByRole('region', { name: en.requests.form.title })
+    const top = screen.getByRole('heading', { name: en.requests.title }).closest('[data-top]')!
+    expect(top).not.toBeNull()
+    expect(top.contains(form)).toBe(true)
+    expect(top.className.split(' ')).toEqual(
+      expect.arrayContaining(['max-h-[40%]', 'shrink-0', 'overflow-y-auto']),
+    )
+    const columns = screen.getByTestId('request-columns').parentElement!
+    expect(columns.className.split(' ')).toEqual(expect.arrayContaining(['min-h-0', 'flex-1']))
+    expect(columns.parentElement).toBe(top.parentElement)
   })
 
   it('offers no older live requests when there are none', async () => {
