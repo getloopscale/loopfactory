@@ -65,35 +65,6 @@ async function seed(stage: string = 'done', repo = 'paulo/app', url = PR_URL) {
   return t.id
 }
 
-/** Seeds many tasks in two statements: one insert each would take most of a test's time on a busy server. */
-async function seedMany(n: number, stage: string, repo: string, url: (k: number) => string) {
-  const db = getDb()
-  const rows = await db
-    .insert(ingress)
-    .values(
-      Array.from({ length: n }, () => ({
-        deliveryId: `d-${Math.random()}`,
-        event: 'issues',
-        payload: {},
-        outcome: 'task_created' as const,
-        code: 'issue_labeled',
-        reason: 'r',
-      })),
-    )
-    .returning({ id: ingress.id })
-  await db.insert(task).values(
-    rows.map((i, k) => ({
-      ingressId: i.id,
-      repository: repo,
-      issueNumber: 7 + ++issues,
-      issueTitle: 'Add truncate',
-      stage: stage as never,
-      headSha: 'aaa',
-      pullRequestUrl: url(k + 1),
-    })),
-  )
-}
-
 const stored = async (id: number) =>
   (await getDb().select().from(pullRequestCi).where(eq(pullRequestCi.taskId, id)))[0]
 const refresh = (now: Date = new Date(), app: GithubApp = github) =>
@@ -157,7 +128,8 @@ describe('refreshPullRequestCi', () => {
   })
 
   it('reaches a readable task behind 41 whose read fails within two passes', async () => {
-    await seedMany(41, 'done', 'paulo/app', (n) => `https://github.com/paulo/app/pull/${100 + n}`)
+    for (let n = 1; n <= 41; n++)
+      await seed('done', 'paulo/app', `https://github.com/paulo/app/pull/${100 + n}`)
     const id = await seed()
     pull('aaa')
     const first = await refresh(new Date('2026-12-15T10:00:00Z'))
