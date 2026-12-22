@@ -74,6 +74,7 @@ function deps(
     },
     planFor: (attemptId, d) => ({
       attemptId,
+      repository: 'getloopscale/loopfactory',
       ...d,
       root: '/srv/factory',
       remote: 'origin',
@@ -203,7 +204,23 @@ describe('a self-deploy pass (#1188)', () => {
     ])
   })
 
-  it('records a launch systemd refused as a failed attempt', async () => {
+  it('keeps the attempt when the launch failed but systemd says its unit runs, or cannot say', async () => {
+    for (const running of [true, null]) {
+      const d = deps(passed(), memoryStore(), {}, running)
+      d.launch = async () => {
+        throw new Error('Command failed: systemd-run (timed out)')
+      }
+      await selfDeployPass('auto', d)
+      expect(d.store.rows[0]).toMatchObject({ outcome: 'started', endedAt: null })
+      // The next pass launches nothing more while it is in flight.
+      const next = deps(passed({ inFlight: { tag: 'v1.2.0' } }), d.store, {}, running)
+      await selfDeployPass('auto', next)
+      expect(next.launched).toEqual([])
+      expect(d.store.rows.filter((r) => r.outcome === 'started')).toHaveLength(1)
+    }
+  })
+
+  it('records a launch systemd refused, its unit confirmed not running, as a failed attempt', async () => {
     const d = deps(passed())
     d.launch = async () => {
       throw new Error('Unit aifactory-self-deploy-v1.2.0.service already exists.')
@@ -220,6 +237,7 @@ describe('a self-deploy pass (#1188)', () => {
 describe('the transient unit of a deploy', () => {
   const plan: DeployPlan = {
     attemptId: 9,
+    repository: 'getloopscale/loopfactory',
     tag: 'v1.2.0',
     sha: TARGET,
     before: SERVED,
@@ -260,7 +278,7 @@ describe('the transient unit of a deploy', () => {
     const ran: string[][] = []
     const host = hostDeps(
       { FACTORY_SELF_DEPLOY_STATE_DIR: stateDir, PATH: '/bin', HOME: '/h' },
-      '/srv/factory',
+      { root: '/srv/factory', repository: 'getloopscale/loopfactory' },
       async (command, args) => {
         ran.push([command, ...args])
       },
@@ -285,7 +303,7 @@ describe('whether the unit of an earlier deploy still works on the checkout', ()
     const asked: string[] = []
     const host = hostDeps(
       { FACTORY_SELF_DEPLOY_STATE_DIR: '/x' },
-      '/srv',
+      { root: '/srv', repository: 'o/r' },
       async () => {},
       async (unit) => {
         asked.push(unit)

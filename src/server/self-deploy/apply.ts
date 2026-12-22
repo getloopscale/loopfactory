@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -12,6 +11,7 @@ import {
   type SelfDeployOutcome,
 } from './decide'
 import { readResult, type DeployPlan, type DeployResult } from './deploy'
+import { stateDirOf } from './gate'
 
 /**
  * The only module of self-deploy with side effects (#1188): it records each decision, launches the deploy in a
@@ -164,6 +164,9 @@ export async function selfDeployPass(
   try {
     await deps.launch(deps.planFor(id, decision))
   } catch (error) {
+    // systemd-run may have started the unit and failed only to say so (a timeout): the attempt keeps its place
+    // until systemd says no unit of it runs, and then the next pass ends it from its result or its absence.
+    if ((await deps.unitRunning(decision.tag)) !== false) return { ended, decision, recorded: id }
     await deps.store.end(
       id,
       {
@@ -218,11 +221,6 @@ export function launchCommand(
   ]
 }
 
-/** Where plans and results are kept: `FACTORY_SELF_DEPLOY_STATE_DIR`, or the user's state directory. */
-export const stateDirOf = (env: NodeJS.ProcessEnv) =>
-  env.FACTORY_SELF_DEPLOY_STATE_DIR?.trim() ||
-  join(env.HOME || homedir(), '.local', 'state', 'aifactory', 'self-deploy')
-
 type Exec = (command: string, args: string[]) => Promise<void>
 /** What `systemctl --user is-active <unit>` printed, or null when it could not run. */
 type UnitState = (unit: string) => Promise<string | null>
@@ -253,7 +251,7 @@ const exec: Exec = (command, args) =>
  */
 export function hostDeps(
   env: NodeJS.ProcessEnv,
-  root: string,
+  { root, repository }: { root: string; repository: string },
   run: Exec = exec,
   state: UnitState = unitState,
 ): Pick<SelfDeployDeps, 'readResult' | 'launch' | 'planFor' | 'unitRunning'> {
@@ -263,6 +261,7 @@ export function hostDeps(
     unitRunning: async (tag) => stillRunning(await state(`${unitFor(tag)}.service`)),
     planFor: (attemptId, decision) => ({
       attemptId,
+      repository,
       tag: decision.tag,
       sha: decision.sha,
       before: decision.before,

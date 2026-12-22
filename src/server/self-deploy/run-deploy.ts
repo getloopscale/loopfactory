@@ -5,10 +5,10 @@
 // Every module it needs is imported statically, so the whole program is loaded before the deploy moves the
 // checkout it was started from. It resolves and checks the production environment before anything changes
 // (`resolveProduction`), runs `selfDeploy` and writes the result where the `self-deploy` cron reads it. It reaches
-// the database only through `pnpm db:migrate`, the backup it made and its restore, and one count of the busy tasks.
-import { execFile, spawn } from 'node:child_process'
+// the database only through `pnpm db:migrate`, the backup it made and its restore, and two reads: the busy tasks and
+// the newest release.
+import { execFile } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { DEPLOY_LIMIT_MS, readServed, type DeployCommand } from '../dogfood/staging'
@@ -16,14 +16,15 @@ import { backup, query, restoreDatabase } from '../ops/backup'
 
 import { BUSY_STAGES } from './decide'
 import {
-  PROBE_PORT,
+  newestReleaseQuery,
   resolveProduction,
   selfDeploy,
+  supersededBy,
   writeResult,
   type DeployPlan,
   type DeployResult,
-  type Probe,
 } from './deploy'
+import { openGate, shutGate } from './gate'
 
 const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
 
@@ -39,35 +40,6 @@ const runCommand: DeployCommand = (command, args, { cwd, env }) =>
       },
     )
   })
-
-/** The environment of the probe: the release's build serving only HTTP, with no job and no cron, on its own port. */
-export const probeEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
-  ...env,
-  PORT: String(PROBE_PORT),
-  HOST: '127.0.0.1',
-  FACTORY_SERVER_ONLY: '1',
-  FACTORY_JOBS: 'off',
-  FACTORY_CRONS: 'off',
-})
-
-function startProbe(root: string, env: NodeJS.ProcessEnv): Promise<Probe> {
-  const child = spawn(join(root, 'node_modules', '.bin', 'loopzero'), ['start'], {
-    cwd: root,
-    env: probeEnv(env),
-    stdio: 'ignore',
-  })
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-  return Promise.resolve({
-    url: `http://127.0.0.1:${PROBE_PORT}`,
-    stop: async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return
-      child.kill('SIGTERM')
-      const killed = setTimeout(() => child.kill('SIGKILL'), 60_000)
-      await exited
-      clearTimeout(killed)
-    },
-  })
-}
 
 /** A count psql printed; anything else throws, so an unread count never lets a deploy through. */
 export function countOf(printed: string): number {
@@ -88,19 +60,34 @@ async function main(planPath: string) {
   let result: DeployResult
   try {
     const { env, backups } = await resolveProduction(runCommand, plan.root, process.env)
+    // systemd stops the unit past RuntimeMaxSec with SIGTERM: the gate opens, so the factory's crons and the panel
+    // do not wait for it to expire, and the attempt is recorded as stopped.
+    process.once('SIGTERM', () => {
+      openGate(env)
+      writeResult(
+        plan.resultFile,
+        failed('systemd stopped the deploy before it ended; production may need a person'),
+      )
+      process.exit(1)
+    })
     const stages = BUSY_STAGES.map((stage) => `'${stage}'`).join(', ')
+    const newest = newestReleaseQuery(plan.repository)
     result = await selfDeploy(plan, {
       run: runCommand,
       env,
       served: (url) => readServed(url),
       busyTasks: async () =>
         countOf(query(backups, `select count(*) from task where stage in (${stages})`)),
+      superseded: async () => supersededBy(query(backups, newest), plan),
+      gate: { shut: () => shutGate(env, plan.attemptId), open: () => openGate(env) },
       backup: async () => backup(backups).path,
       restore: async (dump) => restoreDatabase(backups, dump),
-      probe: () => startProbe(plan.root, env),
-    }).catch((error: unknown) =>
-      failed(`the deploy stopped: ${error instanceof Error ? error.message : String(error)}`),
-    )
+    }).catch((error: unknown) => {
+      // An error selfDeploy did not handle leaves production in a state nobody knows: the gate opens so the person
+      // who must look has the panel, as after a failed rollback.
+      openGate(env)
+      return failed(`the deploy stopped: ${error instanceof Error ? error.message : String(error)}`)
+    })
   } catch (error) {
     result = {
       ...failed(

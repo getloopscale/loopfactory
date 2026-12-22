@@ -443,14 +443,17 @@ reads that file, not a convention.
   `RuntimeMaxSec`) on `self-deploy/run-deploy.ts`, since the deploy stops the process that decided it; the row keeps
   the one in-flight place until systemd says the unit stopped. The unit first resolves production's environment
   (`resolveProduction`: the service's `Environment=` and `.env.local`) and refuses a `DATABASE_URL` that is not the
-  database the backup dumps and restores. `deploy.ts` then stops every writer before the backup: the workers, by name
-  (they drain their run and take no job), then the server; a task still busy then defers the deploy, changing nothing
-  (`deferred`, tried again). It checks out, installs, builds, backs up, migrates, and starts the build as a probe on
-  `PROBE_PORT` with no job and no cron (`FACTORY_JOBS=off`, `FACTORY_CRONS=off`); only once the probe serves the
-  commit are the server (which must serve it on 127.0.0.1:3000 within `HEALTH_WAIT_MS`) and the same workers started.
-  A failure before that goes back to the commit served before, restoring the backup (`restoreDatabase`) only when a
-  migration ran; after it, the code goes back and the database is kept, since production ran on it. The result goes
-  to a file outside the checkout and the database, and the next pass records it. Every decision is a `self_deploy`
+  database the backup dumps and restores (no connection parameter, a name the restore can replace). `deploy.ts`
+  then stops every writer before the backup: the workers and the tunnel, by name (a worker drains its run and takes no
+  job), then the server, and shuts the gate (`self-deploy/gate.ts`, a file in the state directory that expires): while
+  it is shut `mainProcessCronLock` takes no tick and `ownerOnly` lets nobody into the panel. A task still busy, or a
+  newer release than the plan's, then defers the deploy, changing nothing (`deferred`, tried again). It checks out,
+  installs, builds, backs up, migrates and starts the server behind the shut gate; only once it serves the commit on
+  127.0.0.1:3000 within `HEALTH_WAIT_MS` is the release accepted: the gate opens and the same workers and tunnel start.
+  Any failure before that, a server that does not start included, goes back to the commit served before with the
+  gate still shut, restoring the backup (`restoreDatabase`) when a migration ran. The result goes to a file outside
+  the checkout and the database, and the next pass records it; an attempt keeps its place while systemd says its unit
+  runs or cannot say, a failed launch included. Every decision is a `self_deploy`
   row (a hold or a `trial` only when it differs from the newest row), listed on the health page. `deployStaging` keeps
   refusing production units.
 - **A fix for a test that fails the repository's tasks goes ahead of them.** When one test fails on two tasks of a

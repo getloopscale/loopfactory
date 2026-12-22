@@ -8,6 +8,7 @@ import { delivery, dogfoodRound, ingress, selfDeploy, task } from '../db/schema'
 import { health } from '../panel/queries'
 
 import { selfDeployPass } from './apply'
+import { newestReleaseQuery } from './deploy'
 import { selfDeployFacts, selfDeployStore, type Git } from './facts'
 
 const REPO = 'o/factory'
@@ -78,6 +79,25 @@ describe('self-deploy on Postgres (#1188)', () => {
     expect(facts.busy).toEqual([{ taskId: expect.any(Number), stage: 'review' }])
     expect(facts.attempted).toEqual({})
     expect(facts.inFlight).toBeNull()
+  })
+
+  it('gives the unit the same newest release, commit and round the cron decided over', async () => {
+    const done = await seedTask(1)
+    await release(done, 'v1', V1, new Date('2026-12-20T10:00:00Z'))
+    await release(done, 'v2', V2, new Date('2026-12-21T10:00:00Z'))
+    // A later delivery of v1 does not make it newer: a release counts from its first delivery.
+    await release(done, 'v1', V1, new Date('2026-12-22T10:00:00Z'))
+    await getDb().insert(dogfoodRound).values({
+      repository: REPO,
+      tag: 'v2',
+      sha: V2,
+      mode: 'auto',
+      state: 'passed',
+    })
+    const { rows } = await getPool().query({ text: newestReleaseQuery(REPO), rowMode: 'array' })
+    const [newest] = (await readFacts()).releases
+    expect(rows).toEqual([[newest!.tag, newest!.sha, newest!.round]])
+    expect(rows).toEqual([['v2', V2, 'passed']])
   })
 
   it('in trial records a passed release once and launches nothing; the health page lists it', async () => {

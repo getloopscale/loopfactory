@@ -35,7 +35,7 @@ export default defineCron('self-deploy', {
     if (mode === 'off') return
     const db = getDb()
     const root = process.cwd()
-    const host = hostDeps(process.env, root)
+    const host = hostDeps(process.env, { root, repository: FACTORY_REPOSITORY })
     const result = await selfDeployPass(mode, {
       ...host,
       store: selfDeployStore(db),
