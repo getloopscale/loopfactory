@@ -9,7 +9,7 @@ import type {
 import type { Database } from '../db'
 import {
   coordinatorAction,
-  dogfoodRound,
+  releaseCheckRound,
   improverDecision,
   knowledgeCuration,
   repository,
@@ -24,7 +24,7 @@ export const DECISION_TABLES = [
   'scheduler_decision',
   'improver_decision',
   'knowledge_curation',
-  'dogfood_round',
+  'release_check_round',
   'scorer_verdict',
 ] as const
 export type DecisionTable = (typeof DECISION_TABLES)[number]
@@ -100,7 +100,12 @@ export const AUTOMATIONS: readonly Automation[] = [
     [offTrialAuto('FACTORY_KNOWLEDGE_CURATOR_MODE')],
     'knowledge_curation',
   ),
-  cron('dogfood', '*/5 * * * *', [offTrialAuto('FACTORY_DOGFOOD_MODE')], 'dogfood_round'),
+  cron(
+    'release-check',
+    '*/5 * * * *',
+    [offTrialAuto('FACTORY_RELEASE_CHECK_MODE')],
+    'release_check_round',
+  ),
   cron(
     'self-improve',
     '3-59/10 * * * *',
@@ -226,14 +231,14 @@ export const DECISION_OF = {
     at: iso(r.createdAt),
     summary: words(r.action, r.mode, r.status, r.repository),
   }),
-  dogfood_round: (r: {
+  release_check_round: (r: {
     tag: string
     mode: string
     state: string
     repository: string
     startedAt: Date
   }): AutomationDecisionView => ({
-    table: 'dogfood_round',
+    table: 'release_check_round',
     at: iso(r.startedAt),
     summary: words(r.tag, r.mode, r.state, r.repository),
   }),
@@ -265,7 +270,7 @@ export async function readAutomationFacts(db: Database): Promise<AutomationFacts
       db.select().from(schedulerDecision).orderBy(desc(schedulerDecision.createdAt)).limit(1),
       db.select().from(improverDecision).orderBy(desc(improverDecision.createdAt)).limit(1),
       db.select().from(knowledgeCuration).orderBy(desc(knowledgeCuration.createdAt)).limit(1),
-      db.select().from(dogfoodRound).orderBy(desc(dogfoodRound.startedAt)).limit(1),
+      db.select().from(releaseCheckRound).orderBy(desc(releaseCheckRound.startedAt)).limit(1),
       db.select().from(scorerVerdict).orderBy(desc(scorerVerdict.createdAt)).limit(1),
     ])
   return {
@@ -276,7 +281,7 @@ export async function readAutomationFacts(db: Database): Promise<AutomationFacts
       scheduler_decision: or(scheduler[0], DECISION_OF.scheduler_decision),
       improver_decision: or(improver[0], DECISION_OF.improver_decision),
       knowledge_curation: or(curation[0], DECISION_OF.knowledge_curation),
-      dogfood_round: or(round[0], DECISION_OF.dogfood_round),
+      release_check_round: or(round[0], DECISION_OF.release_check_round),
       scorer_verdict: or(verdict[0], DECISION_OF.scorer_verdict),
     },
   }

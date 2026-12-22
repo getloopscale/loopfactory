@@ -51,7 +51,8 @@ describe('inWork', () => {
   it('is false for the chat and its conversations, true for everything else', () => {
     expect(inWork('/')).toBe(false)
     expect(inWork('/chat/abc')).toBe(false)
-    for (const path of ['/work', '/inbox', '/tasks/3', '/setup']) expect(inWork(path)).toBe(true)
+    for (const path of ['/engineering', '/inbox', '/tasks/3', '/setup'])
+      expect(inWork(path)).toBe(true)
   })
 })
 
@@ -88,7 +89,7 @@ describe('the language switch', () => {
 
 describe('the work tab', () => {
   it('has a Portuguese name of its own', () => {
-    mount('/work')
+    mount('/engineering')
     expect(ptBR.topBar.work).not.toBe(en.topBar.work)
     expect(screen.getByRole('tab', { name: ptBR.topBar.work })).toBeDefined()
   })
@@ -184,7 +185,7 @@ describe('the search of the bar', () => {
     render(
       <CopyProvider>
         <ThemeProvider themes={builtinThemes} defaultTheme="violet-forge" defaultMode="dark">
-          <MemoryRouter initialEntries={['/work']}>
+          <MemoryRouter initialEntries={['/engineering']}>
             <TopBar onSearch={onSearch} />
           </MemoryRouter>
         </ThemeProvider>
@@ -197,7 +198,7 @@ describe('the search of the bar', () => {
   })
 
   it('is not there for a page that has no palette', () => {
-    mount('/work')
+    mount('/engineering')
     expect(screen.queryByRole('button', { name: t.palette.open })).toBeNull()
   })
 })

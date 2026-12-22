@@ -181,8 +181,10 @@ describe('the order of the menu', () => {
     const places = within(screen.getByRole('navigation', { name: en.menu.main }))
       .getAllByRole('link')
       .map((l) => l.getAttribute('href'))
-      .filter((href) => ['/inbox', '/onboarding', '/floor', '/work', '/plans'].includes(href ?? ''))
-    expect(places).toEqual(['/inbox', '/onboarding', '/floor', '/work', '/plans'])
+      .filter((href) =>
+        ['/inbox', '/onboarding', '/cockpit', '/engineering', '/plans'].includes(href ?? ''),
+      )
+    expect(places).toEqual(['/inbox', '/onboarding', '/cockpit', '/engineering', '/plans'])
   })
 })
 

@@ -4,7 +4,7 @@ import type { ChangePlanView } from '../../shared/panel'
 import { useCopy } from '../lib/copy'
 import { shortSha } from '../lib/format'
 
-import { AgentIcon } from './floor/AgentIcon'
+import { AgentIcon } from './cockpit/AgentIcon'
 import { Quiet, READABLE, Surface } from './ui/Surface'
 
 function Items({

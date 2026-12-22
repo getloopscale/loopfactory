@@ -20,7 +20,11 @@ const VIEW: AutomationsView = automationsView(
   {
     releaseOverrides: 2,
     latest: {
-      dogfood_round: { table: 'dogfood_round', at, summary: 'v1.2.0 · trial · passed · o/f' },
+      release_check_round: {
+        table: 'release_check_round',
+        at,
+        summary: 'v1.2.0 · trial · passed · o/f',
+      },
       improver_decision: {
         table: 'improver_decision',
         at,

@@ -23,7 +23,7 @@ import {
 import { Assist } from './Assist'
 import { Terminal } from './Terminal'
 import { StepRow } from './Transcript'
-import { AgentIcon } from './floor/AgentIcon'
+import { AgentIcon } from './cockpit/AgentIcon'
 import { Surface } from './ui/Surface'
 import { enterSends } from '../lib/enter-sends'
 

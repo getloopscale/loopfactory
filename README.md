@@ -83,8 +83,9 @@ pnpm dev
 ```
 
 Open `http://localhost:3000` (the next free port when 3000 is taken; the terminal says which) and
-sign in with your `FACTORY_PANEL_TOKEN`. The panel follows your browser's language, English or
-Portuguese.
+sign in with your `FACTORY_PANEL_TOKEN`. To sign in with GitHub or Google instead, set the
+`FACTORY_PANEL_URL`, `FACTORY_OWNER_*` and `FACTORY_*_OAUTH_*` lines of `.env.example`: only the
+accounts listed there get in. The panel follows your browser's language, English or Portuguese.
 
 | Route             | Response                                                            |
 | ----------------- | ------------------------------------------------------------------- |
@@ -92,7 +93,7 @@ Portuguese.
 | `GET /api/ready`  | 200 when Postgres answers, 503 when it does not (reason in the log) |
 
 `/api/health` also names the commit the build was made from (`commit`, written by `pnpm build`; `null` when it
-was built outside a git checkout). A dogfooding round runs only on a staging that names its tag's commit, and
+was built outside a git checkout). A release check round runs only on a staging that names its tag's commit, and
 the round moves the staging checkout to that tag first: fetch, check out, install, build, migrate the staging
 database and restart the staging unit (the variables are in `.env.example`).
 

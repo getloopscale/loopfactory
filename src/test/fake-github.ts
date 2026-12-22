@@ -1130,6 +1130,14 @@ export class FakeGithub implements GithubApi {
     )
   }
 
+  async commitOf(repo: string, token: string, ref: string) {
+    return this.call({ method: 'commitOf', repo, token, args: [ref], failed: false }, (r) => {
+      const sha = r.releases.find((release) => release.tag === ref)?.sha || r.heads.get(ref)
+      if (!sha) throw new Error(`no commit for ${ref} on ${r.name}`)
+      return sha
+    })
+  }
+
   async commitChecks(repo: string, token: string, sha: string) {
     return this.call({ method: 'commitChecks', repo, token, args: [sha], failed: false }, (r) => {
       const states = r.commitStatuses(sha).map((s) => s.state)

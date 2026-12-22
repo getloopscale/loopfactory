@@ -1,0 +1,283 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  type DeployCommand,
+  deployFromEnv,
+  deployStaging,
+  readServed,
+  servedReason,
+  stagingPreflight,
+  type Served,
+} from './staging'
+
+const SHA = 'b'.repeat(40)
+const OLD = 'ab40351b'.padEnd(40, '0')
+const ROUND = { tag: 'v0.24.0', sha: SHA }
+
+describe('servedReason', () => {
+  it('is nothing when staging serves the tag’s commit', () => {
+    expect(servedReason({ commit: SHA }, ROUND)).toBeUndefined()
+  })
+
+  it('names the commit staging serves instead', () => {
+    expect(servedReason({ commit: OLD }, ROUND)).toBe(
+      'staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)',
+    )
+  })
+
+  it('never takes an unknown build for the tag’s', () => {
+    expect(servedReason({ commit: null }, ROUND)).toBe(
+      'staging serves a build that does not name its commit, not v0.24.0 (bbbbbbbbbbbb)',
+    )
+    expect(servedReason({ error: 'fetch failed' }, ROUND)).toBe(
+      'staging did not say which commit it serves: fetch failed',
+    )
+  })
+})
+
+/** A clock that `sleep` moves, and a staging that answers `answers` in turn (the last one again). */
+function clock(answers: Served[]) {
+  let t = 0
+  const reads: number[] = []
+  return {
+    reads,
+    now: () => t,
+    sleep: async (ms: number) => void (t += ms),
+    served: async () => {
+      reads.push(t)
+      return answers[Math.min(reads.length - 1, answers.length - 1)]
+    },
+  }
+}
+
+describe('stagingPreflight', () => {
+  it('deploys the tag, then waits for staging to come back on its commit', async () => {
+    const deployed: string[] = []
+    const c = clock([{ error: 'ECONNREFUSED' }, { commit: OLD }, { commit: SHA }])
+    const reason = await stagingPreflight(
+      { ...c, deploy: async (tag) => void deployed.push(tag) },
+      ROUND,
+    )
+    expect(reason).toBeUndefined()
+    expect(deployed).toEqual(['v0.24.0'])
+    expect(c.reads).toHaveLength(3)
+  })
+
+  it('gives up with the reason once the wait is over', async () => {
+    const c = clock([{ commit: OLD }])
+    const reason = await stagingPreflight({ ...c, deploy: async () => {}, waitMs: 10_000 }, ROUND)
+    expect(reason).toContain('staging serves commit ab40351b0000')
+    expect(c.reads.at(-1)).toBeGreaterThanOrEqual(10_000)
+  })
+
+  it('reads staging once, with no wait, when nothing deploys it', async () => {
+    const c = clock([{ commit: OLD }, { commit: SHA }])
+    expect(await stagingPreflight(c, ROUND)).toContain('staging serves commit')
+    expect(c.reads).toEqual([0])
+  })
+
+  it('reads nothing after a deploy that failed, and says why', async () => {
+    const c = clock([{ commit: SHA }])
+    const reason = await stagingPreflight(
+      {
+        ...c,
+        deploy: async () => {
+          throw new Error('staging was not deployed: the build of v0.24.0 failed')
+        },
+      },
+      ROUND,
+    )
+    expect(reason).toBe(
+      'staging could not be deployed to v0.24.0: staging was not deployed: the build of v0.24.0 failed',
+    )
+    expect(c.reads).toEqual([])
+  })
+})
+
+describe('readServed', () => {
+  const answering = (status: number, body: unknown) =>
+    (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
+
+  it('reads the commit staging’s health names', async () => {
+    let asked = ''
+    const fetcher = (async (url: URL) => {
+      asked = String(url)
+      return new Response(JSON.stringify({ status: 'ok', commit: SHA }))
+    }) as unknown as typeof fetch
+    expect(await readServed('https://staging.example/panel', fetcher)).toEqual({ commit: SHA })
+    expect(asked).toBe('https://staging.example/api/health')
+  })
+
+  it('is an unknown commit for a health answer without one', async () => {
+    expect(await readServed('https://s.example', answering(200, { status: 'ok' }))).toEqual({
+      commit: null,
+    })
+  })
+
+  it('is an error for a refusal or a failed read', async () => {
+    expect(await readServed('https://s.example', answering(502, {}))).toEqual({
+      error: '/api/health answered 502',
+    })
+    const failing = (async () => {
+      throw new Error('fetch failed')
+    }) as unknown as typeof fetch
+    expect(await readServed('https://s.example', failing)).toEqual({ error: 'fetch failed' })
+  })
+})
+
+const STAGING_DB = 'postgres://staging:s@localhost:54329/staging'
+const CALLER_DB = 'postgres://factory:f@localhost:54329/factory'
+
+describe('deployStaging', () => {
+  const roots: string[] = []
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  /**
+   * A staging checkout beside this one, with git, pnpm and systemctl replaced by a recorder of how they were called
+   * and the DATABASE_URL they saw. `fails` names the call that fails.
+   */
+  function setup({
+    fails,
+    envFile = `DATABASE_URL=${STAGING_DB}\n`,
+  }: { fails?: string; envFile?: string | null } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'staging-deploy-'))
+    roots.push(root)
+    const staging = join(root, 'staging')
+    const here = join(root, 'production')
+    mkdirSync(staging)
+    mkdirSync(here)
+    if (envFile !== null) writeFileSync(join(staging, '.env.local'), envFile)
+    const calls: string[] = []
+    const run: DeployCommand = async (command, args, { cwd, env }) => {
+      const call = [command, ...args].join(' ')
+      calls.push(call)
+      expect(cwd).toBe(realpathSync(staging))
+      expect(env.DATABASE_URL).toBe(STAGING_DB)
+      if (call === fails) throw new Error('it failed')
+      return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
+    }
+    const env = {
+      DATABASE_URL: CALLER_DB,
+      FACTORY_RELEASE_CHECK_STAGING_DIR: staging,
+      FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory-staging.service',
+    }
+    return { staging, here, calls, run, env }
+  }
+
+  it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
+    const { here, calls, run, env } = setup()
+    expect(await deployStaging('v0.24.0', env, here, run)).toBe(SHA)
+    expect(calls).toEqual([
+      'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
+      'git checkout --detach refs/tags/v0.24.0^{commit}',
+      'git rev-parse HEAD',
+      'pnpm install --frozen-lockfile',
+      'pnpm build',
+      'pnpm db:migrate',
+      'systemctl --user restart aifactory-staging.service',
+    ])
+  })
+
+  it('fetches from the remote it is given', async () => {
+    const { here, calls, run, env } = setup()
+    await deployStaging(
+      'v1.0.0',
+      { ...env, FACTORY_RELEASE_CHECK_STAGING_REMOTE: 'https://github.com/o/r.git' },
+      here,
+      run,
+    )
+    expect(calls[0]).toBe(
+      'git fetch --force https://github.com/o/r.git refs/tags/v1.0.0:refs/tags/v1.0.0',
+    )
+  })
+
+  it.each([
+    ['pnpm build', 'the build of v0.24.0 failed', 'pnpm db:migrate'],
+    [
+      'pnpm db:migrate',
+      'the migrations of v0.24.0 failed',
+      'systemctl --user restart aifactory-staging.service',
+    ],
+    [
+      'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
+      'could not fetch v0.24.0',
+      'git checkout --detach refs/tags/v0.24.0^{commit}',
+    ],
+  ])('stops at a failed %s and says so', async (failing, said, never) => {
+    const { here, calls, run, env } = setup({ fails: failing })
+    await expect(deployStaging('v0.24.0', env, here, run)).rejects.toThrow(said)
+    expect(calls).not.toContain(never)
+  })
+
+  it.each([
+    ['no tag', '', {}, 'give the tag to deploy'],
+    ['a tag that is an option', '--upload-pack=x', {}, 'give the tag to deploy'],
+    [
+      'no staging checkout',
+      'v1.0.0',
+      { FACTORY_RELEASE_CHECK_STAGING_DIR: '' },
+      'FACTORY_RELEASE_CHECK_STAGING_DIR is not set',
+    ],
+    [
+      'no staging service',
+      'v1.0.0',
+      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: '' },
+      'FACTORY_RELEASE_CHECK_STAGING_SERVICE is not set',
+    ],
+    [
+      'the production unit',
+      'v1.0.0',
+      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory.service' },
+      'is a production unit',
+    ],
+    [
+      'a production worker',
+      'v1.0.0',
+      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory-worker@3.service' },
+      'is a production unit',
+    ],
+  ])('changes nothing with %s', async (_case, tag, extra, said) => {
+    const { here, calls, run, env } = setup()
+    await expect(deployStaging(tag, { ...env, ...extra }, here, run)).rejects.toThrow(said)
+    expect(calls).toEqual([])
+  })
+
+  it('changes nothing when the staging checkout is this one', async () => {
+    const { staging, calls, run, env } = setup()
+    await expect(deployStaging('v1.0.0', env, staging, run)).rejects.toThrow('is this checkout')
+    expect(calls).toEqual([])
+  })
+
+  it('never migrates the caller’s database', async () => {
+    const same = setup({ envFile: `DATABASE_URL=${CALLER_DB}\n` })
+    await expect(deployStaging('v1.0.0', same.env, same.here, same.run)).rejects.toThrow(
+      'the staging database is the caller',
+    )
+    expect(same.calls).toEqual([])
+
+    const none = setup({ envFile: 'PORT=3100\n' })
+    await expect(deployStaging('v1.0.0', none.env, none.here, none.run)).rejects.toThrow(
+      'names no DATABASE_URL',
+    )
+    expect(none.calls).toEqual([])
+  })
+
+  it('refuses a staging checkout with no environment of its own', async () => {
+    const { here, calls, run, env } = setup({ envFile: null })
+    await expect(deployStaging('v1.0.0', env, here, run)).rejects.toThrow('.env.local is missing')
+    expect(calls).toEqual([])
+  })
+})
+
+describe('deployFromEnv', () => {
+  it('deploys nothing when no staging checkout is configured', () => {
+    expect(deployFromEnv({})).toBeUndefined()
+    expect(deployFromEnv({ FACTORY_RELEASE_CHECK_STAGING_DIR: ' ' })).toBeUndefined()
+  })
+})

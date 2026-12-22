@@ -26,7 +26,7 @@ const repoChanges = (
 describe('the guide of a page', () => {
   it('is picked by where the owner is, for every page of the menu but the chat', () => {
     const at = (path: string) => guideFor(path, en)?.id
-    expect(at('/work')).toBe('board')
+    expect(at('/engineering')).toBe('board')
     expect(at('/code')).toBe('code')
     expect(at('/code/abc')).toBe('code')
     expect(at('/tasks/12')).toBe('board')
@@ -38,7 +38,7 @@ describe('the guide of a page', () => {
     expect(at('/health')).toBe('health')
     expect(at('/agents')).toBe('agents')
     expect(at('/setup')).toBe('setup')
-    for (const path of ['/', '/chat/abc', '/login', '/workshop', '/plansx', '/agentsx'])
+    for (const path of ['/', '/chat/abc', '/login', '/engineeringshop', '/plansx', '/agentsx'])
       expect(at(path)).toBeUndefined()
   })
 
@@ -63,17 +63,19 @@ describe('what the owner has open', () => {
   it("is the task or plan in the address, or the task in the board's search", () => {
     expect(focusOf('/tasks/7', '')).toEqual({ kind: 'task', id: 7 })
     expect(focusOf('/plans/3', '')).toEqual({ kind: 'plan', id: 3 })
-    expect(focusOf('/work', '?task=9')).toEqual({ kind: 'task', id: 9 })
-    expect(focusOf('/work', '?task=abc')).toBeUndefined()
-    expect(focusOf('/work', '')).toBeUndefined()
+    expect(focusOf('/engineering', '?task=9')).toEqual({ kind: 'task', id: 9 })
+    expect(focusOf('/engineering', '?task=abc')).toBeUndefined()
+    expect(focusOf('/engineering', '')).toBeUndefined()
     expect(focusOf('/inbox', '?task=9')).toBeUndefined()
   })
 
   it('is told to the guide in a line, so that "this task" means something', () => {
-    expect(whereIs(guideIn('board', ptBR), '/work', '')).toBe(
-      'Onde o dono está: página "Quadro" (/work).',
+    expect(whereIs(guideIn('board', ptBR), '/engineering', '')).toBe(
+      'Onde o dono está: página "Engenharia" (/engineering).',
     )
-    expect(whereIs(guideIn('board', ptBR), '/work', '?task=9')).toContain('a tarefa 9 aberta')
+    expect(whereIs(guideIn('board', ptBR), '/engineering', '?task=9')).toContain(
+      'a tarefa 9 aberta',
+    )
     expect(whereIs(guideIn('plans', ptBR), '/plans/3', '')).toContain('o plano 3 aberto')
   })
 

@@ -5,7 +5,7 @@ import { useCopy } from '../lib/copy'
 import { ItemId } from './ui/ItemId'
 import { ago } from '../lib/format'
 
-import { actionIcon } from './floor/icons'
+import { actionIcon } from './cockpit/icons'
 import { READABLE, Row, RowIcon, Rows, type Tone } from './ui/Surface'
 
 /** The colour of the mark that starts a row, by what became of the decision. */

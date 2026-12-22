@@ -6,7 +6,7 @@ import { CHORD_MS, useShortcuts } from './keys'
 
 afterEach(cleanup)
 
-const GO = { i: '/inbox', b: '/work' }
+const GO = { i: '/inbox', b: '/engineering' }
 
 function mount() {
   const onPalette = vi.fn()
@@ -46,7 +46,7 @@ describe('the keys of every page', () => {
     expect(onGo).toHaveBeenCalledWith('/inbox')
     press('G')
     press('B')
-    expect(onGo).toHaveBeenLastCalledWith('/work')
+    expect(onGo).toHaveBeenLastCalledWith('/engineering')
   })
 
   it('goes nowhere on the letter alone, or on a letter that names no place', () => {

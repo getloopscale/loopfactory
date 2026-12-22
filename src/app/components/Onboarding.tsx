@@ -419,7 +419,7 @@ export function Onboarding() {
                 <NewJob
                   repository={mine.repository}
                   label={t.onboarding.enable.firstJob}
-                  onCreated={() => void navigate('/work')}
+                  onCreated={() => void navigate('/engineering')}
                 />
               </>
             ) : (

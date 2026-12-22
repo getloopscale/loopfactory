@@ -87,9 +87,9 @@ export const ptBR: Copy = {
   places: {
     automations: 'Automações',
     history: 'Histórico',
-    dogfood: 'Dogfooding',
+    releaseCheck: 'Verificação de release',
     selfImprovement: 'Automelhoria',
-    board: 'Quadro',
+    board: 'Engenharia',
     plans: 'Planos',
     repositories: 'Repositórios',
     inbox: 'Caixa de entrada',
@@ -98,9 +98,9 @@ export const ptBR: Copy = {
     setup: 'Configuração',
     code: 'Modo Código',
   },
-  floor: {
-    name: 'Chão de fábrica',
-    heading: 'Chão de fábrica',
+  cockpit: {
+    name: 'Cockpit',
+    heading: 'Cockpit',
     lede: 'Uma linha por task. A coluna mostra em que estação ela está, e o grupo diz quem age a seguir.',
     views: { line: 'A linha', attention: 'Atenção', decisions: 'Decisões', projects: 'Projetos' },
     lanes: {
@@ -339,7 +339,7 @@ export const ptBR: Copy = {
     board: 'Quadro',
     list: 'Lista',
     viewGroup: 'Visão',
-    backToBoard: '← Quadro',
+    backToBoard: '← Engenharia',
     opened: 'Abriu a',
     issue: (n: number) => `issue #${n}`,
     startedNote: '. A fábrica começa a trabalhar nela em instantes.',
@@ -1339,6 +1339,12 @@ export const ptBR: Copy = {
     notConfigured:
       'Ninguém consegue entrar ainda: o painel não tem token configurado. Defina FACTORY_PANEL_TOKEN e FACTORY_PANEL_SECRET no .env, cada um com pelo menos 32 caracteres, e reinicie o servidor.',
     statusFailed: 'Não foi possível perguntar ao servidor se a entrada está configurada.',
+    withGithub: 'Entrar com o GitHub',
+    withGoogle: 'Entrar com o Google',
+    orToken: 'ou com o token do painel',
+    refused: 'Esta conta não pode entrar nesta fábrica.',
+    emailNotVerified: 'O Google não verificou o e-mail desta conta, então ela não pode entrar.',
+    providerFailed: 'A entrada não terminou. Tente de novo.',
   },
   errorPage: {
     title: 'Algo deu errado',
@@ -1667,7 +1673,7 @@ export const ptBR: Copy = {
   },
   guides: {
     names: {
-      board: 'Guia do Quadro',
+      board: 'Guia da Engenharia',
       plans: 'Guia de Planos',
       repositories: 'Guia de Repositórios',
       inbox: 'Guia da Caixa de entrada',
@@ -2183,7 +2189,7 @@ export const ptBR: Copy = {
         'Uma vez por dia, propõe no máximo uma pequena issue de manutenção para cada repositório habilitado.',
       'knowledge-curator':
         'Agrupa as notas de conhecimento que dizem a mesma coisa, para juntá-las ou propô-las como regras.',
-      dogfood:
+      'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
@@ -2217,15 +2223,15 @@ export const ptBR: Copy = {
         'Apaga as entregas de webhooks ignoradas mais antigas que a janela de recuperação.',
     },
   },
-  dogfood: {
-    heading: 'Dogfooding',
+  releaseCheck: {
+    heading: 'Verificação de release',
     intro:
       'Depois de cada release, agentes usam a fábrica no staging como um dono usaria. O que dois deles veem vira issue.',
     rounds: 'Rodadas',
     empty: 'Nenhuma rodada aconteceu ainda.',
-    off: 'O dogfooding está desligado (FACTORY_DOGFOOD_MODE), então nenhuma rodada começa.',
+    off: 'A verificação de release está desligada (FACTORY_RELEASE_CHECK_MODE), então nenhuma rodada começa.',
     noStaging:
-      'Nenhum painel de staging foi definido (FACTORY_DOGFOOD_STAGING_URL), então nenhuma rodada começa.',
+      'Nenhum painel de staging foi definido (FACTORY_RELEASE_CHECK_STAGING_URL), então nenhuma rodada começa.',
     mustSee: 'Precisa ver',
     seen: 'Visto',
     expected: 'Esperado',

@@ -1,6 +1,7 @@
 import { route } from 'loopzero/server/define'
 import { z } from 'zod'
 
+import { enabledProviders } from '../../panel/oauth'
 import { login, loginConfigured } from '../../panel/session'
 
 /**
@@ -12,11 +13,12 @@ const CLIENT = 'panel'
 
 /**
  * Whether the panel can sign anyone in, so the login page can say why it cannot before a token is
- * typed (#1103). It answers a boolean and never either credential.
+ * typed (#1103), and which providers it may offer as buttons. It answers booleans and names, never a
+ * credential.
  */
 export const GET = route()
   .policy('public')
-  .handler(async () => ({ configured: loginConfigured() }))
+  .handler(async () => ({ configured: loginConfigured(), providers: enabledProviders() }))
   .build()
 
 export const POST = route()

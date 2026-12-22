@@ -26,7 +26,7 @@ function FactoryNow({ pulse }: { pulse: PulseReport }) {
   const busy = pulse.working > 0
   return (
     <Link
-      to="/floor"
+      to="/cockpit"
       title={t.topBar.factoryNow}
       className="hidden h-8 items-center gap-2 rounded-md border border-border px-2.5 font-mono text-[12px] tabular-nums text-foreground/80 transition-colors hover:bg-muted/60 md:flex"
     >
@@ -89,7 +89,7 @@ export function TopBar({
         <NavLink to="/" role="tab" aria-selected={!work} className={tab(!work)}>
           {t.topBar.chat}
         </NavLink>
-        <NavLink to="/work" role="tab" aria-selected={work} className={tab(work)}>
+        <NavLink to="/engineering" role="tab" aria-selected={work} className={tab(work)}>
           {t.topBar.work}
         </NavLink>
       </div>
