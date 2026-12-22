@@ -1,9 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { enabledProviders, finishSignIn, ownerAccounts, panelSessions, startSignIn } from './oauth'
-import { ownerFromNodeRequest } from './session'
+import {
+  enabledProviders,
+  finishSignIn,
+  ownerAccounts,
+  panelSessions,
+  startSignIn,
+  type PeopleLookup,
+} from './oauth'
+import { ownerFromNodeRequest, sessionFromNodeRequest, subjectOfSession } from './session'
 
 const SECRET = 's'.repeat(40)
+const PM_ID = 4242
+
+/** A list of people held in memory, keyed by `<provider>:<account>`. */
+function listOf(entries: Record<string, { id: number; role: 'pm' | 'requester' }>): PeopleLookup {
+  return {
+    byAccount: async (provider, account) => entries[`${provider}:${account}`] ?? null,
+    byId: async (id) => Object.values(entries).find((p) => p.id === id) ?? null,
+  }
+}
+const NOBODY = listOf({})
 const OWNER_ID = 6766298
 const STRANGER_ID = 1
 const env = {
@@ -40,7 +57,7 @@ function githubAnswersAs(id: number) {
 }
 
 /** Runs the whole GitHub round trip as a browser would: start, then the callback with its state. */
-async function signInWithGithub(e: NodeJS.ProcessEnv) {
+async function signInWithGithub(e: NodeJS.ProcessEnv, people: PeopleLookup = NOBODY) {
   const start = await startSignIn(
     'github',
     new Request('https://factory.example.com/api/panel/auth/github/start'),
@@ -52,7 +69,7 @@ async function signInWithGithub(e: NodeJS.ProcessEnv) {
     `https://factory.example.com/api/panel/auth/github/callback?code=the-code&state=${state}`,
     { headers: { cookie: cookiesOf(start).join('; ') } },
   )
-  return { start, location, end: await finishSignIn('github', callback, e) }
+  return { start, location, end: await finishSignIn('github', callback, e, people) }
 }
 
 afterEach(() => {
@@ -119,12 +136,14 @@ describe('panelSessions', () => {
     expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
   })
 
-  it('refuses to write a session for anyone but the owner', async () => {
-    const write = panelSessions(SECRET).createSessionWeb?.(new Headers(), {
-      kind: 'member',
-      memberId: 'm',
-    })
-    await expect(write).rejects.toThrow(/only its owner/)
+  it('refuses to write a session for a member the list does not hold', async () => {
+    for (const memberId of ['m', '99']) {
+      const write = panelSessions(SECRET, NOBODY).createSessionWeb?.(new Headers(), {
+        kind: 'member',
+        memberId,
+      })
+      await expect(write).rejects.toThrow(/only its owner and the people on its list/)
+    }
   })
 })
 
@@ -160,6 +179,48 @@ describe('the GitHub sign-in', () => {
       (c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel=',
     )
     expect(session).toBeUndefined()
+  })
+
+  it('signs a person on the list in with the role the list gives them, never as the owner', async () => {
+    githubAnswersAs(PM_ID)
+    const people = listOf({ [`github:${PM_ID}`]: { id: 3, role: 'pm' } })
+    const { end } = await signInWithGithub(env, people)
+    expect(end.headers.get('location')).toBe('/')
+    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const request = { headers: { cookie } } as never
+    expect(await ownerFromNodeRequest(request, env)).toBe(false)
+    const session = await sessionFromNodeRequest(request, env)
+    expect(session).toEqual({ person: 3, role: 'pm' })
+    expect(await subjectOfSession(session, people.byId)).toMatchObject({
+      id: 'person:3',
+      role: 'pm',
+    })
+    // Removed from the list: the same cookie is nobody at its next request.
+    expect(await subjectOfSession(session, NOBODY.byId)).toBeNull()
+  })
+
+  it('signs the owner in as the owner even when the list holds the account too', async () => {
+    githubAnswersAs(OWNER_ID)
+    const people = listOf({ [`github:${OWNER_ID}`]: { id: 3, role: 'requester' } })
+    const { end } = await signInWithGithub(env, people)
+    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
+  })
+
+  it('refuses everyone but the owner when the list cannot be read, with no session cookie', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    githubAnswersAs(PM_ID)
+    const broken: PeopleLookup = {
+      byAccount: async () => {
+        throw new Error('database down')
+      },
+      byId: async () => null,
+    }
+    const { end } = await signInWithGithub(env, broken)
+    expect(end.headers.get('location')).toMatch(/^\/login\?error=github_/)
+    expect(
+      cookiesOf(end).some((c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel='),
+    ).toBe(false)
   })
 
   it('refuses a callback whose state does not match the one it started with', async () => {

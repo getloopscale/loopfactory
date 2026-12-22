@@ -997,6 +997,28 @@ export const en = {
     sampleDescription:
       'Before anything is connected, watch a recorded run of a real task, from the issue to the release.',
     watchSample: 'Watch the sample run',
+    openPeople: 'People',
+    people: {
+      title: 'People',
+      about:
+        'People you let into the panel besides you. A requester creates requests and follows their own; a product manager sees every request, sets priority and accepts the work. You stay the only owner.',
+      provider: 'Account',
+      github: 'GitHub',
+      google: 'Google',
+      accountGithub: 'GitHub login',
+      accountGoogle: 'Google e-mail',
+      placeholderGithub: 'octocat',
+      placeholderGoogle: 'name@example.com',
+      role: 'Role',
+      roles: { requester: 'Requester', pm: 'Product manager' },
+      add: 'Add',
+      remove: 'Remove',
+      none: 'Nobody yet. Only you can sign in.',
+      loading: 'Loading…',
+      githubId: (id: string) => `GitHub id ${id}`,
+      context:
+        'A person to let into the panel: a GitHub login (the panel stores its numeric id) or a Google e-mail.',
+    },
     push: {
       label: 'Notifications on this device',
       off: 'off',

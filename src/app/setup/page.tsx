@@ -78,6 +78,9 @@ export default function SetupPage() {
           actions={
             <>
               <NotifyButton />
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/setup/people">{t.setup.openPeople}</Link>
+              </Button>
               <Button size="sm" variant="secondary" onClick={report.reload}>
                 {t.setup.checkAgain}
               </Button>

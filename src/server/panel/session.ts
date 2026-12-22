@@ -8,8 +8,30 @@ import {
 } from 'loopzero/server/auth'
 import { InMemoryStore } from 'loopzero/server/rate-limit'
 
-/** Who the panel lets in: its one owner, who proves it with the token in `FACTORY_PANEL_TOKEN`. */
-export type PanelSession = { owner: true }
+import type { PersonRole } from '../../shared/panel'
+
+/**
+ * Who the panel lets in: its one owner, who proves it with the token in `FACTORY_PANEL_TOKEN` or with an account
+ * the environment names (`via` says which, for the record of a change), or a person on the owner's list (#1192),
+ * with the role they signed in with. A person's cookie is never trusted alone: every request reads the list again
+ * (`context.ts`), so a removal or a new role counts at the next request.
+ */
+export type PanelSession = { owner: true; via?: string } | { person: number; role: PersonRole }
+
+/** A cookie that holds neither shape (an older one, a tampered one) is nobody. */
+function parsed(session: unknown): PanelSession | null {
+  if (typeof session !== 'object' || session === null) return null
+  const s = session as Record<string, unknown>
+  if (s.owner === true)
+    return typeof s.via === 'string' ? { owner: true, via: s.via } : { owner: true }
+  if (
+    typeof s.person === 'number' &&
+    Number.isInteger(s.person) &&
+    (s.role === 'requester' || s.role === 'pm')
+  )
+    return { person: s.person, role: s.role }
+  return null
+}
 
 export const COOKIE = 'aifactory_panel'
 /** LoopZero reads `maxAge` in seconds, for the expiry it seals and for the cookie's `Max-Age`. */
@@ -22,14 +44,27 @@ function config(env: NodeJS.ProcessEnv) {
   return { secret, cookieName: COOKIE, maxAge: WEEK_SECONDS }
 }
 
-/** Reads the session cookie of a Node request. Without a secret nobody is signed in. */
+type NodeRequest = Parameters<
+  ReturnType<typeof createSessionManager<PanelSession>>['getSession']
+>[0]
+
+/** Reads the session cookie of a Node request, owner or person. Without a secret nobody is signed in. */
+export async function sessionFromNodeRequest(
+  request: NodeRequest,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<PanelSession | null> {
+  const c = config(env)
+  if (!c) return null
+  return parsed(await createSessionManager<PanelSession>(c).getSession(request))
+}
+
+/** Whether a Node request carries the owner's session. A person on the list is never the owner. */
 export async function ownerFromNodeRequest(
-  request: Parameters<ReturnType<typeof createSessionManager<PanelSession>>['getSession']>[0],
+  request: NodeRequest,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  const c = config(env)
-  if (!c) return false
-  return (await createSessionManager<PanelSession>(c).getSession(request))?.owner === true
+  const session = await sessionFromNodeRequest(request, env)
+  return session !== null && 'owner' in session
 }
 
 /** Compares in constant time, over hashes, so neither the length nor the content leaks. */
@@ -79,7 +114,10 @@ export async function login(
   }
   await recordAttempt(options, true)
   const headers = new Headers()
-  await createSessionManagerWeb<PanelSession>(c).createSession(headers, { owner: true })
+  await createSessionManagerWeb<PanelSession>(c).createSession(headers, {
+    owner: true,
+    via: 'token',
+  })
   return { ok: true, headers }
 }
 
@@ -89,3 +127,29 @@ export function logoutHeaders(env: NodeJS.ProcessEnv = process.env): Headers {
   if (c) createSessionManagerWeb<PanelSession>(c).destroySession(headers)
   return headers
 }
+
+/**
+ * Who a session is for the routes: `{ id: 'owner', role: 'owner' }`, or `{ id: 'person:<id>', role, person }` for a
+ * person the list still holds, with the role it holds now (never the one the cookie carries). A person the list no
+ * longer holds is nobody, from the next request on, whatever the cookie's age. `actor` is what a change records.
+ */
+export async function subjectOfSession(
+  session: PanelSession | null,
+  personById: (id: number) => Promise<{ id: number; role: PersonRole } | null>,
+): Promise<PanelSubject | null> {
+  if (!session) return null
+  if ('owner' in session)
+    return { id: 'owner', role: 'owner', actor: `owner:${session.via ?? 'token'}` }
+  const person = await personById(session.person)
+  if (!person) return null
+  return {
+    id: `person:${person.id}`,
+    role: person.role,
+    person: person.id,
+    actor: `person:${person.id}`,
+  }
+}
+
+export type PanelSubject =
+  | { id: 'owner'; role: 'owner'; actor: string }
+  | { id: `person:${number}`; role: PersonRole; person: number; actor: string }

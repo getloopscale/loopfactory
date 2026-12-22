@@ -1296,6 +1296,28 @@ export const ptBR: Copy = {
     sampleDescription:
       'Antes de conectar qualquer coisa, assista a uma execução gravada de uma tarefa real, da issue à release.',
     watchSample: 'Assistir à execução de exemplo',
+    openPeople: 'Pessoas',
+    people: {
+      title: 'Pessoas',
+      about:
+        'Pessoas que você deixa entrar no painel além de você. Quem solicita cria pedidos e acompanha os seus; o gerente de produto vê todos os pedidos, define a prioridade e aceita o trabalho. Você continua o único dono.',
+      provider: 'Conta',
+      github: 'GitHub',
+      google: 'Google',
+      accountGithub: 'Login do GitHub',
+      accountGoogle: 'E-mail do Google',
+      placeholderGithub: 'octocat',
+      placeholderGoogle: 'nome@exemplo.com',
+      role: 'Papel',
+      roles: { requester: 'Solicitante', pm: 'Gerente de produto' },
+      add: 'Adicionar',
+      remove: 'Remover',
+      none: 'Ninguém ainda. Só você pode entrar.',
+      loading: 'Carregando…',
+      githubId: (id: string) => `id do GitHub ${id}`,
+      context:
+        'Uma pessoa para deixar entrar no painel: um login do GitHub (o painel guarda o id numérico) ou um e-mail do Google.',
+    },
     push: {
       label: 'Notificações neste dispositivo',
       off: 'desligadas',
