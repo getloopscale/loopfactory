@@ -1,6 +1,18 @@
+import { relative } from 'node:path'
+
+import { evaluateRoutePolicy, route, type RoutePolicy } from 'loopzero/server/define'
+import { scanServerRoutes } from 'loopzero/server/scan'
 import { describe, expect, it } from 'vitest'
 
-import { ownerOnly } from './policy'
+import { creatorScope, maySee, ownerOnly, roleOf, roles } from './policy'
+
+const OWNER = { id: 'owner', role: 'owner' }
+const PM = { id: 'person:7', role: 'pm', person: 7 }
+const ALICE = { id: 'person:1', role: 'requester', person: 1 }
+const BOB = { id: 'person:2', role: 'requester', person: 2 }
+
+const input = (subject: unknown) =>
+  ({ subject, query: {}, body: {}, params: {} }) as Parameters<typeof evaluateRoutePolicy>[1]
 
 describe('ownerOnly, which guards the artifact route', () => {
   it('refuses a request with no owner session', () => {
@@ -8,5 +20,124 @@ describe('ownerOnly, which guards the artifact route', () => {
   })
   it('lets the owner through', () => {
     expect(ownerOnly({ subject: { id: 'owner' } } as never)).toBe(true)
+  })
+  it('refuses a person on the list, whatever their role', () => {
+    expect(ownerOnly(input(PM))).toMatchObject({ allowed: false })
+    expect(ownerOnly(input(ALICE))).toMatchObject({ allowed: false })
+  })
+})
+
+/** The routes nobody signs in for: the probes, the webhooks, and the sign-in itself. */
+const OPEN = new Set([
+  'health.ts GET',
+  'ready.ts GET',
+  'webhooks/github.ts POST',
+  'webhooks/linear.ts POST',
+  'panel/me.ts GET',
+  'panel/login.ts GET',
+  'panel/login.ts POST',
+  'panel/logout.ts POST',
+  'panel/auth/[provider]/start.ts GET',
+  'panel/auth/[provider]/callback.ts GET',
+])
+
+describe('every route of the manifest', () => {
+  it('refuses a pm and a requester session everywhere but the open routes (#1192)', async () => {
+    const routes = scanServerRoutes('src/server')
+    expect(routes.length).toBeGreaterThan(50)
+    const checked: string[] = []
+    const opened: string[] = []
+    for (const node of routes) {
+      const file = relative('src/server/routes', node.filePath).replaceAll('\\', '/')
+      const mod = (await import(/* @vite-ignore */ node.filePath)) as Record<
+        string,
+        { policy?: RoutePolicy }
+      >
+      for (const method of node.methods ?? []) {
+        const name = `${file} ${method}`
+        const policy = mod[method]?.policy
+        if (OPEN.has(name)) {
+          opened.push(name)
+          continue
+        }
+        expect(policy, name).toBeTypeOf('function')
+        for (const subject of [PM, ALICE]) {
+          const decision = await evaluateRoutePolicy(policy as RoutePolicy, input(subject))
+          expect(decision, `${name} as ${subject.role}`).toMatchObject({ allowed: false })
+        }
+        expect(await evaluateRoutePolicy(policy as RoutePolicy, input(OWNER)), name).toEqual({
+          allowed: true,
+        })
+        checked.push(name)
+      }
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining([
+        'panel/setup.ts GET',
+        'panel/tasks.ts GET',
+        'panel/release-check/shots/[id].ts GET',
+        'panel/people.ts GET',
+        'panel/people.ts POST',
+        'panel/people/[id].ts PATCH',
+        'panel/people/[id].ts DELETE',
+      ]),
+    )
+    expect(opened.sort()).toEqual([...OPEN].sort())
+  }, 120_000)
+})
+
+describe('roles', () => {
+  it('admits the owner and the roles a route names, and refuses the others', async () => {
+    const pmOnly = roles('pm')
+    expect(await evaluateRoutePolicy(pmOnly, input(OWNER))).toEqual({ allowed: true })
+    expect(await evaluateRoutePolicy(pmOnly, input(PM))).toEqual({ allowed: true })
+    expect(await evaluateRoutePolicy(pmOnly, input(ALICE))).toMatchObject({ allowed: false })
+    expect(await evaluateRoutePolicy(pmOnly, input(null))).toMatchObject({ allowed: false })
+  })
+
+  it('never reads a role from a subject that is not a person', () => {
+    expect(roleOf({ id: 'service:x', role: 'pm' })).toBeNull()
+    expect(roleOf({ id: 'person:1', role: 'owner' })).toBeNull()
+  })
+})
+
+describe('a route that admits requesters', () => {
+  /** What the business board will hold: requests, each with the person who created it. */
+  const REQUESTS = [
+    { id: 1, title: 'from alice', creator: 1 },
+    { id: 2, title: 'from bob', creator: 2 },
+    { id: 3, title: 'alice again', creator: 1 },
+  ]
+  const requests = route()
+    .policy(roles('requester', 'pm'))
+    .handler(async ({ ctx }) => {
+      const subject = (ctx as { subject?: { id: string } }).subject
+      const scope = creatorScope(subject)
+      return 'all' in scope
+        ? REQUESTS
+        : REQUESTS.filter((r) => 'creator' in scope && r.creator === scope.creator)
+    })
+    .build()
+  type Handler = (ctx: unknown) => Promise<{ id: number }[]>
+  const ask = async (subject: unknown) => {
+    const decision = await evaluateRoutePolicy(requests.policy as RoutePolicy, input(subject))
+    if (!decision.allowed) return decision
+    return (requests as unknown as { handler: Handler })
+      .handler({ ctx: { subject }, params: {}, query: {}, body: {} })
+      .then((rows) => rows.map((r) => r.id))
+  }
+
+  it('shows each requester only the requests they created', async () => {
+    expect(await ask(ALICE)).toEqual([1, 3])
+    expect(await ask(BOB)).toEqual([2])
+    expect(maySee(BOB, 1)).toBe(false)
+    expect(maySee(ALICE, 1)).toBe(true)
+  })
+
+  it('shows a pm and the owner every request, and nobody else any', async () => {
+    expect(await ask(PM)).toEqual([1, 2, 3])
+    expect(await ask(OWNER)).toEqual([1, 2, 3])
+    expect(await ask(null)).toMatchObject({ allowed: false })
+    expect(creatorScope(null)).toEqual({ none: true })
   })
 })

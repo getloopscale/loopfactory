@@ -1593,3 +1593,22 @@ export type AutomationView = {
 }
 
 export type AutomationsView = { automations: AutomationView[] }
+
+/** The roles a person on the owner's list may hold (#1192). `owner` is never one: it comes from the environment. */
+export const PERSON_ROLE_NAMES = ['requester', 'pm'] as const
+export type PersonRole = (typeof PERSON_ROLE_NAMES)[number]
+/** Who a panel session is: the owner, or a person on the list with their role. */
+export type PanelRole = 'owner' | PersonRole
+
+/** One person the owner let into the panel: a GitHub account by numeric id, or a Google address. */
+export type PersonView = {
+  id: number
+  provider: 'github' | 'google'
+  /** The numeric GitHub id, or the lower-case Google address. */
+  account: string
+  /** The GitHub login it was added as, or the address. */
+  label: string
+  role: PersonRole
+  updatedAt: string
+}
+export type PeopleView = { people: PersonView[] }

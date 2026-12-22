@@ -5,6 +5,8 @@ import {
   loginConfigured,
   logoutHeaders,
   ownerFromNodeRequest,
+  sessionFromNodeRequest,
+  subjectOfSession,
   tokenMatches,
 } from './session'
 
@@ -149,5 +151,36 @@ describe('the owner session', () => {
 
   it('is cleared by logging out', () => {
     expect(logoutHeaders(env).get('set-cookie')).toMatch(/aifactory_panel=;|Max-Age=0|Expires=/i)
+  })
+})
+
+describe('the subject of a session (#1192)', () => {
+  it('is the owner for the token login, recorded as the token', async () => {
+    const outcome = await login(TOKEN, 'subject-client', env)
+    if (!outcome.ok) throw new Error('login failed')
+    const session = await sessionFromNodeRequest(
+      nodeRequest(cookieOf(outcome.headers) as string),
+      env,
+    )
+    expect(session).toEqual({ owner: true, via: 'token' })
+    expect(await subjectOfSession(session, async () => null)).toEqual({
+      id: 'owner',
+      role: 'owner',
+      actor: 'owner:token',
+    })
+  })
+
+  it("takes a person's role from the list on every request, never from the cookie", async () => {
+    let role: 'pm' | 'requester' = 'pm'
+    const byId = async (id: number) => (id === 5 ? { id, role } : null)
+    const session = { person: 5, role: 'requester' as const }
+    expect(await subjectOfSession(session, byId)).toMatchObject({ id: 'person:5', role: 'pm' })
+    role = 'requester'
+    expect(await subjectOfSession(session, byId)).toMatchObject({ role: 'requester' })
+  })
+
+  it('is nobody for a person the list no longer holds, or for no session', async () => {
+    expect(await subjectOfSession({ person: 5, role: 'pm' }, async () => null)).toBeNull()
+    expect(await subjectOfSession(null, async () => ({ id: 1, role: 'pm' }))).toBeNull()
   })
 })

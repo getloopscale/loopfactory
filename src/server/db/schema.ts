@@ -1699,3 +1699,46 @@ export const improvementProposal = pgTable(
   },
   (t) => [index('improvement_proposal_scorer_role').on(t.scorer, t.role, t.id)],
 )
+
+/** The roles a person in the panel may hold (#1192). The owner is not one: it comes only from the environment. */
+export const PERSON_ROLES = ['requester', 'pm'] as const
+export const PERSON_PROVIDERS = ['github', 'google'] as const
+
+/**
+ * A person the owner lets into the panel (#1192): a GitHub account by its numeric id (never the login, which a
+ * rename frees for someone else) or a Google address, lower case, with one role. `label` is what the owner typed
+ * or the login GitHub answered, only to tell the rows apart.
+ */
+export const panelPerson = pgTable(
+  'panel_person',
+  {
+    id: serial('id').primaryKey(),
+    provider: text('provider', { enum: PERSON_PROVIDERS }).notNull(),
+    account: text('account').notNull(),
+    label: text('label').notNull(),
+    role: text('role', { enum: PERSON_ROLES }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('panel_person_account').on(t.provider, t.account)],
+)
+
+/**
+ * Every change to the list of people (#1192), written in the same transaction as the change: who made it (`actor`)
+ * and when. `person_id` is not a reference, so the row of a removed person keeps its history.
+ */
+export const panelPersonChange = pgTable(
+  'panel_person_change',
+  {
+    id: serial('id').primaryKey(),
+    personId: integer('person_id').notNull(),
+    action: text('action', { enum: ['add', 'change', 'remove'] }).notNull(),
+    provider: text('provider', { enum: PERSON_PROVIDERS }).notNull(),
+    account: text('account').notNull(),
+    roleBefore: text('role_before', { enum: PERSON_ROLES }),
+    roleAfter: text('role_after', { enum: PERSON_ROLES }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('panel_person_change_person').on(t.personId, t.id)],
+)

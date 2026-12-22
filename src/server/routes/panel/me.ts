@@ -1,8 +1,9 @@
-import { route } from 'loopzero/server/define'
+import { route, type RouteSubject } from 'loopzero/server/define'
 
 import { getDb } from '../../db'
 import { githubAppFromEnv } from '../../factory/deps'
 import { readLanguage } from '../../panel/language'
+import { roleOf } from '../../panel/policy'
 
 let cached: { name: string | undefined; at: number } | undefined
 
@@ -28,11 +29,17 @@ async function savedLanguage() {
   }
 }
 
-/** Whether this browser is signed in, so the interface knows whether to show the login, and who the owner is. */
+/**
+ * Whether this browser is signed in, so the interface knows whether to show the login, and who the owner is. A
+ * person on the owner's list (#1192) is signed in but not the owner: the answer names only their role, so the
+ * interface shows them a page of their own and asks nothing the owner's pages need.
+ */
 export const GET = route()
   .policy('public')
   .handler(async ({ ctx }) => {
-    const owner = (ctx as { subject?: { id?: string } }).subject?.id === 'owner'
-    return owner ? { owner, name: await ownerName(), language: await savedLanguage() } : { owner }
+    const role = roleOf((ctx as { subject?: RouteSubject }).subject)
+    if (role === 'owner')
+      return { owner: true, name: await ownerName(), language: await savedLanguage() }
+    return role ? { owner: false, role } : { owner: false }
   })
   .build()
