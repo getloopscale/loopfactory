@@ -98,7 +98,10 @@ the round moves the staging checkout to that tag first: fetch, check out, instal
 database and restart the staging unit (the variables are in `.env.example`). Once staging serves the commit, the
 round signs in with `FACTORY_RELEASE_CHECK_STAGING_TOKEN` and reads staging's own Setup (`GET /api/panel/setup`):
 when it reports the GitHub App, the webhook secret or the sandbox missing, the round ends `incomplete` with what
-Setup said, and no agent runs. Staging needs its own GitHub App installed on the test repositories named in
+Setup said, and no agent runs. It then reads staging's Repositories list (`GET /api/panel/repositories`): unless
+one of the repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (any repository, when none is named) is
+listed and reachable by staging's App, the round ends `incomplete` the same way, since no journey could open an
+issue. Staging needs its own GitHub App installed on the test repositories named in
 `FACTORY_RELEASE_CHECK_REPOSITORIES`, its own `GITHUB_WEBHOOK_SECRET` and a working sandbox, set in the staging
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
