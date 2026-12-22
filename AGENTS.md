@@ -399,15 +399,18 @@ reads that file, not a convention.
   judged twice (`scorer_verdict` is unique per pass and scorer).
   A judge's failures file an issue only once it is calibrated against a person (#1235). The owner labels passes with
   the scorer's own judged labels (`scorer_calibration_label`, one per pass and scorer, with who and when), from
-  candidates that put the passes that went badly first (`signalsOf`: a rework, an error, many review rounds, out of
-  time). A calibration run (`scorer_calibration`) copies the labelled set into its entries
+  candidates that put the passes that went badly first (`signalsOf`: sent back, which `sentBackRuns` reads from the
+  `request_changes` intake events, never from the attempt; an error; many review rounds; out of time), every labelled
+  pass always listed. A calibration run (`scorer_calibration`) copies the labelled set into its entries
   (`scorer_calibration_result`) and pins the judge's model and `instructionsFingerprint`; the cron judges up to
   `CALIBRATION_PER_PASS` entries a pass through the same `askJudge` as a verdict, apart from `PER_PASS`, and records
   no `scorer_verdict`. `calibration.ts` is pure: `agreementOf` (exact label, pass or fail, and the false-pass rate over
   the passes a person failed) and `calibrationStatus` (`never`, `stale` for another model or other instructions,
-  `insufficient` for an entry unanswered or no pass a person failed, `above_threshold` over the owner's
-  `falsePassMax`, 20% by default, or `calibrated`). In `auto` a scorer that is not `calibrated` is proposed as in
-  `trial`; it still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
+  `insufficient` for an entry without a judged label (unanswered, or the judge could not tell) or no pass a person
+  failed, `above_threshold` over the owner's
+  `falsePassMax`, 20% by default, or `calibrated`). A verdict records its judge's model and fingerprint, and in `auto`
+  only a failure recorded by the judge a `calibrated` run was for files an issue; any other is proposed as in `trial`.
+  Every scorer still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
   queues a new one for every scorer with a labelled set whose last run was for another judge.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,

@@ -779,6 +779,8 @@ describe('the calibration of the judges (#1235)', () => {
       entries: 12,
       answered: 12,
       invalid: 0,
+      abstained: 0,
+      usable: 12,
       exact: 9,
       passFail: 11,
       humanFailed: 5,

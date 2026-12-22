@@ -1647,6 +1647,11 @@ export const scorerVerdict = pgTable(
     cause: text('cause'),
     /** The model that judged, and what the verdict cost. */
     judgeModel: text('judge_model').notNull(),
+    /**
+     * The hash of the instructions the judge had (`instructionsFingerprint`, #1235); null for a verdict recorded
+     * before it was kept. Only a failure of the judge a calibration ran for files an issue.
+     */
+    fingerprint: text('fingerprint'),
     costUsd: real('cost_usd'),
     proposalId: integer('proposal_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

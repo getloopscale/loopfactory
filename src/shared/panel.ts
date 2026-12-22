@@ -1569,6 +1569,9 @@ export type CalibrationRunView = {
   entries: number
   answered: number
   invalid: number
+  /** Answers that said the judge could not tell, and the ones with a judged label: all of them for a calibration. */
+  abstained: number
+  usable: number
   exact: number
   passFail: number
   humanFailed: number

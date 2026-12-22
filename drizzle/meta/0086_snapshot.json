@@ -1,5 +1,5 @@
 {
-  "id": "8d12e6aa-8c9c-4e8e-b762-bc5fa0972101",
+  "id": "2bba9110-ea89-4be9-81c8-d652360985b3",
   "prevId": "053e8edc-4790-4938-9f7d-a21930f11f53",
   "version": "7",
   "dialect": "postgresql",
@@ -5907,6 +5907,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "cost_usd": {
           "name": "cost_usd",

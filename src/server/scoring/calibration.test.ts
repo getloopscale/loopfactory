@@ -7,6 +7,7 @@ import {
   labelProblem,
   outOfTime,
   rerunDue,
+  sentBackRuns,
   signalsOf,
   trusted,
   type CalibrationEntry,
@@ -58,6 +59,8 @@ describe('agreementOf (#1235)', () => {
     expect(agreement).toMatchObject({
       answered: 2,
       invalid: 1,
+      abstained: 1,
+      usable: 1,
       exact: 1,
       passFail: 1,
       humanFailed: 2,
@@ -72,6 +75,23 @@ describe('agreementOf (#1235)', () => {
 })
 
 describe('calibrationStatus (#1235)', () => {
+  it('is insufficient when the judge could not tell, even at a threshold of zero', () => {
+    // One pass a person failed, and the judge abstained: no judgement was made, so nothing is calibrated.
+    const abstained = {
+      ...CURRENT,
+      agreement: agreementOf(efficiency, [entry('severely_wasteful', 'insufficient_evidence')]),
+    }
+    expect(calibrationStatus(abstained, CURRENT, 0)).toBe('insufficient')
+    const mixed = {
+      ...CURRENT,
+      agreement: agreementOf(efficiency, [
+        entry('severely_wasteful', 'severely_wasteful'),
+        entry('efficient', 'insufficient_evidence'),
+      ]),
+    }
+    expect(calibrationStatus(mixed, CURRENT, 0.2)).toBe('insufficient')
+  })
+
   const run = (entries: CalibrationEntry[], over: Partial<typeof CURRENT> = {}) => ({
     ...CURRENT,
     ...over,
@@ -139,13 +159,28 @@ describe('labelProblem (#1235)', () => {
 
 describe('the passes offered for a label (#1235)', () => {
   it('names what went badly in a pass', () => {
-    expect(signalsOf({ attempt: 1, ok: true, reviewRounds: 1, outOfTime: false })).toEqual([])
-    expect(signalsOf({ attempt: 2, ok: false, reviewRounds: 6, outOfTime: true })).toEqual([
-      'rework',
+    expect(signalsOf({ sentBack: false, ok: true, reviewRounds: 1, outOfTime: false })).toEqual([])
+    expect(signalsOf({ sentBack: true, ok: false, reviewRounds: 6, outOfTime: true })).toEqual([
+      'sent_back',
       'error',
       'review_rounds',
       'out_of_time',
     ])
+  })
+
+  it('marks as sent back the last pass of each role before a recorded send-back, whatever its attempt', () => {
+    const at = (minutes: number) => new Date(Date.UTC(2026, 11, 22, 10, minutes))
+    const passes = [
+      // A task sent back by a person after its first attempt.
+      { runId: 1, taskId: 1, role: 'builder', at: at(0) },
+      { runId: 2, taskId: 1, role: 'reviewer', at: at(5) },
+      { runId: 3, taskId: 1, role: 'builder', at: at(20) },
+      // A task whose checks failed and that retried on its own, at attempt 2, never sent back.
+      { runId: 4, taskId: 2, role: 'builder', at: at(0) },
+      { runId: 5, taskId: 2, role: 'builder', at: at(10) },
+    ]
+    const sent = sentBackRuns(passes, [{ taskId: 1, at: at(10) }])
+    expect([...sent].sort()).toEqual([1, 2])
   })
 
   it('reads an out-of-time failure as the coordinator does', () => {
@@ -157,9 +192,9 @@ describe('the passes offered for a label (#1235)', () => {
   it('puts the passes with the most signals first, then the newest', () => {
     const order = candidateOrder([
       { runId: 1, signals: [] },
-      { runId: 2, signals: ['rework'] },
+      { runId: 2, signals: ['sent_back'] },
       { runId: 3, signals: [] },
-      { runId: 4, signals: ['rework', 'error'] },
+      { runId: 4, signals: ['sent_back', 'error'] },
     ])
     expect(order.map((c) => c.runId)).toEqual([4, 2, 3, 1])
   })

@@ -46,6 +46,9 @@ export type Agreement = {
   /** Entries the judge answered with a label of its own, and the ones it gave no answer that reads. */
   answered: number
   invalid: number
+  /** Answered entries whose label says the judge could not tell, and the ones with a judged label of the scorer. */
+  abstained: number
+  usable: number
   /** Entries whose judge label is the person's. */
   exact: number
   /** Entries where the judge passed what the person passed, or failed what the person failed. */
@@ -69,6 +72,8 @@ const share = (part: number, whole: number) => (whole === 0 ? null : part / whol
 export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]): Agreement {
   let answered = 0
   let invalid = 0
+  let abstained = 0
+  let usable = 0
   let exact = 0
   let passFail = 0
   let humanFailed = 0
@@ -83,6 +88,8 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
     if (entry.outcome === 'error') invalid++
     const personFailed = human !== undefined && failed(human)
     if (personFailed) humanFailed++
+    if (judge && !judge.judged) abstained++
+    if (judge?.judged) usable++
     if (!human || !judge) continue
     if (judge.value === human.value) exact++
     if (!judge.judged) continue
@@ -93,6 +100,8 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
     entries: entries.length,
     answered,
     invalid,
+    abstained,
+    usable,
     exact,
     passFail,
     humanFailed,
@@ -105,7 +114,8 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
 
 /**
  * Where a scorer's calibration stands: `never` with no completed run, `stale` when its model or instructions
- * changed since, `insufficient` when an entry got no answer or the person failed no pass (no false-pass rate can be
+ * changed since, `insufficient` when an entry got no judged label (no answer, or one that could not tell) or the
+ * person failed no pass (no false-pass rate can be
  * told), `above_threshold` when the judge passed too many of the passes a person failed, `calibrated` otherwise.
  */
 export type CalibrationStatus =
@@ -127,9 +137,9 @@ export function calibrationStatus(
     return 'stale'
   }
   const { agreement } = latest
-  if (agreement.entries === 0 || agreement.invalid > 0 || agreement.answered < agreement.entries) {
-    return 'insufficient'
-  }
+  // Every entry needs a judged label of the scorer: an error, an entry not asked yet or an abstention leaves a
+  // pass a person labelled without a judgement, so it can only hide a false pass.
+  if (agreement.entries === 0 || agreement.usable < agreement.entries) return 'insufficient'
   if (agreement.falsePassRate === null) return 'insufficient'
   return agreement.falsePassRate > falsePassMax ? 'above_threshold' : 'calibrated'
 }
@@ -152,7 +162,7 @@ export function rerunDue(input: {
 }
 
 /** Why a pass is worth a person's label: it went badly in a way a judge should see. */
-export const CANDIDATE_SIGNALS = ['rework', 'error', 'review_rounds', 'out_of_time'] as const
+export const CANDIDATE_SIGNALS = ['sent_back', 'error', 'review_rounds', 'out_of_time'] as const
 export type CandidateSignal = (typeof CANDIDATE_SIGNALS)[number]
 
 /** A task with this many review passes went through more rounds than the work usually needs. */
@@ -164,18 +174,46 @@ export const outOfTime = (error: string) =>
 
 /** The signals of one pass, in the order of `CANDIDATE_SIGNALS`. */
 export function signalsOf(pass: {
-  attempt: number
+  sentBack: boolean
   ok: boolean
   reviewRounds: number
   outOfTime: boolean
 }): CandidateSignal[] {
   const on: Record<CandidateSignal, boolean> = {
-    rework: pass.attempt > 1,
+    sent_back: pass.sentBack,
     error: !pass.ok,
     review_rounds: pass.reviewRounds >= MANY_REVIEW_ROUNDS,
     out_of_time: pass.outOfTime,
   }
   return CANDIDATE_SIGNALS.filter((signal) => on[signal])
+}
+
+/**
+ * The passes whose work was sent back: for each recorded send-back (an `intake` event whose decision is
+ * `request_changes`, a person's or the factory's), the last pass of each role of its task before it. The attempt
+ * number says nothing of it: a send-back may start a run at attempt 1, and a retry of the checks reaches attempt 2.
+ */
+export function sentBackRuns(
+  passes: readonly { runId: number; taskId: number; role: string; at: Date }[],
+  sendBacks: readonly { taskId: number; at: Date }[],
+): Set<number> {
+  const sent = new Set<number>()
+  for (const back of sendBacks) {
+    const last = new Map<string, { runId: number; at: Date }>()
+    for (const pass of passes) {
+      if (pass.taskId !== back.taskId || pass.at > back.at) continue
+      const seen = last.get(pass.role)
+      if (
+        !seen ||
+        pass.at > seen.at ||
+        (pass.at.getTime() === seen.at.getTime() && pass.runId > seen.runId)
+      ) {
+        last.set(pass.role, pass)
+      }
+    }
+    for (const pass of last.values()) sent.add(pass.runId)
+  }
+  return sent
 }
 
 /** Candidates with signals first, the most signals first, then the newest. */

@@ -189,6 +189,7 @@ describe('scorePasses', () => {
         failed: true,
         cause: 'No rule.',
         judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency'),
         proposalId: null,
       },
       { scorer: 'task_compliance', label: 'fully_compliant', failed: false },
@@ -300,8 +301,19 @@ describe('scorePasses', () => {
   })
 })
 
-/** Failed efficiency verdicts of the builder, as passes judged before. */
-async function failures(n: number, repository = FACTORY, at = new Date(NOW.getTime() - HOUR)) {
+/**
+ * Failed efficiency verdicts of the merger, as passes judged before, by the fake's judge as it is now unless
+ * `judge` names another model or other instructions.
+ */
+async function failures(
+  n: number,
+  repository = FACTORY,
+  at = new Date(NOW.getTime() - HOUR),
+  judge: { judgeModel: string; fingerprint: string | null } = {
+    judgeModel: 'judge-model',
+    fingerprint: instructionsFingerprint('efficiency'),
+  },
+) {
   const taskId = await aTask(100 + Math.floor(Math.random() * 1e6), repository)
   for (let i = 0; i < n; i++) {
     const runId = await aPass(taskId, { role: 'merger' })
@@ -319,7 +331,7 @@ async function failures(n: number, repository = FACTORY, at = new Date(NOW.getTi
         failed: true,
         reason: `looped ${i}`,
         cause: 'no stop rule',
-        judgeModel: 'm',
+        ...judge,
         createdAt: at,
       })
   }
@@ -453,7 +465,7 @@ describe('scorePasses, a judge that is not calibrated (#1235)', () => {
     expect(fake.opened).toEqual([])
     const [proposal] = await proposals()
     expect(proposal).toMatchObject({ mode: 'trial', outcome: 'proposed', issueNumber: null })
-    expect(proposal!.reason).toMatch(/^its judge is not calibrated, would file: /)
+    expect(proposal!.reason).toMatch(/^not failed by a calibrated judge, would file: /)
     expect((await verdicts()).every((v) => v.proposalId === null)).toBe(true)
   })
 
@@ -467,6 +479,49 @@ describe('scorePasses, a judge that is not calibrated (#1235)', () => {
     await getDb().delete(improvementProposal)
     await scorePasses({ ...quiet(fake), falsePassMax: 1 }, 'auto')
     expect(fake.opened).toHaveLength(1)
+  })
+
+  it('files nothing for a judge that could not tell, even at a threshold of zero', async () => {
+    // The person failed the pass, and the judge abstained: no false pass, and no judgement either.
+    await calibrate('efficiency', 'insufficient_evidence')
+    await failures(FAILURES_DUE)
+    const fake = new Fake()
+    await scorePasses({ ...quiet(fake), falsePassMax: 0 }, 'auto')
+    expect(fake.opened).toEqual([])
+    expect((await proposals())[0]).toMatchObject({ mode: 'trial' })
+  })
+
+  it('files nothing for failures of an earlier judge, once the judge it has now is calibrated', async () => {
+    // An uncalibrated model failed these, then the owner moved to another model and calibrated that one.
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'old-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+    })
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'judge-model',
+      fingerprint: 'earlier-instructions',
+    })
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'judge-model',
+      fingerprint: null,
+    })
+    await calibrate('efficiency')
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'auto')
+    expect(fake.opened).toEqual([])
+    // A failure of the calibrated judge files, and lists only failures of that judge.
+    await failures(FAILURES_DUE)
+    await scorePasses(quiet(fake), 'auto')
+    expect(fake.opened).toHaveLength(1)
+    const filed = (await proposals()).find((p) => p.mode === 'auto')!
+    const listed = (await verdicts()).filter((v) => filed.verdictIds.includes(v.id))
+    expect(listed).toHaveLength(FAILURES_DUE)
+    expect(
+      listed.every(
+        (v) =>
+          v.judgeModel === 'judge-model' && v.fingerprint === instructionsFingerprint('efficiency'),
+      ),
+    ).toBe(true)
   })
 
   it('files nothing once the judge changed model since its calibration', async () => {

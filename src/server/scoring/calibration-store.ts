@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -17,6 +17,7 @@ import {
   labelProblem,
   outOfTime,
   rerunDue,
+  sentBackRuns,
   signalsOf,
   type CalibrationEntry,
   type CandidateSignal,
@@ -103,27 +104,37 @@ export type Candidate = {
 }
 
 /**
- * The passes a person may label: the settled passes of the last `CANDIDATE_DAYS` a scorer may judge, and every
- * pass already labelled, the ones that went badly first (`candidateOrder`).
+ * The passes a person may label: every pass already labelled, whatever its age, since each one is in every
+ * calibration run of its scorer and must stay where the owner can change or remove its label; then the settled
+ * passes of the last `CANDIDATE_DAYS` a scorer may judge, the newest `read` of them, the ones that went badly first
+ * (`candidateOrder`), `CANDIDATES_SHOWN` at most.
  */
-export async function candidates(db: Database, now = new Date()): Promise<Candidate[]> {
+export async function candidates(
+  db: Database,
+  now = new Date(),
+  read = CANDIDATES_READ,
+): Promise<Candidate[]> {
   const labelled = await db.select().from(scorerCalibrationLabel)
   const labelledIds = [...new Set(labelled.map((l) => l.runId))]
-  const recent = and(
-    gte(agentRun.at, new Date(now.getTime() - CANDIDATE_DAYS * 86_400_000)),
-    lte(agentRun.at, new Date(now.getTime() - SETTLE_MS)),
-  )
-  const rows = await db
-    .select({
-      runId: agentRun.id,
-      taskId: agentRun.taskId,
-      role: agentRun.role,
-      attempt: agentRun.attempt,
-      ok: agentRun.ok,
-      at: agentRun.at,
-      repository: task.repository,
-      issueNumber: task.issueNumber,
-    })
+  const columns = {
+    runId: agentRun.id,
+    taskId: agentRun.taskId,
+    role: agentRun.role,
+    attempt: agentRun.attempt,
+    ok: agentRun.ok,
+    at: agentRun.at,
+    repository: task.repository,
+    issueNumber: task.issueNumber,
+  }
+  const kept = labelledIds.length
+    ? await db
+        .select(columns)
+        .from(agentRun)
+        .innerJoin(task, eq(task.id, agentRun.taskId))
+        .where(inArray(agentRun.id, labelledIds))
+    : []
+  const recent = await db
+    .select(columns)
     .from(agentRun)
     .innerJoin(task, eq(task.id, agentRun.taskId))
     .where(
@@ -132,39 +143,62 @@ export async function candidates(db: Database, now = new Date()): Promise<Candid
         eq(agentRun.conversation, false),
         eq(agentRun.quota, false),
         inArray(agentRun.role, [...SCORED_ROLES]),
-        labelledIds.length ? or(recent, inArray(agentRun.id, labelledIds)) : recent,
+        gte(agentRun.at, new Date(now.getTime() - CANDIDATE_DAYS * 86_400_000)),
+        lte(agentRun.at, new Date(now.getTime() - SETTLE_MS)),
+        labelledIds.length ? notInArray(agentRun.id, labelledIds) : undefined,
       ),
     )
     .orderBy(desc(agentRun.id))
-    .limit(CANDIDATES_READ)
+    .limit(read)
+  const rows = [...kept, ...recent]
   const taskIds = [...new Set(rows.map((r) => r.taskId!))]
-  const reviews = taskIds.length
+  // Every pass of these tasks, so a send-back finds the pass before it and the review rounds are all counted.
+  const passes = taskIds.length
     ? await db
-        .select({ taskId: agentRun.taskId })
+        .select({
+          runId: agentRun.id,
+          taskId: agentRun.taskId,
+          role: agentRun.role,
+          at: agentRun.at,
+        })
         .from(agentRun)
-        .where(and(inArray(agentRun.taskId, taskIds), eq(agentRun.role, 'reviewer')))
+        .where(inArray(agentRun.taskId, taskIds))
     : []
-  const failures = taskIds.length
+  const events = taskIds.length
     ? await db
-        .select({ taskId: stageEvent.taskId, detail: stageEvent.detail })
+        .select({
+          taskId: stageEvent.taskId,
+          stage: stageEvent.stage,
+          detail: stageEvent.detail,
+          at: stageEvent.at,
+        })
         .from(stageEvent)
-        .where(and(inArray(stageEvent.taskId, taskIds), eq(stageEvent.stage, 'failed')))
+        .where(
+          and(inArray(stageEvent.taskId, taskIds), inArray(stageEvent.stage, ['failed', 'intake'])),
+        )
     : []
-  const reviewRounds = new Map<number, number>()
-  for (const r of reviews) reviewRounds.set(r.taskId!, (reviewRounds.get(r.taskId!) ?? 0) + 1)
-  const timedOut = new Set(
-    failures
-      .filter((f) => {
-        const error = (f.detail as { error?: unknown } | null)?.error
-        return typeof error === 'string' && outOfTime(error)
-      })
-      .map((f) => f.taskId),
+  const detailOf = (detail: unknown) => (detail ?? {}) as { error?: unknown; decision?: unknown }
+  const sentBack = sentBackRuns(
+    passes.map((p) => ({ ...p, taskId: p.taskId! })),
+    events.filter((e) => e.stage === 'intake' && detailOf(e.detail).decision === 'request_changes'),
   )
-  const all = rows.map((row): Candidate => ({
+  const reviewRounds = new Map<number, number>()
+  for (const p of passes) {
+    if (p.role === 'reviewer') reviewRounds.set(p.taskId!, (reviewRounds.get(p.taskId!) ?? 0) + 1)
+  }
+  const timedOut = new Set(
+    events
+      .filter((e) => {
+        const error = detailOf(e.detail).error
+        return e.stage === 'failed' && typeof error === 'string' && outOfTime(error)
+      })
+      .map((e) => e.taskId),
+  )
+  const candidateOf = (row: (typeof rows)[number]): Candidate => ({
     ...row,
     taskId: row.taskId!,
     signals: signalsOf({
-      attempt: row.attempt,
+      sentBack: sentBack.has(row.runId),
       ok: row.ok,
       reviewRounds: reviewRounds.get(row.taskId!) ?? 0,
       outOfTime: timedOut.has(row.taskId!),
@@ -172,11 +206,11 @@ export async function candidates(db: Database, now = new Date()): Promise<Candid
     labels: labelled
       .filter((l) => l.runId === row.runId)
       .map((l) => ({ scorer: l.scorer, label: l.label, by: l.labelledBy, at: l.labelledAt })),
-  }))
-  const ordered = candidateOrder(all)
-  const kept = ordered.filter((c) => c.labels.length > 0)
-  const rest = ordered.filter((c) => c.labels.length === 0).slice(0, CANDIDATES_SHOWN)
-  return [...kept, ...rest]
+  })
+  return [
+    ...candidateOrder(kept.map(candidateOf)),
+    ...candidateOrder(recent.map(candidateOf)).slice(0, CANDIDATES_SHOWN),
+  ]
 }
 
 /**

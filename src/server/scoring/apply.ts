@@ -138,6 +138,7 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
     scorer: scorer.key,
     role: pair.role,
     judgeModel: deps.modelOf(scorer.key),
+    fingerprint: instructionsFingerprint(scorer.key),
   }
   if (!answer) {
     return { ...base, ...unjudged('the judge gave no verdict that reads'), costUsd: cost }
@@ -235,6 +236,7 @@ async function judgePairs(
         scorer: pair.scorer,
         role: pair.role,
         judgeModel: deps.modelOf(pair.scorer),
+        fingerprint: instructionsFingerprint(pair.scorer),
         ...unjudged('the pass kept no steps to read'),
       }
     }
@@ -407,7 +409,7 @@ async function proposeOne(
     factoryRepository: deps.repository,
   })
   if (mode === 'trial') {
-    const why = untrusted ? 'its judge is not calibrated, ' : ''
+    const why = untrusted ? 'not failed by a calibrated judge, ' : ''
     return { ...base, outcome: 'proposed', reason: `${why}would file: ${issue.title}` }
   }
   try {
@@ -444,27 +446,27 @@ async function proposeDue(
   if (failures.length === 0) return
   const facts = await groupFacts(deps.db, deps.repository, deps.issueState)
   const trustedScorers = mode === 'auto' ? await calibrated(deps) : new Set<ScorerKey>()
-  // In `auto`, the failures of a scorer whose judge is not calibrated are proposed as in `trial`: recorded, and no
-  // issue filed, until a person's labels show its failures can be trusted.
-  const modeOf = (scorer: ScorerKey): 'trial' | 'auto' =>
-    mode === 'auto' && trustedScorers.has(scorer) ? 'auto' : 'trial'
+  const current = currentJudge(deps)
+  // In `auto` only a failure of a calibrated scorer, recorded by the judge its calibration ran for (the same model
+  // and instructions), files an issue. Any other failure is proposed as in `trial`: recorded, and no issue filed.
+  const trustedFailure = (f: (typeof failures)[number]) =>
+    trustedScorers.has(f.scorer) &&
+    f.judgeModel === current(f.scorer).judgeModel &&
+    f.fingerprint === current(f.scorer).fingerprint
   const decisions = [
+    ...decideGroups(failures.filter(trustedFailure), facts, 'auto', now).map((d) => ({
+      d,
+      own: 'auto' as const,
+    })),
     ...decideGroups(
-      failures.filter((f) => modeOf(f.scorer) === 'auto'),
-      facts,
-      'auto',
-      now,
-    ),
-    ...decideGroups(
-      failures.filter((f) => modeOf(f.scorer) === 'trial'),
+      failures.filter((f) => !trustedFailure(f)),
       facts,
       'trial',
       now,
-    ),
+    ).map((d) => ({ d, own: 'trial' as const })),
   ]
-  for (const decision of decisions) {
+  for (const { d: decision, own } of decisions) {
     if (decision.action !== 'propose') continue
-    const own = modeOf(decision.scorer)
     const row = await proposeOne(deps, decision, own, now, mode === 'auto' && own === 'trial')
     await deps.db.transaction(async (tx) => {
       const [proposal] = await tx

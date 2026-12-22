@@ -149,15 +149,25 @@ describe('the passes offered for a label (#1235)', () => {
   it('puts the passes that went badly first, with what went badly, and keeps a labelled one', async () => {
     const calm = await aPass(await aTask(1))
     const rough = await aTask(2)
-    const reworked = await aPass(rough, { attempt: 2, ok: false })
-    for (let i = 0; i < 3; i++) await aPass(rough, { role: 'reviewer' })
+    // Sent back by a person after its first attempt: the next run starts at attempt 1 again.
+    const sentBack = await aPass(rough, { ok: false, at: new Date(NOW.getTime() - 3 * HOUR) })
     await getDb()
       .insert(stageEvent)
-      .values({
-        taskId: rough,
-        stage: 'failed',
-        detail: { error: 'no time left for the review: 2 minutes' },
-      })
+      .values([
+        {
+          taskId: rough,
+          stage: 'intake',
+          detail: { decision: 'request_changes', note: 'redo it', decisionId: 1 },
+          at: new Date(NOW.getTime() - 2 * HOUR),
+        },
+        {
+          taskId: rough,
+          stage: 'failed',
+          detail: { error: 'no time left for the review: 2 minutes' },
+          at: new Date(NOW.getTime() - 30 * 60_000 - 1),
+        },
+      ])
+    for (let i = 0; i < 3; i++) await aPass(rough, { role: 'reviewer' })
     const old = await aPass(await aTask(3), { at: new Date(NOW.getTime() - 40 * 24 * HOUR) })
     await saveLabel(getDb(), { runId: old, scorer: 'efficiency', label: 'efficient', by: 'owner' })
     // A pass still settling is not offered.
@@ -170,11 +180,48 @@ describe('the passes offered for a label (#1235)', () => {
     })
     const rest = list.slice(1)
     expect(rest[0]).toMatchObject({
-      runId: reworked,
-      signals: ['rework', 'error', 'review_rounds', 'out_of_time'],
+      runId: sentBack,
+      attempt: 1,
+      signals: ['sent_back', 'error', 'review_rounds', 'out_of_time'],
     })
+    // The reviews after the send-back were not sent back.
+    expect(rest.slice(1, 4).map((c) => c.signals)).toEqual([
+      ['review_rounds', 'out_of_time'],
+      ['review_rounds', 'out_of_time'],
+      ['review_rounds', 'out_of_time'],
+    ])
     expect(rest.map((c) => c.runId)).toContain(calm)
     expect(rest).toHaveLength(5)
+  })
+
+  it('does not call an attempt the factory retried on its own a send-back', async () => {
+    const taskId = await aTask(1)
+    await aPass(taskId, { at: new Date(NOW.getTime() - 3 * HOUR) })
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'intake',
+        detail: { decision: 'retry', note: 'checks failed', automatic: true },
+        at: new Date(NOW.getTime() - 2 * HOUR),
+      })
+    await aPass(taskId, { attempt: 2 })
+    const list = await candidates(getDb(), NOW)
+    expect(list.map((c) => c.signals)).toEqual([[], []])
+  })
+
+  it('always offers every labelled pass, however many newer passes there are', async () => {
+    const labelled = await aPass(await aTask(1), { at: new Date(NOW.getTime() - 3 * HOUR) })
+    await saveLabel(getDb(), {
+      runId: labelled,
+      scorer: 'efficiency',
+      label: 'severely_wasteful',
+      by: 'owner',
+    })
+    const newer = []
+    for (let i = 0; i < 3; i++) newer.push(await aPass(await aTask(10 + i)))
+    const list = await candidates(getDb(), NOW, 2)
+    expect(list.map((c) => c.runId)).toEqual([labelled, newer[2], newer[1]])
   })
 
   it('shows what the judge reads of a pass', async () => {

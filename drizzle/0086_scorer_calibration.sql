@@ -30,6 +30,7 @@ CREATE TABLE "scorer_calibration_result" (
 	"judged_at" timestamp with time zone
 );
 --> statement-breakpoint
+ALTER TABLE "scorer_verdict" ADD COLUMN "fingerprint" text;--> statement-breakpoint
 ALTER TABLE "scorer_calibration_label" ADD CONSTRAINT "scorer_calibration_label_run_id_agent_run_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."agent_run"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "scorer_calibration_result" ADD CONSTRAINT "scorer_calibration_result_calibration_id_scorer_calibration_id_fk" FOREIGN KEY ("calibration_id") REFERENCES "public"."scorer_calibration"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "scorer_calibration_result" ADD CONSTRAINT "scorer_calibration_result_run_id_agent_run_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."agent_run"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
