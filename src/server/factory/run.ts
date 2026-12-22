@@ -2120,14 +2120,17 @@ export class Run {
     detail: Record<string, unknown>,
   ): Promise<string> {
     const { deps, taskId, issue, row, branch, state } = this.c
-    const { backend, git } = this
+    const { git } = this
     const merger = this.merger ?? this.builder
-    const work = (await must(backend, `${git} rev-parse HEAD`)).stdout.trim()
+    const work = (await must(this.backend, `${git} rev-parse HEAD`)).stdout.trim()
     // mergeIntegration aborted its merge to leave the branch as it was; the agent gets the conflicts in place.
-    const again = await backend.execute(`${git} merge --no-edit ${head}`)
+    const again = await this.backend.execute(`${git} merge --no-edit ${head}`)
     // The base moved back, or git found no conflict this time: there is nothing for the agent to resolve.
     if (again.exitCode === 0) return this.commitAndPush(message, detail)
     const timeoutMs = await this.agentTimeout()
+    // Read after the agent's time is planned: a renewal there replaces the sandbox, and the one before it is
+    // stopped, so E2B answers a command sent to it with `The sandbox was not found` (#1213).
+    const { backend } = this
     state.current = 'build'
     await enterRunStage(deps.db, taskId, 'build', {
       ...agentFacts(merger),

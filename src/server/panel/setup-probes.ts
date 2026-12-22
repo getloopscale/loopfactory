@@ -4,19 +4,40 @@ import type { KeyCheck, Probes } from './setup'
 
 const ASK_MS = 4_000
 
+/**
+ * What `docker ps` answered, as the Setup page reads it: the factory's sandboxes running now, or why the
+ * daemon could not be asked. The reason is what the server's own process met, which is what an agent's run
+ * meets too. It is always a sentence of the factory's own: what docker printed can name an endpoint with
+ * its credentials, so it is only recognised, never repeated.
+ */
+export function dockerAnswer(
+  error: (Error & { code?: unknown; killed?: boolean }) | null,
+  stdout: string,
+  stderr: string,
+): { running: number } | { down: string } {
+  if (!error) {
+    return { running: stdout.split('\n').filter((n) => n.startsWith('factory-sbx-')).length }
+  }
+  if (error.code === 'ENOENT') return { down: "the docker command is not on the server's PATH" }
+  if (error.killed) return { down: `no answer within ${ASK_MS / 1000} s` }
+  const said = `${stderr}\n${error.message}`
+  if (/permission denied/i.test(said)) {
+    return { down: "the factory's service user may not open the Docker socket" }
+  }
+  if (/cannot connect to the docker daemon|is the docker daemon running/i.test(said)) {
+    return { down: 'the Docker daemon is not running, or its socket is not where the client looks' }
+  }
+  return { down: 'docker ps failed' }
+}
+
 /** Sandboxes are labelled when they are made, which is how they are told from any other container. */
 const dockerRunning = () =>
-  new Promise<{ running: number } | undefined>((resolve) => {
+  new Promise<{ running: number } | { down: string }>((resolve) => {
     execFile(
       'docker',
       ['ps', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
       { timeout: ASK_MS },
-      (error, stdout) =>
-        resolve(
-          error
-            ? undefined
-            : { running: stdout.split('\n').filter((n) => n.startsWith('factory-sbx-')).length },
-        ),
+      (error, stdout, stderr) => resolve(dockerAnswer(error, stdout, stderr)),
     )
   })
 
