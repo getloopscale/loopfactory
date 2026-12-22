@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
@@ -209,14 +210,16 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
   /** The units of `units` that have not stopped, with their state; empty once all have. */
   const running = async (units: string[]) => {
     if (!units.length) return []
+    // systemd prints a blank line between the units it shows: one nonempty state per unit asked.
     const states = (
       await step(
         ['systemctl', '--user', 'show', '-p', 'ActiveState', '--value', ...units],
         'could not read whether the writers stopped',
       )
     )
-      .trim()
       .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
     if (states.length !== units.length)
       throw new Error(`systemd answered ${states.length} state(s) for ${units.length} unit(s)`)
     return units
@@ -231,7 +234,17 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
     return deps.superseded()
   }
 
-  // 1. The tag, unchanged, and still the one to deploy.
+  // 1. Production still on the commit the plan was made over, the tag unchanged, and still the one to deploy. The
+  // plan is only good while production serves that commit: a deploy by hand since then would be downgraded, and a
+  // rollback would go back to a commit production no longer served. Read first, so every result below names a
+  // commit the probe confirmed.
+  const served = await deps.served(PRODUCTION_URL, HEALTH_READ_MS)
+  if (!('commit' in served) || served.commit !== plan.before)
+    return result(
+      'deferred',
+      'commit' in served ? served.commit : null,
+      `production serves ${'commit' in served ? (served.commit ?? 'no named commit') : `nothing it could say (${served.error})`}, not ${plan.before}, the commit the plan was made over; nothing changed`,
+    )
   try {
     await step(
       ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
@@ -246,21 +259,13 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
         plan.before,
         `${plan.tag} now points at ${tagged}, not ${plan.sha}, the commit its round tested; nothing changed`,
       )
-    // The plan is only good while production still serves the commit it was made over: a deploy by hand since then
-    // would be downgraded, and a rollback would go back to a commit production no longer served.
+    // The checkout must be there too: a rollback rebuilds it. Production itself still serves the plan's commit.
     const checkedOut = await head()
     if (checkedOut !== plan.before)
       return result(
         'deferred',
-        checkedOut,
-        `the checkout moved to ${checkedOut} since the plan, made over ${plan.before}; nothing changed`,
-      )
-    const served = await deps.served(PRODUCTION_URL, HEALTH_READ_MS)
-    if (!('commit' in served) || served.commit !== plan.before)
-      return result(
-        'deferred',
         plan.before,
-        `production serves ${'commit' in served ? (served.commit ?? 'no named commit') : `nothing it could say (${served.error})`}, not ${plan.before}, the commit the plan was made over; nothing changed`,
+        `the checkout moved to ${checkedOut} since the plan, made over ${plan.before}, which production still serves; nothing changed`,
       )
     const wait = await waitReason()
     if (wait) return result('deferred', plan.before, `${wait}; nothing changed`)
@@ -336,7 +341,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
       deps.gate.open()
       return result(
         'failed',
-        plan.before,
+        null,
         `${message(error)}; starting production again failed too: ${message(again)}`,
       )
     }
@@ -413,31 +418,26 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
 }
 
 const LOCAL = new Set(['localhost', '127.0.0.1', '[::1]'])
-const WILDCARD: Record<string, string> = { '0.0.0.0': '127.0.0.1', '[::]': '[::1]', '::': '[::1]' }
 
 /**
- * The address on this host where `docker port` says the container listens at `port`, and that `hostname` names:
- * a literal loopback address must be bound itself or by its family's wildcard (127.0.0.2 is not 127.0.0.1, even at
- * the same port), and `localhost` is taken to the one address the container is bound to for its IPv4 or, failing
- * that, IPv6 loopback. Nothing when no binding matches, or when `localhost` could mean two different bindings.
+ * The addresses of `reached` (what the URL's host resolves to) that the container is not bound to at `port`, by
+ * `docker port`: an address counts as bound when it is published itself or by its family's wildcard (127.0.0.2 is
+ * not 127.0.0.1, even at the same port). Every address must be bound, since the client may connect to any of them.
  */
-export function boundAddress(hostname: string, port: string, published: string) {
+export function unboundAddresses(reached: string[], port: string, published: string) {
   const bound = [...published.matchAll(/^\s*(\S+):(\d+)\s*$/gm)]
     .filter((m) => m[2] === port)
-    .map((m) => (m[1].includes(':') && !m[1].startsWith('[') ? `[${m[1]}]` : m[1]))
-  const reach = (host: string) => WILDCARD[host] ?? host
-  if (hostname !== 'localhost')
-    return bound.some((host) => host === hostname || reach(host) === hostname)
-      ? hostname
-      : undefined
-  const loopback = [...new Set(bound.map(reach))].filter(
-    (h) => h.startsWith('127.') || h === '[::1]',
-  )
-  const v4 = loopback.filter((h) => h.startsWith('127.'))
-  if (v4.length > 1) return undefined
-  if (v4.length === 1) return v4[0]
-  return loopback.length === 1 ? loopback[0] : undefined
+    .map((m) => m[1].replace(/^\[(.*)\]$/, '$1'))
+  const covers = (host: string, address: string) =>
+    host === address ||
+    (host === '0.0.0.0' && address.includes('.')) ||
+    (host === '::' && address.includes(':'))
+  return reached.filter((address) => !bound.some((host) => covers(host, address)))
 }
+
+/** Every address `host` resolves to on this host, as the service's Postgres client may try them. */
+export const lookupAll = async (host: string) =>
+  (await lookup(host, { all: true })).map((a) => a.address)
 
 /**
  * The environment production runs with, and the backups of its database, checked before anything changes. The
@@ -458,6 +458,7 @@ export async function resolveProduction(
       return undefined
     }
   },
+  resolveHost: (host: string) => Promise<string[]> = lookupAll,
 ): Promise<{ env: NodeJS.ProcessEnv; backups: BackupConfig }> {
   const options = { cwd: root, env: base }
   const shown = await run(
@@ -495,15 +496,17 @@ export async function resolveProduction(
   if (!url.port)
     throw new Error('DATABASE_URL names no port, so the database it reaches cannot be told')
   const published = await run('docker', ['port', backups.container, '5432/tcp'], options)
-  const address = boundAddress(url.hostname, url.port, published)
-  if (!address)
+  // The service, the migrations and the deploy's reads all use this one URL, unchanged: whatever address its host
+  // resolves to (`localhost` may be 127.0.0.1 and ::1), the container must be bound there, or another Postgres
+  // could answer one of them.
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
+  const reached = await resolveHost(host)
+  const unbound = reached.length ? unboundAddresses(reached, url.port, published) : [host]
+  if (unbound.length)
     throw new Error(
-      `DATABASE_URL is at ${url.hostname}:${url.port}, the container ${backups.container} publishes ${published.trim().split('\n').join(', ') || 'nothing'}`,
+      `DATABASE_URL is at ${url.hostname}:${url.port}, which reaches ${unbound.join(', ')}, where the container ${backups.container} is not bound (it publishes ${published.trim().split('\n').join(', ') || 'nothing'})`,
     )
-  // The migrations connect to the very address the container is bound to, never to a name that may resolve to
-  // another one (`localhost` is 127.0.0.1 or ::1), and no PG* variable may move them.
-  url.hostname = address
-  env.DATABASE_URL = url.toString()
+  // No PG* variable may move the migration client away from that URL.
   for (const name of ['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGSERVICE'])
     delete env[name]
   return { env, backups }

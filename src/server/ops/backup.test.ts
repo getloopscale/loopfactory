@@ -110,10 +110,19 @@ esac
 if [ -p /dev/stdin ]; then echo "pg_restore: stdin is a pipe" >&2; exit 3; fi
 size=$(wc -c)
 if [ "$size" -lt "$(cat "$WHOLE")" ]; then echo "pg_restore: error: could not read from input file: end of file" >&2; exit 1; fi
-if [ -n "$RESTORE_FAILS" ]; then echo "pg_restore: error: relation exists" >&2; exit 1; fi
+case " $* " in *" -d "*) if [ -n "$RESTORE_FAILS" ]; then echo "pg_restore: error: relation exists" >&2; exit 1; fi ;; esac
+if [ -n "$VERIFY_FAILS" ]; then echo "pg_restore: error: bad archive" >&2; exit 1; fi
 exit 0
 `
-  const ENV = ['WHOLE', 'DUMP', 'DUMP_FAILS', 'RESTORE_FAILS', 'SQL_LOG', 'ARGS_LOG']
+  const ENV = [
+    'WHOLE',
+    'DUMP',
+    'DUMP_FAILS',
+    'RESTORE_FAILS',
+    'VERIFY_FAILS',
+    'SQL_LOG',
+    'ARGS_LOG',
+  ]
   let dir: string
   let path: string
   const saved = process.env.PATH
@@ -248,8 +257,18 @@ exit 0
     const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
     process.env.RESTORE_FAILS = '1'
     writeFileSync(process.env.SQL_LOG!, '')
-    // The dump is read whole before anything is dropped, so a restore that would fail drops nothing.
-    expect(() => restoreDatabase(c, made, sha256)).toThrow(/cannot be restored: .*relation exists/)
+    // The dump read whole, the database replaced: the failure is the restore's own, reported as such.
+    expect(() => restoreDatabase(c, made, sha256)).toThrow(/pg_restore failed: .*relation exists/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toMatch(/drop database[^]*create database/)
+  })
+
+  it('drops nothing when pg_restore cannot read the dump it would restore', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made, sha256 } = backup(c, at('2026-11-29T03:30:00Z'))
+    process.env.VERIFY_FAILS = '1'
+    writeFileSync(process.env.SQL_LOG!, '')
+    expect(() => restoreDatabase(c, made, sha256)).toThrow(/cannot be restored: .*bad archive/)
     expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
   })
 

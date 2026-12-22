@@ -97,7 +97,8 @@ async function main(planPath: string) {
       ...failed(
         `production's database could not be told for sure: ${error instanceof Error ? error.message : String(error)}; nothing changed`,
       ),
-      after: plan.before,
+      // Nothing was stopped, but production was not read either: the probe of the next pass says what it serves.
+      after: null,
     }
   }
   writeResult(plan.resultFile, result)

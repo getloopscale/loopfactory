@@ -98,10 +98,13 @@ function host(options: Options = {}) {
         return `${options.headAt?.(heads++, checkedOut) ?? checkedOut}\n`
       if (line.startsWith('git rev-parse')) return `${options.tagAt ?? TARGET}\n`
       if (line.startsWith('systemctl --user show -p ActiveState'))
-        return args
-          .slice(5)
-          .map((u) => (options.draining?.includes(u) ? 'deactivating' : 'inactive'))
-          .join('\n')
+        return (
+          args
+            .slice(5)
+            .map((u) => (options.draining?.includes(u) ? 'deactivating' : 'inactive'))
+            // As systemd prints several units: a blank line between two.
+            .join('\n\n') + '\n'
+        )
       if (line.startsWith('git checkout --detach ')) checkedOut = args.at(-1)!
       if (line.includes('list-units'))
         return othersRunning
@@ -345,6 +348,9 @@ describe('whether the plan is still the newest passed release', () => {
   })
 })
 
+/** A resolver of this host: `localhost` is both loopback addresses, a literal address is itself. */
+const hosts = async (host: string) => (host === 'localhost' ? ['127.0.0.1', '::1'] : [host])
+
 describe("production's environment, checked before anything changes", () => {
   const SHOWN =
     'PATH=/usr/bin FACTORY_SERVER_ONLY=1 NODE_ENV=production DATABASE_URL=postgres://factory:factory@localhost:54329/factory\n'
@@ -360,6 +366,7 @@ describe("production's environment, checked before anything changes", () => {
         '/srv/factory',
         { HOME: '/home/factory' },
         () => envFile,
+        hosts,
       ),
     }
   }
@@ -367,8 +374,8 @@ describe("production's environment, checked before anything changes", () => {
   it("takes the service's own DATABASE_URL when .env.local sets none, as the unit does", async () => {
     const { calls, done } = resolve('FACTORY_SELF_DEPLOY_MODE=auto\n')
     const { env, backups } = await done
-    // `localhost` is taken to the address the container is bound to, so the migrations cannot reach ::1 instead.
-    expect(env.DATABASE_URL).toBe('postgres://factory:factory@127.0.0.1:54329/factory')
+    // The URL the service uses, unchanged: the migrations reach what it reaches.
+    expect(env.DATABASE_URL).toBe('postgres://factory:factory@localhost:54329/factory')
     expect(env.FACTORY_SELF_DEPLOY_MODE).toBe('auto')
     expect(backups).toMatchObject({
       db: 'factory',
@@ -400,7 +407,7 @@ describe("production's environment, checked before anything changes", () => {
       resolve('DATABASE_URL=postgres://factory:x@db.example.com:54329/factory\n').done,
     ).rejects.toThrow(/is on db.example.com/)
     await expect(resolve(undefined, '0.0.0.0:5432\n').done).rejects.toThrow(
-      /at localhost:54329, the container aifactory-postgres-1 publishes 0.0.0.0:5432/,
+      /at localhost:54329, which reaches 127.0.0.1, ::1, where the container aifactory-postgres-1 is not bound \(it publishes 0.0.0.0:5432\)/,
     )
   })
 })
@@ -413,18 +420,19 @@ describe('the address the migrations reach, the one the container is bound to (#
       '/srv/factory',
       { PGHOST: 'elsewhere', PGHOSTADDR: '10.0.0.9' },
       () => `DATABASE_URL=${url}\n${extra}`,
+      hosts,
     )
 
   it('refuses the same port bound on another address, which may be another Postgres', async () => {
     await expect(
       resolveAt('postgres://factory:x@127.0.0.1:54329/factory', '127.0.0.2:54329\n'),
-    ).rejects.toThrow(/is at 127.0.0.1:54329, the container .* publishes 127.0.0.2:54329/)
+    ).rejects.toThrow(/is at 127.0.0.1:54329, which reaches 127.0.0.1, .*publishes 127.0.0.2:54329/)
     await expect(
       resolveAt('postgres://factory:x@[::1]:54329/factory', '127.0.0.1:54329\n'),
     ).rejects.toThrow(/publishes 127.0.0.1:54329/)
   })
 
-  it("accepts the address itself or its family's wildcard, and connects to that very address", async () => {
+  it("accepts the address itself or its family's wildcard, and leaves the URL as the service uses it", async () => {
     for (const published of ['127.0.0.1:54329\n', '0.0.0.0:54329\n'])
       expect((await resolveAt(SHOWN.slice(13), published)).env.DATABASE_URL).toBe(SHOWN.slice(13))
     expect(
@@ -433,14 +441,28 @@ describe('the address the migrations reach, the one the container is bound to (#
     ).toBe('postgres://factory:x@[::1]:54329/factory')
   })
 
-  it('takes localhost to the one address bound, and refuses it when two loopback addresses are', async () => {
+  it('refuses localhost unless the container is bound at every address it resolves to, as the service reaches it', async () => {
     const local = 'postgres://factory:x@localhost:54329/factory'
-    expect((await resolveAt(local, '127.0.0.2:54329\n')).env.DATABASE_URL).toBe(
-      'postgres://factory:x@127.0.0.2:54329/factory',
+    // The service's localhost is 127.0.0.1 or ::1: a container on 127.0.0.2 alone is another endpoint.
+    await expect(resolveAt(local, '127.0.0.2:54329\n')).rejects.toThrow(
+      /at localhost:54329, which reaches 127.0.0.1, ::1, where the container/,
     )
-    await expect(resolveAt(local, '127.0.0.1:54329\n127.0.0.2:54329\n')).rejects.toThrow(
-      /is at localhost:54329/,
-    )
+    // Bound on 127.0.0.1 only, ::1 could be another Postgres.
+    await expect(resolveAt(local, '127.0.0.1:54329\n')).rejects.toThrow(/which reaches ::1,/)
+    for (const published of ['127.0.0.1:54329\n[::1]:54329\n', '0.0.0.0:54329\n[::]:54329\n'])
+      expect((await resolveAt(local, published)).env.DATABASE_URL).toBe(local)
+  })
+
+  it('refuses a host that resolves to nothing', async () => {
+    await expect(
+      resolveProduction(
+        async (command) => (command === 'systemctl' ? '' : '0.0.0.0:54329\n'),
+        '/srv/factory',
+        {},
+        () => 'DATABASE_URL=postgres://factory:x@localhost:54329/factory\n',
+        async () => [],
+      ),
+    ).rejects.toThrow(/which reaches localhost, where the container/)
   })
 
   it('leaves no PG* variable that could move the migration client', async () => {
@@ -456,6 +478,7 @@ describe('the database a deploy reaches, refused before anything is stopped', ()
       '/srv/factory',
       {},
       () => envFile,
+      hosts,
     )
 
   it('refuses connection parameters that would move the connection away from what is checked', async () => {
@@ -509,22 +532,50 @@ describe('the result a deploy leaves for the cron', () => {
 })
 
 describe('a plan that went stale, and the drain of the workers (#1188)', () => {
-  it('defers, stopping nothing, when production no longer serves the commit the plan was made over', async () => {
+  it("defers, running nothing, and names the commit production serves when it no longer serves the plan's", async () => {
     // A deploy by hand moved production to a newer commit between the cron's plan and the unit.
     const NEWER = 'd'.repeat(40)
     const { calls, deps } = host({ serves: () => ({ commit: NEWER }) })
     const result = await selfDeploy(plan, deps)
-    expect(result).toMatchObject({ outcome: 'deferred', after: BEFORE })
+    expect(result).toMatchObject({ outcome: 'deferred', after: NEWER })
     expect(result.reason).toMatch(/production serves d+, not a+, the commit the plan was made over/)
-    expect(calls).toEqual(QUIESCE.slice(0, 3))
+    expect(calls).toEqual([])
   })
 
-  it('defers, stopping nothing, when the checkout moved since the plan', async () => {
+  it('defers, running nothing, and claims no commit when production does not say which it serves', async () => {
+    for (const served of [{ error: 'connection refused' }, { commit: null }]) {
+      const { calls, deps } = host({ serves: () => served })
+      const result = await selfDeploy(plan, deps)
+      expect(result).toMatchObject({ outcome: 'deferred', after: null })
+      expect(calls).toEqual([])
+    }
+  })
+
+  it("defers, stopping nothing, when the checkout moved while production still serves the plan's commit", async () => {
     const NEWER = 'd'.repeat(40)
     const { calls, deps } = host({ headAt: () => NEWER })
     const result = await selfDeploy(plan, deps)
-    expect(result).toMatchObject({ outcome: 'deferred', after: NEWER })
+    // Production was probed on BEFORE: that is what it is left on, whatever the checkout says.
+    expect(result).toMatchObject({ outcome: 'deferred', after: BEFORE })
+    expect(result.reason).toMatch(/the checkout moved to d+ .*which production still serves/)
     expect(calls).toEqual(QUIESCE.slice(0, 3))
+  })
+
+  it('claims no commit when the server stopped and did not come back', async () => {
+    const { deps } = host({
+      fails: `systemctl --user stop ${SERVICE}`,
+      serves: (checkedOut, restarted) =>
+        restarted ? { error: 'connection refused' } : { commit: checkedOut },
+    })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'failed', after: null })
+    expect(result.reason).toMatch(/starting production again failed too/)
+  })
+
+  it('reads one state per unit across the blank lines systemd prints between them, and deploys', async () => {
+    const { calls, deps } = host()
+    expect(await selfDeploy(plan, deps)).toMatchObject({ outcome: 'deployed' })
+    expect(calls).toContain(`systemctl --user show -p ActiveState --value ${OTHERS}`)
   })
 
   it('never checks out or rolls back over a checkout that moved while the writers stopped, and serves it again', async () => {
