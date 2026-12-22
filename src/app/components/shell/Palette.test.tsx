@@ -51,7 +51,7 @@ function mount(open = true) {
   render(
     <CopyProvider>
       <ThemeProvider themes={builtinThemes} defaultTheme="violet-forge" defaultMode="dark">
-        <MemoryRouter initialEntries={['/work']}>
+        <MemoryRouter initialEntries={['/engineering']}>
           <Palette open={open} onOpenChange={onOpenChange} />
           <Where />
         </MemoryRouter>

@@ -17,7 +17,7 @@ import {
 
 import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../shared/code'
 import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
-import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../dogfood/decide'
+import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
 
 /** Raw bytes: a file a check wrote. */
 const bytea = customType<{ data: Buffer }>({
@@ -1515,11 +1515,11 @@ export const pullRequestCiCooldown = pgTable('pull_request_ci_cooldown', {
 })
 
 /**
- * One dogfooding round (`dogfood/`): a team of agents uses one released version on staging as an end
+ * One release check round (`release-check/`): a team of agents uses one released version on staging as an end
  * user would. A repository has at most one round per tag, and at most one that has not ended.
  */
-export const dogfoodRound = pgTable(
-  'dogfood_round',
+export const releaseCheckRound = pgTable(
+  'release_check_round',
   {
     id: serial('id').primaryKey(),
     repository: text('repository').notNull(),
@@ -1536,21 +1536,21 @@ export const dogfoodRound = pgTable(
     reason: text('reason'),
   },
   (t) => [
-    uniqueIndex('dogfood_round_repository_tag').on(t.repository, t.tag),
-    uniqueIndex('dogfood_round_one_running')
+    uniqueIndex('release_check_round_repository_tag').on(t.repository, t.tag),
+    uniqueIndex('release_check_round_one_running')
       .on(t.repository)
       .where(sql`${t.state} = 'running'`),
   ],
 )
 
 /** One journey of a round: what an end user does, the oracle written before it ran, and what was seen. */
-export const dogfoodJourney = pgTable(
-  'dogfood_journey',
+export const releaseCheckJourney = pgTable(
+  'release_check_journey',
   {
     id: serial('id').primaryKey(),
     roundId: integer('round_id')
       .notNull()
-      .references(() => dogfoodRound.id),
+      .references(() => releaseCheckRound.id),
     /** The journey's key in `JOURNEYS`. */
     journey: text('journey').notNull(),
     state: text('state', { enum: JOURNEY_STATES }).notNull().default('planned'),
@@ -1562,20 +1562,20 @@ export const dogfoodJourney = pgTable(
     startedAt: timestamp('started_at', { withTimezone: true }),
     endedAt: timestamp('ended_at', { withTimezone: true }),
   },
-  (t) => [uniqueIndex('dogfood_journey_round_journey').on(t.roundId, t.journey)],
+  (t) => [uniqueIndex('release_check_journey_round_journey').on(t.roundId, t.journey)],
 )
 
 /**
- * A screenshot an agent kept of a dogfooding pass, as it was taken. An `evidence` entry of a journey or a finding
+ * A screenshot an agent kept of a release check pass, as it was taken. An `evidence` entry of a journey or a finding
  * names it by id. It is shown only in the panel: nothing redacts an image, so it never goes into an issue.
  */
-export const dogfoodShot = pgTable(
-  'dogfood_shot',
+export const releaseCheckShot = pgTable(
+  'release_check_shot',
   {
     id: serial('id').primaryKey(),
     roundId: integer('round_id')
       .notNull()
-      .references(() => dogfoodRound.id),
+      .references(() => releaseCheckRound.id),
     /** The pass that kept it: `journey:<key>`, `explorer` or `reproduce:<finding id>`. */
     pass: text('pass').notNull(),
     /** The file name the agent gave it. */
@@ -1583,17 +1583,17 @@ export const dogfoodShot = pgTable(
     png: bytea('png').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('dogfood_shot_round').on(t.roundId, t.id)],
+  (t) => [index('release_check_shot_round').on(t.roundId, t.id)],
 )
 
-/** Something a dogfooding agent saw go wrong, and what became of it (`FINDING_STATES`). */
-export const dogfoodFinding = pgTable(
-  'dogfood_finding',
+/** Something a release check agent saw go wrong, and what became of it (`FINDING_STATES`). */
+export const releaseCheckFinding = pgTable(
+  'release_check_finding',
   {
     id: serial('id').primaryKey(),
     roundId: integer('round_id')
       .notNull()
-      .references(() => dogfoodRound.id),
+      .references(() => releaseCheckRound.id),
     /** The journey it was seen in, or the role of the agent that explored. */
     source: text('source').notNull(),
     title: text('title').notNull(),
@@ -1603,18 +1603,18 @@ export const dogfoodFinding = pgTable(
     actual: text('actual').notNull(),
     evidence: jsonb('evidence').$type<Record<string, unknown>[]>().notNull().default([]),
     state: text('state', { enum: FINDING_STATES }).notNull().default('found'),
-    /** `dogfood:<source>:<what broke>`, the claim its issue is filed by. */
+    /** `release-check:<source>:<what broke>`, the claim its issue is filed by. */
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
     /** The round that last looked for a filed finding again. */
-    checkedRoundId: integer('checked_round_id').references(() => dogfoodRound.id),
+    checkedRoundId: integer('checked_round_id').references(() => releaseCheckRound.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index('dogfood_finding_round').on(t.roundId, t.id),
-    index('dogfood_finding_signature').on(t.signature),
+    index('release_check_finding_round').on(t.roundId, t.id),
+    index('release_check_finding_signature').on(t.signature),
   ],
 )
 

@@ -54,10 +54,10 @@ describe('the folded menu', () => {
       expect(screen.getByRole('button', { name })).toBeDefined()
     const places: [string, string][] = [
       [t.places.inbox, '/inbox'],
-      [t.floor.name, '/floor'],
-      [t.places.board, '/work'],
+      [t.cockpit.name, '/cockpit'],
+      [t.places.board, '/engineering'],
       [t.places.plans, '/plans'],
-      [t.places.dogfood, '/dogfood'],
+      [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],
       [t.places.automations, '/automations'],
       [t.places.code, '/code'],
@@ -91,7 +91,7 @@ describe('the folded menu', () => {
   })
 
   it('starts a new chat from the strip, without opening the menu', () => {
-    const props = mount('/work')
+    const props = mount('/engineering')
     fireEvent.click(screen.getByRole('button', { name: t.menu.newChat }))
     expect(screen.getByLabelText('where').textContent).toBe('/ fresh')
     expect(props.onExpand).not.toHaveBeenCalled()
@@ -148,14 +148,14 @@ describe('the folded menu', () => {
   })
 
   it('shows a dot on what waits and on what is wrong, and on nothing else', () => {
-    mount('/work', { waiting: 3, wrong: 1 })
+    mount('/engineering', { waiting: 3, wrong: 1 })
     const dot = (name: string) =>
       screen.getByRole('link', { name }).querySelector('span[aria-hidden]')
     expect(dot(t.places.inbox)).not.toBeNull()
     expect(dot(t.places.health)).not.toBeNull()
     expect(dot(t.places.board)).toBeNull()
     cleanup()
-    mount('/work')
+    mount('/engineering')
     expect(dot(t.places.inbox)).toBeNull()
   })
 

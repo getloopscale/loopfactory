@@ -8,7 +8,7 @@ import { storageFromUrl } from '../db/config'
 import {
   agentRun,
   coordinatorAction,
-  dogfoodRound,
+  releaseCheckRound,
   improverDecision,
   ingress,
   knowledgeCuration,
@@ -29,7 +29,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await getPool().query(
     `truncate table coordinator_action, scheduler_decision, improver_decision, knowledge_curation,
-       dogfood_finding, dogfood_journey, dogfood_round, scorer_verdict, agent_run, task, ingress, repository
+       release_check_finding, release_check_journey, release_check_round, scorer_verdict, agent_run, task, ingress, repository
        restart identity cascade`,
   )
   await getDb().delete(setting).where(eq(setting.key, SETTINGS_KEY))
@@ -80,7 +80,7 @@ describe('readAutomationFacts (#1099)', () => {
         scheduler_decision: null,
         improver_decision: null,
         knowledge_curation: null,
-        dogfood_round: null,
+        release_check_round: null,
         scorer_verdict: null,
       },
     })
@@ -185,7 +185,7 @@ describe('readAutomationFacts (#1099)', () => {
         createdAt: OLDEST,
       },
     ])
-    await db.insert(dogfoodRound).values({
+    await db.insert(releaseCheckRound).values({
       repository: 'o/f',
       tag: 'v0',
       sha: 'p',
@@ -193,7 +193,7 @@ describe('readAutomationFacts (#1099)', () => {
       state: 'found',
       startedAt: OLDER,
     })
-    await db.insert(dogfoodRound).values([
+    await db.insert(releaseCheckRound).values([
       { repository: 'o/f', tag: 'v2', sha: 'n', mode: 'auto', state: 'passed', startedAt: NEWER },
       { repository: 'o/f', tag: 'v1', sha: 'o', mode: 'trial', state: 'found', startedAt: OLDEST },
     ])
@@ -260,7 +260,11 @@ describe('readAutomationFacts (#1099)', () => {
         at,
         summary: 'merge · auto · pending · o/new',
       },
-      dogfood_round: { table: 'dogfood_round', at, summary: 'v2 · auto · passed · o/f' },
+      release_check_round: {
+        table: 'release_check_round',
+        at,
+        summary: 'v2 · auto · passed · o/f',
+      },
       scorer_verdict: {
         table: 'scorer_verdict',
         at,

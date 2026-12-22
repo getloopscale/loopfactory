@@ -193,6 +193,15 @@ importers:
       loopzero-agents:
         specifier: ^0.7.0
         version: 0.7.0(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
+      loopzero-auth-access:
+        specifier: ^0.1.0
+        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
+      loopzero-auth-github:
+        specifier: ^0.3.0
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
+      loopzero-auth-google:
+        specifier: ^0.3.0
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
       loopzero-sdk:
         specifier: ^0.6.0
         version: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
@@ -3060,6 +3069,9 @@ packages:
   jose@6.2.3:
     resolution: {integrity: sha512-YYVDInQKFJfR/xa3ojUTl8c2KoTwiL1R5Wg9YCydwH0x0B9grbzlg5HC7mMjCtUJjbQ/YnGEZIhI5tCgfTb4Hw==}
 
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
+
   js-tokens@10.0.2:
     resolution: {integrity: sha512-DXL98F5NsFBwDz7kcb4UUlrg9ePDgBCPjK4inUYi5gahxsTrKNW8Oh6F3WAuh7hntbP41EL/DkUYccRsDfLQLQ==}
 
@@ -3248,6 +3260,27 @@ packages:
         optional: true
       ws:
         optional: true
+
+  loopzero-auth-access@0.1.0:
+    resolution: {integrity: sha512-zdx1nqKgia8sxEP5/5Hvn0+Dt2E4ozCxxmgF21vBgZjsD3p4ku/MVEEl6rgaF/eCrVieJ+c9ynGAETC5lN+mhQ==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      loopzero: '>=0.1.0 <1.0.0'
+      loopzero-sdk: '>=0.1.0 <1.0.0'
+
+  loopzero-auth-github@0.3.0:
+    resolution: {integrity: sha512-hVtd6ugX5/BhUHFUt+S5L9vzewJ4IYyPTTwGFh0fKBxSrCqh0C7qUlW848yIJVbwHwunggaASJHSORigO5AYxw==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      loopzero: '>=0.1.0 <1.0.0'
+      loopzero-sdk: '>=0.1.0 <1.0.0'
+
+  loopzero-auth-google@0.3.0:
+    resolution: {integrity: sha512-oVK2UKpvESAOQWQ2Wi89/8zXK6x4PcQWTNxefPC51clVSp0VFHsPfH2KtguqjpXvlNTy0aYrqKHReXn5oRaDPg==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      loopzero: '>=0.1.0 <1.0.0'
+      loopzero-sdk: '>=0.1.0 <1.0.0'
 
   loopzero-http@0.1.0:
     resolution: {integrity: sha512-WW8dcoY+3rTJBe8Sy0hOpnrioPgXiaAjanxWL7PeZtEX/MUj7p77Z8SzBIWy0zNx+zV2ZaRBlRVZZADQuvq1vw==}
@@ -7488,6 +7521,8 @@ snapshots:
 
   jose@6.2.3: {}
 
+  jose@6.3.1: {}
+
   js-tokens@10.0.2:
     optional: true
 
@@ -7668,6 +7703,22 @@ snapshots:
       - turndown
       - unpdf
       - vitest
+
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+    dependencies:
+      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
+
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+    dependencies:
+      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
+
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+    dependencies:
+      jose: 6.3.1
+      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
   loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
     dependencies:

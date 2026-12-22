@@ -87,12 +87,12 @@ const Go = ({ to }: { to: string }) => {
   )
 }
 
-const tree = (start = '/work') => (
+const tree = (start = '/engineering') => (
   <MemoryRouter initialEntries={[start]}>
     <GuideProvider>
       <Open />
       <Go to="/inbox" />
-      <Go to="/work?task=9" />
+      <Go to="/engineering?task=9" />
       <Go to="/" />
       <Routes>
         <Route path="*" element={<GuidePanel />} />
@@ -109,7 +109,7 @@ describe('the guide beside the page', () => {
     render(tree())
     expect(panel()).toBeNull()
     openIt()
-    expect(panel()?.getAttribute('aria-label')).toBe('Guia do Quadro')
+    expect(panel()?.getAttribute('aria-label')).toBe('Guia da Engenharia')
     expect(screen.getByText(/acompanha cada tarefa/)).toBeDefined()
     expect(screen.getByText('Entender')).toBeDefined()
     expect(screen.getByText('Fazer')).toBeDefined()
@@ -150,7 +150,7 @@ describe('the guide beside the page', () => {
     const board = agents.get('/api/agents/guide-board')!
     expect(board.send).toHaveBeenCalledTimes(1)
     const message = board.send.mock.calls[0][0].message as string
-    expect(message).toContain('Onde o dono está: página "Quadro" (/work).')
+    expect(message).toContain('Onde o dono está: página "Engenharia" (/engineering).')
     expect(message.endsWith('Nova mensagem do dono:\nO que significa cada coluna?')).toBe(true)
 
     board.thread = [
@@ -159,14 +159,14 @@ describe('the guide beside the page', () => {
     ]
     fireEvent.click(screen.getByText('go /inbox'))
     expect(screen.queryByText('São sete colunas.')).toBeNull()
-    fireEvent.click(screen.getByText('go /work?task=9'))
+    fireEvent.click(screen.getByText('go /engineering?task=9'))
     expect(await screen.findByText(/São sete colunas/)).toBeDefined()
     expect(screen.getAllByText('O que significa cada coluna?').length).toBe(1)
     expect(screen.queryByText(/Onde o dono está/)).toBeNull()
   })
 
   it('knows which task is open, and asks about it first', () => {
-    render(tree('/work?task=9'))
+    render(tree('/engineering?task=9'))
     openIt()
     fireEvent.click(screen.getByText('Explique a tarefa 9'))
     const message = agents.get('/api/agents/guide-board')!.send.mock.calls[0][0].message as string
@@ -194,10 +194,10 @@ describe('the guide beside the page', () => {
       state: 'output-available',
     }
     board.thread = [{ id: 'a', role: 'assistant', parts: [call, { type: 'text', text: 'Feito.' }] }]
-    fireEvent.click(screen.getByText('go /work?task=9'))
+    fireEvent.click(screen.getByText('go /engineering?task=9'))
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getByText('go /inbox'))
-    fireEvent.click(screen.getByText('go /work?task=9'))
+    fireEvent.click(screen.getByText('go /engineering?task=9'))
     expect(changed).toHaveBeenCalledTimes(1)
   })
 
@@ -208,7 +208,7 @@ describe('the guide beside the page', () => {
     inbox.pendingApprovals = [{ approvalId: 'p1', toolName: 'approve_task', input: { id: 4 } }]
     inbox.status = 'error'
     inbox.error = new Error('sem chave')
-    act(() => fireEvent.click(screen.getByText('go /work?task=9')))
+    act(() => fireEvent.click(screen.getByText('go /engineering?task=9')))
     fireEvent.click(screen.getByText('go /inbox'))
     expect(screen.getByText('Aprovar o pull request')).toBeDefined()
     expect(screen.getByText('sem chave')).toBeDefined()
@@ -231,7 +231,7 @@ describe('the guide beside the page', () => {
     openIt()
     const first = agents.get('/api/agents/guide-board')!
     first.thread = [{ id: 'a', role: 'assistant', parts: [{ type: 'text', text: 'Antes.' }] }]
-    fireEvent.click(screen.getByText('go /work?task=9'))
+    fireEvent.click(screen.getByText('go /engineering?task=9'))
     expect(await screen.findByText(/Antes/)).toBeDefined()
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Modelo' }), { key: 'Enter' })

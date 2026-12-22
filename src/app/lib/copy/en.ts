@@ -10,9 +10,9 @@ export const en = {
   places: {
     automations: 'Automations',
     history: 'History',
-    dogfood: 'Dogfooding',
+    releaseCheck: 'Release check',
     selfImprovement: 'Self-improvement',
-    board: 'Board',
+    board: 'Engineering',
     plans: 'Plans',
     repositories: 'Repositories',
     inbox: 'Inbox',
@@ -21,9 +21,9 @@ export const en = {
     setup: 'Setup',
     code: 'Code Mode',
   },
-  floor: {
-    name: 'Floor',
-    heading: 'Factory floor',
+  cockpit: {
+    name: 'Cockpit',
+    heading: 'Cockpit',
     lede: 'One row per task. The column shows the station it is at, and the group says who acts next.',
     views: {
       line: 'The line',
@@ -267,7 +267,7 @@ export const en = {
     board: 'Board',
     list: 'List',
     viewGroup: 'View',
-    backToBoard: '← Board',
+    backToBoard: '← Engineering',
     opened: 'Opened',
     issue: (n: number) => `issue #${n}`,
     startedNote: '. The factory picks it up in a moment.',
@@ -1040,6 +1040,12 @@ export const en = {
     notConfigured:
       'Nobody can sign in yet: the panel has no token configured. Set FACTORY_PANEL_TOKEN and FACTORY_PANEL_SECRET in .env, each at least 32 characters, and restart the server.',
     statusFailed: 'Could not ask the server whether sign-in is configured.',
+    withGithub: 'Sign in with GitHub',
+    withGoogle: 'Sign in with Google',
+    orToken: 'or with the panel token',
+    refused: 'This account cannot sign in to this factory.',
+    emailNotVerified: 'Google has not verified the e-mail of this account, so it cannot sign in.',
+    providerFailed: 'The sign-in did not finish. Try again.',
   },
   errorPage: {
     title: 'Something went wrong',
@@ -1365,7 +1371,7 @@ export const en = {
   },
   guides: {
     names: {
-      board: 'Guide of the Board',
+      board: 'Guide of Engineering',
       plans: 'Guide of Plans',
       repositories: 'Guide of Repositories',
       inbox: 'Guide of the Inbox',
@@ -1879,7 +1885,7 @@ export const en = {
         'Once a day, proposes at most one small maintenance issue for each enabled repository.',
       'knowledge-curator':
         'Groups the knowledge notes that say the same thing, to merge them or propose them as rules.',
-      dogfood:
+      'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
@@ -1910,14 +1916,14 @@ export const en = {
       'prune-ingress': 'Deletes the ignored webhook deliveries older than the catch-up window.',
     },
   },
-  dogfood: {
-    heading: 'Dogfooding',
+  releaseCheck: {
+    heading: 'Release check',
     intro:
       'After every release, agents use the factory on staging the way an owner would. What two of them see becomes an issue.',
     rounds: 'Rounds',
     empty: 'No round has run yet.',
-    off: 'Dogfooding is off (FACTORY_DOGFOOD_MODE), so no round starts.',
-    noStaging: 'No staging panel is set (FACTORY_DOGFOOD_STAGING_URL), so no round starts.',
+    off: 'Release check is off (FACTORY_RELEASE_CHECK_MODE), so no round starts.',
+    noStaging: 'No staging panel is set (FACTORY_RELEASE_CHECK_STAGING_URL), so no round starts.',
     mustSee: 'Must see',
     seen: 'Seen',
     expected: 'Expected',

@@ -30,7 +30,7 @@ import { Changes } from './Changes'
 import { TaskTimeline } from './TaskTimeline'
 import { TaskActions, actionsOf } from './TaskActions'
 import { useTranscript } from './Transcript'
-import { AgentIcon } from './floor/AgentIcon'
+import { AgentIcon } from './cockpit/AgentIcon'
 import {
   PageHeader,
   Quiet,

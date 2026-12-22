@@ -10,7 +10,7 @@ export const GET = route()
     status: 'ok',
     timestamp: Date.now(),
     framework: 'LoopZero',
-    // The commit this build was made from, `null` when unknown: a dogfooding round checks it against its tag.
+    // The commit this build was made from, `null` when unknown: a release check round checks it against its tag.
     commit: buildCommit(),
   }))
   .build()

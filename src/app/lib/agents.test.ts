@@ -148,7 +148,7 @@ describe('localizeAgents (#1095)', () => {
     expect(reviewer.tools[0].description).toBe(
       DICTIONARIES.en.agents.catalog.toolsOf.reviewer.sandbox,
     )
-    expect(guide.name).toBe('Guide of the Board')
+    expect(guide.name).toBe('Guide of Engineering')
     expect(guide.role).toBe(DICTIONARIES.en.agents.catalog.guideRole)
   })
 
@@ -175,7 +175,7 @@ describe('localizeAgents (#1095)', () => {
   it('finds an agent by the name it has in the language of the panel', () => {
     const shown = filterAgents(
       localizeAgents(server, DICTIONARIES.en.agents.catalog, names),
-      'guide of the',
+      'guide of engineering',
     )
     expect(shown.map((a) => a.id)).toEqual(['guide-board'])
   })

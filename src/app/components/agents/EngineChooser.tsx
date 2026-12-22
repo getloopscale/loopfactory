@@ -11,7 +11,7 @@ import {
 } from '../../../shared/panel'
 import { put } from '../../lib/api'
 import { useCopy } from '../../lib/copy'
-import { AgentIcon } from '../floor/AgentIcon'
+import { AgentIcon } from '../cockpit/AgentIcon'
 import { READABLE, Surface } from '../ui/Surface'
 
 const SAME = ''

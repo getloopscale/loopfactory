@@ -66,7 +66,7 @@ function Place({
   count,
   attention,
 }: {
-  id: GuideId | 'history' | 'dogfood' | 'selfImprovement' | 'automations' | 'floor' | 'code'
+  id: GuideId | 'history' | 'releaseCheck' | 'selfImprovement' | 'automations' | 'cockpit' | 'code'
   to: string
   icon: Icon
   label: string
@@ -81,10 +81,10 @@ function Place({
   const { pathname } = useLocation()
   const active =
     id === 'history' ||
-    id === 'dogfood' ||
+    id === 'releaseCheck' ||
     id === 'selfImprovement' ||
     id === 'automations' ||
-    id === 'floor' ||
+    id === 'cockpit' ||
     id === 'code'
       ? pathname.startsWith(to)
       : place === id
@@ -174,10 +174,15 @@ export function Rail({
           mark="waiting"
           count={waiting}
         />
-        <Place id="floor" to="/floor" icon={Factory} label={t.floor.name} />
-        <Place id="board" to="/work" icon={LayoutDashboard} label={t.places.board} />
+        <Place id="cockpit" to="/cockpit" icon={Factory} label={t.cockpit.name} />
+        <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
         <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
-        <Place id="dogfood" to="/dogfood" icon={FlaskConical} label={t.places.dogfood} />
+        <Place
+          id="releaseCheck"
+          to="/release-check"
+          icon={FlaskConical}
+          label={t.places.releaseCheck}
+        />
         <Place
           id="selfImprovement"
           to="/self-improvement"

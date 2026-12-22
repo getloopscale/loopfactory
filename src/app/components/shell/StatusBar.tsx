@@ -50,7 +50,7 @@ export function StatusBar({
       className="flex h-7 shrink-0 items-stretch border-t border-border bg-card font-mono text-[11px] tabular-nums text-muted-foreground"
     >
       {pulse ? (
-        <Link to="/floor" className={cell}>
+        <Link to="/cockpit" className={cell}>
           <Dot tone={pulse.working > 0 ? 'bg-success' : 'bg-muted-foreground/50'} />
           {t.topBar.working(pulse.working)}
           <span aria-hidden>·</span>

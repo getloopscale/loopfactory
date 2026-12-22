@@ -19,7 +19,7 @@ describe('what the palette offers', () => {
   it('starts with the inbox and names the key of each place', () => {
     const [first, second] = commands({ t: en, dark: true })
     expect(first).toMatchObject({ id: 'go:/inbox', label: en.places.inbox, hint: 'G then I' })
-    expect(second).toMatchObject({ id: 'go:/floor', hint: 'G then F' })
+    expect(second).toMatchObject({ id: 'go:/cockpit', hint: 'G then K' })
   })
 
   it('has a place for every key, and a key for every place', () => {

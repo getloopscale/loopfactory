@@ -49,8 +49,8 @@ describe('the modes in force', () => {
   })
 
   it('takes what the environment sets', () => {
-    const all = view({ FACTORY_DOGFOOD_MODE: 'off', FACTORY_LINE_STOP_SCOPE: 'fix_first' })
-    expect(all.dogfood?.modes[0]).toMatchObject({ value: 'off', source: 'environment' })
+    const all = view({ FACTORY_RELEASE_CHECK_MODE: 'off', FACTORY_LINE_STOP_SCOPE: 'fix_first' })
+    expect(all['release-check']?.modes[0]).toMatchObject({ value: 'off', source: 'environment' })
     expect(all['watch-promotions']?.modes[1]).toMatchObject({
       value: 'fix_first',
       source: 'environment',
@@ -94,16 +94,16 @@ describe('the newest decision', () => {
   })
 
   it('is the row of its own table', () => {
-    const decision = DECISION_OF.dogfood_round({
+    const decision = DECISION_OF.release_check_round({
       tag: 'v1.2.0',
       mode: 'trial',
       state: 'passed',
       repository: 'o/f',
       startedAt: at,
     })
-    const all = view({}, { ...NONE, latest: { dogfood_round: decision } })
-    expect(all.dogfood?.lastDecision).toEqual({
-      table: 'dogfood_round',
+    const all = view({}, { ...NONE, latest: { release_check_round: decision } })
+    expect(all['release-check']?.lastDecision).toEqual({
+      table: 'release_check_round',
       at: '2026-12-01T10:00:00.000Z',
       summary: 'v1.2.0 · trial · passed · o/f',
     })

@@ -18,7 +18,7 @@ export type SandboxOwner =
   | { owner: 'plan'; planId: number }
   | { owner: 'improve'; repository: string; kind: string }
   | { owner: 'code'; sessionId: string }
-  | { owner: 'dogfood'; roundId: number; pass: string }
+  | { owner: 'release-check'; roundId: number; pass: string }
 
 /** A sandbox as the provider lists it: what it was created with, and when. */
 export type ListedSandbox = { id: string; startedAt: Date; metadata: Record<string, string> }

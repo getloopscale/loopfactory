@@ -10,7 +10,7 @@ export default function TaskPage() {
   const navigate = useNavigate()
   const pass = Number(useSearchParams()[0].get('pass'))
   const { t } = useCopy()
-  useEscape(() => void navigate('/work'))
+  useEscape(() => void navigate('/engineering'))
   return (
     <div className="h-[calc(100vh-8.75rem)]">
       {/* A key per task: only the id changes between two tasks, and what was typed for one stays with it. */}
@@ -20,7 +20,7 @@ export default function TaskPage() {
         workbench
         focusRun={Number.isInteger(pass) && pass > 0 ? pass : undefined}
         above={
-          <Link to="/work" className="text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/engineering" className="text-sm text-muted-foreground hover:text-foreground">
             {t.work.backToBoard}
           </Link>
         }
