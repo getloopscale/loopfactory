@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import {
   backupPath,
   launchDeploy,
+  parseCount,
   restoreDump,
   runDeploy,
   workerUnits,
@@ -194,9 +195,27 @@ describe('runDeploy (#1188)', () => {
     expect(run.restore).not.toHaveBeenCalled()
     expect(result).toMatchObject({ outcome: 'failed', migrated: false, commitAfter: BEFORE })
     expect(result.reason).toMatch(
-      /could not be read \(psql: connection refused\), so the backup .* was not restored: a person must check the database$/,
+      /could not be told \(psql: connection refused\), so the backup .* was not restored: a person must check the database$/,
     )
     expect(run.steps).toContain(`git checkout --detach ${BEFORE}`)
+  })
+
+  it('never restores when the count of migrations went down, and leaves it to a person', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], migrations: [80, 79] })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false })
+    expect(result.reason).toMatch(
+      /could not be told \(the count went down from 80 to 79\), so the backup .* was not restored/,
+    )
+  })
+
+  it('never restores over a count that is not a whole number', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], migrations: [80, -1, Number.NaN, 2.5] })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false })
+    expect(result.reason).toMatch(/not a number: 2\.5\), so the backup/)
   })
 
   it('starts production again when the restore failed after it was stopped', async () => {
@@ -260,12 +279,13 @@ describe('restoreDump', () => {
     writeFileSync(path, 'dump')
     return path
   }
-  const io = (fail: { restore?: boolean; rename?: string } = {}) => {
+  /** A fake Postgres: `fail` names a statement that is refused, as Postgres refuses one. */
+  const io = (fail: { restore?: boolean; refuse?: string } = {}) => {
     const calls: string[] = []
     const restoreIo: RestoreIo = {
       sql: async (db, query) => {
         calls.push(`${db}: ${query}`)
-        if (fail.rename && query === fail.rename) throw new Error('rename refused')
+        if (fail.refuse && query === fail.refuse) throw new Error('refused')
         return ''
       },
       pgRestore: async (_dump, db) => {
@@ -276,17 +296,45 @@ describe('restoreDump', () => {
     return { calls, restoreIo }
   }
 
-  it('restores into a database of its own, then puts it in place and keeps the migrated one', async () => {
+  it('restores into a database it creates, then puts it in place and keeps the migrated one', async () => {
     const { calls, restoreIo } = io()
-    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('factory_before_restore_7')
+    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('aifactory_kept_7')
     expect(calls).toEqual([
-      'postgres: drop database if exists factory_restore with (force)',
-      'postgres: create database factory_restore',
-      'pg_restore into factory_restore',
+      'postgres: create database aifactory_restore_7',
+      'pg_restore into aifactory_restore_7',
       "postgres: select pg_terminate_backend(pid) from pg_stat_activity where datname = 'factory' and pid <> pg_backend_pid()",
-      'postgres: alter database factory rename to factory_before_restore_7',
-      'postgres: alter database factory_restore rename to factory',
+      'postgres: alter database factory rename to aifactory_kept_7',
+      'postgres: alter database aifactory_restore_7 rename to factory',
     ])
+    expect(calls.some((call) => call.includes('drop'))).toBe(false)
+  })
+
+  it('never drops a database of the scratch name that it did not create', async () => {
+    const { calls, restoreIo } = io({ refuse: 'create database aifactory_restore_7' })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/refused/)
+    expect(calls).toEqual(['postgres: create database aifactory_restore_7'])
+  })
+
+  it('keeps every name it uses distinct from a production name of 63 characters', async () => {
+    const long = 'f'.repeat(63)
+    const { calls, restoreIo } = io()
+    expect(await restoreDump(dumpFile(), long, restoreIo, 1_797_971_583_294)).toBe(
+      'aifactory_kept_1797971583294',
+    )
+    for (const name of ['aifactory_restore_1797971583294', 'aifactory_kept_1797971583294']) {
+      expect(name.length).toBeLessThanOrEqual(63)
+      expect(name).not.toBe(long)
+    }
+    expect(calls).toContain(
+      `postgres: alter database ${long} rename to aifactory_kept_1797971583294`,
+    )
+  })
+
+  it('refuses a name Postgres would truncate, fold or that is not plain', async () => {
+    const { calls, restoreIo } = io()
+    for (const db of ['f'.repeat(64), 'Factory', 'factory; drop'])
+      await expect(restoreDump(dumpFile(), db, restoreIo)).rejects.toThrow(/not a plain/)
+    expect(calls).toEqual([])
   })
 
   it('touches nothing when the dump cannot be opened', async () => {
@@ -297,25 +345,38 @@ describe('restoreDump', () => {
     expect(calls).toEqual([])
   })
 
-  it('leaves the production database alone when the dump does not restore', async () => {
+  it('leaves the production database alone and drops only its own database when the dump does not restore', async () => {
     const { calls, restoreIo } = io({ restore: true })
-    await expect(restoreDump(dumpFile(), 'factory', restoreIo)).rejects.toThrow(
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(
       /the production database was not touched: pg_restore: input file is too short/,
     )
     expect(calls.some((call) => call.includes('rename'))).toBe(false)
-    expect(calls.at(-1)).toBe('postgres: drop database if exists factory_restore with (force)')
+    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
+  })
+
+  it('leaves the production database in place when it cannot be set aside', async () => {
+    const { calls, restoreIo } = io({ refuse: 'alter database factory rename to aifactory_kept_7' })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(
+      /could not be set aside, and was not touched/,
+    )
+    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
   })
 
   it('puts the production database back when the restored one cannot take its place', async () => {
-    const { calls, restoreIo } = io({ rename: 'alter database factory_restore rename to factory' })
+    const { calls, restoreIo } = io({
+      refuse: 'alter database aifactory_restore_7 rename to factory',
+    })
     await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/was put back/)
-    expect(calls.at(-1)).toBe('postgres: alter database factory_before_restore_7 rename to factory')
+    expect(calls.at(-1)).toBe('postgres: alter database aifactory_kept_7 rename to factory')
   })
+})
 
-  it('refuses a database name that is not plain', async () => {
-    const { calls, restoreIo } = io()
-    await expect(restoreDump(dumpFile(), 'factory; drop', restoreIo)).rejects.toThrow(/not a plain/)
-    expect(calls).toEqual([])
+describe('parseCount', () => {
+  it('reads only digits, and refuses an empty or other answer', () => {
+    expect(parseCount('81\n')).toBe(81)
+    expect(parseCount('0')).toBe(0)
+    for (const output of ['', '  ', '-1', '8.5', 'ERROR', '1e3'])
+      expect(() => parseCount(output), JSON.stringify(output)).toThrow(/not a number/)
   })
 })
 

@@ -138,10 +138,17 @@ export async function runDeploy(
   let unknownMigration = false
   let stopped = false
   let lastCountError = ''
+  /** A count of the applied migrations; anything but a whole number from zero up is no count. */
+  const count = async () => {
+    const value = await deps.migrations()
+    if (!Number.isSafeInteger(value) || value < 0)
+      throw new Error(`the count of the applied migrations is not a number: ${value}`)
+    return value
+  }
   const countAgain = async () => {
     for (let read = 1; read <= MIGRATION_READS; read += 1) {
       try {
-        return await deps.migrations()
+        return await count()
       } catch (error) {
         lastCountError = message(error)
         if (read < MIGRATION_READS) await sleep(5_000)
@@ -202,7 +209,7 @@ export async function runDeploy(
     if (!backup) throw new Error('the backup did not say where it wrote the dump')
     let applied: number
     try {
-      applied = await deps.migrations()
+      applied = await count()
     } catch (error) {
       throw new Error(`the migrations applied could not be counted: ${message(error)}`)
     }
@@ -217,7 +224,10 @@ export async function runDeploy(
     // the backup, and the failure says so.
     const after = await countAgain()
     if (after === undefined) unknownMigration = true
-    else migrated = after !== applied
+    else if (after < applied) {
+      unknownMigration = true
+      lastCountError = `the count went down from ${applied} to ${after}`
+    } else migrated = after > applied
     if (migrateError) throw migrateError
     await restart()
     const health = await serves(plan.commit, plan.tag)
@@ -236,7 +246,7 @@ export async function runDeploy(
 
   // Roll back to the commit served before.
   const unresolved = unknownMigration
-    ? `; whether a migration ran could not be read (${lastCountError}), so the backup ${backup} was not restored: a person must check the database`
+    ? `; whether a migration ran could not be told (${lastCountError}), so the backup ${backup} was not restored: a person must check the database`
     : ''
   try {
     await step(
@@ -324,10 +334,15 @@ const psql = (env: NodeJS.ProcessEnv, db: string, query: string) => {
 /** How many migrations Drizzle recorded as applied in the production database. */
 export async function migrationsApplied(env: NodeJS.ProcessEnv): Promise<number> {
   const c = configFromEnv(env)
-  const count = Number(psql(env, c.db, 'select count(*) from drizzle.__drizzle_migrations'))
-  if (!Number.isInteger(count))
-    throw new Error('the count of the applied migrations is not a number')
-  return count
+  return parseCount(psql(env, c.db, 'select count(*) from drizzle.__drizzle_migrations'))
+}
+
+/** A count as psql prints it: digits only. Anything else, an empty answer above all, is no count. */
+export function parseCount(output: string): number {
+  const text = output.trim()
+  if (!/^\d{1,9}$/.test(text))
+    throw new Error(`the count of the applied migrations is not a number: ${JSON.stringify(text)}`)
+  return Number(text)
 }
 
 /** What `restoreDump` asks of Postgres: a statement on a database, and a dump read into one. */
@@ -365,12 +380,17 @@ export function containerIo(env: NodeJS.ProcessEnv): RestoreIo {
   }
 }
 
+/** A database name Postgres keeps as written when unquoted: lower case, plain, and at most 63 bytes. */
+const PLAIN_DATABASE = /^[a-z_][a-z0-9_]{0,62}$/
+
 /**
  * Puts the production database back exactly as the dump holds it, so a table or a migration record the failed
- * release added is gone too, without ever leaving production with less than it had: the dump is opened and restored
- * whole into a database of its own first, and a dump that cannot be opened or restored changes nothing of
- * production's. Only then is production's database renamed aside (kept, never dropped) and the restored one renamed
- * into its place; a second rename that fails puts the first back. Returns the name the migrated database is kept as.
+ * release added is gone too, without ever leaving production with less than it had. The dump is opened and restored
+ * whole into a database this call creates (`aifactory_restore_<stamp>`; creating it fails, and nothing is touched,
+ * when one of that name exists), and only a database this call created is ever dropped. A dump that cannot be opened
+ * or restored changes nothing of production's. Only then is production's database renamed aside
+ * (`aifactory_kept_<stamp>`, never dropped) and the restored one renamed into its place; a second rename that fails
+ * puts the first back. Returns the name the migrated database is kept as.
  */
 export async function restoreDump(
   backup: string,
@@ -378,17 +398,22 @@ export async function restoreDump(
   io: RestoreIo,
   stamp = Date.now(),
 ): Promise<string> {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(db)) throw new Error(`${db} is not a plain database name`)
-  const scratch = `${db}_restore`
-  const kept = `${db}_before_restore_${stamp}`
+  if (!PLAIN_DATABASE.test(db))
+    throw new Error(`${db} is not a plain database name of at most 63 lower-case characters`)
+  if (!Number.isSafeInteger(stamp) || stamp < 0) throw new Error(`${stamp} is not a stamp`)
+  // Short, so Postgres never truncates them, and never the production name.
+  const scratch = `aifactory_restore_${stamp}`
+  const kept = `aifactory_kept_${stamp}`
+  if (scratch === db || kept === db) throw new Error(`${db} is a name the restore uses for itself`)
+  const dropScratch = () =>
+    io.sql('postgres', `drop database if exists ${scratch} with (force)`).catch(() => '')
   const dump = openSync(backup, 'r')
   try {
-    await io.sql('postgres', `drop database if exists ${scratch} with (force)`)
     await io.sql('postgres', `create database ${scratch}`)
     try {
       await io.pgRestore(dump, scratch)
     } catch (error) {
-      await io.sql('postgres', `drop database if exists ${scratch} with (force)`).catch(() => '')
+      await dropScratch()
       throw new Error(
         `the dump could not be restored, and the production database was not touched: ${message(error)}`,
       )
@@ -396,11 +421,18 @@ export async function restoreDump(
   } finally {
     closeSync(dump)
   }
-  await io.sql(
-    'postgres',
-    `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${db}' and pid <> pg_backend_pid()`,
-  )
-  await io.sql('postgres', `alter database ${db} rename to ${kept}`)
+  try {
+    await io.sql(
+      'postgres',
+      `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${db}' and pid <> pg_backend_pid()`,
+    )
+    await io.sql('postgres', `alter database ${db} rename to ${kept}`)
+  } catch (error) {
+    await dropScratch()
+    throw new Error(
+      `the production database could not be set aside, and was not touched: ${message(error)}`,
+    )
+  }
   try {
     await io.sql('postgres', `alter database ${scratch} rename to ${db}`)
   } catch (error) {
