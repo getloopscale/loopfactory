@@ -25,6 +25,7 @@ import {
   listedVerdicts,
   openFailures,
   pendingBackfills,
+  FINISHED_STAGES,
   rateOf,
   taskHistory,
   type IssueState,
@@ -95,11 +96,20 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
   const scorer = scorerOf(pair.scorer)!
   if (judgesTask(scorer)) {
     const [owner] = await deps.db
-      .select({ id: task.id, repository: task.repository, issueNumber: task.issueNumber })
+      .select({
+        id: task.id,
+        repository: task.repository,
+        issueNumber: task.issueNumber,
+        stage: task.stage,
+        awaitingCiSha: task.awaitingCiSha,
+      })
       .from(agentRun)
       .innerJoin(task, eq(task.id, agentRun.taskId))
       .where(eq(agentRun.id, pair.runId))
     if (!owner) return undefined
+    if (!FINISHED_STAGES.includes(owner.stage) || owner.awaitingCiSha !== null) {
+      throw new TaskMoved(owner.id)
+    }
     const base = {
       runId: pair.runId,
       taskId: owner.id,
@@ -182,6 +192,14 @@ function verdictOf(scorer: Scorer, base: VerdictBase, response: string, cost: nu
   }
 }
 
+/** The task left its finished stage since it was picked: the pair waits until its history settles again. */
+class TaskMoved extends Error {
+  constructor(taskId: number) {
+    super(`task ${taskId} moved since it was picked`)
+    this.name = 'TaskMoved'
+  }
+}
+
 /** The issue of a task could not be read: the pair waits for a later pass, and the judge was not asked. */
 class IssueUnread extends Error {
   constructor(repository: string, cause: unknown) {
@@ -238,7 +256,7 @@ async function judgePairs(
       row = await judgeOne(deps, pair)
     } catch (error) {
       result.retry++
-      if (error instanceof IssueUnread) continue
+      if (error instanceof IssueUnread || error instanceof TaskMoved) continue
       spent.thrown++
       console.error(
         JSON.stringify({

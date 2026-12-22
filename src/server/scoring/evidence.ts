@@ -121,6 +121,8 @@ export type TaskHistory = {
   stages: { stage: string; detail: unknown; at: Date }[]
   passes: {
     role: string
+    /** The pass answered a message of the owner, a guided send-back among them. */
+    conversation: boolean
     attempt: number
     ok: boolean
     durationMs: number
@@ -137,18 +139,25 @@ const DETAIL_KEYS_MAX = 12
 const HISTORY_MAX = 40_000
 
 /**
- * Whether a task shows any rework: a review round that did not approve, a build that was a rework or a later
- * attempt, a failure, a handoff, or more than one builder pass. A task with none was approved in its first round
- * and has nothing for the judge to read, so it is recorded as passing without one.
+ * Whether a task may show rework. Only a task whose history affirms the opposite is clean: at least one review round,
+ * every one an approval, no send-back or retry (an `intake` event that records a `decision`, a person's or the
+ * factory's own), no build that was a rework or a later attempt, no failure, no handoff and one builder pass. Anything
+ * else goes to the judge.
  */
 export function reworkSeen(history: TaskHistory): boolean {
+  if (history.reviews.length === 0) return true
   if (history.reviews.some((r) => r.verdict !== 'approve')) return true
   if (history.passes.filter((p) => p.role === 'builder').length > 1) return true
   return history.stages.some((event) => {
     if (event.stage === 'failed' || event.stage === 'handoff') return true
-    if (event.stage !== 'build') return false
     const detail = (event.detail ?? {}) as Record<string, unknown>
-    return detail.rework === true || (typeof detail.attempt === 'number' && detail.attempt > 1)
+    if (event.stage === 'intake') return detail.decision !== undefined
+    if (event.stage !== 'build') return false
+    return (
+      detail.rework === true ||
+      detail.conversation === true ||
+      (typeof detail.attempt === 'number' && detail.attempt > 1)
+    )
   })
 }
 
@@ -165,10 +174,14 @@ function findingLine(finding: Record<string, unknown>): string {
   return `  - ${said(finding.severity, 20) || 'unrated'}${where ? ` ${where}` : ''}${kind ? ` (${kind})` : ''}: ${said(finding.issue, FINDING_MAX)}`
 }
 
-/** The scalar values a stage recorded, each cut: enough to tell a rework, a send-back or a failure apart. */
+/**
+ * The scalar values a stage recorded, each cut, by key: enough to tell a rework, a send-back or a failure apart. The
+ * keys are sorted, since Postgres keeps no order of a `jsonb` object's keys.
+ */
 function detailOf(detail: unknown): string {
   if (typeof detail !== 'object' || detail === null) return ''
   const parts = Object.entries(detail as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))
     .slice(0, DETAIL_KEYS_MAX)
     .map(
@@ -196,7 +209,7 @@ export function historyOf(history: TaskHistory): string {
   )
   const passes = history.passes.map(
     (p, i) =>
-      `[pass ${i + 1}] ${p.at.toISOString()} ${p.role} attempt ${p.attempt}, ${p.ok ? 'ok' : 'with an error'}, ${Math.round(p.durationMs / 1000)} s, cost ${known(p.costUsd === null ? null : p.costUsd.toFixed(2), ' USD')}`,
+      `[pass ${i + 1}] ${p.at.toISOString()} ${p.role}${p.conversation ? ' (a message of the owner)' : ''} attempt ${p.attempt}, ${p.ok ? 'ok' : 'with an error'}, ${Math.round(p.durationMs / 1000)} s, cost ${known(p.costUsd === null ? null : p.costUsd.toFixed(2), ' USD')}`,
   )
   const text = [
     `Review rounds: ${history.reviews.length} (${history.reviews.filter((r) => r.verdict === 'changes').length} asked for changes)`,

@@ -126,7 +126,8 @@ export function funnelOf(
   const sampled = pairsToJudge(passes, scorers, none, rate)
   const done = sampled.filter((pair) => judged.has(pairKey(pair.runId, pair.scorer))).length
   return {
-    passes: passes.length,
+    // A task's first builder pass from before the window stands for the task only (#1236): it is no pass of it.
+    passes: passes.filter((pass) => !pass.taskOnly).length,
     pairs: pairsToJudge(passes, scorers, none, () => 100).length,
     sampled: sampled.length,
     judged: done,

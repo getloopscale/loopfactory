@@ -244,6 +244,20 @@ describe('a scorer of a task (#1236)', () => {
     ])
   })
 
+  it('takes a task whose first pass ran before the period, and gives that pass to no scorer of a pass', () => {
+    const passes = [
+      { runId: 9, role: 'builder' as const },
+      { runId: 1, role: 'builder' as const, finishedTask: true, taskOnly: true },
+    ]
+    expect(pairsToJudge(passes, [rework], new Set(), () => 100)).toEqual([
+      { runId: 1, role: 'builder', scorer: 'rework' },
+    ])
+    expect(pairsToJudge(passes, FIRST, new Set(), () => 100).map((p) => p.runId)).toEqual([9, 9, 9])
+    expect(backfillPreview(passes, new Set(), rework, 100)).toMatchObject({ adds: 1 })
+    const efficiency = SCORERS.find((s) => s.key === 'efficiency')!
+    expect(backfillPreview(passes, new Set(), efficiency, 100)).toMatchObject({ adds: 1 })
+  })
+
   it('leaves the scorers of a pass as they were', () => {
     const passes = [
       { runId: 1, role: 'builder' as const, finishedTask: true },

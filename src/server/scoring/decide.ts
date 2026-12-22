@@ -130,17 +130,27 @@ export const proposalSignature = (scorer: ScorerKey, role: ScoredRole, verdictId
   `self-improve:${scorer}:${role}:${Math.min(...verdictIds)}`
 
 /**
- * A finished pass a scorer may judge. `finishedTask` marks the first builder pass of a task that is finished and
- * settled: the one pass a scorer of a whole task (#1236) records its verdict on, so a task gets one verdict.
+ * A finished pass a scorer may judge. `finishedTask` marks the first builder pass of a task that finished in the
+ * period and settled: the one pass a scorer of a whole task (#1236) records its verdict on, so a task gets one
+ * verdict. `taskOnly` marks such a pass that ran before the period: only a scorer of a task takes it.
  */
-export type JudgeablePass = { runId: number; role: ScoredRole; finishedTask?: boolean }
+export type JudgeablePass = {
+  runId: number
+  role: ScoredRole
+  finishedTask?: boolean
+  taskOnly?: boolean
+}
 export type Pair = { runId: number; role: ScoredRole; scorer: ScorerKey }
 
 type Selecting = Pick<Scorer, 'key' | 'roles' | 'subject'>
 
-/** Whether a scorer may judge a pass at all: its role, and for a scorer of a task, the task's own pass. */
+/**
+ * Whether a scorer may judge a pass at all: its role, and for a scorer of a task, the task's own pass; a scorer of
+ * a pass never takes one that ran before the period.
+ */
 const takes = (scorer: Selecting, pass: JudgeablePass) =>
-  scorer.roles.includes(pass.role) && (!judgesTask(scorer) || pass.finishedTask === true)
+  scorer.roles.includes(pass.role) &&
+  (judgesTask(scorer) ? pass.finishedTask === true : pass.taskOnly !== true)
 
 /**
  * The pairs of pass and scorer left to judge: every scorer of the pass's role that samples it and has no verdict

@@ -4,6 +4,7 @@ import {
   avg,
   desc,
   eq,
+  exists,
   gt,
   gte,
   inArray,
@@ -61,7 +62,7 @@ export async function judgeableBetween(
 ): Promise<{ passes: JudgeablePass[]; judged: Set<string> }> {
   const settled = new Date(Math.min(to.getTime(), now.getTime() - SETTLE_MS))
   const rows = await db
-    .select({ runId: agentRun.id, role: agentRun.role, taskId: agentRun.taskId })
+    .select({ runId: agentRun.id, role: agentRun.role })
     .from(agentRun)
     .where(
       and(
@@ -75,7 +76,7 @@ export async function judgeableBetween(
     )
     .orderBy(desc(agentRun.id))
     .limit(PASSES_READ)
-  const anchors = await finishedTaskPasses(db, rows, settled)
+  const anchors = await finishedTaskPasses(db, from, settled)
   const passes = rows.flatMap((row): JudgeablePass[] => {
     if (!isScoredRole(row.role)) return []
     return [
@@ -84,6 +85,14 @@ export async function judgeableBetween(
         : { runId: row.runId, role: row.role },
     ]
   })
+  // A task that finished in the period whose first builder pass is older than the period: only a scorer of a task
+  // judges that pass, so the scorers of a pass keep to the passes of the period.
+  const inPeriod = new Set(passes.map((pass) => pass.runId))
+  for (const runId of anchors) {
+    if (!inPeriod.has(runId)) {
+      passes.push({ runId, role: 'builder', finishedTask: true, taskOnly: true })
+    }
+  }
   const ids = passes.map((pass) => pass.runId)
   const done = ids.length
     ? await db
@@ -96,44 +105,41 @@ export async function judgeableBetween(
 
 /**
  * The stages after which a task is finished for a scorer of a task: its work was approved. A failed or handed
- * over task is left out, since it is often sent back and its rework is not over.
+ * over task is left out, since it is often sent back and its rework is not over; so is a `done` one still waiting
+ * for its checks or its integration (`finishedTaskPasses`).
  */
 export const FINISHED_STAGES: readonly TaskStage[] = ['done', 'released']
 
 /**
- * Of the builder passes in `rows`, the ones that stand for a finished task: the first builder pass of a task
- * (not a conversation, not stopped by its quota) whose stage is finished and that recorded no stage after
- * `settled`, so a task still moving is never judged.
+ * The tasks that finished in a period, by their first builder pass (not a conversation, not stopped by its quota),
+ * the pass their verdict is recorded on whenever it ran. A task finished in the period when its stage is finished,
+ * it waits for no check or integration (`awaiting_ci_sha`), and its last stage event is in the period and no later
+ * than `settled`: a task still moving, or sent back after, is judged once its history settles again.
  */
-async function finishedTaskPasses(
-  db: Database,
-  rows: readonly { runId: number; role: string; taskId: number | null }[],
-  settled: Date,
-): Promise<Set<number>> {
-  const taskIds = [
-    ...new Set(rows.flatMap((row) => (row.role === 'builder' && row.taskId ? [row.taskId] : []))),
-  ]
-  if (taskIds.length === 0) return new Set()
+async function finishedTaskPasses(db: Database, from: Date, settled: Date): Promise<Set<number>> {
+  const event = (when: ReturnType<typeof and>) =>
+    db
+      .select({ one: sql`1` })
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, task.id), when))
   const first = await db
     .select({ runId: min(agentRun.id) })
     .from(agentRun)
     .innerJoin(task, eq(task.id, agentRun.taskId))
     .where(
       and(
-        inArray(agentRun.taskId, taskIds),
         eq(agentRun.role, 'builder'),
         eq(agentRun.conversation, false),
         eq(agentRun.quota, false),
         inArray(task.stage, [...FINISHED_STAGES]),
-        notExists(
-          db
-            .select({ one: sql`1` })
-            .from(stageEvent)
-            .where(and(eq(stageEvent.taskId, task.id), gt(stageEvent.at, settled))),
-        ),
+        isNull(task.awaitingCiSha),
+        exists(event(and(gte(stageEvent.at, from), lte(stageEvent.at, settled)))),
+        notExists(event(and(gt(stageEvent.at, settled)))),
       ),
     )
     .groupBy(agentRun.taskId)
+    .orderBy(desc(min(agentRun.id)))
+    .limit(PASSES_READ)
   return new Set(first.flatMap((row) => (row.runId === null ? [] : [row.runId])))
 }
 
@@ -296,6 +302,7 @@ export async function taskHistory(db: Database, taskId: number): Promise<TaskHis
   const passes = await db
     .select({
       role: agentRun.role,
+      conversation: agentRun.conversation,
       attempt: agentRun.attempt,
       ok: agentRun.ok,
       durationMs: agentRun.durationMs,
@@ -303,13 +310,7 @@ export async function taskHistory(db: Database, taskId: number): Promise<TaskHis
       at: agentRun.at,
     })
     .from(agentRun)
-    .where(
-      and(
-        eq(agentRun.taskId, taskId),
-        inArray(agentRun.role, ['builder', 'merger']),
-        eq(agentRun.conversation, false),
-      ),
-    )
+    .where(and(eq(agentRun.taskId, taskId), inArray(agentRun.role, ['builder', 'merger'])))
     .orderBy(asc(agentRun.id))
     .limit(HISTORY_ROWS)
   return { reviews, stages, passes }

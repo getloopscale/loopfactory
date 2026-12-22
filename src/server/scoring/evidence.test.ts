@@ -147,6 +147,7 @@ describe('the history of a task (#1236)', () => {
   const later = (minutes: number) => new Date(at.getTime() + minutes * 60_000)
   const builder = (attempt: number, minutes: number) => ({
     role: 'builder',
+    conversation: false,
     attempt,
     ok: true,
     durationMs: 120_000,
@@ -202,6 +203,49 @@ describe('the history of a task (#1236)', () => {
 
   it('sees no rework in a task approved in its first round', () => {
     expect(reworkSeen(firstRound)).toBe(false)
+  })
+
+  it('takes no task for clean without a review round that approved it', () => {
+    expect(reworkSeen({ ...firstRound, reviews: [] })).toBe(true)
+  })
+
+  it("sees a send-back or a retry, a person's or the factory's own, even when every round approved", () => {
+    const sentBack = (detail: object) =>
+      reworkSeen({
+        ...firstRound,
+        stages: [
+          ...firstRound.stages,
+          { stage: 'intake', detail, at: later(10) },
+          { stage: 'build', detail: { attempt: 1, conversation: true }, at: later(11) },
+          { stage: 'done', detail: null, at: later(20) },
+        ],
+      })
+    expect(sentBack({ decision: 'request_changes', note: 'rename it', decisionId: 4 })).toBe(true)
+    expect(sentBack({ decision: 'request_changes', note: 'x', automatic: true })).toBe(true)
+    expect(sentBack({ decision: 'retry', note: 'x' })).toBe(true)
+    // An answer to a question, or a deferred start, is no send-back.
+    expect(
+      reworkSeen({
+        ...firstRound,
+        stages: [
+          { stage: 'intake', detail: { answered: 3, readiness: true }, at },
+          ...firstRound.stages,
+        ],
+      }),
+    ).toBe(false)
+  })
+
+  it('names the details of a stage in one order, whatever order the database returns them in', () => {
+    const one = historyOf({
+      ...firstRound,
+      stages: [{ stage: 'build', detail: { rework: true, attempt: 2 }, at }],
+    })
+    expect(one).toContain('build attempt=2 rework=true')
+  })
+
+  it('marks a pass that answered the owner', () => {
+    const text = historyOf({ ...firstRound, passes: [{ ...builder(1, 3), conversation: true }] })
+    expect(text).toContain('builder (a message of the owner) attempt 1')
   })
 
   it('sees rework in a round that asked for changes, a rework build, a failure or a second pass', () => {
