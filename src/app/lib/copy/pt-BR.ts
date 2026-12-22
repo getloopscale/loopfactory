@@ -108,7 +108,6 @@ export const ptBR: Copy = {
     withEngineering: 'Uma pessoa da engenharia está olhando.',
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
     version: (v: string) => `Entregue na versão ${v}`,
-    noVersion: 'Entregue. A entrega não indicou uma versão.',
     beingOpened: 'sendo aberto',
     unconfirmed: 'ainda não confirmado pelo GitHub',
     checkAgain: 'Verificar de novo',

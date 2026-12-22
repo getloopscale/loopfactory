@@ -152,17 +152,6 @@ describe('listing the open issues that carry a label', () => {
     expect(urls[1]).toBe('https://api.github.com/next-page')
   })
 
-  it("names each issue's author by GitHub's numeric id, and leaves it out when GitHub does not say", async () => {
-    const fetch = async () =>
-      page([
-        { number: 1, title: 'a', body: '', labels: [], user: { id: 42 } },
-        { number: 2, title: 'b', body: '', labels: [], user: null },
-      ])
-    const [one, two] = await listOpenIssues('o/r', null, 't', fetch, noWait)
-    expect(one.authorId).toBe(42)
-    expect(two.authorId).toBeUndefined()
-  })
-
   it('lists every open issue when no label is given', async () => {
     const urls: string[] = []
     const fetch = async (url: string) => {

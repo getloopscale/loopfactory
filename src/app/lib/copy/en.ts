@@ -31,7 +31,6 @@ export const en = {
     withEngineering: 'An engineer is looking at it.',
     mayTakeMoreRounds: 'This kind of request often needs more than one round.',
     version: (v: string) => `Shipped in ${v}`,
-    noVersion: 'Released. The release named no version.',
     beingOpened: 'being opened',
     unconfirmed: 'not confirmed by GitHub yet',
     checkAgain: 'Check again',

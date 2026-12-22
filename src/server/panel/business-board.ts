@@ -459,9 +459,9 @@ type Reconciled = { found: Created } | { none: true } | { unsure: string }
 /**
  * Looks on GitHub for the issue a claim may have opened when its answer was lost: an issue of the repository, open or
  * closed, whatever its labels and title now, that the factory's App itself opened (its author's id, never a login)
- * with the submission's marker in its body. Records it and returns it. Nothing is taken as proof that no issue was
- * opened unless it is: with no App user id to tell its own issues apart, or an issue the App opened while the claim
- * was out, with the claim's title, that is no other request's and has lost its marker, the claim stays (`unsure`).
+ * with the submission's marker in its body. Records it and returns it. That no issue was opened is concluded only when
+ * it is ruled out: with no App user id to tell its own issues apart, or any issue the App opened while the claim was
+ * out that no request records (its title and marker may both have been edited away), the claim stays (`unsure`).
  */
 async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled> {
   if (deps.botUserId === undefined)
@@ -492,10 +492,9 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
         .where(sql`lower(${businessRequest.repository}) = lower(${r.repository})`)
     ).map((row) => row.n),
   )
-  const maybe = ours.find(
-    (issue) =>
-      issue.createdAt.getTime() <= until && issue.title === r.title && !known.has(issue.number),
-  )
+  // Its title and body may both have been edited since: any issue the App opened while the claim was out that no
+  // request records may be this one.
+  const maybe = ours.find((issue) => issue.createdAt.getTime() <= until && !known.has(issue.number))
   if (maybe)
     return {
       unsure: `GitHub has #${maybe.number}, which may be this request without its mark: ask the owner`,
@@ -687,6 +686,14 @@ async function postAnswer(
   const busy = () =>
     new ActionRefused('this answer is being posted on the issue: check again in a few minutes')
   if (rec.postingAt !== null && at.getTime() - rec.postingAt.getTime() < CLAIM_WAIT_MS) throw busy()
+  // An earlier pass asked GitHub for the comment and its answer was lost: the comment may be there.
+  const mayBePosted = rec.postingAt !== null
+  if (mayBePosted && deps.botUserId === undefined)
+    throw new ActionRefused(
+      'the factory cannot tell the comments its App left (GITHUB_APP_BOT_USER_ID is not set), so it cannot tell whether this answer reached the issue: ask the owner',
+    )
+  // Asked before the turn is taken: a token GitHub did not give posts nothing, and leaves nothing to look for.
+  const { token } = await deps.github.installationToken(row.repository)
   const [turn] = await deps.db
     .update(requestAnswer)
     .set({ postingAt: at })
@@ -705,16 +712,23 @@ async function postAnswer(
     await deps.db.update(requestAnswer).set({ commentId }).where(eq(requestAnswer.id, rec.id))
     return commentId
   }
-  const { token } = await deps.github.installationToken(row.repository)
-  if (rec.postingAt !== null) {
-    // An earlier pass asked GitHub and its answer was lost: the comment may be there.
-    if (deps.botUserId === undefined)
-      throw new ActionRefused(
-        'the factory cannot tell the comments its App left (GITHUB_APP_BOT_USER_ID is not set), so it cannot tell whether this answer reached the issue: ask the owner',
-      )
-    const already = (
-      await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
-    ).find((c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)))
+  /** Gives the turn back as it was found: a failure before the comment was asked for changes nothing. */
+  const giveBack = (postingAt: Date | null) =>
+    deps.db
+      .update(requestAnswer)
+      .set({ postingAt })
+      .where(and(eq(requestAnswer.id, rec.id), eq(requestAnswer.postingAt, at)))
+  if (mayBePosted) {
+    let comments
+    try {
+      comments = await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
+    } catch (error) {
+      await giveBack(rec.postingAt)
+      throw error
+    }
+    const already = comments.find(
+      (c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)),
+    )
     if (already) return record(already.id)
   }
   try {
@@ -727,11 +741,8 @@ async function postAnswer(
       ),
     )
   } catch (error) {
-    if (refusedByGithub(error))
-      await deps.db
-        .update(requestAnswer)
-        .set({ postingAt: null })
-        .where(and(eq(requestAnswer.id, rec.id), eq(requestAnswer.postingAt, at)))
+    // Refused, nothing was made, and no earlier comment exists (none was asked for, or none was found).
+    if (refusedByGithub(error)) await giveBack(null)
     throw error
   }
 }

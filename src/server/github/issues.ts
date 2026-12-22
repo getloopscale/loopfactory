@@ -152,7 +152,6 @@ export async function listOpenIssues(
         body: data.body ?? '',
         labels: (data.labels ?? []).map((l) => l.name),
         state: 'open',
-        ...(typeof data.user?.id === 'number' ? { authorId: data.user.id } : {}),
       })
     }
     url = NEXT_PAGE.exec(response.headers.get('link') ?? '')?.[1]

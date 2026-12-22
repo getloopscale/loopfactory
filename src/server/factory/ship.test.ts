@@ -85,13 +85,23 @@ describe('the versions a task records on its release (#1193)', () => {
   it('records no version for a change to an unpublished package, or a resolved task', async () => {
     expect((await recorded(['packages/c/src/x.ts'])).versions).toEqual([])
     expect((await recorded([], false, null)).versions).toEqual([])
-    expect(shipmentOf(await recorded(['packages/c/src/x.ts'])).versions).toEqual([])
+    expect(shipmentOf(await recorded(['packages/c/src/x.ts']))).toEqual({
+      shipped: false,
+      versions: [],
+    })
   })
 
   it('records nothing it could not read, so no package of the release is claimed', async () => {
     const detail = await recorded([], true)
     expect('versions' in detail).toBe(false)
-    expect(shipmentOf(detail).versions).toEqual([])
+    expect(shipmentOf(detail)).toEqual({ shipped: false, versions: [] })
+    // Not even the one package of a single-package release is taken as the task's.
+    const one = { ...shipment, tags: [shipment.tags[0]] }
+    const single = {
+      tag: one.tags[0].tag,
+      ...versionsDetail(await versionsFor(api([], true), one, 'm1')),
+    }
+    expect(shipmentOf(single)).toEqual({ shipped: false, versions: [] })
   })
 })
 

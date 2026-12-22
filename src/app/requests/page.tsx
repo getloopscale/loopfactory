@@ -263,11 +263,7 @@ function Live({
   const check = card.releaseCheck
   return (
     <div className="space-y-1">
-      <p>
-        {card.versions.length > 0
-          ? t.requests.version(card.versions.join(', '))
-          : t.requests.noVersion}
-      </p>
+      <p>{t.requests.version(card.versions.join(', '))}</p>
       {check ? (
         <p className="flex flex-wrap items-center gap-2 text-xs">
           <span aria-hidden className="size-2 rounded-full bg-success" />

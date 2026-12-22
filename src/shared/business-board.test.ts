@@ -239,14 +239,18 @@ describe('the versions that hold a task', () => {
       shipped: true,
       versions: ['a@1.0.0'],
     })
-    // The task changed no published package: it is live, in no version.
+    expect(shipmentOf({ tag: 'v1.4.0' })).toEqual({ shipped: true, versions: ['v1.4.0'] })
+  })
+
+  it('is not live without a version confirmed for the task', () => {
+    // The task changed no published package.
     expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0', versions: [] })).toEqual({
-      shipped: true,
+      shipped: false,
       versions: [],
     })
-    // An older record of a multi-package release cannot say which package holds the task.
-    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0' })).toEqual({ shipped: true, versions: [] })
-    expect(shipmentOf({ tag: 'v1.4.0' })).toEqual({ shipped: true, versions: ['v1.4.0'] })
+    // Which package holds it could not be read, or an older record names only the release's packages.
+    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0' })).toEqual({ shipped: false, versions: [] })
+    expect(shipmentOf({ tag: 'b@2.0.0' })).toEqual({ shipped: false, versions: [] })
   })
 })
 

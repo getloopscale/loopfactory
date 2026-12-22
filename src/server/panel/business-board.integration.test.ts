@@ -88,13 +88,25 @@ function github(start: string[] = []) {
     comment: 'ok' as 'ok' | 'lose_answer' | 'drop',
     /** Set, a comment waits for it before GitHub makes it. */
     commentGate: undefined as Promise<void> | undefined,
+    /** Called when GitHub is asked for a comment, before it makes it. */
+    onComment: undefined as (() => void) | undefined,
+    /** How many of the next tokens GitHub refuses to give. */
+    tokenFailures: 0,
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
   }
   const deps: BusinessDeps = {
     db: getDb(),
-    github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) as never },
+    github: {
+      installationToken: async () => {
+        if (world.tokenFailures > 0) {
+          world.tokenFailures -= 1
+          throw new Error('GitHub answered 503 creating an installation token')
+        }
+        return { token: 't', expiresAt: new Date() } as never
+      },
+    },
     issues: {
       async createIssue(repo, _t, issue) {
         if (world.create === 'refuse') throw new Error('GitHub answered 422 creating an issue')
@@ -124,6 +136,7 @@ function github(start: string[] = []) {
     api: {
       async commentOnIssue(_r, _t, _n, body) {
         if (world.comment === 'drop') throw new Error('fetch failed')
+        world.onComment?.()
         await world.commentGate
         const id = String(500 + world.comments.length)
         world.comments.push({
@@ -352,7 +365,7 @@ describe('creating a request', () => {
     expect(world.issues).toHaveLength(1)
   })
 
-  it('keeps a claim it cannot reconcile: no App user id, or an issue of the App that lost its marker', async () => {
+  it('keeps a claim it cannot reconcile: no App user id, or an issue of the App whose title and marker were edited away', async () => {
     const { world, deps } = github()
     const one = request()
     world.create = 'lose_answer'
@@ -364,7 +377,8 @@ describe('creating a request', () => {
     await expect(settleRequest(blind, ALICE, one.submissionId)).rejects.toThrow(
       'GITHUB_APP_BOT_USER_ID',
     )
-    world.issues[0].body = 'edited by hand'
+    // Its title and body were both edited after the lost answer: neither the marker nor the title is left.
+    Object.assign(world.issues[0], { body: 'edited by hand', title: 'Renamed by hand' })
     await expect(createRequest(deps, ALICE, one)).rejects.toThrow('may be this request')
     await expect(settleRequest(deps, ALICE, one.submissionId)).rejects.toThrow(
       'may be this request',
@@ -569,12 +583,17 @@ describe('answering from the board', () => {
     const q = await aQuestion(id, { origin: 'agent' })
     let open!: () => void
     world.commentGate = new Promise((done) => (open = done))
+    // The first pass holds its turn once GitHub was asked for its comment.
+    const asked = new Promise<void>((done) => (world.onComment = done))
     const first = answerRequest(deps, PM, id, q.id, 'blue')
-    while ((await getDb().select().from(requestAnswer)).length === 0)
-      await new Promise((done) => setTimeout(done, 10))
-    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('being posted')
-    open()
+    try {
+      await Promise.race([asked, first])
+      await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('being posted')
+    } finally {
+      open()
+    }
     expect(await first).toMatchObject({ commentId: '500' })
+    world.onComment = undefined
     expect(world.comments).toHaveLength(1)
 
     const other = await aTask(8, ['intake', 'build', 'waiting'])
@@ -591,6 +610,41 @@ describe('answering from the board', () => {
     expect(retries.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(world.comments).toHaveLength(2)
     expect(await jobs()).toEqual(['resume-task', 'resume-task'])
+  })
+
+  it('posts the comment on a retry after a token GitHub did not give, even with no App user id', async () => {
+    const { world, deps } = github()
+    const blind = { ...deps, botUserId: undefined }
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    world.tokenFailures = 1
+    expect(await answerRequest(blind, PM, id, q.id, 'blue')).toMatchObject({ commentId: null })
+    expect(world.comments).toEqual([])
+    expect(await answerRequest(blind, PM, id, q.id, '')).toMatchObject({ commentId: '500' })
+    expect(world.comments).toHaveLength(1)
+  })
+
+  it('looks again after a retry whose read of the comments failed, and posts once', async () => {
+    const { world, deps } = github()
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    world.comment = 'lose_answer'
+    await answerRequest(deps, PM, id, q.id, 'blue')
+    world.comment = 'ok'
+    later(world)
+    const failing = {
+      ...deps,
+      api: {
+        ...deps.api,
+        listIssueComments: async () => {
+          throw new Error('GitHub answered 502 listing comments')
+        },
+      },
+    }
+    await expect(answerRequest(failing, PM, id, q.id, '')).rejects.toThrow('502')
+    // The turn is given back as it was, so the comment the first pass made is still looked for.
+    expect(await answerRequest(deps, PM, id, q.id, '')).toMatchObject({ commentId: '500' })
+    expect(world.comments).toHaveLength(1)
   })
 
   it('posts nothing again after a lost answer when it cannot tell its own comments', async () => {

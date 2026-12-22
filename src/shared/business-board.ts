@@ -53,12 +53,16 @@ const BY_COLUMN: Record<Column, BusinessColumn> = {
   released: 'live',
 }
 
+/** A changesets tag, `name@version`: one package's release. */
+const PACKAGE_TAG = /.@\d/
+
 /**
  * What a `released` stage event says was shipped, and in which versions. The stage is entered for a release that
  * shipped, and also for a publication that failed (`releaseError`, `published: false`), one still on its way
  * (`publishing`), and a catch-up that found the commit of resolved work on the release branch without a release of
- * its own. Only a release that names its versions in `tag` (several joined by commas when a changesets release
- * published several packages) is evidence that it shipped: everything else waits for a release that does.
+ * its own. Only a version that holds the task's change is evidence that it shipped: one the release recorded for the
+ * task (`versions`), or a tag of the repository's own release. Everything else, a package the task's change is not
+ * known to be in included, waits in Ready for a release that does.
  */
 export function shipmentOf(detail: Record<string, unknown> | null | undefined): {
   shipped: boolean
@@ -71,20 +75,15 @@ export function shipmentOf(detail: Record<string, unknown> | null | undefined): 
     .split(',')
     .map((tag) => tag.trim())
     .filter((tag) => tag !== '')
-  if (all.length === 0) return { shipped: false, versions: [] }
-  // The versions that hold this task's change, as the release recorded them for it (`versionsFor` in `ship.ts`).
-  if (Array.isArray(detail.versions))
-    return {
-      shipped: true,
-      versions: detail.versions.filter(
-        (v): v is string => typeof v === 'string' && all.includes(v),
-      ),
-    }
-  // An older record names only what the whole release published: one version is the task's, several published
-  // packages may not all hold it, so none is named.
-  if (all.length === 1 || !all.every((tag) => /.@\d/.test(tag)))
-    return { shipped: true, versions: all }
-  return { shipped: true, versions: [] }
+  // The versions that hold this task's change, as the release recorded them for it (`versionsFor` in `ship.ts`). A
+  // record without them names only what the whole release published: a tag of the repository's own release holds
+  // everything in it, a package's tag only that package, so none of those is the task's unless recorded so.
+  const versions = Array.isArray(detail.versions)
+    ? detail.versions.filter((v): v is string => typeof v === 'string' && all.includes(v))
+    : all.every((tag) => !PACKAGE_TAG.test(tag))
+      ? all
+      : []
+  return { shipped: versions.length > 0, versions }
 }
 
 /**
