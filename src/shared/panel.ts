@@ -402,6 +402,30 @@ export type HealthReport = {
    * empty while they answer.
    */
   assistProviders: AssistProviderRefusal[]
+  /**
+   * The newest decisions of the `self-deploy` cron (#1188), newest first: the deploys of production to a release,
+   * and why a release was not deployed.
+   */
+  selfDeploys: SelfDeployView[]
+}
+
+/** What a decision of the `self-deploy` cron became (`ATTEMPT_OUTCOMES` in `server/self-deploy/decide.ts`). */
+export type SelfDeployOutcome =
+  'blocked' | 'waiting' | 'trial' | 'deploying' | 'deployed' | 'rolled_back' | 'failed'
+
+/** One decision of the `self-deploy` cron about a release of the factory. */
+export type SelfDeployView = {
+  id: number
+  tag: string
+  mode: 'trial' | 'auto'
+  outcome: SelfDeployOutcome
+  reason: string
+  /** The commit production served when it was decided, the tag's commit, and what production served after. */
+  commitBefore: string | null
+  commitTarget: string
+  commitAfter: string | null
+  at: string
+  endedAt: string | null
 }
 
 /** Why a provider refused: the account has no credit, or the key itself is refused (HTTP 401). */

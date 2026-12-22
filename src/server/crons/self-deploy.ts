@@ -1,0 +1,67 @@
+import { defineCron } from 'loopzero/server/cron'
+
+import { modeFromEnv } from '../coordinator/mode'
+import { getDb } from '../db'
+import { FACTORY_REPOSITORY } from '../evals/cases'
+import { buildCommit } from '../factory/build-identity'
+import { mainProcessOnly } from '../factory/worker-only'
+import { githubPass } from '../github/budget-pass'
+import { actionDeps } from '../panel/deps'
+import { selfDeployPass } from '../self-deploy/apply'
+import { launchDeploy } from '../self-deploy/deploy'
+import type { DeploySource } from '../self-deploy/facts'
+import { stateDir } from '../self-deploy/results'
+
+/**
+ * Moves production to the newest release of the factory's own repository once its release check round on staging
+ * passed (#1188) (`self-deploy/`; `FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`). The deploy runs in a
+ * transient unit of its own, since it restarts this process; its result is settled on a later pass.
+ */
+export default defineCron('self-deploy', {
+  schedule: '*/10 * * * *',
+  concurrency: 'forbid',
+  handler: mainProcessOnly(
+    githubPass(
+      'self-deploy',
+      async () => {
+        const mode = modeFromEnv(process.env, 'FACTORY_SELF_DEPLOY_MODE')
+        if (mode === 'off') return
+        let source: DeploySource
+        try {
+          const { github, api } = actionDeps()
+          const token = async (repository: string) =>
+            (await github.installationToken(repository)).token
+          source = {
+            releases: async (repository) =>
+              api.releasesSince(repository, await token(repository), new Date(0)),
+            commitOf: async (repository, tag) =>
+              api.commitOf(repository, await token(repository), tag),
+            contains: async (repository, descendant, ancestor) =>
+              api.contains(repository, await token(repository), descendant, ancestor),
+          }
+        } catch (error) {
+          console.error(
+            JSON.stringify({ event: 'self_deploy_not_configured', error: String(error) }),
+          )
+          return
+        }
+        const dir = stateDir(process.env)
+        const decision = await selfDeployPass(
+          getDb(),
+          source,
+          FACTORY_REPOSITORY,
+          { mode, served: buildCommit(), stateDir: dir },
+          {
+            launch: async (attempt) => {
+              const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
+              console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))
+            },
+          },
+        )
+        if (decision.action !== 'none')
+          console.log(JSON.stringify({ event: 'self_deploy_decision', mode, ...decision }))
+      },
+      { waitsForLimit: true },
+    ),
+  ),
+})
