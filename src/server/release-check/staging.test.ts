@@ -9,9 +9,12 @@ import {
   deployFromEnv,
   deployStaging,
   readServed,
+  readSetup,
   servedReason,
+  setupReason,
   stagingPreflight,
   type Served,
+  type SetupRead,
 } from './staging'
 
 const SHA = 'b'.repeat(40)
@@ -95,6 +98,152 @@ describe('stagingPreflight', () => {
       'staging could not be deployed to v0.24.0: staging was not deployed: the build of v0.24.0 failed',
     )
     expect(c.reads).toEqual([])
+  })
+})
+
+const ok = (id: string, label: string) => ({ id, label, status: 'ok' as const, detail: 'Set.' })
+const READY: SetupRead = {
+  report: {
+    ready: true,
+    items: [ok('github', 'GitHub App'), ok('secret', 'Webhook secret'), ok('sandbox', 'Sandbox')],
+  },
+}
+const UNCONFIGURED: SetupRead = {
+  report: {
+    ready: false,
+    items: [
+      {
+        id: 'github',
+        label: 'GitHub App',
+        status: 'missing',
+        detail: 'GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set.',
+      },
+      {
+        id: 'secret',
+        label: 'Webhook secret',
+        status: 'missing',
+        detail: 'GITHUB_WEBHOOK_SECRET is not set, so every delivery is refused.',
+      },
+      {
+        id: 'sandbox',
+        label: 'Sandbox',
+        status: 'missing',
+        detail: 'FACTORY_SANDBOX is docker, but the Docker daemon does not answer.',
+      },
+      { id: 'claude', label: 'Claude Code', status: 'missing', detail: 'Not signed in.' },
+    ],
+  },
+}
+
+describe('setupReason', () => {
+  it('is nothing when the App, the webhook secret and the sandbox are there', () => {
+    expect(setupReason(READY)).toBeUndefined()
+    const warned: SetupRead = {
+      report: {
+        ready: false,
+        items: [
+          ok('github', 'GitHub App'),
+          { ...ok('secret', 'Webhook secret'), status: 'warn' },
+          ok('sandbox', 'Sandbox'),
+        ],
+      },
+    }
+    expect(setupReason(warned)).toBeUndefined()
+  })
+
+  it('names every missing prerequisite with what Setup said, and nothing else', () => {
+    expect(setupReason(UNCONFIGURED)).toBe(
+      'staging is not set up for a journey: ' +
+        'GitHub App: GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set. ' +
+        'Webhook secret: GITHUB_WEBHOOK_SECRET is not set, so every delivery is refused. ' +
+        'Sandbox: FACTORY_SANDBOX is docker, but the Docker daemon does not answer.',
+    )
+  })
+
+  it('never takes a report without a prerequisite, or no report, for a ready staging', () => {
+    expect(setupReason({ report: { ready: true, items: [ok('github', 'GitHub App')] } })).toBe(
+      'staging is not set up for a journey: secret: not in the report sandbox: not in the report',
+    )
+    expect(setupReason({ error: 'the staging panel answered 401 to the sign-in' })).toBe(
+      "staging's Setup could not be read: the staging panel answered 401 to the sign-in",
+    )
+  })
+})
+
+describe('stagingPreflight and Setup', () => {
+  it('reads Setup once staging serves the tag’s commit, and ends with what is missing', async () => {
+    const c = clock([{ commit: SHA }])
+    let reads = 0
+    const reason = await stagingPreflight(
+      { ...c, setup: async () => (reads++, UNCONFIGURED) },
+      ROUND,
+    )
+    expect(reads).toBe(1)
+    expect(reason).toContain('GitHub App: GITHUB_APP_ID')
+  })
+
+  it('goes on when Setup has every prerequisite', async () => {
+    expect(
+      await stagingPreflight({ ...clock([{ commit: SHA }]), setup: async () => READY }, ROUND),
+    ).toBeUndefined()
+  })
+
+  it('reads no Setup of a staging that serves another commit', async () => {
+    let reads = 0
+    const reason = await stagingPreflight(
+      { ...clock([{ commit: OLD }]), setup: async () => (reads++, READY) },
+      ROUND,
+    )
+    expect(reason).toContain('staging serves commit')
+    expect(reads).toBe(0)
+  })
+})
+
+describe('readSetup', () => {
+  const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
+  const signIn = () =>
+    new Response('{}', { headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/; HttpOnly' } })
+  const staging = (setup: () => Response) => {
+    const asked: { url: string; cookie: string | null }[] = []
+    const fetcher = (async (url: URL, init?: RequestInit) => {
+      asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
+      return String(url).endsWith('/login') ? signIn() : setup()
+    }) as unknown as typeof fetch
+    return { asked, fetcher }
+  }
+
+  it('signs in as the owner and reads the report with the session', async () => {
+    const s = staging(() => new Response(JSON.stringify(UNCONFIGURED.report)))
+    expect(await readSetup(ACCESS, s.fetcher)).toEqual(UNCONFIGURED)
+    expect(s.asked.at(-1)).toEqual({
+      url: 'https://staging.example/api/panel/setup',
+      cookie: 'aifactory_panel=sealed',
+    })
+  })
+
+  it('says what the panel answered to a refused sign-in or read, never the token', async () => {
+    const refused = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
+    const read = await readSetup(ACCESS, refused)
+    expect(read).toEqual({ error: 'the staging panel answered 401 to the sign-in' })
+    expect(JSON.stringify(read)).not.toContain(ACCESS.token)
+    expect(
+      await readSetup(ACCESS, staging(() => new Response('', { status: 503 })).fetcher),
+    ).toEqual({ error: '/api/panel/setup answered 503' })
+  })
+
+  it('is an error for an answer that is not a report', async () => {
+    for (const body of ['<html>', JSON.stringify({ ready: true }), JSON.stringify({ items: 3 })]) {
+      expect(await readSetup(ACCESS, staging(() => new Response(body)).fetcher)).toEqual({
+        error: '/api/panel/setup answered something that is not a report',
+      })
+    }
+  })
+
+  it('is an error for a read that failed', async () => {
+    const failing = staging(() => {
+      throw new Error('fetch failed')
+    })
+    expect(await readSetup(ACCESS, failing.fetcher)).toEqual({ error: 'fetch failed' })
   })
 })
 
