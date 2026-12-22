@@ -6,6 +6,7 @@ import type { AssistProviderRefusal, HealthReport } from '../../shared/panel'
 import { get } from '../lib/api'
 import {
   agentFor,
+  BUSINESS_KINDS,
   assistProblem,
   buildMessage,
   proposalOf,
@@ -35,11 +36,19 @@ const NEEDS_WORDS: Record<AssistKind, boolean> = {
  * What the factory recorded of the assistants' provider, read once the assistant failed: the framework sends the
  * page only "An error occurred." for a provider's refusal. `undefined` while it is being read, `null` for nothing.
  */
-function useProviderRefusal(failed: Error | undefined): AssistProviderRefusal | null | undefined {
+function useProviderRefusal(
+  failed: Error | undefined,
+  readsHealth: boolean,
+): AssistProviderRefusal | null | undefined {
   const [refusal, setRefusal] = useState<AssistProviderRefusal | null>()
   useEffect(() => {
     setRefusal(undefined)
     if (!failed) return
+    // The health report is the owner's: a person of the business board is told the error as it came (#1193).
+    if (!readsHealth) {
+      setRefusal(null)
+      return
+    }
     let live = true
     get<HealthReport>('/api/panel/health').then(
       (report) => live && setRefusal(report.assistProviders?.[0] ?? null),
@@ -48,7 +57,7 @@ function useProviderRefusal(failed: Error | undefined): AssistProviderRefusal | 
     return () => {
       live = false
     }
-  }, [failed])
+  }, [failed, readsHealth])
   return refusal
 }
 
@@ -79,7 +88,7 @@ export function Assist({
   const [instruction, setInstruction] = useState('')
   const proposal = proposalOf(agent.thread)
   const working = agent.status === 'streaming'
-  const refusal = useProviderRefusal(agent.error)
+  const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
     refusal === undefined ? undefined : assistProblem(agent.error, t.assistProblems, refusal)

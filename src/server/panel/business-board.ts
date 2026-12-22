@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
 
@@ -17,7 +19,7 @@ import {
 import { byFactory } from '../factory/issue-trust'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
-import type { Issue } from '../github/issues'
+import type { ListedIssue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
@@ -51,8 +53,8 @@ export type BusinessDeps = {
   api: Pick<GithubApi, 'commentOnIssue' | 'listIssueComments'>
   /** The labels the issue carries now. */
   readLabels: (repo: string, issueNumber: number, token: string) => Promise<string[]>
-  /** The open issues of a repository with a label, with their authors. */
-  listOpenIssues: (repo: string, label: string, token: string) => Promise<Issue[]>
+  /** Every issue of a repository updated since a time, open or closed, with their authors (`listIssuesSince`). */
+  listIssuesSince: (repo: string, since: Date, token: string) => Promise<ListedIssue[]>
   /** The GitHub user id of the factory's App: only what it wrote is the factory's. */
   botUserId: number | undefined
   /** One transaction that can queue the resume or the run an answer starts, as `poll-answers` uses. */
@@ -67,6 +69,23 @@ export type BusinessDeps = {
  * GitHub lasts, so a claim is never taken again while its call may still open the issue.
  */
 export const CLAIM_WAIT_MS = 10 * 60_000
+/** How far the clocks of the factory and GitHub may disagree, when an issue's opening is compared with a claim. */
+const CLOCK_SKEW_MS = 5 * 60_000
+
+/** What a submission asks, so a retry of the same submission that asks something else is refused. */
+export const requestDigest = (
+  input: Pick<NewRequest, 'repository' | 'kind' | 'title' | 'description'>,
+) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.repository.toLowerCase(),
+        input.kind,
+        input.title.trim(),
+        input.description.trim(),
+      ]),
+    )
+    .digest('hex')
 
 const issueUrl = (repo: string, n: number) => `https://github.com/${repo}/issues/${n}`
 const keyOf = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`
@@ -271,17 +290,18 @@ export async function businessBoard(
   )
 
   const cards: BusinessCard[] = shaped.map(({ card, list, shipment, q, answered, column }) => {
+    const request = byIssue.get(keyOf(card.repository, card.issueNumber))
     const since = columnSince(
       list,
       column,
       card.createdAt,
       answered ? q?.answeredAt?.toISOString() : undefined,
+      request?.createdAt.toISOString(),
     )
     const versions = column === 'live' ? shipment.versions : []
     const round = versions
       .map((tag) => rounds.get(`${card.repository.toLowerCase()}@${tag}`))
       .find((found) => found !== undefined)
-    const request = byIssue.get(keyOf(card.repository, card.issueNumber))
     const labels = [...(card.labels ?? []), ...(request ? [request.kind] : [])]
     const unpostedQuestion = unpostedOf.get(card.id)
     return {
@@ -433,27 +453,54 @@ const createdOf = (r: RequestRow): Created => ({
   url: r.url ?? issueUrl(r.repository, r.issueNumber!),
 })
 
+/** What GitHub says of a claim whose answer was lost: its issue, none, or something the factory cannot tell apart. */
+type Reconciled = { found: Created } | { none: true } | { unsure: string }
+
 /**
- * Looks on GitHub for the issue a claim may have opened when its answer was lost: an open issue of the repository,
- * labelled `factory`, that the factory's App itself opened (its author's id, never a login), with the claim's title
- * and the submission's marker in its body. Records it and returns it, or undefined when there is none. A delivery or
- * a body anybody else wrote never settles a claim.
+ * Looks on GitHub for the issue a claim may have opened when its answer was lost: an issue of the repository, open or
+ * closed, whatever its labels and title now, that the factory's App itself opened (its author's id, never a login)
+ * with the submission's marker in its body. Records it and returns it. Nothing is taken as proof that no issue was
+ * opened unless it is: with no App user id to tell its own issues apart, or an issue the App opened while the claim
+ * was out, with the claim's title, that is no other request's and has lost its marker, the claim stays (`unsure`).
  */
-async function findClaimed(deps: BusinessDeps, r: RequestRow): Promise<Created | undefined> {
+async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled> {
+  if (deps.botUserId === undefined)
+    return {
+      unsure:
+        'the factory cannot tell the issues its App opened (GITHUB_APP_BOT_USER_ID is not set), so it cannot tell whether GitHub opened this request: ask the owner',
+    }
   const { token } = await deps.github.installationToken(r.repository)
-  const found = (await deps.listOpenIssues(r.repository, FACTORY_LABEL, token)).find(
-    (issue) =>
-      byFactory(issue.authorId, deps.botUserId) &&
-      issue.title === r.title &&
-      issue.body.includes(requestMarker(r.submissionId)),
+  const from = new Date(r.createdAt.getTime() - CLOCK_SKEW_MS)
+  const ours = (await deps.listIssuesSince(r.repository, from, token)).filter(
+    (issue) => byFactory(issue.authorId, deps.botUserId) && issue.createdAt >= from,
   )
-  if (!found) return undefined
-  const url = issueUrl(r.repository, found.number)
-  await deps.db
-    .update(businessRequest)
-    .set({ issueNumber: found.number, url })
-    .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
-  return { repository: r.repository, number: found.number, url }
+  const marked = ours.find((issue) => issue.body.includes(requestMarker(r.submissionId)))
+  if (marked) {
+    const url = issueUrl(r.repository, marked.number)
+    await deps.db
+      .update(businessRequest)
+      .set({ issueNumber: marked.number, url })
+      .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
+    return { found: { repository: r.repository, number: marked.number, url } }
+  }
+  const until = r.claimedAt.getTime() + CLAIM_WAIT_MS + CLOCK_SKEW_MS
+  const known = new Set(
+    (
+      await deps.db
+        .select({ n: businessRequest.issueNumber })
+        .from(businessRequest)
+        .where(sql`lower(${businessRequest.repository}) = lower(${r.repository})`)
+    ).map((row) => row.n),
+  )
+  const maybe = ours.find(
+    (issue) =>
+      issue.createdAt.getTime() <= until && issue.title === r.title && !known.has(issue.number),
+  )
+  if (maybe)
+    return {
+      unsure: `GitHub has #${maybe.number}, which may be this request without its mark: ask the owner`,
+    }
+  return { none: true }
 }
 
 /** The claim of a submission, when the subject made it. */
@@ -479,8 +526,9 @@ export async function settleRequest(
 ): Promise<{ created: Created } | { released: true }> {
   const r = await ownClaim(deps, subject, submissionId)
   if (r.issueNumber !== null) return { created: createdOf(r) }
-  const found = await findClaimed(deps, r)
-  if (found) return { created: found }
+  const seen = await reconcile(deps, r)
+  if ('found' in seen) return { created: seen.found }
+  if ('unsure' in seen) throw new ActionRefused(seen.unsure)
   if (nowOf(deps).getTime() - r.claimedAt.getTime() < CLAIM_WAIT_MS)
     throw new ActionRefused('this request is still being opened: check again in a few minutes')
   await deps.db
@@ -500,7 +548,7 @@ export async function settleRequest(
  * and records who asked. The submission is claimed before GitHub is asked, so a retry or a second click never opens a
  * second issue:
  * - an issue already recorded for it is answered again;
- * - one whose answer was lost is looked for on GitHub (`findClaimed`), and the claim is taken again only once it
+ * - one whose answer was lost is looked for on GitHub (`reconcile`), and the claim is taken again only once it
  *   waited `CLAIM_WAIT_MS` and GitHub has none;
  * - a refusal of GitHub (`refusedByGithub`) gives the claim back; any other failure keeps it, since the issue may exist.
  */
@@ -516,6 +564,7 @@ export async function createRequest(
   const me = personOf(subject)
   const row = await enabledRepository(deps, input.repository)
   const title = input.title.trim()
+  const digest = requestDigest({ ...input, repository: row.fullName })
   const at = nowOf(deps)
   let [claim] = await deps.db
     .insert(businessRequest)
@@ -525,15 +574,23 @@ export async function createRequest(
       personId: me,
       kind: input.kind,
       title,
+      digest,
       claimedAt: at,
     })
     .onConflictDoNothing()
     .returning()
   if (!claim) {
     const existing = await ownClaim(deps, subject, input.submissionId)
+    // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
+    // record an issue it did not open, so it is refused.
+    if (existing.digest !== digest)
+      throw new ActionRefused(
+        'this form was already sent with other words or another repository: send it as a new request',
+      )
     if (existing.issueNumber !== null) return createdOf(existing)
-    const found = await findClaimed(deps, existing)
-    if (found) return found
+    const seen = await reconcile(deps, existing)
+    if ('found' in seen) return seen.found
+    if ('unsure' in seen) throw new ActionRefused(seen.unsure)
     if (at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS)
       throw new ActionRefused(
         'this request is already being opened: it shows on the board once GitHub opened it',
@@ -611,8 +668,11 @@ async function taskFor(db: Database, subject: RouteSubject | null | undefined, t
 }
 
 /**
- * Tells the issue the answer typed on the board, once: a comment the App already left for this question (its author's
- * id, never a login, and the question's marker) is the one, so a retry after a lost answer posts no second one.
+ * Tells the issue the answer typed on the board, once. One pass at a time posts it: a pass takes the answer's
+ * `posting_at`, and another finds it taken for `CLAIM_WAIT_MS` (no call to GitHub lasts that long). A pass after one
+ * whose answer was lost first looks for the comment that pass may have left (the App's, by its author's id, never a
+ * login, with the question's marker), and posts nothing when the factory cannot tell its App's comments apart. A
+ * refusal of GitHub (`refusedByGithub`) gives the turn back at once.
  */
 async function postAnswer(
   deps: BusinessDeps,
@@ -620,20 +680,60 @@ async function postAnswer(
   q: typeof question.$inferSelect,
   text: string,
 ): Promise<string> {
+  const [rec] = await deps.db.select().from(requestAnswer).where(eq(requestAnswer.questionId, q.id))
+  if (!rec) throw new ActionRefused('this question was not answered from the board')
+  if (rec.commentId !== null) return rec.commentId
+  const at = nowOf(deps)
+  const busy = () =>
+    new ActionRefused('this answer is being posted on the issue: check again in a few minutes')
+  if (rec.postingAt !== null && at.getTime() - rec.postingAt.getTime() < CLAIM_WAIT_MS) throw busy()
+  const [turn] = await deps.db
+    .update(requestAnswer)
+    .set({ postingAt: at })
+    .where(
+      and(
+        eq(requestAnswer.id, rec.id),
+        isNull(requestAnswer.commentId),
+        rec.postingAt === null
+          ? isNull(requestAnswer.postingAt)
+          : eq(requestAnswer.postingAt, rec.postingAt),
+      ),
+    )
+    .returning()
+  if (!turn) throw busy()
+  const record = async (commentId: string) => {
+    await deps.db.update(requestAnswer).set({ commentId }).where(eq(requestAnswer.id, rec.id))
+    return commentId
+  }
   const { token } = await deps.github.installationToken(row.repository)
-  const already = (
-    await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
-  ).find((c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)))
-  const commentId =
-    already?.id ??
-    (await deps.api.commentOnIssue(
-      row.repository,
-      token,
-      row.issueNumber,
-      [boardAnswerMarker(q.id), '**Answer from the business board:**', '', text].join('\n'),
-    ))
-  await deps.db.update(requestAnswer).set({ commentId }).where(eq(requestAnswer.questionId, q.id))
-  return commentId
+  if (rec.postingAt !== null) {
+    // An earlier pass asked GitHub and its answer was lost: the comment may be there.
+    if (deps.botUserId === undefined)
+      throw new ActionRefused(
+        'the factory cannot tell the comments its App left (GITHUB_APP_BOT_USER_ID is not set), so it cannot tell whether this answer reached the issue: ask the owner',
+      )
+    const already = (
+      await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
+    ).find((c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)))
+    if (already) return record(already.id)
+  }
+  try {
+    return await record(
+      await deps.api.commentOnIssue(
+        row.repository,
+        token,
+        row.issueNumber,
+        [boardAnswerMarker(q.id), '**Answer from the business board:**', '', text].join('\n'),
+      ),
+    )
+  } catch (error) {
+    if (refusedByGithub(error))
+      await deps.db
+        .update(requestAnswer)
+        .set({ postingAt: null })
+        .where(and(eq(requestAnswer.id, rec.id), eq(requestAnswer.postingAt, at)))
+    throw error
+  }
 }
 
 /**

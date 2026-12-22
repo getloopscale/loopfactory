@@ -81,11 +81,13 @@ const nextSubmission = () => `00000000-0000-4000-8000-${String(++submissions).pa
  */
 function github(start: string[] = []) {
   const world = {
-    issues: [] as (Issue & { repo: string })[],
+    issues: [] as (Issue & { repo: string; createdAt?: Date })[],
     comments: [] as IssueComment[],
     labels: [...start],
     create: 'ok' as 'ok' | 'refuse' | 'lose_answer' | 'drop',
     comment: 'ok' as 'ok' | 'lose_answer' | 'drop',
+    /** Set, a comment waits for it before GitHub makes it. */
+    commentGate: undefined as Promise<void> | undefined,
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
@@ -105,6 +107,7 @@ function github(start: string[] = []) {
           body: issue.body,
           labels: issue.labels ?? [],
           authorId: APP,
+          createdAt: new Date(),
         })
         if (world.create === 'lose_answer') throw new Error('socket hang up')
         return { number, url: `https://github.com/${repo}/issues/${number}` }
@@ -121,6 +124,7 @@ function github(start: string[] = []) {
     api: {
       async commentOnIssue(_r, _t, _n, body) {
         if (world.comment === 'drop') throw new Error('fetch failed')
+        await world.commentGate
         const id = String(500 + world.comments.length)
         world.comments.push({
           id,
@@ -137,10 +141,10 @@ function github(start: string[] = []) {
       listIssueComments: async () => world.comments,
     },
     readLabels: async () => [...world.labels],
-    listOpenIssues: async (repo, label) =>
-      world.issues.filter(
-        (i) => i.repo.toLowerCase() === repo.toLowerCase() && i.labels.includes(label),
-      ),
+    listIssuesSince: async (repo) =>
+      world.issues
+        .filter((i) => i.repo.toLowerCase() === repo.toLowerCase())
+        .map((i) => ({ ...i, createdAt: i.createdAt ?? new Date() })),
     botUserId: APP,
     inTransaction,
     answerTtlMs: 7 * 86_400_000,
@@ -312,12 +316,84 @@ describe('creating a request', () => {
     await expect(settleRequest(deps, BOB, one.submissionId)).rejects.toThrow('not yours')
   })
 
+  it('refuses a retry of a submission that asks something else, so no issue is recorded against another repository', async () => {
+    const { world, deps } = github()
+    await getDb().insert(repository).values({ fullName: 'paulo/two', enabled: true })
+    const one = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    later(world)
+    for (const other of [
+      { repository: 'paulo/two' },
+      { title: 'Another title' },
+      { kind: 'feature' as const },
+      { description: 'Something else entirely.' },
+    ])
+      await expect(createRequest(deps, ALICE, { ...one, ...other })).rejects.toThrow(
+        'send it as a new request',
+      )
+    expect(world.issues).toEqual([])
+    expect(await createRequest(deps, ALICE, one)).toMatchObject({
+      repository: 'Paulo/App',
+      number: 100,
+    })
+  })
+
+  it('finds the issue of a lost answer after it was closed, relabelled and renamed', async () => {
+    const { world, deps } = github()
+    const one = request()
+    world.create = 'lose_answer'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
+    Object.assign(world.issues[0], { title: 'Renamed', labels: [], state: 'closed' })
+    world.create = 'ok'
+    later(world)
+    expect(await createRequest(deps, ALICE, one)).toMatchObject({ number: 100 })
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('keeps a claim it cannot reconcile: no App user id, or an issue of the App that lost its marker', async () => {
+    const { world, deps } = github()
+    const one = request()
+    world.create = 'lose_answer'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    later(world)
+    const blind = { ...deps, botUserId: undefined }
+    await expect(createRequest(blind, ALICE, one)).rejects.toThrow('GITHUB_APP_BOT_USER_ID')
+    await expect(settleRequest(blind, ALICE, one.submissionId)).rejects.toThrow(
+      'GITHUB_APP_BOT_USER_ID',
+    )
+    world.issues[0].body = 'edited by hand'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('may be this request')
+    await expect(settleRequest(deps, ALICE, one.submissionId)).rejects.toThrow(
+      'may be this request',
+    )
+    expect(world.issues).toHaveLength(1)
+    expect(await getDb().select().from(businessRequest)).toHaveLength(1)
+  })
+
   it('refuses a repository that is not enabled', async () => {
     const { world, deps } = github()
     await expect(
       createRequest(deps, ALICE, { ...request(), repository: 'paulo/off' }),
     ).rejects.toThrow('not enabled')
     expect(world.issues).toEqual([])
+  })
+})
+
+describe('how long a request is in its column', () => {
+  it('counts from when the request was made on the board when its delivery came late', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    const [r] = await getDb().select().from(businessRequest)
+    const made = new Date(Date.now() - 3 * 86_400_000)
+    await getDb()
+      .update(businessRequest)
+      .set({ createdAt: made })
+      .where(eq(businessRequest.id, r.id))
+    await aTask(100, ['intake'])
+    expect((await cardsOf(ALICE))[0]).toMatchObject({ column: 'queued', since: made.toISOString() })
   })
 })
 
@@ -473,14 +549,62 @@ describe('answering from the board', () => {
       createdAt: new Date(),
     })
     world.comment = 'lose_answer'
+    // The first pass may still be posting: a retry waits for its turn.
+    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('being posted')
+    later(world)
     await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('socket hang up')
     expect(world.comments).toHaveLength(2)
     // The comment the App made before its answer was lost is the one: no second.
     world.comment = 'ok'
+    world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
     expect(await answerRequest(deps, PM, id, q.id, '')).toMatchObject({ commentId: '501' })
     expect(world.comments).toHaveLength(2)
     expect((await getDb().select().from(requestAnswer))[0].commentId).toBe('501')
     expect((await cardsOf(PM))[0].unpostedAnswer).toBeNull()
+  })
+
+  it('posts one comment when a retry comes while the first pass is posting, or two retries come at once', async () => {
+    const { world, deps } = github()
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    let open!: () => void
+    world.commentGate = new Promise((done) => (open = done))
+    const first = answerRequest(deps, PM, id, q.id, 'blue')
+    while ((await getDb().select().from(requestAnswer)).length === 0)
+      await new Promise((done) => setTimeout(done, 10))
+    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('being posted')
+    open()
+    expect(await first).toMatchObject({ commentId: '500' })
+    expect(world.comments).toHaveLength(1)
+
+    const other = await aTask(8, ['intake', 'build', 'waiting'])
+    const next = await aQuestion(other, { origin: 'agent' })
+    world.commentGate = undefined
+    world.comment = 'drop'
+    await answerRequest(deps, PM, other, next.id, 'red')
+    world.comment = 'ok'
+    later(world)
+    const retries = await Promise.allSettled([
+      answerRequest(deps, PM, other, next.id, ''),
+      answerRequest(deps, PM, other, next.id, ''),
+    ])
+    expect(retries.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(world.comments).toHaveLength(2)
+    expect(await jobs()).toEqual(['resume-task', 'resume-task'])
+  })
+
+  it('posts nothing again after a lost answer when it cannot tell its own comments', async () => {
+    const { world, deps } = github()
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    world.comment = 'lose_answer'
+    await answerRequest(deps, PM, id, q.id, 'blue')
+    world.comment = 'ok'
+    later(world)
+    await expect(
+      answerRequest({ ...deps, botUserId: undefined }, PM, id, q.id, ''),
+    ).rejects.toThrow('GITHUB_APP_BOT_USER_ID')
+    expect(world.comments).toHaveLength(1)
   })
 
   it('refuses a question that waited past its snapshot, as poll-answers would fail it', async () => {
@@ -538,6 +662,27 @@ describe('a request that is live', () => {
     expect(of(2)).toMatchObject({ column: 'ready', versions: [], releaseCheck: null })
     expect(of(3)).toMatchObject({ column: 'live', versions: ['v1.3.0'], releaseCheck: null })
     expect(of(4)).toMatchObject({ column: 'ready', versions: [] })
+  })
+
+  it('names only the package a task changed in a multi-package release, and no round of another package', async () => {
+    await getDb().insert(releaseCheckRound).values({
+      repository: 'paulo/app',
+      tag: 'b@2.0.0',
+      sha: 'abc',
+      mode: 'auto',
+      state: 'passed',
+    })
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    await aTask(5, [
+      'intake',
+      merged,
+      { stage: 'released', detail: { tag: 'a@1.0.0, b@2.0.0', versions: ['a@1.0.0'] } },
+    ])
+    expect((await cardsOf(PM))[0]).toMatchObject({
+      column: 'live',
+      versions: ['a@1.0.0'],
+      releaseCheck: null,
+    })
   })
 
   it('gives a PM the journeys of a passed round, without its evidence', async () => {

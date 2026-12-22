@@ -6747,6 +6747,7 @@ describe('release', () => {
       mergeSha: 'merge0002',
       tag: 'v1.3.0',
       url: 'https://github.com/paulo/app/releases/tag/v1.3.0',
+      versions: ['v1.3.0'],
     })
     // Its issue was closed when it was resolved, and no tag carries it.
     expect(seen.closed).not.toContain(8)

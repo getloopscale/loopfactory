@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest'
 
 import type { GithubApi } from '../github/pulls'
 
-import { issueComment, readsIssueFirst, supersededOrTag, type Shipment } from './ship'
+import { shipmentOf } from '../../shared/business-board'
+import {
+  issueComment,
+  readsIssueFirst,
+  supersededOrTag,
+  versionsDetail,
+  versionsFor,
+  type Shipment,
+} from './ship'
 
 const shipment: Shipment = {
   repository: 'o/r',
@@ -59,6 +67,31 @@ describe('issueComment', () => {
   it('names every tag of a release that is not a changesets one', async () => {
     const plain = { ...shipment, tags: [{ tag: 'v1.0.0', url: 'https://x/v' }] }
     expect(await issueComment(api([]), plain, 'm1')).toContain('Available in `v1.0.0`')
+  })
+})
+
+describe('the versions a task records on its release (#1193)', () => {
+  const recorded = async (changed: string[], fails = false, merged: string | null = 'm1') => ({
+    tag: shipment.tags.map((t) => t.tag).join(', '),
+    ...versionsDetail(await versionsFor(api(changed, fails), shipment, merged)),
+  })
+
+  it('records only the package the task changed in a multi-package release', async () => {
+    const detail = await recorded(['packages/a/src/x.ts'])
+    expect(detail.versions).toEqual(['@s/a@1.0.0'])
+    expect(shipmentOf(detail).versions).toEqual(['@s/a@1.0.0'])
+  })
+
+  it('records no version for a change to an unpublished package, or a resolved task', async () => {
+    expect((await recorded(['packages/c/src/x.ts'])).versions).toEqual([])
+    expect((await recorded([], false, null)).versions).toEqual([])
+    expect(shipmentOf(await recorded(['packages/c/src/x.ts'])).versions).toEqual([])
+  })
+
+  it('records nothing it could not read, so no package of the release is claimed', async () => {
+    const detail = await recorded([], true)
+    expect('versions' in detail).toBe(false)
+    expect(shipmentOf(detail).versions).toEqual([])
   })
 })
 

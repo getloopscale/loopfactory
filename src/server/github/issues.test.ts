@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fetchIssue, fetchRepositoryPrivate, listOpenIssues } from './issues'
+import { fetchIssue, fetchRepositoryPrivate, listIssuesSince, listOpenIssues } from './issues'
 import { RateLimited } from './rate-limit'
 
 const answering = (body: unknown) => async () =>
@@ -219,5 +219,54 @@ describe('reading whether a repository is private (#843)', () => {
     const refused = async () => new Response('x', { status: 404 })
     expect(await fetchRepositoryPrivate('o/r', 'tok', refused, noWait)).toBeUndefined()
     expect(await fetchRepositoryPrivate('o/r', 'tok', answering({}), noWait)).toBeUndefined()
+  })
+})
+
+describe('listing every issue updated since a time (#1193)', () => {
+  it('reads open and closed issues of any label, with their author and when they were opened', async () => {
+    const urls: string[] = []
+    const fetch = async (url: string) => {
+      urls.push(url)
+      return new Response(
+        JSON.stringify([
+          {
+            number: 1,
+            title: 'a',
+            body: null,
+            labels: [],
+            state: 'closed',
+            created_at: '2026-12-01T00:00:00Z',
+            user: { id: 7 },
+          },
+          { number: 2, title: 'pr', body: '', labels: [], pull_request: {} },
+        ]),
+        { status: 200 },
+      )
+    }
+    const issues = await listIssuesSince(
+      'o/r',
+      new Date('2026-12-01T00:00:00Z'),
+      't',
+      fetch,
+      async () => {},
+    )
+    expect(urls[0]).toBe(
+      'https://api.github.com/repos/o/r/issues?state=all&since=2026-12-01T00%3A00%3A00.000Z&per_page=100',
+    )
+    expect(issues).toEqual([
+      expect.objectContaining({
+        number: 1,
+        state: 'closed',
+        authorId: 7,
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+      }),
+    ])
+  })
+
+  it('throws when GitHub refuses, so a missing issue is never taken for none', async () => {
+    const refused = async () => new Response('x', { status: 403 })
+    await expect(listIssuesSince('o/r', new Date(), 't', refused, async () => {})).rejects.toThrow(
+      'GitHub answered 403',
+    )
   })
 })

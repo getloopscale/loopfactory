@@ -95,7 +95,9 @@ const at2 = (stage: 'released' | 'waiting', facts: { shipped: boolean; answered:
 describe('what a release shipped', () => {
   it('is shipped only without an error, an unpublished mark or a publication still on its way', () => {
     expect(shipmentOf({ tag: 'v1.2.0', url: 'u' })).toEqual({ shipped: true, versions: ['v1.2.0'] })
-    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0' }).versions).toEqual(['a@1.0.0', 'b@2.0.0'])
+    expect(
+      shipmentOf({ tag: 'a@1.0.0, b@2.0.0', versions: ['a@1.0.0', 'b@2.0.0'] }).versions,
+    ).toEqual(['a@1.0.0', 'b@2.0.0'])
     expect(shipmentOf({ releaseError: 'the workflow failed' }).shipped).toBe(false)
     expect(shipmentOf({ tag: 'v1', published: false, releaseError: 'x' })).toEqual({
       shipped: false,
@@ -154,6 +156,37 @@ describe('how long a card is in its column', () => {
     expect(columnSince(shipped, 'live', 'x')).toBe('2026-12-04T00:00:00Z')
   })
 
+  it('counts a task a person resolved as Ready from the resolution, and keeps it there through a release that did not ship', () => {
+    const resolved = [
+      ...events,
+      e('failed', '01T03:00:00', { error: 'x' }),
+      e('done', '02T00:00:00', { decision: 'resolve', note: 'already fixed' }),
+    ]
+    expect(columnSince(resolved, 'ready', 'x')).toBe('2026-12-02T00:00:00Z')
+    const caughtUp = [...resolved, e('released', '03T00:00:00', { mergeSha: 'abc' })]
+    expect(columnSince(caughtUp, 'ready', 'x')).toBe('2026-12-02T00:00:00Z')
+  })
+
+  it('counts a request from when it was made on the board when its delivery came late', () => {
+    const late = [e('intake', '05T00:00:00')]
+    expect(
+      columnSince(late, 'queued', '2026-12-05T00:00:00Z', undefined, '2026-12-01T00:00:00Z'),
+    ).toBe('2026-12-01T00:00:00Z')
+    expect(
+      columnSince([], 'queued', '2026-12-05T00:00:00Z', undefined, '2026-12-01T00:00:00Z'),
+    ).toBe('2026-12-01T00:00:00Z')
+    // Once the task moved on, the new column starts at its own event.
+    expect(
+      columnSince(
+        [...late, e('plan', '05T01:00:00')],
+        'being_built',
+        'x',
+        undefined,
+        '2026-12-01T00:00:00Z',
+      ),
+    ).toBe('2026-12-05T01:00:00Z')
+  })
+
   it('counts a failure as queued only when the factory ran it again by itself', () => {
     const quota = [
       ...events,
@@ -197,6 +230,23 @@ describe('how long a card is in its column', () => {
     expect(stalled('needs_answer', since, t + STALLED_MS)).toBe(true)
     expect(stalled('with_engineering', since, t + STALLED_MS)).toBe(true)
     expect(stalled('being_built', since, t + 10 * STALLED_MS)).toBe(false)
+  })
+})
+
+describe('the versions that hold a task', () => {
+  it('names only the versions the release recorded for the task, not every package it published', () => {
+    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0', versions: ['a@1.0.0'] })).toEqual({
+      shipped: true,
+      versions: ['a@1.0.0'],
+    })
+    // The task changed no published package: it is live, in no version.
+    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0', versions: [] })).toEqual({
+      shipped: true,
+      versions: [],
+    })
+    // An older record of a multi-package release cannot say which package holds the task.
+    expect(shipmentOf({ tag: 'a@1.0.0, b@2.0.0' })).toEqual({ shipped: true, versions: [] })
+    expect(shipmentOf({ tag: 'v1.4.0' })).toEqual({ shipped: true, versions: ['v1.4.0'] })
   })
 })
 

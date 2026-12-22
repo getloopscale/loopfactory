@@ -1762,6 +1762,8 @@ export const businessRequest = pgTable(
     personId: integer('person_id'),
     kind: text('kind').notNull(),
     title: text('title').notNull(),
+    /** What the submission asks (`requestDigest`): a retry of the same submission must ask the same. */
+    digest: text('digest').notNull(),
     url: text('url'),
     /** When the issue was last asked of GitHub for this submission. */
     claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1787,6 +1789,8 @@ export const requestAnswer = pgTable(
       .notNull()
       .references(() => question.id),
     commentId: text('comment_id'),
+    /** When a pass started to post the comment: one pass at a time posts it (`publishAnswer`). */
+    postingAt: timestamp('posting_at', { withTimezone: true }),
     actor: text('actor').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },

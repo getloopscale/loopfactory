@@ -66,14 +66,25 @@ export function shipmentOf(detail: Record<string, unknown> | null | undefined): 
 } {
   const failed =
     !detail || !!detail.releaseError || detail.published === false || !!detail.publishing
-  const versions =
-    !failed && typeof detail.tag === 'string'
-      ? detail.tag
-          .split(',')
-          .map((tag) => tag.trim())
-          .filter((tag) => tag !== '')
-      : []
-  return { shipped: versions.length > 0, versions }
+  if (failed || typeof detail.tag !== 'string') return { shipped: false, versions: [] }
+  const all = detail.tag
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag !== '')
+  if (all.length === 0) return { shipped: false, versions: [] }
+  // The versions that hold this task's change, as the release recorded them for it (`versionsFor` in `ship.ts`).
+  if (Array.isArray(detail.versions))
+    return {
+      shipped: true,
+      versions: detail.versions.filter(
+        (v): v is string => typeof v === 'string' && all.includes(v),
+      ),
+    }
+  // An older record names only what the whole release published: one version is the task's, several published
+  // packages may not all hold it, so none is named.
+  if (all.length === 1 || !all.every((tag) => /.@\d/.test(tag)))
+    return { shipped: true, versions: all }
+  return { shipped: true, versions: [] }
 }
 
 /**
@@ -99,14 +110,16 @@ export type ColumnEvent = { stage: Stage; at: string; detail: Record<string, unk
 /**
  * The column a past stage event put the task in, from its stage, what it recorded and the event that followed it,
  * the same facts `businessColumn` reads for the card: a `done` that integrated (`mergedSha`) or found the work already
- * done (`unchanged`) is ready, one waiting for its merge is still being built; a failure the factory did run again by
+ * done (`unchanged`), or a person resolved (`decision: 'resolve'`), is ready, one waiting for its merge is still being built; a failure the factory did run again by
  * itself (the next event is an automatic intake) was queued, any other waited for a person; a `released` that did not
  * ship in a named version waits for a release. The last event, whose next is not known yet, is the card's to decide.
  */
 export function eventColumn(event: ColumnEvent, next?: ColumnEvent): BusinessColumn {
   switch (event.stage) {
     case 'done':
-      return typeof event.detail?.mergedSha === 'string' || event.detail?.unchanged === true
+      return typeof event.detail?.mergedSha === 'string' ||
+        event.detail?.unchanged === true ||
+        event.detail?.decision === 'resolve'
         ? 'ready'
         : 'being_built'
     case 'failed':
@@ -129,24 +142,29 @@ export const STALLED_MS = 2 * 24 * 60 * 60 * 1000
  * in that column (`eventColumn`), so a move from build to review keeps the time and a return to the column starts it
  * again. A last failure is in the card's column, which knows whether it runs again by itself. A column no event gives
  * (a waiting task whose answer is stored is queued) counts from `latest` when given (the answer's time), else from the
- * last event. With no event, `fallback` (when the task was created).
+ * last event. With no event, `fallback` (when the task was created). `opened`, when the request was made on the board
+ * before its issue reached the factory, is where a column the task has been in since its first event starts: a
+ * delivery that came late does not make the request younger.
  */
 export function columnSince(
   events: readonly ColumnEvent[],
   column: BusinessColumn,
   fallback: string,
   latest?: string,
+  opened?: string,
 ): string {
+  const earliest = (a: string, b?: string) =>
+    b !== undefined && Date.parse(b) < Date.parse(a) ? b : a
   const last = events.at(-1)
-  if (!last) return latest ?? fallback
+  if (!last) return latest ?? earliest(fallback, opened)
   const columnAt = (i: number) =>
     i === events.length - 1 && events[i].stage === 'failed'
       ? column
       : eventColumn(events[i], events[i + 1])
   if (columnAt(events.length - 1) !== column) return latest ?? last.at
-  let since = last.at
-  for (let i = events.length - 1; i >= 0 && columnAt(i) === column; i--) since = events[i].at
-  return since
+  let i = events.length - 1
+  while (i > 0 && columnAt(i - 1) === column) i--
+  return i === 0 ? earliest(events[0].at, opened) : events[i].at
 }
 
 /** Whether a card has waited on a person for two days or more. */

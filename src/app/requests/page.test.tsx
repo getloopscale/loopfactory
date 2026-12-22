@@ -339,4 +339,29 @@ describe('the business board', () => {
       (second.body as { submissionId: string }).submissionId,
     )
   })
+
+  it('sends a new submission id once what a sent form asks was changed', async () => {
+    const calls = serve(
+      {},
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    const title = screen.getByRole('textbox', { name: en.requests.form.titleField })
+    fireEvent.change(title, { target: { value: 'Export' } })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'It breaks.' },
+    })
+    const create = screen.getByRole('button', { name: en.requests.form.create })
+    fireEvent.click(create)
+    expect(await screen.findByText('GitHub answered 502')).toBeDefined()
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.change(title, { target: { value: 'Export to PDF' } })
+    fireEvent.click(create)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((first.body as { submissionId: string }).submissionId).not.toBe(
+      (second.body as { submissionId: string }).submissionId,
+    )
+  })
 })

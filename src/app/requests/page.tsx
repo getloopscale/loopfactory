@@ -449,8 +449,15 @@ export function NewRequest({
   const { t } = useCopy()
   const [repository, setRepository] = useState(repositories[0] ?? '')
   const [kind, setKind] = useState<RequestKind>('bug')
-  // One id for this form, sent with every try: a retry or a second click never opens a second issue.
-  const [submissionId] = useState(() => crypto.randomUUID())
+  // One id for what this form asks, sent with every try: a retry or a second click never opens a second issue. Once it
+  // was sent, a change to what it asks is a new request with an id of its own; the server refuses the old id for it.
+  const [submission, setSubmission] = useState(() => ({ id: crypto.randomUUID(), sent: false }))
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      if (submission.sent) setSubmission({ id: crypto.randomUUID(), sent: false })
+      set(value)
+    }
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -472,7 +479,7 @@ export function NewRequest({
         <select
           aria-label={f.repository}
           value={repository}
-          onChange={(e) => setRepository(e.target.value)}
+          onChange={(e) => edit(setRepository)(e.target.value)}
           className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
         >
           {repositories.map((r) => (
@@ -485,7 +492,7 @@ export function NewRequest({
         <select
           aria-label={f.kind}
           value={kind}
-          onChange={(e) => setKind(e.target.value as RequestKind)}
+          onChange={(e) => edit(setKind)(e.target.value as RequestKind)}
           className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
         >
           {REQUEST_KINDS.map((k) => (
@@ -497,7 +504,11 @@ export function NewRequest({
       </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.titleField}</span>
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 w-full" />
+        <Input
+          value={title}
+          onChange={(e) => edit(setTitle)(e.target.value)}
+          className="mt-1 w-full"
+        />
       </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.description}</span>
@@ -505,7 +516,7 @@ export function NewRequest({
           aria-label={f.description}
           aria-describedby="request-hint"
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => edit(setDescription)(e.target.value)}
           rows={kind === 'feature' ? 8 : 3}
           className="mt-1 w-full"
         />
@@ -519,8 +530,8 @@ export function NewRequest({
         repository={repository}
         context={`a request of kind ${kind}`}
         onUse={(p) => {
-          if (p.title) setTitle(p.title)
-          setDescription(p.text)
+          if (p.title) edit(setTitle)(p.title)
+          edit(setDescription)(p.text)
         }}
       />
       {message ? (
@@ -534,8 +545,9 @@ export function NewRequest({
         onClick={() => {
           setBusy(true)
           setMessage(undefined)
+          setSubmission({ ...submission, sent: true })
           post<{ number: number }>('/api/requests', {
-            submissionId,
+            submissionId: submission.id,
             repository,
             kind,
             title,

@@ -6,6 +6,7 @@ CREATE TABLE "business_request" (
 	"person_id" integer,
 	"kind" text NOT NULL,
 	"title" text NOT NULL,
+	"digest" text NOT NULL,
 	"url" text,
 	"claimed_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -15,6 +16,7 @@ CREATE TABLE "request_answer" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"question_id" integer NOT NULL,
 	"comment_id" text,
+	"posting_at" timestamp with time zone,
 	"actor" text NOT NULL,
 	"at" timestamp with time zone DEFAULT now() NOT NULL
 );

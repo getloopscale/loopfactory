@@ -16,7 +16,7 @@ import { appBotUserId } from '../factory/issue-trust'
 import { SNAPSHOT_TTL_MS } from '../factory/vercel-sandbox'
 import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import { createGithubApp } from '../github/app'
-import { fetchIssue, listOpenIssues } from '../github/issues'
+import { fetchIssue, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
 
@@ -167,7 +167,7 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
     api: createGithubApi(),
     readLabels: async (repo, issueNumber, token) =>
       (await fetchIssue(repo, issueNumber, token)).labels,
-    listOpenIssues: (repo, label, token) => listOpenIssues(repo, label, token),
+    listIssuesSince: (repo, since, token) => listIssuesSince(repo, since, token),
     botUserId: appBotUserId(env),
     inTransaction: inTransactionForAnswer,
     answerTtlMs: SNAPSHOT_TTL_MS,
