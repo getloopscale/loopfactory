@@ -192,6 +192,24 @@ export function restoreCheck(c: BackupConfig = configFromEnv()) {
   }
 }
 
+/**
+ * Puts the factory's database back as `path` holds it (#1188): a self-deploy whose migrations ran and whose release
+ * did not come up restores the dump it made just before them. The database is dropped and created again, so a
+ * table a migration added does not survive next to the restored ones; its connections are ended (`with (force)`),
+ * which is why the caller stops the server and the workers first. Only a dump named like the ones `backup` makes,
+ * inside `dir`, is restored.
+ */
+export function restoreDatabase(c: BackupConfig, path: string) {
+  const name = path.split('/').at(-1) ?? ''
+  if (!NAME.test(name) || join(c.dir, name) !== path)
+    throw new Error(`${path} is not a dump of ${c.dir}`)
+  if (!existsSync(path)) throw new Error(`${path} does not exist`)
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.db)) throw new Error(`${c.db} is not a database name`)
+  sql(c, 'postgres', `drop database if exists ${c.db} with (force)`)
+  sql(c, 'postgres', `create database ${c.db}`)
+  restoreFrom(c, path, ['-U', c.user, '-d', c.db, '--no-owner'], 'pg_restore failed')
+}
+
 const isEntryPoint = (url: string, argv1: string | undefined) =>
   argv1 !== undefined && fileURLToPath(url) === realpathSync(argv1)
 

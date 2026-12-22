@@ -1,12 +1,20 @@
 import { useRef, useState } from 'react'
 import { Button } from '@getloopscale/ui'
-import { CircleDollarSign, KeyRound, Settings2, Stethoscope, TriangleAlert } from 'lucide-react'
+import {
+  CircleDollarSign,
+  KeyRound,
+  Rocket,
+  Settings2,
+  Stethoscope,
+  TriangleAlert,
+} from 'lucide-react'
 import { Link } from 'react-router'
 
 import type {
   AssistProviderRefusal,
   FindingView,
   HealthReport,
+  SelfDeployView,
   SetupReport,
 } from '../../shared/panel'
 import { AgentIcon } from '../components/floor/AgentIcon'
@@ -22,6 +30,7 @@ import {
   Stats,
   Surface,
   TABLE,
+  type Tone,
   Workbench,
 } from '../components/ui/Surface'
 import { post } from '../lib/api'
@@ -185,6 +194,48 @@ function SetupMissingRow() {
   )
 }
 
+const TONE: Record<SelfDeployView['outcome'], Tone> = {
+  held: 'neutral',
+  trial: 'neutral',
+  started: 'info',
+  deployed: 'success',
+  rolled_back: 'destructive',
+  failed: 'destructive',
+}
+
+const shortSha = (sha: string | null, unknown: string) => (sha ? sha.slice(0, 12) : unknown)
+
+/** One decision or attempt of moving production to a release (#1188): what held it, or how the deploy ended. */
+function SelfDeployRow({ row }: { row: SelfDeployView }) {
+  const { t } = useCopy()
+  const d = t.health.selfDeploy
+  const attempt = row.outcome !== 'held' && row.outcome !== 'trial'
+  return (
+    <Row
+      lead={<RowIcon icon={Rocket} tone={TONE[row.outcome]} />}
+      title={`${row.tag ?? d.noRelease} · ${d.outcome[row.outcome]}`}
+      meta={
+        <>
+          {row.mode}
+          {' · '}
+          {ago(row.at, Date.now(), t.time)}
+          {attempt ? (
+            <>
+              {' · '}
+              {d.commits(
+                shortSha(row.beforeSha, d.unknown),
+                shortSha(row.sha, d.unknown),
+                shortSha(row.afterSha, d.unknown),
+              )}
+            </>
+          ) : null}
+        </>
+      }
+      detail={row.reason}
+    />
+  )
+}
+
 /** Some runs reported a cost and some did not. */
 const partlyReported = (g: { reportedRuns: number; runs: number }) =>
   g.reportedRuns !== 0 && g.reportedRuns < g.runs
@@ -301,6 +352,17 @@ export default function HealthPage() {
           </Pane>
 
           <Pane>
+            <Surface title={h.selfDeploy.title} icon={Rocket} count={data.selfDeploy.length}>
+              {data.selfDeploy.length === 0 ? (
+                <Quiet>{h.selfDeploy.none}</Quiet>
+              ) : (
+                <Rows>
+                  {data.selfDeploy.map((row) => (
+                    <SelfDeployRow key={row.id} row={row} />
+                  ))}
+                </Rows>
+              )}
+            </Surface>
             <MetricsSection />
           </Pane>
         </>

@@ -153,5 +153,24 @@ describe('the newest decision', () => {
         createdAt: at,
       }).summary,
     ).toBe('verbosity · builder · error')
+    expect(
+      DECISION_OF.self_deploy({
+        tag: 'v1.4.0',
+        mode: 'trial',
+        outcome: 'held',
+        reason: 'its dogfood round found problems',
+        createdAt: at,
+      }),
+    ).toMatchObject({
+      summary: 'held · trial · v1.4.0',
+      reason: 'its dogfood round found problems',
+    })
+  })
+
+  it('lists the self-deploy cron with its mode, trial by default (#1188)', () => {
+    expect(view({})['self-deploy']).toMatchObject({
+      schedule: '*/10 * * * *',
+      modes: [{ variable: 'FACTORY_SELF_DEPLOY_MODE', value: 'trial', source: 'default' }],
+    })
   })
 })

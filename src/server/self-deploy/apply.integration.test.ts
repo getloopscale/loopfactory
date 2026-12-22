@@ -1,0 +1,124 @@
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { getStorageManager } from 'loopzero/server/storage'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { getDb, getPool, readDatabaseUrl } from '../db'
+import { storageFromUrl } from '../db/config'
+import { delivery, dogfoodRound, ingress, selfDeploy, task } from '../db/schema'
+import { health } from '../panel/queries'
+
+import { selfDeployPass } from './apply'
+import { selfDeployFacts, selfDeployStore, type Git } from './facts'
+
+const REPO = 'o/factory'
+const SERVED = 'a'.repeat(40)
+const V1 = 'b'.repeat(40)
+const V2 = 'c'.repeat(40)
+
+beforeAll(async () => {
+  getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
+  await migrate(getDb(), { migrationsFolder: 'drizzle' })
+})
+beforeEach(async () => {
+  await getPool().query(
+    `truncate table self_deploy, delivery, dogfood_round, agent_run, task, ingress restart identity cascade`,
+  )
+})
+afterAll(() => getStorageManager().dispose())
+
+async function seedTask(n: number, stage: (typeof task.$inferInsert)['stage'] = 'done') {
+  const db = getDb()
+  const [i] = await db
+    .insert(ingress)
+    .values({
+      deliveryId: `self-deploy-${n}`,
+      event: 'issues',
+      payload: {},
+      outcome: 'task_created',
+      code: 'issue_labeled',
+      reason: 'r',
+    })
+    .returning({ id: ingress.id })
+  const [t] = await db
+    .insert(task)
+    .values({ ingressId: i!.id, repository: REPO, issueNumber: n, issueTitle: 'x', stage })
+    .returning({ id: task.id })
+  return t!.id
+}
+
+async function release(taskId: number, tag: string, sha: string, at: Date) {
+  await getDb()
+    .insert(delivery)
+    .values({ taskId, kind: 'release', tag, sha, url: `u/${tag}`, actor: 'factory', at })
+}
+
+const ancestorGit: Git = async () => ({ code: 0, stdout: '' })
+const readFacts = () =>
+  selfDeployFacts(getDb(), REPO, { served: SERVED, git: ancestorGit, remote: 'origin' })
+
+describe('self-deploy on Postgres (#1188)', () => {
+  it('reads the releases newest first with their rounds, the busy tasks and the attempts', async () => {
+    const done = await seedTask(1)
+    await seedTask(2, 'review')
+    await release(done, 'v1', V1, new Date('2026-12-20T10:00:00Z'))
+    await release(done, 'v2', V2, new Date('2026-12-21T10:00:00Z'))
+    await getDb()
+      .insert(dogfoodRound)
+      .values([
+        { repository: REPO, tag: 'v1', sha: V1, mode: 'auto', state: 'passed' },
+        { repository: REPO, tag: 'v2', sha: V2, mode: 'auto', state: 'found' },
+      ])
+    const facts = await readFacts()
+    expect(facts.releases).toEqual([
+      { tag: 'v2', sha: V2, round: 'found' },
+      { tag: 'v1', sha: V1, round: 'passed' },
+    ])
+    expect(facts.servedIsAncestorOf).toEqual({ [V1]: true })
+    expect(facts.busy).toEqual([{ taskId: expect.any(Number), stage: 'review' }])
+    expect(facts.attempted).toEqual({})
+    expect(facts.inFlight).toBeNull()
+  })
+
+  it('in trial records a passed release once and launches nothing; the health page lists it', async () => {
+    const done = await seedTask(1)
+    await release(done, 'v1', V1, new Date('2026-12-20T10:00:00Z'))
+    await getDb()
+      .insert(dogfoodRound)
+      .values({ repository: REPO, tag: 'v1', sha: V1, mode: 'auto', state: 'passed' })
+    const launched: unknown[] = []
+    const deps = {
+      store: selfDeployStore(getDb()),
+      readFacts,
+      readResult: () => undefined,
+      launch: async (plan: unknown) => {
+        launched.push(plan)
+      },
+      planFor: () => {
+        throw new Error('trial plans nothing')
+      },
+    }
+    await selfDeployPass('trial', deps)
+    await selfDeployPass('trial', deps)
+    expect(launched).toEqual([])
+    const rows = await getDb().select().from(selfDeploy)
+    expect(rows).toEqual([
+      expect.objectContaining({ tag: 'v1', sha: V1, beforeSha: SERVED, outcome: 'trial' }),
+    ])
+    expect((await health(getDb())).selfDeploy).toEqual([
+      expect.objectContaining({ tag: 'v1', outcome: 'trial', mode: 'trial', beforeSha: SERVED }),
+    ])
+  })
+
+  it('keeps one attempt per tag and ends it with the result of its unit', async () => {
+    const store = selfDeployStore(getDb())
+    const row = { tag: 'v1', sha: V1, beforeSha: SERVED, mode: 'auto' as const, code: null }
+    const id = await store.insert({ ...row, outcome: 'started', reason: 'go' })
+    expect(id).toBeDefined()
+    expect(await store.insert({ ...row, outcome: 'started', reason: 'again' })).toBeUndefined()
+    expect((await readFacts()).inFlight).toEqual({ tag: 'v1' })
+    await store.end(id!, { outcome: 'rolled_back', after: SERVED, reason: 'health' }, new Date())
+    expect(await store.started()).toEqual([])
+    expect((await readFacts()).attempted).toEqual({ v1: 'rolled_back' })
+    expect(await store.insert({ ...row, outcome: 'started', reason: 'third' })).toBeUndefined()
+  })
+})

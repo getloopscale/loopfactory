@@ -971,6 +971,7 @@ const report = (over: Partial<HealthReport> = {}): HealthReport => ({
   },
   findings: [],
   assistProviders: [],
+  selfDeploy: [],
   ...over,
 })
 
@@ -1489,6 +1490,68 @@ describe('health', () => {
     expect(screen.getByText(/OpenRouter refuses the key itself \(HTTP 401\)/)).toBeDefined()
     expect(screen.getByText('Refused: scorer-efficiency, readiness-judge.')).toBeDefined()
     expect(screen.getByText(/Anthropic refuses the panel's assistants/)).toBeDefined()
+  })
+
+  it('lists the production deploys with why each was held and how each attempt ended (#1188)', async () => {
+    serve({
+      'GET /api/panel/health': report({
+        selfDeploy: [
+          {
+            id: 3,
+            tag: 'v1.5.0',
+            mode: 'auto',
+            outcome: 'held',
+            reason: 'v1.5.0 is not deployed: its dogfood round found problems',
+            beforeSha: 'a'.repeat(40),
+            sha: 'b'.repeat(40),
+            afterSha: null,
+            at: '2026-12-22T10:00:00Z',
+            endedAt: null,
+          },
+          {
+            id: 2,
+            tag: 'v1.4.0',
+            mode: 'auto',
+            outcome: 'rolled_back',
+            reason: 'production did not serve v1.4.0 in time',
+            beforeSha: 'c'.repeat(40),
+            sha: 'a'.repeat(40),
+            afterSha: 'c'.repeat(40),
+            at: '2026-12-21T10:00:00Z',
+            endedAt: '2026-12-21T10:20:00Z',
+          },
+        ],
+      }),
+      'GET /api/panel/setup': setupReady,
+    })
+    render(
+      <MemoryRouter>
+        <HealthPage />
+      </MemoryRouter>,
+    )
+    const d = en.health.selfDeploy
+    await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
+    expect(screen.getByText(`v1.5.0 · ${d.outcome.held}`)).toBeDefined()
+    expect(screen.getByText(/its dogfood round found problems/)).toBeDefined()
+    expect(screen.getByText(`v1.4.0 · ${d.outcome.rolled_back}`)).toBeDefined()
+    expect(screen.getByText('production did not serve v1.4.0 in time')).toBeDefined()
+    expect(
+      screen.getByText(
+        new RegExp(
+          d.commits('c'.repeat(12), 'a'.repeat(12), 'c'.repeat(12)).replace(/[.]/g, '\\.'),
+        ),
+      ),
+    ).toBeDefined()
+  })
+
+  it('says when production has no deploy decision yet', async () => {
+    serve({ 'GET /api/panel/health': report(), 'GET /api/panel/setup': setupReady })
+    render(
+      <MemoryRouter>
+        <HealthPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText(en.health.selfDeploy.none)).toBeDefined())
   })
 
   it('shows a stalled queue with what holds it, and no action, since it resolves once its runs start', async () => {

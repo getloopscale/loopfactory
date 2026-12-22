@@ -41,7 +41,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `dogfood`, `conversation-recover`, `push-attention`, `self-improve`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `dogfood`, `conversation-recover`, `push-attention`, `self-improve`, `self-deploy`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -432,6 +432,21 @@ reads that file, not a convention.
   redacted; an image cannot be, so a screenshot is served only to the owner (`/api/panel/dogfood/shots/<id>`) and
   never goes into an issue. The Dogfooding page is a board of the round under Operations, and a card opens the
   details of its item with every piece of evidence.
+- **Production follows a release only once its dogfood round passed.** The `self-deploy` cron
+  (`FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes. `self-deploy/facts.ts` reads the
+  releases of the factory's own repository with their rounds, the commit the server serves (`buildCommit`), whether git
+  in the checkout finds it an ancestor of the newest passed release, the attempts and the tasks in `BUSY_STAGES`, and
+  decides nothing; `decide.ts` is pure; `apply.ts` is the only module with side effects. Only the newest release whose
+  round ended `passed` counts, never one older than what production serves or whose order git cannot tell, never twice,
+  and never while a task is in `sandbox`, `build`, `push`, `verify`, `review` or `pr`. In `auto` `apply.ts` records a
+  `started` row and starts `systemd-run --user --unit=aifactory-self-deploy-<tag>` on `self-deploy/run-deploy.ts`, since
+  the deploy restarts the process that decided it: `deploy.ts` fetches the tag, refuses one that moved off the tested
+  commit, checks it out detached, installs, builds, backs up, migrates, restarts `aifactory.service` and the workers
+  and waits `HEALTH_WAIT_MS` for `/api/health` on 127.0.0.1:3000 to serve the commit. Anything that fails after the
+  checkout moved goes back to the commit served before (checkout, install, build, the backup restored by
+  `restoreDatabase` only when a migration ran, restart). The unit writes its result to a file outside the checkout and
+  the database, and the next pass records it. Every decision is a `self_deploy` row (a hold or a `trial` only when its
+  reason's `code` changes), listed on the health page. `deployStaging` keeps refusing production units.
 - **A fix for a test that fails the repository's tasks goes ahead of them.** When one test fails on two tasks of a
   repository within six hours and a queued task's issue names it, `queue_blocked` decides `prioritise`:
   `queue-facts.ts` reads, `queue-order.ts` decides, and `queue-apply.ts` moves only that task's pending

@@ -18,6 +18,7 @@ import {
 import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../shared/code'
 import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../dogfood/decide'
+import { SELF_DEPLOY_OUTCOMES } from '../self-deploy/decide'
 
 /** Raw bytes: a file a check wrote. */
 const bytea = customType<{ data: Buffer }>({
@@ -1698,4 +1699,39 @@ export const improvementProposal = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('improvement_proposal_scorer_role').on(t.scorer, t.role, t.id)],
+)
+
+/**
+ * One decision or attempt of the `self-deploy` cron (#1188): production moving to a release whose dogfood round
+ * passed. A `held` or `trial` row deploys nothing and is recorded only when the reason's `code` changes; `started`
+ * is an attempt whose transient unit has not reported, ended as `deployed`, `rolled_back` or `failed`. A tag has
+ * at most one attempt, and at most one attempt is in flight.
+ */
+export const selfDeploy = pgTable(
+  'self_deploy',
+  {
+    id: serial('id').primaryKey(),
+    /** The release, null when there is none. */
+    tag: text('tag'),
+    /** The commit of the tag that its round tested. */
+    sha: text('sha'),
+    /** The commit production served when the row was recorded, and the one it was left on. */
+    beforeSha: text('before_sha'),
+    afterSha: text('after_sha'),
+    mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
+    outcome: text('outcome', { enum: SELF_DEPLOY_OUTCOMES }).notNull(),
+    /** Why a `held` row deploys nothing, as one word of `HOLD_CODES`. */
+    code: text('code'),
+    reason: text('reason').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('self_deploy_one_started')
+      .on(t.outcome)
+      .where(sql`${t.outcome} = 'started'`),
+    uniqueIndex('self_deploy_one_attempt_per_tag')
+      .on(t.tag)
+      .where(sql`${t.outcome} in ('started', 'deployed', 'rolled_back', 'failed')`),
+  ],
 )

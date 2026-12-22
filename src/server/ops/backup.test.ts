@@ -22,6 +22,7 @@ import {
   latest,
   prune,
   restoreCheck,
+  restoreDatabase,
   verifyDump,
 } from './backup'
 
@@ -189,6 +190,36 @@ exit 0
     expect(readFileSync(process.env.SQL_LOG!, 'utf8').trim().split('\n').at(-1)).toMatch(
       /drop database if exists factory_restore_check/,
     )
+  })
+
+  it('restores the factory database itself from a dump of the backups, dropped and created again (#1188)', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    writeFileSync(process.env.SQL_LOG!, '')
+    restoreDatabase(c, made)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8').trim().split('\n')).toEqual([
+      expect.stringMatching(/-d postgres .*drop database if exists factory with \(force\)/),
+      expect.stringMatching(/-d postgres .*create database factory$/),
+    ])
+  })
+
+  it('fails the restore with what pg_restore said', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    process.env.RESTORE_FAILS = '1'
+    expect(() => restoreDatabase(c, made)).toThrow(/pg_restore failed: .*relation exists/)
+  })
+
+  it('restores only a dump of the backups, and drops nothing for another file', () => {
+    dump(2048)
+    writeFileSync(process.env.SQL_LOG!, '')
+    expect(() => restoreDatabase(c, path)).toThrow(/is not a dump of/)
+    expect(() => restoreDatabase(c, join(c.dir, 'factory-20261129-033000.dump'))).toThrow(
+      /does not exist/,
+    )
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
   })
 })
 

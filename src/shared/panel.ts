@@ -402,6 +402,26 @@ export type HealthReport = {
    * empty while they answer.
    */
   assistProviders: AssistProviderRefusal[]
+  /** The `self-deploy` cron's decisions and attempts, newest first (#1188). */
+  selfDeploy: SelfDeployView[]
+}
+
+export type SelfDeployOutcomeView =
+  'held' | 'trial' | 'started' | 'deployed' | 'rolled_back' | 'failed'
+
+/** One decision or attempt of moving production to a release: what it held for, or how the deploy ended. */
+export type SelfDeployView = {
+  id: number
+  tag: string | null
+  mode: 'trial' | 'auto'
+  outcome: SelfDeployOutcomeView
+  reason: string
+  /** The commit production served, the release's, and the one it was left on. */
+  beforeSha: string | null
+  sha: string | null
+  afterSha: string | null
+  at: string
+  endedAt: string | null
 }
 
 /** Why a provider refused: the account has no credit, or the key itself is refused (HTTP 401). */

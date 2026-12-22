@@ -15,6 +15,7 @@ import {
   repository,
   schedulerDecision,
   scorerVerdict,
+  selfDeploy,
   setting,
   task,
 } from '../db/schema'
@@ -29,7 +30,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await getPool().query(
     `truncate table coordinator_action, scheduler_decision, improver_decision, knowledge_curation,
-       dogfood_finding, dogfood_journey, dogfood_round, scorer_verdict, agent_run, task, ingress, repository
+       dogfood_finding, dogfood_journey, dogfood_round, scorer_verdict, self_deploy, agent_run, task, ingress, repository
        restart identity cascade`,
   )
   await getDb().delete(setting).where(eq(setting.key, SETTINGS_KEY))
@@ -82,6 +83,7 @@ describe('readAutomationFacts (#1099)', () => {
         knowledge_curation: null,
         dogfood_round: null,
         scorer_verdict: null,
+        self_deploy: null,
       },
     })
   })
@@ -233,6 +235,17 @@ describe('readAutomationFacts (#1099)', () => {
         createdAt: OLDEST,
       },
     ])
+    await db.insert(selfDeploy).values({
+      tag: 'v3',
+      mode: 'auto',
+      outcome: 'deployed',
+      reason: 'older',
+      createdAt: OLDER,
+    })
+    await db.insert(selfDeploy).values([
+      { tag: 'v4', mode: 'trial', outcome: 'held', reason: 'newer', createdAt: NEWER },
+      { tag: 'v2', mode: 'auto', outcome: 'failed', reason: 'oldest', createdAt: OLDEST },
+    ])
 
     const { latest } = await readAutomationFacts(db)
 
@@ -266,6 +279,7 @@ describe('readAutomationFacts (#1099)', () => {
         at,
         summary: 'efficiency · builder · efficient',
       },
+      self_deploy: { table: 'self_deploy', at, summary: 'held · trial · v4', reason: 'newer' },
     })
   })
 

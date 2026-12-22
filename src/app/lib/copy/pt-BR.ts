@@ -1414,6 +1414,22 @@ export const ptBR: Copy = {
       partlyReported: (reported: number, runs: number) => `(${reported} de ${runs} informados)`,
       none: 'Nenhum agente rodou ainda.',
     },
+    selfDeploy: {
+      title: 'Deploys de produção',
+      none: 'A fábrica ainda não decidiu nada sobre a produção.',
+      outcome: {
+        held: 'Retido',
+        trial: 'Teste, não implantado',
+        started: 'Implantando',
+        deployed: 'Implantado',
+        rolled_back: 'Revertido',
+        failed: 'Falhou',
+      },
+      noRelease: 'Nenhuma versão',
+      commits: (before: string, target: string, after: string) =>
+        `de ${before} para ${target}, deixado em ${after}`,
+      unknown: 'desconhecido',
+    },
   },
   watch: {
     title: 'Branch padrão depois da versão final',
@@ -2185,6 +2201,8 @@ export const ptBR: Copy = {
         'Agrupa as notas de conhecimento que dizem a mesma coisa, para juntá-las ou propô-las como regras.',
       dogfood:
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
+      'self-deploy':
+        'Leva a produção para a versão mais nova cuja rodada de dogfooding em staging passou, e a reverte quando ela não sobe.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
       'watch-promotions':

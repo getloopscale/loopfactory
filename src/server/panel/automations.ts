@@ -15,6 +15,7 @@ import {
   repository,
   schedulerDecision,
   scorerVerdict,
+  selfDeploy,
 } from '../db/schema'
 import { readSaved } from '../scoring/settings-store'
 
@@ -26,6 +27,7 @@ export const DECISION_TABLES = [
   'knowledge_curation',
   'dogfood_round',
   'scorer_verdict',
+  'self_deploy',
 ] as const
 export type DecisionTable = (typeof DECISION_TABLES)[number]
 
@@ -101,6 +103,7 @@ export const AUTOMATIONS: readonly Automation[] = [
     'knowledge_curation',
   ),
   cron('dogfood', '*/5 * * * *', [offTrialAuto('FACTORY_DOGFOOD_MODE')], 'dogfood_round'),
+  cron('self-deploy', '*/10 * * * *', [offTrialAuto('FACTORY_SELF_DEPLOY_MODE')], 'self_deploy'),
   cron(
     'self-improve',
     '3-59/10 * * * *',
@@ -248,13 +251,25 @@ export const DECISION_OF = {
     at: iso(r.createdAt),
     summary: words(r.scorer, r.role, r.label ?? r.outcome),
   }),
+  self_deploy: (r: {
+    tag: string | null
+    mode: string
+    outcome: string
+    reason: string
+    createdAt: Date
+  }): AutomationDecisionView => ({
+    table: 'self_deploy',
+    at: iso(r.createdAt),
+    summary: words(r.outcome, r.mode, r.tag),
+    reason: r.reason,
+  }),
 }
 
 const or = <T>(row: T | undefined, as: (row: T) => AutomationDecisionView) => (row ? as(row) : null)
 
 /** Reads what `automationsView` needs: the saved self-improvement mode, the release overrides and each newest row. */
 export async function readAutomationFacts(db: Database): Promise<AutomationFacts> {
-  const [saved, overrides, coordinator, scheduler, improver, curation, round, verdict] =
+  const [saved, overrides, coordinator, scheduler, improver, curation, round, verdict, deploy] =
     await Promise.all([
       readSaved(db),
       db
@@ -267,6 +282,7 @@ export async function readAutomationFacts(db: Database): Promise<AutomationFacts
       db.select().from(knowledgeCuration).orderBy(desc(knowledgeCuration.createdAt)).limit(1),
       db.select().from(dogfoodRound).orderBy(desc(dogfoodRound.startedAt)).limit(1),
       db.select().from(scorerVerdict).orderBy(desc(scorerVerdict.createdAt)).limit(1),
+      db.select().from(selfDeploy).orderBy(desc(selfDeploy.createdAt)).limit(1),
     ])
   return {
     savedSelfImprovementMode: saved.mode,
@@ -278,6 +294,7 @@ export async function readAutomationFacts(db: Database): Promise<AutomationFacts
       knowledge_curation: or(curation[0], DECISION_OF.knowledge_curation),
       dogfood_round: or(round[0], DECISION_OF.dogfood_round),
       scorer_verdict: or(verdict[0], DECISION_OF.scorer_verdict),
+      self_deploy: or(deploy[0], DECISION_OF.self_deploy),
     },
   }
 }

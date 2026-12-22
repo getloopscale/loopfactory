@@ -17,6 +17,7 @@ import {
   releaseWait,
   repository,
   review,
+  selfDeploy,
   stageEvent,
   task,
   watch,
@@ -68,6 +69,7 @@ import {
   type ReviewView,
   type RiskAssessment,
   type SecurityReviewView,
+  type SelfDeployView,
   type Stage,
   type TaskCard,
   type TaskDetail,
@@ -1009,5 +1011,30 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
       lastSeenAt: iso(f.lastSeenAt),
     })),
     assistProviders: await readRefusals(db),
+    selfDeploy: await readSelfDeploys(db),
   }
+}
+
+/** How many of the self-deploy rows the health page lists. */
+const SELF_DEPLOYS_SHOWN = 20
+
+/** The newest decisions and attempts of the `self-deploy` cron (#1188). */
+async function readSelfDeploys(db: Database): Promise<SelfDeployView[]> {
+  const rows = await db
+    .select()
+    .from(selfDeploy)
+    .orderBy(desc(selfDeploy.id))
+    .limit(SELF_DEPLOYS_SHOWN)
+  return rows.map((r) => ({
+    id: r.id,
+    tag: r.tag,
+    mode: r.mode,
+    outcome: r.outcome,
+    reason: r.reason,
+    beforeSha: r.beforeSha,
+    sha: r.sha,
+    afterSha: r.afterSha,
+    at: iso(r.createdAt),
+    endedAt: r.endedAt ? iso(r.endedAt) : null,
+  }))
 }
