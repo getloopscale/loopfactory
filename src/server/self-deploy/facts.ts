@@ -17,9 +17,10 @@ export type DeploySource = ReleaseSource & {
 }
 
 /**
- * The newest release of `repository`, its round, what production serves and whether that already holds it, the
- * busy tasks and the attempts already recorded. A read of GitHub that fails fails the pass, but one of whether the
- * served commit holds the release is a fact that was not read (`null`), which the decision blocks on.
+ * The newest release of `repository` with its round, what production serves and whether the release holds it, the
+ * newest older release whose round passed, the busy tasks and the attempts already recorded. A read of GitHub that
+ * fails fails the pass, but the one of whether the release holds the served commit is a fact that was not read
+ * (`null`), which the decision blocks on.
  */
 export async function deployFacts(
   db: Database,
@@ -43,17 +44,35 @@ export async function deployFacts(
     busyTasks: busy.map((row) => row.id),
     deploying: deploying.length > 0,
   }
-  const newest = (await source.releases(repository))
+  const releases = (await source.releases(repository))
     .filter((release) => !PRE_RELEASE_TAG.test(release.tag))
     .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime())
-    .at(0)
+  const newest = releases.at(0)
   if (!newest)
-    return { ...base, release: null, round: null, servedHoldsRelease: null, attempted: false }
+    return {
+      ...base,
+      release: null,
+      round: null,
+      releaseHoldsServed: null,
+      skipped: null,
+      attempted: false,
+    }
   const commit = await source.commitOf(repository, newest.tag)
-  const [round] = await db
-    .select({ state: releaseCheckRound.state })
+  const rounds = await db
+    .select({
+      tag: releaseCheckRound.tag,
+      state: releaseCheckRound.state,
+      sha: releaseCheckRound.sha,
+    })
     .from(releaseCheckRound)
-    .where(and(eq(releaseCheckRound.repository, repository), eq(releaseCheckRound.tag, newest.tag)))
+    .where(eq(releaseCheckRound.repository, repository))
+  const roundOf = (tag: string) => rounds.find((round) => round.tag === tag)
+  const round = roundOf(newest.tag)
+  // The commit a passed round tested is the one it vouches for, whatever the tag points at now.
+  const skipped = releases
+    .slice(1)
+    .map((release) => ({ tag: release.tag, round: roundOf(release.tag) }))
+    .find((release) => release.round?.state === 'passed')
   const ended = await db
     .select({ id: selfDeployAttempt.id })
     .from(selfDeployAttempt)
@@ -64,10 +83,10 @@ export async function deployFacts(
       ),
     )
     .limit(1)
-  let servedHoldsRelease: boolean | null = null
+  let releaseHoldsServed: boolean | null = null
   if (env.served && env.served !== commit) {
     try {
-      servedHoldsRelease = await source.contains(repository, env.served, commit)
+      releaseHoldsServed = await source.contains(repository, commit, env.served)
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -81,8 +100,9 @@ export async function deployFacts(
   return {
     ...base,
     release: { tag: newest.tag, commit },
-    round: round?.state ?? null,
-    servedHoldsRelease,
+    round: round ? { state: round.state, sha: round.sha } : null,
+    releaseHoldsServed,
+    skipped: skipped?.round ? { tag: skipped.tag, commit: skipped.round.sha } : null,
     attempted: ended.length > 0,
   }
 }

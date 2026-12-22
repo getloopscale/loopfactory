@@ -19,9 +19,10 @@ import { planPath, resultPath, type DeployResult } from './results'
 
 /**
  * Moves production to one release (#1188), from a transient systemd unit of its own, so restarting the server and
- * the workers does not stop it: fetch the tag, check it out detached, install, build, back up, migrate, restart, and
- * wait for `/api/health` to serve the tag's commit. Anything that fails once the checkout moved is rolled back to the
- * commit served before, rebuilt and restarted; the backup is restored only when the release brought a migration.
+ * the workers does not stop it: fetch the tag, check out the commit its round passed on, install, build, back up,
+ * migrate, restart, and wait for `/api/health` to serve that commit. Anything that fails once the checkout moved is
+ * rolled back to the commit served before, rebuilt and restarted; the database is put back as the backup holds it
+ * only when a migration did run.
  */
 
 /** How long production has to serve the tag's commit after the restart. */
@@ -30,14 +31,14 @@ export const HEALTH_WAIT_MS = 180_000
 /** Production's own health endpoint. */
 export const PRODUCTION_URL = 'http://127.0.0.1:3000'
 
-/** The production units, restarted after the build. The workers wait for their run, so they are not waited for. */
+/** The production server's unit, and the pattern its workers' instances are found by. */
 const SERVER_UNIT = 'aifactory.service'
-const WORKER_UNITS = 'aifactory-worker@*.service'
+const WORKER_PATTERN = 'aifactory-worker@*.service'
 
 export const DEPLOY_PLAN = z.object({
   attemptId: z.number().int(),
   tag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/),
-  /** The commit the tag pointed at when the deploy was decided; a tag that moved since is not deployed. */
+  /** The commit the tag's round passed on; a tag that points elsewhere now is not deployed. */
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   /** The commit production served then: a rollback goes back to it. */
   before: z.string().regex(/^[0-9a-f]{40}$/),
@@ -53,7 +54,12 @@ export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 export type DeployDeps = {
   run: DeployCommand
   served: () => Promise<Served>
-  /** Restores the dump at `backup` over the production database. */
+  /** How many migrations the production database has applied. Throws when it cannot be read. */
+  migrations: () => Promise<number>
+  /**
+   * Puts the production database back exactly as the dump at `backup` holds it: the database is dropped and made
+   * again before the restore, so nothing a failed release created is left. Production is stopped meanwhile.
+   */
   restore: (backup: string) => Promise<void>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
@@ -75,6 +81,14 @@ export function backupPath(output: string): string | null {
   return null
 }
 
+/** The worker instances `systemctl list-units --plain --no-legend` names, one per line, unit first. */
+export function workerUnits(output: string): string[] {
+  return output
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/)[0] ?? '')
+    .filter((unit) => /^aifactory-worker@[^\s]+\.service$/.test(unit))
+}
+
 /** Runs the deploy the plan describes and says how it ended. Never throws: a failure is the result. */
 export async function runDeploy(
   plan: DeployPlan,
@@ -83,21 +97,22 @@ export async function runDeploy(
 ): Promise<DeployResult> {
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  const run = (args: [string, ...string[]]) =>
-    deps.run(args[0], args.slice(1), { cwd: plan.dir, env })
   const step = async (args: [string, ...string[]], failure: string) => {
     try {
-      return await run(args)
+      return await deps.run(args[0], args.slice(1), { cwd: plan.dir, env })
     } catch (error) {
       throw new Error(`${failure}: ${message(error)}`)
     }
   }
+  let workers: string[] = []
+  // Named one by one: a stopped template instance may no longer match a pattern.
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
-    await step(
-      ['systemctl', '--user', 'restart', '--no-block', WORKER_UNITS],
-      'could not restart the workers',
-    )
+    if (workers.length > 0)
+      await step(
+        ['systemctl', '--user', 'restart', '--no-block', ...workers],
+        'could not restart the workers',
+      )
   }
   /** Waits for production to serve `sha`; the reason it does not, or nothing once it does. */
   const serves = async (sha: string, tag: string) => {
@@ -117,6 +132,7 @@ export async function runDeploy(
 
   let backup: string | null = null
   let migrated = false
+  let migratedNote = ''
   const failed = (reason: string, commitAfter: string | null = null): DeployResult => ({
     outcome: 'failed',
     reason,
@@ -127,6 +143,20 @@ export async function runDeploy(
 
   // Before the checkout moves nothing has changed, so a failure there needs no rollback.
   try {
+    workers = workerUnits(
+      await step(
+        [
+          'systemctl',
+          '--user',
+          'list-units',
+          '--plain',
+          '--no-legend',
+          '--state=active',
+          WORKER_PATTERN,
+        ],
+        'could not list the workers',
+      ),
+    )
     await step(
       ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
       `could not fetch ${plan.tag} from ${plan.remote}`,
@@ -136,7 +166,7 @@ export async function runDeploy(
     ).trim()
     if (tagged !== plan.commit)
       return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)} as when the deploy was decided`,
+        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its round passed on`,
         plan.before,
       )
   } catch (error) {
@@ -145,32 +175,35 @@ export async function runDeploy(
 
   let why: string
   try {
+    // The commit itself, never the tag: a tag can move after it was read.
     await step(
-      ['git', 'checkout', '--detach', `refs/tags/${plan.tag}^{commit}`],
-      `could not check out ${plan.tag}`,
+      ['git', 'checkout', '--detach', plan.commit],
+      `could not check out ${plan.tag} (${short(plan.commit)})`,
     )
-    // A release that adds a migration changes the database: only then does a rollback restore the backup.
-    const added = await step(
-      [
-        'git',
-        'diff',
-        '--name-only',
-        '--diff-filter=A',
-        plan.before,
-        plan.commit,
-        '--',
-        'drizzle/*.sql',
-      ],
-      'could not list the migrations of the release',
-    )
-    const bringsMigration = added.trim().length > 0
     await step(['pnpm', 'install', '--frozen-lockfile'], `the install of ${plan.tag} failed`)
     await step(['pnpm', 'build'], `the build of ${plan.tag} failed`)
     backup = backupPath(await step(['pnpm', 'backup'], 'the backup failed'))
     if (!backup) throw new Error('the backup did not say where it wrote the dump')
-    // Set before the step: a migration that fails half way may have changed the database too.
-    migrated = bringsMigration
-    await step(['pnpm', 'db:migrate'], `the migrations of ${plan.tag} failed`)
+    let applied: number
+    try {
+      applied = await deps.migrations()
+    } catch (error) {
+      throw new Error(`the migrations applied could not be counted: ${message(error)}`)
+    }
+    let migrateError: unknown
+    try {
+      await step(['pnpm', 'db:migrate'], `the migrations of ${plan.tag} failed`)
+    } catch (error) {
+      migrateError = error
+    }
+    // Whether the database changed is read from it, never guessed from the release's files.
+    try {
+      migrated = (await deps.migrations()) !== applied
+    } catch (error) {
+      migrated = true
+      migratedNote = ` (whether a migration ran could not be read: ${message(error)})`
+    }
+    if (migrateError) throw migrateError
     await restart()
     const health = await serves(plan.commit, plan.tag)
     if (!health.reason)
@@ -198,7 +231,7 @@ export async function runDeploy(
       if (!backup) throw new Error('a migration ran and there is no backup to restore')
       // Nothing may write while the database is replaced.
       await step(
-        ['systemctl', '--user', 'stop', SERVER_UNIT, WORKER_UNITS],
+        ['systemctl', '--user', 'stop', SERVER_UNIT, ...workers],
         'could not stop production to restore the backup',
       )
       try {
@@ -213,7 +246,7 @@ export async function runDeploy(
       return failed(`${why}; the rollback did not come back: ${health.reason}`, health.commit)
     return {
       outcome: 'rolled_back',
-      reason: `${why}; production is back at ${short(plan.before)}${migrated ? ' and the backup was restored' : ''}`,
+      reason: `${why}; production is back at ${short(plan.before)}${migrated ? ` and the backup was restored${migratedNote}` : ''}`,
       commitAfter: plan.before,
       migrated,
       backup,
@@ -239,26 +272,45 @@ export const runCommand: DeployCommand = (command, args, { cwd, env }) =>
     )
   })
 
-/** Restores a dump over the production database, inside its Postgres container, as `pnpm backup` made it. */
+const psql = (env: NodeJS.ProcessEnv, db: string, query: string) => {
+  const c = configFromEnv(env)
+  const run = spawnSync(
+    'docker',
+    ['exec', c.container, 'psql', '-U', c.user, '-d', db, '-tAc', query],
+    {
+      encoding: 'utf8',
+    },
+  )
+  if (run.error) throw run.error
+  if (run.status !== 0)
+    throw new Error(tail(String(run.stderr ?? '')) || `psql exited ${run.status}`)
+  return String(run.stdout).trim()
+}
+
+/** How many migrations Drizzle recorded as applied in the production database. */
+export async function migrationsApplied(env: NodeJS.ProcessEnv): Promise<number> {
+  const c = configFromEnv(env)
+  const count = Number(psql(env, c.db, 'select count(*) from drizzle.__drizzle_migrations'))
+  if (!Number.isInteger(count))
+    throw new Error('the count of the applied migrations is not a number')
+  return count
+}
+
+/**
+ * Puts the production database back as the dump holds it, inside its Postgres container: drops it, makes it again
+ * and restores the dump into it, so a table or a migration record the failed release added is gone too.
+ */
 export async function restoreDump(backup: string, env: NodeJS.ProcessEnv) {
   const c = configFromEnv(env)
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.db))
+    throw new Error(`${c.db} is not a plain database name`)
+  psql(env, 'postgres', `drop database if exists ${c.db} with (force)`)
+  psql(env, 'postgres', `create database ${c.db}`)
   const fd = openSync(backup, 'r')
   try {
     const run = spawnSync(
       'docker',
-      [
-        'exec',
-        '-i',
-        c.container,
-        'pg_restore',
-        '--clean',
-        '--if-exists',
-        '--no-owner',
-        '-U',
-        c.user,
-        '-d',
-        c.db,
-      ],
+      ['exec', '-i', c.container, 'pg_restore', '--no-owner', '-U', c.user, '-d', c.db],
       { stdio: [fd, 'ignore', 'pipe'] },
     )
     if (run.error) throw run.error
@@ -324,5 +376,19 @@ export async function launchDeploy(
 export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps => ({
   run: runCommand,
   served: () => readServed(plan.healthUrl),
+  migrations: () => migrationsApplied(env),
   restore: async (backup) => restoreDump(backup, env),
 })
+
+/**
+ * Whether a unit is active, as `systemctl --user is-active` says: true while it runs, false once it is inactive,
+ * failed or gone, null when systemd could not be asked.
+ */
+export async function unitActive(unit: string): Promise<boolean | null> {
+  const run = spawnSync('systemctl', ['--user', 'is-active', unit], { encoding: 'utf8' })
+  if (run.error) return null
+  const state = String(run.stdout).trim()
+  if (['active', 'activating', 'deactivating', 'reloading'].includes(state)) return true
+  if (['inactive', 'failed'].includes(state)) return false
+  return null
+}

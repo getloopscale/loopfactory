@@ -8,7 +8,7 @@ import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
 import { selfDeployPass } from '../self-deploy/apply'
-import { launchDeploy } from '../self-deploy/deploy'
+import { launchDeploy, unitActive } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { stateDir } from '../self-deploy/results'
 
@@ -52,6 +52,7 @@ export default defineCron('self-deploy', {
           FACTORY_REPOSITORY,
           { mode, served: buildCommit(), stateDir: dir },
           {
+            unitActive,
             launch: async (attempt) => {
               const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
               console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))

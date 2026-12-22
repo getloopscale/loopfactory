@@ -54,28 +54,41 @@ describe('settlePending', () => {
   const late = new Date(started.getTime() + PENDING_LIMIT_MS + 1)
 
   it('settles an attempt with its result', () => {
-    expect(settlePending({ kind: 'result', result: RESULT }, started, soon)).toEqual({
+    expect(settlePending({ kind: 'result', result: RESULT }, started, soon, null)).toEqual({
       action: 'settle',
       result: RESULT,
     })
   })
 
   it('keeps an attempt pending when its result is missing or could not be read', () => {
-    expect(settlePending({ kind: 'missing' }, started, soon)).toEqual({ action: 'keep' })
-    expect(settlePending({ kind: 'error', error: 'EIO' }, started, soon)).toEqual({
+    expect(settlePending({ kind: 'missing' }, started, soon, false)).toEqual({ action: 'keep' })
+    expect(settlePending({ kind: 'error', error: 'EIO' }, started, soon, null)).toEqual({
       action: 'keep',
       error: 'EIO',
     })
   })
 
-  it('fails an attempt that waited past its limit, saying what was read', () => {
-    expect(settlePending({ kind: 'missing' }, started, late)).toMatchObject({
-      action: 'settle',
-      result: { outcome: 'failed', reason: expect.stringMatching(/wrote no result/) },
+  it('keeps an expired attempt whose result could not be read, and settles it once the read works', () => {
+    expect(settlePending({ kind: 'error', error: 'EIO' }, started, late, false)).toEqual({
+      action: 'keep',
+      error: 'EIO',
     })
-    expect(settlePending({ kind: 'error', error: 'EIO' }, started, late)).toMatchObject({
+    expect(settlePending({ kind: 'error', error: 'EACCES' }, started, late, false).action).toBe(
+      'keep',
+    )
+    // The next pass reads it.
+    expect(settlePending({ kind: 'result', result: RESULT }, started, late, null)).toEqual({
       action: 'settle',
-      result: { outcome: 'failed', reason: expect.stringMatching(/could not be read: EIO/) },
+      result: RESULT,
+    })
+  })
+
+  it('fails an expired attempt with no result only once its unit is known to be gone', () => {
+    expect(settlePending({ kind: 'missing' }, started, late, true)).toEqual({ action: 'keep' })
+    expect(settlePending({ kind: 'missing' }, started, late, null)).toEqual({ action: 'keep' })
+    expect(settlePending({ kind: 'missing' }, started, late, false)).toMatchObject({
+      action: 'settle',
+      result: { outcome: 'failed', reason: 'the deploy wrote no result and its unit is gone' },
     })
   })
 })

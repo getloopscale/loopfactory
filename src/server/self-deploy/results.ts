@@ -77,21 +77,30 @@ export type Settlement =
   { action: 'keep'; error?: string } | { action: 'settle'; result: DeployResult }
 
 /**
- * What becomes of an attempt still `deploying`. A result settles it. A missing result, or one that could not be
- * read, keeps it pending for a later pass, until the attempt is older than `PENDING_LIMIT_MS`: then it fails with
- * what was read.
+ * What becomes of an attempt still `deploying`. A result settles it. A result that could not be read keeps it
+ * pending whatever its age: the file may be there, and a later pass reads it. A missing result keeps it pending
+ * until the attempt is older than `PENDING_LIMIT_MS` and its unit is known to have stopped (`unitActive` false):
+ * then it fails. A unit still running, or one whose state could not be read, keeps it pending, so no task starts
+ * while a deploy may still restart production.
  */
-export function settlePending(read: ResultRead, startedAt: Date, now: Date): Settlement {
+export function settlePending(
+  read: ResultRead,
+  startedAt: Date,
+  now: Date,
+  unitActive: boolean | null,
+): Settlement {
   if (read.kind === 'result') return { action: 'settle', result: read.result }
+  if (read.kind === 'error') return { action: 'keep', error: read.error }
   const expired = now.getTime() - startedAt.getTime() > PENDING_LIMIT_MS
-  if (!expired)
-    return read.kind === 'error' ? { action: 'keep', error: read.error } : { action: 'keep' }
-  const reason =
-    read.kind === 'missing'
-      ? 'the deploy wrote no result; its unit stopped or never ran'
-      : `the deploy's result could not be read: ${read.error}`
+  if (!expired || unitActive !== false) return { action: 'keep' }
   return {
     action: 'settle',
-    result: { outcome: 'failed', reason, commitAfter: null, migrated: false, backup: null },
+    result: {
+      outcome: 'failed',
+      reason: 'the deploy wrote no result and its unit is gone',
+      commitAfter: null,
+      migrated: false,
+      backup: null,
+    },
   }
 }

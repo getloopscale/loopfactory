@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUSY_STAGES, decideDeploy, recordable, unitName, type DeployFacts } from './decide'
+import {
+  BUSY_STAGES,
+  decideDeploy,
+  decideSkipped,
+  recordable,
+  unitName,
+  type DeployFacts,
+} from './decide'
 
 const SERVED = 'a'.repeat(40)
 const TARGET = 'b'.repeat(40)
+const MOVED = 'c'.repeat(40)
 
 const facts = (over: Partial<DeployFacts> = {}): DeployFacts => ({
   mode: 'auto',
   release: { tag: 'v0.31.0', commit: TARGET },
-  round: 'passed',
+  round: { state: 'passed', sha: TARGET },
   served: SERVED,
-  servedHoldsRelease: false,
+  releaseHoldsServed: true,
+  skipped: null,
   busyTasks: [],
   deploying: false,
   attempted: false,
@@ -18,7 +27,7 @@ const facts = (over: Partial<DeployFacts> = {}): DeployFacts => ({
 })
 
 describe('decideDeploy (#1188)', () => {
-  it('deploys the newest release once its round passed', () => {
+  it('deploys the newest release once its round passed on the commit its tag points at', () => {
     expect(decideDeploy(facts())).toEqual({
       action: 'deploy',
       tag: 'v0.31.0',
@@ -28,46 +37,54 @@ describe('decideDeploy (#1188)', () => {
   })
 
   it('never deploys a release whose round found something, was incomplete, still runs or does not exist', () => {
-    for (const round of ['found', 'incomplete', 'running', null] as const) {
-      const decision = decideDeploy(facts({ round }))
-      expect(decision.action, String(round)).toBe('blocked')
-      expect('reason' in decision && decision.reason).toMatch(/v0\.31\.0/)
+    for (const state of ['found', 'incomplete', 'running'] as const) {
+      const decision = decideDeploy(facts({ round: { state, sha: TARGET } }))
+      expect(decision.action, state).toBe('blocked')
     }
-    expect(decideDeploy(facts({ round: 'found' }))).toMatchObject({
+    expect(decideDeploy(facts({ round: { state: 'found', sha: TARGET } }))).toMatchObject({
       reason: 'the release check round of v0.31.0 ended found, not passed',
     })
+    expect(decideDeploy(facts({ round: { state: 'incomplete', sha: TARGET } }))).toMatchObject({
+      reason: 'the release check round of v0.31.0 ended incomplete, not passed',
+    })
     expect(decideDeploy(facts({ round: null }))).toMatchObject({
+      action: 'blocked',
       reason: 'v0.31.0 has no release check round',
     })
   })
 
-  it('never deploys a release older than the commit production serves', () => {
-    expect(decideDeploy(facts({ servedHoldsRelease: true }))).toMatchObject({
+  it('never deploys a tag that moved after its round passed', () => {
+    expect(
+      decideDeploy(facts({ release: { tag: 'v0.31.0', commit: MOVED }, releaseHoldsServed: true })),
+    ).toMatchObject({
       action: 'blocked',
-      reason: expect.stringMatching(/is not newer than the commit production serves/),
+      commit: MOVED,
+      reason: 'v0.31.0 points at cccccccccccc, but its release check round passed on bbbbbbbbbbbb',
     })
   })
 
-  it('does not deploy an older passed release when a newer one has no passed round: only the newest counts', () => {
-    // `deployFacts` gives only the newest release; its own round is what is asked.
-    expect(
-      decideDeploy(facts({ release: { tag: 'v0.32.0', commit: TARGET }, round: null })),
-    ).toMatchObject({ action: 'blocked', tag: 'v0.32.0' })
+  it('never deploys a release that is older than, or diverged from, the commit production serves', () => {
+    expect(decideDeploy(facts({ releaseHoldsServed: false }))).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringMatching(
+        /does not hold the commit production serves.*older or its history diverged/,
+      ),
+    })
+  })
+
+  it('blocks when the served commit or its history is unknown, instead of guessing', () => {
+    expect(decideDeploy(facts({ served: null, releaseHoldsServed: null }))).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringMatching(/does not say which commit/),
+    })
+    expect(decideDeploy(facts({ releaseHoldsServed: null }))).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringMatching(/could not be read/),
+    })
   })
 
   it('does nothing for a release production already serves', () => {
     expect(decideDeploy(facts({ served: TARGET }))).toEqual({ action: 'none', reason: 'served' })
-  })
-
-  it('blocks when the served commit or its history is unknown, instead of guessing', () => {
-    expect(decideDeploy(facts({ served: null, servedHoldsRelease: null }))).toMatchObject({
-      action: 'blocked',
-      reason: expect.stringMatching(/does not say which commit/),
-    })
-    expect(decideDeploy(facts({ servedHoldsRelease: null }))).toMatchObject({
-      action: 'blocked',
-      reason: expect.stringMatching(/could not be read/),
-    })
   })
 
   it('waits while a task is in sandbox, build, push, verify, review or pr', () => {
@@ -97,8 +114,30 @@ describe('decideDeploy (#1188)', () => {
   })
 })
 
+describe('decideSkipped', () => {
+  const older = { tag: 'v0.30.0', commit: MOVED }
+
+  it('blocks an older passed release that a newer one came after, and never deploys it', () => {
+    const f = facts({ round: null, skipped: older })
+    expect(decideDeploy(f)).toMatchObject({ action: 'blocked', tag: 'v0.31.0' })
+    expect(decideSkipped(f)).toEqual({
+      action: 'blocked',
+      tag: 'v0.30.0',
+      commit: MOVED,
+      reason:
+        'its release check round passed, but v0.31.0 came after it: only the newest release is deployed',
+    })
+  })
+
+  it('says nothing of a skipped release production serves, or when off', () => {
+    expect(decideSkipped(facts({ skipped: older, served: MOVED }))).toBeUndefined()
+    expect(decideSkipped(facts({ skipped: older, mode: 'off' }))).toBeUndefined()
+    expect(decideSkipped(facts())).toBeUndefined()
+  })
+})
+
 describe('recordable', () => {
-  const blocked = decideDeploy(facts({ round: 'found' }))
+  const blocked = decideDeploy(facts({ round: { state: 'found', sha: TARGET } }))
 
   it('records a decision once, and again only when it changes', () => {
     expect(recordable(blocked, undefined)).toEqual({

@@ -3,7 +3,15 @@ import { eq } from 'drizzle-orm'
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
 
-import { decideDeploy, recordable, type DeployDecision, type SelfDeployMode } from './decide'
+import { admitDeploy } from './admission'
+import {
+  decideDeploy,
+  decideSkipped,
+  recordable,
+  unitName,
+  type DeployDecision,
+  type SelfDeployMode,
+} from './decide'
 import { deployFacts, newestAttempt, type DeploySource } from './facts'
 import { readResult, resultPath, settlePending, type ResultRead } from './results'
 
@@ -25,15 +33,17 @@ export type PassDeps = {
     commit: string
     before: string
   }) => Promise<void>
+  /** Whether a unit still runs; null when that could not be read. */
+  unitActive: (unit: string) => Promise<boolean | null>
   read?: (path: string) => ResultRead
   now?: () => Date
 }
 
-/** Settles the attempts whose deploy wrote its result, or that waited past their limit for one. */
+/** Settles the attempts whose deploy wrote its result, or whose unit stopped long ago without one. */
 export async function settleAttempts(
   db: Database,
   stateDir: string,
-  read: (path: string) => ResultRead,
+  deps: Pick<PassDeps, 'unitActive'> & { read: (path: string) => ResultRead },
   now: Date,
 ) {
   const pending = await db
@@ -41,7 +51,10 @@ export async function settleAttempts(
     .from(selfDeployAttempt)
     .where(eq(selfDeployAttempt.outcome, 'deploying'))
   for (const attempt of pending) {
-    const settlement = settlePending(read(resultPath(stateDir, attempt.id)), attempt.createdAt, now)
+    const read = deps.read(resultPath(stateDir, attempt.id))
+    // The unit is asked only when nothing else would settle the attempt.
+    const active = read.kind === 'missing' ? await deps.unitActive(unitName(attempt.tag)) : null
+    const settlement = settlePending(read, attempt.createdAt, now, active)
     if (settlement.action === 'keep') {
       if (settlement.error)
         console.error(
@@ -76,9 +89,26 @@ export async function settleAttempts(
   }
 }
 
+type Recorded = Exclude<DeployDecision, { action: 'none' } | { action: 'deploy' }>
+
+/** Records a decision that deployed nothing, unless it repeats the newest row of its tag. */
+async function record(db: Database, decision: Recorded, env: PassEnv, now: Date) {
+  const row = recordable(decision, await newestAttempt(db, decision.tag))
+  if (!row) return
+  await db.insert(selfDeployAttempt).values({
+    tag: decision.tag,
+    mode: env.mode === 'auto' ? 'auto' : 'trial',
+    commitBefore: env.served,
+    commitTarget: decision.commit,
+    ...row,
+    endedAt: now,
+  })
+}
+
 /**
  * One pass: settles what earlier deploys reported, decides over the newest release, records a decision that
- * deployed nothing once (not again while it stays the same) and, in `auto`, starts the deploy.
+ * deployed nothing once (not again while it stays the same) and, in `auto`, admits the deploy under the lock runs
+ * take to start (`admitDeploy`) and starts it.
  */
 export async function selfDeployPass(
   db: Database,
@@ -89,34 +119,52 @@ export async function selfDeployPass(
 ): Promise<DeployDecision> {
   if (env.mode === 'off') return { action: 'none', reason: 'off' }
   const now = deps.now?.() ?? new Date()
-  await settleAttempts(db, env.stateDir, deps.read ?? ((path) => readResult(path)), now)
-  const decision = decideDeploy(
-    await deployFacts(db, source, repository, { mode: env.mode, served: env.served }),
+  await settleAttempts(
+    db,
+    env.stateDir,
+    { unitActive: deps.unitActive, read: deps.read ?? ((path) => readResult(path)) },
+    now,
   )
+  const facts = await deployFacts(db, source, repository, { mode: env.mode, served: env.served })
+  const skipped = decideSkipped(facts)
+  if (skipped) await record(db, skipped, env, now)
+  const decision = decideDeploy(facts)
   if (decision.action === 'none') return decision
-  const mode = env.mode
-  const base = {
-    tag: decision.tag,
-    mode,
-    commitBefore: env.served,
-    commitTarget: decision.commit,
-    reason: decision.reason,
-  }
   if (decision.action !== 'deploy') {
-    const row = recordable(decision, await newestAttempt(db, decision.tag))
-    if (row) await db.insert(selfDeployAttempt).values({ ...base, ...row, endedAt: now })
+    await record(db, decision, env, now)
     return decision
   }
-  // Only one deploy at a time: the unique index refuses a second `deploying` row.
-  const [attempt] = await db
-    .insert(selfDeployAttempt)
-    .values({ ...base, outcome: 'deploying', createdAt: now })
-    .onConflictDoNothing()
-    .returning({ id: selfDeployAttempt.id })
-  if (!attempt) return { action: 'none', reason: 'deploying' }
+  // The busy tasks were read before GitHub was asked; they are read again under the lock a run's start takes.
+  const admission = await admitDeploy(db, async (tx) => {
+    const [made] = await tx
+      .insert(selfDeployAttempt)
+      .values({
+        tag: decision.tag,
+        mode: 'auto',
+        outcome: 'deploying',
+        reason: decision.reason,
+        commitBefore: env.served,
+        commitTarget: decision.commit,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: selfDeployAttempt.id })
+    return made?.id
+  })
+  if (admission.kind === 'busy') {
+    if (admission.tasks.length === 0) return { action: 'none', reason: 'deploying' }
+    const wait: Recorded = {
+      action: 'wait',
+      tag: decision.tag,
+      commit: decision.commit,
+      reason: `tasks ${admission.tasks.map((id) => `#${id}`).join(', ')} are running; the deploy waits for the next pass`,
+    }
+    await record(db, wait, env, now)
+    return wait
+  }
   try {
     await deps.launch({
-      attemptId: attempt.id,
+      attemptId: admission.id,
       tag: decision.tag,
       commit: decision.commit,
       // `decideDeploy` deploys only over a served commit it knows.
@@ -131,7 +179,7 @@ export async function selfDeployPass(
         commitAfter: env.served,
         endedAt: now,
       })
-      .where(eq(selfDeployAttempt.id, attempt.id))
+      .where(eq(selfDeployAttempt.id, admission.id))
   }
   return decision
 }
