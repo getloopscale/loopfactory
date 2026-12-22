@@ -265,6 +265,10 @@ describe('the layout', () => {
     await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
     expect(screen.getByText(t.layout.personRole(t.setup.people.roles.pm))).toBeDefined()
     await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
+    // The person's shell is as tall as the window and never scrolls: the board's columns do (#1237).
+    const shell = screen.getByTestId('person-shell')
+    expect(shell.className).toContain('h-screen')
+    expect(shell.className).toContain('overflow-hidden')
     expect(screen.queryByText('the login')).toBeNull()
     expect(screen.queryByText('the chat')).toBeNull()
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()

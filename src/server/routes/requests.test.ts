@@ -74,8 +74,17 @@ describe('the business board routes', () => {
     }
     await run(POST, { ctx: { subject: ALICE }, body })
     expect(calls.list).toEqual([
-      ['board', 'db', ALICE],
+      ['board', 'db', ALICE, undefined, { olderLive: false }],
       ['create', 'deps', ALICE, body],
+    ])
+  })
+
+  it('asks the board for the older live requests only with older=1', async () => {
+    await run(GET, { ctx: { subject: PM }, query: { older: '1' } })
+    await run(GET, { ctx: { subject: PM }, query: { older: '0' } })
+    expect(calls.list).toEqual([
+      ['board', 'db', PM, undefined, { olderLive: true }],
+      ['board', 'db', PM, undefined, { olderLive: false }],
     ])
   })
 

@@ -69,7 +69,13 @@ function serve(board: Partial<BusinessBoardView>, answers: Record<string, unknow
         if (status !== undefined && status >= 400) return Response.json(answer, { status })
         return Response.json(answer)
       }
-      return Response.json({ role: 'requester', cards: [], repositories: ['paulo/app'], ...board })
+      return Response.json({
+        role: 'requester',
+        cards: [],
+        repositories: ['paulo/app'],
+        olderLive: 0,
+        ...board,
+      })
     }),
   )
   return calls
@@ -106,6 +112,47 @@ describe('the business board', () => {
     expect(screen.getByText(en.requests.mayTakeMoreRounds)).toBeDefined()
     for (const column of Object.values(en.requests.columns))
       expect(screen.getByRole('region', { name: column })).toBeDefined()
+  })
+
+  it('puts the columns side by side, each scrolling by itself, in a board that keeps the height of the window (#1237)', async () => {
+    serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'live' })] })
+    render(<Page />)
+    expect(await screen.findByText('Building')).toBeDefined()
+    const row = screen.getByTestId('request-columns')
+    const regions = Object.values(en.requests.columns).map((name) =>
+      screen.getByRole('region', { name }),
+    )
+    expect(regions).toHaveLength(6)
+    for (const region of regions) expect(region.parentElement).toBe(row)
+    expect(row.style.gridTemplateColumns).toContain('repeat(6,')
+    expect(row.parentElement!.className).toContain('overflow-x-auto')
+    for (const region of regions)
+      expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
+    const page = row.closest('[data-layout="board"]')!
+    expect(page.className).toContain('h-[calc(100vh-8.75rem)]')
+  })
+
+  it('shows the older live requests when asked, and only the recent ones again', async () => {
+    const calls = serve({
+      cards: [card({ title: 'Shipped yesterday', column: 'live', versions: ['v2.0.0'] })],
+      olderLive: 4,
+    })
+    render(<Page />)
+    expect(await screen.findByText('Shipped yesterday')).toBeDefined()
+    expect(calls.map((c) => c.url)).toEqual(['/api/requests'])
+    fireEvent.click(screen.getByRole('button', { name: en.requests.olderLive(4) }))
+    const recent = await screen.findByRole('button', { name: en.requests.recentLive })
+    expect(calls.some((c) => c.url === '/api/requests?older=1')).toBe(true)
+    fireEvent.click(recent)
+    expect(await screen.findByRole('button', { name: en.requests.olderLive(4) })).toBeDefined()
+    expect(calls.at(-1)!.url).toBe('/api/requests')
+  })
+
+  it('offers no older live requests when there are none', async () => {
+    serve({ cards: [card({ column: 'live', versions: ['v1.0.0'] })], olderLive: 0 })
+    render(<Page />)
+    expect(await screen.findByText(en.requests.version('v1.0.0'))).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.olderLive(0) })).toBeNull()
   })
 
   it('names the version of a live request and lets a PM open the journeys of its passed round', async () => {

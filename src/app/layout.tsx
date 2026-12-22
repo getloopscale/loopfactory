@@ -220,8 +220,12 @@ function Page({
 function PersonSignedIn({ role, onSignOut }: { role: PersonRole; onSignOut: () => void }) {
   const { t } = useCopy()
   return (
-    <main className="mx-auto max-w-5xl space-y-4 p-6 text-sm text-foreground">
-      <div className="flex items-center gap-3">
+    // As wide as the owner's pages and as tall as the window: the board's columns scroll, the page does not (#1237).
+    <main
+      data-testid="person-shell"
+      className="mx-auto flex h-screen max-w-[1800px] flex-col gap-4 overflow-hidden p-6 text-sm text-foreground"
+    >
+      <div className="flex shrink-0 items-center gap-3">
         <h1 className="text-lg font-medium">{t.layout.personTitle}</h1>
         <p className="text-muted-foreground">{t.layout.personRole(t.setup.people.roles[role])}</p>
         <Button size="sm" variant="secondary" className="ml-auto" onClick={onSignOut}>

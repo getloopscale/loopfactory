@@ -23,6 +23,8 @@ export const en = {
       live: 'Live',
     },
     empty: 'Nothing here.',
+    olderLive: (n: number) => `Show older (${n})`,
+    recentLive: 'Show only the last 14 days',
     noRequests: 'No requests yet. Create one with New request.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h in this column` : `${hours}h in this column`,
