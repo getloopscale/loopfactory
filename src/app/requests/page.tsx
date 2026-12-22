@@ -347,20 +347,23 @@ export function Review({
       ) : card.review === 'awaiting' && mayAct ? (
         <p className="text-xs text-muted-foreground">{t.requests.awaitingReview}</p>
       ) : null}
-      {card.followUp ? (
-        card.followUp.url ? (
+      {[...card.followUps].reverse().map((f, i) =>
+        f.url ? (
           <a
-            href={card.followUp.url}
+            key={f.issueNumber ?? `opening-${i}`}
+            href={f.url}
             target="_blank"
             rel="noreferrer"
             className="block text-xs hover:underline"
           >
-            {t.requests.followUp(card.followUp.issueNumber)}
+            {t.requests.followUp(f.issueNumber)}
           </a>
         ) : (
-          <p className="text-xs">{t.requests.followUp(card.followUp.issueNumber)}</p>
-        )
-      ) : null}
+          <p key={f.issueNumber ?? `opening-${i}`} className="text-xs">
+            {t.requests.followUp(f.issueNumber)}
+          </p>
+        ),
+      )}
       {mayAct ? (
         <div className="flex flex-wrap items-center gap-2">
           {card.acceptance ? null : (

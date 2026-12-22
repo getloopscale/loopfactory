@@ -1,5 +1,5 @@
 {
-  "id": "1c968817-65c9-4faf-9e4c-bed1b5ab7abc",
+  "id": "5d76a5fb-b541-445d-a014-3836aeb6ad09",
   "prevId": "053e8edc-4790-4938-9f7d-a21930f11f53",
   "version": "7",
   "dialect": "postgresql",
@@ -618,6 +618,12 @@
         "follow_up_of": {
           "name": "follow_up_of",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "opened_at": {
+          "name": "opened_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

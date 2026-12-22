@@ -1771,6 +1771,11 @@ export const businessRequest = pgTable(
      * request's, whoever asked for the changes.
      */
     followUpOf: integer('follow_up_of').references(() => task.id),
+    /**
+     * When the factory recorded the issue GitHub opened for it (#1194): a follow-up's review counts in
+     * `requests_accepted` only from then, since a claim given back before it deletes the review.
+     */
+    openedAt: timestamp('opened_at', { withTimezone: true }),
     /** When the issue was last asked of GitHub for this submission. */
     claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

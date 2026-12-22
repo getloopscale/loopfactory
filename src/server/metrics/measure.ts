@@ -4,6 +4,7 @@ import { LENS_PREFIX } from '../factory/lens-review'
 import type { Database } from '../db'
 import { REVIEW_WAIT_MS, shipmentOf } from '../../shared/business-board'
 import {
+  businessRequest,
   decision,
   evidence,
   metricPoint,
@@ -164,13 +165,27 @@ export async function loadReviewFacts(db: Database, since: Date): Promise<Review
   }
   const ids = [...firstLive.keys()]
   if (ids.length === 0) return []
+  // A review counts from when it became final: an acceptance at once, a request for changes once GitHub's issue for its
+  // follow-up was recorded. Before that its claim may still be given back and take the review with it, so an
+  // observation made of it could later vanish while the point it made stays. Taken in that order, a review that comes
+  // later is always final later, so what a pass counted is never replaced.
   const reviews = await db
-    .select({ taskId: requestReview.taskId, outcome: requestReview.outcome, at: requestReview.at })
+    .select({
+      taskId: requestReview.taskId,
+      outcome: requestReview.outcome,
+      at: requestReview.at,
+      openedAt: businessRequest.openedAt,
+    })
     .from(requestReview)
+    .leftJoin(businessRequest, eq(businessRequest.id, requestReview.followUpRequestId))
     .where(inArray(requestReview.taskId, ids))
-    .orderBy(requestReview.id)
-  const first = new Map<number, ReviewFact['first']>()
-  for (const r of reviews) if (!first.has(r.taskId)) first.set(r.taskId, r)
+  const first = new Map<number, NonNullable<ReviewFact['first']>>()
+  for (const r of reviews) {
+    const at = r.outcome === 'accepted' ? r.at : r.openedAt
+    if (!at) continue
+    const seen = first.get(r.taskId)
+    if (!seen || at < seen.at) first.set(r.taskId, { outcome: r.outcome, at })
+  }
   return ids.map((id) => ({
     repository: firstLive.get(id)!.repository,
     liveAt: firstLive.get(id)!.at,

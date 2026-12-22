@@ -253,8 +253,11 @@ export type BusinessCard = {
   review: ReviewState | null
   /** Who accepted it (a person's name, null for the owner) and when, once accepted. */
   acceptance: { by: string | null; at: string } | null
-  /** The newest follow-up asked for from it, with its issue once GitHub opened it. */
-  followUp: { issueNumber: number | null; url: string } | null
+  /**
+   * Every follow-up asked for from it, oldest first, each with its issue once GitHub opened it: an older one may be the
+   * one still open.
+   */
+  followUps: { issueNumber: number | null; url: string }[]
   priority: number | null
   /** Whether the person asking created it. */
   mine: boolean

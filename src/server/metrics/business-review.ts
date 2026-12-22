@@ -7,13 +7,16 @@ export type ReviewFact = {
   repository: string
   /** When it first went live (a `released` event that shipped), null when it never did. */
   liveAt: Date | null
-  /** The first review recorded on it (`request_review`), if any. */
+  /**
+   * Its first final review (`request_review`), if any, at the time it became final: an acceptance when given, a request
+   * for changes when the issue of its follow-up was recorded.
+   */
   first: { outcome: 'accepted' | 'changes_requested'; at: Date } | null
 }
 
 /**
  * One `requests_accepted` observation per live request whose review is known (#1194): 1 for an acceptance and 0 for
- * a request for changes, at the time it was given, when given within `REVIEW_WAIT_MS` of going live; 0 at the end of
+ * a request for changes, at the time it became final, when within `REVIEW_WAIT_MS` of going live; 0 at the end of
  * that wait for one nobody reviewed by then, whatever came later. A request still inside its wait says nothing yet.
  */
 export function reviewObservations(facts: ReviewFact[], now: Date): Observation[] {

@@ -590,17 +590,46 @@ describe('requests accepted (#1194)', () => {
         })
     return id
   }
-  const reviewed = (taskId: number, outcome: 'accepted' | 'changes_requested', at: Date) =>
+  const accepted = (taskId: number, at: Date) =>
     getDb()
       .insert(requestReview)
-      .values({ taskId, outcome, actor: 'person:1', versions: ['v1.0.0'], at })
+      .values({ taskId, outcome: 'accepted', actor: 'person:1', versions: ['v1.0.0'], at })
+  /** Changes asked for at `at`, the follow-up's issue recorded at `openedAt` (null: GitHub has not answered yet). */
+  async function asked(taskId: number, at: Date, openedAt: Date | null) {
+    const [followUp] = await getDb()
+      .insert(businessRequest)
+      .values({
+        submissionId: `f-${taskId}-${at.getTime()}`,
+        repository: 'Paulo/App',
+        issueNumber: openedAt ? 1000 + taskId : null,
+        personId: 1,
+        kind: 'bug',
+        title: 't',
+        digest: 'd',
+        followUpOf: taskId,
+        claimedAt: at,
+        openedAt,
+      })
+      .returning()
+    await getDb()
+      .insert(requestReview)
+      .values({
+        taskId,
+        outcome: 'changes_requested',
+        actor: 'person:1',
+        versions: ['v1.0.0'],
+        followUpRequestId: followUp.id,
+        at,
+      })
+    return followUp.id
+  }
 
   it('reads what each requester made of a live card, and counts seven days of silence as not accepted', async () => {
-    await reviewed(await live(5), 'accepted', dayAt(6, 0))
-    await reviewed(await live(5), 'changes_requested', dayAt(6, 10))
+    await accepted(await live(5), dayAt(6, 0))
+    await asked(await live(5), dayAt(6, 10), dayAt(6, 11))
     // Nobody answered: not accepted at the end of its seven days, and an acceptance after them changes nothing.
     const late = await live(2)
-    await reviewed(late, 'accepted', dayAt(11, 0))
+    await accepted(late, dayAt(11, 0))
     await live(4)
     // Still inside its wait: nothing yet.
     await live(17)
@@ -615,5 +644,27 @@ describe('requests accepted (#1194)', () => {
     expect(await point(10)).toMatchObject({ value: 0, samples: 1 })
     expect(await point(17)).toBeUndefined()
     expect(await point(3)).toBeUndefined()
+  })
+
+  it('counts changes only once their follow-up issue is recorded, so a claim given back leaves no point', async () => {
+    const pending = await live(17)
+    const claim = await asked(pending, dayAt(18, 0), null)
+    await measure({ db: getDb(), now: () => NOW })
+    expect(await point(18)).toBeUndefined()
+    // GitHub refused it: the claim is given back and its review with it. Nothing was counted, so nothing stays.
+    await getDb().delete(businessRequest).where(eq(businessRequest.id, claim))
+    expect(await getDb().select().from(requestReview)).toEqual([])
+    await measure({ db: getDb(), now: () => NOW })
+    expect(await point(18)).toBeUndefined()
+
+    // Recorded: counted when it was, never earlier.
+    await asked(await live(16), dayAt(17, 0), dayAt(18, 0))
+    // Recorded only after the seven days: the request was not reviewed in them.
+    await asked(await live(1), dayAt(2, 0), dayAt(9, 0))
+    await measure({ db: getDb(), now: () => NOW })
+    expect(await point(18)).toMatchObject({ value: 0, samples: 1 })
+    expect(await point(17)).toBeUndefined()
+    expect(await point(8)).toMatchObject({ value: 0, samples: 1 })
+    expect(await point(2)).toBeUndefined()
   })
 })

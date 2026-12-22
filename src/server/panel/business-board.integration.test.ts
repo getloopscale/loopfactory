@@ -872,7 +872,7 @@ describe('reviewing a live request (#1194)', () => {
     const cards = await cardsOf(ALICE)
     expect(cards.find((c) => c.taskId === taskId)).toMatchObject({
       review: 'changes_requested',
-      followUp: { issueNumber: 101, url: 'https://github.com/Paulo/App/issues/101' },
+      followUps: [{ issueNumber: 101, url: 'https://github.com/Paulo/App/issues/101' }],
     })
     expect(cards.find((c) => c.issueNumber === 101)).toMatchObject({
       column: 'queued',
@@ -943,6 +943,51 @@ describe('reviewing a live request (#1194)', () => {
       },
     })
     expect(world.issues).toHaveLength(3)
+    // The card links both, so the open one is reachable.
+    expect((await cardsOf(ALICE)).find((c) => c.taskId === taskId)?.followUps).toEqual([
+      { issueNumber: 101, url: 'https://github.com/Paulo/App/issues/101' },
+      { issueNumber: 102, url: 'https://github.com/Paulo/App/issues/102' },
+    ])
+  })
+
+  it('answers with an open follow-up while a newer claim waits for its issue, and never takes that claim', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await askForChanges(deps, ALICE, taskId, 'one')
+    world.states[101] = 'closed'
+    // The next ask never reaches GitHub: its claim stays, with no issue.
+    world.create = 'drop'
+    await expect(askForChanges(deps, ALICE, taskId, 'two')).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    world.states[101] = 'open'
+    later(world)
+    expect(await askForChanges(deps, ALICE, taskId, 'three')).toMatchObject({
+      existing: true,
+      followUp: { number: 101 },
+    })
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('files one issue when two asks take an expired claim at once', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'drop'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    later(world)
+    let open!: () => void
+    world.createGate = new Promise((done) => (open = done))
+    const both = [
+      askForChanges(deps, ALICE, taskId, 'two'),
+      askForChanges(deps, PM, taskId, 'three'),
+    ]
+    await new Promise((done) => setTimeout(done, 300))
+    open()
+    const answers = await Promise.all(both)
+    expect(answers.map((a) => a.followUp.number)).toEqual([101, 101])
+    expect(answers.map((a) => a.existing).sort()).toEqual([false, true])
+    expect(world.issues).toHaveLength(2)
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:1' }])
   })
 
   it('keeps who asked, when, through a lost answer found again, by a retry or by the board', async () => {
@@ -1000,7 +1045,7 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toEqual([])
     expect((await cardsOf(ALICE)).find((c) => c.taskId === taskId)).toMatchObject({
       review: 'awaiting',
-      followUp: null,
+      followUps: [],
     })
   })
 

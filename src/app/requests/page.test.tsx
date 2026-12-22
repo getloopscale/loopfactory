@@ -50,7 +50,7 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   mayTakeMoreRounds: false,
   review: null,
   acceptance: null,
-  followUp: null,
+  followUps: [],
   priority: null,
   mine: true,
   ...over,
@@ -426,7 +426,10 @@ describe('the business board', () => {
             column: 'live',
             mine: false,
             review: 'awaiting',
-            followUp: { issueNumber: 12, url: 'https://github.com/paulo/app/issues/12' },
+            followUps: [
+              { issueNumber: 12, url: 'https://github.com/paulo/app/issues/12' },
+              { issueNumber: 13, url: 'https://github.com/paulo/app/issues/13' },
+            ],
           }),
         ],
       },
@@ -439,8 +442,12 @@ describe('the business board', () => {
       },
     )
     render(<Page />)
+    // Every follow-up is linked: an older one may be the one still open.
     expect((await screen.findByText(en.requests.followUp(12))).getAttribute('href')).toBe(
       'https://github.com/paulo/app/issues/12',
+    )
+    expect(screen.getByText(en.requests.followUp(13)).getAttribute('href')).toBe(
+      'https://github.com/paulo/app/issues/13',
     )
     fireEvent.click(screen.getByRole('button', { name: en.requests.askForChanges }))
     fireEvent.change(screen.getByLabelText(en.requests.changesLabel), {

@@ -335,7 +335,7 @@ export async function businessBoard(
       mayTakeMoreRounds: mayTakeMoreRounds(labels),
       review: column === 'live' ? reviewState(since, reviewed.first.get(card.id), now) : null,
       acceptance: reviewed.accepted.get(card.id) ?? null,
-      followUp: reviewed.followUp.get(card.id) ?? null,
+      followUps: reviewed.followUps.get(card.id) ?? [],
       priority: currentPriority(card, observed),
       mine: me !== null && request?.personId === me,
     }
@@ -372,7 +372,7 @@ export async function businessBoard(
       mayTakeMoreRounds: mayTakeMoreRounds([r.kind]),
       review: null,
       acceptance: null,
-      followUp: null,
+      followUps: [],
       priority: null,
       mine: me !== null && mine,
     })
@@ -388,13 +388,13 @@ export async function businessBoard(
 
 /**
  * What the requesters made of the tasks (#1194): the first review of each (what `reviewState` reads), its acceptance
- * with the name of who accepted (null for the owner), and its newest follow-up.
+ * with the name of who accepted (null for the owner), and its follow-ups, oldest first.
  */
 async function reviewsOf(db: Database, ids: number[]) {
   const first = new Map<number, { outcome: 'accepted' | 'changes_requested' }>()
   const accepted = new Map<number, { by: string | null; at: string }>()
-  const followUp = new Map<number, { issueNumber: number | null; url: string }>()
-  if (ids.length === 0) return { first, accepted, followUp }
+  const followUps = new Map<number, { issueNumber: number | null; url: string }[]>()
+  if (ids.length === 0) return { first, accepted, followUps }
   const rows = await db
     .select()
     .from(requestReview)
@@ -427,11 +427,14 @@ async function reviewsOf(db: Database, ids: number[]) {
     .where(inArray(businessRequest.followUpOf, ids))
     .orderBy(asc(businessRequest.id))
   for (const r of asked)
-    followUp.set(r.followUpOf!, {
-      issueNumber: r.issueNumber,
-      url: r.url ?? (r.issueNumber === null ? '' : issueUrl(r.repository, r.issueNumber)),
-    })
-  return { first, accepted, followUp }
+    followUps.set(r.followUpOf!, [
+      ...(followUps.get(r.followUpOf!) ?? []),
+      {
+        issueNumber: r.issueNumber,
+        url: r.url ?? (r.issueNumber === null ? '' : issueUrl(r.repository, r.issueNumber)),
+      },
+    ])
+  return { first, accepted, followUps }
 }
 
 /** The passed Release check rounds of the shipped versions, by `<repository>@<tag>`, the repository lower-cased. */
@@ -545,7 +548,7 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
     const url = issueUrl(r.repository, marked.number)
     await deps.db
       .update(businessRequest)
-      .set({ issueNumber: marked.number, url })
+      .set({ issueNumber: marked.number, url, openedAt: nowOf(deps) })
       .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
     return { found: { repository: r.repository, number: marked.number, url } }
   }
@@ -697,23 +700,25 @@ async function openRequest(
   let claim = options.onClaim
     ? await deps.db.transaction((tx) => claimNew(tx as unknown as Database))
     : await claimNew(deps.db)
-  if (!claim) {
-    const read = async () =>
-      (
-        await deps.db
-          .select()
-          .from(businessRequest)
-          .where(eq(businessRequest.submissionId, values.submissionId))
-      )[0]
+  const read = async () =>
+    (
+      await deps.db
+        .select()
+        .from(businessRequest)
+        .where(eq(businessRequest.submissionId, values.submissionId))
+    )[0]
+  const deadline = Date.now() + (options.waitMs ?? 0)
+  // A claim another call holds or took back: its issue is this call's answer. A caller that waits (`waitMs`) and loses
+  // the race to take an expired claim goes round again and waits for the winner's issue.
+  while (!claim) {
     let existing = await read()
     if (!existing) throw new ActionRefused('this submission is not yours')
     options.retry(existing)
-    // Another call is opening it, or opened it and lost GitHub's answer: its issue is this one's answer.
+    // Another call is opening it, or opened it and lost GitHub's answer.
     if (existing.issueNumber === null && options.waitMs) {
       const early = await reconcile(deps, existing)
       if ('found' in early) return { created: early.found, fresh: false }
     }
-    const deadline = Date.now() + (options.waitMs ?? 0)
     while (
       existing.issueNumber === null &&
       at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS &&
@@ -744,7 +749,8 @@ async function openRequest(
         ),
       )
       .returning()
-    if (!claim) throw new ActionRefused('this request is already being opened')
+    if (!claim && (!options.waitMs || Date.now() >= deadline))
+      throw new ActionRefused('this request is already being opened')
   }
   // Deleting the claim deletes what `onClaim` wrote with it (`on delete cascade`).
   const giveBack = () =>
@@ -775,7 +781,7 @@ async function openRequest(
   }
   await deps.db
     .update(businessRequest)
-    .set({ issueNumber: created.number, url: created.url })
+    .set({ issueNumber: created.number, url: created.url, openedAt: nowOf(deps) })
     .where(eq(businessRequest.id, claim.id))
   return { created: { repository: values.repository, ...created }, fresh: true }
 }
@@ -1107,13 +1113,12 @@ export async function askForChanges(
     .from(businessRequest)
     .where(eq(businessRequest.followUpOf, taskId))
     .orderBy(asc(businessRequest.id))
-  // Only the newest can be still being opened: no follow-up is claimed while one is.
-  let n = followUps.length
-  if (followUps.at(-1)?.issueNumber === null) n -= 1
-  else if (followUps.length > 0) {
-    // Any follow-up still open is the answer, the newest first: an older one may have been opened again.
+  // Any follow-up GitHub opened that is still open is the answer, the newest first: an older one may have been opened
+  // again. This holds also while a newer claim waits for its issue, since that claim may be taken again and open one.
+  const opened = followUps.filter((f) => f.issueNumber !== null).reverse()
+  if (opened.length > 0) {
     const { token } = await deps.github.installationToken(row.repository)
-    for (const f of [...followUps].reverse()) {
+    for (const f of opened) {
       const state = await deps.readIssueState(f.repository, f.issueNumber!, token)
       if (state === undefined)
         throw new ActionRefused(
@@ -1122,6 +1127,8 @@ export async function askForChanges(
       if (state === 'open') return { taskId, followUp: createdOf(f), existing: true }
     }
   }
+  // Only the newest can be still waiting for its issue: no follow-up is claimed while one is. Its claim is taken again.
+  const n = followUps.at(-1)?.issueNumber === null ? followUps.length - 1 : followUps.length
   // A new follow-up goes only to a repository the factory still takes issues from.
   const repo = await enabledRepository(deps, row.repository)
   const [original] = await deps.db
@@ -1140,7 +1147,7 @@ export async function askForChanges(
   const digest = createHash('sha256').update(submissionId).digest('hex')
   const title = `Changes to #${row.issueNumber}: ${row.issueTitle}`.slice(0, 200)
   const released = versions.join(', ')
-  const opened = await openRequest(
+  const filed = await openRequest(
     deps,
     {
       submissionId,
@@ -1184,7 +1191,7 @@ export async function askForChanges(
       waitMs: FOLLOW_UP_WAIT_MS,
     },
   )
-  return { taskId, followUp: opened.created, existing: !opened.fresh }
+  return { taskId, followUp: filed.created, existing: !filed.fresh }
 }
 
 /** How long an ask waits for a follow-up another ask is opening. */
