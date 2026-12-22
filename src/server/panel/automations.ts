@@ -106,6 +106,7 @@ export const AUTOMATIONS: readonly Automation[] = [
     [offTrialAuto('FACTORY_RELEASE_CHECK_MODE')],
     'release_check_round',
   ),
+  cron('self-deploy', '*/10 * * * *', [offTrialAuto('FACTORY_SELF_DEPLOY_MODE')]),
   cron(
     'self-improve',
     '3-59/10 * * * *',

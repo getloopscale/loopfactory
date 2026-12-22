@@ -17,6 +17,7 @@ import {
   releaseWait,
   repository,
   review,
+  selfDeployAttempt,
   stageEvent,
   task,
   watch,
@@ -59,6 +60,7 @@ import {
   type TestProofView,
   type FindingView,
   type HealthReport,
+  type SelfDeployView,
   type MessageView,
   type TerminalView,
   type RunView,
@@ -1009,5 +1011,30 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
       lastSeenAt: iso(f.lastSeenAt),
     })),
     assistProviders: await readRefusals(db),
+    selfDeploys: await selfDeploys(db),
   }
+}
+
+/** How many decisions of the `self-deploy` cron the health page lists. */
+export const SELF_DEPLOYS_SHOWN = 20
+
+/** The newest decisions of the `self-deploy` cron (#1188): the deploys of production, and why one did not run. */
+async function selfDeploys(db: Database): Promise<SelfDeployView[]> {
+  const rows = await db
+    .select()
+    .from(selfDeployAttempt)
+    .orderBy(desc(selfDeployAttempt.id))
+    .limit(SELF_DEPLOYS_SHOWN)
+  return rows.map((r) => ({
+    id: r.id,
+    tag: r.tag,
+    mode: r.mode,
+    outcome: r.outcome,
+    reason: r.reason,
+    commitBefore: r.commitBefore,
+    commitTarget: r.commitTarget,
+    commitAfter: r.commitAfter,
+    at: iso(r.createdAt),
+    endedAt: r.endedAt ? iso(r.endedAt) : null,
+  }))
 }
