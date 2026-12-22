@@ -6,7 +6,7 @@ import type { PanelRole } from '../../shared/panel'
 export const ownerOnly = ({ subject }: RoutePolicyInput) =>
   subject?.id === 'owner' ? true : { allowed: false as const, reason: 'sign in to the panel' }
 
-const PERSON_ROLES: readonly string[] = ['requester', 'pm']
+const PERSON_ROLES: readonly string[] = ['requester', 'pm', 'viewer']
 
 /** The role of a subject `context.ts` built, or none for anyone else. */
 export function roleOf(subject: RouteSubject | null | undefined): PanelRole | null {
@@ -33,14 +33,15 @@ export function roles(...admitted: readonly Exclude<PanelRole, 'owner'>[]) {
 }
 
 /**
- * Whose requests a subject may see: `null` for every creator (the owner, a PM), the person's own id for a requester,
+ * Whose requests a subject may see: `null` for every creator (the owner, a PM, a viewer), the person's own id for a
+ * requester,
  * so a query adds `creator = <id>`. Anyone else sees nothing, which a caller reads as an empty answer.
  */
 export function creatorScope(
   subject: RouteSubject | null | undefined,
 ): { all: true } | { creator: number } | { none: true } {
   const role = roleOf(subject)
-  if (role === 'owner' || role === 'pm') return { all: true }
+  if (role === 'owner' || role === 'pm' || role === 'viewer') return { all: true }
   if (role === 'requester')
     return { creator: Number((subject as RouteSubject).id.slice('person:'.length)) }
   return { none: true }

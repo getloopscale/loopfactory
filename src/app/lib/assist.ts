@@ -15,6 +15,10 @@ export type AssistKind =
   | 'pr_description'
   | 'scorer'
   | 'setup'
+  | 'request_bug'
+  | 'request_feature'
+  | 'request_other'
+  | 'answer'
 
 /** What the assistant hands back through its `propose` tool, which is what the owner can accept. */
 export type Proposal = {
@@ -24,9 +28,24 @@ export type Proposal = {
   notes: string
 }
 
-/** The agent each kind talks to: only the one that sets a repository up may read it. */
+/** The kinds only the business board's assistant knows (#1193), and the only ones it is sent. */
+export const BUSINESS_KINDS: readonly AssistKind[] = [
+  'request_bug',
+  'request_feature',
+  'request_other',
+  'answer',
+]
+
+/**
+ * The agent each kind talks to: only the one that sets a repository up may read it. The business board's kinds go to
+ * its own assistant (#1193), which admits the people on the owner's list; the owner's assistant stays the owner's.
+ */
 export const agentFor = (kind: AssistKind) =>
-  kind === 'setup' ? '/api/agents/assist-setup' : '/api/agents/assist'
+  kind === 'setup'
+    ? '/api/agents/assist-setup'
+    : BUSINESS_KINDS.includes(kind)
+      ? '/api/agents/assist-business'
+      : '/api/agents/assist'
 
 /**
  * The message the assistant gets: a header that says what the text is for, the language of the page and where,

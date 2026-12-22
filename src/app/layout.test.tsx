@@ -255,21 +255,36 @@ describe('the layout', () => {
     expect(screen.queryByRole('button', { name: t.menu.account })).toBeNull()
   })
 
-  it("shows a person on the owner's list a signed-in page after the callback, and asks nothing else (#1192)", async () => {
+  it("shows a person on the owner's list the business board after the callback, and asks nothing of the owner's panel (#1192, #1193)", async () => {
     const calls = serve({
       'GET /api/panel/me': { owner: false, role: 'pm' },
+      'GET /api/requests': { role: 'pm', cards: [], repositories: [] },
       'POST /api/panel/logout': { ok: true },
     })
     renderAt('/')
     await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
     expect(screen.getByText(t.layout.personRole(t.setup.people.roles.pm))).toBeDefined()
+    await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
     expect(screen.queryByText('the login')).toBeNull()
     expect(screen.queryByText('the chat')).toBeNull()
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
-    expect(calls.map((c) => c.url)).toEqual(['/api/panel/me'])
+    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
 
     fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
+  })
+
+  it('shows a viewer the business board with their role, and nothing of the owner (#1238)', async () => {
+    const calls = serve({
+      'GET /api/panel/me': { owner: false, role: 'viewer' },
+      'GET /api/requests': { role: 'viewer', cards: [], repositories: [] },
+    })
+    renderAt('/')
+    await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
+    expect(screen.getByText(t.layout.personRole(t.setup.people.roles.viewer))).toBeDefined()
+    await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
+    expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
+    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
   })
 
   it('takes a signed-in person off the login page', async () => {

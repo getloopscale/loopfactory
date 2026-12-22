@@ -92,6 +92,25 @@ describe('the People page', () => {
     )
   })
 
+  it('gives a person the viewer role (#1238)', async () => {
+    const calls = api([])
+    render(<Page />)
+    await screen.findByText(p.none)
+    expect(screen.getByRole('option', { name: p.roles.viewer })).toBeDefined()
+    fireEvent.change(screen.getByLabelText(p.accountGithub), { target: { value: 'octocat' } })
+    fireEvent.change(screen.getByLabelText(p.role), { target: { value: 'viewer' } })
+    fireEvent.click(screen.getByRole('button', { name: p.add }))
+    await waitFor(() =>
+      expect(calls).toEqual([
+        {
+          method: 'POST',
+          url: '/api/panel/people',
+          body: { provider: 'github', account: 'octocat', role: 'viewer' },
+        },
+      ]),
+    )
+  })
+
   it('changes a role and removes a person', async () => {
     const calls = api([ANA])
     render(<Page />)

@@ -1,0 +1,46 @@
+import { route, type RouteSubject } from 'loopzero/server/define'
+import { z } from 'zod'
+
+import { REQUEST_KINDS } from '../../shared/business-board'
+import { getDb } from '../db'
+import { businessBoard, createRequest } from '../panel/business-board'
+import { businessDeps, refusal } from '../panel/deps'
+import { roles } from '../panel/policy'
+
+const subjectOf = (ctx: unknown) => (ctx as { subject?: RouteSubject }).subject
+
+/**
+ * The business board (#1193), outside `/api/panel`, which stays the owner's: a requester sees the requests they
+ * created, a PM, a viewer (#1238) and the owner every one. A viewer only reads: every other route refuses it.
+ */
+export const GET = route()
+  .policy(roles('requester', 'pm', 'viewer'))
+  .handler(async ({ ctx }) => {
+    try {
+      return await businessBoard(getDb(), subjectOf(ctx))
+    } catch (error) {
+      return refusal(error)
+    }
+  })
+  .build()
+
+/** Creates a request: an issue the App opens, labelled `factory`, with the person recorded as who asked. */
+export const POST = route()
+  .policy(roles('requester', 'pm'))
+  .body(
+    z.object({
+      submissionId: z.string().uuid(),
+      repository: z.string().max(200),
+      kind: z.enum(REQUEST_KINDS),
+      title: z.string().max(300),
+      description: z.string().max(12_000),
+    }),
+  )
+  .handler(async ({ body, ctx }) => {
+    try {
+      return await createRequest(businessDeps(), subjectOf(ctx), body)
+    } catch (error) {
+      return refusal(error)
+    }
+  })
+  .build()

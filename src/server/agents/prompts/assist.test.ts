@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { ASSIST_INSTRUCTIONS, SETUP_INSTRUCTIONS } from './assist'
+import {
+  ASSIST_INSTRUCTIONS,
+  BUSINESS_ASSIST_INSTRUCTIONS,
+  BUSINESS_KINDS,
+  SETUP_INSTRUCTIONS,
+} from './assist'
 
 describe('the language the assistants write in (#770)', () => {
   it.each([
@@ -34,6 +39,21 @@ describe('the request for changes (#775)', () => {
     expect(ASSIST_INSTRUCTIONS).toContain('when the context says the owner is revising one')
     expect(ASSIST_INSTRUCTIONS).toContain(
       'never to the files the session already changed unless the owner names them',
+    )
+  })
+})
+
+describe('the business board assistant (#1193)', () => {
+  it('sizes a request to its kind and answers a question with only an answer', () => {
+    for (const kind of Object.keys(BUSINESS_KINDS))
+      expect(BUSINESS_ASSIST_INSTRUCTIONS).toContain(`- ${kind}: `)
+    expect(BUSINESS_KINDS.request_bug).toContain('one sentence')
+    expect(BUSINESS_KINDS.request_feature).toContain('Acceptance criteria:')
+    expect(BUSINESS_KINDS.answer).toContain('Write only the answer')
+    // None of the owner's kinds, so a request never comes back as a job with "Done when:".
+    expect(BUSINESS_ASSIST_INSTRUCTIONS).not.toContain('- job: ')
+    expect(BUSINESS_ASSIST_INSTRUCTIONS).toContain(
+      'The header and the context are always in English',
     )
   })
 })

@@ -538,6 +538,8 @@ describe('publishing a changesets release', () => {
       mergeSha: 'promoted1',
       tag: '@getloopscale/loopzero-ui@1.13.0',
       url: 'https://github.com/getloopscale/loop-ui/releases/tag/%40getloopscale%2Floopzero-ui%401.13.0',
+      // Resolved with no change, the task is in no published package of its own (#1193).
+      versions: [],
     })
     expect(await getDb().select().from(delivery).where(eq(delivery.taskId, carried))).toEqual([])
   })

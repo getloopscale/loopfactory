@@ -10,6 +10,8 @@ const OWNER = { id: 'owner', role: 'owner' }
 const PM = { id: 'person:7', role: 'pm', person: 7 }
 const ALICE = { id: 'person:1', role: 'requester', person: 1 }
 const BOB = { id: 'person:2', role: 'requester', person: 2 }
+const VIEWER = { id: 'person:9', role: 'viewer', person: 9 }
+type PersonRoleName = 'pm' | 'requester' | 'viewer'
 
 const input = (subject: unknown) =>
   ({ subject, query: {}, body: {}, params: {} }) as Parameters<typeof evaluateRoutePolicy>[1]
@@ -24,6 +26,7 @@ describe('ownerOnly, which guards the artifact route', () => {
   it('refuses a person on the list, whatever their role', () => {
     expect(ownerOnly(input(PM))).toMatchObject({ allowed: false })
     expect(ownerOnly(input(ALICE))).toMatchObject({ allowed: false })
+    expect(ownerOnly(input(VIEWER))).toMatchObject({ allowed: false })
   })
 })
 
@@ -41,12 +44,26 @@ const OPEN = new Set([
   'panel/auth/[provider]/callback.ts GET',
 ])
 
+/**
+ * The business board's routes (#1193), outside `/api/panel`: each admits the roles it names, and the owner. A viewer
+ * (#1238) reads the board and nothing else.
+ */
+const BUSINESS: Record<string, PersonRoleName[]> = {
+  'requests.ts GET': ['pm', 'requester', 'viewer'],
+  'requests.ts POST': ['pm', 'requester'],
+  'requests/[task]/answer.ts POST': ['pm', 'requester'],
+  'requests/claims/[submission].ts POST': ['pm', 'requester'],
+  'requests/[task]/priority.ts POST': ['pm'],
+  'requests/rounds/[id].ts GET': ['pm'],
+}
+
 describe('every route of the manifest', () => {
-  it('refuses a pm and a requester session everywhere but the open routes (#1192)', async () => {
+  it('refuses a pm, a requester and a viewer session everywhere but the open routes and the business board (#1192, #1193)', async () => {
     const routes = scanServerRoutes('src/server')
     expect(routes.length).toBeGreaterThan(50)
     const checked: string[] = []
     const opened: string[] = []
+    const business: string[] = []
     for (const node of routes) {
       const file = relative('src/server/routes', node.filePath).replaceAll('\\', '/')
       const mod = (await import(/* @vite-ignore */ node.filePath)) as Record<
@@ -61,7 +78,21 @@ describe('every route of the manifest', () => {
           continue
         }
         expect(policy, name).toBeTypeOf('function')
-        for (const subject of [PM, ALICE]) {
+        const admitted = BUSINESS[name]
+        if (admitted) {
+          expect(name.startsWith('panel/'), name).toBe(false)
+          for (const subject of [PM, ALICE, VIEWER]) {
+            const decision = await evaluateRoutePolicy(policy as RoutePolicy, input(subject))
+            expect(decision.allowed, `${name} as ${subject.role}`).toBe(
+              admitted.includes(subject.role as PersonRoleName),
+            )
+          }
+          expect(await evaluateRoutePolicy(policy as RoutePolicy, input(null)), name).toMatchObject(
+            { allowed: false },
+          )
+          business.push(name)
+        }
+        for (const subject of admitted ? [] : [PM, ALICE, VIEWER]) {
           const decision = await evaluateRoutePolicy(policy as RoutePolicy, input(subject))
           expect(decision, `${name} as ${subject.role}`).toMatchObject({ allowed: false })
         }
@@ -83,6 +114,11 @@ describe('every route of the manifest', () => {
       ]),
     )
     expect(opened.sort()).toEqual([...OPEN].sort())
+    expect(business.sort()).toEqual(Object.keys(BUSINESS).sort())
+    const viewerReads = Object.entries(BUSINESS)
+      .filter(([, admitted]) => admitted.includes('viewer'))
+      .map(([name]) => name)
+    expect(viewerReads).toEqual(['requests.ts GET'])
   }, 120_000)
 })
 
@@ -92,6 +128,8 @@ describe('roles', () => {
     expect(await evaluateRoutePolicy(pmOnly, input(OWNER))).toEqual({ allowed: true })
     expect(await evaluateRoutePolicy(pmOnly, input(PM))).toEqual({ allowed: true })
     expect(await evaluateRoutePolicy(pmOnly, input(ALICE))).toMatchObject({ allowed: false })
+    expect(await evaluateRoutePolicy(pmOnly, input(VIEWER))).toMatchObject({ allowed: false })
+    expect(roleOf(VIEWER)).toBe('viewer')
     expect(await evaluateRoutePolicy(pmOnly, input(null))).toMatchObject({ allowed: false })
   })
 
@@ -109,7 +147,7 @@ describe('a route that admits requesters', () => {
     { id: 3, title: 'alice again', creator: 1 },
   ]
   const requests = route()
-    .policy(roles('requester', 'pm'))
+    .policy(roles('requester', 'pm', 'viewer'))
     .handler(async ({ ctx }) => {
       const subject = (ctx as { subject?: { id: string } }).subject
       const scope = creatorScope(subject)
@@ -134,8 +172,10 @@ describe('a route that admits requesters', () => {
     expect(maySee(ALICE, 1)).toBe(true)
   })
 
-  it('shows a pm and the owner every request, and nobody else any', async () => {
+  it('shows a pm, a viewer and the owner every request, and nobody else any', async () => {
     expect(await ask(PM)).toEqual([1, 2, 3])
+    expect(await ask(VIEWER)).toEqual([1, 2, 3])
+    expect(maySee(VIEWER, 2)).toBe(true)
     expect(await ask(OWNER)).toEqual([1, 2, 3])
     expect(await ask(null)).toMatchObject({ allowed: false })
     expect(creatorScope(null)).toEqual({ none: true })
