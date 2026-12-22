@@ -435,18 +435,24 @@ reads that file, not a convention.
 - **Production follows a release only once its dogfood round passed.** The `self-deploy` cron
   (`FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes. `self-deploy/facts.ts` reads the
   releases of the factory's own repository with their rounds, the commit the server serves (`buildCommit`), whether git
-  in the checkout finds it an ancestor of the newest passed release, the attempts and the tasks in `BUSY_STAGES`, and
-  decides nothing; `decide.ts` is pure; `apply.ts` is the only module with side effects. Only the newest release whose
-  round ended `passed` counts, never one older than what production serves or whose order git cannot tell, never twice,
-  and never while a task is in `sandbox`, `build`, `push`, `verify`, `review` or `pr`. In `auto` `apply.ts` records a
-  `started` row and starts `systemd-run --user --unit=aifactory-self-deploy-<tag>` on `self-deploy/run-deploy.ts`, since
-  the deploy restarts the process that decided it: `deploy.ts` fetches the tag, refuses one that moved off the tested
-  commit, checks it out detached, installs, builds, backs up, migrates, restarts `aifactory.service` and the workers
-  and waits `HEALTH_WAIT_MS` for `/api/health` on 127.0.0.1:3000 to serve the commit. Anything that fails after the
-  checkout moved goes back to the commit served before (checkout, install, build, the backup restored by
-  `restoreDatabase` only when a migration ran, restart). The unit writes its result to a file outside the checkout and
-  the database, and the next pass records it. Every decision is a `self_deploy` row (a hold or a `trial` only when its
-  reason's `code` changes), listed on the health page. `deployStaging` keeps refusing production units.
+  in the checkout finds it an ancestor of the newest release, the attempts and the tasks in `BUSY_STAGES`, and decides
+  nothing; `decide.ts` is pure; `apply.ts` is the only module with side effects. Only the newest release counts, once
+  its round ended `passed` (an older passed release is superseded), only when git says it contains what production
+  serves, never twice, and never while a task is in `sandbox`, `build`, `push`, `verify`, `review` or `pr`. In `auto`
+  `apply.ts` records a `started` row and starts `systemd-run --user --unit=aifactory-self-deploy-<tag>` (bounded by
+  `RuntimeMaxSec`) on `self-deploy/run-deploy.ts`, since the deploy stops the process that decided it; the row keeps
+  the one in-flight place until systemd says the unit stopped. The unit first resolves production's environment
+  (`resolveProduction`: the service's `Environment=` and `.env.local`) and refuses a `DATABASE_URL` that is not the
+  database the backup dumps and restores. `deploy.ts` then stops every writer before the backup: the workers, by name
+  (they drain their run and take no job), then the server; a task still busy then defers the deploy, changing nothing
+  (`deferred`, tried again). It checks out, installs, builds, backs up, migrates, and starts the build as a probe on
+  `PROBE_PORT` with no job and no cron (`FACTORY_JOBS=off`, `FACTORY_CRONS=off`); only once the probe serves the
+  commit are the server (which must serve it on 127.0.0.1:3000 within `HEALTH_WAIT_MS`) and the same workers started.
+  A failure before that goes back to the commit served before, restoring the backup (`restoreDatabase`) only when a
+  migration ran; after it, the code goes back and the database is kept, since production ran on it. The result goes
+  to a file outside the checkout and the database, and the next pass records it. Every decision is a `self_deploy`
+  row (a hold or a `trial` only when it differs from the newest row), listed on the health page. `deployStaging` keeps
+  refusing production units.
 - **A fix for a test that fails the repository's tasks goes ahead of them.** When one test fails on two tasks of a
   repository within six hours and a queued task's issue names it, `queue_blocked` decides `prioritise`:
   `queue-facts.ts` reads, `queue-order.ts` decides, and `queue-apply.ts` moves only that task's pending

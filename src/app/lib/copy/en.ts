@@ -1125,6 +1125,7 @@ export const en = {
         deployed: 'Deployed',
         rolled_back: 'Rolled back',
         failed: 'Failed',
+        deferred: 'Deferred, nothing changed',
       },
       noRelease: 'No release',
       commits: (before: string, target: string, after: string) =>

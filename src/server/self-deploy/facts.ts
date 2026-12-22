@@ -14,7 +14,7 @@ import {
 
 /** Reads what `decide.ts` decides over, and decides nothing. */
 
-/** How many of the newest releases are read: only the newest passed one counts. */
+/** How many of the newest releases are read: only the newest counts, the others name what it supersedes. */
 const RELEASES_READ = 20
 
 /** Runs git in the production checkout: the exit code and what it printed. */
@@ -79,7 +79,8 @@ export async function selfDeployFacts(
   })
 
   const servedIsAncestorOf: Record<string, boolean | null> = {}
-  const passed = releases.find((r) => r.round === 'passed')
+  // Only the newest release can be deployed, so only its order against production is asked.
+  const passed = releases[0]?.round === 'passed' ? releases[0] : undefined
   if (passed && env.served && env.served !== passed.sha)
     servedIsAncestorOf[passed.sha] = await isAncestor(
       env.git,

@@ -2,8 +2,9 @@ import type { RoundState } from '../dogfood/decide'
 
 /**
  * Whether production moves to a release of the factory's own repository (#1188). Pure: `facts.ts` reads, `apply.ts`
- * records and launches. Production follows only the newest release whose dogfood round on staging ended `passed`,
- * never one older than what it serves, and never while a task is in a stage a restart would cut.
+ * records and launches. Production follows only the newest release, once its dogfood round on staging ended
+ * `passed`, only when git says it contains what production serves, and never while a task is in a stage a restart
+ * would cut.
  */
 
 export type SelfDeployMode = 'off' | 'trial' | 'auto'
@@ -11,7 +12,11 @@ export type SelfDeployMode = 'off' | 'trial' | 'auto'
 /** The stages a restart of the server and the workers would cut; `scripts/deploy.sh` waited for the same ones. */
 export const BUSY_STAGES = ['sandbox', 'build', 'push', 'verify', 'review', 'pr'] as const
 
-/** What an attempt or a decision ended as. `held` and `trial` deploy nothing; the others are attempts. */
+/**
+ * What an attempt or a decision ended as. `held` and `trial` deploy nothing. `deferred` is an attempt whose unit
+ * found a task in a stage a restart would cut once the workers stopped, and changed nothing: unlike the others it
+ * does not count as the tag's attempt, so the tag is tried again.
+ */
 export const SELF_DEPLOY_OUTCOMES = [
   'held',
   'trial',
@@ -19,6 +24,7 @@ export const SELF_DEPLOY_OUTCOMES = [
   'deployed',
   'rolled_back',
   'failed',
+  'deferred',
 ] as const
 export type SelfDeployOutcome = (typeof SELF_DEPLOY_OUTCOMES)[number]
 
@@ -94,44 +100,35 @@ export function decideSelfDeploy(facts: SelfDeployFacts): SelfDeployDecision {
       sha: release?.sha ?? null,
       reason,
     }) as const
-  const [newest] = facts.releases
-  if (!newest) return hold('no_release', null, 'the factory has delivered no release')
-  const index = facts.releases.findIndex((r) => r.round === 'passed')
-  if (index === -1)
-    return hold('not_passed', newest, `${newest.tag} is not deployed: ${roundWords(newest)}`)
-  const target = facts.releases[index]!
-  // A newer release that has not passed is said, so the page tells why production is not on it.
-  const newer = index > 0 ? `; ${newest.tag} is newer, but ${roundWords(newest)}` : ''
+  const [target] = facts.releases
+  if (!target) return hold('no_release', null, 'the factory has delivered no release')
+  // Only the newest release counts: an older one that passed is superseded, never deployed in its place.
+  if (target.round !== 'passed') {
+    const superseded = facts.releases.slice(1).find((r) => r.round === 'passed')
+    const also = superseded ? `; ${superseded.tag} passed, but a newer release supersedes it` : ''
+    return hold('not_passed', target, `${target.tag} is not deployed: ${roundWords(target)}${also}`)
+  }
   if (!facts.served)
     return hold(
       'unknown_served',
       target,
-      `production does not say which commit it serves, so ${target.tag} is not deployed${newer}`,
+      `production does not say which commit it serves, so ${target.tag} is not deployed`,
     )
-  if (facts.served === target.sha)
-    return hold('served', target, `production serves ${target.tag}${newer}`)
-  const servedAt = facts.releases.findIndex((r) => r.sha === facts.served)
-  if (servedAt !== -1 && servedAt < index)
+  if (facts.served === target.sha) return hold('served', target, `production serves ${target.tag}`)
+  // Every other target needs git to say it contains what production serves: a delivery time proves nothing.
+  const ancestor = facts.servedIsAncestorOf[target.sha]
+  if (ancestor === false)
     return hold(
       'older',
       target,
-      `${target.tag} is older than ${facts.releases[servedAt]!.tag}, which production serves`,
+      `${target.tag} (${short(target.sha)}) does not contain ${short(facts.served)}, which production serves: it is older or diverged`,
     )
-  if (servedAt === -1) {
-    const ancestor = facts.servedIsAncestorOf[target.sha]
-    if (ancestor === false)
-      return hold(
-        'older',
-        target,
-        `${target.tag} (${short(target.sha)}) does not contain ${short(facts.served)}, which production serves`,
-      )
-    if (ancestor !== true)
-      return hold(
-        'unknown_order',
-        target,
-        `git could not tell whether ${target.tag} is newer than ${short(facts.served)}, which production serves`,
-      )
-  }
+  if (ancestor !== true)
+    return hold(
+      'unknown_order',
+      target,
+      `git could not tell whether ${target.tag} is newer than ${short(facts.served)}, which production serves`,
+    )
   const last = facts.attempted[target.tag]
   if (last)
     return hold(
@@ -154,6 +151,6 @@ export function decideSelfDeploy(facts: SelfDeployFacts): SelfDeployDecision {
     tag: target.tag,
     sha: target.sha,
     before: facts.served,
-    reason: `${target.tag} passed its dogfood round${newer}`,
+    reason: `${target.tag} passed its dogfood round`,
   }
 }

@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
-  ATTEMPT_LIMIT_MS,
   hostDeps,
   launchCommand,
   selfDeployPass,
+  stillRunning,
   unitFor,
   type NewSelfDeployRow,
   type SelfDeployDeps,
@@ -60,6 +60,7 @@ function deps(
   facts: SelfDeployFacts,
   store = memoryStore(),
   results: Record<number, DeployResult> = {},
+  running: boolean | null = false,
 ): SelfDeployDeps & { store: ReturnType<typeof memoryStore>; launched: DeployPlan[] } {
   const launched: DeployPlan[] = []
   return {
@@ -67,6 +68,7 @@ function deps(
     launched,
     readFacts: async () => facts,
     readResult: (id) => results[id],
+    unitRunning: async () => running,
     launch: async (plan) => {
       launched.push(plan)
     },
@@ -120,9 +122,19 @@ describe('a self-deploy pass (#1188)', () => {
   it('records a hold with its reason once, and again only when the reason changes', async () => {
     const store = memoryStore()
     await selfDeployPass('auto', deps(passed({ busy: [{ taskId: 3, stage: 'build' }] }), store))
+    await selfDeployPass('auto', deps(passed({ busy: [{ taskId: 4, stage: 'build' }] }), store))
     await selfDeployPass('auto', deps(passed({ busy: [{ taskId: 4, stage: 'review' }] }), store))
     expect(store.rows).toEqual([
-      expect.objectContaining({ outcome: 'held', code: 'busy', tag: 'v1.2.0' }),
+      expect.objectContaining({
+        outcome: 'held',
+        code: 'busy',
+        reason: expect.stringMatching(/in build,/),
+      }),
+      expect.objectContaining({
+        outcome: 'held',
+        code: 'busy',
+        reason: expect.stringMatching(/in review,/),
+      }),
     ])
     await selfDeployPass(
       'auto',
@@ -157,12 +169,38 @@ describe('a self-deploy pass (#1188)', () => {
     })
   })
 
-  it('fails an attempt whose unit wrote nothing past the limit', async () => {
+  it('keeps the attempt, however old, while its unit still runs or systemd cannot say', async () => {
     const store = memoryStore()
     await selfDeployPass('auto', deps(passed(), store))
-    store.rows[0]!.createdAt = new Date(NOW.getTime() - ATTEMPT_LIMIT_MS - 1)
-    await selfDeployPass('auto', deps(passed({ inFlight: { tag: 'v1.2.0' } }), store))
+    store.rows[0]!.createdAt = new Date(NOW.getTime() - 24 * 3_600_000)
+    for (const running of [true, null]) {
+      const later = deps(passed({ inFlight: { tag: 'v1.2.0' } }), store, {}, running)
+      expect((await selfDeployPass('auto', later)).ended).toEqual([])
+      expect(later.launched).toEqual([])
+    }
+    expect(store.rows[0]).toMatchObject({ outcome: 'started', endedAt: null })
+  })
+
+  it('fails an attempt only once its unit stopped without a result', async () => {
+    const store = memoryStore()
+    await selfDeployPass('auto', deps(passed(), store))
+    await selfDeployPass('auto', deps(passed({ inFlight: { tag: 'v1.2.0' } }), store, {}, false))
     expect(store.rows[0]).toMatchObject({ outcome: 'failed', endedAt: NOW })
+    expect(store.rows[0]!.reason).toMatch(/stopped without writing a result/)
+  })
+
+  it('records every change of the newest release on its way: no round, running, found', async () => {
+    const store = memoryStore()
+    for (const round of [null, 'running', 'running', 'found'] as const)
+      await selfDeployPass(
+        'auto',
+        deps(passed({ releases: [{ tag: 'v1.3.0', sha: TARGET, round }] }), store),
+      )
+    expect(store.rows.map((r) => r.reason)).toEqual([
+      'v1.3.0 is not deployed: it has no dogfood round',
+      'v1.3.0 is not deployed: its dogfood round is still running',
+      'v1.3.0 is not deployed: its dogfood round found problems',
+    ])
   })
 
   it('records a launch systemd refused as a failed attempt', async () => {
@@ -203,6 +241,7 @@ describe('the transient unit of a deploy', () => {
       '--unit=aifactory-self-deploy-v1.2.0',
       '--collect',
       '--no-block',
+      '--property=RuntimeMaxSec=28800',
       '--working-directory=/home/factory/loopfactory',
       '--setenv=PATH=/usr/bin',
       '--setenv=HOME=/home/factory',
@@ -233,5 +272,27 @@ describe('the transient unit of a deploy', () => {
     expect(JSON.parse(readFileSync(join(stateDir, '9.plan.json'), 'utf8'))).toEqual(made)
     expect(ran[0]?.[0]).toBe('systemd-run')
     expect(host.readResult(9)).toBeUndefined()
+  })
+})
+
+describe('whether the unit of an earlier deploy still works on the checkout', () => {
+  it('is done only once systemd says inactive or failed, and unknown when it cannot say', async () => {
+    expect(stillRunning('active')).toBe(true)
+    expect(stillRunning('deactivating')).toBe(true)
+    expect(stillRunning('inactive')).toBe(false)
+    expect(stillRunning('failed')).toBe(false)
+    expect(stillRunning(null)).toBeNull()
+    const asked: string[] = []
+    const host = hostDeps(
+      { FACTORY_SELF_DEPLOY_STATE_DIR: '/x' },
+      '/srv',
+      async () => {},
+      async (unit) => {
+        asked.push(unit)
+        return 'activating'
+      },
+    )
+    expect(await host.unitRunning('v1.2.0')).toBe(true)
+    expect(asked).toEqual(['aifactory-self-deploy-v1.2.0.service'])
   })
 })

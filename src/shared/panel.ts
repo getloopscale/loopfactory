@@ -407,7 +407,7 @@ export type HealthReport = {
 }
 
 export type SelfDeployOutcomeView =
-  'held' | 'trial' | 'started' | 'deployed' | 'rolled_back' | 'failed'
+  'held' | 'trial' | 'started' | 'deployed' | 'rolled_back' | 'failed' | 'deferred'
 
 /** One decision or attempt of moving production to a release: what it held for, or how the deploy ended. */
 export type SelfDeployView = {

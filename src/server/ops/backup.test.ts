@@ -92,6 +92,7 @@ describe('the dump and its restores', () => {
   // the dump is on, since a pipe from or to node means the dump went through its memory (#950). A real archive
   // here would need a real container, which these suites never start.
   const FAKE = `#!/bin/sh
+case " $* " in *" pg_dump "*|*" pg_restore "*) echo "$*" >>"\${ARGS_LOG:-/dev/null}" ;; esac
 case " $* " in
   *" psql "*)
     case "$*" in
@@ -111,7 +112,7 @@ if [ "$size" -lt "$(cat "$WHOLE")" ]; then echo "pg_restore: error: could not re
 if [ -n "$RESTORE_FAILS" ]; then echo "pg_restore: error: relation exists" >&2; exit 1; fi
 exit 0
 `
-  const ENV = ['WHOLE', 'DUMP', 'DUMP_FAILS', 'RESTORE_FAILS', 'SQL_LOG']
+  const ENV = ['WHOLE', 'DUMP', 'DUMP_FAILS', 'RESTORE_FAILS', 'SQL_LOG', 'ARGS_LOG']
   let dir: string
   let path: string
   const saved = process.env.PATH
@@ -199,9 +200,35 @@ exit 0
     writeFileSync(process.env.SQL_LOG!, '')
     restoreDatabase(c, made)
     expect(readFileSync(process.env.SQL_LOG!, 'utf8').trim().split('\n')).toEqual([
-      expect.stringMatching(/-d postgres .*drop database if exists factory with \(force\)/),
-      expect.stringMatching(/-d postgres .*create database factory$/),
+      expect.stringMatching(/-d postgres .*drop database if exists "factory" with \(force\)/),
+      expect.stringMatching(/-d postgres .*create database "factory"$/),
     ])
+  })
+
+  it('replaces exactly the database it dumped', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    process.env.ARGS_LOG = join(dir, 'args.log')
+    const other = { ...c, db: 'factory_prod' }
+    const { path: made } = backup(other, at('2026-11-29T03:30:00Z'))
+    writeFileSync(process.env.SQL_LOG!, '')
+    restoreDatabase(other, made)
+    const args = readFileSync(process.env.ARGS_LOG, 'utf8')
+    expect(args).toMatch(/pg_dump -U factory -Fc factory_prod\n/)
+    expect(args).toMatch(/pg_restore -U factory -d factory_prod --no-owner\n/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toMatch(
+      /drop database if exists "factory_prod" with \(force\)[^]*create database "factory_prod"/,
+    )
+  })
+
+  it('refuses a database name Postgres would fold or need quoting for, and drops nothing', () => {
+    process.env.DUMP = '2048'
+    writeFileSync(process.env.WHOLE!, '2048')
+    const { path: made } = backup(c, at('2026-11-29T03:30:00Z'))
+    writeFileSync(process.env.SQL_LOG!, '')
+    for (const db of ['Factory', 'fac-tory', 'factory;drop', ''])
+      expect(() => restoreDatabase({ ...c, db }, made), db).toThrow(/is not a database name/)
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8')).toBe('')
   })
 
   it('fails the restore with what pg_restore said', () => {

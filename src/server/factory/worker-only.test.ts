@@ -70,6 +70,13 @@ describe('mainProcessCronLock', () => {
     expect(asked).toEqual([])
   })
 
+  it('never takes a tick with the crons off, as in the probe of a self-deploy (#1188)', async () => {
+    const { asked, lock } = shared()
+    const ours = mainProcessCronLock(lock, { FACTORY_SERVER_ONLY: '1', FACTORY_CRONS: 'off' })
+    expect(await ours.acquire('self-deploy', tick)).toBe(false)
+    expect(asked).toEqual([])
+  })
+
   it('asks the shared lock in the main process, so two of them still fire a tick once', async () => {
     const { asked, lock } = shared()
     const ours = mainProcessCronLock(lock, {})

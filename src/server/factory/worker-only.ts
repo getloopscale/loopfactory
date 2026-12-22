@@ -29,12 +29,20 @@ export type CronLock = { acquire(name: string, scheduledAt: Date): Promise<boole
 /**
  * The cron lock of the factory. Every process schedules the crons, and the shared lock gives each tick to
  * one of them, so a worker-only process that took a tick and did nothing left that minute without its cron.
- * A worker-only process never takes one; the main processes share the tick through the lock.
+ * A worker-only process never takes one, nor does one with the crons off; the main processes share the tick through
+ * the lock.
  */
 export const mainProcessCronLock = (
   shared: CronLock,
   env: NodeJS.ProcessEnv = process.env,
 ): CronLock => ({
   acquire: async (name, scheduledAt) =>
-    isWorkerOnly(env) ? false : shared.acquire(name, scheduledAt),
+    isWorkerOnly(env) || cronsOff(env) ? false : shared.acquire(name, scheduledAt),
 })
+
+/**
+ * `FACTORY_CRONS=off` takes no tick at all. The self-deploy starts the new build that way, with
+ * `FACTORY_SERVER_ONLY=1` and on a port of its own, to see it serve before anything may write (#1188).
+ */
+export const cronsOff = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.FACTORY_CRONS === 'off'

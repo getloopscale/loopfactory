@@ -1424,6 +1424,7 @@ export const ptBR: Copy = {
         deployed: 'Implantado',
         rolled_back: 'Revertido',
         failed: 'Falhou',
+        deferred: 'Adiado, nada mudou',
       },
       noRelease: 'Nenhuma versão',
       commits: (before: string, target: string, after: string) =>

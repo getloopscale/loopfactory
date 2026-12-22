@@ -3,22 +3,27 @@
 //   node --import tsx src/server/self-deploy/run-deploy.ts <plan.json>
 //
 // Every module it needs is imported statically, so the whole program is loaded before the deploy moves the
-// checkout it was started from. It reads the production environment from the checkout's `.env.local`, as the
-// services do, runs `selfDeploy` and writes the result where the `self-deploy` cron reads it. It never touches the
-// database except through `pnpm db:migrate` and the restore of the backup it made.
-import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+// checkout it was started from. It resolves and checks the production environment before anything changes
+// (`resolveProduction`), runs `selfDeploy` and writes the result where the `self-deploy` cron reads it. It reaches
+// the database only through `pnpm db:migrate`, the backup it made and its restore, and one count of the busy tasks.
+import { execFile, spawn } from 'node:child_process'
+import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseEnv } from 'node:util'
 
 import { DEPLOY_LIMIT_MS, readServed, type DeployCommand } from '../dogfood/staging'
-import { backup, configFromEnv, restoreDatabase } from '../ops/backup'
+import { backup, query, restoreDatabase } from '../ops/backup'
 
-import { selfDeploy, writeResult, type DeployPlan } from './deploy'
-
-/** Where production answers its health probe: the server on this host, never through the tunnel. */
-export const PRODUCTION_URL = 'http://127.0.0.1:3000'
+import { BUSY_STAGES } from './decide'
+import {
+  PROBE_PORT,
+  resolveProduction,
+  selfDeploy,
+  writeResult,
+  type DeployPlan,
+  type DeployResult,
+  type Probe,
+} from './deploy'
 
 const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
 
@@ -35,28 +40,75 @@ const runCommand: DeployCommand = (command, args, { cwd, env }) =>
     )
   })
 
-/** The environment of the services: this one with the checkout's `.env.local` over it. */
-export function productionEnv(root: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const file = join(root, '.env.local')
-  return existsSync(file) ? { ...env, ...parseEnv(readFileSync(file, 'utf8')) } : { ...env }
+/** The environment of the probe: the release's build serving only HTTP, with no job and no cron, on its own port. */
+export const probeEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  ...env,
+  PORT: String(PROBE_PORT),
+  HOST: '127.0.0.1',
+  FACTORY_SERVER_ONLY: '1',
+  FACTORY_JOBS: 'off',
+  FACTORY_CRONS: 'off',
+})
+
+function startProbe(root: string, env: NodeJS.ProcessEnv): Promise<Probe> {
+  const child = spawn(join(root, 'node_modules', '.bin', 'loopzero'), ['start'], {
+    cwd: root,
+    env: probeEnv(env),
+    stdio: 'ignore',
+  })
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  return Promise.resolve({
+    url: `http://127.0.0.1:${PROBE_PORT}`,
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      child.kill('SIGTERM')
+      const killed = setTimeout(() => child.kill('SIGKILL'), 60_000)
+      await exited
+      clearTimeout(killed)
+    },
+  })
+}
+
+/** A count psql printed; anything else throws, so an unread count never lets a deploy through. */
+export function countOf(printed: string): number {
+  const text = printed.trim()
+  if (!/^\d+$/.test(text))
+    throw new Error(`the busy tasks could not be counted: ${JSON.stringify(text)}`)
+  return Number(text)
 }
 
 async function main(planPath: string) {
   const plan = JSON.parse(readFileSync(planPath, 'utf8')) as DeployPlan
-  const env = productionEnv(plan.root, process.env)
-  const backups = configFromEnv(env)
-  const result = await selfDeploy(plan, {
-    run: runCommand,
-    env,
-    served: () => readServed(PRODUCTION_URL),
-    backup: async () => backup(backups).path,
-    restore: async (dump) => restoreDatabase(backups, dump),
-  }).catch((error: unknown) => ({
+  const failed = (reason: string): DeployResult => ({
     attemptId: plan.attemptId,
-    outcome: 'failed' as const,
+    outcome: 'failed',
     after: null,
-    reason: `the deploy stopped: ${error instanceof Error ? error.message : String(error)}`,
-  }))
+    reason,
+  })
+  let result: DeployResult
+  try {
+    const { env, backups } = await resolveProduction(runCommand, plan.root, process.env)
+    const stages = BUSY_STAGES.map((stage) => `'${stage}'`).join(', ')
+    result = await selfDeploy(plan, {
+      run: runCommand,
+      env,
+      served: (url) => readServed(url),
+      busyTasks: async () =>
+        countOf(query(backups, `select count(*) from task where stage in (${stages})`)),
+      backup: async () => backup(backups).path,
+      restore: async (dump) => restoreDatabase(backups, dump),
+      probe: () => startProbe(plan.root, env),
+    }).catch((error: unknown) =>
+      failed(`the deploy stopped: ${error instanceof Error ? error.message : String(error)}`),
+    )
+  } catch (error) {
+    result = {
+      ...failed(
+        `production's database could not be told for sure: ${error instanceof Error ? error.message : String(error)}; nothing changed`,
+      ),
+      after: plan.before,
+    }
+  }
   writeResult(plan.resultFile, result)
   console.log(JSON.stringify({ event: 'self_deploy', ...result }))
   process.exit(result.outcome === 'deployed' ? 0 : 1)

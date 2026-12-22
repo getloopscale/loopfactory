@@ -65,15 +65,19 @@ describe('which release production follows (#1188)', () => {
     expect(decision).toMatchObject({ kind: 'deploy', tag: 'v1.3.0', sha: sha('d') })
   })
 
-  it('takes the newest passed release while a newer one is not, and names the newer one', () => {
-    const decision = decideSelfDeploy(
-      facts({
-        releases: [release('v1.2.0', 'c', 'found'), release('v1.1.0', 'b', 'passed')],
-      }),
-    )
-    expect(decision).toMatchObject({ kind: 'deploy', tag: 'v1.1.0' })
-    expect(decision.reason).toMatch(/v1.2.0 is newer, but its dogfood round found problems/)
-  })
+  it.each(['found', 'incomplete', 'running', null] as const)(
+    'never deploys an older passed release while the newest one is %s: it is superseded',
+    (round) => {
+      const decision = decideSelfDeploy(
+        facts({
+          releases: [release('v1.2.0', 'c', round), release('v1.1.0', 'b', 'passed')],
+          servedIsAncestorOf: { [sha('b')]: true, [sha('c')]: true },
+        }),
+      )
+      expect(decision).toMatchObject({ kind: 'hold', code: 'not_passed', tag: 'v1.2.0' })
+      expect(decision.reason).toMatch(/v1.1.0 passed, but a newer release supersedes it/)
+    },
+  )
 
   it('holds once production serves the release', () => {
     expect(decideSelfDeploy(facts({ served: sha('b') }))).toMatchObject({
@@ -83,18 +87,31 @@ describe('which release production follows (#1188)', () => {
     })
   })
 
-  it('never deploys a release older than the one production serves', () => {
+  it('never deploys a release older than the one production serves, whatever the delivery order says', () => {
+    // Production serves v1.2.0's commit; v1.1.0 was delivered later but git says it does not contain it.
     const decision = decideSelfDeploy(
       facts({
-        releases: [release('v1.2.0', 'c', 'found'), release('v1.1.0', 'b', 'passed')],
+        releases: [release('v1.1.0', 'b', 'passed'), release('v1.2.0', 'c', 'passed')],
         served: sha('c'),
+        servedIsAncestorOf: { [sha('b')]: false },
       }),
     )
     expect(decision).toMatchObject({ kind: 'hold', code: 'older', tag: 'v1.1.0' })
-    expect(decision.reason).toMatch(/older than v1.2.0, which production serves/)
+    expect(decision.reason).toMatch(/does not contain c{12}, which production serves/)
   })
 
-  it('never deploys a release that does not contain the commit production serves', () => {
+  it('needs git to vouch even when production serves an older release of the list', () => {
+    const decision = decideSelfDeploy(
+      facts({
+        releases: [release('v1.2.0', 'c', 'passed'), release('v1.1.0', 'b', 'passed')],
+        served: sha('b'),
+        servedIsAncestorOf: {},
+      }),
+    )
+    expect(decision).toMatchObject({ kind: 'hold', code: 'unknown_order', tag: 'v1.2.0' })
+  })
+
+  it('never deploys a release that diverged from the commit production serves', () => {
     expect(decideSelfDeploy(facts({ servedIsAncestorOf: { [sha('b')]: false } }))).toMatchObject({
       kind: 'hold',
       code: 'older',

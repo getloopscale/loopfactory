@@ -19,8 +19,12 @@ import { readResult, type DeployPlan, type DeployResult } from './deploy'
  * `trial` it records what it would deploy and launches nothing.
  */
 
-/** An attempt whose unit has written nothing for this long is recorded as failed. */
-export const ATTEMPT_LIMIT_MS = 2 * 3_600_000
+/**
+ * How long the unit of a deploy may live at all (`RuntimeMaxSec`): draining a worker's run (up to its stop timeout of
+ * 243 minutes), the build, the backup and a rollback fit well inside it. systemd stops a unit past it, and only then
+ * does the cron record the attempt as failed.
+ */
+export const UNIT_LIMIT_SECONDS = 8 * 3_600
 
 export type SelfDeployRow = {
   id: number
@@ -53,6 +57,8 @@ export type SelfDeployDeps = {
   readFacts: () => Promise<SelfDeployFacts>
   /** The result the unit of an attempt wrote, or nothing yet. */
   readResult: (attemptId: number) => DeployResult | undefined
+  /** Whether the unit of a tag's deploy is still loaded and running; null when systemd could not say. */
+  unitRunning: (tag: string) => Promise<boolean | null>
   /** Starts the transient unit that runs `plan`; throws when systemd refused it. */
   launch: (plan: DeployPlan) => Promise<void>
   /** The rest of a plan, from the host's configuration. */
@@ -69,40 +75,45 @@ export type SelfDeployPass = {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Records how each launched deploy ended, from what its unit wrote, or fails one that never wrote. */
+/**
+ * Records how each launched deploy ended, from what its unit wrote. An attempt keeps its place (the one `started`
+ * row) for as long as its unit runs, or systemd cannot say whether it does: a second deploy must never start on the
+ * checkout while the first one, or its rollback, still works on it. Only a unit that stopped without a result is a
+ * failed attempt.
+ */
 async function finishAttempts(deps: SelfDeployDeps, now: Date) {
   const ended: SelfDeployPass['ended'] = []
   for (const row of await deps.store.started()) {
-    const result = deps.readResult(row.id)
-    if (result) {
-      await deps.store.end(row.id, result, now)
-      ended.push({ id: row.id, outcome: result.outcome })
-    } else if (now.getTime() - row.createdAt.getTime() > ATTEMPT_LIMIT_MS) {
-      await deps.store.end(
-        row.id,
-        {
-          outcome: 'failed',
-          after: null,
-          reason: `the deploy of ${row.tag} wrote no result in ${ATTEMPT_LIMIT_MS / 3_600_000} hours`,
-        },
-        now,
-      )
-      ended.push({ id: row.id, outcome: 'failed' })
+    let result = deps.readResult(row.id)
+    if (!result) {
+      if (!row.tag || (await deps.unitRunning(row.tag)) !== false) continue
+      // The unit may have written its result and stopped between the two reads.
+      result = deps.readResult(row.id) ?? {
+        attemptId: row.id,
+        outcome: 'failed',
+        after: null,
+        reason: `the deploy unit of ${row.tag} stopped without writing a result; production may need a person`,
+      }
     }
+    await deps.store.end(row.id, result, now)
+    ended.push({ id: row.id, outcome: result.outcome })
   }
   return ended
 }
 
-/** A decision that deploys nothing is recorded only when it differs from the newest row, not on every pass. */
-const sameAsLatest = (
-  latest: SelfDeployRow | undefined,
-  row: Pick<NewSelfDeployRow, 'tag' | 'outcome' | 'code' | 'mode'>,
-) =>
+/**
+ * A decision that deploys nothing is recorded only when it is the same as the newest row in every word the history
+ * shows: a round that moved from none to running to found, a commit or a reason that changed, is a new row.
+ */
+const sameAsLatest = (latest: SelfDeployRow | undefined, row: NewSelfDeployRow) =>
   latest !== undefined &&
   latest.tag === row.tag &&
+  latest.sha === row.sha &&
+  latest.beforeSha === row.beforeSha &&
   latest.outcome === row.outcome &&
   latest.code === row.code &&
-  latest.mode === row.mode
+  latest.mode === row.mode &&
+  latest.reason === row.reason
 
 export async function selfDeployPass(
   mode: SelfDeployMode,
@@ -180,8 +191,8 @@ export const resultFile = (stateDir: string, attemptId: number) =>
 /**
  * The command that starts the deploy as a transient user unit (`systemd-run --user`), so the restart of
  * `aifactory.service` and the workers does not stop it. Only `PATH` and `HOME` are passed on the command line; the
- * deploy reads the rest from the checkout's `.env.local`, as the services do, so no secret is in the unit's
- * arguments.
+ * deploy reads the rest from the service's own environment and the checkout's `.env.local` (`resolveProduction`), so
+ * no secret is in the unit's arguments. systemd stops it past `UNIT_LIMIT_SECONDS`.
  */
 export function launchCommand(
   plan: DeployPlan,
@@ -195,6 +206,7 @@ export function launchCommand(
     `--unit=${unitFor(plan.tag)}`,
     '--collect',
     '--no-block',
+    `--property=RuntimeMaxSec=${UNIT_LIMIT_SECONDS}`,
     `--working-directory=${plan.root}`,
     `--setenv=PATH=${env.PATH ?? ''}`,
     `--setenv=HOME=${env.HOME ?? ''}`,
@@ -212,6 +224,21 @@ export const stateDirOf = (env: NodeJS.ProcessEnv) =>
   join(env.HOME || homedir(), '.local', 'state', 'aifactory', 'self-deploy')
 
 type Exec = (command: string, args: string[]) => Promise<void>
+/** What `systemctl --user is-active <unit>` printed, or null when it could not run. */
+type UnitState = (unit: string) => Promise<string | null>
+
+const unitState: UnitState = (unit) =>
+  new Promise((resolve) => {
+    execFile('systemctl', ['--user', 'is-active', unit], { timeout: 30_000 }, (error, stdout) => {
+      // is-active exits 3 for a unit that is inactive, failed or unknown; it still says which.
+      const state = String(stdout).trim()
+      resolve(error && typeof error.code !== 'number' ? null : state || null)
+    })
+  })
+
+/** Whether a unit in `state` may still work on the checkout: only `inactive` and `failed` (or unknown) are done. */
+export const stillRunning = (state: string | null): boolean | null =>
+  state === null ? null : state === 'inactive' || state === 'failed' ? false : true
 
 const exec: Exec = (command, args) =>
   new Promise((resolve, reject) => {
@@ -228,10 +255,12 @@ export function hostDeps(
   env: NodeJS.ProcessEnv,
   root: string,
   run: Exec = exec,
-): Pick<SelfDeployDeps, 'readResult' | 'launch' | 'planFor'> {
+  state: UnitState = unitState,
+): Pick<SelfDeployDeps, 'readResult' | 'launch' | 'planFor' | 'unitRunning'> {
   const stateDir = stateDirOf(env)
   return {
     readResult: (attemptId) => readResult(resultFile(stateDir, attemptId), attemptId),
+    unitRunning: async (tag) => stillRunning(await state(`${unitFor(tag)}.service`)),
     planFor: (attemptId, decision) => ({
       attemptId,
       tag: decision.tag,

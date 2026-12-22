@@ -4,7 +4,7 @@ import { storageFromEnv } from './src/server/db/config'
 import { JOB_SHUTDOWN_WAIT_MS } from './src/server/factory/drain'
 import { jobBackend } from './src/server/factory/job-backend'
 import { LOCK_SECONDS } from './src/server/factory/lease'
-import { isServerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
+import { cronsOff, isServerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
 
 /**
  * The project has two surfaces, and one of them is the whole backend.
@@ -59,6 +59,8 @@ function jobsFromEnv(): LoopZeroConfigJobs | undefined {
  * from the shared lock and skip it (see mainProcessCronLock), and the crons ran in about half the minutes.
  */
 function cronFromEnv() {
+  // The probe of a self-deploy (#1188) takes no tick, with or without the job backend.
+  if (cronsOff()) return { lock: { acquire: async () => false } }
   // Without the job backend, the framework has no lock to give; it was the same before this lock.
   if (!jobsFromEnv()) return undefined
   return { lock: mainProcessCronLock(jobBackend().cronLock()) }

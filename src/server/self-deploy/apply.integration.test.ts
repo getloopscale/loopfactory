@@ -73,7 +73,8 @@ describe('self-deploy on Postgres (#1188)', () => {
       { tag: 'v2', sha: V2, round: 'found' },
       { tag: 'v1', sha: V1, round: 'passed' },
     ])
-    expect(facts.servedIsAncestorOf).toEqual({ [V1]: true })
+    // v2 is the newest and did not pass, so git is not asked about either.
+    expect(facts.servedIsAncestorOf).toEqual({})
     expect(facts.busy).toEqual([{ taskId: expect.any(Number), stage: 'review' }])
     expect(facts.attempted).toEqual({})
     expect(facts.inFlight).toBeNull()
@@ -90,6 +91,7 @@ describe('self-deploy on Postgres (#1188)', () => {
       store: selfDeployStore(getDb()),
       readFacts,
       readResult: () => undefined,
+      unitRunning: async () => false,
       launch: async (plan: unknown) => {
         launched.push(plan)
       },
@@ -107,6 +109,43 @@ describe('self-deploy on Postgres (#1188)', () => {
     expect((await health(getDb())).selfDeploy).toEqual([
       expect.objectContaining({ tag: 'v1', outcome: 'trial', mode: 'trial', beforeSha: SERVED }),
     ])
+  })
+
+  it('lists each state the newest release went through on the health page, newest first', async () => {
+    const done = await seedTask(1)
+    await release(done, 'v1', V1, new Date('2026-12-20T10:00:00Z'))
+    const deps = {
+      store: selfDeployStore(getDb()),
+      readFacts,
+      readResult: () => undefined,
+      unitRunning: async () => false,
+      launch: async () => {},
+      planFor: () => {
+        throw new Error('nothing is deployed')
+      },
+    }
+    await selfDeployPass('auto', deps)
+    await getDb()
+      .insert(dogfoodRound)
+      .values({ repository: REPO, tag: 'v1', sha: V1, mode: 'auto', state: 'running' })
+    await selfDeployPass('auto', deps)
+    await selfDeployPass('auto', deps)
+    await getDb().update(dogfoodRound).set({ state: 'found' })
+    await selfDeployPass('auto', deps)
+    expect((await health(getDb())).selfDeploy.map((r) => [r.outcome, r.reason])).toEqual([
+      ['held', 'v1 is not deployed: its dogfood round found problems'],
+      ['held', 'v1 is not deployed: its dogfood round is still running'],
+      ['held', 'v1 is not deployed: it has no dogfood round'],
+    ])
+  })
+
+  it("does not count a deferred attempt as the tag's, so the tag is tried again", async () => {
+    const store = selfDeployStore(getDb())
+    const row = { tag: 'v1', sha: V1, beforeSha: SERVED, mode: 'auto' as const, code: null }
+    const id = await store.insert({ ...row, outcome: 'started', reason: 'go' })
+    await store.end(id!, { outcome: 'deferred', after: SERVED, reason: 'busy' }, new Date())
+    expect((await readFacts()).attempted).toEqual({})
+    expect(await store.insert({ ...row, outcome: 'started', reason: 'again' })).toBeDefined()
   })
 
   it('keeps one attempt per tag and ends it with the result of its unit', async () => {

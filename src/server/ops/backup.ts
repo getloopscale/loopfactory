@@ -204,11 +204,17 @@ export function restoreDatabase(c: BackupConfig, path: string) {
   if (!NAME.test(name) || join(c.dir, name) !== path)
     throw new Error(`${path} is not a dump of ${c.dir}`)
   if (!existsSync(path)) throw new Error(`${path} does not exist`)
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.db)) throw new Error(`${c.db} is not a database name`)
-  sql(c, 'postgres', `drop database if exists ${c.db} with (force)`)
-  sql(c, 'postgres', `create database ${c.db}`)
+  // Only a name Postgres keeps as written: an unquoted `Factory` would be folded to `factory`, another database
+  // than the one pg_dump read. Quoted as well, so the statement names exactly that one.
+  if (!/^[a-z_][a-z0-9_]*$/.test(c.db))
+    throw new Error(`${JSON.stringify(c.db)} is not a database name`)
+  sql(c, 'postgres', `drop database if exists "${c.db}" with (force)`)
+  sql(c, 'postgres', `create database "${c.db}"`)
   restoreFrom(c, path, ['-U', c.user, '-d', c.db, '--no-owner'], 'pg_restore failed')
 }
+
+/** One query of the factory's database through the container, answered as psql prints it unaligned. */
+export const query = (c: BackupConfig, text: string) => sql(c, c.db, text)
 
 const isEntryPoint = (url: string, argv1: string | undefined) =>
   argv1 !== undefined && fileURLToPath(url) === realpathSync(argv1)

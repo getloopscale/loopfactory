@@ -201,6 +201,7 @@ const TONE: Record<SelfDeployView['outcome'], Tone> = {
   deployed: 'success',
   rolled_back: 'destructive',
   failed: 'destructive',
+  deferred: 'warning',
 }
 
 const shortSha = (sha: string | null, unknown: string) => (sha ? sha.slice(0, 12) : unknown)
