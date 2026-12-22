@@ -322,6 +322,70 @@ function Backfill({
   )
 }
 
+/** The most of the passes a person failed a judge may pass and still file issues (#1235), as a percentage. */
+function Threshold({
+  board,
+  onSaved,
+}: {
+  board: SelfImprovementBoard
+  onSaved: () => Promise<void>
+}) {
+  const { t } = useCopy()
+  const s = t.selfImprovement.settings
+  const saved = Math.round(board.calibration.falsePassMax * 100)
+  const [value, setValue] = useState(String(saved))
+  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [error, setError] = useState<string>()
+  const typed = Number(value)
+  const valid = value.trim() !== '' && Number.isInteger(typed) && typed >= 0 && typed <= 100
+
+  async function save() {
+    setState('saving')
+    setError(undefined)
+    try {
+      await put('/api/panel/self-improvement/settings', { falsePassMax: typed / 100 })
+      await onSaved()
+      setState('saved')
+    } catch (caught) {
+      setError(message(caught))
+      setState('idle')
+    }
+  }
+
+  return (
+    <section className="space-y-2">
+      <div>
+        <h3 className={HEAD}>{s.falsePassTitle}</h3>
+        <p className="mt-1 max-w-3xl text-muted-foreground">{s.falsePassAbout}</p>
+      </div>
+      <div className="flex items-end gap-3">
+        <Input
+          type="number"
+          min={0}
+          max={100}
+          step={1}
+          aria-label={s.falsePassLabel}
+          aria-invalid={!valid}
+          value={value}
+          onChange={(e) => {
+            setState('idle')
+            setValue(e.target.value)
+          }}
+          className="h-8 w-24 font-mono tabular-nums"
+        />
+        <Button
+          size="sm"
+          disabled={!valid || typed === saved || state === 'saving'}
+          onClick={() => void save()}
+        >
+          {state === 'saving' ? s.saving : state === 'saved' && typed === saved ? s.saved : s.save}
+        </Button>
+      </div>
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+    </section>
+  )
+}
+
 /** What the owner sets: the mode, each scorer's sample and judge, and the judging of past passes (#1101). */
 export function Settings({
   board,
@@ -403,6 +467,7 @@ export function Settings({
           </table>
         </div>
       </section>
+      <Threshold board={board} onSaved={reload} />
       <Backfill board={board} onQueued={reload} />
     </div>
   )

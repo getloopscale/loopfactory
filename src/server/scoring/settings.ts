@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { modeFromEnv, type CoordinatorMode } from '../coordinator/mode'
 
+import { DEFAULT_FALSE_PASS_MAX } from './calibration'
 import { sampleRate } from './decide'
 import { scorerModel } from './judge-model'
 import { SCORERS, SCORER_KEYS, type ScorerKey } from './scorers'
@@ -22,6 +23,9 @@ export const JudgeModel = z
 
 export const Sample = z.number().int().min(0).max(100)
 
+/** The most of the passes a person failed a judge may pass and still be trusted, a share from 0 to 1 (#1235). */
+export const FalsePassMax = z.number().min(0).max(1)
+
 const ScorerChoice = z
   .object({
     enabled: z.boolean().optional(),
@@ -36,6 +40,7 @@ export const SettingsChange = z
   .object({
     mode: z.enum(['off', 'trial', 'auto']).optional(),
     scorers: z.partialRecord(z.enum(SCORER_KEYS), ScorerChoice).optional(),
+    falsePassMax: FalsePassMax.optional(),
   })
   .strict()
 export type SettingsChange = z.infer<typeof SettingsChange>
@@ -45,6 +50,7 @@ export type SavedScorer = { enabled?: boolean; sample?: number; model?: string }
 export type SavedSettings = {
   mode?: CoordinatorMode
   scorers?: Partial<Record<ScorerKey, SavedScorer>>
+  falsePassMax?: number
 }
 
 const Saved = z.object({
@@ -60,6 +66,7 @@ const Saved = z.object({
     )
     .optional()
     .catch(undefined),
+  falsePassMax: FalsePassMax.optional().catch(undefined),
 })
 
 /** What a stored value says. A value that does not read is nothing saved, never an error that stops the cron. */
@@ -88,7 +95,12 @@ export function withChange(saved: SavedSettings, change: SettingsChange): SavedS
     else if (choice.model !== undefined) next.model = choice.model
     scorers[key] = next
   }
-  return { ...((change.mode ?? saved.mode) ? { mode: change.mode ?? saved.mode } : {}), scorers }
+  const falsePassMax = change.falsePassMax ?? saved.falsePassMax
+  return {
+    ...((change.mode ?? saved.mode) ? { mode: change.mode ?? saved.mode } : {}),
+    scorers,
+    ...(falsePassMax === undefined ? {} : { falsePassMax }),
+  }
 }
 
 export type ScorerSetting = {
@@ -101,7 +113,12 @@ export type ScorerSetting = {
   modelChosen: boolean
 }
 
-export type Settings = { mode: CoordinatorMode; scorers: ScorerSetting[] }
+export type Settings = {
+  mode: CoordinatorMode
+  scorers: ScorerSetting[]
+  /** A judge that passed a larger share of the passes a person failed is not calibrated. */
+  falsePassMax: number
+}
 
 /** The settings in force: what was saved over what the environment says. */
 export function resolve(saved: SavedSettings, env: NodeJS.ProcessEnv): Settings {
@@ -119,6 +136,7 @@ export function resolve(saved: SavedSettings, env: NodeJS.ProcessEnv): Settings 
         modelChosen: own?.model !== undefined,
       }
     }),
+    falsePassMax: saved.falsePassMax ?? DEFAULT_FALSE_PASS_MAX,
   }
 }
 

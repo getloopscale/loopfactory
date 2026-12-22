@@ -1675,6 +1675,70 @@ export const scorerBackfill = pgTable(
   (t) => [index('scorer_backfill_pending').on(t.doneAt, t.id)],
 )
 
+/**
+ * A person's label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a
+ * judge is compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when.
+ */
+export const scorerCalibrationLabel = pgTable(
+  'scorer_calibration_label',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id),
+    scorer: text('scorer').notNull(),
+    label: text('label').notNull(),
+    labelledBy: text('labelled_by').notNull(),
+    labelledAt: timestamp('labelled_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('scorer_calibration_label_run_scorer').on(t.runId, t.scorer)],
+)
+
+/**
+ * One calibration run of a scorer (#1235): its judge, on `judge_model` and the instructions whose hash is
+ * `fingerprint`, judges the labelled set as it was when the run was queued. `done_at` is set once every entry has
+ * an answer; a run whose model or instructions are no longer the scorer's is stale.
+ */
+export const scorerCalibration = pgTable(
+  'scorer_calibration',
+  {
+    id: serial('id').primaryKey(),
+    scorer: text('scorer').notNull(),
+    judgeModel: text('judge_model').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    /** `owner` when the owner asked for it, `stale` when a change of the judge queued it. */
+    requestedBy: text('requested_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+  },
+  (t) => [index('scorer_calibration_scorer').on(t.scorer, t.id)],
+)
+
+/**
+ * One entry of a calibration run: the person's label copied when the run was queued, and the judge's answer once
+ * asked (`outcome` null until then). `error` is an answer that did not read or a pass with no steps left.
+ */
+export const scorerCalibrationResult = pgTable(
+  'scorer_calibration_result',
+  {
+    id: serial('id').primaryKey(),
+    calibrationId: integer('calibration_id')
+      .notNull()
+      .references(() => scorerCalibration.id, { onDelete: 'cascade' }),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id),
+    role: text('role').notNull(),
+    humanLabel: text('human_label').notNull(),
+    outcome: text('outcome', { enum: ['judged', 'error'] }),
+    judgeLabel: text('judge_label'),
+    reason: text('reason'),
+    costUsd: real('cost_usd'),
+    judgedAt: timestamp('judged_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('scorer_calibration_result_entry').on(t.calibrationId, t.runId)],
+)
+
 export const PROPOSAL_OUTCOMES = ['proposed', 'skipped', 'error'] as const
 
 /**

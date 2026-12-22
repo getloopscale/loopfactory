@@ -1,0 +1,186 @@
+import { NO_TIME_LEFT } from '../factory/failure-reasons'
+import { AGENT_OUT_OF_TIME } from '../../shared/panel'
+
+import { failed, labelOf, type Scorer } from './scorers'
+
+/**
+ * The calibration of a judge (#1235): a person labels passes with the scorer's own labels, the judge reads the same
+ * passes, and the two are compared. Pure: it reads and writes nothing. A judge whose failures are not trusted
+ * still judges; only the filing of its proposals waits (`apply.ts`).
+ */
+
+/** The share of the passes a person failed that the judge may pass before it is not calibrated, by default. */
+export const DEFAULT_FALSE_PASS_MAX = 0.2
+
+/** The most entries one pass of the cron judges for calibration, on top of the sample. */
+export const CALIBRATION_PER_PASS = 10
+
+/** Why a label cannot be stored, or undefined when it can. */
+export type LabelProblem = 'role' | 'label'
+
+/**
+ * A person may label a pass of a role the scorer judges, and only with one of its judged labels: the label that
+ * says the judge could not tell says nothing to compare a judge with.
+ */
+export function labelProblem(
+  scorer: Scorer,
+  role: string,
+  label: string,
+): LabelProblem | undefined {
+  if (!(scorer.roles as readonly string[]).includes(role)) return 'role'
+  const found = labelOf(scorer, label)
+  if (!found || !found.judged) return 'label'
+  return undefined
+}
+
+/** One entry of a calibration run: the person's label and, once asked, what the judge answered. */
+export type CalibrationEntry = {
+  humanLabel: string
+  /** null until the judge was asked; `error` for an answer that did not read. */
+  outcome: 'judged' | 'error' | null
+  judgeLabel: string | null
+}
+
+export type Agreement = {
+  entries: number
+  /** Entries the judge answered with a label of its own, and the ones it gave no answer that reads. */
+  answered: number
+  invalid: number
+  /** Entries whose judge label is the person's. */
+  exact: number
+  /** Entries where the judge passed what the person passed, or failed what the person failed. */
+  passFail: number
+  /** Entries the person failed, and the ones of them the judge passed. */
+  humanFailed: number
+  falsePasses: number
+  exactRate: number | null
+  passFailRate: number | null
+  /** `falsePasses / humanFailed`; null when the person failed nothing. */
+  falsePassRate: number | null
+}
+
+const share = (part: number, whole: number) => (whole === 0 ? null : part / whole)
+
+/**
+ * How far a judge agrees with a person over a run's entries. An entry the judge did not answer, or answered that
+ * it could not tell, agrees with nothing: it never raises a rate. A false pass is a pass a person failed and the
+ * judge passed with a judged label.
+ */
+export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]): Agreement {
+  let answered = 0
+  let invalid = 0
+  let exact = 0
+  let passFail = 0
+  let humanFailed = 0
+  let falsePasses = 0
+  for (const entry of entries) {
+    const human = labelOf(scorer, entry.humanLabel)
+    const judge =
+      entry.outcome === 'judged' && entry.judgeLabel !== null
+        ? labelOf(scorer, entry.judgeLabel)
+        : undefined
+    if (entry.outcome === 'judged') answered++
+    if (entry.outcome === 'error') invalid++
+    const personFailed = human !== undefined && failed(human)
+    if (personFailed) humanFailed++
+    if (!human || !judge) continue
+    if (judge.value === human.value) exact++
+    if (!judge.judged) continue
+    if (failed(judge) === personFailed) passFail++
+    if (personFailed && !failed(judge)) falsePasses++
+  }
+  return {
+    entries: entries.length,
+    answered,
+    invalid,
+    exact,
+    passFail,
+    humanFailed,
+    falsePasses,
+    exactRate: share(exact, entries.length),
+    passFailRate: share(passFail, entries.length),
+    falsePassRate: share(falsePasses, humanFailed),
+  }
+}
+
+/**
+ * Where a scorer's calibration stands: `never` with no completed run, `stale` when its model or instructions
+ * changed since, `insufficient` when an entry got no answer or the person failed no pass (no false-pass rate can be
+ * told), `above_threshold` when the judge passed too many of the passes a person failed, `calibrated` otherwise.
+ */
+export type CalibrationStatus =
+  'never' | 'stale' | 'insufficient' | 'above_threshold' | 'calibrated'
+
+export type CompletedCalibration = {
+  judgeModel: string
+  fingerprint: string
+  agreement: Agreement
+}
+
+export function calibrationStatus(
+  latest: CompletedCalibration | undefined,
+  current: { judgeModel: string; fingerprint: string },
+  falsePassMax: number,
+): CalibrationStatus {
+  if (!latest) return 'never'
+  if (latest.judgeModel !== current.judgeModel || latest.fingerprint !== current.fingerprint) {
+    return 'stale'
+  }
+  const { agreement } = latest
+  if (agreement.entries === 0 || agreement.invalid > 0 || agreement.answered < agreement.entries) {
+    return 'insufficient'
+  }
+  if (agreement.falsePassRate === null) return 'insufficient'
+  return agreement.falsePassRate > falsePassMax ? 'above_threshold' : 'calibrated'
+}
+
+/** Only a calibrated judge's failures are trusted to file an issue. */
+export const trusted = (status: CalibrationStatus) => status === 'calibrated'
+
+/**
+ * Whether a scorer needs a new run on its own: it has a labelled set, its last run was for another model or other
+ * instructions, and no run for the current ones is waiting.
+ */
+export function rerunDue(input: {
+  labels: number
+  latest: { judgeModel: string; fingerprint: string } | undefined
+  current: { judgeModel: string; fingerprint: string }
+}): boolean {
+  const { labels, latest, current } = input
+  if (labels === 0 || !latest) return false
+  return latest.judgeModel !== current.judgeModel || latest.fingerprint !== current.fingerprint
+}
+
+/** Why a pass is worth a person's label: it went badly in a way a judge should see. */
+export const CANDIDATE_SIGNALS = ['rework', 'error', 'review_rounds', 'out_of_time'] as const
+export type CandidateSignal = (typeof CANDIDATE_SIGNALS)[number]
+
+/** A task with this many review passes went through more rounds than the work usually needs. */
+export const MANY_REVIEW_ROUNDS = 3
+
+/** Whether a failure's error says the agent ran out of time, as the coordinator reads it. */
+export const outOfTime = (error: string) =>
+  error.startsWith(NO_TIME_LEFT) || AGENT_OUT_OF_TIME.test(error)
+
+/** The signals of one pass, in the order of `CANDIDATE_SIGNALS`. */
+export function signalsOf(pass: {
+  attempt: number
+  ok: boolean
+  reviewRounds: number
+  outOfTime: boolean
+}): CandidateSignal[] {
+  const on: Record<CandidateSignal, boolean> = {
+    rework: pass.attempt > 1,
+    error: !pass.ok,
+    review_rounds: pass.reviewRounds >= MANY_REVIEW_ROUNDS,
+    out_of_time: pass.outOfTime,
+  }
+  return CANDIDATE_SIGNALS.filter((signal) => on[signal])
+}
+
+/** Candidates with signals first, the most signals first, then the newest. */
+export function candidateOrder<T extends { runId: number; signals: readonly string[] }>(
+  candidates: readonly T[],
+): T[] {
+  return [...candidates].sort((a, b) => b.signals.length - a.signals.length || b.runId - a.runId)
+}

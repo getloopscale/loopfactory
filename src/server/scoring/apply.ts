@@ -3,11 +3,30 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { fileOnce } from '../coordinator/file-once'
 import type { CoordinatorMode } from '../coordinator/mode'
 import type { Database } from '../db'
-import { agentRun, improvementProposal, scorerBackfill, scorerVerdict } from '../db/schema'
+import {
+  agentRun,
+  improvementProposal,
+  scorerBackfill,
+  scorerCalibration,
+  scorerCalibrationResult,
+  scorerVerdict,
+} from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import { loadPass } from '../trace/record'
 
-import { parseVerdict } from './answer'
+import { parseVerdict, type JudgeAnswer } from './answer'
+import {
+  CALIBRATION_PER_PASS,
+  DEFAULT_FALSE_PASS_MAX,
+  calibrationStatus,
+  trusted,
+} from './calibration'
+import {
+  latestCalibrations,
+  pendingCalibrations,
+  queueStale,
+  type CurrentJudge,
+} from './calibration-store'
 import {
   BACKFILL_FIRST,
   PER_PASS,
@@ -28,9 +47,9 @@ import {
   rateOf,
   type IssueState,
 } from './facts'
-import type { ScorerJudge } from './judge'
+import { instructionsFingerprint, type ScorerJudge } from './judge'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
-import { SCORERS, failed, scorerOf, type ScorerKey } from './scorers'
+import { SCORERS, failed, scorerOf, type Scorer, type ScorerKey } from './scorers'
 
 /**
  * The only module of the self-improvement with side effects (#1098, #1100): it asks the judges, records every
@@ -56,6 +75,11 @@ export type ScoringDeps = {
   issueState: IssueState
   ensureLabels: (repository: string, labels: typeof SELF_IMPROVEMENT_LABELS) => Promise<void>
   openIssue: (repository: string, issue: NewIssue) => Promise<CreatedIssue>
+  /**
+   * The most of the passes a person failed a judge may pass before its failures are not trusted to file an issue
+   * (#1235); `DEFAULT_FALSE_PASS_MAX` when not given.
+   */
+  falsePassMax?: number
 }
 
 export type ScoringResult = {
@@ -66,6 +90,8 @@ export type ScoringResult = {
   /** A judge or an issue read that failed: nothing recorded, so the next pass asks again. */
   retry: number
   proposed: number
+  /** Entries of a calibration run the judge answered. */
+  calibrated: number
 }
 
 type VerdictRow = typeof scorerVerdict.$inferInsert
@@ -81,23 +107,38 @@ const unjudged = (
   reason,
 })
 
-/** One verdict, or undefined when the pass should be asked about again on a later pass. */
-async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | undefined> {
-  const scorer = scorerOf(pair.scorer)!
-  const pass = await loadPass(deps.db, pair.runId)
+/**
+ * What a scorer's judge answers about one pass, read the way every verdict is: the same evidence, the same
+ * instructions and the same model. Undefined when the pass kept no steps; it throws when the judge or the issue
+ * read failed, so the pass is asked about again later.
+ */
+async function askJudge(
+  deps: ScoringDeps,
+  scorer: Scorer,
+  runId: number,
+): Promise<{ taskId: number; answer: JudgeAnswer | undefined; cost: number | null } | undefined> {
+  const pass = await loadPass(deps.db, runId)
   if (!pass) return undefined
-  const base = {
-    runId: pair.runId,
-    taskId: pass.task.id,
-    scorer: scorer.key,
-    role: pair.role,
-    judgeModel: deps.modelOf(scorer.key),
-  }
   const issue = scorer.needsIssue
     ? await deps.readIssue(pass.task.repository, pass.task.issueNumber)
     : undefined
   const { response, cost } = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
-  const answer = parseVerdict(scorer, response)
+  return { taskId: pass.task.id, answer: parseVerdict(scorer, response), cost }
+}
+
+/** One verdict, or undefined when the pass should be asked about again on a later pass. */
+async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | undefined> {
+  const scorer = scorerOf(pair.scorer)!
+  const asked = await askJudge(deps, scorer, pair.runId)
+  if (!asked) return undefined
+  const { answer, cost } = asked
+  const base = {
+    runId: pair.runId,
+    taskId: asked.taskId,
+    scorer: scorer.key,
+    role: pair.role,
+    judgeModel: deps.modelOf(scorer.key),
+  }
   if (!answer) {
     return { ...base, ...unjudged('the judge gave no verdict that reads'), costUsd: cost }
   }
@@ -244,6 +285,76 @@ async function judgeBackfills(
   }
 }
 
+/** The model and the instructions each scorer's judge has now. */
+const currentJudge =
+  (deps: ScoringDeps): CurrentJudge =>
+  (scorer) => ({ judgeModel: deps.modelOf(scorer), fingerprint: instructionsFingerprint(scorer) })
+
+/**
+ * Judges the entries of the calibration runs that wait (#1235), oldest first, `CALIBRATION_PER_PASS` at most, apart
+ * from the verdicts of the sample. A run for a judge that changed since it was queued is closed as it is, which
+ * leaves it stale, and a run for the judge as it is now is queued for every scorer with a labelled set.
+ */
+async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringResult) {
+  const deps = { ...base, readIssue: onceRefused(base.readIssue) }
+  const current = currentJudge(deps)
+  const spent: Spent = { recorded: 0, thrown: 0 }
+  const close = (id: number) =>
+    deps.db
+      .update(scorerCalibration)
+      .set({ doneAt: now })
+      .where(and(eq(scorerCalibration.id, id), isNull(scorerCalibration.doneAt)))
+  for (const run of await pendingCalibrations(deps.db)) {
+    const judge = current(run.scorer.key)
+    if (run.judgeModel !== judge.judgeModel || run.fingerprint !== judge.fingerprint) {
+      await close(run.id)
+      continue
+    }
+    let left = run.entries.length
+    for (const entry of run.entries) {
+      if (spent.recorded >= CALIBRATION_PER_PASS || spent.thrown >= CALIBRATION_PER_PASS) break
+      let asked
+      try {
+        asked = await askJudge(deps, run.scorer, entry.runId)
+      } catch (error) {
+        if (error instanceof IssueUnread) continue
+        spent.thrown++
+        console.error(
+          JSON.stringify({
+            event: 'scorer_calibration_failed',
+            calibration: run.id,
+            runId: entry.runId,
+            error: message(error).slice(0, 600),
+          }),
+        )
+        continue
+      }
+      const answer = asked?.answer
+      await deps.db
+        .update(scorerCalibrationResult)
+        .set({
+          outcome: answer ? 'judged' : 'error',
+          judgeLabel: answer?.label.value ?? null,
+          reason: answer
+            ? answer.reason
+            : asked
+              ? 'the judge gave no verdict that reads'
+              : 'the pass kept no steps to read',
+          costUsd: asked?.cost ?? null,
+          judgedAt: now,
+        })
+        .where(
+          and(eq(scorerCalibrationResult.id, entry.id), isNull(scorerCalibrationResult.outcome)),
+        )
+      spent.recorded++
+      result.calibrated++
+      left--
+    }
+    if (left === 0) await close(run.id)
+  }
+  await queueStale(deps.db, current, now)
+}
+
 /**
  * One pass of judging, `PER_PASS` verdicts at most: a backfill the owner asked for takes the first
  * `BACKFILL_FIRST`, the hourly sample what is left, and the backfill again what the sample did not use.
@@ -274,6 +385,8 @@ async function proposeOne(
   decision: Propose,
   mode: 'trial' | 'auto',
   now: Date,
+  /** `auto` was asked, and the scorer's judge is not calibrated. */
+  untrusted = false,
 ): Promise<ProposalRow> {
   const scorer = scorerOf(decision.scorer)!
   const signature = proposalSignature(decision.scorer, decision.role, decision.verdictIds)
@@ -294,7 +407,8 @@ async function proposeOne(
     factoryRepository: deps.repository,
   })
   if (mode === 'trial') {
-    return { ...base, outcome: 'proposed', reason: `would file: ${issue.title}` }
+    const why = untrusted ? 'its judge is not calibrated, ' : ''
+    return { ...base, outcome: 'proposed', reason: `${why}would file: ${issue.title}` }
   }
   try {
     const done = await fileOnce(
@@ -329,9 +443,29 @@ async function proposeDue(
   const failures = await openFailures(deps.db, now)
   if (failures.length === 0) return
   const facts = await groupFacts(deps.db, deps.repository, deps.issueState)
-  for (const decision of decideGroups(failures, facts, mode, now)) {
+  const trustedScorers = mode === 'auto' ? await calibrated(deps) : new Set<ScorerKey>()
+  // In `auto`, the failures of a scorer whose judge is not calibrated are proposed as in `trial`: recorded, and no
+  // issue filed, until a person's labels show its failures can be trusted.
+  const modeOf = (scorer: ScorerKey): 'trial' | 'auto' =>
+    mode === 'auto' && trustedScorers.has(scorer) ? 'auto' : 'trial'
+  const decisions = [
+    ...decideGroups(
+      failures.filter((f) => modeOf(f.scorer) === 'auto'),
+      facts,
+      'auto',
+      now,
+    ),
+    ...decideGroups(
+      failures.filter((f) => modeOf(f.scorer) === 'trial'),
+      facts,
+      'trial',
+      now,
+    ),
+  ]
+  for (const decision of decisions) {
     if (decision.action !== 'propose') continue
-    const row = await proposeOne(deps, decision, mode, now)
+    const own = modeOf(decision.scorer)
+    const row = await proposeOne(deps, decision, own, now, mode === 'auto' && own === 'trial')
     await deps.db.transaction(async (tx) => {
       const [proposal] = await tx
         .insert(improvementProposal)
@@ -350,6 +484,18 @@ async function proposeDue(
   }
 }
 
+/** The scorers whose last calibration is current and within the owner's threshold. */
+async function calibrated(deps: ScoringDeps): Promise<Set<ScorerKey>> {
+  const latest = await latestCalibrations(deps.db)
+  const current = currentJudge(deps)
+  const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
+  return new Set(
+    SCORERS.filter((scorer) =>
+      trusted(calibrationStatus(latest.get(scorer.key), current(scorer.key), max)),
+    ).map((scorer) => scorer.key),
+  )
+}
+
 /**
  * One pass: judge the sampled passes that have no verdict yet, then propose for each scorer and role whose
  * failures are due. In `trial` the judges run and every verdict and proposal is recorded, and no issue is filed.
@@ -358,9 +504,17 @@ export async function scorePasses(
   deps: ScoringDeps,
   mode: SelfImprovementMode,
 ): Promise<ScoringResult> {
-  const result: ScoringResult = { judged: 0, failed: 0, invalid: 0, retry: 0, proposed: 0 }
+  const result: ScoringResult = {
+    judged: 0,
+    failed: 0,
+    invalid: 0,
+    retry: 0,
+    proposed: 0,
+    calibrated: 0,
+  }
   if (mode === 'off') return result
   const now = (deps.now ?? (() => new Date()))()
+  await judgeCalibrations(deps, now, result)
   await judgePasses(deps, now, result)
   await proposeDue(deps, mode, now, result)
   return result

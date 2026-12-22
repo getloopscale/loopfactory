@@ -397,6 +397,18 @@ reads that file, not a convention.
   before the owner confirms; the cron then gives it the first `BACKFILL_FIRST` verdicts of each pass and what the
   hourly sample leaves, through the same `judgePairs`, and ends it when no pair of the period is left. A pair is never
   judged twice (`scorer_verdict` is unique per pass and scorer).
+  A judge's failures file an issue only once it is calibrated against a person (#1235). The owner labels passes with
+  the scorer's own judged labels (`scorer_calibration_label`, one per pass and scorer, with who and when), from
+  candidates that put the passes that went badly first (`signalsOf`: a rework, an error, many review rounds, out of
+  time). A calibration run (`scorer_calibration`) copies the labelled set into its entries
+  (`scorer_calibration_result`) and pins the judge's model and `instructionsFingerprint`; the cron judges up to
+  `CALIBRATION_PER_PASS` entries a pass through the same `askJudge` as a verdict, apart from `PER_PASS`, and records
+  no `scorer_verdict`. `calibration.ts` is pure: `agreementOf` (exact label, pass or fail, and the false-pass rate over
+  the passes a person failed) and `calibrationStatus` (`never`, `stale` for another model or other instructions,
+  `insufficient` for an entry unanswered or no pass a person failed, `above_threshold` over the owner's
+  `falsePassMax`, 20% by default, or `calibrated`). In `auto` a scorer that is not `calibrated` is proposed as in
+  `trial`; it still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
+  queues a new one for every scorer with a labelled set whose last run was for another judge.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
