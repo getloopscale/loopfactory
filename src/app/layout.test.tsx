@@ -274,6 +274,19 @@ describe('the layout', () => {
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
   })
 
+  it('shows a viewer the business board with their role, and nothing of the owner (#1238)', async () => {
+    const calls = serve({
+      'GET /api/panel/me': { owner: false, role: 'viewer' },
+      'GET /api/requests': { role: 'viewer', cards: [], repositories: [] },
+    })
+    renderAt('/')
+    await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
+    expect(screen.getByText(t.layout.personRole(t.setup.people.roles.viewer))).toBeDefined()
+    await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
+    expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
+    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
+  })
+
   it('takes a signed-in person off the login page', async () => {
     serve({ 'GET /api/panel/me': { owner: false, role: 'requester' } })
     renderAt('/login')

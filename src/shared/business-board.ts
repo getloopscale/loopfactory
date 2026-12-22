@@ -232,7 +232,7 @@ export type BusinessCard = {
 }
 
 export type BusinessBoardView = {
-  role: 'owner' | 'requester' | 'pm'
+  role: 'owner' | 'requester' | 'pm' | 'viewer'
   cards: BusinessCard[]
   /** The repositories a request may go to: the enabled ones. */
   repositories: string[]

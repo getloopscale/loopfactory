@@ -22,10 +22,11 @@ const period = z
 
 /**
  * The business board (#1193), outside `/api/panel`, which stays the owner's: a requester sees the requests they
- * created, a PM and the owner every one, with the measures of those requests over `period` days (#1195).
+ * created, a PM, a viewer (#1238) and the owner every one, with the measures of those requests over `period` days
+ * (#1195). A viewer only reads: every other route refuses it.
  */
 export const GET = route()
-  .policy(roles('requester', 'pm'))
+  .policy(roles('requester', 'pm', 'viewer'))
   .query(z.object({ period }))
   .handler(async ({ ctx, query }) => {
     try {

@@ -16,7 +16,9 @@ const SECRET = 's'.repeat(40)
 const PM_ID = 4242
 
 /** A list of people held in memory, keyed by `<provider>:<account>`. */
-function listOf(entries: Record<string, { id: number; role: 'pm' | 'requester' }>): PeopleLookup {
+function listOf(
+  entries: Record<string, { id: number; role: 'pm' | 'requester' | 'viewer' }>,
+): PeopleLookup {
   return {
     byAccount: async (provider, account) => entries[`${provider}:${account}`] ?? null,
     byId: async (id) => Object.values(entries).find((p) => p.id === id) ?? null,
@@ -212,6 +214,19 @@ describe('the GitHub sign-in', () => {
     })
     // Removed from the list: the same cookie is nobody at its next request.
     expect(await subjectOfSession(session, NOBODY.byId)).toBeNull()
+  })
+
+  it('signs a viewer in with the viewer role (#1238)', async () => {
+    githubAnswersAs(PM_ID)
+    const people = listOf({ [`github:${PM_ID}`]: { id: 4, role: 'viewer' } })
+    const { end } = await signInWithGithub(env, people)
+    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const session = await sessionFromNodeRequest({ headers: { cookie } } as never, env)
+    expect(session).toEqual({ person: 4, role: 'viewer' })
+    expect(await subjectOfSession(session, people.byId)).toMatchObject({
+      id: 'person:4',
+      role: 'viewer',
+    })
   })
 
   it('signs the owner in as the owner even when the list holds the account too', async () => {

@@ -116,7 +116,7 @@ export function refusedByGithub(error: unknown): boolean {
  */
 export function personOf(subject: RouteSubject | null | undefined): number | null {
   const role = roleOf(subject)
-  if (role !== 'requester' && role !== 'pm') return null
+  if (role !== 'requester' && role !== 'pm' && role !== 'viewer') return null
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
@@ -376,9 +376,10 @@ export async function businessBoard(
   const waitingForDelivery: MetricTask[] = requests
     .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
     .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
+  const withCost = role === 'owner' || role === 'pm'
   const metrics = businessMetrics(
-    [...(await metricTasks(db, tasks, history, role !== 'requester')), ...waitingForDelivery],
-    { now, periodDays: period, withCost: role !== 'requester' },
+    [...(await metricTasks(db, tasks, history, withCost)), ...waitingForDelivery],
+    { now, periodDays: period, withCost },
   )
   return { role, cards, repositories: enabled.map((r) => r.fullName), metrics }
 }
