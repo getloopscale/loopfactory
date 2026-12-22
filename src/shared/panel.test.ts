@@ -164,6 +164,16 @@ describe('a failure that passes by itself', () => {
     expect(retryableFailure({ error: ended })).toBe('environment')
   })
 
+  it('reads a sandbox the provider no longer finds as the environment (#1213)', () => {
+    const gone =
+      "[unavailable] The sandbox was not found: The sandbox was killed or reached its timeout. You can modify the sandbox timeout by passing 'timeoutMs' when starting the sandbox or calling '.setTimeout' on the sandbox with the desired timeout."
+
+    expect(retryableFailure({ error: gone })).toBe('environment')
+    // Only the provider's words: a file or a page the work did not find is the work's.
+    expect(retryableFailure({ error: 'the file was not found' })).toBeNull()
+    expect(retryableFailure({ error: 'the agent reached its timeout' })).toBeNull()
+  })
+
   it('reads a sandbox provider that refuses for billing as the environment, not as the work', () => {
     expect(
       retryableFailure({ error: 'the sandbox did not start: 403: team is blocked: spend_limit' }),
