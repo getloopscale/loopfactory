@@ -3504,7 +3504,14 @@ describe('runTask planning before it builds', () => {
   it('reviews a plan stored before acceptance existed with no acceptance finding', async () => {
     const id = await seedTask()
     branchPushed()
-    const { acceptance: _none, ...legacy } = plan
+    const legacy = {
+      files: plan.files,
+      order: plan.order,
+      risks: plan.risks,
+      proof: plan.proof,
+      outOfScope: plan.outOfScope,
+    }
+    expect(legacy).not.toHaveProperty('acceptance')
     await getDb()
       .insert(changePlan)
       .values({ taskId: id, baseSha: 'old', harness: 'codex', plan: legacy })
