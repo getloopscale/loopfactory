@@ -2,7 +2,20 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Served } from '../release-check/staging'
 
-import { backupPath, runDeploy, workerUnits, type DeployDeps, type DeployPlan } from './deploy'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  backupPath,
+  launchDeploy,
+  restoreDump,
+  runDeploy,
+  workerUnits,
+  type DeployDeps,
+  type DeployPlan,
+  type RestoreIo,
+} from './deploy'
 
 const BEFORE = 'a'.repeat(40)
 const TARGET = 'b'.repeat(40)
@@ -31,6 +44,8 @@ type Setup = {
   fails?: string
   /** What the tag points at once fetched. */
   tagged?: string
+  /** Why the restore fails, when it does. */
+  restoreFails?: string
 }
 
 function deploy(setup: Setup) {
@@ -59,6 +74,8 @@ function deploy(setup: Setup) {
     },
     restore: vi.fn(async (backup: string) => {
       steps.push(`restore ${backup}`)
+      if (setup.restoreFails) throw new Error(setup.restoreFails)
+      return 'factory_before_restore_1'
     }),
     now: () => clock,
     sleep: async (ms) => {
@@ -136,7 +153,9 @@ describe('runDeploy (#1188)', () => {
     })
     const result = await run.result
     expect(result).toMatchObject({ outcome: 'rolled_back', migrated: true, backup: DUMP })
-    expect(result.reason).toMatch(/the backup was restored$/)
+    expect(result.reason).toMatch(
+      /the backup was restored \(the migrated database is kept as factory_before_restore_1\)$/,
+    )
     expect(run.steps.slice(DEPLOY_STEPS.length)).toEqual([
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
@@ -155,15 +174,43 @@ describe('runDeploy (#1188)', () => {
     expect(run.restore).not.toHaveBeenCalled()
   })
 
-  it('restores when whether a migration ran could not be read', async () => {
+  it('asks again for a count of the migrations that could not be read', async () => {
     const run = deploy({
       served: [{ commit: BEFORE }],
-      migrations: [80, new Error('psql: connection refused')],
+      migrations: [80, new Error('psql: connection refused'), 81],
     })
     const result = await run.result
     expect(result).toMatchObject({ outcome: 'rolled_back', migrated: true })
-    expect(result.reason).toMatch(/could not be read: psql: connection refused/)
     expect(run.restore).toHaveBeenCalledWith(DUMP)
+  })
+
+  it('never restores without reading that a migration ran, and leaves the failure for a person', async () => {
+    const refused = new Error('psql: connection refused')
+    const run = deploy({
+      served: [{ commit: BEFORE }],
+      migrations: [80, refused, refused, refused],
+    })
+    const result = await run.result
+    expect(run.restore).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'failed', migrated: false, commitAfter: BEFORE })
+    expect(result.reason).toMatch(
+      /could not be read \(psql: connection refused\), so the backup .* was not restored: a person must check the database$/,
+    )
+    expect(run.steps).toContain(`git checkout --detach ${BEFORE}`)
+  })
+
+  it('starts production again when the restore failed after it was stopped', async () => {
+    const run = deploy({
+      served: [{ commit: BEFORE }],
+      migrations: [80, 81],
+      restoreFails: 'the dump could not be restored, and the production database was not touched',
+    })
+    const result = await run.result
+    expect(result.outcome).toBe('failed')
+    expect(result.reason).toMatch(
+      /the production database was not touched; production was started again/,
+    )
+    expect(run.steps.slice(-3)).toEqual([`restore ${DUMP}`, ...RESTART])
   })
 
   it('rolls back a build that failed, with no restore since nothing migrated', async () => {
@@ -204,5 +251,115 @@ describe('backupPath and workerUnits', () => {
       'aifactory-worker@2.service',
     ])
     expect(workerUnits('')).toEqual([])
+  })
+})
+
+describe('restoreDump', () => {
+  const dumpFile = () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'self-deploy-')), 'factory.dump')
+    writeFileSync(path, 'dump')
+    return path
+  }
+  const io = (fail: { restore?: boolean; rename?: string } = {}) => {
+    const calls: string[] = []
+    const restoreIo: RestoreIo = {
+      sql: async (db, query) => {
+        calls.push(`${db}: ${query}`)
+        if (fail.rename && query === fail.rename) throw new Error('rename refused')
+        return ''
+      },
+      pgRestore: async (_dump, db) => {
+        calls.push(`pg_restore into ${db}`)
+        if (fail.restore) throw new Error('pg_restore: input file is too short')
+      },
+    }
+    return { calls, restoreIo }
+  }
+
+  it('restores into a database of its own, then puts it in place and keeps the migrated one', async () => {
+    const { calls, restoreIo } = io()
+    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('factory_before_restore_7')
+    expect(calls).toEqual([
+      'postgres: drop database if exists factory_restore with (force)',
+      'postgres: create database factory_restore',
+      'pg_restore into factory_restore',
+      "postgres: select pg_terminate_backend(pid) from pg_stat_activity where datname = 'factory' and pid <> pg_backend_pid()",
+      'postgres: alter database factory rename to factory_before_restore_7',
+      'postgres: alter database factory_restore rename to factory',
+    ])
+  })
+
+  it('touches nothing when the dump cannot be opened', async () => {
+    const { calls, restoreIo } = io()
+    await expect(restoreDump('/nowhere/factory.dump', 'factory', restoreIo)).rejects.toThrow(
+      /ENOENT/,
+    )
+    expect(calls).toEqual([])
+  })
+
+  it('leaves the production database alone when the dump does not restore', async () => {
+    const { calls, restoreIo } = io({ restore: true })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo)).rejects.toThrow(
+      /the production database was not touched: pg_restore: input file is too short/,
+    )
+    expect(calls.some((call) => call.includes('rename'))).toBe(false)
+    expect(calls.at(-1)).toBe('postgres: drop database if exists factory_restore with (force)')
+  })
+
+  it('puts the production database back when the restored one cannot take its place', async () => {
+    const { calls, restoreIo } = io({ rename: 'alter database factory_restore rename to factory' })
+    await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/was put back/)
+    expect(calls.at(-1)).toBe('postgres: alter database factory_before_restore_7 rename to factory')
+  })
+
+  it('refuses a database name that is not plain', async () => {
+    const { calls, restoreIo } = io()
+    await expect(restoreDump(dumpFile(), 'factory; drop', restoreIo)).rejects.toThrow(/not a plain/)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('launchDeploy', () => {
+  it('writes the plan and starts the runner in a transient unit named after the tag', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
+    const commands: { command: string; args: string[]; cwd: string }[] = []
+    const unit = await launchDeploy(
+      { attemptId: 9, tag: 'v0.31.0', commit: TARGET, before: BEFORE },
+      { stateDir: state, env: { PATH: '/usr/bin' }, dir: '/home/factory/loopfactory' },
+      async (command, args, { cwd }) => {
+        commands.push({ command, args, cwd })
+        return ''
+      },
+    )
+    expect(unit).toBe('aifactory-self-deploy-v0.31.0')
+    const planFile = join(state, 'attempt-9.json')
+    expect(commands).toEqual([
+      {
+        command: 'systemd-run',
+        cwd: '/home/factory/loopfactory',
+        args: [
+          '--user',
+          '--unit=aifactory-self-deploy-v0.31.0',
+          '--collect',
+          '--no-block',
+          '--working-directory=/home/factory/loopfactory',
+          '--setenv=PATH=/usr/bin',
+          '/home/factory/loopfactory/node_modules/.bin/tsx',
+          '/home/factory/loopfactory/src/server/self-deploy/runner.ts',
+          planFile,
+        ],
+      },
+    ])
+    expect(JSON.parse(readFileSync(planFile, 'utf8'))).toEqual({
+      attemptId: 9,
+      tag: 'v0.31.0',
+      commit: TARGET,
+      before: BEFORE,
+      dir: '/home/factory/loopfactory',
+      remote: 'origin',
+      healthUrl: 'http://127.0.0.1:3000',
+      waitMs: 180_000,
+      resultFile: join(state, 'attempt-9.result.json'),
+    })
   })
 })

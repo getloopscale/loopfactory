@@ -31,6 +31,9 @@ export const HEALTH_WAIT_MS = 180_000
 /** Production's own health endpoint. */
 export const PRODUCTION_URL = 'http://127.0.0.1:3000'
 
+/** How many times the count of applied migrations is read after `db:migrate` before it is taken as unknown. */
+export const MIGRATION_READS = 3
+
 /** The production server's unit, and the pattern its workers' instances are found by. */
 const SERVER_UNIT = 'aifactory.service'
 const WORKER_PATTERN = 'aifactory-worker@*.service'
@@ -57,10 +60,10 @@ export type DeployDeps = {
   /** How many migrations the production database has applied. Throws when it cannot be read. */
   migrations: () => Promise<number>
   /**
-   * Puts the production database back exactly as the dump at `backup` holds it: the database is dropped and made
-   * again before the restore, so nothing a failed release created is left. Production is stopped meanwhile.
+   * Puts the production database back exactly as the dump at `backup` holds it (`restoreDump`), and returns the
+   * name the migrated database is kept under. Production is stopped meanwhile.
    */
-  restore: (backup: string) => Promise<void>
+  restore: (backup: string) => Promise<string>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
@@ -132,7 +135,20 @@ export async function runDeploy(
 
   let backup: string | null = null
   let migrated = false
-  let migratedNote = ''
+  let unknownMigration = false
+  let stopped = false
+  let lastCountError = ''
+  const countAgain = async () => {
+    for (let read = 1; read <= MIGRATION_READS; read += 1) {
+      try {
+        return await deps.migrations()
+      } catch (error) {
+        lastCountError = message(error)
+        if (read < MIGRATION_READS) await sleep(5_000)
+      }
+    }
+    return undefined
+  }
   const failed = (reason: string, commitAfter: string | null = null): DeployResult => ({
     outcome: 'failed',
     reason,
@@ -196,13 +212,12 @@ export async function runDeploy(
     } catch (error) {
       migrateError = error
     }
-    // Whether the database changed is read from it, never guessed from the release's files.
-    try {
-      migrated = (await deps.migrations()) !== applied
-    } catch (error) {
-      migrated = true
-      migratedNote = ` (whether a migration ran could not be read: ${message(error)})`
-    }
+    // Whether the database changed is read from it, never guessed from the release's files. A count that cannot
+    // be read is asked again; without an answer nothing is restored, since a restore loses what was written since
+    // the backup, and the failure says so.
+    const after = await countAgain()
+    if (after === undefined) unknownMigration = true
+    else migrated = after !== applied
     if (migrateError) throw migrateError
     await restart()
     const health = await serves(plan.commit, plan.tag)
@@ -220,6 +235,9 @@ export async function runDeploy(
   }
 
   // Roll back to the commit served before.
+  const unresolved = unknownMigration
+    ? `; whether a migration ran could not be read (${lastCountError}), so the backup ${backup} was not restored: a person must check the database`
+    : ''
   try {
     await step(
       ['git', 'checkout', '--detach', plan.before],
@@ -227,32 +245,48 @@ export async function runDeploy(
     )
     await step(['pnpm', 'install', '--frozen-lockfile'], 'the install of the rollback failed')
     await step(['pnpm', 'build'], 'the build of the rollback failed')
+    let restored = ''
     if (migrated) {
       if (!backup) throw new Error('a migration ran and there is no backup to restore')
       // Nothing may write while the database is replaced.
+      stopped = true
       await step(
         ['systemctl', '--user', 'stop', SERVER_UNIT, ...workers],
         'could not stop production to restore the backup',
       )
       try {
-        await deps.restore(backup)
+        const kept = await deps.restore(backup)
+        restored = ` and the backup was restored (the migrated database is kept as ${kept})`
       } catch (error) {
         throw new Error(`the backup ${backup} could not be restored: ${message(error)}`)
       }
     }
     await restart()
+    stopped = false
     const health = await serves(plan.before, 'the commit served before')
     if (health.reason)
-      return failed(`${why}; the rollback did not come back: ${health.reason}`, health.commit)
+      return failed(
+        `${why}; the rollback did not come back: ${health.reason}${unresolved}`,
+        health.commit,
+      )
+    if (unknownMigration)
+      return failed(`${why}; production is back at ${short(plan.before)}${unresolved}`, plan.before)
     return {
       outcome: 'rolled_back',
-      reason: `${why}; production is back at ${short(plan.before)}${migrated ? ` and the backup was restored${migratedNote}` : ''}`,
+      reason: `${why}; production is back at ${short(plan.before)}${restored}`,
       commitAfter: plan.before,
       migrated,
       backup,
     }
   } catch (error) {
-    return failed(`${why}; the rollback failed: ${message(error)}`)
+    let after = ''
+    // Production was stopped for the restore: it is started again rather than left down.
+    if (stopped)
+      after = await restart().then(
+        () => '; production was started again on what the database holds now',
+        (restartError) => `; production could not be started again: ${message(restartError)}`,
+      )
+    return failed(`${why}; the rollback failed: ${message(error)}${after}${unresolved}`)
   }
 }
 
@@ -296,28 +330,86 @@ export async function migrationsApplied(env: NodeJS.ProcessEnv): Promise<number>
   return count
 }
 
-/**
- * Puts the production database back as the dump holds it, inside its Postgres container: drops it, makes it again
- * and restores the dump into it, so a table or a migration record the failed release added is gone too.
- */
-export async function restoreDump(backup: string, env: NodeJS.ProcessEnv) {
+/** What `restoreDump` asks of Postgres: a statement on a database, and a dump read into one. */
+export type RestoreIo = {
+  sql: (db: string, query: string) => Promise<string>
+  pgRestore: (dump: number, db: string) => Promise<void>
+}
+
+/** `RestoreIo` inside the production Postgres container, as `pnpm backup` reaches it. */
+export function containerIo(env: NodeJS.ProcessEnv): RestoreIo {
   const c = configFromEnv(env)
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.db))
-    throw new Error(`${c.db} is not a plain database name`)
-  psql(env, 'postgres', `drop database if exists ${c.db} with (force)`)
-  psql(env, 'postgres', `create database ${c.db}`)
-  const fd = openSync(backup, 'r')
-  try {
-    const run = spawnSync(
-      'docker',
-      ['exec', '-i', c.container, 'pg_restore', '--no-owner', '-U', c.user, '-d', c.db],
-      { stdio: [fd, 'ignore', 'pipe'] },
-    )
-    if (run.error) throw run.error
-    if (run.status !== 0) throw new Error(tail(String(run.stderr ?? '')) || `exit ${run.status}`)
-  } finally {
-    closeSync(fd)
+  return {
+    sql: async (db, query) => psql(env, db, query),
+    pgRestore: async (dump, db) => {
+      const run = spawnSync(
+        'docker',
+        [
+          'exec',
+          '-i',
+          c.container,
+          'pg_restore',
+          '--no-owner',
+          '--exit-on-error',
+          '-U',
+          c.user,
+          '-d',
+          db,
+        ],
+        { stdio: [dump, 'ignore', 'pipe'] },
+      )
+      if (run.error) throw run.error
+      if (run.status !== 0)
+        throw new Error(tail(String(run.stderr ?? '')) || `pg_restore exited ${run.status}`)
+    },
   }
+}
+
+/**
+ * Puts the production database back exactly as the dump holds it, so a table or a migration record the failed
+ * release added is gone too, without ever leaving production with less than it had: the dump is opened and restored
+ * whole into a database of its own first, and a dump that cannot be opened or restored changes nothing of
+ * production's. Only then is production's database renamed aside (kept, never dropped) and the restored one renamed
+ * into its place; a second rename that fails puts the first back. Returns the name the migrated database is kept as.
+ */
+export async function restoreDump(
+  backup: string,
+  db: string,
+  io: RestoreIo,
+  stamp = Date.now(),
+): Promise<string> {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(db)) throw new Error(`${db} is not a plain database name`)
+  const scratch = `${db}_restore`
+  const kept = `${db}_before_restore_${stamp}`
+  const dump = openSync(backup, 'r')
+  try {
+    await io.sql('postgres', `drop database if exists ${scratch} with (force)`)
+    await io.sql('postgres', `create database ${scratch}`)
+    try {
+      await io.pgRestore(dump, scratch)
+    } catch (error) {
+      await io.sql('postgres', `drop database if exists ${scratch} with (force)`).catch(() => '')
+      throw new Error(
+        `the dump could not be restored, and the production database was not touched: ${message(error)}`,
+      )
+    }
+  } finally {
+    closeSync(dump)
+  }
+  await io.sql(
+    'postgres',
+    `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${db}' and pid <> pg_backend_pid()`,
+  )
+  await io.sql('postgres', `alter database ${db} rename to ${kept}`)
+  try {
+    await io.sql('postgres', `alter database ${scratch} rename to ${db}`)
+  } catch (error) {
+    await io.sql('postgres', `alter database ${kept} rename to ${db}`)
+    throw new Error(
+      `the restored database could not take the place of production's, which was put back: ${message(error)}`,
+    )
+  }
+  return kept
 }
 
 /** The environment production's units run with: theirs, then what its `.env.local` sets. */
@@ -377,7 +469,7 @@ export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps =
   run: runCommand,
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),
-  restore: async (backup) => restoreDump(backup, env),
+  restore: async (backup) => restoreDump(backup, configFromEnv(env).db, containerIo(env)),
 })
 
 /**

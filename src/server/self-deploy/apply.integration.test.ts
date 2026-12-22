@@ -125,6 +125,28 @@ describe('selfDeployPass (#1188)', () => {
     expect(await rows()).toEqual([])
   })
 
+  it('settles a pending deploy when off, so runs can start again', async () => {
+    await round('passed')
+    await pass('auto')
+    const id = await taskIn('intake')
+    const off = deps({
+      [resultPath(STATE, 1)]: {
+        kind: 'result',
+        result: {
+          outcome: 'deployed',
+          reason: 'production serves v0.31.0 (bbbbbbbbbbbb)',
+          commitAfter: TARGET,
+          migrated: false,
+          backup: '/b/factory.dump',
+        },
+      },
+    })
+    expect(await pass('off', off)).toEqual({ action: 'none', reason: 'off' })
+    expect(off.launch).not.toHaveBeenCalled()
+    expect((await rows())[0]).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
+    await enterRunStage(getDb(), id, 'sandbox')
+  })
+
   it('records why a release whose round found something is not deployed', async () => {
     await round('found')
     await pass('auto')

@@ -7,10 +7,51 @@ import { buildCommit } from '../factory/build-identity'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
-import { selfDeployPass } from '../self-deploy/apply'
+import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
 import { launchDeploy, unitActive } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
-import { stateDir } from '../self-deploy/results'
+import { readResult, stateDir } from '../self-deploy/results'
+
+/** The decision over the newest release: it asks GitHub, so it runs under the rate-limit gate. */
+const decide = githubPass(
+  'self-deploy',
+  async () => {
+    const mode = modeFromEnv(process.env, 'FACTORY_SELF_DEPLOY_MODE')
+    if (mode === 'off') return
+    let source: DeploySource
+    try {
+      const { github, api } = actionDeps()
+      const token = async (repository: string) => (await github.installationToken(repository)).token
+      source = {
+        releases: async (repository) =>
+          api.releasesSince(repository, await token(repository), new Date(0)),
+        commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
+        contains: async (repository, descendant, ancestor) =>
+          api.contains(repository, await token(repository), descendant, ancestor),
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'self_deploy_not_configured', error: String(error) }))
+      return
+    }
+    const dir = stateDir(process.env)
+    const decision = await selfDeployPass(
+      getDb(),
+      source,
+      FACTORY_REPOSITORY,
+      { mode, served: buildCommit(), stateDir: dir },
+      {
+        unitActive,
+        launch: async (attempt) => {
+          const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
+          console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))
+        },
+      },
+    )
+    if (decision.action !== 'none')
+      console.log(JSON.stringify({ event: 'self_deploy_decision', mode, ...decision }))
+  },
+  { waitsForLimit: true },
+)
 
 /**
  * Moves production to the newest release of the factory's own repository once its release check round on staging
@@ -20,49 +61,15 @@ import { stateDir } from '../self-deploy/results'
 export default defineCron('self-deploy', {
   schedule: '*/10 * * * *',
   concurrency: 'forbid',
-  handler: mainProcessOnly(
-    githubPass(
-      'self-deploy',
-      async () => {
-        const mode = modeFromEnv(process.env, 'FACTORY_SELF_DEPLOY_MODE')
-        if (mode === 'off') return
-        let source: DeploySource
-        try {
-          const { github, api } = actionDeps()
-          const token = async (repository: string) =>
-            (await github.installationToken(repository)).token
-          source = {
-            releases: async (repository) =>
-              api.releasesSince(repository, await token(repository), new Date(0)),
-            commitOf: async (repository, tag) =>
-              api.commitOf(repository, await token(repository), tag),
-            contains: async (repository, descendant, ancestor) =>
-              api.contains(repository, await token(repository), descendant, ancestor),
-          }
-        } catch (error) {
-          console.error(
-            JSON.stringify({ event: 'self_deploy_not_configured', error: String(error) }),
-          )
-          return
-        }
-        const dir = stateDir(process.env)
-        const decision = await selfDeployPass(
-          getDb(),
-          source,
-          FACTORY_REPOSITORY,
-          { mode, served: buildCommit(), stateDir: dir },
-          {
-            unitActive,
-            launch: async (attempt) => {
-              const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
-              console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))
-            },
-          },
-        )
-        if (decision.action !== 'none')
-          console.log(JSON.stringify({ event: 'self_deploy_decision', mode, ...decision }))
-      },
-      { waitsForLimit: true },
-    ),
-  ),
+  handler: mainProcessOnly(async () => {
+    // A `deploying` row holds the start of every run until it is settled, and settling reads only files and
+    // systemd: it runs on every pass, whatever the mode, GitHub's configuration or its budget.
+    await settleAttempts(
+      getDb(),
+      stateDir(process.env),
+      { unitActive, read: (path) => readResult(path) },
+      new Date(),
+    )
+    return decide()
+  }),
 })

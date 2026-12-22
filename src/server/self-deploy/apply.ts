@@ -117,14 +117,15 @@ export async function selfDeployPass(
   env: PassEnv,
   deps: PassDeps,
 ): Promise<DeployDecision> {
-  if (env.mode === 'off') return { action: 'none', reason: 'off' }
   const now = deps.now?.() ?? new Date()
+  // Settled whatever the mode: a `deploying` row holds every run's start until it is.
   await settleAttempts(
     db,
     env.stateDir,
     { unitActive: deps.unitActive, read: deps.read ?? ((path) => readResult(path)) },
     now,
   )
+  if (env.mode === 'off') return { action: 'none', reason: 'off' }
   const facts = await deployFacts(db, source, repository, { mode: env.mode, served: env.served })
   const skipped = decideSkipped(facts)
   if (skipped) await record(db, skipped, env, now)
