@@ -27,7 +27,7 @@ function parsed(session: unknown): PanelSession | null {
   if (
     typeof s.person === 'number' &&
     Number.isInteger(s.person) &&
-    (s.role === 'requester' || s.role === 'pm')
+    (s.role === 'requester' || s.role === 'pm' || s.role === 'viewer')
   )
     return { person: s.person, role: s.role }
   return null

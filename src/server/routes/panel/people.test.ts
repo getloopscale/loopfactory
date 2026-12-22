@@ -164,3 +164,26 @@ describe('who a change to the list is recorded as (#1192)', () => {
     expect(store.state.changes).toEqual([])
   })
 })
+
+describe('the roles the owner may give (#1238)', () => {
+  type Schema = { safeParse: (v: unknown) => { success: boolean } }
+  const bodyOf = (route: unknown) => (route as { body: Schema }).body
+
+  it('accepts a viewer when adding a person and when changing a role, and no role it does not know', () => {
+    const add = { provider: 'github', account: 'octocat' }
+    expect(bodyOf(POST).safeParse({ ...add, role: 'viewer' }).success).toBe(true)
+    expect(bodyOf(PATCH).safeParse({ role: 'viewer' }).success).toBe(true)
+    expect(bodyOf(PATCH).safeParse({ role: 'owner' }).success).toBe(false)
+  })
+
+  it('records a change of a person to viewer', async () => {
+    const ctx = await contextFor(await oauthOwnerCookie('github:6766298'))
+    const added = (await call(POST, {
+      body: { provider: 'github', account: 'octocat', role: 'requester' },
+      ctx,
+    })) as { id: number }
+    await call(PATCH, { params: { id: added.id }, body: { role: 'viewer' }, ctx })
+    expect(store.state.people.get(added.id)).toMatchObject({ role: 'viewer' })
+    expect(store.state.changes.map((c) => c.action)).toEqual(['add', 'change'])
+  })
+})

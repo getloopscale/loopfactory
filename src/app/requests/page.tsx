@@ -41,7 +41,8 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
 
 /**
  * The business board (#1193): each request from the moment it is asked until it is live, in columns a person who
- * never reads a pull request understands. A requester sees their own requests, a PM every one. It reads only
+ * never reads a pull request understands. A requester sees their own requests, a PM and a viewer every one; a viewer
+ * changes nothing, so it gets no control that writes. It reads only
  * `/api/requests`, never the owner's panel API.
  */
 export default function Page() {
@@ -56,9 +57,11 @@ export default function Page() {
         title={t.requests.title}
         lede={t.requests.lede}
         actions={
-          <Button size="sm" onClick={() => setCreating((open) => !open)}>
-            {t.requests.newRequest}
-          </Button>
+          view && view.role !== 'viewer' ? (
+            <Button size="sm" onClick={() => setCreating((open) => !open)}>
+              {t.requests.newRequest}
+            </Button>
+          ) : undefined
         }
       />
       {notice ? (
@@ -67,7 +70,7 @@ export default function Page() {
         </p>
       ) : null}
       {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
-      {creating && view ? (
+      {creating && view && view.role !== 'viewer' ? (
         <NewRequest
           repositories={view.repositories}
           onCreated={(n) => {
@@ -157,7 +160,7 @@ export function RequestCard({
             : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
-      {card.claim && card.opening === 'unconfirmed' ? (
+      {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
         <Retry
           label={t.requests.checkAgain}
           send={() =>
@@ -183,7 +186,7 @@ export function RequestCard({
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
       {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
-      {card.unpostedAnswer && card.taskId !== null ? (
+      {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
           <Retry
@@ -199,7 +202,14 @@ export function RequestCard({
         </div>
       ) : null}
       {card.question && card.taskId !== null ? (
-        <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
+        role === 'viewer' ? (
+          <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+            <p className="text-xs text-muted-foreground">{t.requests.question}</p>
+            <p className="whitespace-pre-wrap">{card.question.text}</p>
+          </div>
+        ) : (
+          <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
+        )
       ) : null}
       {(role === 'pm' || role === 'owner') && card.taskId !== null ? (
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
