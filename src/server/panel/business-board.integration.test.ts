@@ -39,6 +39,7 @@ const OWNER = { id: 'owner', role: 'owner', actor: 'owner:token' }
 const PM = { id: 'person:7', role: 'pm', person: 7, actor: 'person:7' }
 const ALICE = { id: 'person:1', role: 'requester', person: 1, actor: 'person:1' }
 const BOB = { id: 'person:2', role: 'requester', person: 2, actor: 'person:2' }
+const VIEWER = { id: 'person:9', role: 'viewer', person: 9, actor: 'person:9' }
 /** The GitHub user id of the factory's App in these tests; 7 is somebody else's bot. */
 const APP = 42
 const OTHER_BOT = 7
@@ -430,6 +431,18 @@ describe('who sees what', () => {
     expect((await cardsOf(BOB)).map((c) => c.issueNumber)).toEqual([101])
     expect(await cardsOf(PM)).toHaveLength(3)
     expect(await cardsOf(OWNER)).toHaveLength(3)
+  })
+
+  it('shows a viewer the cards of every requester, none of them theirs (#1238)', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    await aTask(100, ['intake'])
+    await aTask(101, ['intake'])
+    const board = await businessBoard(getDb(), VIEWER)
+    expect(board.role).toBe('viewer')
+    expect(board.cards.map((c) => c.issueNumber).sort()).toEqual([100, 101])
+    expect(board.cards.every((c) => !c.mine)).toBe(true)
   })
 })
 

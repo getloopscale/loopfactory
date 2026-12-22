@@ -25,6 +25,7 @@ describe('who a request is recorded for', () => {
   it('is the person whatever their role, and nobody for the owner or a stranger', () => {
     expect(personOf({ id: 'person:7', role: 'pm' })).toBe(7)
     expect(personOf({ id: 'person:1', role: 'requester' })).toBe(1)
+    expect(personOf({ id: 'person:9', role: 'viewer' })).toBe(9)
     expect(personOf({ id: 'owner', role: 'owner' })).toBeNull()
     expect(personOf({ id: 'service:x', role: 'pm' })).toBeNull()
     expect(personOf(undefined)).toBeNull()

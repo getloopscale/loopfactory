@@ -112,7 +112,7 @@ export function refusedByGithub(error: unknown): boolean {
  */
 export function personOf(subject: RouteSubject | null | undefined): number | null {
   const role = roleOf(subject)
-  if (role !== 'requester' && role !== 'pm') return null
+  if (role !== 'requester' && role !== 'pm' && role !== 'viewer') return null
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
