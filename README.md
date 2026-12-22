@@ -119,6 +119,12 @@ the staging host itself:
 
 Setup then shows both as ready; a delivery GitHub redelivers from the App's settings gets a 2xx.
 
+Last, enable a test repository: on staging's Repositories page, press Refresh, then enable one of the
+repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, but a labelled issue becomes a task
+only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
+staging's panel. Setup counts the enabled repositories but does not name them, so check the test repository on the
+Repositories page itself.
+
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
 ## Register the GitHub App

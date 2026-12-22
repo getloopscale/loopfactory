@@ -18,6 +18,7 @@ import {
   type Served,
   type SetupRead,
 } from './staging'
+import { setupReport } from '../panel/setup'
 
 const SHA = 'b'.repeat(40)
 const OLD = 'ab40351b'.padEnd(40, '0')
@@ -234,6 +235,63 @@ describe('stagingPreflight and Setup', () => {
     )
     expect(reason).toContain('staging serves commit')
     expect(reads).toBe(0)
+  })
+})
+
+describe('the Setup staging reports (#1203)', () => {
+  // What staging's own Setup builds, not a fixture: the round must stop on the report the panel serves.
+  const unconfigured = () =>
+    setupReport({
+      env: { FACTORY_SANDBOX: 'docker', CLAUDE_CODE_OAUTH_TOKEN: 'oauth' },
+      github: undefined,
+      enabledRepositories: 0,
+      probes: { docker: async () => undefined },
+    })
+
+  it('names the missing App, webhook secret and Docker daemon, and is never ready', async () => {
+    const report = await unconfigured()
+    expect(report.ready).toBe(false)
+    const reason = setupReason({ report })
+    expect(reason).toMatch(/^staging is not set up for a journey: /)
+    expect(reason).toContain(
+      'GitHub App: GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set',
+    )
+    expect(reason).toContain(
+      'Webhook secret: GITHUB_WEBHOOK_SECRET is not set, so every delivery is refused.',
+    )
+    expect(reason).toContain(
+      'Sandbox: FACTORY_SANDBOX is docker, but the Docker daemon does not answer.',
+    )
+  })
+
+  it('keeps the round from its first agent on such a staging', async () => {
+    const report = await unconfigured()
+    expect(
+      await stagingPreflight(
+        { ...clock([{ commit: SHA }]), setup: async () => ({ report }) },
+        ROUND,
+      ),
+    ).toContain('GitHub App: GITHUB_APP_ID')
+  })
+
+  it('names an App installed on no repository', async () => {
+    const report = await setupReport({
+      env: { FACTORY_SANDBOX: 'docker', GITHUB_WEBHOOK_SECRET: 's', GITHUB_APP_SLUG: 'staging' },
+      github: {
+        installations: async () => [],
+        owner: async () => 'paulo',
+        installationRepositories: async () => [],
+        hookDeliveries: async () => [],
+        redeliver: async () => {},
+        subscriptions: async () => ({ events: [], settingsUrl: 'https://github.com' }),
+      },
+      enabledRepositories: 0,
+      probes: { docker: async () => ({ running: 0 }) },
+    })
+    expect(setupReason({ report })).toBe(
+      'staging is not set up for a journey: GitHub App: The App is not installed on any repository yet. ' +
+        'It is private, so only paulo can install it: sign in to GitHub as that account first.',
+    )
   })
 })
 
