@@ -258,7 +258,7 @@ describe('the layout', () => {
   it("shows a person on the owner's list the business board after the callback, and asks nothing of the owner's panel (#1192, #1193)", async () => {
     const calls = serve({
       'GET /api/panel/me': { owner: false, role: 'pm' },
-      'GET /api/requests': { role: 'pm', cards: [], repositories: [] },
+      'GET /api/requests?period=30': { role: 'pm', cards: [], repositories: [] },
       'POST /api/panel/logout': { ok: true },
     })
     renderAt('/')
@@ -268,7 +268,10 @@ describe('the layout', () => {
     expect(screen.queryByText('the login')).toBeNull()
     expect(screen.queryByText('the chat')).toBeNull()
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
-    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
+    expect([...new Set(calls.map((c) => c.url))]).toEqual([
+      '/api/panel/me',
+      '/api/requests?period=30',
+    ])
 
     fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
