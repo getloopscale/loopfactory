@@ -139,6 +139,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A task whose checks printed a NUL byte (Vite does, naming a virtual module in a warning) no longer stays in verify forever: the byte is kept as `␀`, since Postgres refused the evidence and the failure with it (#1193).
 - The inbox entry of the menu is announced with a space before its count ("Inbox 2"); a screen reader used to read the name and the number as one word (#1115)
 - The server and the workers start again after a fresh install: `vite`, `@vitejs/plugin-react` and `tsx` are now development dependencies of the project, because `loopzero start` refuses to run when they do not resolve from its root, and pnpm installed them only as dependencies of other packages (#1111)
