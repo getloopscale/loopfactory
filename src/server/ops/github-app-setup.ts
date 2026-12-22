@@ -14,7 +14,7 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ROUTED_EVENTS } from '../ingest/decide'
@@ -152,7 +152,8 @@ export async function finishSetup(
   const pemPath = `.secrets/${app.slug}.pem`
   writeFileSync(join(options.dir, pemPath), app.pem, { mode: 0o600 })
   chmodSync(join(options.dir, pemPath), 0o600)
-  const envPath = join(options.dir, options.envFile)
+  // resolve, not join: an absolute ENV_FILE (a scratch file outside the checkout) is taken as it is.
+  const envPath = resolve(options.dir, options.envFile)
   const save = (botUserId: number | undefined) => {
     writeFileSync(envPath, envFileContent(app, botUserId, pemPath), { mode: 0o600 })
     chmodSync(envPath, 0o600)

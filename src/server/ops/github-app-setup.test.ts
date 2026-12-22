@@ -129,6 +129,19 @@ describe('finishing the registration once GitHub created the App', () => {
     expect(done.botError).toContain('403')
   })
 
+  it('writes the variables to an absolute ENV_FILE where it points, outside the checkout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-setup-'))
+    const elsewhere = join(mkdtempSync(join(tmpdir(), 'app-setup-env-')), 'staging.env')
+
+    await finishSetup('code', {
+      fetch: answers(Response.json({ id: 99 })),
+      dir,
+      envFile: elsewhere,
+    })
+
+    expect(readFileSync(elsewhere, 'utf8')).toContain('GITHUB_APP_ID=7')
+  })
+
   it('writes the bot user id, asking with the token it was given', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'app-setup-'))
     const seen: { url: string; auth: string | null }[] = []
