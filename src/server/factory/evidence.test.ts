@@ -116,6 +116,18 @@ describe('runChecks', () => {
     expect(results[0].output).toBe('not ok 1boom')
   })
 
+  it('keeps a NUL byte the check printed as a visible sign, which Postgres can store', async () => {
+    // Vite names a virtual module with a leading NUL (`\0@loopzero/route-manifest`) in a warning; Postgres refuses
+    // that byte in text and jsonb, so storing the evidence failed and the task was left in verify.
+    const backend = new FakeBackend(() => ({
+      stdout: 'imported by \u0000@loopzero/route-manifest',
+    }))
+
+    const [result] = await runChecks(backend, '/r', [{ name: 'build', command: 'pnpm build' }], 1)
+
+    expect(result.output).toBe('imported by \u2400@loopzero/route-manifest')
+  })
+
   it('runs a failed check once more and keeps both results, the second deciding', async () => {
     let runs = 0
     const backend = new FakeBackend(() => (++runs === 1 ? { exitCode: 1, stdout: 'timeout' } : {}))

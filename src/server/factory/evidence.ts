@@ -32,6 +32,15 @@ export type Verdict = { open: true } | { open: false; reasons: string[] }
 
 const OUTPUT_TAIL = 4_000
 
+/**
+ * Output as Postgres can keep it. Text and jsonb refuse the NUL byte, which a tool may print (Vite names a virtual
+ * module `\0@loopzero/route-manifest` in its warnings), and a refused insert of the evidence left the task in verify
+ * with nothing recorded. The byte becomes U+2400, the sign for it, so the output still shows where it was.
+ */
+function storable(output: string): string {
+  return output.replaceAll('\0', '\u2400')
+}
+
 /** The checks a task must pass when nothing says otherwise. */
 export const DEFAULT_CHECKS: CheckSpec[] = [{ name: 'test', command: 'npm test' }]
 
@@ -160,7 +169,7 @@ async function runCheck(
     exitCode: run.exitCode,
     timedOut: run.timedOut ?? false,
     passed: run.exitCode === 0 && !run.timedOut,
-    output: `${run.stdout}${run.stderr}`.slice(-OUTPUT_TAIL),
+    output: storable(`${run.stdout}${run.stderr}`.slice(-OUTPUT_TAIL)),
     durationMs,
     ...(captured ? { artifacts: captured.artifacts, omitted: captured.omitted } : {}),
   }
