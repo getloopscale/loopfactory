@@ -12,8 +12,8 @@ import { vercelCredentials } from '../factory/vercel-sandbox'
 /** Questions the report cannot answer from the environment: they ask the machine or another service. */
 export type Probes = {
   /**
-   * The Docker sandboxes running now, or why the daemon does not answer (`down`, as one short line), or
-   * nothing when it does not answer and the reason is unknown.
+   * The Docker sandboxes running now, or why the daemon does not answer (`down`: a sentence of the factory's
+   * own, shown as it is, never what docker printed), or nothing when it does not answer and the reason is unknown.
    */
   docker?: () => Promise<{ running: number } | { down: string } | undefined>
   /** What an OpenRouter key can still spend, in dollars; nothing when it could not be asked. */

@@ -488,8 +488,9 @@ describe('what docker ps answered', () => {
     expect(dockerAnswer(null, '', '')).toEqual({ running: 0 })
   })
 
-  it('says why when it does not', () => {
-    const fail = (message: string, extra: object = {}) => Object.assign(new Error(message), extra)
+  const fail = (message: string, extra: object = {}) => Object.assign(new Error(message), extra)
+
+  it('says why when it does not, in words of its own', () => {
     expect(dockerAnswer(fail('spawn docker ENOENT', { code: 'ENOENT' }), '', '')).toEqual({
       down: "the docker command is not on the server's PATH",
     })
@@ -500,16 +501,43 @@ describe('what docker ps answered', () => {
       dockerAnswer(
         fail('Command failed', { code: 1 }),
         '',
-        'permission denied while trying to connect to the Docker daemon socket\n  at unix:///var/run/docker.sock\n',
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n',
+      ),
+    ).toEqual({ down: "the factory's service user may not open the Docker socket" })
+    expect(
+      dockerAnswer(
+        fail('Command failed', { code: 1 }),
+        '',
+        'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
       ),
     ).toEqual({
-      down: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock',
+      down: 'the Docker daemon is not running, or its socket is not where the client looks',
     })
     expect(dockerAnswer(fail('Command failed', { code: 1 }), '', '')).toEqual({
-      down: 'Command failed',
+      down: 'docker ps failed',
     })
-    const long = dockerAnswer(fail('x', { code: 1 }), '', 'e'.repeat(500))
-    expect('down' in long && long.down.length).toBe(200)
+  })
+
+  it('never repeats what docker printed, which can hold a credential (#1218)', () => {
+    const secret = 'tcp://admin:hunter2@docker.internal:2376'
+    const answers = [
+      dockerAnswer(fail('Command failed', { code: 1 }), '', `error during connect: ${secret}`),
+      dockerAnswer(fail(`Command failed: docker ps -H ${secret}`, { code: 1 }), '', ''),
+      dockerAnswer(
+        fail(`Command failed: ${secret}`, { code: 1 }),
+        '',
+        `permission denied while trying to connect to the Docker daemon socket at ${secret}`,
+      ),
+      dockerAnswer(
+        fail(`Command failed: ${secret}`, { code: 1 }),
+        '',
+        `Cannot connect to the Docker daemon at ${secret}. Is the docker daemon running?`,
+      ),
+    ]
+    for (const answer of answers) {
+      expect(JSON.stringify(answer)).not.toContain('hunter2')
+      expect(JSON.stringify(answer)).not.toContain('docker.internal')
+    }
   })
 })
 
