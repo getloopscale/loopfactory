@@ -370,11 +370,20 @@ export async function businessBoard(
     .from(repository)
     .where(eq(repository.enabled, true))
     .orderBy(asc(repository.fullName))
-  const metrics = businessMetrics(await metricTasks(db, tasks, history, role !== 'requester'), {
-    now,
-    periodDays: period,
-    withCost: role !== 'requester',
-  })
+  // Every request on the board is measured: a task by its history, and a request whose issue the factory has not
+  // taken yet, shown above as queued, as open from when it was made. Once its task exists it is that task, never both.
+  const opened = (card: TaskCard) =>
+    byIssue.get(keyOf(card.repository, card.issueNumber))?.createdAt.toISOString()
+  const waitingForDelivery: MetricTask[] = requests
+    .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
+    .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
+  const metrics = businessMetrics(
+    [
+      ...(await metricTasks(db, tasks, history, opened, role !== 'requester')),
+      ...waitingForDelivery,
+    ],
+    { now, periodDays: period, withCost: role !== 'requester' },
+  )
   return { role, cards, repositories: enabled.map((r) => r.fullName), metrics }
 }
 
@@ -386,6 +395,7 @@ async function metricTasks(
   db: Database,
   tasks: readonly TaskCard[],
   history: ReadonlyMap<number, ColumnEvent[]>,
+  opened: (card: TaskCard) => string | undefined,
   withCost: boolean,
 ): Promise<MetricTask[]> {
   const ids = tasks.map((card) => card.id)
@@ -424,6 +434,7 @@ async function metricTasks(
   }
   return tasks.map((card) => ({
     createdAt: card.createdAt,
+    ...(opened(card) === undefined ? {} : { openedAt: opened(card) }),
     events: history.get(card.id) ?? [],
     questions: questions.get(card.id) ?? [],
     ...(withCost ? { costs: costs.get(card.id) ?? [] } : {}),

@@ -140,7 +140,59 @@ describe('the measures of the board', () => {
     render(<Page />)
     const select = (await screen.findByLabelText(en.requests.metrics.period)) as HTMLSelectElement
     fireEvent.change(select, { target: { value: '365' } })
+    // Until the period's board answers, the strip does not show the last period's numbers as this one's.
+    expect(screen.getByRole('status').textContent).toBe(en.layout.loading)
     await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=365')).toBe(true))
+    // The default period is the board's own path.
+    expect(calls[0].url).toBe('/api/requests')
+  })
+
+  it('keeps a typed request, its submission and a typed answer when the period changes', async () => {
+    const calls = serve(
+      {
+        metrics: metrics(),
+        cards: [card({ column: 'needs_answer', question: { id: 5, text: 'Which report?' } })],
+      },
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export to CSV' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'A CSV downloads.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await screen.findByText(/GitHub answered 502/)
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: 'The monthly one' },
+    })
+
+    fireEvent.change(screen.getByLabelText(en.requests.metrics.period), {
+      target: { value: '90' },
+    })
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=90')).toBe(true))
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.url === '/api/requests?period=90' && c.method === 'GET'),
+      ).toHaveLength(1),
+    )
+
+    expect(
+      (screen.getByRole('textbox', { name: en.requests.form.titleField }) as HTMLInputElement)
+        .value,
+    ).toBe('Export to CSV')
+    expect((screen.getByLabelText(en.requests.answerLabel) as HTMLTextAreaElement).value).toBe(
+      'The monthly one',
+    )
+    // Sent again, the same submission: no second issue for one request.
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((second.body as { submissionId: string }).submissionId).toBe(
+      (first.body as { submissionId: string }).submissionId,
+    )
   })
 })
 
@@ -248,7 +300,7 @@ describe('the business board', () => {
     // A change that failed halfway may have moved the labels: what they give now comes with the next read.
     await waitFor(() =>
       expect(
-        calls.filter((c) => c.method === 'GET' && c.url === '/api/requests?period=30').length,
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/requests').length,
       ).toBeGreaterThan(1),
     )
   })

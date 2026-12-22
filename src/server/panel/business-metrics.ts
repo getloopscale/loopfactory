@@ -12,8 +12,10 @@ const DAY_MS = 86_400_000
  * and the cost each of its agent passes reported (null for a pass that reported none). It reads nothing itself.
  */
 export type MetricTask = {
-  /** When the task was created, for a task with no event. */
+  /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
+  /** When the request was made on the board, which can be before its delivery reached the factory. */
+  openedAt?: string
   events: readonly ColumnEvent[]
   questions: readonly {
     askedAt: string
@@ -27,11 +29,30 @@ export type MetricTask = {
 const time = (iso: string) => Date.parse(iso)
 
 /**
- * When the issue was labelled: the first event the factory recorded, the intake its delivery made. The delivery can
- * come a little after the label; that stored time is the one the factory has.
+ * When the issue was labelled: the first event the factory recorded, the intake its delivery made, or, for a request
+ * made on the board, when it was made (its issue is opened with the label), whichever came first. A delivery can come
+ * a little after the label; those stored times are the ones the factory has.
  */
 export function labelledAt(t: MetricTask): number {
-  return time(t.events[0]?.at ?? t.createdAt)
+  const first = time(t.events[0]?.at ?? t.createdAt)
+  return t.openedAt === undefined ? first : Math.min(first, time(t.openedAt))
+}
+
+/** The suffix GitHub gives the login of every App's bot account; a person's login cannot contain brackets. */
+const BOT_LOGIN = /\[bot\]$/
+
+/**
+ * Whether an answer came from a person, from its stored `answeredBy`: the authors of the comments taken, joined by
+ * `, ` (`pickAnswer` in `factory/waiting.ts`), or who answered on the board. The only bot comment `pickAnswer` takes
+ * is the coordinator's own answer, so an answer whose every author is a bot was the factory's; one with any other
+ * author had a person in it.
+ */
+export function answeredByPerson(answeredBy: string | null): boolean {
+  if (answeredBy === null) return false
+  return answeredBy
+    .split(',')
+    .map((author) => author.trim())
+    .some((author) => author !== '' && !BOT_LOGIN.test(author))
 }
 
 /** When the request went live: its first `released` event that shipped in a named version (`shipmentOf`), or null. */
@@ -69,7 +90,7 @@ export function personStepped(t: MetricTask, until: number): boolean {
   const answered = t.questions.some(
     (q) =>
       q.answeredAt !== null &&
-      q.answeredBy !== null &&
+      answeredByPerson(q.answeredBy) &&
       time(q.answeredAt) >= from &&
       time(q.answeredAt) <= until,
   )

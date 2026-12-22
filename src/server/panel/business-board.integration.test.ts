@@ -482,6 +482,47 @@ describe('who sees what', () => {
     expect(all.costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
     expect((await metricsOf(OWNER)).costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
   })
+
+  it('counts a request as open before its delivery and once after it, never twice', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000)).metrics
+    // Its issue is open, its delivery has not come: queued on the board, and open in the measures.
+    expect((await cardsOf(ALICE)).map((c) => c.taskId)).toEqual([null])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1, requestToLive: null })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+    expect(await metricsOf(BOB)).toMatchObject({ open: 0 })
+    // The delivery came: the same request, now with its task.
+    await aTask(100, ['intake'])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1 })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+  })
+
+  it('does not count the coordinator answering a question as a person stepping in', async () => {
+    const live = ['intake', 'waiting', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }]
+    const byBot = await aTask(100, live)
+    const byPerson = await aTask(101, live)
+    const answered = (taskId: number, answeredBy: string) => ({
+      taskId,
+      body: 'Which report?',
+      commentId: '1',
+      costUsd: 0,
+      answer: 'The monthly one',
+      answeredBy,
+      answeredAt: new Date(),
+    })
+    await getDb()
+      .insert(question)
+      .values([answered(byBot, 'aifactory[bot]'), answered(byPerson, 'aifactory[bot], paulo')])
+    // The release comes after both answers.
+    await getDb()
+      .update(stageEvent)
+      .set({ at: new Date(Date.now() + 2000) })
+      .where(eq(stageEvent.stage, 'released'))
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 5000)).metrics
+    expect(metrics).toMatchObject({ live: 2, liveWithoutPerson: 0.5 })
+  })
 })
 
 describe('the priority', () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ColumnEvent } from '../../shared/business-board'
 import {
+  answeredByPerson,
   businessMetrics,
   liveAt,
   personStepped,
@@ -91,6 +92,17 @@ describe('request to live', () => {
     })
   })
 
+  it('counts from when the request was made on the board when its delivery came late', () => {
+    const t = liveTask(5, 10, [], { openedAt: at(5, -3) })
+    expect(measure([t]).requestToLive).toEqual({ medianMs: 13 * HOUR, p90Ms: 13 * HOUR })
+  })
+
+  it('counts a request the factory has not taken yet as open in the period it was made in', () => {
+    const waitingForDelivery: MetricTask = { createdAt: at(1), events: [], questions: [] }
+    const madeLongAgo: MetricTask = { createdAt: at(60), events: [], questions: [] }
+    expect(measure([waitingForDelivery, madeLongAgo])).toMatchObject({ live: 0, open: 1 })
+  })
+
   it('says there is no data rather than zero when nothing went live in the period', () => {
     const open: MetricTask = { createdAt: at(1), events: [event('intake', at(1))], questions: [] }
     expect(measure([open])).toEqual({
@@ -143,6 +155,24 @@ describe('waiting on the business', () => {
 })
 
 describe('live without a person', () => {
+  it('does not count an answer only the coordinator gave as a person stepping in', () => {
+    const answeredBy = (by: string) =>
+      liveTask(5, 6, [event('waiting', at(5, 1)), event('build', at(5, 2))], {
+        questions: [{ askedAt: at(5, 1), answeredAt: at(5, 2), answeredBy: by }],
+      })
+    const coordinator = answeredBy('aifactory[bot]')
+    const human = answeredBy('alice')
+    const mixed = answeredBy('aifactory[bot], alice')
+    const board = answeredBy('person:1, on the business board')
+    expect(answeredByPerson('aifactory[bot]')).toBe(false)
+    expect(answeredByPerson(null)).toBe(false)
+    expect(personStepped(coordinator, NOW)).toBe(false)
+    expect(personStepped(human, NOW)).toBe(true)
+    expect(personStepped(mixed, NOW)).toBe(true)
+    expect(personStepped(board, NOW)).toBe(true)
+    expect(measure([coordinator, human, mixed, board]).liveWithoutPerson).toBe(0.25)
+  })
+
   it('is the share of live requests with no handoff and no answer from a person', () => {
     const alone = liveTask(5, 3)
     const handedOver = liveTask(5, 6, [event('handoff', at(5, 2)), event('intake', at(5, 4))])

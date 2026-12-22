@@ -51,13 +51,19 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
 export default function Page() {
   const { t } = useCopy()
   const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
-  const board = useResource<BusinessBoardView>(`/api/requests?period=${period}`, {
+  const board = useResource<BusinessBoardView>(boardPath(period), {
     stream: false,
     everyMs: 20_000,
   })
+  // A new period is a new path, which `useResource` reads from nothing: the board read last stays until it answers, so
+  // the cards and the form, and what is typed in them, stay mounted.
+  const [kept, setKept] = useState<BusinessBoardView>()
+  useEffect(() => {
+    if (board.data) setKept(board.data)
+  }, [board.data])
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string>()
-  const view = board.data
+  const view = board.data ?? kept
   return (
     <div className={STACK}>
       <PageHeader
@@ -128,6 +134,10 @@ export default function Page() {
   )
 }
 
+/** The board's path for a period of the measures; the default one is the board's own path. */
+export const boardPath = (period: MetricPeriod) =>
+  period === DEFAULT_METRIC_PERIOD ? '/api/requests' : `/api/requests?period=${period}`
+
 const MINUTE_MS = 60_000
 const percent = (share: number) => `${Math.round(share * 100)}%`
 
@@ -147,6 +157,8 @@ export function Measures({
   const { t } = useCopy()
   const m = t.requests.metrics
   const none = m.noData
+  // The board of the period picked before stays shown while this one loads; its measures are not this period's.
+  const current = metrics.periodDays === period
   const items = [
     {
       label: m.requestToLive,
@@ -183,7 +195,7 @@ export function Measures({
   return (
     <Surface
       title={m.title}
-      lede={m.counts(metrics.live, metrics.open)}
+      lede={current ? m.counts(metrics.live, metrics.open) : undefined}
       action={
         <select
           aria-label={m.period}
@@ -199,7 +211,11 @@ export function Measures({
         </select>
       }
     >
-      <Stats label={m.title} items={items} />
+      {current ? (
+        <Stats label={m.title} items={items} />
+      ) : (
+        <Quiet role="status">{t.layout.loading}</Quiet>
+      )}
     </Surface>
   )
 }
