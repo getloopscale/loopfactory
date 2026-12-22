@@ -11,10 +11,10 @@ const subjectOf = (ctx: unknown) => (ctx as { subject?: RouteSubject }).subject
 
 /**
  * The business board (#1193), outside `/api/panel`, which stays the owner's: a requester sees the requests they
- * created, a PM and the owner every one.
+ * created, a PM, a viewer (#1238) and the owner every one. A viewer only reads: every other route refuses it.
  */
 export const GET = route()
-  .policy(roles('requester', 'pm'))
+  .policy(roles('requester', 'pm', 'viewer'))
   .handler(async ({ ctx }) => {
     try {
       return await businessBoard(getDb(), subjectOf(ctx))

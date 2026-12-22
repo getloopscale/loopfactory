@@ -1702,7 +1702,7 @@ export const improvementProposal = pgTable(
 )
 
 /** The roles a person in the panel may hold (#1192). The owner is not one: it comes only from the environment. */
-export const PERSON_ROLES = ['requester', 'pm'] as const
+export const PERSON_ROLES = ['requester', 'pm', 'viewer'] as const
 export const PERSON_PROVIDERS = ['github', 'google'] as const
 
 /**

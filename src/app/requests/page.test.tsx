@@ -173,6 +173,51 @@ describe('the business board', () => {
     expect(select.value).toBe('1')
   })
 
+  it('shows a viewer every card, its column, versions and question, and no control that writes (#1238)', async () => {
+    const calls = serve({
+      role: 'viewer',
+      cards: [
+        card({
+          title: 'From Alice',
+          column: 'needs_answer',
+          question: { id: 5, text: 'Which report?' },
+          priority: 2,
+          unpostedAnswer: { questionId: 5 },
+        }),
+        card({
+          taskId: 2,
+          issueNumber: 8,
+          title: 'From Bob',
+          column: 'live',
+          mine: false,
+          versions: ['v2.0.0'],
+          releaseCheck: { roundId: 4, tag: 'v2.0.0', passedAt: new Date().toISOString() },
+        }),
+        card({
+          taskId: null,
+          issueNumber: null,
+          title: 'Unconfirmed',
+          column: 'queued',
+          claim: '00000000-0000-4000-8000-000000000001',
+          opening: 'unconfirmed',
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText('From Alice')).toBeDefined()
+    expect(screen.getByText('From Bob')).toBeDefined()
+    expect(screen.getByText('Which report?')).toBeDefined()
+    expect(screen.getByText(en.requests.version('v2.0.0'))).toBeDefined()
+    expect(screen.getByRole('region', { name: en.requests.columns.needs_answer })).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.newRequest })).toBeNull()
+    expect(screen.queryByLabelText(en.requests.answerLabel)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.postAgain })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.checkAgain })).toBeNull()
+    expect(screen.queryByLabelText(en.requests.priority)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.openJourneys })).toBeNull()
+    expect(calls.every((c) => c.method === 'GET' && c.url === '/api/requests')).toBe(true)
+  })
+
   it('shows the confirmed priority again when the change is refused, and reads the board again', async () => {
     const calls = serve(
       { role: 'pm', cards: [card({ priority: 3 })] },
