@@ -1,5 +1,5 @@
 /**
- * Who each agent is: a name, its one job, what it never does and how it sounds (ADR 0012). The data lives
+ * Who each agent is: a name, its one job, what it never does and how it sounds. The data lives
  * here, with no server code, because the agents page and the transcript show it too.
  */
 export const PERSONA_ROLES = [

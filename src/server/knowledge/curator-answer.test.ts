@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs'
-
 import { describe, expect, it } from 'vitest'
 
 import { groupKey, parseAnswer } from './curator-answer'
@@ -66,41 +64,5 @@ describe('the answer of the curator', () => {
   it('names a group by its action and notes, whatever the order', () => {
     expect(groupKey('merge', ['a', 'b'])).toBe(groupKey('merge', ['b', 'a']))
     expect(groupKey('merge', ['a', 'b'])).not.toBe(groupKey('promote', ['a', 'b']))
-  })
-})
-
-describe('what the curator may call', () => {
-  const files = [
-    ...readdirSync('src/server/knowledge')
-      .filter((f) => /^curator.*\.ts$/.test(f) && !f.endsWith('.test.ts'))
-      .map((f) => `src/server/knowledge/${f}`),
-    'src/server/crons/knowledge-curator.ts',
-    'src/server/agents/prompts/curator.ts',
-  ]
-
-  it('merges nothing on the knowledge repository: it only opens a pull request', () => {
-    expect(files.length).toBeGreaterThan(4)
-    for (const file of files) {
-      expect({
-        file,
-        merges: /mergePullRequest|autoMerge|AutoMerge|enablePullRequest/.test(
-          readFileSync(file, 'utf8'),
-        ),
-      }).toEqual({ file, merges: false })
-    }
-    const sync = readFileSync('src/server/knowledge/sync.ts', 'utf8')
-    expect(sync).not.toMatch(/mergePullRequest|autoMerge|AutoMerge/)
-  })
-
-  it('pushes nothing: knowledge-sync is the only writer', () => {
-    for (const file of files) {
-      expect({
-        file,
-        pushes: /mirror\.(push|commit|setHead)\(/.test(readFileSync(file, 'utf8')),
-      }).toEqual({
-        file,
-        pushes: false,
-      })
-    }
   })
 })

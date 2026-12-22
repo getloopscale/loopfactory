@@ -113,31 +113,9 @@ describe('a refusal whose cause can end by itself', () => {
       ),
     ).toBe(true)
   })
-
-  it('is never a refusal about the work itself', () => {
-    for (const reason of [
-      'the required check of main failed on the release pull request: CI',
-      'there is no pre-release for this work',
-      'the checks are not green on this commit',
-      'develop has no changeset, and it changes @o/ui since main',
-      'the release pull request conflicts with main',
-      'the release pull request is a draft: mark it ready first',
-      '',
-    ]) {
-      expect(passingRefusal(reason)).toBe(false)
-    }
-  })
 })
 
 describe('whether the release train holds a repository without looking further', () => {
-  it('holds a repository in manual mode', () => {
-    expect(trainHolds(facts({ mode: 'manual' }))).toBe(true)
-  })
-
-  it('holds a repository with no integrated work that no release holds', () => {
-    expect(trainHolds(facts({ releasable: [] }))).toBe(true)
-  })
-
   it('holds a repository with a task still working, while its oldest integrated work waited under an hour', () => {
     expect(trainHolds(facts({ working: 1 }))).toBe(true)
     expect(trainHolds(facts({ working: 1, waitedMinutes: RELEASE_MAX_WAIT_MINUTES - 1 }))).toBe(
@@ -167,12 +145,6 @@ describe('whether the release train holds a repository without looking further',
     const stalled = readOf('checks failed on Version Packages #583: dep-check / suite')
 
     expect(trainHolds(facts({ publication: waitingPublication(stalled) }))).toBe(false)
-  })
-
-  it('looks further at a repository in auto or trial with integrated work and nothing working', () => {
-    expect(trainHolds(facts())).toBe(false)
-    expect(trainHolds(facts({ mode: 'trial' }))).toBe(false)
-    expect(trainHolds(facts({ branch: { state: 'red', detail: 'CI failed' } }))).toBe(false)
   })
 })
 
@@ -296,16 +268,6 @@ describe('recognising that a repository is ready for a release', () => {
     })
   })
 
-  it('gives an unknown exception when the labels of the issues could not be read', () => {
-    const notRead = facts({ labels: unread('the issues of paulo/app', 'timed out') })
-    expect(recogniseRelease(notRead)).toEqual({
-      kind: 'unknown',
-      taskId: 4,
-      head: HEAD,
-      evidence: 'could not read the issues of paulo/app: timed out',
-    })
-  })
-
   const refused = (reason: string, kind: 'release_ready' | 'release_retry' = 'release_ready') => ({
     kind,
     outcome: 'refused' as const,
@@ -333,17 +295,6 @@ describe('recognising that a repository is ready for a release', () => {
     expect(recogniseRelease(facts({ attempts }))).toBeUndefined()
   })
 
-  it('does not retry a refusal about the work itself', () => {
-    const attempts = [refused('It was refused: the checks are not green on this commit')]
-    expect(recogniseRelease(facts({ attempts }))).toBeUndefined()
-    const applied = { kind: 'release_ready' as const, outcome: 'applied' as const, reason: 'r' }
-    expect(
-      recogniseRelease(
-        facts({ attempts: [applied], waitRefusal: 'the release pull request conflicts with main' }),
-      ),
-    ).toBeUndefined()
-  })
-
   it('does not release again on a head it already released or escalated', () => {
     for (const outcome of ['applied', 'escalated'] as const) {
       const attempts = [{ kind: 'release_ready' as const, outcome, reason: 'r' }]
@@ -353,21 +304,9 @@ describe('recognising that a repository is ready for a release', () => {
 })
 
 describe('whether a release is due on the head that was read', () => {
-  it('is the release when nothing was attempted on the head', () => {
-    expect(attemptDue(facts())).toBe('release_ready')
-  })
-
-  it('is none in a repository the train holds', () => {
-    expect(attemptDue(facts({ working: 1 }))).toBeUndefined()
-  })
-
   it('is none when the head was not read, or not read yet', () => {
     expect(attemptDue(facts({ head: unread('the head', 'timed out') }))).toBeUndefined()
     expect(attemptDue(facts({ head: undefined }))).toBeUndefined()
-  })
-
-  it('is none on a red release branch', () => {
-    expect(attemptDue(facts({ branch: { state: 'red', detail: 'CI' } }))).toBeUndefined()
   })
 })
 

@@ -1,7 +1,5 @@
-import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,9 +14,18 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { backup, COUNTED, dumpName, latest, prune, restoreCheck, verifyDump } from './backup.mjs'
+import {
+  backup,
+  type BackupConfig,
+  COUNTED,
+  dumpName,
+  latest,
+  prune,
+  restoreCheck,
+  verifyDump,
+} from './backup'
 
-const at = (iso) => new Date(iso)
+const at = (iso: string) => new Date(iso)
 
 describe('dump names', () => {
   it('carry the UTC date and second, and sort by time', () => {
@@ -104,10 +111,10 @@ if [ -n "$RESTORE_FAILS" ]; then echo "pg_restore: error: relation exists" >&2; 
 exit 0
 `
   const ENV = ['WHOLE', 'DUMP', 'DUMP_FAILS', 'RESTORE_FAILS', 'SQL_LOG']
-  let dir
-  let path
+  let dir: string
+  let path: string
   const saved = process.env.PATH
-  const c = { container: 'pg', user: 'factory', db: 'factory', keepDays: 14 }
+  const c: BackupConfig = { container: 'pg', user: 'factory', db: 'factory', dir: '', keepDays: 14 }
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'backup-check-'))
@@ -116,7 +123,7 @@ exit 0
     process.env.PATH = `${dir}:${saved}`
     process.env.WHOLE = join(dir, 'whole')
     process.env.SQL_LOG = join(dir, 'sql.log')
-    writeFileSync(process.env.SQL_LOG, '')
+    writeFileSync(process.env.SQL_LOG!, '')
     path = join(dir, 'factory.dump')
     c.dir = join(dir, 'backups')
   })
@@ -126,9 +133,9 @@ exit 0
     for (const k of ENV) delete process.env[k]
   })
 
-  const dump = (bytes, whole = bytes) => {
+  const dump = (bytes: number, whole = bytes) => {
     writeFileSync(path, Buffer.alloc(bytes, 7))
-    writeFileSync(process.env.WHOLE, String(whole))
+    writeFileSync(process.env.WHOLE!, String(whole))
   }
 
   // Larger than the 1 MiB a child's output may hold by default, so a dump that went through memory without a
@@ -147,7 +154,7 @@ exit 0
 
   it('writes the dump straight to a file of mode 600 and checks all of it', () => {
     process.env.DUMP = String(LARGE)
-    writeFileSync(process.env.WHOLE, String(LARGE))
+    writeFileSync(process.env.WHOLE!, String(LARGE))
     const { path: written } = backup(c, at('2026-11-29T03:30:00Z'))
     expect(written).toBe(join(c.dir, 'factory-20261129-033000.dump'))
     expect(statSync(written).size).toBe(LARGE)
@@ -163,7 +170,7 @@ exit 0
 
   it('restores the newest dump from its file and compares the counts', () => {
     process.env.DUMP = String(LARGE)
-    writeFileSync(process.env.WHOLE, String(LARGE))
+    writeFileSync(process.env.WHOLE!, String(LARGE))
     backup(c, at('2026-11-29T03:30:00Z'))
     expect(restoreCheck(c)).toMatchObject({
       dump: 'factory-20261129-033000.dump',
@@ -174,12 +181,12 @@ exit 0
 
   it('fails the check when pg_restore fails, and drops the scratch database', () => {
     process.env.DUMP = '2048'
-    writeFileSync(process.env.WHOLE, '2048')
+    writeFileSync(process.env.WHOLE!, '2048')
     backup(c, at('2026-11-29T03:30:00Z'))
     process.env.RESTORE_FAILS = '1'
-    writeFileSync(process.env.SQL_LOG, '')
+    writeFileSync(process.env.SQL_LOG!, '')
     expect(() => restoreCheck(c)).toThrow(/pg_restore failed: .*relation exists/)
-    expect(readFileSync(process.env.SQL_LOG, 'utf8').trim().split('\n').at(-1)).toMatch(
+    expect(readFileSync(process.env.SQL_LOG!, 'utf8').trim().split('\n').at(-1)).toMatch(
       /drop database if exists factory_restore_check/,
     )
   })
@@ -195,7 +202,7 @@ case " $* " in
   *" pg_restore "*) cat >/dev/null; exit "\${RESTORE_EXIT:-0}" ;;
 esac
 `
-  let root
+  let root: string
   const saved = process.env.PATH
 
   beforeEach(() => {
@@ -211,21 +218,6 @@ esac
     process.env.PATH = saved
     delete process.env.RESTORE_EXIT
     rmSync(join(root, '..'), { recursive: true, force: true })
-  })
-
-  it('writes a dump when run as a script from a path with a space and an accent', () => {
-    const script = join(root, 'scripts', 'backup.mjs')
-    mkdirSync(join(root, 'scripts'))
-    copyFileSync(new URL('./backup.mjs', import.meta.url), script)
-    const dir = join(root, 'backups')
-    const run = spawnSync(process.execPath, [script], {
-      env: { ...process.env, BACKUP_DIR: dir },
-      encoding: 'utf8',
-    })
-
-    expect(run.status).toBe(0)
-    expect(run.stdout).toMatch(/"event":"backup"/)
-    expect(readdirSync(dir).filter((f) => f.endsWith('.dump'))).toHaveLength(1)
   })
 
   it('removes a dump that fails its verification, so it is never the latest', () => {

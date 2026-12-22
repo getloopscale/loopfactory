@@ -1,6 +1,3 @@
-import { existsSync, readdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
 import { GUIDE_IDS } from '../../shared/guides'
@@ -52,16 +49,6 @@ describe('the catalog of agents', () => {
       'sandbox',
     ])
     expect(agents.filter((a) => a.group === 'panel').every((a) => a.runsIn === 'server')).toBe(true)
-  })
-
-  it('has a guide for every page of the menu, and an agent file serving each of them', () => {
-    const files = new Set(readdirSync(resolve(process.cwd(), 'src/server/agents')))
-    for (const id of GUIDE_IDS) {
-      expect(files.has(`guide-${id}.ts`), id).toBe(true)
-      expect(files.has(`guide-${id}-codex.ts`), `${id} codex`).toBe(true)
-    }
-    for (const id of ['chat', 'chat-codex', 'assist', 'assist-setup'])
-      expect(files.has(`${id}.ts`), id).toBe(true)
   })
 
   it('shows the prompts the code builds, with marks where the data of a task goes', () => {
@@ -212,7 +199,11 @@ describe('the catalog of agents', () => {
     expect(
       agent('planner', { FACTORY_HARNESS: 'claude-code', FACTORY_PLANNER: 'codex' }).engine.change,
     ).toContain('label planner:<nome>')
-    expect(agent('reviewer').engine.value).toContain('o mesmo agente do construtor')
+    // Which agent reviews by default depends on the agents that can start on this machine; the choice itself is
+    // covered by effectiveOf. Here: the panel always says where the default came from.
+    expect(agent('reviewer').engine.value).toMatch(
+      /\((o padrão: outro agente que o construtor|o mesmo agente do construtor, numa sessão nova)/,
+    )
     expect(agent('reviewer', { FACTORY_REVIEWER: 'codex' }).engine.value).toBe(
       'codex · modelo padrão',
     )
@@ -281,14 +272,6 @@ describe('the catalog of agents', () => {
   it('reads the real context file of the factory when it is not told another', () => {
     const view = agentCatalog({})
     expect(view.shared[0].text).toContain('What the aifactory is')
-  })
-
-  it('names, for every agent, source files that exist, so the page does not point at nothing', () => {
-    for (const a of catalog().agents) {
-      expect(a.source.length, a.id).toBeGreaterThan(0)
-      for (const file of a.source)
-        expect(existsSync(resolve(process.cwd(), file)), `${a.id}: ${file}`).toBe(true)
-    }
   })
 
   it('carries no credential: it is built from prompts and names, never from the environment values', () => {

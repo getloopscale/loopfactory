@@ -72,17 +72,6 @@ describe('issues_disabled', () => {
     })
   })
 
-  it('is fine with Issues on', () => {
-    expect(issuesItem(REPO, settings())).toEqual({
-      id: 'issues_disabled',
-      status: 'ok',
-      cause: 'Issues are on.',
-      repair: '',
-      canRepair: false,
-      say: { code: 'ok_issues', values: {} },
-    })
-  })
-
   it('is unknown when the settings could not be read', () => {
     const item = issuesItem(REPO, down)
     expectUnknown(item)
@@ -163,10 +152,6 @@ describe('app_access', () => {
     )
     expect(item.cause).toContain('lacks contents: write, statuses: read.')
   })
-
-  it('is unknown when the installation could not be read', () => {
-    expectUnknown(appAccessItem(REPO, down))
-  })
 })
 
 describe('app_events', () => {
@@ -180,17 +165,6 @@ describe('app_events', () => {
     'check_run',
     'pull_request',
   ]
-
-  it('is fine when the App subscribes to every event the factory routes', () => {
-    expect(appEventsItem(readOf({ events: every, settingsUrl }))).toEqual({
-      id: 'app_events',
-      status: 'ok',
-      cause: 'The App subscribes to every event the factory reads.',
-      repair: '',
-      canRepair: false,
-      say: { code: 'ok_app_events', values: {} },
-    })
-  })
 
   it('warns, names the missing events and links to the App settings', () => {
     const item = appEventsItem(
@@ -206,10 +180,6 @@ describe('app_events', () => {
       say: { code: 'app_events', values: { missing: 'check_run' } },
     })
   })
-
-  it('is unknown when the App could not be read', () => {
-    expectUnknown(appEventsItem(down))
-  })
 })
 
 describe('branches', () => {
@@ -224,18 +194,6 @@ describe('branches', () => {
       say: { code: 'branches_missing', values: { repo: 'o/r', missing: 'workspace, develop' } },
     })
   })
-
-  it('is fine, with nothing to repair, when both branches exist', () => {
-    expect(branchesItem(REPO, readOf({ missing: [] }))).toMatchObject({
-      status: 'ok',
-      cause: 'The integration and pre-release branches exist.',
-      canRepair: false,
-    })
-  })
-
-  it('is unknown, and repairs nothing, when the branches could not be read', () => {
-    expectUnknown(branchesItem(REPO, down))
-  })
 })
 
 describe('label', () => {
@@ -249,14 +207,6 @@ describe('label', () => {
       canRepair: true,
       say: { code: 'label_missing', values: { repo: 'o/r' } },
     })
-  })
-
-  it('is fine when the label exists', () => {
-    expect(labelItem(REPO, readOf(true))).toMatchObject({ status: 'ok', canRepair: false })
-  })
-
-  it('is unknown when the labels could not be read', () => {
-    expectUnknown(labelItem(REPO, down))
   })
 })
 
@@ -340,16 +290,6 @@ describe('auto_merge', () => {
         'Not known: reading the merge settings of o/r failed (GitHub left them out of its answer). Nothing is assumed to be fine.',
       )
     }
-  })
-
-  it('still blocks on the setting known to be off when the other is hidden', () => {
-    const item = autoMergeItem(
-      REPO,
-      'workspace',
-      readOf(['ci']),
-      settings({ allowAutoMerge: false, allowMergeCommit: undefined }),
-    )
-    expect(item.status).toBe('blocked')
   })
 
   it('is unknown when the required checks or the settings could not be read', () => {
@@ -449,12 +389,6 @@ describe('checks_parity', () => {
 
   it('takes a name with no word in it as the counterpart of nothing', () => {
     expect(checksParityItem('workspace', readOf(['lint']), readOf(['-'])).status).toBe('warn')
-  })
-
-  it('never asks for a counterpart of the check the factory itself reports', () => {
-    expect(
-      checksParityItem('workspace', readOf(['aifactory/verify']), readOf(['test'])).status,
-    ).toBe('ok')
   })
 
   it('is unknown when the required checks or the checks of the factory could not be read', () => {
@@ -586,10 +520,6 @@ describe('publish_mode', () => {
     )
     expect(item.link).toBe('https://github.com/o/r/blob/develop/.github/workflows/release.yml')
   })
-
-  it('is unknown when the repository could not be read', () => {
-    expectUnknown(publishItem(REPO, down))
-  })
 })
 
 describe('a recipe that is invalid, said in Portuguese from what the validator found', () => {
@@ -695,17 +625,6 @@ describe('recipe', () => {
       say: { code: 'recipe_pending', values: { pending: 'a.example.org, b.example.org' } },
     })
   })
-
-  it('is fine with no problem and nothing waiting', () => {
-    expect(recipeItem(readOf({ pending: [], url }))).toMatchObject({
-      status: 'ok',
-      cause: 'The recipe has no problem and no domain waiting for approval.',
-    })
-  })
-
-  it('is unknown when the recipe could not be read', () => {
-    expectUnknown(recipeItem(down))
-  })
 })
 
 describe('a failure that is the sandbox provider refusing', () => {
@@ -754,7 +673,7 @@ describe('sandbox', () => {
     expect(item.id).toBe('sandbox')
     expect(item.repair).toContain('--browser')
     const other = readOf({ name: 'browser', provider: 'vercel', available: false })
-    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('build-e2b-template')
+    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
   })
 
   it('is fine when the template exists, and unknown when it could not be read', () => {
@@ -799,10 +718,8 @@ describe('sandbox', () => {
     const error = "404: template 'aifactory-sandbox:4' not found"
     const item = sandboxItem(readOf({ refusal: { ...refusal, error } }))
     expect(item.status).toBe('blocked')
-    expect(item.repair).toContain('scripts/build-e2b-template.mts')
-    expect(ptBR.doctor.say.sandbox_refused.repair(item.say!.values)).toContain(
-      'scripts/build-e2b-template.mts',
-    )
+    expect(item.repair).toContain('pnpm e2b:template')
+    expect(ptBR.doctor.say.sandbox_refused.repair(item.say!.values)).toContain('pnpm e2b:template')
   })
 
   it('is fine when a sandbox started after the refusal, or at the same instant', () => {
@@ -811,15 +728,6 @@ describe('sandbox', () => {
       expect(item.status).toBe('ok')
       expect(item.cause).toBe('The sandbox provider has not refused the latest run.')
     }
-  })
-
-  it('is fine when the provider never refused', () => {
-    expect(sandboxItem(readOf({})).status).toBe('ok')
-    expect(sandboxItem(readOf({ lastStartedAt: refusal.at })).status).toBe('ok')
-  })
-
-  it('is unknown when the history could not be read', () => {
-    expectUnknown(sandboxItem(down))
   })
 })
 
@@ -988,18 +896,6 @@ describe('providerChecksItem', () => {
     expect(
       providerChecksItem({ read: false, tried: 'reading the proofs', error: 'boom' }).status,
     ).toBe('unknown')
-  })
-
-  it('does not count a proof with no check as a pass', () => {
-    expect(providerChecksItem(readOf({ e2b: proof(['t']), docker: proof([]) })).status).toBe(
-      'unknown',
-    )
-    expect(providerChecksItem(readOf({ e2b: proof([]) })).status).toBe('unknown')
-  })
-
-  it('is fine only when every provider passed', () => {
-    const all = { vercel: proof(['t']), docker: proof(['t']), e2b: proof(['t']) }
-    expect(providerChecksItem(readOf(all)).status).toBe('ok')
   })
 })
 

@@ -27,7 +27,7 @@ export const queueTrace: EnqueueTrace = (runId) =>
 
 /**
  * Stores a finished pass and, when `FACTORY_TRACE_ENDPOINT` is set, queues its export. A queue that fails is
- * logged and never the run's: the pass is on record, and `pnpm trace:backfill` queues what was missed.
+ * logged and never the run's: the pass is on record.
  */
 export async function recordPass(
   db: Database,

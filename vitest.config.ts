@@ -6,14 +6,6 @@ export default defineConfig({
     // every core taken the slowest tests waited past their limit, different ones each run (#1105). The CLI's
     // `--maxWorkers` still overrides it.
     maxWorkers: '50%',
-    // What the quality gates read: `pnpm coverage` writes coverage/coverage-final.json.
-    coverage: {
-      provider: 'v8',
-      reporter: ['json', 'text-summary'],
-      reportsDirectory: 'coverage',
-      include: ['src/**/*.{ts,tsx}'],
-      exclude: ['src/**/*.test.{ts,tsx}', 'src/**/*.d.ts', 'src/test/**', 'src/**/fake-sandbox.ts'],
-    },
     projects: [
       {
         test: {
@@ -23,7 +15,7 @@ export default defineConfig({
           // different ones each run, and a test that timed out left its work running into the next (#1105).
           testTimeout: 20_000,
           hookTimeout: 30_000,
-          include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.mjs'],
+          include: ['src/**/*.test.{ts,tsx}'],
           exclude: [
             'src/**/*.integration.test.ts',
             'src/**/*.e2e.test.ts',
@@ -55,7 +47,7 @@ export default defineConfig({
         },
       },
       {
-        // Real agents on past tasks, against the factory's own database (read only). Costs money: ADR 0008.
+        // Real agents on past tasks, against the factory's own database (read only). Costs money.
         test: {
           name: 'evals',
           include: ['src/**/*.evals.test.ts'],

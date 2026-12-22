@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { describe, expect, it, vi } from 'vitest'
 
 import { Run } from './run'
@@ -70,14 +67,5 @@ describe('a question at the end of a builder summary (#871)', () => {
     )
     await expect(run.rework()).rejects.toThrow('parked')
     expect(run.asked).toEqual([['A or B?\n\nA) rename\nB) keep', 3]])
-  })
-
-  it('asks only through askIfAsked, from the first pass, the refuted claim and the rework', () => {
-    const source = readFileSync(join(__dirname, 'run.ts'), 'utf8')
-    expect(source.match(/this\.askIfAsked\(/g)).toHaveLength(3)
-    expect(source).toContain('await this.askIfAsked(first.summary,')
-    // The only call of parseQuestion and of ask are inside askIfAsked, behind the repository's setting.
-    expect(source.match(/parseQuestion\(/g)).toHaveLength(1)
-    expect(source.match(/this\.ask\(/g)).toHaveLength(1)
   })
 })

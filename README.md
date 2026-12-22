@@ -1,16 +1,19 @@
 # LoopFactory
 
-**Label a GitHub issue. Get back a pull request that already passed its checks and an independent
-review.**
+**Label a GitHub issue. Get back a pull request that already passed its checks and a review by a
+second agent.**
 
 LoopFactory is a software factory: coding agents (Claude Code or Codex) take issues labelled
 `factory`, each in an isolated sandbox, and open a pull request only when the checks are green on
-the pushed commit and an independent reviewer approved the change. When an agent needs a decision,
+the pushed commit and a reviewer approved the change. When an agent needs a decision,
 it asks on the issue and waits for someone with write access.
 
 <p align="center">
-  <img src="assets/loopfactory-flow.svg" alt="An issue labelled factory runs in an isolated sandbox, a coding agent works on it, checks must pass on the pushed commit and an independent reviewer must approve before the pull request opens" width="100%">
+  <img src="assets/loopfactory-flow.svg" alt="An issue labelled factory runs in an isolated sandbox, a coding agent works on it, checks must pass on the pushed commit and a reviewer must approve before the pull request opens" width="100%">
 </p>
+
+Watch a recorded run, from a labelled issue to the release, on the
+[LoopFactory page](https://www.getloopscale.com/loopfactory/).
 
 It is open source (Apache-2.0), single-tenant and self-hosted, with support for several projects. LoopScale uses
 it on its own repositories, this one included. Built with
@@ -19,8 +22,14 @@ it on its own repositories, this one included. Built with
 ## What works today
 
 - An issue with the `factory` label reaches a pull request. The pull request opens only with green
-  checks on the pushed commit and the approval of an independent reviewer, with up to three rework
-  attempts in the same agent session.
+  checks on the pushed commit and the approval of a reviewer, with up to three rework attempts in
+  the same agent session.
+- The reviewer is another agent than the builder when you connect both Claude Code and Codex
+  (Codex reviews the work of Claude Code, and the other way round). With only one connected, the
+  builder's own agent reviews in a fresh session, and the pull request says so instead of calling
+  the review independent. The reviewer runs the tests that cover the change and lists them; a
+  high-risk change it approved without a passing run goes to a person. The review is also posted
+  as a review on the pull request in GitHub.
 - Claude Code works with an API key or with a subscription. Codex also completes an issue, as
   builder and as reviewer.
 - When the agent needs a decision, it asks on the issue, and the task waits for an answer from
@@ -34,7 +43,7 @@ it on its own repositories, this one included. Built with
 - After a release, a watcher looks at the checks of the merge on `main` and, if they turn red, opens
   a revert pull request that the factory never merges.
 - The Health page shows the cost per run and what the supervisor found wrong (`stalled`,
-  `orphaned`), and CI enforces CRAP, duplication and mutation.
+  `orphaned`).
 
 ## Before you start
 
@@ -46,7 +55,7 @@ task needs them all:
 
 | For                      | You need                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Reading issues, pushing  | A GitHub App you register for your account or organization (`scripts/github-app-setup.mjs`)                                          |
+| Reading issues, pushing  | A GitHub App you register for your account or organization with `pnpm github-app:setup`                                              |
 | Receiving the issues     | A public URL for the webhook, such as a Cloudflare Tunnel, and `GITHUB_WEBHOOK_SECRET`                                               |
 | Running the agents       | A sandbox: Vercel Sandbox by default (`VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`); `.env.example` lists the other options |
 | Writing the code         | Claude Code (`ANTHROPIC_API_KEY` or a subscription token) or Codex (an OpenAI key or a ChatGPT login)                                |
@@ -84,10 +93,23 @@ Portuguese.
 
 `/api/health` also names the commit the build was made from (`commit`, written by `pnpm build`; `null` when it
 was built outside a git checkout). A dogfooding round runs only on a staging that names its tag's commit, and
-`scripts/deploy-staging.sh <tag>` moves the staging checkout to a tag: fetch, checkout, install, build, migrate
-the staging database and restart the staging unit (the variables are in `.env.example`).
+the round moves the staging checkout to that tag first: fetch, check out, install, build, migrate the staging
+database and restart the staging unit (the variables are in `.env.example`).
 
-The GitHub App scripts, the end to end tests and the evals read `.env.local` instead of `.env`.
+The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
+
+## Register the GitHub App
+
+```bash
+GITHUB_TOKEN=$(gh auth token) pnpm github-app:setup    # APP_OWNER=<organization> for an App your organization owns
+```
+
+Open the address it prints in a browser signed in to GitHub and press "Create GitHub App". The private
+key goes to `.secrets/<name>.pem` and the `GITHUB_APP_*` variables to `.env.<name>`, both ignored by
+git; move those lines into `.env`, restart the factory and install the App from the Repositories page.
+`WEBHOOK_URL` sets the webhook when the factory already has a public address; without it the webhook
+starts inactive and you set it in the App's settings later. `GITHUB_TOKEN` is only used to read the App's bot user; without it GitHub may refuse that read, and the
+command then prints how to fill `GITHUB_APP_BOT_USER_ID` yourself.
 
 ## First steps, from the panel
 
@@ -110,10 +132,11 @@ changes until you press "Use this".
 
 ## Running it for real
 
-`scripts/install-services.sh` installs the factory as systemd user services that start at boot
-(`aifactory.service`, a Cloudflare Tunnel and a daily backup), turns on lingering for your user,
-and needs `cloudflared`. Read it before you run it. [Self-hosting](docs/self-hosting.md) covers the
-webhook, the panel, the public URL, push notifications and the database.
+`ops/systemd/` holds the systemd user units: `aifactory.service`, one `aifactory-worker@<n>` per run at once,
+a Cloudflare Tunnel and a daily backup (`pnpm backup`). Fill in `@ROOT@`, `@HOME@`, `@NODE_BIN@` and
+`@CLOUDFLARED@`, copy them to `~/.config/systemd/user` and enable them. A first install runs `pnpm db:migrate`
+before it starts them, since no process migrates on start (`pnpm db:check`). `pnpm deploy:local` installs,
+builds, backs up, migrates and restarts them.
 
 ## Commands
 
@@ -126,10 +149,12 @@ pnpm format:check
 pnpm test               # unit
 pnpm test:integration   # needs Postgres and DATABASE_URL exported
 pnpm test:e2e           # real GitHub, Vercel Sandbox and Postgres; needs .env.local
-pnpm quality            # coverage, CRAP, duplication and mutation (the gates of the CI jobs `quality` and `mutation`)
 FACTORY_LIVE=1 pnpm test:e2e -t "real agent"   # with the real Claude Code; costs cents
 pnpm db:generate        # drizzle-kit: generates migrations from the schema
 pnpm db:migrate
+pnpm github-app:setup   # register the factory's GitHub App through GitHub's manifest flow
+pnpm backup             # dump the database into ~/backups/aifactory; pnpm backup:check restores the newest one
+pnpm e2b:template       # build the E2B sandbox template from ops/sandbox/Dockerfile (--browser for the browser one)
 ```
 
 The integration tests fail when `DATABASE_URL` is not set. A suite skipped in silence would pass
@@ -151,13 +176,8 @@ src/server/
   routes/             HTTP routes (health, ready, webhooks/github)
 src/shared/           contracts that the server and the interface read
 drizzle/              migrations generated by drizzle-kit
-scripts/              GitHub App registration and checks, deploy, backup and services
-spikes/vercel-sandbox/ scripts that verify Vercel Sandbox (ADR 0003); they run with `.env.local`
+ops/                  the sandbox image and the systemd units
 .loopzero/            agent context (LOOPZERO.md, rules, personalities), versioned
-docs/PLAN.md          plan, milestones M0 to M7 and resume point (in Portuguese)
-docs/como-funciona.md the factory's flow, the isolation, the evidence and the agents (in Portuguese)
-docs/self-hosting.md  webhook, panel, public URL, push and database
-docs/adr/             architecture decisions
 loopzero.config.ts    LoopZero configuration, including the `storage` block
 ```
 

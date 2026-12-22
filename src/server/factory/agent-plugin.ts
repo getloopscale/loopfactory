@@ -1,6 +1,6 @@
 import { PERSONAS, type PersonaRole } from '../../shared/personas'
 
-/** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own (ADR 0012). */
+/** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own. */
 export type CodingRole = Extract<PersonaRole, 'builder' | 'reviewer' | 'planner'>
 
 /** Where a role's plugin is in the sandbox. */
@@ -68,8 +68,9 @@ const SKILLS: Record<CodingRole, string> = {
 5. End with a short summary that says what you assumed.`,
   reviewer: `1. Read the change with \`git diff <base>...HEAD\` and the files it touches.
 2. Check that it does what the issue asks, no more and no less, and that the tests test the behaviour.
-3. Name the class of every defect, with each instance and its file and line, in one finding.
-4. End with the JSON verdict and nothing after it.`,
+3. Run the tests that cover the change, and list each command with its result in the verdict.
+4. Name the class of every defect, with each instance and its file and line, in one finding.
+5. End with the JSON verdict and nothing after it.`,
   planner: `1. Read the repository: layout, conventions, tests.
 2. Name every file you expect to change and why, the order, the risks, the proof and what you leave out.
 3. Write nothing. End with the JSON plan and nothing after it.`,

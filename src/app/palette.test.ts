@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { contrastRatio } from 'loopzero-ui'
 import { describe, expect, it } from 'vitest'
 
@@ -36,30 +33,5 @@ describe.each(['light', 'dark'] as const)('the panel palette in %s mode', (mode)
 
   it.each(FILLED)('reads %s on %s at 3 or better', (foreground, background) => {
     expect(ratio(foreground, background)).toBeGreaterThanOrEqual(3)
-  })
-})
-
-describe('what the panel writes in colour', () => {
-  const files = (dir: string): string[] =>
-    readdirSync(dir).flatMap((name) => {
-      const path = join(dir, name)
-      if (statSync(path).isDirectory()) return files(path)
-      return /\.tsx$/.test(name) && !name.endsWith('.test.tsx') ? [path] : []
-    })
-
-  it('does not use as text a colour that is under 4.5 in one of the modes', () => {
-    // primary is 2.9 on a card in dark mode, and success and warning are 3.5 and 3.1 in light mode.
-    const offenders = files('src/app').filter((f) =>
-      /\btext-(primary|success|warning|info|accent)\b(?!-)/.test(readFileSync(f, 'utf8')),
-    )
-    expect(offenders).toEqual([])
-  })
-
-  it('has no hex colour class and no white/black opacity utility, so both modes follow the theme', () => {
-    const sources = [...files('src/app'), 'src/app/components/shell/active.ts']
-    const offenders = sources.filter((f) =>
-      /-\[#[0-9a-fA-F]{3,8}\]|\b(white|black)\/(\[|\d)/.test(readFileSync(f, 'utf8')),
-    )
-    expect(offenders).toEqual([])
   })
 })

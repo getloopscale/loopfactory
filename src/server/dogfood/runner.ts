@@ -22,7 +22,7 @@ import { roundProgress } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
 
 /**
- * Runs a round (ADR 0015): one agent per journey, one that explores, a second agent over every finding, and
+ * Runs a round: one agent per journey, one that explores, a second agent over every finding, and
  * then `settleRound`. It decides nothing of its own: what an agent answered is read by `answer.ts`, recorded by
  * `apply.ts` and decided over by `decide.ts`. An agent that did not answer leaves its journey `unknown` and its
  * finding not reproduced, never a guess.

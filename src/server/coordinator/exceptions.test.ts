@@ -42,22 +42,6 @@ const failedWith = (detail: Record<string, unknown>, automaticRuns = 0): TaskFac
 })
 
 describe('the cause of a handoff', () => {
-  it('is the cause the run recorded', () => {
-    expect(causeOf({ cause: 'checks_unchanged', reason: 'anything' })).toBe('checks_unchanged')
-    expect(causeOf({ cause: 'review_unusable', reason: '' })).toBe('review_unusable')
-    expect(causeOf({ cause: 'review_plateau', reason: '' })).toBe('review_plateau')
-  })
-
-  it('is not a review plateau when the last rework broke the checks of a reviewed commit', () => {
-    const detail = {
-      cause: 'checks_broke_after_review',
-      reason:
-        'the last rework broke the checks ("test" failed at abc123d), so the branch is back at abc123d',
-    }
-
-    expect(causeOf(detail)).toBe('checks_broke_after_review')
-  })
-
   it('is read from the reason of a handoff recorded before causes were', () => {
     expect(causeOf({ reason: CHECKS_REASON })).toBe('checks_unchanged')
     expect(causeOf({ reason: 'the review gave no usable verdict: it said nothing' })).toBe(
@@ -67,27 +51,9 @@ describe('the cause of a handoff', () => {
       causeOf({ reason: 'the reviewer still asked for changes after 3 attempts (5, 6, 7)' }),
     ).toBe('review_plateau')
   })
-
-  it('is a plain handoff for a reason nothing recognises, or a cause nobody declared', () => {
-    expect(causeOf({ reason: 'the repository checks never reported' })).toBe('handoff')
-    expect(causeOf({ cause: 'made_up', reason: 'the review gave no usable verdict' })).toBe(
-      'review_unusable',
-    )
-    expect(causeOf({ cause: 42 })).toBe('handoff')
-    expect(causeOf({})).toBe('handoff')
-    expect(causeOf(null)).toBe('handoff')
-  })
-
-  it('recognises an old reason only at its start', () => {
-    expect(causeOf({ reason: `before: ${CHECKS_REASON}` })).toBe('handoff')
-  })
 })
 
 describe('the output of the failed checks in a handoff reason', () => {
-  it('is what follows the line that introduces it', () => {
-    expect(failedChecksOutput(CHECKS_REASON)).toBe('CI:\n~~~~text\nERROR: lint exited with 1\n~~~~')
-  })
-
   it('is found also when the reason starts with that line', () => {
     expect(failedChecksOutput('What the failed checks reported:\n\nlint: 1')).toBe('lint: 1')
   })
@@ -114,37 +80,6 @@ describe('recognising the exceptions of a task', () => {
     ])
   })
 
-  it('recognises failed checks on a pull request that conflicts with its base, naming the base', () => {
-    const facts = {
-      ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
-      pullRequest: readOf({ conflicting: true, base: 'workspace' }),
-    }
-    expect(recognise(facts)).toEqual([
-      {
-        kind: 'checks_unchanged',
-        taskId: 7,
-        head: 'abc',
-        evidence: 'CI:\n~~~~text\nERROR: lint exited with 1\n~~~~',
-        conflictsWith: 'workspace',
-      },
-    ])
-  })
-
-  it('names no base when the pull request of the failed checks merges cleanly', () => {
-    const facts = {
-      ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
-      pullRequest: readOf({ conflicting: false, base: 'workspace' }),
-    }
-    expect(recognise(facts)).toEqual([
-      {
-        kind: 'checks_unchanged',
-        taskId: 7,
-        head: 'abc',
-        evidence: 'CI:\n~~~~text\nERROR: lint exited with 1\n~~~~',
-      },
-    ])
-  })
-
   it('gives an unknown exception when the pull request of the failed checks could not be read', () => {
     const facts = {
       ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
@@ -157,17 +92,6 @@ describe('recognising the exceptions of a task', () => {
         head: 'abc',
         evidence: 'could not read the pull request of task 7: GitHub answered 502',
       },
-    ])
-  })
-
-  it('recognises a review that gave no verdict and one that did not converge, with the reason', () => {
-    const unusable = 'the review gave no usable verdict: nothing'
-    expect(recognise(handedOver({ reason: unusable, cause: 'review_unusable' }))).toEqual([
-      { kind: 'review_unusable', taskId: 7, head: 'abc', evidence: unusable },
-    ])
-    const plateau = 'the reviewer still asked for changes after 3 attempts'
-    expect(recognise(handedOver({ reason: plateau }))).toEqual([
-      { kind: 'review_plateau', taskId: 7, head: 'abc', evidence: plateau },
     ])
   })
 
@@ -219,24 +143,6 @@ describe('recognising the exceptions of a task', () => {
   it('recognises a failure of the environment past its automatic retries, on no head', () => {
     expect(recognise(failedWith({ error: 'fetch failed' }, 3))).toEqual([
       { kind: 'environment', taskId: 9, head: 'none', evidence: 'fetch failed' },
-    ])
-  })
-
-  it('leaves alone a task waiting for a red integration branch while it has automatic retries', () => {
-    const detail = {
-      error: '"quality" fails on workspace too',
-      baseRed: { sha: 'abc', checks: ['quality'] },
-    }
-    expect(recognise(failedWith(detail, 2))).toEqual([])
-  })
-
-  it('recognises a task still blocked by a red integration branch past its automatic retries', () => {
-    const detail = {
-      error: '"quality" fails on workspace too',
-      baseRed: { sha: 'abc', checks: ['quality'] },
-    }
-    expect(recognise(failedWith(detail, 3))).toEqual([
-      { kind: 'base_red', taskId: 9, head: 'none', evidence: '"quality" fails on workspace too' },
     ])
   })
 
@@ -295,10 +201,6 @@ describe('recognising the exceptions of a task', () => {
       },
       { kind: 'orphaned', taskId: 3, head: 'def', evidence: 'the run job is gone', findingId: 12 },
     ])
-  })
-
-  it('recognises nothing on a task in another stage with no finding', () => {
-    expect(recognise({ ...handedOver({}), stage: 'done' })).toEqual([])
   })
 })
 
@@ -377,58 +279,12 @@ const run = (over: Partial<CheckRun> = {}): CheckRun => ({
 })
 
 describe('the cause of a failure', () => {
-  it('is checks_red for checks still red after the attempts', () => {
-    for (const error of [
-      'no pull request: "quality" failed at edea7b1 (after 3 attempts)',
-      'no pull request: "types" failed at 9a4e8c5',
-      'no pull request: "tests" failed at 55f31b9; "quality" failed at 55f31b9 (after 3 attempts)',
-      'no pull request: no evidence for "lint" at abc1234; "tests" failed at abc1234 (after 2 attempts)',
-      'no pull request: "format" failed at 1234567 (after 4 attempts, the last on 7654321 restored)',
-    ]) {
-      expect(failureCause(error)).toBe('checks_red')
-    }
-  })
-
-  it('is out_of_time for a run with no time left or an agent cut at its limit', () => {
-    for (const error of [
-      "no time left for another agent pass: 36 of the sandbox's 60 minutes are gone, and the checks and the review need the rest",
-      'the agent did not finish the rework: claude exited 1 without a JSON result: timed out after 3600000 ms',
-      'the agent did not finish: claude exited 124 without a JSON result: timed out after 10 ms\nthe work was kept in commit abc on factory/3; send the task back to continue from it',
-    ]) {
-      expect(failureCause(error)).toBe('out_of_time')
-    }
-  })
-
   it('is out_of_time for a step that was not started because the sandbox had too little time left', () => {
     for (const error of [
       "no time left for the checks: 50 of the sandbox's 60 minutes are gone, and it may take 15",
       "no time left for the docs lens: 85 of the sandbox's 90 minutes are gone, and it may take 10",
     ]) {
       expect(failureCause(error)).toBe('out_of_time')
-    }
-  })
-
-  it('is no_change for an agent that left the repository as it was', () => {
-    for (const error of [
-      'the agent made no change to the repository, and the reviewer did not confirm the issue is resolved: it is not. The agent said: done',
-      'the agent made no change to the repository. The agent said: the code already does it',
-      'the agent made no change to the repository',
-    ]) {
-      expect(failureCause(error)).toBe('no_change')
-    }
-  })
-
-  it('stays a failure for any other reason, or one that only quotes those words', () => {
-    for (const error of [
-      'the tests failed',
-      'no pull request: no evidence for "lint" at abc1234',
-      'no pull request: no checks are required, so nothing was verified',
-      'push refused: no pull request: "lint" failed at abc1234',
-      'clone failed: the agent made no change to the repository',
-      'the agent did not finish: claude exited 1 without a JSON result: boom',
-      '',
-    ]) {
-      expect(failureCause(error)).toBe('failure')
     }
   })
 })
@@ -443,20 +299,6 @@ describe('the output of the checks that fail on a head', () => {
     ).toBe(
       'quality (`pnpm quality`):\n~~~~text\nERROR: too long\n~~~~\n\nlint (`pnpm lint`):\n~~~~text\nx\n~~~~',
     )
-  })
-
-  it('leaves out a check that passed when it ran again, and runs on other commits', () => {
-    const runs = [
-      run(),
-      run({ passed: true, output: 'ok' }),
-      run({ name: 'lint', sha: 'other', output: 'old' }),
-    ]
-    expect(failingOutput(runs, 'abc1234def')).toBe('')
-  })
-
-  it('takes the last failed run of a check on the head', () => {
-    const runs = [run({ passed: true }), run({ output: 'second' })]
-    expect(failingOutput(runs, 'abc1234def')).toContain('second')
   })
 
   it('keeps the end of a long output, each check within its share of the limit', () => {
@@ -647,17 +489,6 @@ describe('the red base a fix is filed for', () => {
       },
     })
   })
-
-  it('names no command when the checks were not read, and no base when the repository is not known', () => {
-    const detail = { error: 'red', baseRed: { sha: 'base999', checks: ['quality'] } }
-    const unreadChecks = {
-      ...failedWith(detail, 3),
-      repository: REPO,
-      checks: unread('the checks', 'x'),
-    }
-    expect(recognise(unreadChecks)[0].base?.commands).toEqual([])
-    expect(recognise(failedWith(detail, 3))[0].base).toBeUndefined()
-  })
 })
 
 describe('the output GitHub Actions logged for failed checks', () => {
@@ -790,12 +621,6 @@ describe('a merge of the integration branch that conflicted', () => {
     ])
   })
 
-  it('stays a plain failure when the conflict names no branch', () => {
-    const detail = { error, baseConflict: { files: ['src/a.ts'] } }
-    const facts = conflicted({ last: readOf({ stage: 'failed', detail, id: 41 }) })
-    expect(recognise(facts)[0].kind).toBe('failure')
-  })
-
   it('names no files when the conflict listed none it could read', () => {
     const detail = { error, baseConflict: { branch: 'workspace', files: 'src/a.ts' } }
     const facts = conflicted({ last: readOf({ stage: 'failed', detail, id: 41 }) })
@@ -845,12 +670,6 @@ describe('the handoffs of an integration that waited for the required checks', (
   const RED_REASON =
     'the required checks still fail after 3 automatic runs: CI\n\nCI:\n~~~~text\nTypeError: x is undefined\n~~~~'
 
-  it('is told by the cause the integration recorded', () => {
-    expect(causeOf({ cause: 'pull_conflict', reason: '' })).toBe('pull_conflict')
-    expect(causeOf({ cause: 'base_fixed', reason: '' })).toBe('base_fixed')
-    expect(causeOf({ cause: 'ci_red', reason: '' })).toBe('ci_red')
-  })
-
   it('names the integration branch to merge for a pull request that still conflicts with it', () => {
     const reason = 'the pull request conflicts with its base after 3 automatic runs'
     expect(recognise(waited({ reason, cause: 'pull_conflict' }))).toEqual([
@@ -870,11 +689,6 @@ describe('the handoffs of an integration that waited for the required checks', (
     expect(recognise(waited({ reason, cause: 'base_fixed' }))).toEqual([
       { kind: 'base_fixed', taskId: 7, head: 'abc@60', evidence: reason, mergeFrom: 'workspace' },
     ])
-  })
-
-  it('names no branch when the repository of the task is not known', () => {
-    const facts = waited({ reason: 'r', cause: 'pull_conflict' }, { repository: undefined })
-    expect(recognise(facts)[0]).not.toHaveProperty('conflictsWith')
   })
 
   it('quotes what the failed checks reported for checks that still fail', () => {

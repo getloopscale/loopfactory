@@ -749,7 +749,10 @@ describe('runTask', () => {
       issueTitle: 'Add truncate',
     })
     expect((merge.detail as { pullRequestBody: string }).pullRequestBody).toContain(
-      'Independent review by fake-reviewer, attempt 1: approve.',
+      'Independent review by fake-reviewer (the builder was fake-agent), attempt 1: approve.',
+    )
+    expect((merge.detail as { reviewRecord?: string }).reviewRecord).toContain(
+      'Independent review by fake-reviewer (the builder was fake-agent), attempt 1: approve.',
     )
     expect(sandbox.stopped).toBe(1)
   })
@@ -794,6 +797,21 @@ describe('runTask', () => {
       'pr',
       'done',
     ])
+  })
+
+  it('records the review on the pull request it opens, on the approved commit', async () => {
+    const id = await seedTask()
+    const given = deps(new FakeSandbox(changed()))
+    await runOnly(given, id)
+
+    await mergeTask(given, id, 'abc123def')
+
+    const reviews = githubApi.answered('postPullRequestReview')
+    expect(reviews).toHaveLength(1)
+    const [number, input] = reviews[0]!
+    expect(number).toBe(12)
+    expect(input.sha).toBe('abc123def')
+    expect(input.body).toContain('Independent review by fake-reviewer (the builder was fake-agent)')
   })
 
   it('does nothing when the merge-task job finds its task no longer in merge', async () => {
@@ -1161,30 +1179,6 @@ describe('runTask', () => {
     expect(seen.pulls).toEqual(['factory/7'])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row).toMatchObject({ headSha: 'abc123def', pullRequestUrl: PR_URL })
-  })
-
-  it("discloses the CI quality gates the checks left out on the factory's own repository", async () => {
-    const id = await seedTask()
-    await getDb()
-      .update(task)
-      .set({ repository: 'getloopscale/loopfactory' })
-      .where(eq(task.id, id))
-    githubApi.repo('getloopscale/loopfactory').prepare()
-    githubApi.repo('getloopscale/loopfactory').nextNumber = 12
-    await runTask(deps(new FakeSandbox(changed())), id)
-
-    const check = seen.checkRuns[0] as { summary: string }
-    expect(check.summary).toContain('passed: `')
-    expect(check.summary).toContain('Not run by the factory: `pnpm coverage`, `pnpm crap`')
-    expect(seen.bodies[0]).toContain('Not run by the factory: `pnpm coverage`')
-  })
-
-  it('discloses nothing on another repository', async () => {
-    const id = await seedTask()
-    await runTask(deps(new FakeSandbox(changed())), id)
-
-    expect((seen.checkRuns[0] as { summary: string }).summary).not.toContain('Not run')
-    expect(seen.bodies[0]).not.toContain('Not run')
   })
 
   it('opens no pull request when the agent says the tests pass and they do not', async () => {

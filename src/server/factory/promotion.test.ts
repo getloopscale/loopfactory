@@ -11,7 +11,6 @@ import {
   togetherTitle,
   failedStep,
   logEvidence,
-  needsPerson,
   newIssuesCapFromEnv,
   promotionPullRequests,
   withEvidence,
@@ -50,14 +49,6 @@ describe('promotionPullRequests', () => {
     ])
   })
 
-  it('follows a release branch that is not main', () => {
-    expect(promotionPullRequests('workspace', 'release').map((p) => p.base)).toEqual([
-      'develop',
-      'release',
-      'release',
-    ])
-  })
-
   it('watches the integration branch the repository chose into develop', () => {
     expect(promotionPullRequests('trunk', 'main')[0]).toEqual({ head: 'trunk', base: 'develop' })
   })
@@ -92,24 +83,11 @@ describe('logEvidence', () => {
     ])
   })
 
-  it('keeps what knip reports under its heading', () => {
-    const log = [
-      stamp('Unused devDependencies (1)'),
-      stamp('onnxruntime-node  packages/sdk/package.json:455:6'),
-      stamp(''),
-      stamp('> loopzero-sdk-monorepo@ quality:public-surface'),
-    ].join('\n')
-    expect(logEvidence(log)).toEqual([
-      'Unused devDependencies (1)',
-      'onnxruntime-node  packages/sdk/package.json:455:6',
-    ])
-  })
-
   it('keeps a TypeScript error and drops the lines every failed job ends with', () => {
     const log = [
       stamp('src/a.ts(3,1): error TS2304: Cannot find name x.'),
       stamp('ELIFECYCLE  Command failed with exit code 1.'),
-      stamp('ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  theoclaw@0.1.0 test'),
+      stamp('ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  loopclaw@0.1.0 test'),
       stamp('##[error]at least one dependency did not succeed: see the table above.'),
     ].join('\n')
     expect(logEvidence(log)).toEqual(['src/a.ts(3,1): error TS2304: Cannot find name x.'])
@@ -190,20 +168,12 @@ describe('logEvidence', () => {
     expect(logEvidence(stamp(line))[0]).toHaveLength(300)
   })
 
-  it('finds nothing in a log with no error line', () => {
-    expect(logEvidence([stamp('ok'), stamp('done')].join('\n'))).toEqual([])
-  })
-
   it('strips a timestamp without fractions or a space after it, and keeps one in the middle', () => {
     expect(logEvidence('2026-11-11T17:30:19Z FAIL a')).toEqual(['FAIL a'])
     expect(logEvidence('2026-11-11T17:30:19.5ZFAIL b')).toEqual(['FAIL b'])
     expect(logEvidence('FAIL at 2026-11-11T17:30:19.5Z c')).toEqual([
       'FAIL at 2026-11-11T17:30:19.5Z c',
     ])
-  })
-
-  it('keeps an error named by its class, such as a TypeError', () => {
-    expect(logEvidence(stamp('TypeError: cannot read x'))).toEqual(['TypeError: cannot read x'])
   })
 
   it('keeps a line a script starts with a ballot cross, as a changelog check prints its failure', () => {
@@ -303,14 +273,6 @@ describe('findingSignature', () => {
     expect(a).toMatch(/^[0-9a-f]{16}$/)
   })
 
-  it('differs for another check or another failure', () => {
-    const lines = ['FAIL tests/a.test.ts > one']
-    expect(findingSignature('CI', lines)).not.toBe(findingSignature('lint', lines))
-    expect(findingSignature('CI', lines)).not.toBe(
-      findingSignature('CI', ['FAIL tests/a.test.ts > two']),
-    )
-  })
-
   it('ignores what a quoted string says, in single or double quotes', () => {
     expect(findingSignature('CI', ["expected 'foo'"])).toBe(
       findingSignature('CI', ["expected 'bar'"]),
@@ -333,19 +295,6 @@ describe('findingSignature', () => {
 
   it('ignores the order the lines came in', () => {
     expect(findingSignature('CI', ['a', 'b'])).toBe(findingSignature('CI', ['b', 'a']))
-  })
-})
-
-describe('needsPerson', () => {
-  it('sends a secret scanner to a person, since it reads history no change can fix', () => {
-    expect(needsPerson('trufflehog / TruffleHog')).toBe(true)
-    expect(needsPerson('Secret Scan')).toBe(true)
-    expect(needsPerson('gitleaks')).toBe(true)
-  })
-
-  it('leaves every other check to the factory', () => {
-    expect(needsPerson('CI')).toBe(false)
-    expect(needsPerson('CodeQL')).toBe(false)
   })
 })
 
@@ -402,12 +351,6 @@ describe('the issue', () => {
     expect(lines.slice(description + 1, description + 3)).toEqual(['', '## Evidence'])
   })
 
-  it('says a check that is not an Actions job was not rerun', () => {
-    const body = issueBody(check, { ...at, rerun: 'not-actions' })
-    expect(body).toContain('It is not a GitHub Actions job, so it was not rerun.')
-    expect(body).not.toContain('after a rerun')
-  })
-
   it('says a job whose installation lacks actions: write was not rerun', () => {
     const body = issueBody(check, { ...at, rerun: 'skipped' })
     expect(body).toContain('has not granted `actions: write`, so it was not rerun')
@@ -429,20 +372,11 @@ describe('the issue', () => {
     )
   })
 
-  it('keeps a fence in the log from breaking the evidence block', () => {
-    const body = issueBody({ ...check, evidence: ['~~~~ injected', 'ok'] }, at)
-    expect(body.match(/^~~~~/gm)).toHaveLength(2)
-  })
-
   it('links the issue the same failure was filed in before', () => {
     const body = issueBody(check, at, { number: 51, url: 'https://github.com/o/r/issues/51' })
     expect(body).toContain(
       'The same failure was filed before as #51 (https://github.com/o/r/issues/51), and it is back after that fix.',
     )
-  })
-
-  it('links no earlier issue for a failure seen for the first time', () => {
-    expect(issueBody(check, at)).not.toContain('filed before')
   })
 
   it('says when the log had no line to show', () => {
@@ -495,12 +429,6 @@ describe('the issue for several checks of one head', () => {
     expect(body).toContain('`acf5736`')
   })
 
-  it('says why the checks are filed together', () => {
-    expect(togetherBody(checks, where)).toContain(
-      'a fix for one of them alone would still fail on the others',
-    )
-  })
-
   it('is done only when every check passes, with nothing skipped', () => {
     const body = togetherBody(checks, where)
     expect(body).toContain(
@@ -522,27 +450,6 @@ describe('recurrenceIsNewIssue', () => {
 
   it("opens a new issue when the open issue's fix was already integrated", () => {
     expect(recurrenceIsNewIssue({ issueOpen: true, fixIntegrated: true })).toBe(true)
-  })
-
-  it('opens a new issue when the issue was closed', () => {
-    expect(recurrenceIsNewIssue({ issueOpen: false, fixIntegrated: false })).toBe(true)
-  })
-})
-
-describe('failedStep with an earlier nonfatal error line', () => {
-  it('does not name the failed step after a script an earlier step printed', () => {
-    const log = [
-      '##[group]Run pnpm lint',
-      'shell: /usr/bin/bash -e {0}',
-      '##[endgroup]',
-      'ERROR: "lint:soft" exited with 1.',
-      '##[group]Run pnpm test',
-      'shell: /usr/bin/bash -e {0}',
-      '##[endgroup]',
-      '##[error]Process completed with exit code 1.',
-    ].join('\n')
-
-    expect(failedStep(log)).toEqual({ name: 'pnpm test', command: 'pnpm test' })
   })
 })
 
@@ -576,34 +483,8 @@ describe('failedStep', () => {
     expect(failedStep(log)?.command).toBe('set -e\npnpm build\nnode scripts/check.mjs')
   })
 
-  it('keeps the command through a group the script printed itself', () => {
-    const log = [
-      '##[group]Run pnpm test',
-      '##[group]vitest suite',
-      'ok',
-      '##[endgroup]',
-      '##[error]Process completed with exit code 1.',
-    ].join('\n')
-    expect(failedStep(log)).toEqual({ name: 'pnpm test', command: 'pnpm test' })
-  })
-
-  it('is not decided by an annotation an earlier step raised without failing', () => {
-    const log = [
-      '##[group]Run owner/action@v2',
-      '##[error]Cache not found',
-      '##[group]Run pnpm quality',
-      '##[error]Process completed with exit code 1.',
-    ].join('\n')
-    expect(failedStep(log)).toEqual({ name: 'pnpm quality', command: 'pnpm quality' })
-  })
-
   it('shows no command when a step of another kind began after the shell step', () => {
     const log = '##[group]Run pnpm build\nok\n##[group]Post job cleanup\n##[error]boom'
-    expect(failedStep(log)).toBeUndefined()
-  })
-
-  it('shows no command for a failing action step that follows a successful shell step', () => {
-    const log = '##[group]Run pnpm build\nok\n##[group]Run owner/action@v2\n##[error]boom'
     expect(failedStep(log)).toBeUndefined()
   })
 

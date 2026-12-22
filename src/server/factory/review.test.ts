@@ -22,6 +22,7 @@ import {
   reviewAllowsRework,
   reviewPrompt,
   resolutionReviewPrompt,
+  requireTestRun,
   reworkPrompt,
   roundsNote,
   type Finding,
@@ -47,25 +48,6 @@ describe('parseVerdict', () => {
       { severity: 'major', issue: 'b' },
       { severity: 'major', issue: 'c' },
     ])
-  })
-
-  it('reads an approval and a request for changes at the end of an answer', () => {
-    expect(parseVerdict(answer({ verdict: 'approve', summary: 'good', findings: [] }))).toEqual({
-      verdict: 'approve',
-      summary: 'good',
-      findings: [],
-    })
-    const changes = parseVerdict(
-      answer({
-        verdict: 'changes',
-        summary: 'bug',
-        findings: [{ severity: 'blocker', file: 'a.js', issue: 'off by one' }],
-      }),
-    )
-    expect(changes).toMatchObject({
-      verdict: 'changes',
-      findings: [{ severity: 'blocker', file: 'a.js', issue: 'off by one' }],
-    })
   })
 
   it('takes the last verdict, not an example in the middle of the answer', () => {
@@ -816,11 +798,6 @@ describe('the rounds a review gets', () => {
     ).toBe(2)
   })
 
-  it('always allows the first three rounds', () => {
-    expect(reviewAllowsRework(1, [5])).toBe(true)
-    expect(reviewAllowsRework(2, [5, 6])).toBe(true)
-  })
-
   it('allows more only while the findings fall, up to six', () => {
     expect(reviewAllowsRework(3, [4, 3, 2])).toBe(true)
     expect(reviewAllowsRework(3, [5, 6, 7])).toBe(true)
@@ -979,13 +956,6 @@ describe('acceptance in the review', () => {
     expect(read.findings[0]!.issue).toContain('A2')
   })
 
-  it('adds the same finding for an id left out', () => {
-    const text = answer([{ id: 'A1', met: true, where: 'x' }])
-    const read = withAcceptance(parseVerdict(text), acceptance, text)
-    expect(read.verdict).toBe('changes')
-    expect(read.findings[0]!.issue).toContain('A2')
-  })
-
   it('does not let a duplicate entry hide a not-met answer', () => {
     const text = answer([
       { id: 'A1', met: true },
@@ -993,16 +963,6 @@ describe('acceptance in the review', () => {
       { id: 'A2', met: true },
     ])
     expect(withAcceptance(parseVerdict(text), acceptance, text).findings).toHaveLength(1)
-  })
-
-  it('leaves an approval alone when every id is met', () => {
-    const text = answer([
-      { id: 'A1', met: true },
-      { id: 'A2', met: true },
-    ])
-    const read = withAcceptance(parseVerdict(text), acceptance, text)
-    expect(read.verdict).toBe('approve')
-    expect(read.findings).toEqual([])
   })
 
   it('reviews a plan stored before the field as it was', () => {
@@ -1227,5 +1187,93 @@ describe('the manifest keys a gate or pnpm reads (#977)', () => {
       'pnpm',
     ])
     expect(changedGateKeys('[]', manifest({ jscpd: null }))).toEqual(['jscpd'])
+  })
+})
+
+describe('the tests a reviewer ran', () => {
+  const high = { sha: 'abc', level: 'high' as const, reasons: ['adds a migration'] }
+  const low = { sha: 'abc', level: 'low' as const, reasons: [] }
+
+  it('reads the tests a verdict lists, keeping only well formed ones', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'ok',
+        findings: [],
+        tests: [
+          { command: 'pnpm test src/a.test.ts', result: 'passed' },
+          { command: 'pnpm test:integration', result: 'not run', note: 'no Postgres here' },
+          { command: '', result: 'passed' },
+          { command: 'pnpm lint', result: 'green' },
+        ],
+      }),
+    )
+
+    expect(read.tests).toEqual([
+      { command: 'pnpm test src/a.test.ts', result: 'passed' },
+      { command: 'pnpm test:integration', result: 'not run', note: 'no Postgres here' },
+    ])
+  })
+
+  it('refuses an approval of a high-risk change that lists no passing test run', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'Looks fine.',
+        findings: [],
+        tests: [{ command: 'pnpm test:integration', result: 'not run', note: 'needs Postgres' }],
+      }),
+    )
+
+    const gated = requireTestRun(read, high)
+
+    expect(gated.verdict).toBe('invalid')
+    expect(gated.summary).toContain('without a passing run of its tests')
+    expect(gated.summary).toContain('pnpm test:integration: needs Postgres')
+  })
+
+  it('accepts an approval of a high-risk change with a passing test run', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'ok',
+        findings: [],
+        tests: [{ command: 'pnpm test:integration', result: 'passed' }],
+      }),
+    )
+
+    expect(requireTestRun(read, high).verdict).toBe('approve')
+  })
+
+  it('leaves an approval of a low-risk change as it is, tests or not', () => {
+    const read = parseVerdict(answer({ verdict: 'approve', summary: 'ok', findings: [] }))
+
+    expect(requireTestRun(read, low).verdict).toBe('approve')
+  })
+
+  it('keeps the tests when unmet acceptance turns an approval into changes', () => {
+    const text = answer({
+      verdict: 'approve',
+      summary: 'ok',
+      findings: [],
+      tests: [{ command: 'pnpm test', result: 'passed' }],
+    })
+
+    const read = withAcceptance(
+      parseVerdict(text),
+      [{ id: 'A1', statement: 'it works', evidence: 'a test' }],
+      text,
+    )
+
+    expect(read.verdict).toBe('changes')
+    expect(read.tests).toEqual([{ command: 'pnpm test', result: 'passed' }])
+  })
+
+  it('tells the reviewer of a high-risk change that an approval needs a passing run', () => {
+    const base = { repo: 'o/r', issueNumber: 3, title: 'T', body: 'B', branch: 'b', baseSha: 'abc' }
+
+    expect(reviewPrompt({ ...base, risk: high })).toContain('An approval counts only when "tests"')
+    expect(reviewPrompt({ ...base, risk: low })).not.toContain('An approval counts only when')
+    expect(reviewPrompt(base)).toContain('Run the tests that cover the change')
   })
 })

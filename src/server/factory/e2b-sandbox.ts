@@ -390,7 +390,7 @@ export function e2bSandboxLimit(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(set) && set > 0 ? set : E2B_SANDBOX_LIMIT
 }
 
-/** Needs `E2B_API_KEY`, and the template built by scripts/build-e2b-template.mts. */
+/** Needs `E2B_API_KEY`, and the template built by `pnpm e2b:template`. */
 export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): IsolatedSandboxProvider {
   const maxSessionMs = e2bMaxSessionMs(env)
   const options = (spec: SandboxSpec) => sandboxOptions(spec, env)

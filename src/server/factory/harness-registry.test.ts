@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canStart, harnessRegistry, pickHarness, plannerFor } from './harness-registry'
+import { canStart, harnessRegistry, pickHarness, plannerFor, reviewerFor } from './harness-registry'
 
 const env = { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'o' }
 
@@ -157,5 +157,48 @@ describe('plannerFor', () => {
         engine === 'codex' ? { model: 'gpt-6.1-terra', effort: 'high' } : undefined,
     })
     expect(planner).toMatchObject({ name: 'codex', model: 'gpt-6.1-terra', effort: 'high' })
+  })
+})
+
+describe('reviewerFor', () => {
+  const registry = harnessRegistry(env)
+  const ready = () => true
+  const onlyClaude = (name: string) => name === 'claude-code'
+
+  it('is codex for work claude-code built, when codex can start', () => {
+    expect(reviewerFor(registry, { builder: 'claude-code', labels: [], ready })?.name).toBe('codex')
+  })
+
+  it('is claude-code for work codex built', () => {
+    expect(reviewerFor(registry, { builder: 'codex', labels: [], ready })?.name).toBe('claude-code')
+  })
+
+  it("is nothing when no other agent can start, so the builder's own agent reviews", () => {
+    expect(
+      reviewerFor(registry, { builder: 'claude-code', labels: [], ready: onlyClaude }),
+    ).toBeUndefined()
+  })
+
+  it('takes the reviewer the owner configured, even the builder itself', () => {
+    expect(
+      reviewerFor(registry, {
+        configured: 'claude-code',
+        builder: 'claude-code',
+        labels: [],
+        ready,
+      })?.name,
+    ).toBe('claude-code')
+  })
+
+  it('takes the reviewer a reviewer:<name> label asks for', () => {
+    expect(
+      reviewerFor(registry, { builder: 'codex', labels: ['reviewer:codex'], ready })?.name,
+    ).toBe('codex')
+  })
+
+  it('refuses an unknown reviewer the owner configured', () => {
+    expect(() =>
+      reviewerFor(registry, { configured: 'gemini', builder: 'codex', labels: [], ready }),
+    ).toThrow(/unknown agent "gemini"/)
   })
 })

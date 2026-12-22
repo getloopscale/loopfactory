@@ -17,6 +17,7 @@ import {
   type HarnessRegistry,
   pickHarness,
   plannerFor,
+  reviewerFor,
 } from './harness-registry'
 import type { RunTaskDeps } from './run-task'
 import { sandboxProviderFromEnv } from './sandbox-provider'
@@ -86,15 +87,16 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     pickHarness(registry, fallback, labels, 'harness', (engine) =>
       optionsFor(env, 'builder', engine),
     )
-  // The reviewer defaults to the builder's own agent in a fresh session. A different agent is a
-  // real second opinion, so FACTORY_REVIEWER or a `reviewer:<name>` label can name one.
-  const reviewerName = env.FACTORY_REVIEWER
-  const pickReviewer = (labels: string[]) =>
-    reviewerName || labels.some((l) => /^reviewer:/i.test(l))
-      ? pickHarness(registry, reviewerName ?? fallback, labels, 'reviewer', (engine) =>
-          optionsFor(env, 'reviewer', engine),
-        )
-      : undefined
+  // The reviewer is another agent than the builder when one can start (#1179): the same agent in a fresh session
+  // shares the builder's blind spots. FACTORY_REVIEWER or a `reviewer:<name>` label can name any agent.
+  const pickReviewer = (labels: string[], builder: string) =>
+    reviewerFor(registry, {
+      configured: env.FACTORY_REVIEWER,
+      builder,
+      labels,
+      ready: (name) => canStart(registry, name),
+      optionsFor: (engine) => optionsFor(env, 'reviewer', engine),
+    })
   // The security reviewer runs the builder's agent (or FACTORY_SECURITY) at the highest effort its model offers.
   // When that cannot be established nothing is returned, and the run hands the work to a person.
   const pickSecurity = () => {

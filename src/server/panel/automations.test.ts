@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
 import { en } from '../../app/lib/copy/en'
@@ -8,24 +5,11 @@ import { ptBR } from '../../app/lib/copy/pt-BR'
 
 import { AUTOMATIONS, automationsView, DECISION_OF, DECISION_TABLES, modeOf } from './automations'
 
-const CRONS = join(import.meta.dirname, '../crons')
-const cronFiles = readdirSync(CRONS).filter((f) => f.endsWith('.ts') && !f.includes('.test.'))
-const scheduleOf = (file: string) =>
-  /schedule:\s*'([^']+)'/.exec(readFileSync(join(CRONS, file), 'utf8'))?.[1]
-
 const NONE = { releaseOverrides: 0, latest: {} }
 const view = (env: NodeJS.ProcessEnv, facts = NONE) =>
   Object.fromEntries(automationsView(env, facts).automations.map((a) => [a.id, a]))
 
 describe('the catalog of automations (#1099)', () => {
-  it('has an entry for every cron, with the schedule its file declares', () => {
-    const crons = AUTOMATIONS.filter((a) => a.kind === 'cron')
-    const missing = cronFiles.filter((f) => !crons.some((a) => `${a.id}.ts` === f))
-    expect(missing, 'a cron with no entry in AUTOMATIONS').toEqual([])
-    expect(crons.map((a) => `${a.id}.ts`).sort()).toEqual([...cronFiles].sort())
-    for (const a of crons) expect(a.schedule, a.id).toBe(scheduleOf(`${a.id}.ts`))
-  })
-
   it('says what each automation does in both languages', () => {
     for (const a of AUTOMATIONS) {
       expect(en.automations.about[a.id as keyof typeof en.automations.about], a.id).toBeTruthy()

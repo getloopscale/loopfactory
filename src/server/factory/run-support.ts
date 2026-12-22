@@ -6,10 +6,16 @@ import { describeSize, type ChangeSize } from './change-size'
 import { renderRisk } from './risk'
 import type { EgressRule } from './sandbox'
 import type { CheckResult } from './evidence'
-import { MAX_ATTEMPTS, renderFindings, type Finding, type ReviewVerdict } from './review'
+import {
+  MAX_ATTEMPTS,
+  renderFindings,
+  renderTests,
+  type Finding,
+  type ReviewVerdict,
+  type TestRun,
+} from './review'
 import type { RunResult } from './run-types'
 import { quotaResumesAt } from './quota-reset'
-import { isFactoryRepository } from '../evals/cases'
 import type { GithubStep } from './credential-renewal'
 import { plain } from './public-text'
 import { outcome, type Facts, type TransitionEvent } from './transitions'
@@ -198,31 +204,10 @@ export async function must(backend: SandboxBackend, command: string) {
 
 export type StoredCheck = Pick<CheckResult, 'name' | 'command' | 'passed' | 'durationMs' | 'output'>
 
-export function checkSummary(rows: StoredCheck[], repository?: string): string {
-  const list = rows
+export function checkSummary(rows: StoredCheck[]): string {
+  return rows
     .map((r) => `- ${r.passed ? 'passed' : 'failed'}: \`${r.command}\` (${seconds(r.durationMs)})`)
     .join('\n')
-  const missing = repository ? unestablishedGates(repository, rows) : []
-  if (missing.length === 0) return list
-  return `${list}\n\nNot run by the factory: ${missing.map((g) => `\`pnpm ${g}\``).join(', ')}. The CI quality job enforces them, so it can still fail on this change.`
-}
-
-/** The quality gates the CI of the factory's own repository runs and the factory's checks may leave out. */
-const CI_QUALITY_GATES = ['coverage', 'crap', 'dup', 'mutation']
-
-/**
- * The CI quality gates of `repository` that no passing recorded check established. Only commands whose
- * meaning is known count (`pnpm <gate>` or `pnpm quality`); any other command establishes nothing.
- */
-export function unestablishedGates(repository: string, rows: StoredCheck[]): string[] {
-  if (!isFactoryRepository(repository)) return []
-  const passed = new Set(rows.filter((r) => r.passed).map((r) => r.command.trim()))
-  // Only the whole command counts: a wrapper, an argument or a masked exit status proves nothing.
-  const ran = (gate: string) =>
-    [`pnpm ${gate}`, `pnpm run ${gate}`, 'pnpm quality', 'pnpm run quality'].some((c) =>
-      passed.has(c),
-    )
-  return CI_QUALITY_GATES.filter((g) => !ran(g))
 }
 
 /** The panel's origin from `FACTORY_PANEL_URL`, or nothing when it is unset or not an http(s) address. */
@@ -333,6 +318,44 @@ export function handoffComment(input: {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
+/**
+ * How a review is named. "Independent" only when another agent than the builder's reviewed it (#1179); the
+ * builder's own agent in a fresh session is named as such, since it shares the builder's blind spots.
+ */
+export function reviewLabel(reviewer: string, builder?: string): string {
+  if (builder === undefined || builder === reviewer) {
+    return `Review by ${reviewer}${builder === undefined ? '' : ", the builder's own agent in a fresh session"}`
+  }
+  return `Independent review by ${reviewer} (the builder was ${builder})`
+}
+
+/** The tests the reviewer ran, or a line saying it listed none, so an approval without them shows. */
+export function testsSection(tests: TestRun[] | undefined): string[] {
+  if (tests === undefined || tests.length === 0) return ['', 'The reviewer listed no test it ran.']
+  return ['', 'Tests the reviewer ran:', '', renderTests(tests)]
+}
+
+/**
+ * The review as it is recorded on the pull request in GitHub (#1180): who reviewed, the verdict, the tests it ran
+ * and what it found. It is posted as a review on the reviewed commit, so it shows in the pull request's reviews
+ * and not only in its description.
+ */
+export function reviewRecord(input: {
+  reviewer: string
+  builder?: string
+  attempt: number
+  outcome: ReviewVerdict
+}): string {
+  const { outcome } = input
+  return [
+    `${reviewLabel(input.reviewer, input.builder)}, attempt ${input.attempt}: ${outcome.verdict}. ${outcome.summary}`,
+    ...testsSection(outcome.tests),
+    ...(outcome.findings.length > 0 ? ['', renderFindings(outcome.findings)] : []),
+    '',
+    FACTORY_SIGNATURE,
+  ].join('\n')
+}
+
 export function pullRequestBody(input: {
   issueNumber: number
   /** How the body names the item when it is not a GitHub issue: a link to the tracker. */
@@ -340,7 +363,7 @@ export function pullRequestBody(input: {
   sha: string
   rows: StoredCheck[]
   agentSummary: string
-  review: { reviewer: string; attempt: number; outcome: ReviewVerdict }
+  review: { reviewer: string; attempt: number; outcome: ReviewVerdict; builder?: string }
   handoff?: string
   /** The plan the builder wrote before it changed anything, as markdown. */
   plan?: string
@@ -369,7 +392,7 @@ export function pullRequestBody(input: {
     ...(input.handoff ? [`**This needs a person:** ${input.handoff}.`, ''] : []),
     `Checks the factory ran on \`${input.sha.slice(0, 7)}\`:`,
     '',
-    checkSummary(input.rows, input.repository),
+    checkSummary(input.rows),
     '',
     ...(input.artifacts && input.artifacts.length > 0
       ? [
@@ -381,7 +404,8 @@ export function pullRequestBody(input: {
       : []),
     ...(input.change ? [`Size of the change: ${describeSize(input.change)}.`, ''] : []),
     ...(input.risk ? [renderRisk(input.risk), ''] : []),
-    `Independent review by ${review.reviewer}, attempt ${review.attempt}: ${review.outcome.verdict}. ${review.outcome.summary}`,
+    `${reviewLabel(review.reviewer, review.builder)}, attempt ${review.attempt}: ${review.outcome.verdict}. ${review.outcome.summary}`,
+    ...testsSection(review.outcome.tests),
     ...(remaining.length > 0 ? ['', renderFindings(remaining)] : []),
     ...(input.lensNotes && input.lensNotes.length > 0
       ? [
@@ -412,6 +436,8 @@ export function resolvedComment(input: {
   sha: string
   claim: string
   reviewer: string
+  /** The builder's agent, so the comment says whether the review was by another one. */
+  builder?: string
   review: string
   rows: StoredCheck[]
   repository?: string
@@ -421,9 +447,9 @@ export function resolvedComment(input: {
     '',
     `Checks the factory ran on \`${input.sha.slice(0, 7)}\`:`,
     '',
-    checkSummary(input.rows, input.repository),
+    checkSummary(input.rows),
     '',
-    `Independent review by ${input.reviewer}: ${input.review}`,
+    `${reviewLabel(input.reviewer, input.builder)}: ${input.review}`,
     '',
     '<details><summary>What the agent found</summary>',
     '',

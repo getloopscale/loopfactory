@@ -245,7 +245,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `The sandbox provider refused the last run of this repository (task ${v.taskId}, ${v.at}): ${v.error}${v.up ? ` ${v.up} of ${v.limit} sandboxes are up, ${v.atWork} with an owner at work.` : ''}`,
     repair: (v) =>
       SANDBOX_TEMPLATE_MISSING.test(v.error ?? '')
-        ? 'Build the sandbox template: node --env-file=.env.local scripts/build-e2b-template.mts. The task retries itself once the provider has it.'
+        ? 'Build the sandbox template: pnpm e2b:template. The task retries itself once the provider has it.'
         : 'Add credit to the sandbox provider, or fix its key on the server. The task retries itself once the provider accepts.',
   },
   sandbox_image_missing: {
@@ -253,7 +253,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `This repository uses the ${v.image} sandbox image, and the ${v.provider} account has no template for it, so a run cannot start.`,
     repair: (v) =>
       v.provider === 'e2b'
-        ? 'Build the template: node --env-file=.env.local scripts/build-e2b-template.mts --browser. Or choose the default image on the page of the repository.'
+        ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
   provider_checks_failed: {

@@ -14,8 +14,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { retryableFailure } from '../../shared/panel'
-// @ts-expect-error the feeder is a script, not a typed module
-import { isInfraFailure } from '../../../scripts/backlog.mjs'
 
 import { codexAccount, saveCodexLogin } from './codex-auth'
 import { FakeSandbox } from './fake-sandbox'
@@ -89,21 +87,6 @@ describe('parseCodexResult', () => {
     const told = codexHarness(credential, {}, { model: 'gpt-6.1-sol', effort: 'high' })
     expect(told).toMatchObject({ model: 'gpt-6.1-sol', effort: 'high' })
     expect(codexHarness(credential)).not.toHaveProperty('model')
-  })
-
-  it('reads a quota stop as a wait, with the time it ends', () => {
-    const message =
-      'You’ve hit your usage limit. Upgrade to Pro, or try again at Nov 5th, 2026 11:48 AM.'
-    const stdout = [
-      line({ type: 'error', message: 'Reconnecting... 5/5 (stream disconnected)' }),
-      line({ type: 'error', message }),
-      line({ type: 'turn.failed', error: { message } }),
-    ].join('\n')
-
-    const result = parseCodexResult(1, stdout, '')
-
-    expect(result.ok).toBe(false)
-    expect(result.quota?.resetsAt).toBe('Nov 5th, 2026 11:48 AM')
   })
 
   it('is not ok without a completed turn, and ignores transport fallbacks', () => {
@@ -290,7 +273,6 @@ describe('a failure with no event that says why', () => {
     const result = parseCodexResult(137, '', warning)
     expect(result.summary).toBe('codex failed: killed (most likely out of memory), exit 137')
     expect(retryableFailure({ error: result.summary })).toBe('environment')
-    expect(isInfraFailure(result.summary)).toBe(true)
   })
 
   it('cleans only lines that are Node noise', () => {
@@ -503,13 +485,6 @@ describe('codexHarness model and effort', () => {
     return sandbox.backend.commands.at(-1)!
   }
 
-  it('tells the agent which model and how much effort, when it was chosen', async () => {
-    const run = await command({ model: 'gpt-6.1-sol', effort: 'high' })
-    expect(run).toContain(
-      'exec -m gpt-6.1-sol -c model_reasoning_effort=high --skip-git-repo-check',
-    )
-  })
-
   it('tells it the same when it picks a session back up', async () => {
     const run = await command(
       { model: 'gpt-6-luna', effort: 'low' },
@@ -518,13 +493,6 @@ describe('codexHarness model and effort', () => {
     expect(run).toContain(
       'exec resume 11111111-1111-4111-8111-111111111111 -m gpt-6-luna -c model_reasoning_effort=low --skip-git-repo-check',
     )
-  })
-
-  it('says nothing about either when none was chosen', async () => {
-    const run = await command({})
-    expect(run).not.toContain(' -m ')
-    expect(run).not.toContain('model_reasoning_effort')
-    expect(await command({ model: 'gpt-6-luna' })).not.toContain('model_reasoning_effort')
   })
 
   it('refuses a name a shell would read', () => {

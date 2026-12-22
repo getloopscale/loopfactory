@@ -313,7 +313,7 @@ export async function setupReport({
       label: 'GitHub App',
       status: 'missing',
       detail:
-        'GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set. Run scripts/github-app-setup.mjs once.',
+        'GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set. Register a GitHub App for this account and set both in .env.local.',
     })
   } else {
     try {

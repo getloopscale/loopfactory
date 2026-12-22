@@ -90,7 +90,7 @@ function engineValue(env: NodeJS.ProcessEnv, role: AgentRole, engine: string): s
 /** The agents that build, review and plan. They run in a sandbox the factory makes for each run. */
 function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
   const builder = env.FACTORY_HARNESS || DEFAULT_HARNESS
-  const { planner, lens: lensAgent } = effectiveOf(env)
+  const { planner, reviewer, lens: lensAgent } = effectiveOf(env)
   const choose =
     'Aqui mesmo, na página Agentes, vale para as próximas execuções sem reiniciar. A configuração de um repositório ou a label harness:<nome> numa issue mudam para uma só.'
   // The prompts as an agent gets them once a knowledge base is set; without one the part about it is left out.
@@ -165,7 +165,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Lê a mudança do construtor como alguém de fora e decide entre aprovar e pedir mudanças. Não edita nada.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'reviewer', env.FACTORY_REVIEWER || builder)}${env.FACTORY_REVIEWER ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
+        value: `${engineValue(env, 'reviewer', reviewer)}${reviewerNote(env, reviewer, builder)}`,
         change:
           'Aqui mesmo, na página Agentes, ou a label reviewer:<nome> numa issue. Um agente diferente do construtor dá uma segunda opinião de verdade.',
       },
@@ -461,6 +461,14 @@ export function agentCatalog(
   read: (path: string) => string = (path) => readFileSync(resolve(process.cwd(), path), 'utf8'),
 ): Omit<AgentsView, 'settings'> {
   return { agents: [...factoryAgents(env), ...panelAgents(env)], shared: sharedContext(read) }
+}
+
+/** What the panel adds after the reviewer's agent when the owner chose none: whether it is another agent (#1179). */
+function reviewerNote(env: NodeJS.ProcessEnv, reviewer: string, builder: string): string {
+  if (env.FACTORY_REVIEWER) return ''
+  return reviewer === builder
+    ? ' (o mesmo agente do construtor, numa sessão nova: conecte outro agente para uma revisão independente)'
+    : ' (o padrão: outro agente que o construtor)'
 }
 
 /** What the panel adds after the planner's agent when the owner chose none: where that agent came from. */

@@ -9,12 +9,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderChangePlan } from './change-plan'
 
 import {
-  checkSummary,
   feedbackSource,
-  unestablishedGates,
   pullRequestBody,
   pushWithRetry,
   resolvedComment,
+  reviewLabel,
+  reviewRecord,
   guidePrompt,
   handoffComment,
   HANDOFF_DECISIONS,
@@ -306,7 +306,7 @@ describe('resolvedComment', () => {
     )
     expect(text).toContain('Checks the factory ran on `abc1234`:\n\n- passed: `npm test` (1.5 s)')
     expect(text).toContain(
-      'Independent review by claude-code: src/truncate.js does it, test/truncate.test.js covers it',
+      'Review by claude-code: src/truncate.js does it, test/truncate.test.js covers it',
     )
     expect(text).toContain('truncate is in src/truncate.js')
     expect(text).toContain('reopen it and say what')
@@ -490,66 +490,6 @@ describe('pullRequestBody', () => {
   })
 })
 
-describe('unestablishedGates', () => {
-  const row = (command: string, passed = true) => ({
-    name: command,
-    command,
-    passed,
-    durationMs: 1000,
-    output: '',
-  })
-  const own = 'getloopscale/loopfactory'
-
-  it('names every CI quality gate when the checks run none of them', () => {
-    expect(unestablishedGates(own, [row('pnpm test')])).toEqual([
-      'coverage',
-      'crap',
-      'dup',
-      'mutation',
-    ])
-  })
-
-  it('counts a gate only when its check passed', () => {
-    expect(unestablishedGates(own, [row('pnpm dup'), row('pnpm crap', false)])).toEqual([
-      'coverage',
-      'crap',
-      'mutation',
-    ])
-  })
-
-  it('takes pnpm quality as all of them', () => {
-    expect(unestablishedGates(own, [row('pnpm quality')])).toEqual([])
-  })
-
-  it.each([
-    'echo pnpm quality',
-    'pnpm crap || true',
-    'pnpm coverage --help',
-    'pnpm crap; pnpm test',
-    'pnpm dup | cat',
-    'pnpm quality --help',
-  ])('does not take `%s` as a gate that passed', (command) => {
-    expect(unestablishedGates(own, [row(command)]).length).toBeGreaterThan(0)
-    expect(unestablishedGates(own, [row(command)])).toContain('mutation')
-  })
-
-  it('takes the whole command, spaces around it aside', () => {
-    expect(unestablishedGates(own, [row(' pnpm run crap ')])).not.toContain('crap')
-  })
-
-  it('says nothing for another repository', () => {
-    expect(unestablishedGates('someone/else', [row('npm test')])).toEqual([])
-  })
-
-  it('puts the disclosure in the summary and the delivery text', () => {
-    const rows = [row('pnpm test')]
-    expect(checkSummary(rows, own)).toContain('Not run by the factory: `pnpm coverage`')
-    expect(checkSummary(rows)).not.toContain('Not run')
-    const input = { sha: 'abc1234def', claim: 'x', reviewer: 'r', review: 'ok', rows }
-    expect(resolvedComment({ ...input, repository: own })).toContain('Not run by the factory')
-  })
-})
-
 describe('the files the checks wrote, named in the pull request', () => {
   it('names each file as inline code, never as a link', async () => {
     const { artifactLinks } = await import('./run-support')
@@ -694,5 +634,47 @@ describe('handoffComment', () => {
     expect(comment).toContain('**Approve this commit**')
     // A trusted one is left as written.
     expect(handoffComment({ ...base, reason: '@someone', untrusted: false })).toContain('@someone')
+  })
+})
+
+describe('how a review is named and recorded', () => {
+  it('calls a review independent only when another agent than the builder did it', () => {
+    expect(reviewLabel('codex', 'claude-code')).toBe(
+      'Independent review by codex (the builder was claude-code)',
+    )
+    expect(reviewLabel('claude-code', 'claude-code')).toBe(
+      "Review by claude-code, the builder's own agent in a fresh session",
+    )
+  })
+
+  it('records the verdict, the tests the reviewer ran and its findings for GitHub', () => {
+    const body = reviewRecord({
+      reviewer: 'codex',
+      builder: 'claude-code',
+      attempt: 2,
+      outcome: {
+        verdict: 'approve',
+        summary: 'Does what the issue asks.',
+        findings: [{ severity: 'minor', file: 'src/a.ts', issue: 'name the constant' }],
+        tests: [{ command: 'pnpm test src/a.test.ts', result: 'passed' }],
+      },
+    })
+
+    expect(body).toContain(
+      'Independent review by codex (the builder was claude-code), attempt 2: approve. Does what the issue asks.',
+    )
+    expect(body).toContain('- `pnpm test src/a.test.ts`: passed')
+    expect(body).toContain('- **minor** `src/a.ts`: name the constant')
+    expect(body).toContain(FACTORY_SIGNATURE)
+  })
+
+  it('says so when the reviewer listed no test it ran', () => {
+    const body = reviewRecord({
+      reviewer: 'claude-code',
+      attempt: 1,
+      outcome: { verdict: 'approve', summary: 'ok', findings: [] },
+    })
+
+    expect(body).toContain('The reviewer listed no test it ran.')
   })
 })

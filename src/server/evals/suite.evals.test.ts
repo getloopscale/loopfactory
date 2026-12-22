@@ -1,6 +1,6 @@
-// The evaluation suite against real agents, a real sandbox and the factory's own database (ADR 0008). It costs
+// The evaluation suite against real agents, a real sandbox and the factory's own database. It costs
 // money and runs only through `npm run evals`, `npm run evals:cases` or `npm run evals:check`, never with the
-// unit or integration tests. What each mode does is in docs/como-funciona.md.
+// unit or integration tests.
 //
 //   EVALS_MODE      cases | run | check (default run)
 //   EVALS_SET       quick | all (run; default quick)
@@ -76,7 +76,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   const config = await loadRepoConfig(getDb(), repository)
   const labels = labelsWithRepoChoice(issueLabels, config)
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
-  const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels) : deps.reviewer
+  const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
   const security = deps.security ? (deps.security(labels) ?? null) : undefined

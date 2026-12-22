@@ -19,8 +19,8 @@ import {
 } from './promotion-hold'
 
 /**
- * The promotion of the integration branch into the pre-release branch through pinned auto-merge (ADR 0010,
- * section 3): what writes, over the decisions of `promotion-hold.ts`. Auto-merge is turned on only for the
+ * The promotion of the integration branch into the pre-release branch through pinned auto-merge:
+ * what writes, over the decisions of `promotion-hold.ts`. Auto-merge is turned on only for the
  * factory's own pull request from the integration branch of the same repository, pinned to the head it saw;
  * GitHub merges it once the pre-release branch's required checks pass. This merges into the pre-release
  * branch only, and only that pull request.

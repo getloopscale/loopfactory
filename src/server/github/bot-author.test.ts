@@ -12,9 +12,9 @@ describe('botAuthor', () => {
     })
   })
 
-  it('refuses to start without the bot user id, naming the script that writes it', () => {
+  it('refuses to start without the bot user id, naming where to read it', () => {
     expect(() => botAuthor({ GITHUB_APP_SLUG: 'my-app' })).toThrow(
-      /GITHUB_APP_BOT_USER_ID is not set.*github-app-setup/,
+      /GITHUB_APP_BOT_USER_ID is not set.*api\.github\.com\/users\/my-app%5Bbot%5D/,
     )
   })
 
