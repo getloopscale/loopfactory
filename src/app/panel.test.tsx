@@ -1533,6 +1533,10 @@ describe('health', () => {
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
     expect(screen.getByText(`v1.5.0 · ${d.outcome.held}`)).toBeDefined()
     expect(screen.getByText(/its dogfood round found problems/)).toBeDefined()
+    // A held decision keeps the commit production served and the release's, too.
+    expect(
+      screen.getByText(new RegExp(d.decisionCommits('a'.repeat(12), 'b'.repeat(12)))),
+    ).toBeDefined()
     expect(screen.getByText(`v1.4.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText('production did not serve v1.4.0 in time')).toBeDefined()
     expect(

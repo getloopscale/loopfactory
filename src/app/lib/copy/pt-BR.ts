@@ -1429,6 +1429,7 @@ export const ptBR: Copy = {
       noRelease: 'Nenhuma versão',
       commits: (before: string, target: string, after: string) =>
         `de ${before} para ${target}, deixado em ${after}`,
+      decisionCommits: (before: string, target: string) => `servindo ${before}, versão ${target}`,
       unknown: 'desconhecido',
     },
   },

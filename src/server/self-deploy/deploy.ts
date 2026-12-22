@@ -273,12 +273,23 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
     return result('failed', plan.before, `${message(error)}; nothing changed`)
   }
 
+  /**
+   * The commit the probe last confirmed production serves, while the server has not been stopped since: what a
+   * result names as the commit production is left on. Null while nobody knows (the server stopped, or not back).
+   */
+  let confirmed: string | null = plan.before
+  const stopServer = async () => {
+    confirmed = null
+    await systemctl('stop', [SERVICE], `could not stop ${SERVICE}`)
+  }
   // The server on `sha`, then, once it serves it, the gate open and the other writers back.
   let others: string[] = []
   const serveAndOpen = async (sha: string) => {
     await systemctl('start', [SERVICE], `could not start ${SERVICE}`)
     const down = await untilServed(deps, PRODUCTION_URL, sha)
     if (down) throw new Error(`production did not serve ${sha}: ${down}`)
+    // Confirmed, whatever becomes of the workers and the tunnel.
+    confirmed = sha
     deps.gate.open()
     await systemctl('start', others, 'could not start the workers and the tunnel')
   }
@@ -312,12 +323,12 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
       const why = stopError ? `${message(stopError)}; ` : ''
       return result(
         'failed',
-        plan.before,
+        confirmed,
         `${why}${left.join(', ')}: the deploy did not wait for the stop to end, and changed nothing else; a person must look`,
       )
     }
     if (stopError) throw stopError
-    await systemctl('stop', [SERVICE], `could not stop ${SERVICE}`)
+    await stopServer()
     deps.gate.shut()
     // Read again with every writer stopped: the rollback goes back to this very commit.
     const checkedOut = await head()
@@ -341,7 +352,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
       deps.gate.open()
       return result(
         'failed',
-        null,
+        confirmed,
         `${message(error)}; starting production again failed too: ${message(again)}`,
       )
     }
@@ -368,6 +379,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
     await systemctl('start', [SERVICE], `could not start ${SERVICE} on ${plan.tag}`)
     const down = await untilServed(deps, PRODUCTION_URL, plan.sha)
     if (!down) {
+      confirmed = plan.sha
       // Accepted: from here what production writes is kept.
       deps.gate.open()
       try {
@@ -388,7 +400,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
 
   // Back to what production served before, the gate still shut.
   try {
-    await systemctl('stop', [SERVICE], `could not stop ${SERVICE}`)
+    await stopServer()
     await step(['git', 'checkout', '--detach', plan.before], `could not check out ${plan.before}`)
     await step(
       ['pnpm', 'install', '--frozen-lockfile'],
@@ -409,7 +421,7 @@ export async function selfDeploy(plan: DeployPlan, deps: DeployDeps): Promise<De
     deps.gate.open()
     return result(
       'failed',
-      null,
+      confirmed,
       `${failure}; the rollback to ${plan.before} failed too: ${message(error)}`,
     )
   }

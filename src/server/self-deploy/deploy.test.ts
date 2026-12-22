@@ -45,6 +45,8 @@ const plan: DeployPlan = {
 type Options = {
   /** A command (its words joined) that fails the first time it runs. */
   fails?: string
+  /** Another command that fails every time it runs. */
+  alwaysFails?: string
   tagAt?: string
   /** The busy counts read one after the other; 0 once they run out. */
   busy?: number[]
@@ -90,6 +92,8 @@ function host(options: Options = {}) {
       calls.push(
         line === `systemctl --user start ${SERVICE}` && shut ? `${line} (gate shut)` : line,
       )
+      if (options.alwaysFails && line.startsWith(options.alwaysFails))
+        throw new Error(`${command} failed`)
       if (options.fails && line.startsWith(options.fails) && !failed) {
         failed = true
         throw new Error(`${command} failed`)
@@ -559,6 +563,29 @@ describe('a plan that went stale, and the drain of the workers (#1188)', () => {
     expect(result).toMatchObject({ outcome: 'deferred', after: BEFORE })
     expect(result.reason).toMatch(/the checkout moved to d+ .*which production still serves/)
     expect(calls).toEqual(QUIESCE.slice(0, 3))
+  })
+
+  it('names the commit the rollback confirmed though the workers did not start after it', async () => {
+    const { calls, deps } = host({
+      serves: (checkedOut) => ({ commit: checkedOut === TARGET ? null : checkedOut }),
+      fails: `systemctl --user start ${OTHERS}`,
+    })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'failed', after: BEFORE })
+    expect(result.reason).toMatch(/the rollback to a+ failed too: could not start the workers/)
+    expect(calls).toContain(RESTORE)
+  })
+
+  it('names the commit production was confirmed on again though the workers did not start after a failed stop', async () => {
+    const { deps } = host({
+      fails: `systemctl --user stop ${SERVICE}`,
+      alwaysFails: `systemctl --user start ${OTHERS}`,
+    })
+    const result = await selfDeploy(plan, deps)
+    expect(result).toMatchObject({ outcome: 'failed', after: BEFORE })
+    expect(result.reason).toMatch(
+      /starting production again failed too: could not start the workers/,
+    )
   })
 
   it('claims no commit when the server stopped and did not come back', async () => {

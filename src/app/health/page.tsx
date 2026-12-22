@@ -229,7 +229,12 @@ function SelfDeployRow({ row }: { row: SelfDeployView }) {
                 shortSha(row.afterSha, d.unknown),
               )}
             </>
-          ) : null}
+          ) : (
+            <>
+              {' · '}
+              {d.decisionCommits(shortSha(row.beforeSha, d.unknown), shortSha(row.sha, d.unknown))}
+            </>
+          )}
         </>
       }
       detail={row.reason}

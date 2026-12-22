@@ -1130,6 +1130,7 @@ export const en = {
       noRelease: 'No release',
       commits: (before: string, target: string, after: string) =>
         `from ${before} to ${target}, left on ${after}`,
+      decisionCommits: (before: string, target: string) => `serving ${before}, release ${target}`,
       unknown: 'unknown',
     },
   },
