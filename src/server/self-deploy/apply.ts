@@ -167,6 +167,12 @@ export async function selfDeployPass(
     // systemd-run may have started the unit and failed only to say so (a timeout): the attempt keeps its place
     // until systemd says no unit of it runs, and then the next pass ends it from its result or its absence.
     if ((await deps.unitRunning(decision.tag)) !== false) return { ended, decision, recorded: id }
+    // The unit may have run to its end before systemd said it stopped: what it wrote is how the attempt ended.
+    const result = deps.readResult(id)
+    if (result) {
+      await deps.store.end(id, result, now)
+      return { ended: [...ended, { id, outcome: result.outcome }], decision, recorded: id }
+    }
     await deps.store.end(
       id,
       {

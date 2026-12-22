@@ -197,10 +197,18 @@ describe('self-deploy on Postgres (#1188)', () => {
     await selfDeployPass('auto', deps)
     await getDb().update(dogfoodRound).set({ state: 'found' })
     await selfDeployPass('auto', deps)
-    expect((await health(getDb())).selfDeploy.map((r) => [r.outcome, r.reason])).toEqual([
-      ['held', 'v1 is not deployed: its dogfood round found problems'],
-      ['held', 'v1 is not deployed: its dogfood round is still running'],
-      ['held', 'v1 is not deployed: it has no dogfood round'],
+    const held = (reason: string) => ({
+      tag: 'v1',
+      sha: V1,
+      beforeSha: SERVED,
+      afterSha: null,
+      outcome: 'held',
+      reason,
+    })
+    expect((await health(getDb())).selfDeploy).toEqual([
+      expect.objectContaining(held('v1 is not deployed: its dogfood round found problems')),
+      expect.objectContaining(held('v1 is not deployed: its dogfood round is still running')),
+      expect.objectContaining(held('v1 is not deployed: it has no dogfood round')),
     ])
   })
 

@@ -346,6 +346,29 @@ esac
     rmSync(join(root, '..'), { recursive: true, force: true })
   })
 
+  it('refuses a retention that would prune the dump it makes, before dumping anything', () => {
+    const dir = join(root, 'backups')
+    for (const keepDays of [0, Number(''), Number.NaN, -1, 0.5]) {
+      const c = { container: 'pg', user: 'factory', db: 'factory', dir, keepDays }
+      expect(() => backup(c, new Date('2026-11-29T10:00:00.900Z')), String(keepDays)).toThrow(
+        /KEEP_DAYS must be a whole number of days/,
+      )
+    }
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('keeps the dump it just made and prunes the one past the limit, though names drop the milliseconds', () => {
+    const dir = join(root, 'backups')
+    const c = { container: 'pg', user: 'factory', db: 'factory', dir, keepDays: 1 }
+    // The first name, rounded down to the second, is a day and 950 ms before the second backup: past its limit.
+    const { path, pruned } = backup(c, new Date('2026-11-29T10:00:00.900Z'))
+    expect(existsSync(path)).toBe(true)
+    expect(pruned).toEqual([])
+    const later = backup(c, new Date('2026-11-30T10:00:00.950Z'))
+    expect(later.pruned).toEqual([path.split('/').at(-1)])
+    expect(existsSync(later.path)).toBe(true)
+  })
+
   it('removes a dump that fails its verification, so it is never the latest', () => {
     process.env.RESTORE_EXIT = '1'
     const dir = join(root, 'backups')

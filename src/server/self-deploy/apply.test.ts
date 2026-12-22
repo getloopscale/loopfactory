@@ -110,6 +110,41 @@ describe('a self-deploy pass (#1188)', () => {
     expect(d.store.rows).toHaveLength(1)
   })
 
+  it('records a held decision with its tag, the release commit, the commit served, its code and why', async () => {
+    const d = deps(passed({ releases: [{ tag: 'v1.2.0', sha: TARGET, round: 'found' }] }))
+    await selfDeployPass('auto', d)
+    expect(d.launched).toEqual([])
+    expect(d.store.rows).toEqual([
+      expect.objectContaining({
+        tag: 'v1.2.0',
+        sha: TARGET,
+        beforeSha: SERVED,
+        afterSha: null,
+        mode: 'auto',
+        outcome: 'held',
+        code: 'not_passed',
+        reason: 'v1.2.0 is not deployed: its dogfood round found problems',
+      }),
+    ])
+  })
+
+  it('records how an attempt ended with the commit production was left on', async () => {
+    const d = deps(passed())
+    await selfDeployPass('auto', d)
+    const next = deps(passed({ inFlight: { tag: 'v1.2.0' } }), d.store, {
+      1: { attemptId: 1, outcome: 'rolled_back', after: SERVED, reason: 'rolled back' },
+    })
+    await selfDeployPass('auto', next)
+    expect(d.store.rows[0]).toMatchObject({
+      tag: 'v1.2.0',
+      sha: TARGET,
+      beforeSha: SERVED,
+      afterSha: SERVED,
+      outcome: 'rolled_back',
+      reason: 'rolled back',
+    })
+  })
+
   it('in auto records the attempt and launches its deploy', async () => {
     const d = deps(passed())
     const pass = await selfDeployPass('auto', d)
@@ -218,6 +253,27 @@ describe('a self-deploy pass (#1188)', () => {
       expect(next.launched).toEqual([])
       expect(d.store.rows.filter((r) => r.outcome === 'started')).toHaveLength(1)
     }
+  })
+
+  it('keeps what the unit wrote when systemd-run timed out but the unit ran to its end', async () => {
+    const NEWER = 'd'.repeat(40)
+    const written: DeployResult = {
+      attemptId: 1,
+      outcome: 'deferred',
+      after: NEWER,
+      reason: `production serves ${NEWER}, not ${SERVED}, the commit the plan was made over; nothing changed`,
+    }
+    const d = deps(passed(), memoryStore(), { 1: written })
+    d.launch = async () => {
+      throw new Error('Command failed: systemd-run (timed out)')
+    }
+    const pass = await selfDeployPass('auto', d)
+    expect(d.store.rows[0]).toMatchObject({
+      outcome: 'deferred',
+      afterSha: NEWER,
+      reason: written.reason,
+    })
+    expect(pass.ended).toEqual([{ id: 1, outcome: 'deferred' }])
   })
 
   it('records a launch systemd refused, its unit confirmed not running, as a failed attempt', async () => {

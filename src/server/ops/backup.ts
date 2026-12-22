@@ -171,6 +171,9 @@ export function verifyDump(c: BackupConfig, path: string) {
 }
 
 export function backup(c: BackupConfig = configFromEnv(), now = new Date()) {
+  // A KEEP_DAYS of 0, blank or not a number would prune every dump, the one just made included.
+  if (!Number.isInteger(c.keepDays) || c.keepDays < 1)
+    throw new Error(`KEEP_DAYS must be a whole number of days, at least 1, not ${c.keepDays}`)
   mkdirSync(c.dir, { recursive: true, mode: 0o700 })
   // A name another backup already took is never written over: the next second is tried.
   let path = ''
@@ -190,7 +193,8 @@ export function backup(c: BackupConfig = configFromEnv(), now = new Date()) {
   }
   const sha256 = digestFile(path)
   writeFileSync(`${path}.counts.json`, JSON.stringify({ before, after }), { mode: 0o600 })
-  const gone = prune(readdirSync(c.dir), now, c.keepDays)
+  // The dump just made is never pruned, whatever its name says of its age.
+  const gone = prune(readdirSync(c.dir), now, c.keepDays).filter((f) => join(c.dir, f) !== path)
   for (const f of gone) {
     unlinkSync(join(c.dir, f))
     if (existsSync(join(c.dir, `${f}.counts.json`))) unlinkSync(join(c.dir, `${f}.counts.json`))
