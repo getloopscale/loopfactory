@@ -153,8 +153,12 @@ function github(start: string[] = []) {
         if (world.comment === 'lose_answer') throw new Error('socket hang up')
         return id
       },
-      listIssueComments: async (_r, _t, n) =>
-        world.comments.filter((c) => c.issue === undefined || c.issue === n),
+      listIssueComments: async (_r, _t, n, since) =>
+        world.comments.filter(
+          (c) =>
+            (c.issue === undefined || c.issue === n) &&
+            (since === undefined || c.createdAt >= since),
+        ),
     },
     readLabels: async () => [...world.labels],
     listIssuesSince: async (repo) =>
@@ -664,6 +668,22 @@ describe('answering from the board', () => {
     expect(world.comments).toHaveLength(1)
     // The claim stays: a later retry still refuses rather than posting.
     world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+    await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('may be this answer')
+    expect(world.comments).toHaveLength(1)
+  })
+
+  it('looks for the comment from the first pass, even after a later pass stopped holding its turn', async () => {
+    const { world, deps } = github()
+    const id = await aTask(7, ['intake', 'build', 'waiting'])
+    const q = await aQuestion(id, { origin: 'agent' })
+    world.comment = 'lose_answer'
+    await answerRequest(deps, PM, id, q.id, 'blue')
+    world.comment = 'ok'
+    world.comments[0].body = 'blue'
+    // A recovery took its turn long after, then its process stopped before it asked GitHub anything.
+    const stopped = new Date(Date.now() + CLAIM_WAIT_MS + 1)
+    await getDb().update(requestAnswer).set({ postingAt: stopped })
+    world.now = new Date(stopped.getTime() + CLAIM_WAIT_MS + 1)
     await expect(answerRequest(deps, PM, id, q.id, '')).rejects.toThrow('may be this answer')
     expect(world.comments).toHaveLength(1)
   })

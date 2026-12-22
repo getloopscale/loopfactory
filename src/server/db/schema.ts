@@ -1791,6 +1791,8 @@ export const requestAnswer = pgTable(
     commentId: text('comment_id'),
     /** When a pass started to post the comment: one pass at a time posts it (`publishAnswer`). */
     postingAt: timestamp('posting_at', { withTimezone: true }),
+    /** When the first pass asked GitHub for the comment: a comment it may have made is looked for from there. */
+    firstPostingAt: timestamp('first_posting_at', { withTimezone: true }),
     actor: text('actor').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },

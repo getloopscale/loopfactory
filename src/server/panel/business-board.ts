@@ -697,7 +697,8 @@ async function postAnswer(
   const { token } = await deps.github.installationToken(row.repository)
   const [turn] = await deps.db
     .update(requestAnswer)
-    .set({ postingAt: at })
+    // The first pass's time stays: a later turn never moves where a comment it may have made is looked for.
+    .set({ postingAt: at, firstPostingAt: sql`coalesce(${requestAnswer.firstPostingAt}, ${at})` })
     .where(
       and(
         eq(requestAnswer.id, rec.id),
@@ -720,13 +721,15 @@ async function postAnswer(
       .set({ postingAt })
       .where(and(eq(requestAnswer.id, rec.id), eq(requestAnswer.postingAt, at)))
   if (mayBePosted) {
+    // Every pass that may have made the comment started after the first one; GitHub's clock may disagree.
+    const from = new Date((rec.firstPostingAt ?? rec.postingAt!).getTime() - CLOCK_SKEW_MS)
     let found: { id: string } | { maybe: string } | undefined
     try {
       const comments = await deps.api.listIssueComments(
         row.repository,
         token,
         row.issueNumber,
-        q.askedAt,
+        from,
       )
       const ours = comments.filter((c) => byFactory(c.authorId, deps.botUserId))
       const marked = ours.find((c) => c.body.includes(boardAnswerMarker(q.id)))
@@ -749,8 +752,7 @@ async function postAnswer(
               .where(eq(question.taskId, row.id))
           ).map((r) => r.id),
         ])
-        const from = rec.postingAt!.getTime() - CLOCK_SKEW_MS
-        const maybe = ours.find((c) => c.createdAt.getTime() >= from && !known.has(c.id))
+        const maybe = ours.find((c) => c.createdAt.getTime() >= from.getTime() && !known.has(c.id))
         if (maybe) found = { maybe: maybe.id }
       }
     } catch (error) {

@@ -6386,6 +6386,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "first_posting_at": {
+          "name": "first_posting_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "actor": {
           "name": "actor",
           "type": "text",

@@ -17,6 +17,7 @@ CREATE TABLE "request_answer" (
 	"question_id" integer NOT NULL,
 	"comment_id" text,
 	"posting_at" timestamp with time zone,
+	"first_posting_at" timestamp with time zone,
 	"actor" text NOT NULL,
 	"at" timestamp with time zone DEFAULT now() NOT NULL
 );
