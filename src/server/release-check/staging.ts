@@ -3,6 +3,12 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 
+import { z } from 'zod'
+
+import type { SetupReport } from '../../shared/panel'
+
+import { stagingCookie, type StagingAccess } from './session'
+
 /**
  * Before a round's first agent, staging is moved to the round's release and must serve the commit of its tag
  * (#1143). A staging that serves another build, or will not say which, makes every finding describe code the
@@ -23,6 +29,8 @@ export type PreflightDeps = {
   deploy?: (tag: string) => Promise<void>
   /** What staging's `/api/health` says it serves. */
   served: () => Promise<Served>
+  /** Staging's own Setup report, read once it serves the tag's commit; nothing skips the check. */
+  setup?: () => Promise<SetupRead>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
@@ -57,8 +65,76 @@ export async function stagingPreflight(
   const deadline = now() + (deps.deploy ? (deps.waitMs ?? HEALTH_WAIT_MS) : 0)
   for (;;) {
     const reason = servedReason(await deps.served(), round)
-    if (!reason || now() >= deadline) return reason
-    await sleep(2_000)
+    if (reason && now() < deadline) {
+      await sleep(2_000)
+      continue
+    }
+    if (reason || !deps.setup) return reason
+    return setupReason(await deps.setup())
+  }
+}
+
+/**
+ * What a journey needs of staging before an agent can use it (#1202): a GitHub App that lists the test
+ * repositories, a webhook secret so a labelled issue becomes a task, and a sandbox for the agents. Staging's own
+ * Setup page says whether each is there; a round on a staging without them finds only the missing configuration.
+ */
+export const PREREQUISITES = ['github', 'secret', 'sandbox'] as const
+
+export type SetupRead = { report: SetupReport } | { error: string }
+
+const SETUP_ITEM = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: z.enum(['ok', 'warn', 'missing']),
+  detail: z.string(),
+})
+const SETUP_REPORT = z.object({ ready: z.boolean(), items: z.array(SETUP_ITEM) })
+
+/** Why staging's Setup keeps a journey from starting, or nothing when every prerequisite is there. */
+export function setupReason(read: SetupRead): string | undefined {
+  if ('error' in read) return `staging's Setup could not be read: ${read.error}`
+  const missing = PREREQUISITES.flatMap((id) => {
+    const found = read.report.items.filter((i) => i.id === id)
+    if (found.length > 1) return [`${id}: reported ${found.length} times, so it cannot be told`]
+    const item = found.at(0)
+    if (!item) return [`${id}: not in the report`]
+    return item.status === 'missing' ? [`${item.label}: ${item.detail}`] : []
+  })
+  if (missing.length === 0) return undefined
+  return `staging is not set up for a journey: ${missing.join(' ')}`
+}
+
+/** One sign-in and one read of `/api/panel/setup`; Setup probes GitHub and the sandbox, so it gets longer. */
+export const SETUP_READ_MS = 30_000
+
+/**
+ * Reads staging's Setup report as its owner, bounded in time. An error names what the panel answered, never
+ * the token or the cookie.
+ */
+export async function readSetup(
+  access: StagingAccess,
+  fetcher: typeof fetch = fetch,
+  limitMs = SETUP_READ_MS,
+): Promise<SetupRead> {
+  let cookie: string
+  try {
+    cookie = await stagingCookie(access, fetcher)
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+  try {
+    const response = await fetcher(new URL('/api/panel/setup', access.url), {
+      headers: { cookie },
+      signal: AbortSignal.timeout(limitMs),
+    })
+    if (!response.ok) return { error: `/api/panel/setup answered ${response.status}` }
+    const parsed = SETUP_REPORT.safeParse(await response.json().catch(() => undefined))
+    if (!parsed.success)
+      return { error: '/api/panel/setup answered something that is not a report' }
+    return { report: parsed.data }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
   }
 }
 
