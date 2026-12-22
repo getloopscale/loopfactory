@@ -419,7 +419,7 @@ describe('using a docker sandbox', () => {
 
     expect(result).toEqual({ stdout: 'out', stderr: 'err', exitCode: 3, timedOut: false })
     const exec = calls.find((c) => c.args.includes('timeout'))!.args
-    expect(exec.slice(0, 5)).toEqual(['exec', '-u', 'node', '-w', '/engineering'])
+    expect(exec.slice(0, 5)).toEqual(['exec', '-u', 'node', '-w', '/work'])
     expect(exec.slice(-7)).toEqual(['timeout', '-k', '5', '90', 'sh', '-c', 'make test'])
     await sandbox.stop()
   })

@@ -39,7 +39,7 @@ const BROWSER_IMAGE = 'aifactory-sandbox-browser:5'
 const imageOf = (image: SandboxSpec['image']) => (image === 'browser' ? BROWSER_IMAGE : IMAGE)
 const PROXY_IMAGE = 'mitmproxy/mitmproxy:11'
 const CA_VOLUME = 'aifactory-mitm-ca'
-const WORKDIR = '/engineering'
+const WORKDIR = '/work'
 const USER = 'node'
 const CA_BUNDLE = `/home/${USER}/factory-ca-bundle.pem`
 const MITM_CA = '/home/mitmproxy/.mitmproxy'

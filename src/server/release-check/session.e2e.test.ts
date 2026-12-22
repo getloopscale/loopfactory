@@ -61,7 +61,7 @@ describe.skipIf(!staging)('a release check pass on the real staging', () => {
       ';(async () => {',
       `  const browser = await puppeteer.launch({ executablePath: '${BROWSER}', headless: true })`,
       '  const page = await browser.newPage()',
-      `  await page.goto('${url('/engineering')}', { waitUntil: 'domcontentloaded' })`,
+      `  await page.goto('${url('/work')}', { waitUntil: 'domcontentloaded' })`,
       // The login page asks for the access token; a signed-in panel shows its menu.
       `  await page.waitForSelector('a[href="/inbox"]', { timeout: 45000 })`,
       "  console.log('signed-in')",
@@ -86,7 +86,7 @@ describe.skipIf(!staging)('a release check pass on the real staging', () => {
 
   it('hands back the screenshot the browser saved of a staging page', async () => {
     const saved = await sh(
-      `${BROWSER} --headless --hide-scrollbars --window-size=1280,800 --screenshot=${SHOTS_DIR}/01-work.png ${url('/engineering')}`,
+      `${BROWSER} --headless --hide-scrollbars --window-size=1280,800 --screenshot=${SHOTS_DIR}/01-work.png ${url('/work')}`,
       120_000,
     )
     expect(saved.exitCode).toBe(0)
