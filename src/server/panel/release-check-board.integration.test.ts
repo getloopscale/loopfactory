@@ -6,6 +6,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { releaseCheckRound } from '../db/schema'
 import { endJourney, reportFinding, startRound } from '../release-check/apply'
+import { JOURNEYS as KNOWN } from '../release-check/journeys'
 
 import { releaseCheckBoard } from './release-check-board'
 
@@ -93,11 +94,7 @@ describe('the release check board', () => {
         state: 'planned',
         oracle: 'It runs again.',
         observed: null,
-        steps: [
-          'Open a delivered task in the panel.',
-          'Ask for changes with a note that names one concrete change.',
-          'Follow the task until it stops moving.',
-        ],
+        steps: [...KNOWN.find((j) => j.key === 'send-work-back')!.steps],
         evidence: [],
       },
     ])

@@ -19,4 +19,13 @@ describe('the journeys of a release check round', () => {
       JOURNEYS.filter((j) => inside.test([...j.steps, j.oracle].join(' '))).map((j) => j.key),
     ).toEqual([])
   })
+
+  it('send work back on a task it can make itself, never one already delivered', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'send-work-back')!
+    const [pick] = journey.steps
+    expect(pick).toMatch(/handed over/)
+    expect(pick).toMatch(/label it `factory`/)
+    expect(pick).not.toMatch(/delivered/i)
+    expect(journey.oracle).toMatch(/runs again with the note/)
+  })
 })
