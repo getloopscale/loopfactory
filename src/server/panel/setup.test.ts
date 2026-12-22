@@ -12,7 +12,7 @@ import {
   setupReport,
   type KeyCheck,
 } from './setup'
-import { openrouterCredit, openrouterKey, providerSaid } from './setup-probes'
+import { dockerAnswer, openrouterCredit, openrouterKey, providerSaid } from './setup-probes'
 
 const full = {
   GITHUB_APP_SLUG: 'my-app',
@@ -463,12 +463,81 @@ describe('the sandbox line', () => {
     expect(item.detail).toContain('start Docker')
   })
 
+  it('names why the Docker daemon does not answer, and still blocks (#1218)', async () => {
+    const item = await sandboxItem(
+      { FACTORY_SANDBOX: 'docker' },
+      { docker: async () => ({ down: 'permission denied on /var/run/docker.sock' }) },
+    )
+    expect(item.status).toBe('missing')
+    expect(item.detail).toContain('(permission denied on /var/run/docker.sock)')
+    expect(item.detail).toContain('start Docker')
+  })
+
   it('does not call Vercel credentials a ready sandbox when Docker is the one in use', async () => {
     const item = await sandboxItem(
       { FACTORY_SANDBOX: 'docker', VERCEL_TOKEN: 't', VERCEL_TEAM_ID: 't', VERCEL_PROJECT_ID: 'p' },
       { docker: async () => undefined },
     )
     expect(item.status).toBe('missing')
+  })
+})
+
+describe('what docker ps answered', () => {
+  it('counts the factory sandboxes when docker answers', () => {
+    expect(dockerAnswer(null, 'factory-sbx-1\nother\nfactory-sbx-2\n', '')).toEqual({ running: 2 })
+    expect(dockerAnswer(null, '', '')).toEqual({ running: 0 })
+  })
+
+  const fail = (message: string, extra: object = {}) => Object.assign(new Error(message), extra)
+
+  it('says why when it does not, in words of its own', () => {
+    expect(dockerAnswer(fail('spawn docker ENOENT', { code: 'ENOENT' }), '', '')).toEqual({
+      down: "the docker command is not on the server's PATH",
+    })
+    expect(dockerAnswer(fail('timed out', { killed: true }), '', '')).toEqual({
+      down: 'no answer within 4 s',
+    })
+    expect(
+      dockerAnswer(
+        fail('Command failed', { code: 1 }),
+        '',
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n',
+      ),
+    ).toEqual({ down: "the factory's service user may not open the Docker socket" })
+    expect(
+      dockerAnswer(
+        fail('Command failed', { code: 1 }),
+        '',
+        'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n',
+      ),
+    ).toEqual({
+      down: 'the Docker daemon is not running, or its socket is not where the client looks',
+    })
+    expect(dockerAnswer(fail('Command failed', { code: 1 }), '', '')).toEqual({
+      down: 'docker ps failed',
+    })
+  })
+
+  it('never repeats what docker printed, which can hold a credential (#1218)', () => {
+    const secret = 'tcp://admin:hunter2@docker.internal:2376'
+    const answers = [
+      dockerAnswer(fail('Command failed', { code: 1 }), '', `error during connect: ${secret}`),
+      dockerAnswer(fail(`Command failed: docker ps -H ${secret}`, { code: 1 }), '', ''),
+      dockerAnswer(
+        fail(`Command failed: ${secret}`, { code: 1 }),
+        '',
+        `permission denied while trying to connect to the Docker daemon socket at ${secret}`,
+      ),
+      dockerAnswer(
+        fail(`Command failed: ${secret}`, { code: 1 }),
+        '',
+        `Cannot connect to the Docker daemon at ${secret}. Is the docker daemon running?`,
+      ),
+    ]
+    for (const answer of answers) {
+      expect(JSON.stringify(answer)).not.toContain('hunter2')
+      expect(JSON.stringify(answer)).not.toContain('docker.internal')
+    }
   })
 })
 

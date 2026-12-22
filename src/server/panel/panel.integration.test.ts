@@ -21,6 +21,7 @@ import {
   watch,
   releaseWait,
   repository,
+  selfDeployAttempt,
   TASK_STAGES,
 } from '../db/schema'
 import { COLUMNS } from '../../shared/panel'
@@ -2393,6 +2394,64 @@ describe('health', () => {
     const { cost } = await health(getDb(), NOW)
     expect(cost.tasks).toBe(2)
     expect(cost.avgPerTaskUsd).toBeCloseTo(0.2)
+  })
+
+  it('lists the production deploys and the releases not deployed, newest first (#1188)', async () => {
+    await getPool().query('truncate table self_deploy_attempt restart identity')
+    const before = 'a'.repeat(40)
+    await getDb()
+      .insert(selfDeployAttempt)
+      .values([
+        {
+          tag: 'v0.30.0',
+          mode: 'auto',
+          outcome: 'blocked',
+          reason: 'the release check round of v0.30.0 ended found, not passed',
+          commitBefore: before,
+          commitTarget: 'c'.repeat(40),
+          createdAt: hoursAgo(5),
+          endedAt: hoursAgo(5),
+        },
+        {
+          tag: 'v0.31.0',
+          mode: 'auto',
+          outcome: 'rolled_back',
+          reason: 'production serves commit aaaaaaaaaaaa; production is back at aaaaaaaaaaaa',
+          commitBefore: before,
+          commitTarget: 'b'.repeat(40),
+          commitAfter: before,
+          migrated: false,
+          createdAt: hoursAgo(2),
+          endedAt: hoursAgo(1),
+        },
+      ])
+    const { selfDeploys } = await health(getDb(), NOW)
+    expect(selfDeploys).toEqual([
+      {
+        id: 2,
+        tag: 'v0.31.0',
+        mode: 'auto',
+        outcome: 'rolled_back',
+        reason: 'production serves commit aaaaaaaaaaaa; production is back at aaaaaaaaaaaa',
+        commitBefore: before,
+        commitTarget: 'b'.repeat(40),
+        commitAfter: before,
+        at: hoursAgo(2).toISOString(),
+        endedAt: hoursAgo(1).toISOString(),
+      },
+      {
+        id: 1,
+        tag: 'v0.30.0',
+        mode: 'auto',
+        outcome: 'blocked',
+        reason: 'the release check round of v0.30.0 ended found, not passed',
+        commitBefore: before,
+        commitTarget: 'c'.repeat(40),
+        commitAfter: null,
+        at: hoursAgo(5).toISOString(),
+        endedAt: hoursAgo(5).toISOString(),
+      },
+    ])
   })
 
   it('is all zeros, not an error, when nothing has run', async () => {

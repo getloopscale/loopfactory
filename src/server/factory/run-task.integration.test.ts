@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8664,6 +8665,62 @@ describe('runTask agent time', () => {
       .orderBy(stageEvent.id)
     const renewed = events.find((e) => (e.detail as { renewed?: boolean } | null)?.renewed)
     expect(renewed).toMatchObject({ stage: 'sandbox', detail: { provider: 'fake', renewed: true } })
+  })
+
+  it('records a restored sandbox the provider no longer finds at its first command as a failure that retries (#1213)', async () => {
+    const id = await seedTask()
+    const start = Date.now()
+    const sandbox = new FakeSandbox(changed())
+    Object.assign(sandbox, { maxSessionMs: 60 * MIN })
+    // What e2b throws for a command to a sandbox its proxy no longer knows.
+    const gone = new FakeBackend(() => {
+      throw new SandboxNotRunningError(
+        "[unavailable] The sandbox was not found: The sandbox was killed or reached its timeout. You can modify the sandbox timeout by passing 'timeoutMs' when starting the sandbox or calling '.setTimeout' on the sandbox with the desired timeout.",
+      )
+    })
+    const restore = sandbox.restore.bind(sandbox)
+    sandbox.restore = async (snapshotId, spec) => ({
+      ...(await restore(snapshotId, spec)),
+      backend: gone,
+    })
+    const builder = resumableBuilder()
+    const first = builder.run
+    builder.run = async (backend, input) => {
+      vi.spyOn(Date, 'now').mockReturnValue(start + 36 * MIN)
+      return first(backend, input)
+    }
+    const resume = builder.resume!
+    builder.resume = async (backend, sessionId, input) => {
+      // A harness's first step in the sandbox is a command.
+      await backend.execute('claude --resume')
+      return resume(backend, sessionId, input)
+    }
+    const reviewer = reviewerSaying(verdictJson('changes', [finding], 'max=0 slips through'))
+
+    const result = await runTask(
+      deps(sandbox, {
+        harness: builder,
+        reviewer,
+        timeouts: { sandboxMs: 90 * MIN, agentMs: 45 * MIN },
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'failed', stage: 'build' })
+    expect(sandbox.restored).toEqual(['snap-1'])
+    expect(gone.commands).toEqual(['claude --resume'])
+    const events = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(stageEvent.id)
+    const at = events.findIndex((e) => (e.detail as { renewed?: boolean } | null)?.renewed)
+    expect(at).toBeGreaterThan(-1)
+    expect(events.slice(at).map((e) => e.stage)).toEqual(['sandbox', 'build', 'failed'])
+    const failed = events.at(-1)!
+    expect(failed.detail).toMatchObject({ failedAt: 'build' })
+    expect((failed.detail as { error: string }).error).toContain('The sandbox was not found')
+    expect(retryableFailure(failed.detail as Record<string, unknown>)).toBe('environment')
   })
 })
 

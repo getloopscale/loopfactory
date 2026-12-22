@@ -971,6 +971,7 @@ const report = (over: Partial<HealthReport> = {}): HealthReport => ({
   },
   findings: [],
   assistProviders: [],
+  selfDeploys: [],
   ...over,
 })
 
@@ -1407,6 +1408,56 @@ describe('health', () => {
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('this question has nothing to resume'),
     )
+  })
+
+  it('lists the production deploys and the releases not deployed, with their commits and why (#1188)', async () => {
+    const before = 'a'.repeat(40)
+    const target = 'b'.repeat(40)
+    serve({
+      'GET /api/panel/health': report({
+        selfDeploys: [
+          {
+            id: 2,
+            tag: 'v0.31.0',
+            mode: 'auto',
+            outcome: 'rolled_back',
+            reason: 'production serves commit cccccccccccc; production is back at aaaaaaaaaaaa',
+            commitBefore: before,
+            commitTarget: target,
+            commitAfter: before,
+            at: '2026-12-22T10:00:00Z',
+            endedAt: '2026-12-22T10:20:00Z',
+          },
+          {
+            id: 1,
+            tag: 'v0.30.0',
+            mode: 'trial',
+            outcome: 'blocked',
+            reason: 'the release check round of v0.30.0 ended found, not passed',
+            commitBefore: before,
+            commitTarget: 'd'.repeat(40),
+            commitAfter: null,
+            at: '2026-12-21T10:00:00Z',
+            endedAt: '2026-12-21T10:00:00Z',
+          },
+        ],
+      }),
+    })
+    render(
+      <MemoryRouter>
+        <HealthPage />
+      </MemoryRouter>,
+    )
+    const d = en.health.selfDeploy
+    await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
+    expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
+    expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
+    expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()
+    expect(
+      screen.getByText('the release check round of v0.30.0 ended found, not passed'),
+    ).toBeDefined()
+    expect(screen.getByText(new RegExp(d.commits('aaaaaaaaaaaa', 'bbbbbbbbbbbb')))).toBeDefined()
+    expect(screen.getByText(new RegExp(d.after('aaaaaaaaaaaa')))).toBeDefined()
   })
 
   it('reports a provider that refuses the assistants for credit once, and nothing once it answers again', async () => {

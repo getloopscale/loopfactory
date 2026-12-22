@@ -25,7 +25,7 @@ import {
   templateTagExists,
   UPLOAD_BATCH,
 } from './e2b-sandbox'
-import { THIS_PROCESS } from './sandbox-lease'
+import { THIS_PROCESS, withLease } from './sandbox-lease'
 
 const spec = (egress: { domain: string; headers?: Record<string, string> }[]) => ({
   egress,
@@ -546,6 +546,15 @@ describe('a sandbox restored from a snapshot', () => {
     const sandbox = await provider.restore!('snap-old', { egress: [], timeoutMs: 60_000 })
     return { provider, sandbox, deleted, fake }
   }
+
+  it('keeps that snapshot while it runs when a renewal asks for its deletion (#1213)', async () => {
+    const { provider, sandbox, deleted } = await restored()
+    // The provider the factory holds is wrapped by its lease, as `sandboxProviderFromEnv` makes it.
+    await withLease(provider, async () => {}).deleteSnapshot!('snap-old')
+    expect(deleted).not.toHaveBeenCalled()
+    await sandbox.stop()
+    expect(deleted).toHaveBeenCalledWith('snap-old', { apiKey: 'k' })
+  })
 
   it('frees that snapshot when it stops', async () => {
     const { sandbox, deleted, fake } = await restored()
