@@ -18,8 +18,10 @@ export default defineJob('review-pull-request', {
       const env = await effectiveEnv(getDb())
       const run = factoryDeps(env)
       const pick = (labels: string[]) => {
-        const chosen = typeof run.reviewer === 'function' ? run.reviewer(labels) : run.reviewer
-        return chosen ?? (typeof run.harness === 'function' ? run.harness(labels) : run.harness)
+        const builder = typeof run.harness === 'function' ? run.harness(labels) : run.harness
+        const chosen =
+          typeof run.reviewer === 'function' ? run.reviewer(labels, builder.name) : run.reviewer
+        return chosen ?? builder
       }
       const outcome = await reviewExternalPull(
         {

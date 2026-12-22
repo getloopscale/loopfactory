@@ -22,14 +22,14 @@ describe('which agent a role uses', () => {
     })
   })
 
-  it('plans with codex by default when codex can start, and builds and reviews with claude-code', () => {
+  it('plans and reviews with codex by default when codex can start, and builds with claude-code', () => {
     expect(effectiveOf({}, () => true)).toEqual({
       builder: 'claude-code',
       planner: 'codex',
-      reviewer: 'claude-code',
+      reviewer: 'codex',
       merger: 'claude-code',
       security: 'claude-code',
-      lens: 'claude-code',
+      lens: 'codex',
     })
   })
 

@@ -48,7 +48,7 @@ export type RunTaskDeps = {
    * The independent reviewer. A function may return nothing, and the builder then reviews its own
    * work in a fresh session, which is weaker: set a different agent for a real second opinion.
    */
-  reviewer?: CodingHarness | ((labels: string[]) => CodingHarness | undefined)
+  reviewer?: CodingHarness | ((labels: string[], builder: string) => CodingHarness | undefined)
   /**
    * The security reviewer of approved work, at the highest effort its engine offers (`securityOptions`). When this
    * is set the review runs before every merge, and a function that returns nothing means the agent cannot start:

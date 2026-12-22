@@ -6,7 +6,14 @@ import { describeSize, type ChangeSize } from './change-size'
 import { renderRisk } from './risk'
 import type { EgressRule } from './sandbox'
 import type { CheckResult } from './evidence'
-import { MAX_ATTEMPTS, renderFindings, type Finding, type ReviewVerdict } from './review'
+import {
+  MAX_ATTEMPTS,
+  renderFindings,
+  renderTests,
+  type Finding,
+  type ReviewVerdict,
+  type TestRun,
+} from './review'
 import type { RunResult } from './run-types'
 import { quotaResumesAt } from './quota-reset'
 import type { GithubStep } from './credential-renewal'
@@ -311,6 +318,44 @@ export function handoffComment(input: {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
+/**
+ * How a review is named. "Independent" only when another agent than the builder's reviewed it (#1179); the
+ * builder's own agent in a fresh session is named as such, since it shares the builder's blind spots.
+ */
+export function reviewLabel(reviewer: string, builder?: string): string {
+  if (builder === undefined || builder === reviewer) {
+    return `Review by ${reviewer}${builder === undefined ? '' : ", the builder's own agent in a fresh session"}`
+  }
+  return `Independent review by ${reviewer} (the builder was ${builder})`
+}
+
+/** The tests the reviewer ran, or a line saying it listed none, so an approval without them shows. */
+export function testsSection(tests: TestRun[] | undefined): string[] {
+  if (tests === undefined || tests.length === 0) return ['', 'The reviewer listed no test it ran.']
+  return ['', 'Tests the reviewer ran:', '', renderTests(tests)]
+}
+
+/**
+ * The review as it is recorded on the pull request in GitHub (#1180): who reviewed, the verdict, the tests it ran
+ * and what it found. It is posted as a review on the reviewed commit, so it shows in the pull request's reviews
+ * and not only in its description.
+ */
+export function reviewRecord(input: {
+  reviewer: string
+  builder?: string
+  attempt: number
+  outcome: ReviewVerdict
+}): string {
+  const { outcome } = input
+  return [
+    `${reviewLabel(input.reviewer, input.builder)}, attempt ${input.attempt}: ${outcome.verdict}. ${outcome.summary}`,
+    ...testsSection(outcome.tests),
+    ...(outcome.findings.length > 0 ? ['', renderFindings(outcome.findings)] : []),
+    '',
+    FACTORY_SIGNATURE,
+  ].join('\n')
+}
+
 export function pullRequestBody(input: {
   issueNumber: number
   /** How the body names the item when it is not a GitHub issue: a link to the tracker. */
@@ -318,7 +363,7 @@ export function pullRequestBody(input: {
   sha: string
   rows: StoredCheck[]
   agentSummary: string
-  review: { reviewer: string; attempt: number; outcome: ReviewVerdict }
+  review: { reviewer: string; attempt: number; outcome: ReviewVerdict; builder?: string }
   handoff?: string
   /** The plan the builder wrote before it changed anything, as markdown. */
   plan?: string
@@ -359,7 +404,8 @@ export function pullRequestBody(input: {
       : []),
     ...(input.change ? [`Size of the change: ${describeSize(input.change)}.`, ''] : []),
     ...(input.risk ? [renderRisk(input.risk), ''] : []),
-    `Independent review by ${review.reviewer}, attempt ${review.attempt}: ${review.outcome.verdict}. ${review.outcome.summary}`,
+    `${reviewLabel(review.reviewer, review.builder)}, attempt ${review.attempt}: ${review.outcome.verdict}. ${review.outcome.summary}`,
+    ...testsSection(review.outcome.tests),
     ...(remaining.length > 0 ? ['', renderFindings(remaining)] : []),
     ...(input.lensNotes && input.lensNotes.length > 0
       ? [
@@ -390,6 +436,8 @@ export function resolvedComment(input: {
   sha: string
   claim: string
   reviewer: string
+  /** The builder's agent, so the comment says whether the review was by another one. */
+  builder?: string
   review: string
   rows: StoredCheck[]
   repository?: string
@@ -401,7 +449,7 @@ export function resolvedComment(input: {
     '',
     checkSummary(input.rows),
     '',
-    `Independent review by ${input.reviewer}: ${input.review}`,
+    `${reviewLabel(input.reviewer, input.builder)}: ${input.review}`,
     '',
     '<details><summary>What the agent found</summary>',
     '',

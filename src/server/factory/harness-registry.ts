@@ -19,6 +19,12 @@ export const DEFAULT_HARNESS = 'claude-code'
  */
 export const DEFAULT_PLANNER = 'codex'
 
+/**
+ * The agents the factory prefers as reviewer when the owner chose none, in order. A review by another family of
+ * models than the builder's is a second opinion; the same agent in a fresh session shares the builder's blind spots.
+ */
+export const REVIEWER_PREFERENCE: readonly string[] = ['codex', 'claude-code']
+
 /** Whether an agent of the registry could start now: its credential is there. */
 export function canStart(registry: HarnessRegistry, name: string): boolean {
   const build = registry[name]
@@ -35,6 +41,14 @@ export function canStart(registry: HarnessRegistry, name: string): boolean {
 /** The agent that plans when nothing chose one: the default planner when it can start, else the builder. */
 export function defaultPlannerName(builder: string, ready: (name: string) => boolean): string {
   return ready(DEFAULT_PLANNER) ? DEFAULT_PLANNER : builder
+}
+
+/**
+ * The agent that reviews when the owner chose none: the first of `REVIEWER_PREFERENCE` that is not the builder and
+ * can start, else the builder itself, in a fresh session.
+ */
+export function defaultReviewerName(builder: string, ready: (name: string) => boolean): string {
+  return REVIEWER_PREFERENCE.find((name) => name !== builder && ready(name)) ?? builder
 }
 
 export function harnessRegistry(env: NodeJS.ProcessEnv = process.env): HarnessRegistry {
@@ -92,4 +106,25 @@ export function plannerFor(
   if (!labelled && fallback === choice.builder) return undefined
   const planner = pickHarness(registry, fallback, choice.labels, 'planner', choice.optionsFor)
   return planner.name === choice.builder ? undefined : planner
+}
+
+/**
+ * The agent that reviews a task: a `reviewer:<name>` label, else the one the owner configured, else
+ * `defaultReviewerName`. Nothing when that is the builder's own agent and nobody asked for it, so the run reviews
+ * with the builder's agent in a fresh session. A configured or labelled agent that is unknown is refused.
+ */
+export function reviewerFor(
+  registry: HarnessRegistry,
+  choice: {
+    configured?: string
+    builder: string
+    labels: string[]
+    ready: (name: string) => boolean
+    optionsFor?: (engine: string) => HarnessOptions | undefined
+  },
+): CodingHarness | undefined {
+  const labelled = choice.labels.some((l) => /^reviewer:/i.test(l))
+  const fallback = choice.configured || defaultReviewerName(choice.builder, choice.ready)
+  if (!labelled && !choice.configured && fallback === choice.builder) return undefined
+  return pickHarness(registry, fallback, choice.labels, 'reviewer', choice.optionsFor)
 }

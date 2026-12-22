@@ -76,7 +76,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   const config = await loadRepoConfig(getDb(), repository)
   const labels = labelsWithRepoChoice(issueLabels, config)
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
-  const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels) : deps.reviewer
+  const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
   const security = deps.security ? (deps.security(labels) ?? null) : undefined
