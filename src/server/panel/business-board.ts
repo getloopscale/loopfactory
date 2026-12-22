@@ -781,7 +781,13 @@ async function openRequest(
   }
   await deps.db
     .update(businessRequest)
-    .set({ issueNumber: created.number, url: created.url, openedAt: nowOf(deps) })
+    // A retry may have found this issue on GitHub first: the time it was recorded stays, so a review that counted from
+    // it is never moved.
+    .set({
+      issueNumber: created.number,
+      url: created.url,
+      openedAt: sql`coalesce(${businessRequest.openedAt}, ${nowOf(deps)})`,
+    })
     .where(eq(businessRequest.id, claim.id))
   return { created: { repository: values.repository, ...created }, fresh: true }
 }
@@ -1191,6 +1197,17 @@ export async function askForChanges(
       waitMs: FOLLOW_UP_WAIT_MS,
     },
   )
+  if (!filed.fresh) {
+    // An issue another call opened, or one GitHub opened for a claim whose answer was lost, is the answer only while it
+    // is open: one that closed since is a follow-up like the others, and this ask files the next.
+    const { token } = await deps.github.installationToken(filed.created.repository)
+    const state = await deps.readIssueState(filed.created.repository, filed.created.number, token)
+    if (state === undefined)
+      throw new ActionRefused(
+        `GitHub did not say whether the follow-up #${filed.created.number} is still open: try again later`,
+      )
+    if (state === 'closed') return askForChanges(deps, subject, taskId, note)
+  }
   return { taskId, followUp: filed.created, existing: !filed.fresh }
 }
 

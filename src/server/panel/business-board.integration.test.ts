@@ -101,6 +101,10 @@ function github(start: string[] = []) {
     now: undefined as Date | undefined,
     /** Set, an issue waits for it before GitHub opens it. */
     createGate: undefined as Promise<void> | undefined,
+    /** Set, GitHub's answer for an issue it opened waits for it. */
+    answerGate: undefined as Promise<void> | undefined,
+    /** Called when GitHub opened an issue, before its answer. */
+    onOpened: undefined as (() => void) | undefined,
     /** Called when GitHub is asked for an issue, before it opens it. */
     onCreate: undefined as (() => void) | undefined,
     /** What GitHub says of each issue's state; an issue it was not told of is open. */
@@ -133,6 +137,8 @@ function github(start: string[] = []) {
           authorId: APP,
           createdAt: new Date(),
         })
+        world.onOpened?.()
+        await world.answerGate
         if (world.create === 'lose_answer') throw new Error('socket hang up')
         return { number, url: `https://github.com/${repo}/issues/${number}` }
       },
@@ -1059,5 +1065,63 @@ describe('reviewing a live request (#1194)', () => {
       await getDb().select().from(businessRequest).where(eq(businessRequest.followUpOf, taskId)),
     ).toEqual([])
     expect(await getDb().select().from(requestReview)).toEqual([])
+  })
+
+  it('keeps when a follow-up was first recorded when GitHub’s late answer arrives after a retry found it', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    let answer!: () => void
+    world.answerGate = new Promise((done) => (answer = done))
+    let opened!: () => void
+    const madeOnGithub = new Promise<void>((done) => (opened = done))
+    world.onOpened = opened
+    const first = askForChanges(deps, ALICE, taskId, 'one')
+    await madeOnGithub
+    // A retry finds the issue on GitHub while the first answer is still on its way.
+    expect(await askForChanges(deps, PM, taskId, 'two')).toMatchObject({
+      existing: true,
+      followUp: { number: 101 },
+    })
+    const [found] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(found.openedAt).not.toBeNull()
+    await acceptRequest(deps, ALICE, taskId)
+    answer()
+    expect(await first).toMatchObject({ followUp: { number: 101 } })
+    const [after] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(after.openedAt).toEqual(found.openedAt)
+    const [accepted] = await getDb()
+      .select()
+      .from(requestReview)
+      .where(eq(requestReview.outcome, 'accepted'))
+    expect(after.openedAt!.getTime()).toBeLessThanOrEqual(accepted.at.getTime())
+  })
+
+  it('files the next follow-up when the one GitHub opened for a lost answer closed since', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'lose_answer'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    world.states[101] = 'closed'
+    expect(await askForChanges(deps, ALICE, taskId, 'two')).toMatchObject({
+      existing: false,
+      followUp: { number: 102 },
+    })
+    expect(world.issues).toHaveLength(3)
+    expect(world.issues[2].body).toContain('two')
+    // GitHub does not say: nothing is reported open, nothing is filed.
+    world.create = 'lose_answer'
+    world.states[102] = 'closed'
+    await expect(askForChanges(deps, ALICE, taskId, 'three')).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    world.states[103] = undefined
+    await expect(askForChanges(deps, ALICE, taskId, 'four')).rejects.toThrow('did not say')
+    expect(world.issues).toHaveLength(4)
   })
 })
