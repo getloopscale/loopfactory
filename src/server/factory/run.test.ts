@@ -17,7 +17,6 @@ import {
   githubEgress,
   withoutGithubCredential,
 } from './credential-renewal'
-import { errorMessage } from './error-message'
 import { FakeBackend, FakeSandbox } from './fake-sandbox'
 import { codexHarness } from './harness-codex'
 import { LocalBackend } from '../../test/local-backend'
@@ -1251,11 +1250,12 @@ describe('a conflict whose merge agent starts in a renewed session (#1213)', () 
     expect(renewed.commands.some((c) => c.includes('rev-list --parents'))).toBe(true)
   })
 
-  it('fails as an environment failure that retries when the restored sandbox is gone at its first command', async () => {
+  // How the run records it, and that it retries, is in run-task.integration.test.ts, through `fail`.
+  it("passes the provider's words on when the restored sandbox is gone at its first command", async () => {
     const { resolve, given, renewed } = conflicted(true)
-    const error = await resolve().catch((e: unknown) => e)
+    await expect(resolve()).rejects.toThrow(GONE)
     expect(given).toEqual([renewed])
-    expect(retryableFailure({ error: errorMessage(error) })).toBe('environment')
+    expect(renewed.commands).toEqual(['claude --print'])
   })
 })
 
