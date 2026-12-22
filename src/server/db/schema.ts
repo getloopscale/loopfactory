@@ -1801,8 +1801,13 @@ export const requestReview = pgTable(
     actor: text('actor').notNull(),
     /** The versions the task was live in when it was reviewed. */
     versions: jsonb('versions').$type<string[]>().notNull(),
-    /** The follow-up request of a `changes_requested`. */
-    followUpRequestId: integer('follow_up_request_id').references(() => businessRequest.id),
+    /**
+     * The follow-up request of a `changes_requested`, written in the same transaction as its claim, so the action keeps
+     * who asked and when whatever becomes of GitHub's answer. A claim given back takes its review with it.
+     */
+    followUpRequestId: integer('follow_up_request_id').references(() => businessRequest.id, {
+      onDelete: 'cascade',
+    }),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

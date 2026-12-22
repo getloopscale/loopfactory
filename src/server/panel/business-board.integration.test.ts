@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, isNull } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -99,6 +99,10 @@ function github(start: string[] = []) {
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
+    /** Set, an issue waits for it before GitHub opens it. */
+    createGate: undefined as Promise<void> | undefined,
+    /** Called when GitHub is asked for an issue, before it opens it. */
+    onCreate: undefined as (() => void) | undefined,
     /** What GitHub says of each issue's state; an issue it was not told of is open. */
     states: {} as Record<number, 'open' | 'closed' | undefined>,
   }
@@ -117,6 +121,8 @@ function github(start: string[] = []) {
       async createIssue(repo, _t, issue) {
         if (world.create === 'refuse') throw new Error('GitHub answered 422 creating an issue')
         if (world.create === 'drop') throw new Error('fetch failed')
+        world.onCreate?.()
+        await world.createGate
         const number = 100 + world.issues.length
         world.issues.push({
           repo,
@@ -866,7 +872,7 @@ describe('reviewing a live request (#1194)', () => {
     const cards = await cardsOf(ALICE)
     expect(cards.find((c) => c.taskId === taskId)).toMatchObject({
       review: 'changes_requested',
-      followUp: { issueNumber: 101, url: 'https://github.com/paulo/app/issues/101' },
+      followUp: { issueNumber: 101, url: 'https://github.com/Paulo/App/issues/101' },
     })
     expect(cards.find((c) => c.issueNumber === 101)).toMatchObject({
       column: 'queued',
@@ -891,21 +897,122 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toHaveLength(2)
   })
 
-  it('files one follow-up for two asks at once, and for one whose answer GitHub lost', async () => {
+  it('answers two asks at once with the one follow-up the first opened', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)
-    await Promise.allSettled([
-      askForChanges(deps, ALICE, taskId, 'one'),
-      askForChanges(deps, PM, taskId, 'two'),
+    let open!: () => void
+    world.createGate = new Promise((done) => (open = done))
+    let asked!: () => void
+    const askedGithub = new Promise<void>((done) => (asked = done))
+    world.onCreate = asked
+    const first = askForChanges(deps, ALICE, taskId, 'one')
+    // The second asks while GitHub is opening the first one's issue.
+    await askedGithub
+    const second = askForChanges(deps, PM, taskId, 'two')
+    await new Promise((done) => setTimeout(done, 300))
+    open()
+    const answers = await Promise.all([first, second])
+    expect(answers.map((a) => [a.followUp.number, a.existing])).toEqual([
+      [101, false],
+      [101, true],
     ])
     expect(world.issues).toHaveLength(2)
+    // One review, of whoever asked first.
+    expect(await getDb().select().from(requestReview)).toMatchObject([
+      { outcome: 'changes_requested', actor: 'person:1' },
+    ])
+  })
+
+  it('answers with an older follow-up opened again, never a new one', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await askForChanges(deps, ALICE, taskId, 'one')
     world.states[101] = 'closed'
-    world.create = 'lose_answer'
-    await expect(askForChanges(deps, ALICE, taskId, 'three')).rejects.toThrow('socket hang up')
-    world.create = 'ok'
-    expect(await askForChanges(deps, ALICE, taskId, 'three')).toMatchObject({
+    expect(await askForChanges(deps, ALICE, taskId, 'two')).toMatchObject({
       followUp: { number: 102 },
     })
+    world.states[102] = 'closed'
+    world.states[101] = 'open'
+    expect(await askForChanges(deps, ALICE, taskId, 'three')).toEqual({
+      taskId,
+      existing: true,
+      followUp: {
+        repository: 'Paulo/App',
+        number: 101,
+        url: 'https://github.com/Paulo/App/issues/101',
+      },
+    })
     expect(world.issues).toHaveLength(3)
+  })
+
+  it('keeps who asked, when, through a lost answer found again, by a retry or by the board', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    const before = new Date()
+    world.create = 'lose_answer'
+    await expect(askForChanges(deps, PM, taskId, 'one')).rejects.toThrow('socket hang up')
+    // Recorded with the claim: the PM's action, at its time, before GitHub's answer.
+    const [recorded] = await getDb().select().from(requestReview)
+    expect(recorded).toMatchObject({
+      actor: 'person:7',
+      outcome: 'changes_requested',
+      versions: ['v1.2.0'],
+    })
+    expect(recorded.at.getTime()).toBeGreaterThanOrEqual(before.getTime())
+    world.create = 'ok'
+    // The retry finds the issue GitHub opened: not a new one, and the review stays the PM's.
+    expect(await askForChanges(deps, ALICE, taskId, 'again')).toMatchObject({
+      existing: true,
+      followUp: { number: 101 },
+    })
+    expect(world.issues).toHaveLength(2)
+    expect(await getDb().select().from(requestReview)).toEqual([recorded])
+
+    // The same through the board's "check again", which the requester sees on the follow-up's card.
+    world.states[101] = 'closed'
+    world.create = 'lose_answer'
+    await expect(askForChanges(deps, PM, taskId, 'two')).rejects.toThrow('socket hang up')
+    const claim = (await cardsOf(ALICE)).find((c) => c.issueNumber === null)
+    expect(claim).toMatchObject({ mine: true })
+    world.create = 'ok'
+    later(world)
+    const pending = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(isNull(businessRequest.issueNumber))
+    expect(await settleRequest(deps, ALICE, pending[0].submissionId)).toMatchObject({
+      created: { number: 102 },
+    })
+    expect(world.issues).toHaveLength(3)
+    expect(
+      (await getDb().select().from(requestReview)).map((r) => [r.actor, r.followUpRequestId]),
+    ).toEqual([
+      ['person:7', recorded.followUpRequestId],
+      ['person:7', pending[0].id],
+    ])
+  })
+
+  it('leaves no review of a follow-up GitHub refused', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'refuse'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('422')
+    expect(await getDb().select().from(requestReview)).toEqual([])
+    expect((await cardsOf(ALICE)).find((c) => c.taskId === taskId)).toMatchObject({
+      review: 'awaiting',
+      followUp: null,
+    })
+  })
+
+  it('files no follow-up in a repository that is no longer enabled', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await getDb().update(repository).set({ enabled: false })
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('not enabled')
+    expect(world.issues).toHaveLength(1)
+    expect(
+      await getDb().select().from(businessRequest).where(eq(businessRequest.followUpOf, taskId)),
+    ).toEqual([])
+    expect(await getDb().select().from(requestReview)).toEqual([])
   })
 })

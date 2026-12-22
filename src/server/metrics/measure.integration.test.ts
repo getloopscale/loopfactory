@@ -595,7 +595,7 @@ describe('requests accepted (#1194)', () => {
       .insert(requestReview)
       .values({ taskId, outcome, actor: 'person:1', versions: ['v1.0.0'], at })
 
-  it('reads what each requester made of a live request, and counts seven days of silence as not accepted', async () => {
+  it('reads what each requester made of a live card, and counts seven days of silence as not accepted', async () => {
     await reviewed(await live(5), 'accepted', dayAt(6, 0))
     await reviewed(await live(5), 'changes_requested', dayAt(6, 10))
     // Nobody answered: not accepted at the end of its seven days, and an acceptance after them changes nothing.
@@ -604,7 +604,7 @@ describe('requests accepted (#1194)', () => {
     await live(4)
     // Still inside its wait: nothing yet.
     await live(17)
-    // Neither asked for nor reviewed on the board: not a request.
+    // Neither asked for nor reviewed on the board (an issue labelled on GitHub): still a live card, still counted.
     await live(3, false)
 
     await measure({ db: getDb(), now: () => NOW })
@@ -612,7 +612,7 @@ describe('requests accepted (#1194)', () => {
     expect(await point(6)).toMatchObject({ value: 0.5, samples: 2 })
     expect(await point(9)).toMatchObject({ value: 0, samples: 1 })
     expect(await point(11)).toMatchObject({ value: 0, samples: 1 })
-    expect(await point(10)).toBeUndefined()
+    expect(await point(10)).toMatchObject({ value: 0, samples: 1 })
     expect(await point(17)).toBeUndefined()
     expect(await point(3)).toBeUndefined()
   })

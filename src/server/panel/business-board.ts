@@ -629,7 +629,7 @@ export async function createRequest(
   const me = personOf(subject)
   const row = await enabledRepository(deps, input.repository)
   const title = input.title.trim()
-  return openRequest(
+  const opened = await openRequest(
     deps,
     {
       submissionId: input.submissionId,
@@ -644,21 +644,36 @@ export async function createRequest(
       body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
       labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
     },
-    (existing) => {
-      if (existing.personId !== me) throw new ActionRefused('this submission is not yours')
-      // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
-      // record an issue it did not open, so it is refused.
-      if (existing.digest !== requestDigest({ ...input, repository: row.fullName }))
-        throw new ActionRefused(
-          'this form was already sent with other words or another repository: send it as a new request',
-        )
+    {
+      retry: (existing) => {
+        if (existing.personId !== me) throw new ActionRefused('this submission is not yours')
+        // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
+        // record an issue it did not open, so it is refused.
+        if (existing.digest !== requestDigest({ ...input, repository: row.fullName }))
+          throw new ActionRefused(
+            'this form was already sent with other words or another repository: send it as a new request',
+          )
+      },
     },
   )
+  return opened.created
+}
+
+/** How often a caller that waits for another's claim reads it again. */
+const CLAIM_POLL_MS = 250
+
+type OpenOptions = {
+  /** Refuses a claim of the same submission that may not be taken again (another person's, or one that asks something else). */
+  retry: (existing: RequestRow) => void
+  /** Written in the same transaction as a new claim, and deleted with it when the claim is given back. */
+  onClaim?: (tx: Database, claimId: number) => Promise<void>
+  /** How long a caller that finds the claim being opened by another waits for its issue before it is refused. */
+  waitMs?: number
 }
 
 /**
- * The claim-then-open steps of `createRequest`, for a new request and a follow-up alike. `retry` refuses a claim of
- * the same submission that may not be taken again (another person's, or one that asks something else).
+ * The claim-then-open steps of `createRequest`, for a new request and a follow-up alike. `fresh` is true only when this
+ * call made the issue; an issue another call made, or one found again on GitHub, is not.
  */
 async function openRequest(
   deps: BusinessDeps,
@@ -667,24 +682,52 @@ async function openRequest(
     'submissionId' | 'repository' | 'personId' | 'kind' | 'title' | 'digest' | 'followUpOf'
   >,
   issue: { title: string; body: string; labels: string[] },
-  retry: (existing: RequestRow) => void,
-): Promise<Created> {
+  options: OpenOptions,
+): Promise<{ created: Created; fresh: boolean }> {
   const at = nowOf(deps)
-  let [claim] = await deps.db
-    .insert(businessRequest)
-    .values({ ...values, claimedAt: at })
-    .onConflictDoNothing()
-    .returning()
+  const claimNew = async (db: Database) => {
+    const [made] = await db
+      .insert(businessRequest)
+      .values({ ...values, claimedAt: at })
+      .onConflictDoNothing()
+      .returning()
+    if (made && options.onClaim) await options.onClaim(db, made.id)
+    return made
+  }
+  let claim = options.onClaim
+    ? await deps.db.transaction((tx) => claimNew(tx as unknown as Database))
+    : await claimNew(deps.db)
   if (!claim) {
-    const [existing] = await deps.db
-      .select()
-      .from(businessRequest)
-      .where(eq(businessRequest.submissionId, values.submissionId))
+    const read = async () =>
+      (
+        await deps.db
+          .select()
+          .from(businessRequest)
+          .where(eq(businessRequest.submissionId, values.submissionId))
+      )[0]
+    let existing = await read()
     if (!existing) throw new ActionRefused('this submission is not yours')
-    retry(existing)
-    if (existing.issueNumber !== null) return createdOf(existing)
+    options.retry(existing)
+    // Another call is opening it, or opened it and lost GitHub's answer: its issue is this one's answer.
+    if (existing.issueNumber === null && options.waitMs) {
+      const early = await reconcile(deps, existing)
+      if ('found' in early) return { created: early.found, fresh: false }
+    }
+    const deadline = Date.now() + (options.waitMs ?? 0)
+    while (
+      existing.issueNumber === null &&
+      at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS &&
+      Date.now() < deadline
+    ) {
+      await new Promise((done) => setTimeout(done, CLAIM_POLL_MS))
+      const again = await read()
+      if (!again)
+        throw new ActionRefused('GitHub refused to open it: send it again to try once more')
+      existing = again
+    }
+    if (existing.issueNumber !== null) return { created: createdOf(existing), fresh: false }
     const seen = await reconcile(deps, existing)
-    if ('found' in seen) return seen.found
+    if ('found' in seen) return { created: seen.found, fresh: false }
     if ('unsure' in seen) throw new ActionRefused(seen.unsure)
     if (at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS)
       throw new ActionRefused(
@@ -703,6 +746,7 @@ async function openRequest(
       .returning()
     if (!claim) throw new ActionRefused('this request is already being opened')
   }
+  // Deleting the claim deletes what `onClaim` wrote with it (`on delete cascade`).
   const giveBack = () =>
     deps.db
       .delete(businessRequest)
@@ -733,7 +777,7 @@ async function openRequest(
     .update(businessRequest)
     .set({ issueNumber: created.number, url: created.url })
     .where(eq(businessRequest.id, claim.id))
-  return { repository: values.repository, ...created }
+  return { created: { repository: values.repository, ...created }, fresh: true }
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
@@ -1037,9 +1081,10 @@ export function followUpSubmission(repository: string, taskId: number, n: number
  * Asks for changes to a live request (#1194): its requester on their own, a PM and the owner on any. It files a
  * follow-up request in the same repository, labelled `factory`, naming the original issue and the versions it shipped
  * in, with the note as its body through `plain()`, and the original's requester as its requester; it then starts in
- * "Queued" like any request. While the newest follow-up is open (or still being opened) it is answered instead of
- * filing a second; a new one is filed only once GitHub says it is closed. A state GitHub does not give is never taken
- * as closed. Each follow-up is recorded once as a `changes_requested` review of the task.
+ * "Queued" like any request. While any follow-up of it is open, or one is being opened, that one is the answer instead
+ * of a second; a new one is filed only once GitHub says every one is closed, and only in a repository still enabled. A
+ * state GitHub does not give is never taken as closed. Each follow-up is recorded once as a `changes_requested` review
+ * of the task, in the same transaction as its claim.
  */
 export async function askForChanges(
   deps: BusinessDeps,
@@ -1062,45 +1107,23 @@ export async function askForChanges(
     .from(businessRequest)
     .where(eq(businessRequest.followUpOf, taskId))
     .orderBy(asc(businessRequest.id))
-  const record = async (followUp: Created) => {
-    const [r] = await deps.db
-      .select({ id: businessRequest.id })
-      .from(businessRequest)
-      .where(
-        and(
-          eq(businessRequest.followUpOf, taskId),
-          eq(businessRequest.issueNumber, followUp.number),
-        ),
-      )
-    if (r)
-      await deps.db
-        .insert(requestReview)
-        .values({
-          taskId,
-          outcome: 'changes_requested',
-          actor: actorOf(subject),
-          versions,
-          followUpRequestId: r.id,
-          at: nowOf(deps),
-        })
-        .onConflictDoNothing()
-  }
-  const last = followUps.at(-1)
+  // Only the newest can be still being opened: no follow-up is claimed while one is.
   let n = followUps.length
-  if (last && last.issueNumber === null) n -= 1
-  else if (last) {
-    const { token } = await deps.github.installationToken(last.repository)
-    const state = await deps.readIssueState(last.repository, last.issueNumber!, token)
-    if (state === undefined)
-      throw new ActionRefused(
-        `GitHub did not say whether the follow-up #${last.issueNumber} is still open: try again later`,
-      )
-    if (state === 'open') {
-      const open = createdOf(last)
-      await record(open)
-      return { taskId, followUp: open, existing: true }
+  if (followUps.at(-1)?.issueNumber === null) n -= 1
+  else if (followUps.length > 0) {
+    // Any follow-up still open is the answer, the newest first: an older one may have been opened again.
+    const { token } = await deps.github.installationToken(row.repository)
+    for (const f of [...followUps].reverse()) {
+      const state = await deps.readIssueState(f.repository, f.issueNumber!, token)
+      if (state === undefined)
+        throw new ActionRefused(
+          `GitHub did not say whether the follow-up #${f.issueNumber} is still open: try again later`,
+        )
+      if (state === 'open') return { taskId, followUp: createdOf(f), existing: true }
     }
   }
+  // A new follow-up goes only to a repository the factory still takes issues from.
+  const repo = await enabledRepository(deps, row.repository)
   const [original] = await deps.db
     .select()
     .from(businessRequest)
@@ -1113,15 +1136,15 @@ export async function askForChanges(
   const kind = (REQUEST_KINDS as readonly string[]).includes(original?.kind ?? '')
     ? (original!.kind as RequestKind)
     : 'feature'
-  const submissionId = followUpSubmission(row.repository, taskId, n)
+  const submissionId = followUpSubmission(repo.fullName, taskId, n)
   const digest = createHash('sha256').update(submissionId).digest('hex')
   const title = `Changes to #${row.issueNumber}: ${row.issueTitle}`.slice(0, 200)
   const released = versions.join(', ')
-  const followUp = await openRequest(
+  const opened = await openRequest(
     deps,
     {
       submissionId,
-      repository: row.repository,
+      repository: repo.fullName,
       personId: original?.personId ?? null,
       kind,
       title,
@@ -1141,11 +1164,28 @@ export async function askForChanges(
       ].join('\n'),
       labels: [FACTORY_LABEL, KIND_LABELS[kind]],
     },
-    (existing) => {
-      if (existing.followUpOf !== taskId || existing.digest !== digest)
-        throw new ActionRefused('this follow-up is not of this request')
+    {
+      retry: (existing) => {
+        if (existing.followUpOf !== taskId || existing.digest !== digest)
+          throw new ActionRefused('this follow-up is not of this request')
+      },
+      // The action is recorded with its claim: who asked, when and on which versions, once, whatever GitHub answers.
+      onClaim: async (tx, claimId) => {
+        await tx.insert(requestReview).values({
+          taskId,
+          outcome: 'changes_requested',
+          actor: actorOf(subject),
+          versions,
+          followUpRequestId: claimId,
+          at: nowOf(deps),
+        })
+      },
+      // A second ask while the first is opening the follow-up answers with it.
+      waitMs: FOLLOW_UP_WAIT_MS,
     },
   )
-  await record(followUp)
-  return { taskId, followUp, existing: false }
+  return { taskId, followUp: opened.created, existing: !opened.fresh }
 }
+
+/** How long an ask waits for a follow-up another ask is opening. */
+const FOLLOW_UP_WAIT_MS = 30_000

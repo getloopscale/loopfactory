@@ -10,7 +10,7 @@ CREATE TABLE "request_review" (
 --> statement-breakpoint
 ALTER TABLE "business_request" ADD COLUMN "follow_up_of" integer;--> statement-breakpoint
 ALTER TABLE "request_review" ADD CONSTRAINT "request_review_task_id_task_id_fk" FOREIGN KEY ("task_id") REFERENCES "public"."task"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "request_review" ADD CONSTRAINT "request_review_follow_up_request_id_business_request_id_fk" FOREIGN KEY ("follow_up_request_id") REFERENCES "public"."business_request"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "request_review" ADD CONSTRAINT "request_review_follow_up_request_id_business_request_id_fk" FOREIGN KEY ("follow_up_request_id") REFERENCES "public"."business_request"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "request_review_accepted" ON "request_review" USING btree ("task_id") WHERE "request_review"."outcome" = 'accepted';--> statement-breakpoint
 CREATE UNIQUE INDEX "request_review_follow_up" ON "request_review" USING btree ("follow_up_request_id");--> statement-breakpoint
 CREATE INDEX "request_review_task" ON "request_review" USING btree ("task_id","id");--> statement-breakpoint

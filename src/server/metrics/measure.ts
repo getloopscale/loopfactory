@@ -4,7 +4,6 @@ import { LENS_PREFIX } from '../factory/lens-review'
 import type { Database } from '../db'
 import { REVIEW_WAIT_MS, shipmentOf } from '../../shared/business-board'
 import {
-  businessRequest,
   decision,
   evidence,
   metricPoint,
@@ -134,9 +133,10 @@ export async function loadHistories(db: Database, since: Date): Promise<TaskHist
 }
 
 /**
- * What the `requests_accepted` indicator reads (#1194): every task asked for on the business board, or reviewed there,
- * that went live since `since`, with its first review. Read from the tasks, never from the stage events of the
- * window, so a request that went quiet once live is still counted when its wait ends.
+ * What the `requests_accepted` indicator reads (#1194): every task that went live since `since`, the same cards the
+ * business board shows in "Live" to a PM, asked for on the board or not, with its first review. Read from the releases
+ * since `REVIEW_WAIT_MS` before the window, not from the tasks active in it, so a request that went quiet once live is
+ * still counted when its wait ends.
  */
 export async function loadReviewFacts(db: Database, since: Date): Promise<ReviewFact[]> {
   const live = await db
@@ -153,10 +153,6 @@ export async function loadReviewFacts(db: Database, since: Date): Promise<Review
         eq(stageEvent.stage, 'released'),
         // A request that went live before the window can still be reviewed, or left unreviewed, inside it.
         gte(stageEvent.at, new Date(since.getTime() - REVIEW_WAIT_MS)),
-        or(
-          sql`exists (select 1 from ${businessRequest} where lower(${businessRequest.repository}) = lower(${task.repository}) and ${businessRequest.issueNumber} = ${task.issueNumber})`,
-          sql`exists (select 1 from ${requestReview} where ${requestReview.taskId} = ${task.id})`,
-        ),
       ),
     )
     .orderBy(stageEvent.id)
