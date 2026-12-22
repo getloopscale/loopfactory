@@ -11,8 +11,11 @@ import { vercelCredentials } from '../factory/vercel-sandbox'
 
 /** Questions the report cannot answer from the environment: they ask the machine or another service. */
 export type Probes = {
-  /** The Docker sandboxes running now, or nothing when the daemon does not answer. */
-  docker?: () => Promise<{ running: number } | undefined>
+  /**
+   * The Docker sandboxes running now, or why the daemon does not answer (`down`: a sentence of the factory's
+   * own, shown as it is, never what docker printed), or nothing when it does not answer and the reason is unknown.
+   */
+  docker?: () => Promise<{ running: number } | { down: string } | undefined>
   /** What an OpenRouter key can still spend, in dollars; nothing when it could not be asked. */
   openrouterCredit?: (key: string) => Promise<number | undefined>
   /** Whether OpenRouter takes the key; nothing when it could not be asked. */
@@ -161,22 +164,23 @@ function agentItems(env: NodeJS.ProcessEnv): SetupItem[] {
 export async function sandboxItem(env: NodeJS.ProcessEnv, probes: Probes): Promise<SetupItem> {
   if (env.FACTORY_SANDBOX === 'docker') {
     const docker = await probes.docker?.()
-    if (probes.docker && !docker) {
+    if (probes.docker && (!docker || 'down' in docker)) {
+      const why = docker ? ` (${docker.down})` : ''
       return {
         id: 'sandbox',
         label: 'Sandbox',
         status: 'missing',
-        detail:
-          'FACTORY_SANDBOX is docker, but the Docker daemon does not answer. No agent runs without a sandbox: start Docker.',
+        detail: `FACTORY_SANDBOX is docker, but the Docker daemon does not answer${why}. No agent runs without a sandbox: start Docker, and let the factory's service user reach it.`,
       }
     }
     return {
       id: 'sandbox',
       label: 'Sandbox',
       status: 'ok',
-      detail: docker
-        ? `Docker sandboxes on this machine (${docker.running} running now).`
-        : 'Docker sandboxes on this machine.',
+      detail:
+        docker && 'running' in docker
+          ? `Docker sandboxes on this machine (${docker.running} running now).`
+          : 'Docker sandboxes on this machine.',
     }
   }
   if (env.FACTORY_SANDBOX?.trim() === 'e2b') {

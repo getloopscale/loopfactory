@@ -98,7 +98,10 @@ the round moves the staging checkout to that tag first: fetch, check out, instal
 database and restart the staging unit (the variables are in `.env.example`). Once staging serves the commit, the
 round signs in with `FACTORY_RELEASE_CHECK_STAGING_TOKEN` and reads staging's own Setup (`GET /api/panel/setup`):
 when it reports the GitHub App, the webhook secret or the sandbox missing, the round ends `incomplete` with what
-Setup said, and no agent runs. Staging needs its own GitHub App installed on the test repositories named in
+Setup said, and no agent runs. It then reads staging's Repositories list (`GET /api/panel/repositories`): unless
+one of the repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (any repository, when none is named) is
+listed and reachable by staging's App, the round ends `incomplete` the same way, since no journey could open an
+issue. Staging needs its own GitHub App installed on the test repositories named in
 `FACTORY_RELEASE_CHECK_REPOSITORIES`, its own `GITHUB_WEBHOOK_SECRET` and a working sandbox, set in the staging
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
@@ -116,6 +119,12 @@ the staging host itself:
 
 Setup then shows both as ready; a delivery GitHub redelivers from the App's settings gets a 2xx.
 
+Last, enable a test repository: on staging's Repositories page, press Refresh, then enable one of the
+repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, but a labelled issue becomes a task
+only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
+staging's panel. Setup counts the enabled repositories but does not name them, so check the test repository on the
+Repositories page itself.
+
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
 ## Register the GitHub App
@@ -125,16 +134,17 @@ GITHUB_TOKEN=$(gh auth token) pnpm github-app:setup    # APP_OWNER=<organization
 ```
 
 Open the address it prints in a browser signed in to GitHub and press "Create GitHub App". The private
-key goes to `.secrets/<name>.pem` and the `GITHUB_APP_*` variables to `.env.<name>`, both ignored by
-git; move those lines into `.env`, restart the factory and install the App from the Repositories page.
+key goes to `.secrets/<name>.pem` and the `GITHUB_APP_*` variables and `GITHUB_WEBHOOK_SECRET` to `.env.<name>`,
+both ignored by git; move every line of it into `.env`, the webhook secret included, restart the factory and install
+the App from the Repositories page.
 `WEBHOOK_URL` sets the webhook when the factory already has a public address; without it the webhook
 starts inactive and you set it in the App's settings later. `GITHUB_TOKEN` is only used to read the App's bot user; without it GitHub may refuse that read, and the
 command then prints how to fill `GITHUB_APP_BOT_USER_ID` yourself.
 
 A staging panel needs a GitHub App of its own, or its Repositories page says the App is not connected and a
 release check round cannot enable a repository. Run the command again from the staging checkout with a name of
-its own (production's App and key stay production's), move the `GITHUB_APP_*` lines into that checkout's
-`.env.local` (the file the staging deploy reads), with `GITHUB_APP_PRIVATE_KEY_PATH` pointing to a key the
+its own (production's App and key stay production's), move every line of `.env.<name>`, the `GITHUB_APP_*` ones
+and `GITHUB_WEBHOOK_SECRET`, into that checkout's `.env.local` (the file the staging deploy reads), with `GITHUB_APP_PRIVATE_KEY_PATH` pointing to a key the
 staging service's user can read, restart the staging unit, and install the App from staging's Repositories page
 on the test repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES`. Staging's Setup page then stops asking
 for the App, and Refresh lists those repositories.
