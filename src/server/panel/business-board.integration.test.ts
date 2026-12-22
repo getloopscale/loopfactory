@@ -499,6 +499,21 @@ describe('who sees what', () => {
     expect(await metricsOf(PM)).toMatchObject({ open: 1 })
   })
 
+  it('measures an ingested request from its first intake, never from its submission on the board', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, ALICE, { ...request(), title: 'Second' })
+    // Both were submitted 40 days ago (a failed attempt kept the claim), and only now reached the factory.
+    await getDb()
+      .update(businessRequest)
+      .set({ createdAt: new Date(Date.now() - 40 * 86_400_000) })
+    await aTask(100, ['intake', 'build'])
+    await aTask(101, ['intake', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }])
+    const metrics = (await businessBoard(getDb(), ALICE as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 1, open: 1 })
+    expect(metrics.requestToLive!.medianMs).toBeLessThan(60_000)
+  })
+
   it('does not count the coordinator answering a question as a person stepping in', async () => {
     const live = ['intake', 'waiting', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }]
     const byBot = await aTask(100, live)

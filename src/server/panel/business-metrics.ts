@@ -14,8 +14,6 @@ const DAY_MS = 86_400_000
 export type MetricTask = {
   /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
-  /** When the request was made on the board, which can be before its delivery reached the factory. */
-  openedAt?: string
   events: readonly ColumnEvent[]
   questions: readonly {
     askedAt: string
@@ -29,13 +27,13 @@ export type MetricTask = {
 const time = (iso: string) => Date.parse(iso)
 
 /**
- * When the issue was labelled: the first event the factory recorded, the intake its delivery made, or, for a request
- * made on the board, when it was made (its issue is opened with the label), whichever came first. A delivery can come
- * a little after the label; those stored times are the ones the factory has.
+ * When the issue was labelled: the first `intake` event, which its delivery recorded (it can come a little after the
+ * label; that stored time is the one the factory has). Never when it was submitted on the board, which is before the
+ * issue exists and survives a failed attempt. A request with no intake yet, one the factory has not taken, counts from
+ * `createdAt`, its submission.
  */
 export function labelledAt(t: MetricTask): number {
-  const first = time(t.events[0]?.at ?? t.createdAt)
-  return t.openedAt === undefined ? first : Math.min(first, time(t.openedAt))
+  return time(t.events.find((e) => e.stage === 'intake')?.at ?? t.createdAt)
 }
 
 /** The suffix GitHub gives the login of every App's bot account; a person's login cannot contain brackets. */

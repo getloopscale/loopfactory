@@ -92,9 +92,18 @@ describe('request to live', () => {
     })
   })
 
-  it('counts from when the request was made on the board when its delivery came late', () => {
-    const t = liveTask(5, 10, [], { openedAt: at(5, -3) })
-    expect(measure([t]).requestToLive).toEqual({ medianMs: 13 * HOUR, p90Ms: 13 * HOUR })
+  it('starts at the first intake, whatever came before it', () => {
+    const t: MetricTask = {
+      createdAt: at(9),
+      events: [
+        event('cancelled', at(9)),
+        event('intake', at(5)),
+        event('intake', at(5, 4), { decision: 'retry' }),
+        shipped(at(5, 10)),
+      ],
+      questions: [],
+    }
+    expect(measure([t]).requestToLive).toEqual({ medianMs: 10 * HOUR, p90Ms: 10 * HOUR })
   })
 
   it('counts a request the factory has not taken yet as open in the period it was made in', () => {
