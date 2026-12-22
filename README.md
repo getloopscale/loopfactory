@@ -1,15 +1,15 @@
 # LoopFactory
 
-**Label a GitHub issue. Get back a pull request that already passed its checks and an independent
-review.**
+**Label a GitHub issue. Get back a pull request that already passed its checks and a review by a
+second agent.**
 
 LoopFactory is a software factory: coding agents (Claude Code or Codex) take issues labelled
 `factory`, each in an isolated sandbox, and open a pull request only when the checks are green on
-the pushed commit and an independent reviewer approved the change. When an agent needs a decision,
+the pushed commit and a reviewer approved the change. When an agent needs a decision,
 it asks on the issue and waits for someone with write access.
 
 <p align="center">
-  <img src="assets/loopfactory-flow.svg" alt="An issue labelled factory runs in an isolated sandbox, a coding agent works on it, checks must pass on the pushed commit and an independent reviewer must approve before the pull request opens" width="100%">
+  <img src="assets/loopfactory-flow.svg" alt="An issue labelled factory runs in an isolated sandbox, a coding agent works on it, checks must pass on the pushed commit and a reviewer must approve before the pull request opens" width="100%">
 </p>
 
 Watch a recorded run, from a labelled issue to the release, on the
@@ -22,8 +22,14 @@ it on its own repositories, this one included. Built with
 ## What works today
 
 - An issue with the `factory` label reaches a pull request. The pull request opens only with green
-  checks on the pushed commit and the approval of an independent reviewer, with up to three rework
-  attempts in the same agent session.
+  checks on the pushed commit and the approval of a reviewer, with up to three rework attempts in
+  the same agent session.
+- The reviewer is another agent than the builder when you connect both Claude Code and Codex
+  (Codex reviews the work of Claude Code, and the other way round). With only one connected, the
+  builder's own agent reviews in a fresh session, and the pull request says so instead of calling
+  the review independent. The reviewer runs the tests that cover the change and lists them; a
+  high-risk change it approved without a passing run goes to a person. The review is also posted
+  as a review on the pull request in GitHub.
 - Claude Code works with an API key or with a subscription. Codex also completes an issue, as
   builder and as reviewer.
 - When the agent needs a decision, it asks on the issue, and the task waits for an answer from
@@ -49,7 +55,7 @@ task needs them all:
 
 | For                      | You need                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Reading issues, pushing  | A GitHub App you register for your account or organization                                                                           |
+| Reading issues, pushing  | A GitHub App you register for your account or organization with `pnpm github-app:setup`                                              |
 | Receiving the issues     | A public URL for the webhook, such as a Cloudflare Tunnel, and `GITHUB_WEBHOOK_SECRET`                                               |
 | Running the agents       | A sandbox: Vercel Sandbox by default (`VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`); `.env.example` lists the other options |
 | Writing the code         | Claude Code (`ANTHROPIC_API_KEY` or a subscription token) or Codex (an OpenAI key or a ChatGPT login)                                |
@@ -92,6 +98,18 @@ database and restart the staging unit (the variables are in `.env.example`).
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
+## Register the GitHub App
+
+```bash
+pnpm github-app:setup    # APP_OWNER=<organization> for an App your organization owns
+```
+
+Open the address it prints in a browser signed in to GitHub and press "Create GitHub App". The private
+key goes to `.secrets/<name>.pem` and the `GITHUB_APP_*` variables to `.env.<name>`, both ignored by
+git; move those lines into `.env`, restart the factory and install the App from the Repositories page.
+`WEBHOOK_URL` sets the webhook when the factory already has a public address; without it the webhook
+starts inactive and you set it in the App's settings later.
+
 ## First steps, from the panel
 
 1. On the Setup page, press "Watch the sample run" to see a recorded task go from the issue to the
@@ -133,6 +151,7 @@ pnpm test:e2e           # real GitHub, Vercel Sandbox and Postgres; needs .env.l
 FACTORY_LIVE=1 pnpm test:e2e -t "real agent"   # with the real Claude Code; costs cents
 pnpm db:generate        # drizzle-kit: generates migrations from the schema
 pnpm db:migrate
+pnpm github-app:setup   # register the factory's GitHub App through GitHub's manifest flow
 pnpm backup             # dump the database into ~/backups/aifactory; pnpm backup:check restores the newest one
 pnpm e2b:template       # build the E2B sandbox template from ops/sandbox/Dockerfile (--browser for the browser one)
 ```

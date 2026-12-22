@@ -17,10 +17,40 @@ export type Finding = {
   class?: string
 }
 
+/** A test command the reviewer ran, or could not run, and what came of it (#1179). */
+export type TestRun = {
+  command: string
+  result: 'passed' | 'failed' | 'not run'
+  /** Why it was not run, or what failed. */
+  note?: string
+}
+
 export type ReviewVerdict = {
   verdict: 'approve' | 'changes' | 'invalid'
   summary: string
   findings: Finding[]
+  /** The tests the reviewer ran; older answers and read-only reviews have none. */
+  tests?: TestRun[]
+}
+
+const TEST_RESULTS: TestRun['result'][] = ['passed', 'failed', 'not run']
+
+/**
+ * A review of a high-risk change counts as an approval only when the reviewer ran the tests that cover it and at
+ * least one passed (#1179). An approval without that is not usable: the run hands the change to a person, who
+ * reads the reviewer's reasons, instead of calling it reviewed.
+ */
+export function requireTestRun(verdict: ReviewVerdict, risk?: RiskAssessment): ReviewVerdict {
+  if (verdict.verdict !== 'approve' || risk?.level !== 'high') return verdict
+  if ((verdict.tests ?? []).some((t) => t.result === 'passed')) return verdict
+  const notRun = (verdict.tests ?? []).filter((t) => t.result === 'not run' && t.note)
+  const why =
+    notRun.length > 0 ? ` (${notRun.map((t) => `${t.command}: ${t.note}`).join('; ')})` : ''
+  return {
+    ...verdict,
+    verdict: 'invalid',
+    summary: `the reviewer approved a high-risk change without a passing run of its tests${why}. ${verdict.summary}`,
+  }
 }
 
 /** The reviews a task gets before it goes to a person, counting the first one. */
@@ -118,7 +148,8 @@ Review the work:
 - Look for bugs, missed edge cases, unrelated changes, secrets, and any edit under ${FORBIDDEN_PATHS.join(', ')}.
 - The builder was told:\n${forbiddenPathsRule().replace(/^/gm, '  ')}\n  A finding that can only be resolved by a change under those paths is not blocking: give it severity "minor" and say it is follow-up work for a person. An edit the change made under those paths is a blocker.
 - When you find a defect, name its class and the invariant a fix must hold (for example: every path operation is relative to a directory opened once), and list every instance of that class in the change, in this round, each with its file and line. Make that one finding, so the builder fixes the class at once instead of one instance per round.
-- You may run the project's tests. Do not edit, create or delete files, and do not run any git command that writes.
+- Run the tests that cover the change: those of the files it touches and, when it has them, the integration tests and any migration it adds. List every command in "tests" with its result. A command you cannot run, because a service the sandbox lacks is missing, goes in as "not run" with the reason.${input.risk?.level === 'high' ? '\n- This change is high risk. An approval counts only when "tests" holds at least one passing run of the tests that cover it; without one, the factory hands the change to a person instead of calling it reviewed.' : ''}
+- Do not edit, create or delete files, and do not run any git command that writes.
 ${
   input.knowledgeDir
     ? `- A change that breaks one of the owner's rules under ${input.knowledgeDir}/knowledge/ is a finding, at least major.\n\n${knowledgeRules(input.knowledgeDir)}\n`
@@ -126,7 +157,7 @@ ${
 }${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}
 Finish with one JSON object on its own, and nothing after it:
 
-{"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
+{"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
 `
@@ -349,8 +380,8 @@ export function withAcceptance(
   })
   if (unmet.length === 0) return read
   return {
+    ...read,
     verdict: read.verdict === 'approve' ? 'changes' : read.verdict,
-    summary: read.summary,
     findings: [...read.findings, ...unmet.map(acceptanceFinding)],
   }
 }
@@ -509,19 +540,57 @@ export function parseVerdict(
       ? findings.filter((f) => f.file !== undefined && isForbiddenPath(f.file)).length
       : 0
     const summary = String(parsed.summary ?? '').slice(0, 600)
+    const tests = readTests((parsed as { tests?: unknown }).tests)
     const verdict = parsed.verdict.toLowerCase()
     if (verdict === 'changes' && forbidden > 0 && !findings.some((f) => f.severity !== 'minor')) {
-      return { verdict: 'approve', summary, findings }
+      return { verdict: 'approve', summary, findings, ...tests }
     }
-    if (verdict === 'changes') return { verdict: 'changes', summary, findings }
+    if (verdict === 'changes') return { verdict: 'changes', summary, findings, ...tests }
     if (verdict === 'approve') {
       const blocking = findings.some((f) => f.severity !== 'minor')
       return blocking
-        ? { verdict: 'invalid', summary: `approved with a blocking finding: ${summary}`, findings }
-        : { verdict: 'approve', summary, findings }
+        ? {
+            verdict: 'invalid',
+            summary: `approved with a blocking finding: ${summary}`,
+            findings,
+            ...tests,
+          }
+        : { verdict: 'approve', summary, findings, ...tests }
     }
   }
   return { verdict: 'invalid', summary: 'the reviewer did not end with a verdict', findings: [] }
+}
+
+/** The tests a verdict lists, kept only when well formed; nothing when the answer has none. */
+function readTests(raw: unknown): { tests?: TestRun[] } {
+  if (!Array.isArray(raw)) return {}
+  const tests = raw
+    .filter((t): t is Record<string, unknown> => typeof t === 'object' && t !== null)
+    .filter(
+      (t) =>
+        typeof t.command === 'string' &&
+        t.command.trim() !== '' &&
+        TEST_RESULTS.includes(t.result as TestRun['result']),
+    )
+    .slice(0, 20)
+    .map((t) => ({
+      command: String(t.command).trim().slice(0, 200),
+      result: t.result as TestRun['result'],
+      ...(typeof t.note === 'string' && t.note.trim() !== ''
+        ? { note: t.note.trim().slice(0, 300) }
+        : {}),
+    }))
+  return tests.length > 0 ? { tests } : {}
+}
+
+/** The tests the reviewer ran, one line each, for the pull request and the review on GitHub. */
+export function renderTests(tests: TestRun[]): string {
+  return tests
+    .map((t) => {
+      const command = t.command.replace(/`/g, "'")
+      return `- \`${command}\`: ${t.result}${t.note ? ` (${t.note})` : ''}`
+    })
+    .join('\n')
 }
 
 export function renderFindings(findings: Finding[]): string {

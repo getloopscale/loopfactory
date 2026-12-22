@@ -749,7 +749,10 @@ describe('runTask', () => {
       issueTitle: 'Add truncate',
     })
     expect((merge.detail as { pullRequestBody: string }).pullRequestBody).toContain(
-      'Independent review by fake-reviewer, attempt 1: approve.',
+      'Independent review by fake-reviewer (the builder was fake-agent), attempt 1: approve.',
+    )
+    expect((merge.detail as { reviewRecord?: string }).reviewRecord).toContain(
+      'Independent review by fake-reviewer (the builder was fake-agent), attempt 1: approve.',
     )
     expect(sandbox.stopped).toBe(1)
   })
@@ -794,6 +797,21 @@ describe('runTask', () => {
       'pr',
       'done',
     ])
+  })
+
+  it('records the review on the pull request it opens, on the approved commit', async () => {
+    const id = await seedTask()
+    const given = deps(new FakeSandbox(changed()))
+    await runOnly(given, id)
+
+    await mergeTask(given, id, 'abc123def')
+
+    const reviews = githubApi.answered('postPullRequestReview')
+    expect(reviews).toHaveLength(1)
+    const [number, input] = reviews[0]!
+    expect(number).toBe(12)
+    expect(input.sha).toBe('abc123def')
+    expect(input.body).toContain('Independent review by fake-reviewer (the builder was fake-agent)')
   })
 
   it('does nothing when the merge-task job finds its task no longer in merge', async () => {

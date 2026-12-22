@@ -130,6 +130,7 @@ import {
   resolvedPrompt,
   reviewAllowsRework,
   resolutionReviewPrompt,
+  requireTestRun,
   reviewPrompt,
   reworkPrompt,
   roundsNote,
@@ -155,6 +156,7 @@ import {
   itemIdentifier,
   itemLink,
   pullRequestBody,
+  reviewRecord,
   pushWithRetry,
   resolvedComment,
   Asked,
@@ -675,7 +677,8 @@ export class Run {
     const { deps, issue, resuming } = c
     const labels = labelsWithRepoChoice(issue.labels ?? [], c.repo)
     const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
-    const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels) : deps.reviewer
+    const chosen =
+      typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
     const reviewer = chosen ?? builder
     const planner = deps.planner?.(labels, builder.name) ?? builder
     const chosenMerger = typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger
@@ -1893,6 +1896,7 @@ export class Run {
         sha: this.baseSha,
         claim: first.summary,
         reviewer: this.reviewer.name,
+        builder: this.builder.name,
         review: outcome.summary,
         rows: checked.here,
         repository: row.repository,
@@ -2551,10 +2555,13 @@ export class Run {
     await must(this.backend, `git -C ${this.repoDir} clean -fd`)
 
     const read: ReviewVerdict = result.ok
-      ? withAcceptance(
-          parseVerdict(result.summary),
-          this.resolvedMerge ? undefined : this.plan?.acceptance,
-          result.summary,
+      ? requireTestRun(
+          withAcceptance(
+            parseVerdict(result.summary),
+            this.resolvedMerge ? undefined : this.plan?.acceptance,
+            result.summary,
+          ),
+          this.resolvedMerge ? undefined : this.risk,
         )
       : { verdict: 'invalid', summary: `the reviewer failed: ${result.summary}`, findings: [] }
     // A fact about the diff that an agent could bend outranks an approval.
@@ -2570,6 +2577,7 @@ export class Run {
       verdict: blocked ? 'changes' : read.verdict,
       summary: read.summary,
       findings: [...guards, ...outside, ...proved, ...read.findings],
+      ...(read.tests ? { tests: read.tests } : {}),
     }
     await deps.db.insert(reviewTable).values({
       taskId,
@@ -2799,7 +2807,7 @@ export class Run {
         sha,
         rows: here,
         agentSummary: this.summary,
-        review: { reviewer: this.reviewer.name, attempt, outcome },
+        review: { reviewer: this.reviewer.name, builder: this.builder.name, attempt, outcome },
         lensNotes: this.lensNotes,
         plan: this.renderedPlan,
         repository: row.repository,
@@ -2807,6 +2815,12 @@ export class Run {
         taskId: this.c.taskId,
         ...(this.changeFacts ? { change: this.changeFacts } : {}),
         ...(this.risk ? { risk: this.risk } : {}),
+      }),
+      reviewRecord: reviewRecord({
+        reviewer: this.reviewer.name,
+        builder: this.builder.name,
+        attempt,
+        outcome,
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
@@ -3133,7 +3147,7 @@ export class Run {
         sha,
         rows: here,
         agentSummary: this.summary,
-        review: { reviewer: this.reviewer.name, attempt, outcome },
+        review: { reviewer: this.reviewer.name, builder: this.builder.name, attempt, outcome },
         handoff: reason,
         plan: this.renderedPlan,
         repository: row.repository,
@@ -3143,6 +3157,27 @@ export class Run {
         ...(this.risk ? { risk: this.risk } : {}),
       }),
     })
+    // The review the person reads is on the pull request in GitHub too, not only in its description (#1180).
+    await api
+      .postPullRequestReview(row.repository, this.c.token, pull.number, {
+        sha,
+        body: reviewRecord({
+          reviewer: this.reviewer.name,
+          builder: this.builder.name,
+          attempt,
+          outcome,
+        }),
+      })
+      .catch((error: unknown) => {
+        console.log(
+          JSON.stringify({
+            event: 'review_not_recorded',
+            taskId,
+            number: pull.number,
+            error: errorMessage(error),
+          }),
+        )
+      })
     // The pull request opened earlier comes back as an earlier pass left it: ready, and with auto-merge on.
     await this.holdForPerson(pull.url)
     await api.commentOnIssue(

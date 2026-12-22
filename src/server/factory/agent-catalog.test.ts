@@ -199,7 +199,11 @@ describe('the catalog of agents', () => {
     expect(
       agent('planner', { FACTORY_HARNESS: 'claude-code', FACTORY_PLANNER: 'codex' }).engine.change,
     ).toContain('label planner:<nome>')
-    expect(agent('reviewer').engine.value).toContain('o mesmo agente do construtor')
+    // Which agent reviews by default depends on the agents that can start on this machine; the choice itself is
+    // covered by effectiveOf. Here: the panel always says where the default came from.
+    expect(agent('reviewer').engine.value).toMatch(
+      /\((o padrão: outro agente que o construtor|o mesmo agente do construtor, numa sessão nova)/,
+    )
     expect(agent('reviewer', { FACTORY_REVIEWER: 'codex' }).engine.value).toBe(
       'codex · modelo padrão',
     )

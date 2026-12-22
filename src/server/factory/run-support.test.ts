@@ -13,6 +13,8 @@ import {
   pullRequestBody,
   pushWithRetry,
   resolvedComment,
+  reviewLabel,
+  reviewRecord,
   guidePrompt,
   handoffComment,
   HANDOFF_DECISIONS,
@@ -304,7 +306,7 @@ describe('resolvedComment', () => {
     )
     expect(text).toContain('Checks the factory ran on `abc1234`:\n\n- passed: `npm test` (1.5 s)')
     expect(text).toContain(
-      'Independent review by claude-code: src/truncate.js does it, test/truncate.test.js covers it',
+      'Review by claude-code: src/truncate.js does it, test/truncate.test.js covers it',
     )
     expect(text).toContain('truncate is in src/truncate.js')
     expect(text).toContain('reopen it and say what')
@@ -632,5 +634,47 @@ describe('handoffComment', () => {
     expect(comment).toContain('**Approve this commit**')
     // A trusted one is left as written.
     expect(handoffComment({ ...base, reason: '@someone', untrusted: false })).toContain('@someone')
+  })
+})
+
+describe('how a review is named and recorded', () => {
+  it('calls a review independent only when another agent than the builder did it', () => {
+    expect(reviewLabel('codex', 'claude-code')).toBe(
+      'Independent review by codex (the builder was claude-code)',
+    )
+    expect(reviewLabel('claude-code', 'claude-code')).toBe(
+      "Review by claude-code, the builder's own agent in a fresh session",
+    )
+  })
+
+  it('records the verdict, the tests the reviewer ran and its findings for GitHub', () => {
+    const body = reviewRecord({
+      reviewer: 'codex',
+      builder: 'claude-code',
+      attempt: 2,
+      outcome: {
+        verdict: 'approve',
+        summary: 'Does what the issue asks.',
+        findings: [{ severity: 'minor', file: 'src/a.ts', issue: 'name the constant' }],
+        tests: [{ command: 'pnpm test src/a.test.ts', result: 'passed' }],
+      },
+    })
+
+    expect(body).toContain(
+      'Independent review by codex (the builder was claude-code), attempt 2: approve. Does what the issue asks.',
+    )
+    expect(body).toContain('- `pnpm test src/a.test.ts`: passed')
+    expect(body).toContain('- **minor** `src/a.ts`: name the constant')
+    expect(body).toContain(FACTORY_SIGNATURE)
+  })
+
+  it('says so when the reviewer listed no test it ran', () => {
+    const body = reviewRecord({
+      reviewer: 'claude-code',
+      attempt: 1,
+      outcome: { verdict: 'approve', summary: 'ok', findings: [] },
+    })
+
+    expect(body).toContain('The reviewer listed no test it ran.')
   })
 })

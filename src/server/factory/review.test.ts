@@ -22,6 +22,7 @@ import {
   reviewAllowsRework,
   reviewPrompt,
   resolutionReviewPrompt,
+  requireTestRun,
   reworkPrompt,
   roundsNote,
   type Finding,
@@ -1186,5 +1187,93 @@ describe('the manifest keys a gate or pnpm reads (#977)', () => {
       'pnpm',
     ])
     expect(changedGateKeys('[]', manifest({ jscpd: null }))).toEqual(['jscpd'])
+  })
+})
+
+describe('the tests a reviewer ran', () => {
+  const high = { sha: 'abc', level: 'high' as const, reasons: ['adds a migration'] }
+  const low = { sha: 'abc', level: 'low' as const, reasons: [] }
+
+  it('reads the tests a verdict lists, keeping only well formed ones', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'ok',
+        findings: [],
+        tests: [
+          { command: 'pnpm test src/a.test.ts', result: 'passed' },
+          { command: 'pnpm test:integration', result: 'not run', note: 'no Postgres here' },
+          { command: '', result: 'passed' },
+          { command: 'pnpm lint', result: 'green' },
+        ],
+      }),
+    )
+
+    expect(read.tests).toEqual([
+      { command: 'pnpm test src/a.test.ts', result: 'passed' },
+      { command: 'pnpm test:integration', result: 'not run', note: 'no Postgres here' },
+    ])
+  })
+
+  it('refuses an approval of a high-risk change that lists no passing test run', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'Looks fine.',
+        findings: [],
+        tests: [{ command: 'pnpm test:integration', result: 'not run', note: 'needs Postgres' }],
+      }),
+    )
+
+    const gated = requireTestRun(read, high)
+
+    expect(gated.verdict).toBe('invalid')
+    expect(gated.summary).toContain('without a passing run of its tests')
+    expect(gated.summary).toContain('pnpm test:integration: needs Postgres')
+  })
+
+  it('accepts an approval of a high-risk change with a passing test run', () => {
+    const read = parseVerdict(
+      answer({
+        verdict: 'approve',
+        summary: 'ok',
+        findings: [],
+        tests: [{ command: 'pnpm test:integration', result: 'passed' }],
+      }),
+    )
+
+    expect(requireTestRun(read, high).verdict).toBe('approve')
+  })
+
+  it('leaves an approval of a low-risk change as it is, tests or not', () => {
+    const read = parseVerdict(answer({ verdict: 'approve', summary: 'ok', findings: [] }))
+
+    expect(requireTestRun(read, low).verdict).toBe('approve')
+  })
+
+  it('keeps the tests when unmet acceptance turns an approval into changes', () => {
+    const text = answer({
+      verdict: 'approve',
+      summary: 'ok',
+      findings: [],
+      tests: [{ command: 'pnpm test', result: 'passed' }],
+    })
+
+    const read = withAcceptance(
+      parseVerdict(text),
+      [{ id: 'A1', statement: 'it works', evidence: 'a test' }],
+      text,
+    )
+
+    expect(read.verdict).toBe('changes')
+    expect(read.tests).toEqual([{ command: 'pnpm test', result: 'passed' }])
+  })
+
+  it('tells the reviewer of a high-risk change that an approval needs a passing run', () => {
+    const base = { repo: 'o/r', issueNumber: 3, title: 'T', body: 'B', branch: 'b', baseSha: 'abc' }
+
+    expect(reviewPrompt({ ...base, risk: high })).toContain('An approval counts only when "tests"')
+    expect(reviewPrompt({ ...base, risk: low })).not.toContain('An approval counts only when')
+    expect(reviewPrompt(base)).toContain('Run the tests that cover the change')
   })
 })

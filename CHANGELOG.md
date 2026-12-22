@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `pnpm github-app:setup` registers the factory's GitHub App through GitHub's manifest flow, as the README and the site describe. It saves the key in `.secrets/` and the `GITHUB_APP_*` variables in an env file, both ignored by git, and defaults to an App on the account signed in to GitHub with a name of its own (#1178)
+- The factory posts its review on the pull request it opens, as a review on the reviewed commit, so GitHub shows it among the pull request's reviews and not only in the description (#1180)
+- The reviewer runs the tests that cover the change and lists each command with its result, which the pull request and the review on GitHub show. A high-risk change it approved without a passing run goes to a person instead of being called reviewed (#1179)
+
+### Changed
+
+- The reviewer is another agent than the builder by default when one can start: Codex reviews the work of Claude Code and the other way round. With only one agent connected, the builder's own agent reviews in a fresh session, and the pull request says so instead of calling the review independent (#1179)
+
 - The Self-improvement page has a Settings tab: the mode, and for each scorer whether it judges, the share of finished passes it samples and its judge's model. What is saved there goes over `FACTORY_SELF_IMPROVEMENT_MODE`, `FACTORY_SCORER_SAMPLE` and `FACTORY_SCORER_MODEL`, which stay the default. "Score past passes" judges the passes of a period with one scorer: the page shows how many already have a verdict, how many the request adds, how many stay unjudged and an estimated cost, and nothing runs before the owner confirms (#1101)
 - Judges read a sample of the passes the agents finished and score each one on efficiency, task compliance or verbosity, with a label from a closed list (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`; `FACTORY_SCORER_SAMPLE`, 10 percent by default; `FACTORY_SCORER_MODEL`). When ten verdicts of one scorer and agent role fail, or three have waited a week, `auto` files one issue on the factory's own repository that lists them and asks for a change to that agent's instructions; `trial` records what it would file. A Self-improvement page in the panel (`/self-improvement`, `G` then `M`) shows the pass rate of each scorer and role over 30 days, the failed verdicts with what the judge saw, and the proposals (ADR 0016) (#1098, #1100)
 - Every item of a dogfooding round keeps its evidence. The agents save a screenshot of each step and say what they did, what the screen showed and on which page; the panel stores the screenshots and shows them only to the owner. A card of the Dogfooding page opens the details of its journey or finding beside the board: the steps, what had to be seen, what was seen, and each piece of evidence with its screenshot, from the agent that went through it and from the one that repeated it (ADR 0015)

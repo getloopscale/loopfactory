@@ -14,7 +14,13 @@ import {
   untag,
 } from './engine-models'
 import { withClaudeToken } from './claude-token'
-import { canStart, DEFAULT_HARNESS, defaultPlannerName, harnessRegistry } from './harness-registry'
+import {
+  canStart,
+  DEFAULT_HARNESS,
+  defaultPlannerName,
+  defaultReviewerName,
+  harnessRegistry,
+} from './harness-registry'
 
 /** The environment variable each role has always been read from, which is also what a setting overrides. */
 export const ROLE_ENV: Record<AgentRole, string> = {
@@ -94,7 +100,8 @@ export async function effectiveEnv(
 
 /**
  * The role's agent as the factory resolves it: the choice, else the environment, else the default. The planner's
- * default is `DEFAULT_PLANNER` when it can start, else the builder; the lens's is the reviewer.
+ * default is `DEFAULT_PLANNER` when it can start, else the builder; the reviewer's is another agent than the builder
+ * when one can start (`defaultReviewerName`), else the builder; the lens's is the reviewer.
  */
 export function effectiveOf(
   env: NodeJS.ProcessEnv,
@@ -102,7 +109,7 @@ export function effectiveOf(
     canStart(harnessRegistry(withClaudeToken(env)), name),
 ): Record<AgentRole, string> {
   const builder = env.FACTORY_HARNESS || DEFAULT_HARNESS
-  const reviewer = env.FACTORY_REVIEWER || builder
+  const reviewer = env.FACTORY_REVIEWER || defaultReviewerName(builder, ready)
   return {
     builder,
     planner: env.FACTORY_PLANNER || defaultPlannerName(builder, ready),

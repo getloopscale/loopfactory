@@ -44,6 +44,8 @@ export type MergeDetail = {
   /** The issue's title as the run read it, which names the pre-release. */
   issueTitle: string
   pullRequestBody: string
+  /** The review to record on the pull request in GitHub (#1180); a task from before it was kept has none. */
+  reviewRecord?: string
   /** The size of the change at the reviewed commit; a task from before it was measured has none. */
   change?: ChangeFacts
   /** The risk of the change at the reviewed commit (#470). */
@@ -241,6 +243,14 @@ async function openAndIntegrate(
     body: detail.pullRequestBody,
   })
   state.pullRequestUrl = pull.url
+  if (detail.reviewRecord) {
+    await recordReview(api, {
+      ...work,
+      number: pull.number,
+      sha: detail.sha,
+      body: detail.reviewRecord,
+    })
+  }
   // Opening the pull request took a call to GitHub; a cancel that came in meanwhile keeps it from being merged,
   // and the pull request it just opened is closed, so none is left open that no task owns.
   if ((await stageNow(deps.db, row.id)) !== 'pr') return abandoned(work, pull.number)
@@ -251,6 +261,40 @@ async function openAndIntegrate(
     return waiting.status === 'skipped' ? abandoned(work, pull.number) : waiting
   }
   return delivered(deps, { work, row, detail, pullRequestUrl: pull.url, integrated }, repo)
+}
+
+/**
+ * Posts the factory's review on the pull request it just opened, on the reviewed commit, so GitHub shows it among
+ * the pull request's reviews (#1180). It is a comment review: GitHub refuses an approval from the pull request's
+ * own author, and the factory's App opened it. A failure is logged and does not stop the delivery, since the
+ * description already holds the same review and the checks are what gates the merge.
+ */
+async function recordReview(
+  api: Pick<GithubApi, 'postPullRequestReview'>,
+  input: {
+    repository: string
+    token: string
+    taskId: number
+    number: number
+    sha: string
+    body: string
+  },
+): Promise<void> {
+  await api
+    .postPullRequestReview(input.repository, input.token, input.number, {
+      sha: input.sha,
+      body: input.body,
+    })
+    .catch((error: unknown) => {
+      console.log(
+        JSON.stringify({
+          event: 'review_not_recorded',
+          taskId: input.taskId,
+          number: input.number,
+          error: errorMessage(error),
+        }),
+      )
+    })
 }
 
 /**
