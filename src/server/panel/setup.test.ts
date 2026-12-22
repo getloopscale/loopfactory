@@ -170,6 +170,33 @@ describe('the setup report', () => {
     expect(item(report, 'sandbox').detail).toContain('VERCEL_TOKEN')
   })
 
+  it('blocks on a missing secret and a Docker daemon that does not answer, and is ready once both are there (#1201)', async () => {
+    const docker = { ...full, FACTORY_SANDBOX: 'docker' }
+    const broken = await setupReport({
+      env: { ...docker, GITHUB_WEBHOOK_SECRET: '' },
+      github: app(),
+      enabledRepositories: 1,
+      probes: { docker: async () => undefined },
+    })
+    expect(broken.ready).toBe(false)
+    expect(item(broken, 'secret')).toMatchObject({
+      status: 'missing',
+      detail: 'GITHUB_WEBHOOK_SECRET is not set, so every delivery is refused.',
+    })
+    expect(item(broken, 'sandbox')).toMatchObject({ status: 'missing' })
+    expect(item(broken, 'sandbox').detail).toContain('start Docker')
+
+    const fixed = await setupReport({
+      env: docker,
+      github: app(),
+      enabledRepositories: 1,
+      probes: { docker: async () => ({ running: 0 }) },
+    })
+    expect(fixed.ready).toBe(true)
+    expect(item(fixed, 'secret').status).toBe('ok')
+    expect(item(fixed, 'sandbox').status).toBe('ok')
+  })
+
   it('needs one agent that works, and treats having both as a choice', async () => {
     const none = await setupReport({
       env: { ...full, CLAUDE_CODE_OAUTH_TOKEN: '' },
