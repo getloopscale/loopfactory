@@ -4,19 +4,38 @@ import type { KeyCheck, Probes } from './setup'
 
 const ASK_MS = 4_000
 
+/** The longest part of what `docker` printed that the page shows. */
+const DOCKER_SAID_MAX = 200
+
+/**
+ * What `docker ps` answered, as the Setup page reads it: the factory's sandboxes running now, or why the
+ * daemon could not be asked. The reason is what the server's own process met, which is what an agent's run
+ * meets too: no `docker` on its PATH, no answer in time, or what the client printed (a socket it may not
+ * open, a daemon that is not running).
+ */
+export function dockerAnswer(
+  error: (Error & { code?: unknown; killed?: boolean }) | null,
+  stdout: string,
+  stderr: string,
+): { running: number } | { down: string } {
+  if (!error) {
+    return { running: stdout.split('\n').filter((n) => n.startsWith('factory-sbx-')).length }
+  }
+  if (error.code === 'ENOENT') return { down: "the docker command is not on the server's PATH" }
+  if (error.killed) return { down: `no answer within ${ASK_MS / 1000} s` }
+  const line = (stderr || error.message).replace(/\s+/g, ' ').trim()
+  if (!line) return { down: 'docker ps failed and printed nothing' }
+  return { down: line.length > DOCKER_SAID_MAX ? `${line.slice(0, DOCKER_SAID_MAX - 1)}…` : line }
+}
+
 /** Sandboxes are labelled when they are made, which is how they are told from any other container. */
 const dockerRunning = () =>
-  new Promise<{ running: number } | undefined>((resolve) => {
+  new Promise<{ running: number } | { down: string }>((resolve) => {
     execFile(
       'docker',
       ['ps', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
       { timeout: ASK_MS },
-      (error, stdout) =>
-        resolve(
-          error
-            ? undefined
-            : { running: stdout.split('\n').filter((n) => n.startsWith('factory-sbx-')).length },
-        ),
+      (error, stdout, stderr) => resolve(dockerAnswer(error, stdout, stderr)),
     )
   })
 
