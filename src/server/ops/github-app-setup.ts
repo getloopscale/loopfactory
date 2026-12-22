@@ -10,9 +10,11 @@
 //   WEBHOOK_URL  where GitHub delivers events; without it the webhook is created inactive
 //   APP_PUBLIC   1 lets any account install it; by default only its owner can
 //   PORT         the local port of the setup page (default 4567)
+//   GITHUB_TOKEN a token to read the App's bot user with; without one GitHub limits the read by address
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ROUTED_EVENTS } from '../ingest/decide'
@@ -89,10 +91,14 @@ export type CreatedApp = {
 }
 
 /** The variables the factory reads for its App, one per line. */
-export function envFileContent(app: CreatedApp, botUserId: number, pemPath: string): string {
+export function envFileContent(
+  app: CreatedApp,
+  botUserId: number | undefined,
+  pemPath: string,
+): string {
   return [
     `GITHUB_APP_ID=${app.id}`,
-    `GITHUB_APP_BOT_USER_ID=${botUserId}`,
+    `GITHUB_APP_BOT_USER_ID=${botUserId ?? ''}`,
     `GITHUB_APP_CLIENT_ID=${app.client_id}`,
     `GITHUB_APP_SLUG=${app.slug}`,
     `GITHUB_APP_PRIVATE_KEY_PATH=${pemPath}`,
@@ -116,27 +122,62 @@ function page(res: ServerResponse, status: number, title: string, body: string) 
   )
 }
 
-async function convert(code: string): Promise<{ app: CreatedApp; botUserId: number }> {
-  const response = await fetch(
+type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
+
+export type FinishedSetup = {
+  app: CreatedApp
+  pemPath: string
+  envPath: string
+  /** Why the bot user's id is missing from the env file, when GitHub did not give it. */
+  botError?: string
+}
+
+/**
+ * Turns the manifest code into the App and saves its credentials. GitHub shows the private key once, so the key
+ * and the variables are written before anything else can fail (#1178). The bot user's id is asked for afterwards,
+ * with `token` when there is one: without it GitHub rate-limits by address, and a refusal leaves the line empty.
+ */
+export async function finishSetup(
+  code: string,
+  options: { fetch: Fetch; dir: string; envFile: string; token?: string },
+): Promise<FinishedSetup> {
+  const response = await options.fetch(
     `https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`,
     { method: 'POST', headers: GITHUB_HEADERS },
   )
   if (!response.ok) throw new Error(`GitHub answered ${response.status} to the manifest conversion`)
   const app = (await response.json()) as CreatedApp
+  const secrets = join(options.dir, '.secrets')
+  mkdirSync(secrets, { recursive: true, mode: 0o700 })
+  const pemPath = `.secrets/${app.slug}.pem`
+  writeFileSync(join(options.dir, pemPath), app.pem, { mode: 0o600 })
+  chmodSync(join(options.dir, pemPath), 0o600)
+  const envPath = join(options.dir, options.envFile)
+  const save = (botUserId: number | undefined) => {
+    writeFileSync(envPath, envFileContent(app, botUserId, pemPath), { mode: 0o600 })
+    chmodSync(envPath, 0o600)
+  }
+  save(undefined)
   // The App's commits carry the bot user's own email, which holds its id; GitHub adds a co-author to every
   // squash of a commit signed any other way.
-  const bot = await fetch(
-    `https://api.github.com/users/${encodeURIComponent(`${app.slug}[bot]`)}`,
-    {
-      headers: GITHUB_HEADERS,
-    },
-  )
-  if (!bot.ok) throw new Error(`GitHub answered ${bot.status} for the user ${app.slug}[bot]`)
+  const bot = await options
+    .fetch(`https://api.github.com/users/${encodeURIComponent(`${app.slug}[bot]`)}`, {
+      headers: {
+        ...GITHUB_HEADERS,
+        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+      },
+    })
+    .catch((error: unknown) => error)
+  if (!(bot instanceof Response) || !bot.ok) {
+    const why = bot instanceof Response ? `GitHub answered ${bot.status}` : String(bot)
+    return { app, pemPath, envPath, botError: `${why} for the user ${app.slug}[bot]` }
+  }
   const { id } = (await bot.json()) as { id: number }
-  return { app, botUserId: id }
+  save(id)
+  return { app, pemPath, envPath }
 }
 
-function run(options: SetupOptions, envFile: string) {
+function run(options: SetupOptions, envFile: string, token: string | undefined) {
   const state = randomBytes(16).toString('hex')
   const manifest = JSON.stringify(appManifest(options))
   const server = createServer((req, res) => {
@@ -163,17 +204,16 @@ function run(options: SetupOptions, envFile: string) {
       res.writeHead(400).end('state mismatch or no code')
       return
     }
-    convert(code)
-      .then(({ app, botUserId }) => {
-        mkdirSync('.secrets', { recursive: true, mode: 0o700 })
-        const pemPath = `.secrets/${app.slug}.pem`
-        writeFileSync(pemPath, app.pem, { mode: 0o600 })
-        chmodSync(pemPath, 0o600)
-        writeFileSync(envFile, envFileContent(app, botUserId, pemPath), { mode: 0o600 })
-        chmodSync(envFile, 0o600)
+    finishSetup(code, { fetch, dir: process.cwd(), envFile, token })
+      .then(({ app, pemPath, botError }) => {
         const install = `https://github.com/apps/${app.slug}/installations/new`
         console.log(`\nApp "${app.slug}" registered (id ${app.id}).`)
         console.log(`Saved ${pemPath} and the GITHUB_APP_* variables in ${envFile}.`)
+        if (botError) {
+          console.error(
+            `GITHUB_APP_BOT_USER_ID is empty: ${botError}. Fill it with the output of: gh api "users/${app.slug}[bot]" -q .id`,
+          )
+        }
         console.log(`Next: install it where the factory works: ${install}`)
         console.log(`Then move the lines of ${envFile} into .env.local and restart the factory.`)
         page(
@@ -205,5 +245,9 @@ const isEntryPoint = (url: string, argv1: string | undefined) =>
 
 if (isEntryPoint(import.meta.url, process.argv[1])) {
   const options = setupOptions(process.env)
-  run(options, process.env.ENV_FILE || `.env.${options.name}`)
+  run(
+    options,
+    process.env.ENV_FILE || `.env.${options.name}`,
+    process.env.GITHUB_TOKEN || undefined,
+  )
 }
