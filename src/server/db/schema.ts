@@ -1745,10 +1745,10 @@ export const panelPersonChange = pgTable(
 
 /**
  * A request a person created from the business board (#1193), and who asked. `submission_id` is the form's own id,
- * claimed before the App opens the issue, so a retried or doubled submission never opens a second one; the issue's
- * number is filled in once GitHub answers, or, when that write failed, from the issue's delivery, whose body carries
- * the submission's marker (`adoptPending`). Keyed by repository and issue number, not by task, so it holds whichever
- * of the issue's creation and its delivery comes first.
+ * claimed (`claimed_at`) before the App opens the issue, so a retried or doubled submission never opens a second one.
+ * The issue's number is written once GitHub answers; when that answer was lost, the claim is settled from GitHub: an
+ * open issue the App itself opened with the submission's marker in its body (`settleClaim`). Keyed by repository and
+ * issue number, not by task, so it holds whichever of the issue's creation and its delivery comes first.
  */
 export const businessRequest = pgTable(
   'business_request',
@@ -1756,13 +1756,15 @@ export const businessRequest = pgTable(
     id: serial('id').primaryKey(),
     submissionId: text('submission_id').notNull(),
     repository: text('repository').notNull(),
-    /** Null while the issue is being opened, or when GitHub answered and the number was not written yet. */
+    /** Null while the issue is being opened, or when what GitHub answered was lost. */
     issueNumber: integer('issue_number'),
     /** The person who created it (`panel_person.id`), null when the owner did. Not a reference: a removed person's request stays. */
     personId: integer('person_id'),
     kind: text('kind').notNull(),
     title: text('title').notNull(),
     url: text('url'),
+    /** When the issue was last asked of GitHub for this submission. */
+    claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1773,9 +1775,9 @@ export const businessRequest = pgTable(
 )
 
 /**
- * An answer typed on the business board (#1193), claimed before the App posts it: one per question, so two answers at
- * once cannot both be posted. `poll-answers` trusts the comment whose id is recorded here, or, when that write failed
- * after GitHub took the comment, the App's comment that carries this claim's `token`.
+ * An answer typed on the business board (#1193). The answer itself is the question's, stored by `takeBoardAnswer`
+ * in the same transaction as this row; this row records who gave it and the comment that tells the issue, null until
+ * GitHub confirmed it.
  */
 export const requestAnswer = pgTable(
   'request_answer',
@@ -1784,7 +1786,6 @@ export const requestAnswer = pgTable(
     questionId: integer('question_id')
       .notNull()
       .references(() => question.id),
-    token: text('token').notNull(),
     commentId: text('comment_id'),
     actor: text('actor').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
@@ -1792,14 +1793,17 @@ export const requestAnswer = pgTable(
   (t) => [uniqueIndex('request_answer_question').on(t.questionId)],
 )
 
-/** The priority a PM last gave a request from the board (#1193), once GitHub took the label. */
+/**
+ * The priority a request's issue had after a PM changed it from the board (#1193): read again from GitHub after the
+ * change, so a change that failed halfway records what the labels say now. Null when no label gives one.
+ */
 export const requestPriority = pgTable(
   'request_priority',
   {
     id: serial('id').primaryKey(),
     repository: text('repository').notNull(),
     issueNumber: integer('issue_number').notNull(),
-    priority: integer('priority').notNull(),
+    priority: integer('priority'),
     actor: text('actor').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },

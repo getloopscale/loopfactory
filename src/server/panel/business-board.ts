@@ -1,25 +1,26 @@
-import { randomUUID } from 'node:crypto'
-
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
 
 import type { Database } from '../db'
 import {
   businessRequest,
-  ingress,
   question,
   releaseCheckJourney,
   releaseCheckRound,
   repository,
   requestAnswer,
   requestPriority,
+  schedulerDecision,
   stageEvent,
   task,
 } from '../db/schema'
-import { answerMarker, boardAnswerMarker } from '../factory/waiting'
+import { byFactory } from '../factory/issue-trust'
+import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
+import type { Issue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
+import { RateLimited } from '../github/rate-limit'
 import { JOURNEYS } from '../release-check/journeys'
 import { priorityOf } from '../scheduler/order'
 import {
@@ -42,23 +43,49 @@ import { creatorScope, roleOf } from './policy'
 import { listCancelled, listTasks } from './queries'
 import { enabledRepository, FACTORY_LABEL, readyFactoryLabel } from './work'
 
-/** What the business board writes to GitHub, always as the factory's App with a token of the repository. */
+/** What the business board reads and writes on GitHub, always as the factory's App with a token of the repository. */
 export type BusinessDeps = {
   db: Database
   github: Pick<GithubApp, 'installationToken'>
   issues: Pick<IssuesApi, 'createIssue' | 'ensureLabel' | 'addLabels' | 'removeLabel'>
-  api: Pick<GithubApi, 'commentOnIssue'>
-  /** The labels the issue carries now, read from GitHub. */
+  api: Pick<GithubApi, 'commentOnIssue' | 'listIssueComments'>
+  /** The labels the issue carries now. */
   readLabels: (repo: string, issueNumber: number, token: string) => Promise<string[]>
-  /** A fresh, unguessable id for an answer's claim. */
-  newToken?: () => string
+  /** The open issues of a repository with a label, with their authors. */
+  listOpenIssues: (repo: string, label: string, token: string) => Promise<Issue[]>
+  /** The GitHub user id of the factory's App: only what it wrote is the factory's. */
+  botUserId: number | undefined
+  /** One transaction that can queue the resume or the run an answer starts, as `poll-answers` uses. */
+  inTransaction: PollDeps['inTransaction']
+  /** How long a question may wait, as `poll-answers` is given it: past it, an answer resumes nothing. */
+  answerTtlMs: number
+  now?: () => Date
 }
+
+/**
+ * How long a claimed submission may wait for GitHub's answer before it counts as unconfirmed: longer than any call to
+ * GitHub lasts, so a claim is never taken again while its call may still open the issue.
+ */
+export const CLAIM_WAIT_MS = 10 * 60_000
 
 const issueUrl = (repo: string, n: number) => `https://github.com/${repo}/issues/${n}`
 const keyOf = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`
+const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date()))()
 
-/** Hidden in the body of a request's issue: the issue's delivery names the submission it came from. */
+/** Hidden in the body of a request's issue: the submission it was opened for. */
 export const requestMarker = (submissionId: string) => `<!-- aifactory:request:${submissionId} -->`
+/** Hidden in the comment that tells the issue the answer typed on the board. */
+export const boardAnswerMarker = (questionId: number) =>
+  `<!-- aifactory:board-answer:${questionId} -->`
+
+/**
+ * Whether GitHub refused a write, so nothing was made: it answered 4xx, or the call was refused for the rate limit.
+ * Anything else (a 5xx, a dropped connection, an answer that could not be read) may have made it.
+ */
+export function refusedByGithub(error: unknown): boolean {
+  if (error instanceof RateLimited) return true
+  return error instanceof Error && /^GitHub answered 4\d\d\b/.test(error.message)
+}
 
 /**
  * The person a subject is, whatever their role now: a PM who created a request is its creator, and stays it after
@@ -70,39 +97,77 @@ export function personOf(subject: RouteSubject | null | undefined): number | nul
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
+const actorOf = (subject: RouteSubject | null | undefined) =>
+  String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
+
 /**
- * Fills in the issue of a request whose number was never written (GitHub opened it, the write after failed), from
- * the issue's delivery: its body carries the submission's marker. Safe to run at any time and more than once.
+ * The place of each task's queued work in the line the worker serves, by `available_at` as LoopZero's `dequeue` reads
+ * it: the first run of a task in `intake` and the resume of a task whose answer is stored, both of which it takes in
+ * that one order. Work that is held, not due or taken has no place.
  */
-export async function adoptPending(db: Database): Promise<void> {
-  const pending = await db.select().from(businessRequest).where(isNull(businessRequest.issueNumber))
-  for (const r of pending) {
-    const [found] = await db
-      .select({
-        number: sql<string>`${ingress.payload}->'issue'->>'number'`,
-        url: sql<string | null>`${ingress.payload}->'issue'->>'html_url'`,
-      })
-      .from(ingress)
-      .where(
-        and(
-          sql`lower(${ingress.repository}) = lower(${r.repository})`,
-          sql`strpos(${ingress.payload}->'issue'->>'body', ${requestMarker(r.submissionId)}) > 0`,
-        ),
-      )
-      .orderBy(asc(ingress.id))
-      .limit(1)
-    const number = Number(found?.number)
-    if (!found || !Number.isInteger(number)) continue
-    await db
-      .update(businessRequest)
-      .set({ issueNumber: number, url: found.url ?? issueUrl(r.repository, number) })
-      .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
+async function positions(db: Database, taskIds: number[]): Promise<Map<number, number>> {
+  if (taskIds.length === 0) return new Map()
+  const rows = await db.execute<{ task_id: number; position: number }>(
+    sql`select task_id, position from (
+          select t.id as task_id,
+            row_number() over (order by j.available_at, j.id)::int as position
+          from loopzero_jobs j join task t on t.id = (j.input->>'taskId')::int
+          where j.failed_at is null
+            and ((j.name = 'run-task' and t.stage = 'intake') or (j.name = 'resume-task' and t.stage = 'waiting'))
+            and (j.locked_until is null or j.locked_until < now()) and j.available_at <> 'infinity'
+        ) line
+        where task_id in (${sql.join(
+          taskIds.map((id) => sql`${id}`),
+          sql`, `,
+        )})`,
+  )
+  return new Map(rows.rows.map((r) => [r.task_id, r.position]))
+}
+
+/** The newest observation of each task's priority, from what the scheduler and the board last read of its labels. */
+async function observedPriorities(db: Database, taskIds: number[]) {
+  const scheduler = taskIds.length
+    ? await db
+        .selectDistinctOn([schedulerDecision.taskId], {
+          taskId: schedulerDecision.taskId,
+          detail: schedulerDecision.detail,
+          at: schedulerDecision.createdAt,
+        })
+        .from(schedulerDecision)
+        .where(and(inArray(schedulerDecision.taskId, taskIds), eq(schedulerDecision.kind, 'order')))
+        .orderBy(schedulerDecision.taskId, desc(schedulerDecision.id))
+    : []
+  const board = await db.select().from(requestPriority)
+  return {
+    scheduler: new Map(
+      scheduler.map((r) => [
+        r.taskId,
+        { priority: (r.detail as { priority?: number | null }).priority ?? null, at: r.at },
+      ]),
+    ),
+    board: new Map(board.map((r) => [keyOf(r.repository, r.issueNumber), r])),
   }
 }
 
 /**
+ * The priority a card shows: the newest of what was read of the issue's labels, by the board after a PM changed it,
+ * by the scheduler while it placed the task, or when the issue reached the factory.
+ */
+function currentPriority(
+  card: TaskCard,
+  observed: Awaited<ReturnType<typeof observedPriorities>>,
+): number | null {
+  const seen = [
+    { priority: priorityOf(card.labels ?? []), at: new Date(card.createdAt) },
+    observed.scheduler.get(card.id),
+    observed.board.get(keyOf(card.repository, card.issueNumber)),
+  ].filter((o): o is { priority: number | null; at: Date } => o !== undefined)
+  return seen.reduce((a, b) => (b.at >= a.at ? b : a)).priority
+}
+
+/**
  * The board as `subject` may see it: every request for the owner and a PM, only their own for a requester. A request
- * whose issue the factory has not taken yet is queued with no task.
+ * whose issue the factory has not taken yet is queued with no task. It reads and asks GitHub nothing.
  */
 export async function businessBoard(
   db: Database,
@@ -113,7 +178,6 @@ export async function businessBoard(
   const scope = creatorScope(subject)
   if (!role || 'none' in scope) throw new ActionRefused('sign in to the panel')
   const me = personOf(subject)
-  await adoptPending(db)
 
   const requests = await db
     .select()
@@ -171,25 +235,18 @@ export async function businessBoard(
         .orderBy(question.taskId, desc(question.id))
     : []
   const asked = new Map(newest.map((q) => [q.taskId, q]))
-  const sentIds = newest.length
-    ? await db
-        .select({ questionId: requestAnswer.questionId })
-        .from(requestAnswer)
-        .where(
-          inArray(
-            requestAnswer.questionId,
-            newest.map((q) => q.id),
-          ),
-        )
-    : []
-  const sent = new Set(sentIds.map((r) => r.questionId))
 
-  const priorities = new Map(
-    (await db.select().from(requestPriority)).map((p) => [
-      keyOf(p.repository, p.issueNumber),
-      p.priority,
-    ]),
-  )
+  // Answers typed on the board whose comment on the issue is not confirmed, by task.
+  const unposted = ids.length
+    ? await db
+        .select({ taskId: question.taskId, questionId: requestAnswer.questionId })
+        .from(requestAnswer)
+        .innerJoin(question, eq(question.id, requestAnswer.questionId))
+        .where(and(inArray(question.taskId, ids), isNull(requestAnswer.commentId)))
+    : []
+  const unpostedOf = new Map(unposted.map((u) => [u.taskId, u.questionId]))
+
+  const observed = await observedPriorities(db, ids)
 
   const shaped = tasks.map((card) => {
     const list = history.get(card.id) ?? []
@@ -200,6 +257,10 @@ export async function businessBoard(
     const column = businessColumn(card, { shipped: shipment.shipped, answered })
     return { card, list, shipment, q, answered, column }
   })
+  const places = await positions(
+    db,
+    shaped.filter((s) => s.column === 'queued').map((s) => s.card.id),
+  )
   const rounds = await passedRounds(
     db,
     shaped.flatMap(({ card, column, shipment }) =>
@@ -222,24 +283,25 @@ export async function businessBoard(
       .find((found) => found !== undefined)
     const request = byIssue.get(keyOf(card.repository, card.issueNumber))
     const labels = [...(card.labels ?? []), ...(request ? [request.kind] : [])]
+    const unpostedQuestion = unpostedOf.get(card.id)
     return {
       taskId: card.id,
       repository: card.repository,
       issueNumber: card.issueNumber,
+      opening: null,
+      claim: null,
       url: card.displayIdentifier ? '' : issueUrl(card.repository, card.issueNumber),
       title: card.title,
       column,
       since,
       stalled: stalled(column, since, now),
-      queuePosition: column === 'queued' ? (card.queue?.position ?? null) : null,
-      question:
-        column === 'needs_answer' && q
-          ? { id: q.id, text: q.body, answerSent: sent.has(q.id) }
-          : null,
+      queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
+      question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
+      unpostedAnswer: unpostedQuestion === undefined ? null : { questionId: unpostedQuestion },
       versions,
       releaseCheck: round ?? null,
       mayTakeMoreRounds: mayTakeMoreRounds(labels),
-      priority: currentPriority(card, priorities),
+      priority: currentPriority(card, observed),
       mine: me !== null && request?.personId === me,
     }
   })
@@ -249,10 +311,19 @@ export async function businessBoard(
   for (const r of requests) {
     if (r.issueNumber !== null && taken.has(keyOf(r.repository, r.issueNumber))) continue
     const since = r.createdAt.toISOString()
+    const mine = r.personId === me
     cards.push({
       taskId: null,
       repository: r.repository,
       issueNumber: r.issueNumber,
+      opening:
+        r.issueNumber !== null
+          ? null
+          : now - r.claimedAt.getTime() < CLAIM_WAIT_MS
+            ? 'opening'
+            : 'unconfirmed',
+      // Only its creator settles an unconfirmed submission.
+      claim: r.issueNumber === null && mine ? r.submissionId : null,
       url: r.url ?? '',
       title: r.title,
       column: 'queued',
@@ -260,11 +331,12 @@ export async function businessBoard(
       stalled: false,
       queuePosition: null,
       question: null,
+      unpostedAnswer: null,
       versions: [],
       releaseCheck: null,
       mayTakeMoreRounds: mayTakeMoreRounds([r.kind]),
       priority: null,
-      mine: me !== null && r.personId === me,
+      mine: me !== null && mine,
     })
   }
 
@@ -274,18 +346,6 @@ export async function businessBoard(
     .where(eq(repository.enabled, true))
     .orderBy(asc(repository.fullName))
   return { role, cards, repositories: enabled.map((r) => r.fullName) }
-}
-
-/**
- * The priority a card shows: the one a PM gave it on the board once GitHub took the label, else the one the scheduler
- * last read of the issue, else the labels it came with.
- */
-function currentPriority(card: TaskCard, recorded: Map<string, number>): number | null {
-  return (
-    recorded.get(keyOf(card.repository, card.issueNumber)) ??
-    card.queue?.reasons?.priority ??
-    priorityOf(card.labels ?? [])
-  )
 }
 
 /** The passed Release check rounds of the shipped versions, by `<repository>@<tag>`, the repository lower-cased. */
@@ -364,18 +424,91 @@ const KIND_LABELS: Record<RequestKind, string> = {
   configuration: 'configuration',
 }
 
+type RequestRow = typeof businessRequest.$inferSelect
+type Created = { repository: string; number: number; url: string }
+
+const createdOf = (r: RequestRow): Created => ({
+  repository: r.repository,
+  number: r.issueNumber!,
+  url: r.url ?? issueUrl(r.repository, r.issueNumber!),
+})
+
+/**
+ * Looks on GitHub for the issue a claim may have opened when its answer was lost: an open issue of the repository,
+ * labelled `factory`, that the factory's App itself opened (its author's id, never a login), with the claim's title
+ * and the submission's marker in its body. Records it and returns it, or undefined when there is none. A delivery or
+ * a body anybody else wrote never settles a claim.
+ */
+async function findClaimed(deps: BusinessDeps, r: RequestRow): Promise<Created | undefined> {
+  const { token } = await deps.github.installationToken(r.repository)
+  const found = (await deps.listOpenIssues(r.repository, FACTORY_LABEL, token)).find(
+    (issue) =>
+      byFactory(issue.authorId, deps.botUserId) &&
+      issue.title === r.title &&
+      issue.body.includes(requestMarker(r.submissionId)),
+  )
+  if (!found) return undefined
+  const url = issueUrl(r.repository, found.number)
+  await deps.db
+    .update(businessRequest)
+    .set({ issueNumber: found.number, url })
+    .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
+  return { repository: r.repository, number: found.number, url }
+}
+
+/** The claim of a submission, when the subject made it. */
+async function ownClaim(deps: BusinessDeps, subject: RouteSubject | null | undefined, id: string) {
+  const [r] = await deps.db
+    .select()
+    .from(businessRequest)
+    .where(eq(businessRequest.submissionId, id))
+  if (!r || r.personId !== personOf(subject))
+    throw new ActionRefused('this submission is not yours')
+  return r
+}
+
+/**
+ * Settles a submission whose issue is unknown, for the board's "check again": GitHub's issue when the App opened one
+ * for it, else, once the claim waited `CLAIM_WAIT_MS` (no call to GitHub can still open it), the claim is given back
+ * and the request is to be created again.
+ */
+export async function settleRequest(
+  deps: BusinessDeps,
+  subject: RouteSubject | null | undefined,
+  submissionId: string,
+): Promise<{ created: Created } | { released: true }> {
+  const r = await ownClaim(deps, subject, submissionId)
+  if (r.issueNumber !== null) return { created: createdOf(r) }
+  const found = await findClaimed(deps, r)
+  if (found) return { created: found }
+  if (nowOf(deps).getTime() - r.claimedAt.getTime() < CLAIM_WAIT_MS)
+    throw new ActionRefused('this request is still being opened: check again in a few minutes')
+  await deps.db
+    .delete(businessRequest)
+    .where(
+      and(
+        eq(businessRequest.id, r.id),
+        isNull(businessRequest.issueNumber),
+        eq(businessRequest.claimedAt, r.claimedAt),
+      ),
+    )
+  return { released: true }
+}
+
 /**
  * Opens the issue of a request as the factory's App, labelled `factory` and with its kind, in an enabled repository,
- * and records who asked. The submission is claimed first, so a retry or a second click of the same form never opens a
- * second issue: one already opened is answered again, one being opened is refused. A failure of GitHub gives the claim
- * back. A failure to write the number after GitHub opened the issue fails the call; the issue's delivery, whose body
- * carries the submission's marker, fills it in (`adoptPending`).
+ * and records who asked. The submission is claimed before GitHub is asked, so a retry or a second click never opens a
+ * second issue:
+ * - an issue already recorded for it is answered again;
+ * - one whose answer was lost is looked for on GitHub (`findClaimed`), and the claim is taken again only once it
+ *   waited `CLAIM_WAIT_MS` and GitHub has none;
+ * - a refusal of GitHub (`refusedByGithub`) gives the claim back; any other failure keeps it, since the issue may exist.
  */
 export async function createRequest(
   deps: BusinessDeps,
   subject: RouteSubject | null | undefined,
   input: NewRequest,
-) {
+): Promise<Created> {
   const role = roleOf(subject)
   if (!role) throw new ActionRefused('sign in to the panel')
   const problem = requestProblem(input)
@@ -383,7 +516,8 @@ export async function createRequest(
   const me = personOf(subject)
   const row = await enabledRepository(deps, input.repository)
   const title = input.title.trim()
-  const [claimed] = await deps.db
+  const at = nowOf(deps)
+  let [claim] = await deps.db
     .insert(businessRequest)
     .values({
       submissionId: input.submissionId,
@@ -391,45 +525,66 @@ export async function createRequest(
       personId: me,
       kind: input.kind,
       title,
+      claimedAt: at,
     })
     .onConflictDoNothing()
     .returning()
-  if (!claimed) {
-    const [existing] = await deps.db
-      .select()
-      .from(businessRequest)
-      .where(eq(businessRequest.submissionId, input.submissionId))
-    if (!existing || existing.personId !== me)
-      throw new ActionRefused('this submission is not yours')
-    if (existing.issueNumber !== null)
-      return {
-        repository: existing.repository,
-        number: existing.issueNumber,
-        url: existing.url ?? issueUrl(existing.repository, existing.issueNumber),
-      }
-    throw new ActionRefused(
-      'this request is already being created: it shows on the board once GitHub opened it',
-    )
+  if (!claim) {
+    const existing = await ownClaim(deps, subject, input.submissionId)
+    if (existing.issueNumber !== null) return createdOf(existing)
+    const found = await findClaimed(deps, existing)
+    if (found) return found
+    if (at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS)
+      throw new ActionRefused(
+        'this request is already being opened: it shows on the board once GitHub opened it',
+      )
+    ;[claim] = await deps.db
+      .update(businessRequest)
+      .set({ claimedAt: at })
+      .where(
+        and(
+          eq(businessRequest.id, existing.id),
+          isNull(businessRequest.issueNumber),
+          eq(businessRequest.claimedAt, existing.claimedAt),
+        ),
+      )
+      .returning()
+    if (!claim) throw new ActionRefused('this request is already being opened')
+  }
+  const giveBack = () =>
+    deps.db
+      .delete(businessRequest)
+      .where(
+        and(
+          eq(businessRequest.id, claim.id),
+          isNull(businessRequest.issueNumber),
+          eq(businessRequest.claimedAt, at),
+        ),
+      )
+  let token: string
+  try {
+    token = (await deps.github.installationToken(row.fullName)).token
+    await readyFactoryLabel(deps, row.fullName, token)
+  } catch (error) {
+    // Nothing was asked of GitHub's issues yet.
+    await giveBack()
+    throw error
   }
   let created: { number: number; url: string }
   try {
-    const { token } = await deps.github.installationToken(row.fullName)
-    await readyFactoryLabel(deps, row.fullName, token)
     created = await deps.issues.createIssue(row.fullName, token, {
       title,
       body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
       labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
     })
   } catch (error) {
-    await deps.db
-      .delete(businessRequest)
-      .where(and(eq(businessRequest.id, claimed.id), isNull(businessRequest.issueNumber)))
+    if (refusedByGithub(error)) await giveBack()
     throw error
   }
   await deps.db
     .update(businessRequest)
     .set({ issueNumber: created.number, url: created.url })
-    .where(eq(businessRequest.id, claimed.id))
+    .where(eq(businessRequest.id, claim.id))
   return { repository: row.fullName, ...created }
 }
 
@@ -440,7 +595,6 @@ async function taskFor(db: Database, subject: RouteSubject | null | undefined, t
   const scope = creatorScope(subject)
   if ('all' in scope) return row
   if ('creator' in scope) {
-    await adoptPending(db)
     const [own] = await db
       .select({ id: businessRequest.id })
       .from(businessRequest)
@@ -457,10 +611,37 @@ async function taskFor(db: Database, subject: RouteSubject | null | undefined, t
 }
 
 /**
- * Answers the question a request waits on, as a comment of the App on the issue. The answer is claimed first, one per
- * question, so two answers at once cannot both be posted; a failure of GitHub gives the claim back. The comment
- * carries the claim's token and its id is recorded, and either is what lets `poll-answers` take it like an answer
- * written on GitHub, so the task leaves "Needs your answer" the same way, on its next pass.
+ * Tells the issue the answer typed on the board, once: a comment the App already left for this question (its author's
+ * id, never a login, and the question's marker) is the one, so a retry after a lost answer posts no second one.
+ */
+async function postAnswer(
+  deps: BusinessDeps,
+  row: typeof task.$inferSelect,
+  q: typeof question.$inferSelect,
+  text: string,
+): Promise<string> {
+  const { token } = await deps.github.installationToken(row.repository)
+  const already = (
+    await deps.api.listIssueComments(row.repository, token, row.issueNumber, q.askedAt)
+  ).find((c) => byFactory(c.authorId, deps.botUserId) && c.body.includes(boardAnswerMarker(q.id)))
+  const commentId =
+    already?.id ??
+    (await deps.api.commentOnIssue(
+      row.repository,
+      token,
+      row.issueNumber,
+      [boardAnswerMarker(q.id), '**Answer from the business board:**', '', text].join('\n'),
+    ))
+  await deps.db.update(requestAnswer).set({ commentId }).where(eq(requestAnswer.questionId, q.id))
+  return commentId
+}
+
+/**
+ * Answers the question a request waits on. The answer is stored through `takeBoardAnswer`, the transaction
+ * `poll-answers` takes an answer written on GitHub with, which queues the resume of the builder or the first run after
+ * a readiness question: the task leaves "Needs your answer" the same way, at once. The issue is then told in a comment
+ * of the App. When that comment is not confirmed, the answer still counts, the card says so, and sending it again
+ * posts the comment unless GitHub has it.
  */
 export async function answerRequest(
   deps: BusinessDeps,
@@ -468,75 +649,64 @@ export async function answerRequest(
   taskId: number,
   questionId: number,
   text: string,
-) {
+): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
+  const [q] = await deps.db.select().from(question).where(eq(question.id, questionId))
+  if (!q || q.taskId !== taskId)
+    throw new ActionRefused('this question is not waiting for an answer')
+  const [recorded] = await deps.db
+    .select()
+    .from(requestAnswer)
+    .where(eq(requestAnswer.questionId, questionId))
+  if (recorded) {
+    if (recorded.commentId !== null || q.answer === null)
+      throw new ActionRefused('this question was already answered from the board')
+    // The answer counts already: only the comment is missing.
+    return { taskId, questionId, commentId: await postAnswer(deps, row, q, q.answer) }
+  }
   const reply = text.trim()
   if (reply === '') throw new ActionRefused('an answer says something')
   if (reply.length > 4_000) throw new ActionRefused('the answer is longer than 4,000 characters')
-  const [newest] = await deps.db
-    .select()
-    .from(question)
-    .where(eq(question.taskId, taskId))
-    .orderBy(desc(question.id))
-    .limit(1)
-  if (row.stage !== 'waiting' || newest?.id !== questionId || newest.answer !== null) {
-    throw new ActionRefused('this question is not waiting for an answer')
-  }
-  const token = (deps.newToken ?? randomUUID)()
-  const actor = String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
-  const [claim] = await deps.db
-    .insert(requestAnswer)
-    .values({ questionId, token, actor })
-    .onConflictDoNothing()
-    .returning({ id: requestAnswer.id })
-  if (!claim) throw new ActionRefused('this question was already answered from the board')
-  let commentId: string
+  const actor = actorOf(subject)
+  const taken = await takeBoardAnswer(
+    deps.inTransaction,
+    q,
+    { text: reply, by: `${actor}, on the business board` },
+    nowOf(deps),
+    deps.answerTtlMs,
+    async (tx) => {
+      await tx.insert(requestAnswer).values({ questionId, actor })
+    },
+  )
+  if (!taken) throw new ActionRefused('this question is not waiting for an answer')
   try {
-    const { token: ghToken } = await deps.github.installationToken(row.repository)
-    commentId = await deps.api.commentOnIssue(
-      row.repository,
-      ghToken,
-      row.issueNumber,
-      [
-        answerMarker(questionId),
-        boardAnswerMarker(token),
-        '**Answer from the business board:**',
-        '',
-        reply,
-      ].join('\n'),
-    )
+    return { taskId, questionId, commentId: await postAnswer(deps, row, q, reply) }
   } catch (error) {
-    await deps.db.delete(requestAnswer).where(eq(requestAnswer.id, claim.id))
-    throw error
-  }
-  try {
-    await deps.db.update(requestAnswer).set({ commentId }).where(eq(requestAnswer.id, claim.id))
-  } catch (error) {
-    // The claim's token is already in the comment: `poll-answers` trusts it without the id.
     console.warn(
       JSON.stringify({
-        event: 'board_answer_id_not_recorded',
+        event: 'board_answer_not_posted',
+        taskId,
         questionId,
-        commentId,
         error: String(error),
       }),
     )
+    return { taskId, questionId, commentId: null }
   }
-  return { taskId, questionId, commentId }
 }
 
 /**
  * Gives a request the `priority:N` label in place of every other label the scheduler reads as a priority
- * (`priorityOf`: `priority:0`, `Priority: 7`...), read from the issue as it is now; other labels stay. Once GitHub
- * took it, the priority is recorded, which is what the card shows.
+ * (`priorityOf`, whatever its case or spacing), read from the issue as it is now; other labels stay, and a label that
+ * already says N stays as it is. The labels are read again afterwards, also when a step failed, and the priority they
+ * give is recorded: that is what the card shows, and what is answered.
  */
 export async function setPriority(
   deps: BusinessDeps,
   subject: RouteSubject | null | undefined,
   taskId: number,
   priority: number,
-) {
+): Promise<{ taskId: number; priority: number | null }> {
   const role = roleOf(subject)
   if (role !== 'owner' && role !== 'pm') throw new ActionRefused('only a PM may change a priority')
   if (!(PRIORITIES as readonly number[]).includes(priority))
@@ -544,22 +714,29 @@ export async function setPriority(
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue has labels here')
   const { token } = await deps.github.installationToken(row.repository)
-  const target = `priority:${priority}`
   const labels = await deps.readLabels(row.repository, row.issueNumber, token)
-  if (!labels.includes(target))
-    await deps.issues.addLabels(row.repository, token, row.issueNumber, [target])
-  for (const label of labels) {
-    if (label !== target && priorityOf([label]) !== null)
-      await deps.issues.removeLabel(row.repository, token, row.issueNumber, label)
+  let failure: unknown
+  try {
+    if (!labels.some((label) => priorityOf([label]) === priority))
+      await deps.issues.addLabels(row.repository, token, row.issueNumber, [`priority:${priority}`])
+    for (const label of labels) {
+      const said = priorityOf([label])
+      if (said !== null && said !== priority)
+        await deps.issues.removeLabel(row.repository, token, row.issueNumber, label)
+    }
+  } catch (error) {
+    failure = error
   }
-  const actor = String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
+  const effective = priorityOf(await deps.readLabels(row.repository, row.issueNumber, token))
   const key = { repository: row.repository.toLowerCase(), issueNumber: row.issueNumber }
+  const actor = actorOf(subject)
   await deps.db
     .insert(requestPriority)
-    .values({ ...key, priority, actor })
+    .values({ ...key, priority: effective, actor, at: nowOf(deps) })
     .onConflictDoUpdate({
       target: [requestPriority.repository, requestPriority.issueNumber],
-      set: { priority, actor, at: new Date() },
+      set: { priority: effective, actor, at: nowOf(deps) },
     })
-  return { taskId, priority }
+  if (failure !== undefined) throw failure
+  return { taskId, priority: effective }
 }

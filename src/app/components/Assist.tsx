@@ -25,6 +25,10 @@ const NEEDS_WORDS: Record<AssistKind, boolean> = {
   pr_description: true,
   scorer: true,
   setup: false,
+  request_bug: true,
+  request_feature: true,
+  request_other: true,
+  answer: false,
 }
 
 /**
@@ -58,12 +62,9 @@ export function Assist({
   text,
   repository,
   context,
-  audience = 'owner',
   onUse,
 }: {
   kind: AssistKind
-  /** `business` for the business board, whose people may not talk to the owner's assistant. */
-  audience?: 'owner' | 'business'
   /** What the owner has typed so far. */
   text: string
   repository?: string
@@ -72,7 +73,7 @@ export function Assist({
   onUse: (proposal: Proposal) => void
 }) {
   const { t, language } = useCopy()
-  const agent = useAgent<{ message: string }>(agentFor(kind, audience), {
+  const agent = useAgent<{ message: string }>(agentFor(kind), {
     headers: { 'x-loopzero-action': '1' },
   })
   const [instruction, setInstruction] = useState('')

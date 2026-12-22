@@ -26,6 +26,10 @@ vi.mock('../panel/business-board', () => ({
     calls.list.push(['priority', ...args])
     return { priority: args[3] }
   },
+  settleRequest: async (...args: unknown[]) => {
+    calls.list.push(['settle', ...args])
+    return { released: true }
+  },
   businessRound: async (_db: unknown, id: number) => (id === 1 ? { id, journeys: [] } : undefined),
 }))
 
@@ -33,6 +37,7 @@ const { GET, POST } = await import('./requests')
 const answer = await import('./requests/[task]/answer')
 const priority = await import('./requests/[task]/priority')
 const round = await import('./requests/rounds/[id]')
+const claims = await import('./requests/claims/[submission]')
 
 const PM = { id: 'person:7', role: 'pm', person: 7 }
 const ALICE = { id: 'person:1', role: 'requester', person: 1 }
@@ -92,5 +97,15 @@ describe('the business board routes', () => {
     expect(await allowed(round.GET, PM)).toBe(true)
     expect(await run(round.GET, { params: { id: 1 } })).toEqual({ id: 1, journeys: [] })
     expect(((await run(round.GET, { params: { id: 2 } })) as Response).status).toBe(404)
+  })
+
+  it('lets the creator check an unconfirmed submission again', async () => {
+    expect(await allowed(claims.POST, ALICE)).toBe(true)
+    expect(await allowed(claims.POST, null)).toBe(false)
+    const submission = '00000000-0000-4000-8000-000000000009'
+    expect(await run(claims.POST, { ctx: { subject: ALICE }, params: { submission } })).toEqual({
+      released: true,
+    })
+    expect(calls.list).toEqual([['settle', 'deps', ALICE, submission]])
   })
 })

@@ -31,9 +31,24 @@ describe('agentFor', () => {
     }
   })
 
-  it('sends the business board to its own assistant, never the owner one (#1193)', () => {
-    expect(agentFor('job', 'business')).toBe('/api/agents/assist-business')
-    expect(agentFor('job', 'owner')).toBe('/api/agents/assist')
+  it('sends the business board kinds to its own assistant, and no other kind (#1193)', () => {
+    for (const kind of ['request_bug', 'request_feature', 'request_other', 'answer'] as const)
+      expect(agentFor(kind)).toBe('/api/agents/assist-business')
+    expect(agentFor('job')).toBe('/api/agents/assist')
+  })
+
+  it('tells the business assistant the kind and puts the question in the context of an answer', () => {
+    const message = buildMessage({
+      kind: 'answer',
+      language: 'pt-BR',
+      context: 'the question: Which report?',
+      text: 'o mensal',
+    })
+    expect(message).toContain('kind: answer')
+    expect(message).toContain('context: the question: Which report?')
+    expect(buildMessage({ kind: 'request_bug', language: 'en', text: 'x' })).toContain(
+      'kind: request_bug',
+    )
   })
 })
 

@@ -431,7 +431,6 @@ export async function saveRepository(
 }
 
 /** The repository's row when it is enabled, or the reason the owner has to fix first. */
-/** The saved row of an enabled repository; anything else is refused. */
 export async function enabledRepository(deps: Pick<WorkDeps, 'db'>, fullName: string) {
   const [row] = await deps.db
     .select()

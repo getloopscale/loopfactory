@@ -17,6 +17,8 @@ export type IssueComment = {
   author: string
   /** `User` or `Bot`: a bot's comment is never an answer. */
   authorType: string
+  /** GitHub's numeric id of the author, which tells the factory's own App from a bot that looks like it. */
+  authorId?: number
   /** The author's relation to the repository: `OWNER`, `MEMBER`, `COLLABORATOR`, `NONE`... */
   association: string
   createdAt: Date
@@ -1557,7 +1559,7 @@ export function createGithubApi(
       const comments = await listPages<{
         id: number
         body?: string
-        user?: { login: string; type: string } | null
+        user?: { login: string; type: string; id?: number } | null
         author_association: string
         created_at: string
       }>(
@@ -1571,6 +1573,7 @@ export function createGithubApi(
         body: c.body ?? '',
         author: c.user?.login ?? '',
         authorType: c.user?.type ?? '',
+        ...(typeof c.user?.id === 'number' ? { authorId: c.user.id } : {}),
         association: c.author_association,
         createdAt: new Date(c.created_at),
       }))

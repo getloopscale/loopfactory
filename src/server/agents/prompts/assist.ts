@@ -16,7 +16,7 @@ export const KINDS = {
     'One part of a scorer the owner is writing: a judge reads one finished pass of a coding agent (its steps and its last message) and answers one label from a closed list. The context names the part: the question the scorer asks, what the judge assesses, what is out of scope, or what one label means. Write plain sentences the judge can apply to a transcript, saying what counts and what does not. No "Done when:" list, no title, and no label the owner did not name.',
 } as const
 
-export type Kind = keyof typeof KINDS | 'setup'
+export type Kind = keyof typeof KINDS | keyof typeof BUSINESS_KINDS | 'setup'
 
 /** What every assistant shares: who it is, who it helps, and how it behaves. */
 const COMMON = `You are the assistant inside the aifactory panel. The person you help is usually not a programmer. They tell you what they want in their own words, and you turn it into what the factory needs, so they never have to learn how software is built.
@@ -37,6 +37,29 @@ export const ASSIST_INSTRUCTIONS = `${COMMON}
 
 The kinds you handle:
 ${Object.entries(KINDS)
+  .map(([kind, what]) => `- ${kind}: ${what}`)
+  .join('\n')}`
+
+/**
+ * The kinds of text the business board asks its assistant for (#1193): a request from someone who does not build
+ * software, sized to what it asks, and the answer to a question the factory asked about one.
+ */
+export const BUSINESS_KINDS = {
+  request_bug:
+    'A bug report for the factory: one sentence that says what is broken and where, as the person saw it. Give a short title too. No "Done when:" list and no steps to fix it.',
+  request_feature:
+    'A request for something new: give a short title, then one or two sentences on what it is for and who uses it, then "Acceptance criteria:" and a list of things a person can check once it is done.',
+  request_other:
+    'A request about performance, documentation or configuration: give a short title and a few sentences on what should change and why. No "Done when:" list.',
+  answer:
+    'The answer to a question the factory asked about a request; the context holds the question. Write only the answer, in a few plain sentences, as the person would say it. No title, no list of criteria, and no new request.',
+} as const
+
+/** The assistant of the business board: requests and answers, nothing of the owner's kinds. */
+export const BUSINESS_ASSIST_INSTRUCTIONS = `${COMMON}
+
+The kinds you handle:
+${Object.entries(BUSINESS_KINDS)
   .map(([kind, what]) => `- ${kind}: ${what}`)
   .join('\n')}`
 

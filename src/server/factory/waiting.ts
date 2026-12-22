@@ -2,7 +2,7 @@ import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
 import type { Database } from '../db'
-import { coordinatorAction, question, requestAnswer, task } from '../db/schema'
+import { coordinatorAction, question, task } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import type { GithubApi, IssueComment } from '../github/pulls'
 
@@ -16,12 +16,6 @@ export const QUESTION_MARKER = '<!-- aifactory:question -->'
 
 /** Hidden in the comment the factory answers a question of the builder with: it names the question it answers. */
 export const answerMarker = (questionId: number) => `<!-- aifactory:answer:${questionId} -->`
-
-/**
- * Hidden in an answer typed on the business board (#1193): the token of the claim recorded before it was posted, so
- * the comment is the factory's answer even when the write of its id failed after GitHub took it.
- */
-export const boardAnswerMarker = (token: string) => `<!-- aifactory:board-answer:${token} -->`
 
 const QUESTION_LINE = /^QUESTION:[ \t]*/gm
 const QUESTION_MAX = 1_500
@@ -81,14 +75,11 @@ export function pickAnswer(
   comments: IssueComment[],
   asked: { commentId: string; at: Date; questionId?: number },
   factoryAnswers: ReadonlySet<string> = new Set(),
-  boardTokens: readonly string[] = [],
 ): { text: string; by: string } | undefined {
-  const recorded = (c: IssueComment) =>
-    factoryAnswers.has(c.id) ||
-    (c.authorType === 'Bot' &&
-      boardTokens.some((token) => c.body.includes(boardAnswerMarker(token))))
   const fromFactory = (c: IssueComment) =>
-    asked.questionId !== undefined && recorded(c) && c.body.includes(answerMarker(asked.questionId))
+    asked.questionId !== undefined &&
+    factoryAnswers.has(c.id) &&
+    c.body.includes(answerMarker(asked.questionId))
   const mine = comments.filter(
     (c) =>
       c.id !== asked.commentId &&
@@ -205,8 +196,7 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
     const answer = pickAnswer(
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
-      factoryAnswers.ids,
-      factoryAnswers.tokens,
+      factoryAnswers,
     )
     if (!answer) {
       result.waiting += 1
@@ -297,14 +287,8 @@ export async function freeSnapshot(
     .where(and(eq(question.id, q.id), eq(question.snapshotId, snapshotId)))
 }
 
-/**
- * The ids of the comments the factory answered this question with: the coordinator's, and those typed on the business
- * board (#1193); and the tokens of the board's claims whose comment id was never written, which the comment carries.
- */
-async function answersOf(
-  db: Database,
-  q: typeof question.$inferSelect,
-): Promise<{ ids: Set<string>; tokens: string[] }> {
+/** The ids of the comments the coordinator answered this question with, from what it recorded. */
+async function answersOf(db: Database, q: typeof question.$inferSelect): Promise<Set<string>> {
   const rows = await db
     .select({ id: sql<string | null>`${coordinatorAction.draft}->>'answerCommentId'` })
     .from(coordinatorAction)
@@ -316,17 +300,49 @@ async function answersOf(
         sql`${coordinatorAction.draft}->>'questionId' = ${String(q.id)}`,
       ),
     )
-  const board = await db
-    .select({ id: requestAnswer.commentId, token: requestAnswer.token })
-    .from(requestAnswer)
-    .where(eq(requestAnswer.questionId, q.id))
-  return {
-    ids: new Set([
-      ...rows.flatMap((r) => (r.id ? [r.id] : [])),
-      ...board.flatMap((r) => (r.id ? [r.id] : [])),
-    ]),
-    tokens: board.flatMap((r) => (r.id ? [] : [r.token])),
-  }
+  return new Set(rows.flatMap((r) => (r.id ? [r.id] : [])))
+}
+
+/**
+ * Stores an answer typed on the business board (#1193) the way `pollAnswers` stores one written on GitHub, through
+ * `takeAnswer` in one transaction: the resume of the builder's run, or the first run after a readiness question. It
+ * takes the answer only while the task waits, locked, on this question as its newest one, and the question has not
+ * waited longer than `ttlMs` (its snapshot's life, as `pollAnswers` is given it); `record` runs in the same
+ * transaction once the answer is taken. False when it was not taken (answered already, or the task moved on).
+ */
+export async function takeBoardAnswer(
+  inTransaction: PollDeps['inTransaction'],
+  q: typeof question.$inferSelect,
+  answer: { text: string; by: string },
+  now: Date,
+  ttlMs: number,
+  record: (tx: Database) => Promise<void>,
+): Promise<boolean> {
+  // A question that waited longer than its snapshot lives is `pollAnswers`' to fail, never to resume.
+  if (now.getTime() - q.askedAt.getTime() > ttlMs) return false
+  return inTransaction(async (tx, enqueueResume, enqueueRun) => {
+    const [row] = await tx
+      .select({ stage: task.stage })
+      .from(task)
+      .where(eq(task.id, q.taskId))
+      .for('update')
+    if (row?.stage !== 'waiting') return false
+    const [newer] = await tx
+      .select({ id: question.id })
+      .from(question)
+      .where(and(eq(question.taskId, q.taskId), gt(question.id, q.id)))
+      .limit(1)
+    if (newer) return false
+    const taken = await takeAnswer(
+      tx,
+      q,
+      answer,
+      now,
+      q.origin === 'readiness' ? enqueueRun : enqueueResume,
+    )
+    if (taken) await record(tx)
+    return taken
+  })
 }
 
 /**

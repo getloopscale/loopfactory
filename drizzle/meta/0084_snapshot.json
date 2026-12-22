@@ -1,5 +1,5 @@
 {
-  "id": "526a7d7a-3466-4813-895a-bbd4392b5664",
+  "id": "053e8edc-4790-4938-9f7d-a21930f11f53",
   "prevId": "ca2e1f85-59c6-437d-9627-0f7663b9295b",
   "version": "7",
   "dialect": "postgresql",
@@ -608,6 +608,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "created_at": {
           "name": "created_at",
@@ -4907,12 +4914,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "token": {
-          "name": "token",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "comment_id": {
           "name": "comment_id",
           "type": "text",
@@ -4997,7 +4998,7 @@
           "name": "priority",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "actor": {
           "name": "actor",

@@ -1,4 +1,4 @@
-import { retryableFailure, type Column, type Stage, type TaskCard } from './panel'
+import type { Column, Stage, TaskCard } from './panel'
 
 /**
  * The business board (#1193): the requests of product managers and stakeholders, in columns a person who never reads
@@ -54,31 +54,32 @@ const BY_COLUMN: Record<Column, BusinessColumn> = {
 }
 
 /**
- * What a `released` stage event says was shipped. The stage is entered for a release that shipped, and also for a
- * publication that failed (`releaseError`, `published: false`) or one still on its way (`publishing`): those did not
- * ship, and their tasks go out with the next release that holds their merge. A shipped one names its versions in
- * `tag`, several joined by commas when a changesets release published several packages. No detail is no evidence.
+ * What a `released` stage event says was shipped, and in which versions. The stage is entered for a release that
+ * shipped, and also for a publication that failed (`releaseError`, `published: false`), one still on its way
+ * (`publishing`), and a catch-up that found the commit of resolved work on the release branch without a release of
+ * its own. Only a release that names its versions in `tag` (several joined by commas when a changesets release
+ * published several packages) is evidence that it shipped: everything else waits for a release that does.
  */
 export function shipmentOf(detail: Record<string, unknown> | null | undefined): {
   shipped: boolean
   versions: string[]
 } {
-  if (!detail) return { shipped: false, versions: [] }
-  const shipped = !detail.releaseError && detail.published !== false && !detail.publishing
+  const failed =
+    !detail || !!detail.releaseError || detail.published === false || !!detail.publishing
   const versions =
-    shipped && typeof detail.tag === 'string'
+    !failed && typeof detail.tag === 'string'
       ? detail.tag
           .split(',')
           .map((tag) => tag.trim())
           .filter((tag) => tag !== '')
       : []
-  return { shipped, versions }
+  return { shipped: versions.length > 0, versions }
 }
 
 /**
  * What the Engineering card does not say and the business column needs: whether the last `released` event shipped
- * (`shipmentOf`), and whether the question a waiting task stopped on has its answer stored, so it only waits for a
- * worker to resume it.
+ * in a named version (`shipmentOf`), and whether the question a waiting task stopped on has its answer stored, so it
+ * only waits for a worker to resume it.
  */
 export type ColumnFacts = { shipped: boolean; answered: boolean }
 
@@ -93,24 +94,29 @@ export function businessColumn(
   return BY_COLUMN[card.column]
 }
 
+export type ColumnEvent = { stage: Stage; at: string; detail: Record<string, unknown> | null }
+
 /**
- * The column a stage event put the task in, from its stage and what the event recorded, the same facts
- * `businessColumn` reads for the card: a `done` that integrated (`mergedSha`) or found the work already done
- * (`unchanged`) is ready, one waiting for its merge is still being built; a failure the factory runs again by itself
- * is queued; a `released` that did not ship waits for a release.
+ * The column a past stage event put the task in, from its stage, what it recorded and the event that followed it,
+ * the same facts `businessColumn` reads for the card: a `done` that integrated (`mergedSha`) or found the work already
+ * done (`unchanged`) is ready, one waiting for its merge is still being built; a failure the factory did run again by
+ * itself (the next event is an automatic intake) was queued, any other waited for a person; a `released` that did not
+ * ship in a named version waits for a release. The last event, whose next is not known yet, is the card's to decide.
  */
-export function eventColumn(stage: Stage, detail: Record<string, unknown> | null): BusinessColumn {
-  switch (stage) {
+export function eventColumn(event: ColumnEvent, next?: ColumnEvent): BusinessColumn {
+  switch (event.stage) {
     case 'done':
-      return typeof detail?.mergedSha === 'string' || detail?.unchanged === true
+      return typeof event.detail?.mergedSha === 'string' || event.detail?.unchanged === true
         ? 'ready'
         : 'being_built'
     case 'failed':
-      return retryableFailure(detail) ? 'queued' : 'with_engineering'
+      return next?.stage === 'intake' && next.detail?.automatic === true
+        ? 'queued'
+        : 'with_engineering'
     case 'released':
-      return shipmentOf(detail).shipped ? 'live' : 'ready'
+      return shipmentOf(event.detail).shipped ? 'live' : 'ready'
     default:
-      return STAGE_COLUMN[stage]
+      return STAGE_COLUMN[event.stage]
   }
 }
 
@@ -118,13 +124,12 @@ export function eventColumn(stage: Stage, detail: Record<string, unknown> | null
 export const WAITING_ON_A_PERSON: readonly BusinessColumn[] = ['needs_answer', 'with_engineering']
 export const STALLED_MS = 2 * 24 * 60 * 60 * 1000
 
-export type ColumnEvent = { stage: Stage; at: string; detail: Record<string, unknown> | null }
-
 /**
  * Since when a task is in `column`, from its stage events in order: the first of the trailing events that all put it
  * in that column (`eventColumn`), so a move from build to review keeps the time and a return to the column starts it
- * again. A column no event gives (a waiting task whose answer is stored is queued) counts from `latest` when given (the
- * answer's time), else from the last event. With no event, `fallback` (when the task was created).
+ * again. A last failure is in the card's column, which knows whether it runs again by itself. A column no event gives
+ * (a waiting task whose answer is stored is queued) counts from `latest` when given (the answer's time), else from the
+ * last event. With no event, `fallback` (when the task was created).
  */
 export function columnSince(
   events: readonly ColumnEvent[],
@@ -134,14 +139,13 @@ export function columnSince(
 ): string {
   const last = events.at(-1)
   if (!last) return latest ?? fallback
-  if (eventColumn(last.stage, last.detail) !== column) return latest ?? last.at
+  const columnAt = (i: number) =>
+    i === events.length - 1 && events[i].stage === 'failed'
+      ? column
+      : eventColumn(events[i], events[i + 1])
+  if (columnAt(events.length - 1) !== column) return latest ?? last.at
   let since = last.at
-  for (
-    let i = events.length - 1;
-    i >= 0 && eventColumn(events[i].stage, events[i].detail) === column;
-    i--
-  )
-    since = events[i].at
+  for (let i = events.length - 1; i >= 0 && columnAt(i) === column; i--) since = events[i].at
   return since
 }
 
@@ -178,17 +182,29 @@ export type BusinessCard = {
   repository: string
   /** Null while its issue is being opened. */
   issueNumber: number | null
+  /**
+   * For a request whose issue is not known yet: `opening` while GitHub may still answer, `unconfirmed` once the
+   * factory could not tell whether GitHub opened it (sending the same form again settles it). Null otherwise.
+   */
+  opening: 'opening' | 'unconfirmed' | null
+  /** The submission of such a request, for its creator to check again; null otherwise. */
+  claim: string | null
   url: string
   title: string
   column: BusinessColumn
   /** Since when it is in its column. */
   since: string
   stalled: boolean
-  /** Its place in the queue of runs, from 1; null when it is not queued or has no place yet. */
+  /** Its place in the line of runs and resumes the worker serves, from 1; null when it is not queued or has no place yet. */
   queuePosition: number | null
   /** The question it waits on, in "Needs your answer". */
-  question: { id: number; text: string; answerSent: boolean } | null
-  /** The versions it shipped in, in "Live", from the release that shipped it; empty when that release named none. */
+  question: { id: number; text: string } | null
+  /**
+   * The question answered from the board whose comment on the issue is not confirmed: the answer counts already, and
+   * sending it again posts the comment unless GitHub has it.
+   */
+  unpostedAnswer: { questionId: number } | null
+  /** The versions it shipped in, in "Live", from the release that shipped it. */
   versions: string[]
   /** A passed Release check round of the same repository and one of those versions, if one passed. */
   releaseCheck: { roundId: number; tag: string; passedAt: string } | null

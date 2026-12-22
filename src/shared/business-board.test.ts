@@ -103,10 +103,24 @@ describe('what a release shipped', () => {
     })
     expect(shipmentOf({ publishing: 'changesets' }).shipped).toBe(false)
     expect(shipmentOf(null).shipped).toBe(false)
-    expect(shipmentOf({ actor: 'human', resolvedSha: 'abc' })).toEqual({
-      shipped: true,
+  })
+
+  it('is not shipped without a version, as the catch-up of resolved work on the release branch records it', () => {
+    // `catchUpResolved` (factory/resolved-release.ts) enters `released` with no tag.
+    expect(shipmentOf({ actor: 'factory', releaseBranch: 'main', resolvedSha: 'abc' })).toEqual({
+      shipped: false,
       versions: [],
     })
+    expect(shipmentOf({ tag: ' , ' })).toEqual({ shipped: false, versions: [] })
+    expect(
+      businessColumn(
+        { stage: 'released', column: columnOf('released') },
+        {
+          shipped: shipmentOf({ resolvedSha: 'abc' }).shipped,
+          answered: false,
+        },
+      ),
+    ).toBe('ready')
   })
 })
 
@@ -140,15 +154,24 @@ describe('how long a card is in its column', () => {
     expect(columnSince(shipped, 'live', 'x')).toBe('2026-12-04T00:00:00Z')
   })
 
-  it('counts a failure the factory runs again as queued, with the intake that follows', () => {
+  it('counts a failure as queued only when the factory ran it again by itself', () => {
     const quota = [
       ...events,
       e('failed', '04T00:00:00', { quota: true }),
-      e('intake', '04T05:00:00'),
+      e('intake', '04T05:00:00', { automatic: true }),
     ]
     expect(columnSince(quota, 'queued', 'x')).toBe('2026-12-04T00:00:00Z')
-    const person = [...events, e('failed', '04T00:00:00', { error: 'the tests failed' })]
-    expect(columnSince(person, 'with_engineering', 'x')).toBe('2026-12-04T00:00:00Z')
+    // Retries spent: the failure waited for a person, who started it again; the time with engineering is not queued.
+    const exhausted = [
+      ...events,
+      e('failed', '04T00:00:00', { error: 'socket hang up' }),
+      e('intake', '06T00:00:00', { actor: 'owner' }),
+    ]
+    expect(columnSince(exhausted, 'queued', 'x')).toBe('2026-12-06T00:00:00Z')
+    // The last failure is the card's to decide: it knows whether the factory runs it again.
+    const last = [...events, e('failed', '04T00:00:00', { error: 'socket hang up' })]
+    expect(columnSince(last, 'queued', 'x')).toBe('2026-12-04T00:00:00Z')
+    expect(columnSince(last, 'with_engineering', 'x')).toBe('2026-12-04T00:00:00Z')
   })
 
   it('counts a column no event gives from the latest fact, and from creation with no event', () => {
@@ -158,9 +181,13 @@ describe('how long a card is in its column', () => {
   })
 
   it('reads each event the way the card is read', () => {
-    expect(eventColumn('done', { unchanged: true })).toBe('ready')
-    expect(eventColumn('done', null)).toBe('being_built')
-    expect(eventColumn('released', { tag: 'v1' })).toBe('live')
+    expect(eventColumn(e('done', '01T00:00:00', { unchanged: true }))).toBe('ready')
+    expect(eventColumn(e('done', '01T00:00:00'))).toBe('being_built')
+    expect(eventColumn(e('released', '01T00:00:00', { tag: 'v1' }))).toBe('live')
+    expect(eventColumn(e('released', '01T00:00:00', { resolvedSha: 'a' }))).toBe('ready')
+    const failed = e('failed', '01T00:00:00', { quota: true })
+    expect(eventColumn(failed, e('intake', '01T01:00:00', { automatic: true }))).toBe('queued')
+    expect(eventColumn(failed, e('intake', '01T01:00:00'))).toBe('with_engineering')
   })
 
   it('marks a card waiting on a person stalled from two days, and no other', () => {

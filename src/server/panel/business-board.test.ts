@@ -30,3 +30,15 @@ describe('who a request is recorded for', () => {
     expect(personOf(undefined)).toBeNull()
   })
 })
+
+describe('what tells a refusal of GitHub from an unknown outcome', () => {
+  it('is a 4xx answer or the rate limit, never a 5xx or a dropped connection', async () => {
+    const { RateLimited } = await import('../github/rate-limit')
+    const { refusedByGithub } = await import('./business-board')
+    expect(refusedByGithub(new Error('GitHub answered 422 creating an issue on o/r: x'))).toBe(true)
+    expect(refusedByGithub(Object.create(RateLimited.prototype) as Error)).toBe(true)
+    expect(refusedByGithub(new Error('GitHub answered 502 creating an issue'))).toBe(false)
+    expect(refusedByGithub(new Error('fetch failed'))).toBe(false)
+    expect(refusedByGithub('GitHub answered 404')).toBe(false)
+  })
+})

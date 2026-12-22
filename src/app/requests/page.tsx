@@ -12,6 +12,7 @@ import {
   type RequestKind,
 } from '../../shared/business-board'
 import { Assist } from '../components/Assist'
+import type { AssistKind } from '../lib/assist'
 import { PageHeader, Quiet, Rows, STACK, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
@@ -29,14 +30,13 @@ const COLUMN_TONE: Record<BusinessColumn, Tone> = {
 
 const HOUR_MS = 3_600_000
 
-/** What the assistant is told the description is for, in English like every header it reads. */
-const ASSIST_CONTEXT: Record<RequestKind, string> = {
-  bug: 'a bug report from a business person: one sentence that says what is broken and where',
-  feature:
-    'a feature request from a business person: what it is for, then acceptance criteria as a list of checkable items',
-  performance: 'a report that something is slow: one or two sentences saying what and where',
-  documentation: 'a change to the documentation: a few sentences',
-  configuration: 'a change of configuration: a few sentences',
+/** The kind of text the business assistant writes for each kind of request: its instructions size it. */
+const ASSIST_KIND: Record<RequestKind, AssistKind> = {
+  bug: 'request_bug',
+  feature: 'request_feature',
+  performance: 'request_other',
+  documentation: 'request_other',
+  configuration: 'request_other',
 }
 
 /**
@@ -153,10 +153,21 @@ export function RequestCard({
         )}
         <span className="font-mono text-xs text-muted-foreground">
           {card.issueNumber === null
-            ? `${card.repository} · ${t.requests.beingOpened}`
+            ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
             : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
+      {card.claim && card.opening === 'unconfirmed' ? (
+        <Retry
+          label={t.requests.checkAgain}
+          send={() =>
+            post<{ released?: true }>(`/api/requests/claims/${card.claim}`).then((answer) =>
+              answer.released ? t.requests.notOpened : undefined,
+            )
+          }
+          onDone={onChange}
+        />
+      ) : null}
       <p className="text-xs text-muted-foreground">
         {t.requests.inColumn(time.days, time.hours)}
         {card.queuePosition !== null ? ` · ${t.requests.queuePlace(card.queuePosition)}` : ''}
@@ -172,6 +183,21 @@ export function RequestCard({
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
       {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
+      {card.unpostedAnswer && card.taskId !== null ? (
+        <div className="space-y-1">
+          <p className="text-xs">{t.requests.answerNotPosted}</p>
+          <Retry
+            label={t.requests.postAgain}
+            send={() =>
+              post(`/api/requests/${card.taskId}/answer`, {
+                questionId: card.unpostedAnswer!.questionId,
+                text: '',
+              }).then(() => undefined)
+            }
+            onDone={onChange}
+          />
+        </div>
+      ) : null}
       {card.question && card.taskId !== null ? (
         <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
       ) : null}
@@ -179,6 +205,46 @@ export function RequestCard({
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
       ) : null}
     </li>
+  )
+}
+
+/** A button that tries a step again, and says what came of it. */
+function Retry({
+  label,
+  send,
+  onDone,
+}: {
+  label: string
+  /** Resolves with what to say, or nothing. */
+  send: () => Promise<string | undefined>
+  onDone: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string>()
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          setMessage(undefined)
+          send()
+            .then(
+              (said) => {
+                setMessage(said)
+                onDone()
+              },
+              (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
+            )
+            .finally(() => setBusy(false))
+        }}
+      >
+        {label}
+      </Button>
+      {message ? <span role="status">{message}</span> : null}
+    </div>
   )
 }
 
@@ -256,7 +322,7 @@ function Answer({
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
-  const sent = question.answerSent || message === t.requests.answered
+  const sent = message === t.requests.answered
   return (
     <div className="space-y-2 rounded-lg bg-muted/40 p-3">
       <p className="text-xs text-muted-foreground">{t.requests.question}</p>
@@ -276,10 +342,9 @@ function Answer({
             />
           </label>
           <Assist
-            kind="job"
-            audience="business"
+            kind="answer"
             text={text}
-            context={`an answer to this question the factory asked about the request: ${question.text}`}
+            context={`the question: ${question.text}`}
             onUse={(p) => setText(p.text)}
           />
           <Button
@@ -338,19 +403,27 @@ function Priority({
           const next = Number(e.target.value)
           setPending(next)
           setError(undefined)
-          post<{ priority: number }>(`/api/requests/${taskId}/priority`, { priority: next })
+          post<{ priority: number | null }>(`/api/requests/${taskId}/priority`, { priority: next })
             .then(
               (answer) => {
                 setConfirmed(answer.priority)
                 onChanged()
               },
-              (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+              (err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err))
+                // A change that failed halfway may have moved the labels: the board says what they give now.
+                onChanged()
+              },
             )
             .finally(() => setPending(undefined))
         }}
         className="h-7 rounded-md border border-border bg-card px-1 text-xs text-foreground"
       >
         {shown === null ? <option value="">{t.requests.noPriority}</option> : null}
+        {/* A priority a label gives outside the ones a PM picks from (priority:0, priority:7) is shown as it is. */}
+        {shown !== null && !(PRIORITIES as readonly number[]).includes(shown) ? (
+          <option value={shown}>{shown}</option>
+        ) : null}
         {PRIORITIES.map((p) => (
           <option key={p} value={p}>
             {p}
@@ -441,11 +514,10 @@ export function NewRequest({
         </span>
       </label>
       <Assist
-        kind="job"
-        audience="business"
+        kind={ASSIST_KIND[kind]}
         text={description.trim() === '' ? title : description}
         repository={repository}
-        context={ASSIST_CONTEXT[kind]}
+        context={`a request of kind ${kind}`}
         onUse={(p) => {
           if (p.title) setTitle(p.title)
           setDescription(p.text)

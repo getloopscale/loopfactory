@@ -7,10 +7,16 @@ import { AHEAD_OF_RUNS, jobBackend } from '../factory/job-backend'
 import { githubAppFromEnv } from '../factory/deps'
 import { harnessRegistry } from '../factory/harness-registry'
 import { readRecipe } from '../factory/recipe'
-import { inTransactionForPlan, inTransactionForRun } from '../factory/resume-queue'
+import {
+  inTransaction as inTransactionForAnswer,
+  inTransactionForPlan,
+  inTransactionForRun,
+} from '../factory/resume-queue'
+import { appBotUserId } from '../factory/issue-trust'
+import { SNAPSHOT_TTL_MS } from '../factory/vercel-sandbox'
 import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import { createGithubApp } from '../github/app'
-import { fetchIssue } from '../github/issues'
+import { fetchIssue, listOpenIssues } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
 
@@ -161,5 +167,9 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
     api: createGithubApi(),
     readLabels: async (repo, issueNumber, token) =>
       (await fetchIssue(repo, issueNumber, token)).labels,
+    listOpenIssues: (repo, label, token) => listOpenIssues(repo, label, token),
+    botUserId: appBotUserId(env),
+    inTransaction: inTransactionForAnswer,
+    answerTtlMs: SNAPSHOT_TTL_MS,
   }
 }

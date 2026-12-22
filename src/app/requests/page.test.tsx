@@ -11,10 +11,17 @@ import { ptBR } from '../lib/copy/pt-BR'
 import Page from './page'
 
 const agents = vi.hoisted(() => [] as string[])
+const sent = vi.hoisted(() => [] as string[])
 vi.mock('loopzero/client', () => ({
   useAgent: (path: string) => {
     agents.push(path)
-    return { thread: [], status: 'idle', error: undefined, send: vi.fn(), reset: vi.fn() }
+    return {
+      thread: [],
+      status: 'idle',
+      error: undefined,
+      send: (input: { message: string }) => sent.push(input.message),
+      reset: () => {},
+    }
   },
 }))
 
@@ -28,6 +35,9 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   taskId: 1,
   repository: 'paulo/app',
   issueNumber: 7,
+  opening: null,
+  claim: null,
+  unpostedAnswer: null,
   url: 'https://github.com/paulo/app/issues/7',
   title: 'The export button does nothing',
   column: 'being_built',
@@ -69,6 +79,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   agents.length = 0
+  sent.length = 0
 })
 
 describe('the business board', () => {
@@ -162,8 +173,8 @@ describe('the business board', () => {
     expect(select.value).toBe('1')
   })
 
-  it('shows the confirmed priority again when the change is refused', async () => {
-    serve(
+  it('shows the confirmed priority again when the change is refused, and reads the board again', async () => {
+    const calls = serve(
       { role: 'pm', cards: [card({ priority: 3 })] },
       { 'POST /api/requests/1/priority': { status: 409, message: 'GitHub refused the label' } },
     )
@@ -172,6 +183,12 @@ describe('the business board', () => {
     fireEvent.change(select, { target: { value: '1' } })
     expect(await screen.findByText('GitHub refused the label')).toBeDefined()
     expect(select.value).toBe('3')
+    // A change that failed halfway may have moved the labels: what they give now comes with the next read.
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/requests').length,
+      ).toBeGreaterThan(1),
+    )
   })
 
   it('sends the answer to a question from the board', async () => {
@@ -180,7 +197,7 @@ describe('the business board', () => {
         cards: [
           card({
             column: 'needs_answer',
-            question: { id: 5, text: 'Which report?', answerSent: false },
+            question: { id: 5, text: 'Which report?' },
           }),
         ],
       },
@@ -191,6 +208,10 @@ describe('the business board', () => {
     fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
       target: { value: 'The monthly one' },
     })
+    // The assistant is asked for an answer, with the question as its context, never for a job.
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.answer }))
+    expect(sent.at(-1)).toContain('kind: answer')
+    expect(sent.at(-1)).toContain('context: the question: Which report?')
     fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
     expect(await screen.findByText(en.requests.answered)).toBeDefined()
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
@@ -215,6 +236,8 @@ describe('the business board', () => {
     fireEvent.change(screen.getByLabelText(en.requests.form.description), {
       target: { value: 'Done when: a CSV downloads.' },
     })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.request_feature }))
+    expect(sent.at(-1)).toContain('kind: request_feature')
     fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
     expect(await screen.findByText(en.requests.form.created(100))).toBeDefined()
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
@@ -226,6 +249,60 @@ describe('the business board', () => {
     })
     expect(agents.length).toBeGreaterThan(0)
     expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('asks the assistant for a one-sentence bug for a bug report', async () => {
+    serve({})
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export is broken' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.request_bug }))
+    expect(sent.at(-1)).toContain('kind: request_bug')
+  })
+
+  it('lets the creator check an unconfirmed request again, and says when GitHub did not open it', async () => {
+    const claim = '00000000-0000-4000-8000-000000000001'
+    const calls = serve(
+      {
+        cards: [
+          card({
+            taskId: null,
+            issueNumber: null,
+            opening: 'unconfirmed',
+            claim,
+            column: 'queued',
+          }),
+        ],
+      },
+      { [`POST /api/requests/claims/${claim}`]: { released: true } },
+    )
+    render(<Page />)
+    expect(await screen.findByText(/not confirmed by GitHub yet/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.checkAgain }))
+    expect(await screen.findByText(en.requests.notOpened)).toBeDefined()
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith(claim))).toBe(true)
+  })
+
+  it('offers to tell the issue again an answer whose comment was not confirmed', async () => {
+    const calls = serve(
+      { cards: [card({ column: 'queued', unpostedAnswer: { questionId: 5 } })] },
+      { 'POST /api/requests/1/answer': { commentId: '9' } },
+    )
+    render(<Page />)
+    expect(await screen.findByText(en.requests.answerNotPosted)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.postAgain }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ questionId: 5, text: '' }),
+    )
+  })
+
+  it('shows a priority a label gives outside the ones a PM picks from', async () => {
+    serve({ role: 'pm', cards: [card({ priority: 0 })] })
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.priority)) as HTMLSelectElement
+    expect(select.value).toBe('0')
   })
 
   it('speaks Brazilian Portuguese', async () => {

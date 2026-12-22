@@ -2,7 +2,7 @@ import { buildAssistant, type AssistantSpec } from '../factory/assistant'
 import { assistModel } from '../factory/models'
 import { roles } from '../panel/policy'
 
-import { ASSIST_INSTRUCTIONS } from './prompts/assist'
+import { BUSINESS_ASSIST_INSTRUCTIONS } from './prompts/assist'
 import { proposeTool } from './tools/propose'
 
 /**
@@ -17,7 +17,7 @@ export const policy = roles('requester', 'pm')
  * project, and a requester may see only their own requests, so nothing of it is theirs to read.
  */
 export const ASSIST_BUSINESS_SPEC: AssistantSpec = {
-  system: ASSIST_INSTRUCTIONS,
+  system: BUSINESS_ASSIST_INSTRUCTIONS,
   tools: { propose: proposeTool },
   asks: {},
   maxInput: 12_000,
@@ -25,7 +25,7 @@ export const ASSIST_BUSINESS_SPEC: AssistantSpec = {
 }
 
 /**
- * The assistant under the business board's text boxes, served at `POST /api/agents/assist-business`, with the owner's
- * `assist` instructions. The owner's own assistant stays owner-only.
+ * The assistant under the business board's text boxes, served at `POST /api/agents/assist-business`, with
+ * instructions of its own: a request sized to its kind, or an answer. The owner's own assistant stays owner-only.
  */
 export default buildAssistant(assistModel(), ASSIST_BUSINESS_SPEC, 'assist-business')

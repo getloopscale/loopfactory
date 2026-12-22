@@ -7,13 +7,13 @@ CREATE TABLE "business_request" (
 	"kind" text NOT NULL,
 	"title" text NOT NULL,
 	"url" text,
+	"claimed_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "request_answer" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"question_id" integer NOT NULL,
-	"token" text NOT NULL,
 	"comment_id" text,
 	"actor" text NOT NULL,
 	"at" timestamp with time zone DEFAULT now() NOT NULL
@@ -23,7 +23,7 @@ CREATE TABLE "request_priority" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"repository" text NOT NULL,
 	"issue_number" integer NOT NULL,
-	"priority" integer NOT NULL,
+	"priority" integer,
 	"actor" text NOT NULL,
 	"at" timestamp with time zone DEFAULT now() NOT NULL
 );
