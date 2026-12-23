@@ -79,11 +79,14 @@ async function exchange(push, reference, device) {
 // An opaque receipt can only suppress a second display. It never grants access to
 // content. Keep it across worker restarts when the acknowledgement cannot get through.
 const unconfirmed = new Set()
+const confirmedStatus = 201
+const fallbackReceipt = (key) => 'loopfactory-shown' + key
 async function acknowledge(key, cache, reference, device) {
   const result = await exchange('ack', reference, device)
   if (!result?.ok) return
   unconfirmed.delete(key)
   await cache.delete(key).catch(() => false)
+  await self.caches.delete(fallbackReceipt(key)).catch(() => false)
 }
 
 // A queued push carries no private text. A fresh session and the current device must
@@ -104,26 +107,28 @@ async function display(input) {
     const displayed = await self.registration.getNotifications()
     // Older workers attached a receipt even to a generic fallback (which linked to /).
     const visible = displayed.find((notification) => notification.data?.receipt === key)
-    const received = visible ? visible.data.url !== '/' : (await cache.match(key))?.status === 200
+    // Legacy 200 entries could be written before display, so they cannot prove success.
+    const received =
+      (visible && visible.data.url !== '/') ||
+      (await cache.match(key))?.status === confirmedStatus ||
+      (await self.caches.has(fallbackReceipt(key)))
     if (unconfirmed.has(key) || received) return acknowledge(key, cache, reference, device)
     const data = await exchange('display', reference, device)
     if (revoked || !data?.title || !data.url || typeof data.body !== 'string' || !data.body.trim())
       return
     const publish = async () => {
-      // Reserve this id durably before the irreversible display. Dismissal and a
-      // worker restart can erase both a visible notification and all in-memory state.
-      await cache.put(key, new Response('1'))
-      let shown = false
+      // Check storage before display. A pending entry is always safe to retry,
+      // even if the platform rejects display and storage stops accepting writes.
+      await cache.put(key, new Response(null, { status: 202 }))
+      if (revoked) return
+      await show(data, key)
+      unconfirmed.add(key)
       try {
-        if (revoked) return
-        await show(data, key)
-        shown = true
-        unconfirmed.add(key)
-      } finally {
-        // A rejected or cancelled display must be retryable even if deletion fails.
-        // A 204 explicitly clears the reservation without deleting the cache entry.
-        if (!shown)
-          await cache.delete(key).catch(() => cache.put(key, new Response(null, { status: 204 })))
+        await cache.put(key, new Response(null, { status: confirmedStatus }))
+      } catch {
+        // If replacing the entry fails, the existence of an empty named cache
+        // records success across restarts. Still attempt the server ack if both fail.
+        await self.caches.open(fallbackReceipt(key)).catch(() => undefined)
       }
       if (revoked) {
         const displayed = await self.registration.getNotifications({ tag: data.tag })

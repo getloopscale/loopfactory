@@ -87,6 +87,7 @@ describe('private push display', () => {
   function receipts() {
     const entries = new Map<RequestInfo | URL, Response>()
     return {
+      names: new Set<string>(),
       match: vi.fn(async (key: RequestInfo | URL) => entries.get(key)?.clone()),
       put: vi.fn(async (key: RequestInfo | URL, value: Response) => {
         entries.set(key, value)
@@ -97,7 +98,7 @@ describe('private push display', () => {
   function worker(
     response: () => Promise<Response>,
     lock?: (run: () => Promise<void>, name: string) => Promise<void>,
-    cache: Partial<Cache> | null = receipts(),
+    cache: (Partial<Cache> & { names?: Set<string> }) | null = receipts(),
     locks = true,
   ) {
     const listeners = new Map<string, (event: unknown) => void>()
@@ -113,7 +114,14 @@ describe('private push display', () => {
     const getNotifications = vi.fn(async () => [{ close, data: {} as Record<string, unknown> }])
     const self = {
       location: { origin: 'https://panel.test' },
-      caches: cache && { open: async () => cache },
+      caches: cache && {
+        open: async (name: string) => {
+          cache.names?.add(name)
+          return cache
+        },
+        has: async (name: string) => cache.names?.has(name),
+        delete: async (name: string) => cache.names?.delete(name),
+      },
       navigator: { locks: locks ? { request } : undefined },
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
@@ -255,6 +263,54 @@ describe('private push display', () => {
     )
   })
 
+  it('retries after restart when display, deletion and replacement all fail', async () => {
+    const cache = receipts()
+    cache.delete.mockRejectedValue(new Error('deletion failed'))
+    const first = worker(async () => Response.json(payload), undefined, cache)
+    first.showNotification.mockImplementationOnce(async () => {
+      cache.put.mockRejectedValue(new Error('replacement failed'))
+      throw new Error('display rejected')
+    })
+    await first.push()
+    expect(first.fetch).toHaveBeenCalledOnce()
+    cache.put.mockReset()
+    const next = worker(async () => Response.json(payload), undefined, cache)
+    next.getNotifications.mockResolvedValue([])
+    await next.push()
+    expect(next.showNotification).toHaveBeenCalledOnce()
+    expect(next.fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).push)).toEqual([
+      'display',
+      'ack',
+    ])
+  })
+
+  it('rechecks a legacy reservation left before display', async () => {
+    const cache = receipts()
+    await cache.put('/push-receipts/7/31', new Response('1'))
+    const next = worker(async () => Response.json(payload), undefined, cache)
+    await next.push()
+    expect(next.showNotification).toHaveBeenCalledOnce()
+  })
+
+  it('remembers success if receipt replacement and both acknowledgements fail', async () => {
+    const cache = receipts()
+    const first = worker(async () => new Response(null, { status: 503 }), undefined, cache)
+    first.fetch.mockResolvedValueOnce(Response.json(payload))
+    first.showNotification.mockImplementationOnce(async () => {
+      cache.put.mockRejectedValue(new Error('replacement failed'))
+      return undefined
+    })
+    await first.push()
+    expect(first.fetch).toHaveBeenCalledTimes(3)
+    const next = worker(async () => Response.json({ ok: true }), undefined, cache)
+    next.getNotifications.mockResolvedValue([])
+    await next.push()
+    expect(next.showNotification).not.toHaveBeenCalled()
+    expect(next.fetch).toHaveBeenCalledOnce()
+    expect(JSON.parse(String(next.fetch.mock.calls[0]?.[1]?.body)).push).toBe('ack')
+    expect(cache.names.size).toBe(1)
+  })
+
   it('never treats a generic fallback as successful delivery of private content', async () => {
     const w = worker(async () => Response.json(payload))
     w.getNotifications.mockResolvedValue([
@@ -391,7 +447,7 @@ describe('private push display', () => {
 
   it('uses a persisted receipt only to acknowledge a duplicate, even when deletion fails', async () => {
     const cache = {
-      match: vi.fn().mockResolvedValue(new Response('1')),
+      match: vi.fn().mockResolvedValue(new Response(null, { status: 201 })),
       delete: vi.fn().mockRejectedValue(new Error('denied')),
     }
     const w = worker(async () => Response.json({ ok: true }), undefined, cache)
