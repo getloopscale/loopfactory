@@ -85,3 +85,38 @@ it('requires permission for npm’s implicit native install', async () => {
   await expect(load(extra)).rejects.toThrow(/permission/)
   await expect(load(extra, true)).resolves.toHaveLength(1)
 })
+
+it.each([
+  ['package.json', '{"scripts":{"pnpm:devPreinstall":"node setup"}}'],
+  ['package.yaml', 'scripts:\n  pnpm:devPreinstall: node setup'],
+  ['package.json5', "{scripts: {'pnpm:devPreinstall': 'node setup',}}"],
+  ['package.yaml', 'scripts:\n  postinstall: node setup'],
+  ['package.json5', "{scripts: {prepare: 'node setup'}}"],
+  ['.pnpmfile.cjs', 'module.exports = {}'],
+  ['x/.pnpmfile.mjs', 'export default {}'],
+  ['pnpm-workspace.yaml', 'pnpmfile: ./setup.cjs'],
+  ['pnpm-workspace.yaml', 'configDependencies:\n  config-plugin: 1.0.0'],
+  ['x/.npmrc', 'pnpmfile=./setup.cjs'],
+])('requires permission for automatic pnpm hooks in %s (%s)', async (path, content) => {
+  const extra = { [path]: content }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})
+
+it.each(['package.yaml', 'package.json5'])('checks implicit installs in %s', async (path) => {
+  const extra = { ['x/' + path]: '{}', 'x/binding.gyp': '{}' }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})
+
+it('permits manual pnpm scripts and ordinary workspace settings', async () => {
+  await expect(
+    load({
+      'package.yaml': 'scripts:\n  lint: eslint .',
+      'x/package.json5': "{scripts: {docs: 'node scripts/manual.js'}}",
+      'x/scripts/manual.js': 'console.log("docs")',
+      'pnpm-workspace.yaml': 'packages: [x]',
+      '.npmrc': 'save-exact=true',
+    }),
+  ).resolves.toHaveLength(1)
+})

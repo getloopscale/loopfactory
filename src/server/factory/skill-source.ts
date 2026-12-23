@@ -1,3 +1,4 @@
+import JSON5 from 'json5'
 import { parseSkillFrontmatter } from 'loopzero-sdk/skills'
 import { parse } from 'yaml'
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
@@ -19,6 +20,17 @@ export const MAX_BYTES = 1024 * 1024
 
 function automatic(path: string, content: string, files: Record<string, string>) {
   if (/(^|\/)(hooks?)(\/|\.)|(^|\/)(settings(\.local)?\.json|\.envrc)$/i.test(path)) return true
+  const file = path.slice(path.lastIndexOf('/') + 1)
+  if (file === '.pnpmfile.cjs' || file === '.pnpmfile.mjs') return true
+  if (file === '.npmrc') return /^\s*(?:global-)?pnpmfile(?:\[\])?\s*=/im.test(content)
+  if (file === 'pnpm-workspace.yaml') {
+    const config = parse(content, { merge: true })
+    return !!(
+      config?.pnpmfile ||
+      config?.globalPnpmfile ||
+      Object.keys(config?.configDependencies ?? {}).length
+    )
+  }
   if (path.endsWith('plugin.json')) {
     const plugin = JSON.parse(content)
     return !!(plugin.hooks || plugin.scripts)
@@ -27,16 +39,19 @@ function automatic(path: string, content: string, files: Record<string, string>)
     const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(content.trimStart())?.[1]
     return !!header && !!parse(header, { merge: true })?.hooks
   }
-  if (/(^|\/)package\.json$/.test(path)) {
-    const { scripts = {}, gypfile } = JSON.parse(content)
+  if (file === 'package.json' || file === 'package.json5' || file === 'package.yaml') {
+    const { scripts = {}, gypfile } =
+      file === 'package.yaml'
+        ? parse(content, { merge: true })
+        : file === 'package.json5'
+          ? JSON5.parse(content)
+          : JSON.parse(content)
     // npm supplies an install command for native modules even without an explicit script.
-    if (
-      gypfile !== false &&
-      Object.hasOwn(files, path.slice(0, -'package.json'.length) + 'binding.gyp')
-    )
+    if (gypfile !== false && Object.hasOwn(files, path.slice(0, -file.length) + 'binding.gyp'))
       return true
     return Object.keys(scripts).some(
       (key) =>
+        key === 'pnpm:devPreinstall' ||
         /^(prepublishOnly|(pre|post)?(dependencies|install|prepare|publish|pack|version)|(pre|post)(start|stop|restart|test))$/.test(
           key,
         ) ||
@@ -83,7 +98,8 @@ export async function discoverBundles(
     const { name } = parseSkillFrontmatter(body, prefix.split('/').at(-2) ?? 'single')
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
     return {
-      id: origin + ':' + source + '/' + prefix,
+      // A colon cannot occur in a validated path. Keep overlapping registrations distinct across re-pins.
+      id: origin + ':' + source + (origin === 'registered' ? ':' : '/') + prefix,
       origin,
       name,
       source,

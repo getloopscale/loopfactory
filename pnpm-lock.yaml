@@ -187,6 +187,9 @@ importers:
       hast-util-to-jsx-runtime:
         specifier: ^2.3.7
         version: 2.3.7(supports-color@7.2.0)
+      json5:
+        specifier: 2.2.3
+        version: 2.2.3
       loopzero:
         specifier: ^0.8.0
         version: 0.8.0(4e1c7b732f805248670141151f4a4851)

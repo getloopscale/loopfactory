@@ -104,3 +104,37 @@ it('combines the three sources for an enabled repository using its integration b
     await db.delete(repository).where(eq(repository.fullName, fullName))
   }
 })
+
+it('selects overlapping registrations independently across pins, repositories and roles', async () => {
+  const db = getDb()
+  await clean()
+  const reader = {
+    resolve: async (_repo: string, ref: string) => ref,
+    files: async () => ({
+      'lib/team/x/SKILL.md': '---\nname: x\ndescription: Do x\n---\nUse x',
+    }),
+  }
+  const broad = { repository: 'o/r', path: 'lib', ref: 'a'.repeat(40), allowHooks: false }
+  const narrow = { ...broad, path: 'lib/team', ref: 'b'.repeat(40) }
+  await saveSource(db, reader, broad)
+  await saveSource(db, reader, narrow)
+  const view = await skillsView(db, reader, null)
+  const first = view.skills.find((s) => s.commit === broad.ref)!
+  const second = view.skills.find((s) => s.commit === narrow.ref)!
+  expect(first.id).not.toBe(second.id)
+  const read = async (repository: string, role: 'builder' | 'reviewer') =>
+    selectedSkills(await readCatalog(db), [], repository, role, true)
+      .filter((s) => s.name === 'x')
+      .map((s) => s.commit)
+  const global = { id: first.id, role: 'builder' as const, repository: null, enabled: true }
+  await saveChoice(db, global)
+  await saveChoice(db, { ...global, repository: 'o/app', enabled: false })
+  await saveChoice(db, { ...global, repository: 'o/app', id: second.id })
+  expect(await read('o/other', 'builder')).toEqual([broad.ref])
+  expect(await read('o/app', 'builder')).toEqual([narrow.ref])
+  expect(await read('o/app', 'reviewer')).toEqual([])
+  const updated = 'c'.repeat(40)
+  await saveSource(db, reader, { ...narrow, ref: updated })
+  expect(await read('o/app', 'builder')).toEqual([updated])
+  expect(await read('o/other', 'builder')).toEqual([broad.ref])
+})
