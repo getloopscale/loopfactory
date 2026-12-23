@@ -4,9 +4,11 @@ import { z } from 'zod'
 import { getDb } from '../../db'
 import { effectiveEnv } from '../../factory/settings'
 import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../factory/chat-tools'
+import { fetchIssue } from '../../github/issues'
+import { createGithubApi } from '../../github/pulls'
 import { actionDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
-import { createJob, startIssue } from '../../panel/work'
+import { createJob, enabledRepository, startIssue } from '../../panel/work'
 
 /** Reading: free. These return facts about the factory, and nothing that can change it. */
 
@@ -47,6 +49,38 @@ export const taskDetailTool = tool('task_detail')
   .execute(async ({ id }) => describeTask(getDb(), id))
   .build()
 
+const existingIssue = z.object({
+  repository: z.string().trim().min(1).max(200).describe('owner/name of an enabled repository'),
+  issueNumber: z.number().int().positive().describe('GitHub issue number'),
+})
+
+export const issueDetailTool = tool('issue_detail')
+  .describe(
+    'Read the description, labels and comments of a GitHub issue, even if it has no factory task. No approval or label is needed.',
+  )
+  .input(existingIssue)
+  .execute(async ({ repository, issueNumber }) => {
+    const deps = workDeps()
+    const { fullName } = await enabledRepository(deps, repository)
+    const { token } = await deps.github.installationToken(fullName)
+    const { title, body, labels } = await fetchIssue(fullName, issueNumber, token)
+    const comments = await createGithubApi().listIssueComments(
+      fullName,
+      token,
+      issueNumber,
+      new Date(0),
+    )
+    return {
+      repository: fullName,
+      issueNumber,
+      title,
+      body,
+      labels,
+      comments: comments.map(({ author, body }) => ({ author, body })),
+    }
+  })
+  .build()
+
 export const backlogProgressTool = tool('backlog_progress')
   .describe(
     'How far the backlog feeder got: items tried, how many ended each way, and the ones that need attention with the reason.',
@@ -83,13 +117,10 @@ export const requestChangesTool = tool('request_changes')
   .build()
 
 export const startIssueTool = tool('start_issue')
-  .describe('Add the factory label to an existing GitHub issue in an enabled repository.')
-  .input(
-    z.object({
-      repository: z.string().trim().min(1).max(200).describe('owner/name of an enabled repository'),
-      issueNumber: z.number().int().positive().describe('GitHub issue number'),
-    }),
+  .describe(
+    'Start work by adding the factory label to an existing GitHub issue. Never use this to read an issue.',
   )
+  .input(existingIssue)
   .execute(async ({ repository, issueNumber }) => {
     const name = await startIssue(workDeps(), repository, issueNumber)
     return `Added the factory label to ${name}#${issueNumber}.`

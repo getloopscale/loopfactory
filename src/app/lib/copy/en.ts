@@ -1803,6 +1803,7 @@ export const en = {
       factory_status: "the factory's state",
       list_tasks: 'the tasks',
       task_detail: 'the details of a task',
+      issue_detail: 'the details of a GitHub issue',
       backlog_progress: 'the progress of the backlog',
       inbox_items: 'the inbox',
       health_report: "the factory's health",
@@ -1937,6 +1938,7 @@ export const en = {
           'Lists tasks, the most recently active first, filtered by stage, by lane or column of the board, or by part of the repository name.',
         task_detail:
           'One task in detail: its latest events, the checks that ran and the review of the work.',
+        issue_detail: 'Reads the description, labels and comments of a GitHub issue.',
         backlog_progress:
           'How far the backlog feeder got: items tried, how many ended each way, and the ones that need attention with the reason.',
         retry_task:

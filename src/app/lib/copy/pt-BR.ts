@@ -2128,6 +2128,7 @@ export const ptBR: Copy = {
       factory_status: 'o estado da fábrica',
       list_tasks: 'as tarefas',
       task_detail: 'os detalhes de uma tarefa',
+      issue_detail: 'os detalhes de uma issue do GitHub',
       backlog_progress: 'o andamento do backlog',
       inbox_items: 'a caixa de entrada',
       health_report: 'a saúde da fábrica',
@@ -2261,6 +2262,7 @@ export const ptBR: Copy = {
           'Lista tarefas, as de atividade mais recente primeiro, filtradas por etapa, por raia ou coluna do quadro, ou por parte do nome do repositório.',
         task_detail:
           'Uma tarefa em detalhe: os últimos eventos, os checks que rodaram e a revisão do trabalho.',
+        issue_detail: 'Lê a descrição, as etiquetas e os comentários de uma issue do GitHub.',
         backlog_progress:
           'Até onde o alimentador do backlog chegou: itens tentados, quantos terminaram de cada jeito e os que precisam de atenção, com o motivo.',
         retry_task:
