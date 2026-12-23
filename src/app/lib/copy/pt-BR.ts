@@ -100,6 +100,8 @@ export const ptBR: Copy = {
       live: 'No ar',
     },
     empty: 'Nada aqui.',
+    olderLive: (n: number) => `Mostrar anteriores (${n})`,
+    recentLive: 'Mostrar só os últimos 14 dias',
     noRequests: 'Nenhum pedido ainda. Crie um em Novo pedido.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h nesta coluna` : `${hours}h nesta coluna`,
