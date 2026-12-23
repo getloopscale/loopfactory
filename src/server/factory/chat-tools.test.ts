@@ -2,15 +2,33 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { ACTING_TOOLS, CHAT_TOOLS } from './chat-agent'
+import { ACTING_TOOLS, CHAT_SPEC, CHAT_TOOLS } from './chat-agent'
 import { backlogProgress, summarizeFeed } from './chat-tools'
+
+const startIssue = vi.hoisted(() => vi.fn())
+vi.mock('../panel/deps', () => ({ workDeps: () => ({}) }))
+vi.mock('../panel/work', async (original) => ({
+  ...(await original<typeof import('../panel/work')>()),
+  startIssue,
+}))
 
 describe('the tools of the assistant', () => {
   it('acts only through tools it declares, and asks the owner about every one that changes something', () => {
     for (const tool of ACTING_TOOLS) expect(CHAT_TOOLS).toContain(tool)
-    expect(ACTING_TOOLS).toEqual(['retry_task', 'request_changes', 'start_job'])
+    expect(ACTING_TOOLS).toEqual(['retry_task', 'request_changes', 'start_job', 'start_issue'])
+  })
+
+  it('validates an existing issue and confirms the label only after success', async () => {
+    const tool = CHAT_SPEC.tools.start_issue
+    const input = { repository: 'o/r', issueNumber: 14 }
+    await expect(tool.handler({ ...input, issueNumber: 0 })).rejects.toThrow()
+    expect(startIssue).not.toHaveBeenCalled()
+    startIssue.mockRejectedValueOnce(new Error('label refused'))
+    await expect(tool.handler(input)).rejects.toThrow('label refused')
+    await expect(tool.handler(input)).resolves.toContain('factory label to o/r#14')
+    expect(startIssue).toHaveBeenCalledWith({}, 'o/r', 14)
   })
 
   it('reads the factory with tools that cannot change it', () => {

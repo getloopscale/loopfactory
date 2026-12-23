@@ -314,6 +314,66 @@ describe('the page a new conversation is taken to', () => {
     </MemoryRouter>
   )
 
+  it.each([true, false])(
+    'keeps the first label approval live for decision %s',
+    async (approved) => {
+      const id = approved ? 'approved' : 'denied'
+      routes['POST /api/panel/chats'] = json({ id })
+      routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+      agent.thread = [text('u', 'user', 'Add the factory label to issue #14 in o/r.')]
+      agent.status = 'streaming'
+      const view = render(pages())
+      agent.status = 'done'
+      agent.pendingApprovals = [
+        {
+          approvalId: 'label',
+          toolName: 'start_issue',
+          input: { repository: 'o/r', issueNumber: 14 },
+        },
+      ]
+      view.rerender(pages())
+      expect(calls.some((call) => call.method === 'POST')).toBe(false)
+      expect(screen.getByText(/factory.*o\/r#14/)).toBeDefined()
+      fireEvent.click(
+        screen.getByRole('button', { name: approved ? ptBR.chat.approve : ptBR.chat.reject }),
+      )
+      expect(agent.approve).toHaveBeenCalledWith('label', { approved })
+
+      agent.pendingApprovals = []
+      agent.thread = [
+        ...agent.thread,
+        {
+          id: 'result',
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-start_issue',
+              toolCallId: 'label',
+              state: approved ? 'output-available' : 'output-denied',
+            },
+          ],
+        },
+      ]
+      view.rerender(pages())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+      agent = fresh()
+      view.rerender(pages())
+      const outcome = approved ? ptBR.chat.did : ptBR.chat.refused
+      expect(screen.getByText(`${outcome}: ${ptBR.activity.changes.start_issue}`)).toBeDefined()
+    },
+  )
+
+  it('keeps a first-turn error visible instead of opening an unanswered chat', () => {
+    agent.thread = [text('u', 'user', 'Add the factory label to issue #14 in o/r.')]
+    agent.status = 'streaming'
+    const view = render(pages())
+    agent.status = 'error'
+    agent.error = new Error('Model unavailable')
+    view.rerender(pages())
+    expect(screen.getByText('Model unavailable')).toBeDefined()
+    expect(calls.some((call) => call.method === 'POST')).toBe(false)
+  })
+
   it('shows the answer at once, without loading what was just kept', async () => {
     const id = '33333333-3333-4333-8333-333333333333'
     routes['POST /api/panel/chats'] = json({ id, title: '', pinned: false, model: 'openrouter' })

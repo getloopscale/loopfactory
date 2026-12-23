@@ -94,18 +94,20 @@ export function ChatView({ chatId }: { chatId?: string }) {
     }
   }, [chatId, model, navigate, reload])
 
-  const before = useRef(agent.status)
+  // Navigating to a saved chat replaces the live agent, including its approval buttons and error.
+  const active = agent.status === 'streaming' || agent.pendingApprovals.length > 0
+  const wasActive = useRef(active)
   useEffect(() => {
-    const was = before.current
-    before.current = agent.status
+    const finished = wasActive.current && !active
+    wasActive.current = active
     if (
-      was === 'streaming' &&
-      (agent.status === 'done' || agent.status === 'error') &&
+      finished &&
+      (agent.status === 'done' || (chatId && agent.status === 'error')) &&
       latest.current.length > 0
     ) {
       void keep()
     }
-  }, [agent.status, keep])
+  }, [active, agent.status, chatId, keep])
 
   function send(text: string) {
     const trimmed = text.trim()

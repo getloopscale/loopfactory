@@ -222,6 +222,12 @@ describe('describeApproval for the guides', () => {
 })
 
 describe('describeApproval in the language of the dictionary given', () => {
+  it('identifies the existing issue and label in both languages', () => {
+    const input = { repository: 'o/r', issueNumber: 14 }
+    expect(describe_('start_issue', input).request).toMatch(/Add.*factory.*o\/r#14/)
+    expect(describeApproval('start_issue', input).request).toMatch(/Adicionar.*factory.*o\/r#14/)
+  })
+
   it('speaks the language it is given, and English by default', async () => {
     const { en } = await import('./copy/en')
     expect(describe_('retry_task', { id: 4 }, undefined, en.approvals).title).toBe(

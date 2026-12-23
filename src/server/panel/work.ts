@@ -691,6 +691,22 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: {
   return { created, failure: failure ?? null }
 }
 
+/* The issue webhook takes the work once GitHub adds the label. */
+export async function startIssue(
+  deps: {
+    db: Database
+    github: Pick<GithubApp, 'installationToken'>
+    issues: Pick<IssuesApi, 'ensureLabel' | 'addLabels'>
+  },
+  repository: string,
+  issueNumber: number,
+) {
+  const { fullName } = await enabledRepository(deps, repository)
+  const { token } = await deps.github.installationToken(fullName)
+  await readyFactoryLabel(deps, fullName, token)
+  await deps.issues.addLabels(fullName, token, issueNumber, [FACTORY_LABEL])
+}
+
 /** Puts the `factory` label on an issue the plan created without starting it. */
 export async function startPlanItem(deps: WorkDeps, planId: number, itemId: number) {
   const current = await getPlan(deps.db, planId)
@@ -698,9 +714,6 @@ export async function startPlanItem(deps: WorkDeps, planId: number, itemId: numb
   if (!current || !item) throw new ActionRefused('this item does not exist')
   if (item.issueNumber === null) throw new ActionRefused('this item is not an issue yet')
   if (item.started) throw new ActionRefused('this issue was already started')
-  await enabledRepository(deps, current.repository)
-  const { token } = await deps.github.installationToken(current.repository)
-  await readyFactoryLabel(deps, current.repository, token)
-  await deps.issues.addLabels(current.repository, token, item.issueNumber, [FACTORY_LABEL])
+  await startIssue(deps, current.repository, item.issueNumber)
   await deps.db.update(planItem).set({ started: true }).where(eq(planItem.id, itemId))
 }

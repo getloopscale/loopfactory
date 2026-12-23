@@ -48,6 +48,15 @@ describe('what an answer did besides writing', () => {
     })
   })
 
+  it('confirms a label only when applied and distinguishes a refusal', () => {
+    const result = (state: string) => activityOf({ parts: [call('start_issue', state)] })
+    const label = ptBR.activity.changes.start_issue
+    expect(result('approval-requested').did).toEqual([])
+    expect(result('output-error').did).toEqual([])
+    expect(result('output-available').did).toEqual([label])
+    expect(result('output-denied').refused).toEqual([label])
+  })
+
   it('does not call a refused reading a refusal', () => {
     expect(activityOf({ parts: [call('list_tasks', 'output-denied')] })).toEqual({
       looked: [],

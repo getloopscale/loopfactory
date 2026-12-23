@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { patchProblem, planIssuesKey, withPlanLock } from './work'
+import { FACTORY_LABEL_SPEC, patchProblem, planIssuesKey, startIssue, withPlanLock } from './work'
 
 /** A pool whose advisory locks behave like Postgres's: a second lock on a held key waits for the unlock. */
 const locks = vi.hoisted(() => {
@@ -25,6 +25,48 @@ const locks = vi.hoisted(() => {
   return { held, log, client, released: () => released }
 })
 vi.mock('../db', () => ({ getPool: () => ({ connect: async () => locks.client }) }))
+
+describe('startIssue', () => {
+  function setup(rows = [{ fullName: 'Owner/Repo', enabled: true }]) {
+    type Deps = Parameters<typeof startIssue>[0]
+    const db = {
+      select: () => ({ from: () => ({ where: async () => rows }) }),
+    } as unknown as Deps['db']
+    const github = {
+      installationToken: vi.fn(async () => ({ token: 'scoped', expiresAt: new Date() })),
+    }
+    const issues = {
+      ensureLabel: vi.fn<Deps['issues']['ensureLabel']>(),
+      addLabels: vi.fn<Deps['issues']['addLabels']>(),
+    }
+    return { db, github, issues }
+  }
+
+  it('adds only factory to the original issue using the enabled repository name', async () => {
+    const deps = setup()
+    await startIssue(deps, 'owner/repo', 14)
+    expect(deps.github.installationToken).toHaveBeenCalledWith('Owner/Repo')
+    expect(deps.issues.ensureLabel).toHaveBeenCalledWith('Owner/Repo', 'scoped', FACTORY_LABEL_SPEC)
+    expect(deps.issues.addLabels).toHaveBeenCalledExactlyOnceWith('Owner/Repo', 'scoped', 14, [
+      'factory',
+    ])
+  })
+
+  it('refuses disabled and unknown repositories before contacting GitHub', async () => {
+    for (const rows of [[], [{ fullName: 'Owner/Repo', enabled: false }]]) {
+      const deps = setup(rows)
+      await expect(startIssue(deps, 'owner/repo', 14)).rejects.toThrow('not enabled')
+      expect(deps.github.installationToken).not.toHaveBeenCalled()
+      expect(deps.issues.addLabels).not.toHaveBeenCalled()
+    }
+  })
+
+  it('propagates a label failure without confirming success', async () => {
+    const deps = setup()
+    deps.issues.addLabels.mockRejectedValue(new Error('issue not found'))
+    await expect(startIssue(deps, 'owner/repo', 14)).rejects.toThrow('issue not found')
+  })
+})
 
 const agents = ['claude-code', 'codex']
 const problem = (patch: Parameters<typeof patchProblem>[0]) => patchProblem(patch, agents)
