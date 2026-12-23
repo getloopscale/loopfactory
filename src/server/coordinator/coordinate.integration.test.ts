@@ -19,6 +19,9 @@ import {
   task,
 } from '../db/schema'
 import { FakeGithub } from '../../test/fake-github'
+import type { ChangePlan } from '../factory/change-plan'
+import { changedIssueText, issueTextHash } from '../factory/issue-trust'
+import { withAcceptance } from '../factory/review'
 import { jobBackend } from '../factory/job-backend'
 import { conflictNote } from '../panel/actions'
 
@@ -607,6 +610,273 @@ describe('scoping a review that does not converge', () => {
   const bodyOf = (n: number) => api.repo('paulo/app').issue(n).body
   const opened = (after: number) =>
     [...api.repo('paulo/app').issues.values()].filter((i) => i.number > after)
+
+  const kept = { id: 'A2', statement: 'Keep the history', evidence: 'history test' }
+  const later = {
+    id: 'A3',
+    statement: 'Confirm deployment',
+    evidence: 'logs',
+    where: 'after_publish',
+  }
+  const replacement = 'Read a bounded window on each pass'
+  async function redesignTask(
+    withPlan: boolean,
+    replaces: string[],
+    changed?: 'head' | 'plan' | 'enqueue' | 'write' | 'rollback' | 'lost' | 'title' | 'body',
+  ) {
+    const { id, issueNumber } = await plateau()
+    const db = getDb()
+    const issue = api.repo('paulo/app').issue(issueNumber, { body: 'Keep a checkpoint.' })
+    await db
+      .update(task)
+      .set({ issueTextHash: issueTextHash(issue.title, issue.body) })
+      .where(eq(task.id, id))
+    if (withPlan) {
+      await db.insert(changePlan).values({
+        taskId: id,
+        baseSha: 'base',
+        harness: 'claude',
+        plan: {
+          acceptance: [
+            { id: 'A1', statement: 'Keep a checkpoint', evidence: 'old test' },
+            kept,
+            later,
+          ],
+          files: [{ path: 'src/mod.ts', why: 'history' }],
+          order: [],
+          risks: [],
+          proof: [],
+          outOfScope: [],
+        },
+      })
+    } else await db.delete(changePlan).where(eq(changePlan.taskId, id))
+    model.answer = JSON.stringify({
+      defect: 'stale checkpoint',
+      remove: ['checkpoint'],
+      rule: 'stateless passes',
+      acceptance: [replacement],
+      replaces,
+      tests: ['restored tag'],
+      note: 'Remove the checkpoint.',
+      files: ['src/window.ts'],
+    })
+    const inputs = deps()
+    let writes = 0
+    let readBack = false
+    if (changed === 'rollback' || changed === 'lost' || changed === 'title' || changed === 'body') {
+      const update = inputs.issues.updateIssueBody
+      const read = inputs.readIssue
+      inputs.readIssue = async (...args) => {
+        if (writes) readBack = true
+        return read(...args)
+      }
+      inputs.issues.updateIssueBody = async (...args) => {
+        writes++
+        await update(...args)
+        if (changed === 'rollback') return
+        if (changed === 'title' || changed === 'body') issue[changed] += ' edited by someone else'
+        throw new Error('PATCH response lost')
+      }
+    }
+    if (changed === 'rollback') {
+      const transact = inputs.inTransaction
+      inputs.inTransaction = (work) => {
+        inputs.inTransaction = transact
+        return transact(async (tx, enqueue) => {
+          await work(tx, enqueue)
+          throw new Error('transaction rolled back after GitHub accepted the edit')
+        })
+      }
+    }
+    if (changed === 'enqueue') {
+      const transact = inputs.inTransaction
+      inputs.inTransaction = (work) =>
+        transact((tx) =>
+          work(tx, async () => {
+            throw new Error('queue unavailable')
+          }),
+        )
+    }
+    if (changed === 'write')
+      inputs.issues.updateIssueBody = async () => {
+        throw new Error('GitHub unavailable')
+      }
+    inputs.sameDefectJudge = async () => ({
+      response: '{"same":true,"defect":"stale checkpoint"}',
+      cost: 0,
+    })
+    inputs.redesigner = async (message) => {
+      if (changed === 'head')
+        await db.update(task).set({ headSha: 'different' }).where(eq(task.id, id))
+      if (changed === 'plan')
+        await db
+          .insert(changePlan)
+          .values({ taskId: id, baseSha: 'new', harness: 'claude', plan: {} })
+      return inputs.drafter(message)
+    }
+    const result = await coordinate(inputs, 'auto')
+    const plans = await db
+      .select()
+      .from(changePlan)
+      .where(eq(changePlan.taskId, id))
+      .orderBy(changePlan.id)
+    return { result, plans, issue, id, writes, inputs, readBack }
+  }
+
+  it.each([true, false])(
+    'enforces redesigned acceptance on continuation (prior plan %s)',
+    async (withPlan) => {
+      const { result, plans, issue, id } = await redesignTask(withPlan, withPlan ? ['A1'] : [])
+      expect(result.applied).toBe(1)
+      expect(queued).toHaveLength(1)
+      expect(issue.body).toContain("Keep a checkpoint.\n\n## Factory's design decision")
+      expect(issue.body).toContain(replacement)
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+      expect(row.stage).toBe('intake')
+      expect(queued[0].input).toMatchObject({
+        taskId: id,
+        fromReview: true,
+        feedback: expect.stringContaining("Factory's design decision"),
+      })
+      if (withPlan) expect(model.asked[0]).toContain('A1')
+      const plan = plans.at(-1)!.plan as ChangePlan
+      const entries = plan.acceptance!
+      expect(entries.map((a) => a.statement)).toEqual(
+        withPlan ? [kept.statement, later.statement, replacement] : [replacement],
+      )
+      if (withPlan) expect(entries.slice(0, 2)).toEqual([kept, later])
+      const approved = { verdict: 'approve' as const, findings: [], summary: 'ok' }
+      const answer = JSON.stringify({ verdict: 'approve', acceptance: [{ id: 'A2', met: true }] })
+      expect(withAcceptance(approved, entries, answer).findings).toMatchObject([
+        { issue: expect.stringContaining(replacement) },
+      ])
+      expect(plan.files.map((f) => f.path)).toContain('src/window.ts')
+    },
+  )
+
+  it('keeps the design and its trusted hash when enqueue fails after the issue edit', async () => {
+    const { result, plans, issue, id } = await redesignTask(true, ['A1'], 'enqueue')
+    expect(result.failed).toBe(1)
+    expect((await actions())[0].reason).toContain('queue unavailable')
+    expect(issue.body).toContain("## Factory's design decision")
+    expect(issue.body).toContain(replacement)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(
+      changedIssueText({
+        recorded: row.issueTextHash,
+        title: issue.title,
+        body: issue.body,
+        authorAssociation: 'NONE',
+      }),
+    ).toBeUndefined()
+    expect((plans.at(-1)!.plan as ChangePlan).acceptance?.map((a) => a.statement)).toEqual([
+      kept.statement,
+      later.statement,
+      replacement,
+    ])
+    expect(row.stage).toBe('handoff')
+    expect(queued).toEqual([])
+  })
+
+  it('does not redesign the task twice after a failed send-back', async () => {
+    const { inputs, issue, id } = await redesignTask(true, ['A1'], 'enqueue')
+    const body = issue.body
+    await handsOverAgain(id)
+    inputs.inTransaction = deps().inTransaction
+    model.answer = JSON.stringify({ ...JSON.parse(model.answer), replaces: ['R1'] })
+    expect((await coordinate(inputs, 'auto')).refused).toBe(1)
+    expect(issue.body).toBe(body)
+    expect(queued).toEqual([])
+  })
+
+  it('recovers a rolled-back plan and hash without writing the issue twice', async () => {
+    const { result, plans, issue, id, writes } = await redesignTask(true, ['A1'], 'rollback')
+    expect(writes).toBe(1)
+    expect(result.applied).toBe(1)
+    expect(plans.filter((p) => p.harness === 'coordinator')).toHaveLength(1)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(queued).toHaveLength(1)
+  })
+
+  it('recovers the exact redesign after a lost PATCH response and sends it back once', async () => {
+    const { result, plans, issue, id, writes, readBack } = await redesignTask(true, ['A1'], 'lost')
+    expect(readBack).toBe(true)
+    expect(writes).toBe(1)
+    expect(result.applied).toBe(1)
+    expect(issue.body).toContain("Keep a checkpoint.\n\n## Factory's design decision")
+    expect(issue.body).toContain(replacement)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(plans.filter((p) => p.harness === 'coordinator')).toHaveLength(1)
+    expect((plans.at(-1)!.plan as ChangePlan).acceptance?.map((a) => a.statement)).toEqual([
+      kept.statement,
+      later.statement,
+      replacement,
+    ])
+    expect(queued).toMatchObject([
+      {
+        input: {
+          taskId: id,
+          fromReview: true,
+          feedback: expect.stringContaining("Factory's design decision"),
+        },
+      },
+    ])
+  })
+
+  it.each(['title', 'body'] as const)(
+    'does not adopt a changed %s after a lost PATCH response',
+    async (field) => {
+      const { result, plans, issue, id, writes, readBack } = await redesignTask(true, ['A1'], field)
+      expect(readBack).toBe(true)
+      expect(writes).toBe(1)
+      expect(result.failed).toBe(1)
+      expect((await actions())[0].reason).toContain('PATCH response lost')
+      expect(issue[field]).toContain('edited by someone else')
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row.issueTextHash).toBe(issueTextHash(`Issue ${issue.number}`, 'Keep a checkpoint.'))
+      expect(plans).toHaveLength(2)
+      expect(queued).toEqual([])
+    },
+  )
+
+  it('keeps the old plan and hash when GitHub refuses the redesign', async () => {
+    const { result, plans, issue, id } = await redesignTask(true, ['A1'], 'write')
+    expect(result.failed).toBe(1)
+    expect((await actions())[0].reason).toContain('GitHub unavailable')
+    expect(issue.body).toBe('Keep a checkpoint.')
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(plans).toHaveLength(2)
+    expect(row.stage).toBe('handoff')
+    expect(queued).toEqual([])
+  })
+
+  it.each(['head', 'plan'] as const)(
+    'refuses a redesign drafted on a different %s',
+    async (changed) => {
+      const { result, plans, issue, id } = await redesignTask(true, ['A1'], changed)
+      expect(result.refused).toBe(1)
+      expect(plans.some((p) => p.harness === 'coordinator')).toBe(false)
+      expect(issue.body).toBe('Keep a checkpoint.')
+      expect(await stageOf(id)).toBe('handoff')
+      expect(queued).toEqual([])
+    },
+  )
+
+  it.each([['A9'], ['A3'], [], ['A1', 'A1']].map((replaces) => ({ replaces })))(
+    'leaves the issue, plan and queue alone for invalid replacements $replaces',
+    async ({ replaces }) => {
+      const { result, plans, issue, id } = await redesignTask(true, replaces)
+      expect(result.refused).toBe(1)
+      expect(plans).toHaveLength(2)
+      expect(issue.body).toBe('Keep a checkpoint.')
+      expect(await stageOf(id)).toBe('handoff')
+      expect(queued).toEqual([])
+    },
+  )
 
   it('in auto, writes the decision, files the follow-up, sends the task back with the note and records the draft', async () => {
     const { id, issueNumber } = await plateau()

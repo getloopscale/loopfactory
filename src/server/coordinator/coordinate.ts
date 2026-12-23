@@ -6,7 +6,8 @@ import { task } from '../db/schema'
 import { applyDecision, type ApplyDeps } from './apply'
 import { decide, seen, type CoordinatorOutcome, type Decision, type RecordedAction } from './decide'
 import { unblock, type UnblockDeps } from './unblocker'
-import { draftScope, type DraftDeps, type ScopeDrafter } from './draft'
+import { draftRedesign, draftScope, type DraftDeps, type ScopeDrafter } from './draft'
+import { judgeSameDefect, type SameDefectDeps } from './review-same-defect'
 import { judgeSecurity } from './security-judgement'
 import { readExceptionFacts, readRecordedActions, type FactsDeps } from './exception-facts'
 import { readCurrentReasons, readQueueFacts } from './queue-facts'
@@ -46,7 +47,8 @@ export type CoordinatorDeps = ApplyDeps &
   DraftDeps &
   Pick<UnblockDeps, 'unblocker'> &
   Pick<ReleaseFactsDeps, 'releaseMode'> &
-  Pick<FactsDeps, 'ciChecks'> & {
+  Pick<FactsDeps, 'ciChecks'> &
+  Pick<SameDefectDeps, 'sameDefectJudge'> & {
     now?: () => Date
     /** The model that judges a `security` exception from the closed set; without one it is escalated. */
     judge?: ScopeDrafter
@@ -85,7 +87,8 @@ async function repositoriesOf(db: Database, exceptions: TaskException[]) {
 /**
  * One pass of the coordinator: it reads the facts, recognises the exceptions (a repository's release
  * included), decides one action for each one not yet decided on its head, has a model draft the text of a
- * `scope` (`draft.ts`, in `trial` too), and applies it (`apply.ts`). A repository whose release mode is
+ * `scope` or a `redesign` (`draft.ts`, in `trial` too), and applies it (`apply.ts`). A `review_plateau` whose last three
+ * rounds a judge finds to be one defect class is a `review_same_defect` (`review-same-defect.ts`). A repository whose release mode is
  * `trial` gets its release decided and recorded as in `trial`, whatever the coordinator's mode. An action
  * decided in this pass counts for the next exception of the same task, so the limit of applied actions holds
  * within a pass too.
@@ -126,12 +129,16 @@ export async function coordinate(
     const forTask = recorded.get(exception.taskId)!
     const applying = exception.trialOnly ? 'trial' : mode
     if (seen(exception, forTask, applying)) continue
+    // A plateau decided on this head as one defect class is not judged again.
+    const sameDefect = { ...exception, kind: 'review_same_defect' as const }
+    if (exception.kind === 'review_plateau' && seen(sameDefect, forTask, applying)) continue
     const now = deps.now?.() ?? new Date()
-    const judged = await judgeSecurity(deps.judge, exception)
+    const recognised = await judgeSameDefect(deps, exception)
+    const judged = await judgeSecurity(deps.judge, recognised)
     const decided = await unblock(deps, judged, decide(judged, forTask, now), forTask)
-    const decision = await draftScope(deps, judged, decided)
-    const outcome = await applyDecision(deps, exception, decision, applying)
-    forTask.push(recordedNow(exception, decision, outcome, now))
+    const decision = await draftRedesign(deps, judged, await draftScope(deps, judged, decided))
+    const outcome = await applyDecision(deps, judged, decision, applying)
+    forTask.push(recordedNow(judged, decision, outcome, now))
     result[outcome] += 1
     if (decision.action === 'prioritise' && outcome === 'applied') {
       held.push({ repository: repositories.get(exception.taskId)!, test: testOf(exception.head) })
