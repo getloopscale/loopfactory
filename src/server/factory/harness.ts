@@ -1,3 +1,4 @@
+import type { AnswerReply } from '../db/schema'
 import { issueRef } from './item-ref'
 import { personaPreamble, type PersonaRole } from '../agents/prompts/personas'
 import { knowledgeRules, LEARNED_RULE } from '../knowledge/prompt'
@@ -311,8 +312,13 @@ ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
   }`
 }
 
-/** A question the scheduler asked on the issue before any run, and what the owner answered. */
-export type Clarification = { question: string; answer: string; by: string }
+/** The builder reads the combined answer. Security needs the attribution of each reply. */
+export type Clarification = {
+  question: string
+  answer: string
+  by: string
+  replies?: AnswerReply[] | null
+}
 
 /** The owner's answers to the readiness questions, as part of the issue: they settle what it left open. */
 function clarificationsOf(clarifications: Clarification[] | undefined): string {

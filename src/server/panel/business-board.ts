@@ -950,7 +950,11 @@ export async function answerRequest(
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
-    { text: reply, by: `${actor}, on the business board` },
+    {
+      text: reply,
+      by: `${actor}, on the business board`,
+      verifiedOwner: roleOf(subject) === 'owner',
+    },
     nowOf(deps),
     deps.answerTtlMs,
     async (tx) => {
