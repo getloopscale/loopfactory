@@ -673,11 +673,12 @@ describe('reviewing plans on Requests', () => {
   const board = { role: 'requester', cards: [card], repositories: ['paulo/app'], olderLive: 0 }
   const endpoint = 'POST /api/requests/plans/3/action'
   function open(over: Partial<RequestPlan> = {}, role = 'requester', reply: Reply = { ok: true }) {
+    const proposal = { ...plan, ...over }
     serve({
       'GET /api/requests?older=1': {
         ...board,
         role,
-        cards: [{ ...card, plan: { ...plan, ...over } }],
+        cards: [{ ...card, plan: proposal }],
       },
       [endpoint]: reply,
     })
@@ -686,6 +687,7 @@ describe('reviewing plans on Requests', () => {
         <RequestsPage />
       </MemoryRouter>,
     )
+    return proposal
   }
   it('shows that steps are being drafted without promising repository access or offering confirmation', async () => {
     open({ status: 'planning', steps: [] })
@@ -759,11 +761,13 @@ describe('reviewing plans on Requests', () => {
     )
   })
   it('keeps a local edit across a board refresh', async () => {
-    open()
+    const proposal = open()
     const field = await screen.findByLabelText(en.plans.titleOf(1))
     fireEvent.change(field, { target: { value: 'Edited locally' } })
+    proposal.summary = 'Refreshed proposal'
     announceChange()
     await waitFor(() => expect(calls.length).toBeGreaterThan(1))
+    expect(await screen.findByText('Refreshed proposal')).toBeDefined()
     expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe(
       'Edited locally',
     )
@@ -905,8 +909,13 @@ describe('reviewing plans on Requests', () => {
     }) as HTMLButtonElement
     fireEvent.click(confirm)
     await waitFor(() => expect(reads).toBeGreaterThan(1))
-    expect(field.value).toBe('Updated')
-    expect(confirm.disabled).toBe(true)
+    expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe('Updated')
+    const pending = screen.getByRole('button', {
+      name: en.requests.confirmSteps,
+    }) as HTMLButtonElement
+    expect(pending.disabled).toBe(true)
+    fireEvent.click(pending)
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
     release(
       Response.json({
         ...board,
@@ -1013,7 +1022,7 @@ describe('reviewing plans on Requests', () => {
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
 
-  it('shows the draft to edit, and creates the issues after saving the edits', async () => {
+  it('submits edits and step selections together in one confirmation', async () => {
     open({ steps: [step, { ...step, id: 2, title: 'Second' }] })
     expect(await screen.findByText(plan.summary)).toBeDefined()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
