@@ -13,6 +13,7 @@ import * as providers from '../factory/sandbox-provider'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
 import { GATE_MS, stagingGate } from '../release-check/gate'
+import { RateLimited } from '../github/rate-limit'
 import { selfDeployPass, type PassDeps } from './apply'
 import { SELF_DEPLOY_WINDOW } from './decide'
 import { type DeploySource } from './facts'
@@ -239,23 +240,31 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.gate).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['the release listing', 'list the releases'],
-    ['the commit of a tag', 'read the commit of v0.31.0'],
-    ['a comparison', 'compare v0.31.0 with the served commit'],
-  ])('changes nothing when %s cannot be read', async (_what, said) => {
+  const refusals = {
+    failure: () => new Error('GitHub answered 502'),
+    'rate limit': () =>
+      new RateLimited(403, 'core', new Date(+NOW + 3_600_000), 'API rate limit exceeded'),
+  }
+  it.each(
+    (['failure', 'rate limit'] as const).flatMap((refusal) => [
+      ['the release listing', 'list the releases', refusal],
+      ['the commit of a tag', 'read the commit of v0.31.0', refusal],
+      ['a comparison', 'compare v0.31.0 with the served commit', refusal],
+    ]),
+  )('changes nothing when %s cannot be read (%s, a %s)', async (_what, said, refusal) => {
     await pass('trial')
+    const refuse = refusals[refusal]
     const broken: DeploySource = {
       releases: async () => {
-        if (said === 'list the releases') throw new Error('GitHub answered 502')
+        if (said === 'list the releases') throw refuse()
         return source.releases(REPO)
       },
       commitOf: async (repository, tag) => {
-        if (said.startsWith('read the commit')) throw new Error('GitHub answered 404')
+        if (said.startsWith('read the commit')) throw refuse()
         return source.commitOf(repository, tag)
       },
       contains: async () => {
-        throw new Error('GitHub answered 502')
+        throw refuse()
       },
     }
     const before = await rows()
@@ -274,6 +283,18 @@ describe('selfDeployPass (#1188)', () => {
       { outcome: 'blocked', tag: '' },
     ])
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
+  })
+
+  it('reads the whole window: a newer tag moved back to the served commit hides no older eligible release', async () => {
+    await pass('trial')
+    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: SERVED })
+    const d = deps()
+    expect(await pass('auto', d)).toMatchObject({
+      action: 'deploy',
+      tag: 'v0.31.0',
+      commit: TARGET,
+    })
+    expect(d.launch).toHaveBeenCalledOnce()
   })
 
   it('changes nothing while production does not say which commit it serves', async () => {

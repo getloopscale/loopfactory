@@ -73,8 +73,8 @@ export type DeployFacts = {
   /** Whether the repository published any release. */
   listed: boolean
   /**
-   * The newest `SELF_DEPLOY_WINDOW` releases, newest first, down to (not including) the first whose commit
-   * production serves: an older one is superseded by it.
+   * The newest `SELF_DEPLOY_WINDOW` releases, newest first, but those whose commit production serves: whatever
+   * their place, whether the others hold the served commit is read, never inferred from the order.
    */
   releases: Candidate[]
   /** A read the pass needed failed, so it does nothing; the next pass reads again. */

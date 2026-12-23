@@ -11,7 +11,7 @@ import { actionDeps } from '../panel/deps'
 import { stagingGate } from '../release-check/gate'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
 import { launchDeploy, unitActive } from '../self-deploy/deploy'
-import type { DeploySource } from '../self-deploy/facts'
+import { githubDeploySource, type DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
 /** The decision over gated releases: it asks GitHub, so it runs under the rate-limit gate. */
@@ -24,14 +24,7 @@ const decide = githubPass(
     try {
       const { github, api } = actionDeps()
       const token = async (repository: string) => (await github.installationToken(repository)).token
-      source = {
-        // The window is the newest releases: their first page holds it.
-        releases: async (repository) =>
-          (await api.releasePage(repository, await token(repository), 1)).releases,
-        commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
-        contains: async (repository, descendant, ancestor) =>
-          api.contains(repository, await token(repository), descendant, ancestor),
-      }
+      source = githubDeploySource(api, token)
     } catch (error) {
       console.error(JSON.stringify({ event: 'self_deploy_not_configured', error: String(error) }))
       return

@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest'
+
+import { createGithubApi } from '../github/pulls'
+import { SELF_DEPLOY_WINDOW } from './decide'
+import { githubDeploySource } from './facts'
+
+const noWait = async () => {}
+const entry = (tag: string, over: { prerelease?: boolean; draft?: boolean } = {}) => ({
+  tag_name: tag,
+  html_url: `https://github.com/o/r/releases/${tag}`,
+  prerelease: over.prerelease ?? false,
+  draft: over.draft ?? false,
+  published_at: '2026-12-22T10:00:00Z',
+})
+
+/** A fake GitHub whose release listing answers `pages`, one per page, and `failed` for a page it refuses. */
+function github(pages: unknown[][], failed?: number) {
+  const seen: number[] = []
+  const api = createGithubApi(async (url) => {
+    const page = Number(new URL(url).searchParams.get('page') ?? '1')
+    seen.push(page)
+    if (page === failed) return new Response('Bad Gateway', { status: 502 })
+    return Response.json(pages[page - 1] ?? [])
+  }, noWait)
+  return { source: githubDeploySource(api, async () => 'token'), seen }
+}
+
+// A first page where drafts, pre-releases and `pre/` tags crowd out all but five releases.
+const crowded = [
+  ...Array.from({ length: 30 }, (_, i) => entry(`d${i}`, { draft: true })),
+  ...Array.from({ length: 30 }, (_, i) => entry(`p${i}`, { prerelease: true })),
+  ...Array.from({ length: 35 }, (_, i) => entry(`pre/${i}`)),
+  ...Array.from({ length: 5 }, (_, i) => entry(`v1.${i}`)),
+]
+
+describe('the releases the self-deploy cron reads (#1306)', () => {
+  it('reads further pages until they hold a whole window of releases', async () => {
+    const { source, seen } = github([
+      crowded,
+      Array.from({ length: 100 }, (_, i) => entry(`v2.${i}`)),
+    ])
+    const releases = (await source.releases('o/r')).filter((r) => !r.tag.startsWith('pre/'))
+    expect(releases.length).toBeGreaterThanOrEqual(SELF_DEPLOY_WINDOW)
+    expect(releases.map((r) => r.tag)).toEqual(expect.arrayContaining(['v1.0', 'v2.0', 'v2.4']))
+    expect(seen).toEqual([1, 2])
+  })
+
+  it('stops at the end of the listing with fewer releases', async () => {
+    const { source, seen } = github([[entry('v1'), entry('v2')]])
+    expect((await source.releases('o/r')).map((r) => r.tag)).toEqual(['v1', 'v2'])
+    expect(seen).toEqual([1])
+  })
+
+  it('fails the listing when a page it needs cannot be read, never a shorter window', async () => {
+    const { source } = github([crowded], 2)
+    await expect(source.releases('o/r')).rejects.toThrow()
+  })
+})

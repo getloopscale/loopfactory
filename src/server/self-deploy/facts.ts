@@ -2,7 +2,7 @@ import { desc, eq, inArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
-import { RateLimited } from '../github/rate-limit'
+import type { GithubApi } from '../github/pulls'
 import type { ReleaseSource } from '../release-check/facts'
 
 import {
@@ -25,13 +25,45 @@ export type DeploySource = ReleaseSource & {
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
-/** A read that failed: the pass does nothing and says why. A refusal for the rate limit fails the pass as it is. */
+/** The most pages of releases a pass reads to find its window before it gives up on the listing. */
+export const WINDOW_PAGES = 10
+
+/**
+ * The source the cron reads: GitHub's releases page by page, until the pages hold `SELF_DEPLOY_WINDOW` releases
+ * that are not pre-releases (drafts and pre-releases are dropped from each page) or the listing ends. A page that
+ * cannot be read fails the listing, never a shorter window.
+ */
+export function githubDeploySource(
+  api: Pick<GithubApi, 'releasePage' | 'commitOf' | 'contains'>,
+  token: (repository: string) => Promise<string>,
+): DeploySource {
+  return {
+    async releases(repository) {
+      const access = await token(repository)
+      const releases: { tag: string; publishedAt: Date }[] = []
+      for (let page = 1; page <= WINDOW_PAGES; page++) {
+        const batch = await api.releasePage(repository, access, page)
+        releases.push(...batch.releases)
+        const kept = releases.filter((r) => !PRE_RELEASE_TAG.test(r.tag))
+        if (!batch.more || kept.length >= SELF_DEPLOY_WINDOW) return releases
+      }
+      throw new Error(`${WINDOW_PAGES} pages of releases held fewer than ${SELF_DEPLOY_WINDOW}`)
+    },
+    commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
+    contains: async (repository, descendant, ancestor) =>
+      api.contains(repository, await token(repository), descendant, ancestor),
+  }
+}
+
+/**
+ * A read that failed: the pass records why and does nothing else. A refusal for the rate limit is one too: the
+ * gate under `gated` has already recorded the budget, and the cron's `waitsForLimit` skips passes until the reset.
+ */
 class Unread extends Error {}
 async function read<T>(what: string, run: () => Promise<T>): Promise<T> {
   try {
     return await run()
   } catch (error) {
-    if (error instanceof RateLimited) throw error
     const detail = error instanceof Error ? error.message : String(error)
     throw new Unread(`could not ${what}: ${detail}. The next pass reads again.`)
   }
@@ -82,8 +114,9 @@ export async function deployFacts(
     const window: { tag: string; commit: string }[] = []
     for (const { tag } of published) {
       const commit = await read(`read the commit of ${tag}`, () => source.commitOf(repository, tag))
-      if (commit === served) break
-      window.push({ tag, commit })
+      // A release on the served commit is no candidate, and publication order says nothing of ancestry: the
+      // older ones are still read, and the comparisons decide.
+      if (commit !== served) window.push({ tag, commit })
     }
     if (!window.length) return facts
     const rows = await db

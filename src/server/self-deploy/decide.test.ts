@@ -82,6 +82,52 @@ describe('production selection (#1306)', () => {
     })
   })
 
+  it('deploys the newest release once its gate passed on the commit its tag points at', () => {
+    const f = facts(release('v2'), release('v1'))
+    expect(decideDeploy(f)).toEqual({
+      action: 'deploy',
+      tag: 'v2',
+      commit: 'v2',
+      reason: 'the staging gate of v2 passed',
+    })
+    expect(nextGate(f)).toBeUndefined()
+  })
+
+  it('blocks when the served commit is unknown, instead of guessing', () => {
+    const f = {
+      ...facts(release('v1')),
+      served: null,
+      unread: 'production does not say which commit it serves',
+    }
+    expect(decideDeploy(f)).toEqual({
+      action: 'blocked',
+      tag: '',
+      commit: '',
+      reason: 'production does not say which commit it serves',
+    })
+    expect(nextGate(f)).toBeUndefined()
+  })
+
+  it('never deploys a release whose gate failed, has not run, or whose ancestry was not read', () => {
+    expect(decideDeploy(facts(release('v1', { gate: 'failed' }))).action).toBe('none')
+    expect(decideDeploy(facts(release('v1', { gate: null }))).action).toBe('none')
+    expect(decideDeploy(facts(release('v1', { holds: undefined }))).action).toBe('none')
+  })
+
+  it('records only in trial, does nothing when off, and nothing while a deploy runs', () => {
+    const f = facts(release('v1'))
+    expect(decideDeploy({ ...f, mode: 'trial' })).toEqual({
+      action: 'trial',
+      tag: 'v1',
+      commit: 'v1',
+      reason: 'trial: v1 would be deployed',
+    })
+    expect(decideDeploy({ ...f, mode: 'off' })).toEqual({ action: 'none', reason: 'off' })
+    expect(decideDeploy({ ...f, deploying: true })).toEqual({ action: 'none', reason: 'deploying' })
+    expect(nextGate({ ...facts(release('v1', { gate: null })), mode: 'off' })).toBeUndefined()
+    expect(nextGate({ ...facts(release('v1', { gate: null })), deploying: true })).toBeUndefined()
+  })
+
   it('respects modes and concurrent claims', () => {
     const f = facts(release('v1'))
     expect(decideDeploy({ ...f, mode: 'trial' }).action).toBe('trial')

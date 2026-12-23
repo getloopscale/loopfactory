@@ -30,7 +30,6 @@ beforeAll(async () => {
   await jobBackend().migrate()
 })
 beforeEach(async () => {
-  await getPool().query("delete from setting where key='self-deploy:discovery:o/factory'")
   await getPool().query(
     'truncate table self_deploy_attempt, loopzero_jobs, code_event, code_session, agent_message, question, stage_event, task, ingress restart identity cascade',
   )
