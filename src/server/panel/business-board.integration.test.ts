@@ -62,14 +62,31 @@ beforeEach(async () => {
 })
 afterAll(() => getStorageManager().dispose())
 
-/** A database whose writes of `update` fail, as a dropped connection after GitHub answered would. */
-function failingUpdates(db: Database): Database {
+/**
+ * A database that loses its connection when it records the issue GitHub opened (an `update` that sets
+ * `issueNumber`), in a transaction too, as a dropped connection after GitHub answered would. Every other write goes.
+ */
+function failingRecords(db: Database): Database {
   return new Proxy(db, {
     get(target, property) {
       if (property === 'update')
-        return () => {
-          throw new Error('the connection was lost')
+        return (table: never) => {
+          const builder = target.update(table)
+          return new Proxy(builder, {
+            get(b, p) {
+              if (p === 'set')
+                return (values: Record<string, unknown>) => {
+                  if ('issueNumber' in values) throw new Error('the connection was lost')
+                  return b.set(values as never)
+                }
+              const value = Reflect.get(b, p, b) as unknown
+              return typeof value === 'function' ? (value as () => unknown).bind(b) : value
+            },
+          })
         }
+      if (property === 'transaction')
+        return (run: (tx: Database) => Promise<unknown>) =>
+          target.transaction((tx) => run(failingRecords(tx as unknown as Database)))
       const value = Reflect.get(target, property, target) as unknown
       return typeof value === 'function' ? (value as () => unknown).bind(target) : value
     },
@@ -334,7 +351,7 @@ describe('creating a request', () => {
     const { world, deps } = github()
     const one = request()
     await expect(
-      createRequest({ ...deps, db: failingUpdates(getDb()) }, ALICE, one),
+      createRequest({ ...deps, db: failingRecords(getDb()) }, ALICE, one),
     ).rejects.toThrow('connection was lost')
     expect(world.issues[0].body).toContain(requestMarker(one.submissionId))
     expect(await settleRequest(deps, ALICE, one.submissionId)).toMatchObject({
@@ -1038,7 +1055,7 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
   })
 
-  it('never records over the issue of the ask that took its claim, when GitHub answers past the wait', async () => {
+  it('asks GitHub for no second follow-up while the first call is still waiting for its answer past the wait', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)
     let open!: () => void
@@ -1050,25 +1067,48 @@ describe('reviewing a live request (#1194)', () => {
     await askedGithub
     world.onCreate = undefined
     world.createGate = undefined
+    // The claim is past its wait and GitHub lists nothing yet, but the first call has not ended: the second waits.
     later(world)
-    expect(await askForChanges(deps, PM, taskId, 'quick')).toMatchObject({
-      followUp: { number: 101 },
-    })
+    const quick = askForChanges(deps, PM, taskId, 'quick')
+    await new Promise((done) => setTimeout(done, 600))
+    expect(world.issues).toHaveLength(1)
     open()
-    await expect(slow).rejects.toThrow('#102')
+    const answers = await Promise.all([slow, quick])
+    expect(answers.map((a) => [a.followUp.number, a.existing])).toEqual([
+      [101, false],
+      [101, true],
+    ])
+    // Exactly one follow-up on GitHub, with the words of the call that opened it, and its review.
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1].body).toContain('slow')
     const [followUp] = await getDb()
       .select()
       .from(businessRequest)
       .where(eq(businessRequest.followUpOf, taskId))
-    expect(followUp).toMatchObject({
-      issueNumber: 101,
-      url: 'https://github.com/Paulo/App/issues/101',
-    })
-    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
-    // The card and a new ask answer with the recorded one.
-    expect(await askForChanges(deps, ALICE, taskId, 'again')).toMatchObject({
-      existing: true,
-      followUp: { number: 101 },
+    expect(followUp).toMatchObject({ issueNumber: 101 })
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:1' }])
+  })
+
+  it('neither takes again nor gives back a request whose call to GitHub has not ended, past the wait', async () => {
+    const { world, deps } = github()
+    const one = request()
+    let open!: () => void
+    world.createGate = new Promise((done) => (open = done))
+    let asked!: () => void
+    const askedGithub = new Promise<void>((done) => (asked = done))
+    world.onCreate = asked
+    const first = createRequest(deps, ALICE, one)
+    await askedGithub
+    world.onCreate = undefined
+    world.createGate = undefined
+    later(world)
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('already being opened')
+    await expect(settleRequest(deps, ALICE, one.submissionId)).rejects.toThrow('still being opened')
+    open()
+    expect(await first).toMatchObject({ number: 100 })
+    expect(world.issues).toHaveLength(1)
+    expect(await settleRequest(deps, ALICE, one.submissionId)).toMatchObject({
+      created: { number: 100 },
     })
   })
 
@@ -1232,7 +1272,7 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toEqual([])
   })
 
-  it('keeps when a follow-up was first recorded when GitHub’s late answer arrives after a retry found it', async () => {
+  it('waits for the answer of the call GitHub opened the follow-up for, and records it once, when it arrives late', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)
     let answer!: () => void
@@ -1242,29 +1282,28 @@ describe('reviewing a live request (#1194)', () => {
     world.onOpened = opened
     const first = askForChanges(deps, ALICE, taskId, 'one')
     await madeOnGithub
-    // A retry finds the issue on GitHub while the first answer is still on its way.
-    expect(await askForChanges(deps, PM, taskId, 'two')).toMatchObject({
-      existing: true,
-      followUp: { number: 101 },
-    })
-    const [found] = await getDb()
+    // A retry sees the issue on GitHub while the first answer is still on its way: that call records it.
+    const retry = askForChanges(deps, PM, taskId, 'two')
+    await new Promise((done) => setTimeout(done, 600))
+    const [waiting] = await getDb()
       .select()
       .from(businessRequest)
       .where(eq(businessRequest.followUpOf, taskId))
-    expect(found.openedAt).not.toBeNull()
-    await acceptRequest(deps, ALICE, taskId)
+    expect(waiting).toMatchObject({ issueNumber: null, openedAt: null })
     answer()
-    expect(await first).toMatchObject({ followUp: { number: 101 } })
+    const answers = await Promise.all([first, retry])
+    expect(answers.map((a) => [a.followUp.number, a.existing])).toEqual([
+      [101, false],
+      [101, true],
+    ])
+    expect(world.issues).toHaveLength(2)
     const [after] = await getDb()
       .select()
       .from(businessRequest)
       .where(eq(businessRequest.followUpOf, taskId))
-    expect(after.openedAt).toEqual(found.openedAt)
-    const [accepted] = await getDb()
-      .select()
-      .from(requestReview)
-      .where(eq(requestReview.outcome, 'accepted'))
-    expect(after.openedAt!.getTime()).toBeLessThanOrEqual(accepted.at.getTime())
+    expect(after.issueNumber).toBe(101)
+    expect(after.openedAt).not.toBeNull()
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:1' }])
   })
 
   it('files the next follow-up when the one GitHub opened for a lost answer closed since', async () => {

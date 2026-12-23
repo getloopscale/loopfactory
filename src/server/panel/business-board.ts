@@ -543,8 +543,11 @@ const createdOf = (r: RequestRow): Created => ({
   url: r.url ?? issueUrl(r.repository, r.issueNumber!),
 })
 
-/** What GitHub says of a claim whose answer was lost: its issue, none, or something the factory cannot tell apart. */
-type Reconciled = { found: Created } | { none: true } | { unsure: string }
+/**
+ * What GitHub says of a claim whose answer was lost: its issue, none, something the factory cannot tell apart, or that
+ * a call is asking GitHub for it now (`busy`), whose answer settles it.
+ */
+type Reconciled = { found: Created } | { none: true } | { unsure: string } | { busy: true }
 
 /**
  * Looks on GitHub for the issue a claim may have opened when its answer was lost: an issue of the repository, open or
@@ -581,15 +584,21 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
         unsure: `GitHub's #${issue.number} has the mark of this request but another request records it: ask the owner`,
       }
     const url = issueUrl(r.repository, issue.number)
-    const [recorded] = await deps.db
-      .update(businessRequest)
-      .set({ issueNumber: issue.number, url, openedAt: nowOf(deps) })
-      .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
-      .returning()
+    // Recorded only while no call is asking GitHub for it: that call records its own answer.
+    const recorded = await deps.db.transaction(async (raw) => {
+      const tx = raw as unknown as Database
+      if (!(await lockClaim(tx, r.id))) return false
+      await tx
+        .update(businessRequest)
+        .set({ issueNumber: issue.number, url, openedAt: nowOf(deps) })
+        .where(eq(businessRequest.id, r.id))
+      return true
+    })
     if (recorded) return { found: { repository: r.repository, number: issue.number, url } }
-    // Another call recorded an issue for it meanwhile: that one is the answer only when it is this one.
     const [again] = await deps.db.select().from(businessRequest).where(eq(businessRequest.id, r.id))
-    if (again?.issueNumber === issue.number) return { found: createdOf(again) }
+    if (!again) return { none: true }
+    if (again.issueNumber === issue.number) return { found: createdOf(again) }
+    if (again.issueNumber === null) return { busy: true }
     return {
       unsure: `GitHub's #${issue.number} has the mark of this request but it records another issue: ask the owner`,
     }
@@ -615,7 +624,7 @@ async function recordedIssues(db: Database, repo: string) {
 }
 
 /** Whether a body ends with a submission's mark on a line of its own, as the factory writes it (`requestMarker`). */
-export function markedFor(body: string, submissionId: string): boolean {
+function markedFor(body: string, submissionId: string): boolean {
   const last = body.trimEnd().split(/\r?\n/).at(-1)
   return last?.trim() === requestMarker(submissionId)
 }
@@ -646,17 +655,17 @@ export async function settleRequest(
   const seen = await reconcile(deps, r)
   if ('found' in seen) return { created: seen.found }
   if ('unsure' in seen) throw new ActionRefused(seen.unsure)
-  if (nowOf(deps).getTime() - r.claimedAt.getTime() < CLAIM_WAIT_MS)
-    throw new ActionRefused('this request is still being opened: check again in a few minutes')
-  await deps.db
-    .delete(businessRequest)
-    .where(
-      and(
-        eq(businessRequest.id, r.id),
-        isNull(businessRequest.issueNumber),
-        eq(businessRequest.claimedAt, r.claimedAt),
-      ),
-    )
+  const busy = 'this request is still being opened: check again in a few minutes'
+  if ('busy' in seen || nowOf(deps).getTime() - r.claimedAt.getTime() < CLAIM_WAIT_MS)
+    throw new ActionRefused(busy)
+  // Given back only while no call is asking GitHub for it, and while it is still the claim read.
+  const released = await deps.db.transaction(async (raw) => {
+    const tx = raw as unknown as Database
+    if (!(await lockClaim(tx, r.id, r.claimedAt))) return false
+    await tx.delete(businessRequest).where(eq(businessRequest.id, r.id))
+    return true
+  })
+  if (!released) throw new ActionRefused(busy)
   return { released: true }
 }
 
@@ -666,7 +675,7 @@ export async function settleRequest(
  * second issue:
  * - an issue already recorded for it is answered again;
  * - one whose answer was lost is looked for on GitHub (`reconcile`), and the claim is taken again only once it
- *   waited `CLAIM_WAIT_MS` and GitHub has none;
+ *   waited `CLAIM_WAIT_MS`, no call is asking GitHub for it (`askingGithub`) and GitHub has none;
  * - a refusal of GitHub (`refusedByGithub`) gives the claim back; any other failure keeps it, since the issue may exist.
  */
 export async function createRequest(
@@ -749,7 +758,7 @@ async function openRequest(
     if (made && options.onClaim) await options.onClaim(db, made.id)
     return made
   }
-  let claim = options.onClaim
+  let claim: RequestRow | undefined = options.onClaim
     ? await deps.db.transaction((tx) => claimNew(tx as unknown as Database))
     : await claimNew(deps.db)
   const read = async () =>
@@ -771,9 +780,11 @@ async function openRequest(
       const early = await reconcile(deps, existing)
       if ('found' in early) return { created: early.found, fresh: false }
     }
+    // It waits while the claim is young or another call is asking GitHub for it now, which only that call's end settles.
     while (
       existing.issueNumber === null &&
-      at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS &&
+      (at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS ||
+        (await askingGithub(deps.db, existing.id))) &&
       Date.now() < deadline
     ) {
       await new Promise((done) => setTimeout(done, CLAIM_POLL_MS))
@@ -786,43 +797,43 @@ async function openRequest(
     const seen = await reconcile(deps, existing)
     if ('found' in seen) return { created: seen.found, fresh: false }
     if ('unsure' in seen) throw new ActionRefused(seen.unsure)
-    if (at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS)
+    if (
+      'busy' in seen ||
+      at.getTime() - existing.claimedAt.getTime() < CLAIM_WAIT_MS ||
+      (await askingGithub(deps.db, existing.id))
+    )
       throw new ActionRefused(
         'this request is already being opened: it shows on the board once GitHub opened it',
       )
     const stale = existing
-    const reclaim = async (db: Database) => {
-      const [taken] = await db
+    // Taken again only when no call is asking GitHub for it: the lock is free and the claim is still the one read.
+    claim = await deps.db.transaction(async (raw) => {
+      const tx = raw as unknown as Database
+      if (!(await lockClaim(tx, stale.id, stale.claimedAt))) return undefined
+      const [taken] = await tx
         .update(businessRequest)
         .set({ claimedAt: at })
-        .where(
-          and(
-            eq(businessRequest.id, stale.id),
-            isNull(businessRequest.issueNumber),
-            eq(businessRequest.claimedAt, stale.claimedAt),
-          ),
-        )
+        .where(eq(businessRequest.id, stale.id))
         .returning()
-      if (taken && options.onClaim) await options.onClaim(db, taken.id)
+      if (options.onClaim) await options.onClaim(tx, taken.id)
       return taken
+    })
+    if (!claim) {
+      if (!options.waitMs || Date.now() >= deadline)
+        throw new ActionRefused('this request is already being opened')
+      await new Promise((done) => setTimeout(done, CLAIM_POLL_MS))
     }
-    claim = options.onClaim
-      ? await deps.db.transaction((tx) => reclaim(tx as unknown as Database))
-      : await reclaim(deps.db)
-    if (!claim && (!options.waitMs || Date.now() >= deadline))
-      throw new ActionRefused('this request is already being opened')
   }
-  // When this call last took the claim: every write below holds only while the claim is still that one.
-  let held = at
+  const claimId = claim.id
   // Deleting the claim deletes what `onClaim` wrote with it (`on delete cascade`).
   const giveBack = () =>
     deps.db
       .delete(businessRequest)
       .where(
         and(
-          eq(businessRequest.id, claim.id),
+          eq(businessRequest.id, claimId),
           isNull(businessRequest.issueNumber),
-          eq(businessRequest.claimedAt, held),
+          eq(businessRequest.claimedAt, at),
         ),
       )
   let token: string
@@ -834,60 +845,65 @@ async function openRequest(
     await giveBack()
     throw error
   }
-  // The claim is taken again for the call that may open the issue, and only while it is still this call's: one that
-  // expired while the token was on its way may be another's now, and that one opens the issue. Its wait then counts
-  // from the call to GitHub, so nobody takes it while that call may still open it.
-  const callAt = nowOf(deps)
-  const [renewed] = await deps.db
-    .update(businessRequest)
-    .set({ claimedAt: callAt })
+  // GitHub is asked while this call holds the claim's lock, and its answer is recorded before the lock goes: while it
+  // is held nobody takes the claim again, records an issue for it or gives it back (`askingGithub`), so no second issue
+  // is asked for while this one's outcome is open. A process that dies lets the lock go with its connection.
+  const outcome = await deps.db.transaction(async (raw) => {
+    const tx = raw as unknown as Database
+    // Taken again by another call while the token was on its way: that call opens the issue.
+    if (!(await lockClaim(tx, claimId, at, true))) return { lost: true } as const
+    let created: { number: number; url: string }
+    try {
+      created = await deps.issues.createIssue(values.repository, token, issue)
+    } catch (error) {
+      if (refusedByGithub(error))
+        await tx.delete(businessRequest).where(eq(businessRequest.id, claimId))
+      return { error } as const
+    }
+    await tx
+      .update(businessRequest)
+      .set({ issueNumber: created.number, url: created.url, openedAt: nowOf(deps) })
+      .where(eq(businessRequest.id, claimId))
+    return { created } as const
+  })
+  // Its issue is this call's answer, as for any claim another holds.
+  if ('lost' in outcome) return openRequest(deps, values, issue, options)
+  if ('error' in outcome) throw outcome.error
+  return { created: { repository: values.repository, ...outcome.created }, fresh: true }
+}
+
+/**
+ * Locks a claim that has no issue yet, and is still the one taken at `claimedAt` when given, for the transaction
+ * `tx`; nothing when another transaction holds it (`skip locked`), since that one is asking GitHub for its issue.
+ * The call that holds the claim waits for the lock instead (`wait`): a probe holds it only for a moment, and a call
+ * asking GitHub holds it only after taking the claim again, which the claim's time then says.
+ */
+async function lockClaim(tx: Database, id: number, claimedAt?: Date, wait = false) {
+  const [row] = await tx
+    .select()
+    .from(businessRequest)
     .where(
       and(
-        eq(businessRequest.id, claim.id),
+        eq(businessRequest.id, id),
         isNull(businessRequest.issueNumber),
-        eq(businessRequest.claimedAt, held),
+        claimedAt ? eq(businessRequest.claimedAt, claimedAt) : undefined,
       ),
     )
-    .returning()
-  // Another attempt holds it now: its issue is this call's answer, as for any claim another holds.
-  if (!renewed) return openRequest(deps, values, issue, options)
-  held = callAt
-  let created: { number: number; url: string }
-  try {
-    created = await deps.issues.createIssue(values.repository, token, issue)
-  } catch (error) {
-    if (refusedByGithub(error)) await giveBack()
-    throw error
-  }
-  const [recorded] = await deps.db
-    .update(businessRequest)
-    // A retry may have found this issue on GitHub first: the time it was recorded stays, so a review that counted from
-    // it is never moved.
-    .set({
-      issueNumber: created.number,
-      url: created.url,
-      openedAt: sql`coalesce(${businessRequest.openedAt}, ${nowOf(deps)})`,
-    })
-    .where(
-      and(
-        eq(businessRequest.id, claim.id),
-        isNull(businessRequest.issueNumber),
-        eq(businessRequest.claimedAt, held),
-      ),
-    )
-    .returning()
-  if (!recorded) {
-    // A retry found this issue on GitHub and recorded it first: it is this call's.
-    const [now] = await deps.db
-      .select()
+    .for('update', wait ? {} : { skipLocked: true })
+  return row
+}
+
+/** Whether a call is asking GitHub for the issue of a claim now: it holds the claim's lock until it has the answer. */
+async function askingGithub(db: Database, id: number): Promise<boolean> {
+  return db.transaction(async (raw) => {
+    const tx = raw as unknown as Database
+    const [row] = await tx
+      .select({ id: businessRequest.id, issueNumber: businessRequest.issueNumber })
       .from(businessRequest)
-      .where(eq(businessRequest.id, claim.id))
-    if (now?.issueNumber !== created.number)
-      throw new ActionRefused(
-        `GitHub opened #${created.number} after the wait for its answer, once another attempt had taken this request: it records ${now?.issueNumber == null ? 'no issue' : `#${now.issueNumber}`}, so #${created.number} is a second one to close`,
-      )
-  }
-  return { created: { repository: values.repository, ...created }, fresh: true }
+      .where(eq(businessRequest.id, id))
+    if (!row || row.issueNumber !== null) return false
+    return !(await lockClaim(tx, id))
+  })
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
