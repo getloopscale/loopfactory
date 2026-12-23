@@ -192,3 +192,11 @@ it('does not use an unavailable environment to confirm or clear product findings
     observed: 'Staging stopped answering.',
   })
 })
+
+it('gives an outage verdict the symptom and surface every reproduction carries', () => {
+  const outage = JSON.stringify({
+    environmentUnavailable: true,
+    observed: 'Staging stopped answering.',
+  })
+  expect(parseReproduction(outage)).toMatchObject({ symptom: 'other', surface: 'unknown' })
+})

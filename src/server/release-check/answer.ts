@@ -147,6 +147,8 @@ export function parseReproduction(answer: string): ReproductionAnswer | undefine
       return {
         reproduced: false,
         observed: observed || 'Staging was unavailable.',
+        symptom: 'other' as const,
+        surface: 'unknown',
         evidence: evidence(parsed.evidence),
       }
     }
