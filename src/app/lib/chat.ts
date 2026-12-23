@@ -38,6 +38,27 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
     .join('')
 }
 
+/** A failed request is a draft for review. Leave uncertain fields for the owner. */
+export function issueDraft(request: string) {
+  const text = request.trim()
+  if (
+    !/^(?:(?:please|por favor|can you|could you|você pode|pode),?\s+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:a|an|uma|um|small|simple|new|github|pequena|simples|nova)\s+)*issue\b/i.test(
+      text,
+    )
+  )
+    return
+
+  const repositories: string[] = text.match(/\b[\w-]+\/[\w.-]*[\w-]\b/g) ?? []
+  const repository = repositories.length === 1 ? repositories[0]! : ''
+  // A repository in backticks is common in chat. Don't mistake it for a quoted title.
+  const quoted = [...text.matchAll(/["“`]([^"”`\n]+)["”`]|'([^'\n]+)'/g)]
+    .map((match) => (match[1] ?? match[2])!.trim())
+    .filter((value) => !repositories.includes(value))
+  const trailing = /\b(?:titled|called|com o título|intitulada)\s+([^/\n]+)$/i.exec(text)?.[1]
+  const title = quoted.length === 0 ? trailing?.trim() : quoted.length === 1 ? quoted[0] : ''
+  return { repository, title: title ?? '' }
+}
+
 /** Only the latest request counts. Looking something up alone is not an answer. */
 export function hasReply(messages: ChatMessageView[]): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {

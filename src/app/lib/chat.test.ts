@@ -7,6 +7,7 @@ import {
   displayed,
   groupChats as group,
   hasReply,
+  issueDraft,
   openedIssue,
   NEW_MESSAGE,
   promptWith,
@@ -287,5 +288,41 @@ describe('describeApproval in the language of the dictionary given', () => {
     expect(describe_(undefined, undefined, undefined, ptBR.approvals).title).toBe(
       ptBR.approvals.fallbackTitle,
     )
+  })
+})
+
+describe('issue creation recovery', () => {
+  it.each([
+    'Create a small issue titled “Improve README welcome” in getloopscale/factory-sandbox.',
+    'Por favor, crie uma issue pequena em getloopscale/factory-sandbox com o título "Improve README welcome".',
+    'Open an issue in `getloopscale/factory-sandbox` called "Improve README welcome".',
+    'Please open a GitHub issue in getloopscale/factory-sandbox titled Improve README welcome',
+  ])('extracts an editable draft from %s', (request) => {
+    expect(issueDraft(request)).toEqual({
+      repository: 'getloopscale/factory-sandbox',
+      title: 'Improve README welcome',
+    })
+  })
+
+  it('preserves apostrophes within a quoted title', () => {
+    expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
+      "Update the owner's guide",
+    )
+  })
+
+  it('leaves ambiguous defaults for the owner', () => {
+    expect(issueDraft('Open an issue in o/one or o/two about "a" and "b"')).toEqual({
+      repository: '',
+      title: '',
+    })
+  })
+
+  it.each([
+    'Show open issues',
+    'Do not create an issue',
+    'Add the factory label',
+    'How do I open an issue?',
+  ])('ignores %s', (request) => {
+    expect(issueDraft(request)).toBeUndefined()
   })
 })

@@ -709,3 +709,91 @@ describe('choosing the ChatGPT subscription', () => {
     expect(screen.queryByLabelText(ptBR.chatgpt.label)).toBeNull()
   })
 })
+
+describe('creating an issue when the model cannot answer', () => {
+  const repository = 'getloopscale/factory-sandbox'
+  const url = 'https://github.com/getloopscale/factory-sandbox/issues/42'
+  const request = text(
+    'u',
+    'user',
+    'Create a small issue titled “Improve README welcome” in ' + repository,
+  )
+  beforeEach(() => {
+    agent.status = 'error'
+    agent.thread = [request]
+    routes['GET /api/panel/repositories'] = json({
+      repositories: [
+        { fullName: 'o/other', enabled: true },
+        { fullName: repository, enabled: true },
+      ],
+    })
+  })
+
+  const recover = () => screen.queryByRole('button', { name: ptBR.chat.createManually })
+  const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
+
+  it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
+    agent.status = status
+    routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
+    render(tree())
+    fireEvent.click(recover()!)
+    expect(await screen.findByDisplayValue('Improve README welcome')).toBeDefined()
+    expect(writes()).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+    const link = await screen.findByRole('link', { name: ptBR.chat.issueCreated + ' #42' })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(writes()).toEqual([
+      {
+        method: 'POST',
+        url: '/api/panel/jobs',
+        body: {
+          repository,
+          title: 'Improve README welcome',
+          body: '',
+          start: false,
+        },
+      },
+    ])
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+  })
+
+  it('keeps the draft on a failed write without claiming success', async () => {
+    routes['POST /api/panel/jobs'] = () =>
+      new Response(JSON.stringify({ message: 'GitHub unavailable' }), { status: 503 })
+    render(tree())
+    fireEvent.click(recover()!)
+    await screen.findByDisplayValue('Improve README welcome')
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+    expect(await screen.findByText('GitHub unavailable')).toBeDefined()
+    expect(screen.getByDisplayValue('Improve README welcome')).toBeDefined()
+    expect(screen.queryByText(/Issue criada/)).toBeNull()
+  })
+
+  it('does not offer another issue for a pending or completed action or a later unrelated request', () => {
+    agent.pendingApprovals = [{ approvalId: '1', toolName: 'start_job' }]
+    const view = render(tree())
+    expect(recover()).toBeNull()
+    agent.pendingApprovals = []
+    agent.thread = [
+      request,
+      {
+        id: 'a',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-start_job',
+            state: 'output-available',
+            output: 'Opened ' + url + ' and started the factory on it.',
+          },
+        ],
+      },
+    ]
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+    agent.thread = [request, text('u2', 'user', 'How is the factory?')]
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+    expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
+  })
+})

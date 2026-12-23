@@ -116,13 +116,35 @@ describe('the repository the new job dialog sends', () => {
     )
   })
 
+  it('requires a selection when the requested draft repository is disabled', async () => {
+    api.get.mockResolvedValue(repos(['o/gone', false], ['o/first', true]))
+    api.post.mockReset()
+    render(<NewJob onCreated={vi.fn()} draft={{ title: 'Review me', repository: 'o/gone' }} />)
+    fireEvent.click(screen.getByRole('button', { name: en.newJob.open }))
+    const select = await screen.findByRole('combobox')
+    expect((select as HTMLSelectElement).value).toBe('')
+    expect(screen.getByDisplayValue('Review me')).toBeDefined()
+    expect(
+      (screen.getByRole('button', { name: en.newJob.create }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    fireEvent.change(select, { target: { value: 'o/first' } })
+    expect(api.post).not.toHaveBeenCalled()
+    await submit()
+    expect(api.post).toHaveBeenCalledWith('/api/panel/jobs', {
+      repository: 'o/first',
+      title: 'A job',
+      body: '',
+      start: false,
+    })
+  })
+
   it('keeps a remembered repository that is still enabled', async () => {
     const select = await create('o/second', repos(['o/first', true], ['o/second', true]))
     expect(select.value).toBe('o/second')
     await submit()
     expect(api.post).toHaveBeenCalledWith(
       '/api/panel/jobs',
-      expect.objectContaining({ repository: 'o/second' }),
+      expect.objectContaining({ repository: 'o/second', start: true }),
     )
   })
 })
