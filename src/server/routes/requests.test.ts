@@ -8,14 +8,16 @@ vi.mock('../panel/deps', async (original) => ({
   ...(await original<typeof import('../panel/deps')>()),
   businessDeps: () => 'deps',
 }))
+vi.mock('../panel/request-plans', () => ({
+  submitRequest: async (...args: unknown[]) => {
+    calls.list.push(['submit', ...args])
+    return (args[4] as { large?: boolean }).large ? { planId: 7 } : { number: 100 }
+  },
+}))
 vi.mock('../panel/business-board', () => ({
   businessBoard: async (...args: unknown[]) => {
     calls.list.push(['board', ...args])
     return { cards: [] }
-  },
-  createRequest: async (...args: unknown[]) => {
-    calls.list.push(['create', ...args])
-    return { number: 100 }
   },
   answerRequest: async (...args: unknown[]) => {
     calls.list.push(['answer', ...args])
@@ -79,10 +81,13 @@ describe('the business board routes', () => {
       title: 't',
       description: 'd',
     }
-    await run(POST, { ctx: { subject: ALICE }, body })
+    expect(await run(POST, { ctx: { subject: ALICE }, body })).toEqual({ number: 100 })
+    const large = { ...body, large: true }
+    expect(await run(POST, { ctx: { subject: PM }, body: large })).toEqual({ planId: 7 })
     expect(calls.list).toEqual([
       ['board', 'db', ALICE, expect.any(Number), 90, { olderLive: false }],
-      ['create', 'deps', ALICE, body],
+      ['submit', 'deps', expect.any(Function), expect.any(Function), ALICE, body],
+      ['submit', 'deps', expect.any(Function), expect.any(Function), PM, large],
     ])
   })
 
