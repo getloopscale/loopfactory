@@ -45,12 +45,22 @@ describe('the journeys of a release check round', () => {
       expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
       expect(prepare).toContain('owner decision')
       expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
-      expect(follow).toMatch(/stop.*screenshot.*prevented/)
       const prompt = journeyPrompt(
         { url: 'https://staging.example', repositories: ['owner/test'] },
         journey,
       )
       expect(prompt).toContain(`2. ${prepare}\n3. ${follow}\n4. ${read}\n5. ${approve}`)
+    })
+
+    it('requires preparation before reporting a missing handoff', () => {
+      expect(pick).toMatch(/no eligible task.*continue to step 2/i)
+      expect(pick).toMatch(/do not stop or report.*empty inbox/i)
+    })
+
+    it('requires evidence of the attempted preparation and its outcome', () => {
+      expect(follow).toMatch(/stop.*steps.*start.*screenshot.*prevented/)
+      expect(follow).toMatch(/issue number.*last visible state/)
+      expect(follow).toMatch(/handed over.*missing from the inbox.*both views/)
     })
 
     it('offers New job as an alternative only when there is no eligible handoff', () => {
