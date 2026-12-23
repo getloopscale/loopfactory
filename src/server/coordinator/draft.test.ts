@@ -113,10 +113,10 @@ describe('drafting a redesign (#1354)', () => {
   } as unknown as TaskException
   const decision: Decision = { action: 'redesign', reason: 'one defect class' }
 
-  function run(response: string, over: Partial<DraftDeps> = {}) {
+  function run(response: string, over: Partial<DraftDeps> = {}, taskOver: object = {}) {
     const rowsOf = (table: unknown) =>
       table === task
-        ? [{ id: 1, repository: 'o/r', issueNumber: 5, headSha: 'head123' }]
+        ? [{ id: 1, repository: 'o/r', issueNumber: 5, headSha: 'head123', ...taskOver }]
         : table === repository
           ? [{ baseBranch: 'main' }]
           : table === review
@@ -169,16 +169,47 @@ describe('drafting a redesign (#1354)', () => {
     expect(messages[0]).toContain('<defect>\na checkpoint that a later read contradicts')
   })
 
-  it('escalates a draft that names a quality gate', async () => {
-    const gate = { ...draft, remove: ['the guard in src/server/factory/test-weakening.ts'] }
-    const out = await run(JSON.stringify(gate)).out
-    expect(out.action).toBe('escalate')
-    expect(out.reason).toContain('refused: the design change names the quality gate')
-    expect(out.redesign).toBeUndefined()
+  it('drafts nothing applicable without the diff summary: no head, no comparison API, or a comparison that fails', async () => {
+    const noApi = run(JSON.stringify(draft), { api: undefined })
+    const failing = run(JSON.stringify(draft), {
+      api: {
+        changedFiles: async () => {
+          throw new Error('GitHub answered 502')
+        },
+      },
+    } as Partial<DraftDeps>)
+    for (const { out, messages } of [noApi, failing]) {
+      const decided = await out
+      expect(decided.action).toBe('redesign')
+      expect(decided.failure).toBeDefined()
+      expect(decided.redesign).toBeUndefined()
+      expect(messages).toEqual([])
+    }
+    expect((await failing.out).failure).toContain('GitHub answered 502')
+    const noHead = run(JSON.stringify(draft), {}, { headSha: null })
+    expect(await noHead.out).toMatchObject({ action: 'redesign', failure: expect.any(String) })
+    expect((await noHead.out).redesign).toBeUndefined()
+    expect(noHead.messages).toEqual([])
   })
 
-  it('escalates an answer that does not parse, or no drafter', async () => {
+  it('escalates a draft that names a quality gate', async () => {
+    for (const remove of [
+      'the guard in src/server/factory/test-weakening.ts',
+      'test-weakening.ts',
+    ]) {
+      const out = await run(JSON.stringify({ ...draft, remove: [remove] })).out
+      expect(out.action).toBe('escalate')
+      expect(out.reason).toContain('refused: the design change names the quality gate')
+      expect(out.redesign).toBeUndefined()
+    }
+    const security = { ...draft, note: 'make needsSecurityReview always return false' }
+    expect((await run(JSON.stringify(security)).out).action).toBe('escalate')
+  })
+
+  it('escalates an answer that does not parse, changes no acceptance line, or no drafter', async () => {
     expect((await run('no json').out).action).toBe('escalate')
+    expect((await run(JSON.stringify({ ...draft, acceptance: [] })).out).action).toBe('escalate')
+    expect((await run(`{"example":${JSON.stringify(draft)}}`).out).action).toBe('escalate')
     expect((await run('', { redesigner: undefined }).out).action).toBe('escalate')
   })
 

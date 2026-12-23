@@ -1,4 +1,5 @@
 import { and, asc, eq, notLike } from 'drizzle-orm'
+import { z } from 'zod'
 
 import { SAME_DEFECT_INSTRUCTIONS } from '../agents/prompts/redesign'
 import type { Database } from '../db'
@@ -6,16 +7,11 @@ import { review } from '../db/schema'
 import { oneShotAssistant, type AssistantSpec } from '../factory/assistant'
 import { coordinatorModel } from '../factory/models'
 import { dataBlock } from '../factory/prompt-data'
-import {
-  blockingCount,
-  jsonObjects,
-  OUTSIDE_THE_PLAN,
-  renderFindings,
-  type Finding,
-} from '../factory/review'
+import { blockingCount, OUTSIDE_THE_PLAN, renderFindings, type Finding } from '../factory/review'
 
 import type { ScopeDrafter } from './draft'
 import type { TaskException } from './exceptions'
+import { FINDINGS_MAX, wholeAnswer } from './redesign'
 import type { ReviewRound } from './scope'
 
 /**
@@ -57,32 +53,32 @@ export function lastRounds(reviews: ReviewRound[]): ReviewRound[] | undefined {
   return last.map((r) => ({ ...r, findings: blocking(r.findings) }))
 }
 
-const ROUND_MAX = 2_500
-
-/** What the judge reads: the blocking findings of each round, and nothing else, fenced as data. */
-export function sameDefectMessage(rounds: ReviewRound[]): string {
-  const text = rounds
-    .map((r, i) => `Round ${i + 1}:\n${renderFindings(r.findings)}`.slice(0, ROUND_MAX))
-    .join('\n\n')
-  return dataBlock('review-rounds', text)
+/**
+ * What the judge reads: the blocking findings of each round, whole, and nothing else, fenced as data. Findings too long
+ * to give whole give nothing, and the plateau is not classified: a cut could hide a finding of another class.
+ */
+export function sameDefectMessage(rounds: ReviewRound[]): string | undefined {
+  const findings = rounds.map((r) => renderFindings(r.findings))
+  if (findings.join('\n\n').length > FINDINGS_MAX) return undefined
+  return dataBlock('review-rounds', findings.map((f, i) => `Round ${i + 1}:\n${f}`).join('\n\n'))
 }
 
-/** The defect class the judge named, or nothing for any answer that is not a plain yes with a name. */
+/** The longest defect name kept: a longer one is not a name, and the answer is not read. */
+const DEFECT_MAX = 300
+
+const verdictSchema = z.object({ same: z.boolean(), defect: z.string() }).strict()
+
+/**
+ * The defect class the judge named, or nothing for any answer that is not, as a whole, exactly
+ * `{"same":true,"defect":"..."}` with a name: an object nested in it or beside it never counts.
+ */
 export function parseSameDefect(answer: string): string | undefined {
-  for (const candidate of jsonObjects(answer).reverse()) {
-    let value: unknown
-    try {
-      value = JSON.parse(candidate)
-    } catch {
-      continue
-    }
-    const v = value as { same?: unknown; defect?: unknown }
-    if (typeof v?.same !== 'boolean') continue
-    if (v.same !== true || typeof v.defect !== 'string') return undefined
-    const defect = v.defect.trim().replace(/\s+/g, ' ')
-    return defect === '' ? undefined : defect.slice(0, 300)
-  }
-  return undefined
+  const whole = wholeAnswer(answer)
+  if (!whole.ok) return undefined
+  const parsed = verdictSchema.safeParse(whole.value)
+  if (!parsed.success || !parsed.data.same) return undefined
+  const defect = parsed.data.defect.trim().replace(/\s+/g, ' ')
+  return defect === '' || defect.length > DEFECT_MAX ? undefined : defect
 }
 
 /** Every review of the task, oldest first, without a lens's rows. */
@@ -116,7 +112,9 @@ export async function judgeSameDefect(
   try {
     const rounds = lastRounds(await reviewsOf(deps.db, exception.taskId))
     if (!rounds) return exception
-    const answer = await deps.sameDefectJudge(sameDefectMessage(rounds))
+    const message = sameDefectMessage(rounds)
+    if (message === undefined) return exception
+    const answer = await deps.sameDefectJudge(message)
     const defect = parseSameDefect(answer.response)
     return defect === undefined ? exception : { ...exception, kind: 'review_same_defect', defect }
   } catch {

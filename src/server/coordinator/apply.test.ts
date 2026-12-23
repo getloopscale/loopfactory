@@ -316,6 +316,23 @@ describe('applying a redesign (#1354)', () => {
     expect(String(inserted[0].reason)).toContain('quality gate')
   })
 
+  it('refuses a draft naming a protected file or the security review by name, before any edit or send-back', async () => {
+    for (const note of [
+      'edit test-weakening.ts',
+      'edit check-receipt.ts',
+      'make needsSecurityReview always return false',
+    ]) {
+      const { deps, bodies, hashes, inserted } = setup()
+      expect(await applyDecision(deps, sameDefect, redesigned({ note }), 'auto'), note).toBe(
+        'refused',
+      )
+      expect(bodies).toEqual([])
+      expect(hashes).toEqual([])
+      expect(inserted[0]).toMatchObject({ outcome: 'refused' })
+    }
+    expect(sendBack).not.toHaveBeenCalled()
+  })
+
   it('only records the draft in trial', async () => {
     const { deps, bodies, inserted } = setup()
     expect(await applyDecision(deps, sameDefect, redesigned(), 'trial')).toBe('trial')

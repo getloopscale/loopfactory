@@ -3,9 +3,9 @@ import { z } from 'zod'
 import { CHECK_IMPLEMENTATION } from '../evals/check-receipt'
 import { QUALITY_GATES } from '../evals/cases'
 import { dataBlock } from '../factory/prompt-data'
-import { jsonObjects, renderFindings } from '../factory/review'
+import { renderFindings } from '../factory/review'
 
-import { infeasibleIn, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
+import { infeasibleNamed, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
 
 /**
  * The `redesign` action without its side effects (#1354): what the drafter is given, how its answer is read, what is
@@ -16,57 +16,81 @@ import { infeasibleIn, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
 const text = z.string().trim().min(1)
 
 /** What the drafter answers: a design change that removes the defect class, and the note for the builder. */
-export const redesignDraftSchema = z.object({
-  /** The defect class, in one line. */
-  defect: text,
-  /** The code that goes. */
-  remove: z.array(text).min(1),
-  /** The rule that replaces it. */
-  rule: text,
-  /** The acceptance lines that change, as they should read now. */
-  acceptance: z.array(text),
-  /** The tests that replace the ones the removed code had. */
-  tests: z.array(text).min(1),
-  /** What the builder does next. */
-  note: text,
-})
+export const redesignDraftSchema = z
+  .object({
+    /** The defect class, in one line. */
+    defect: text,
+    /** The code that goes. */
+    remove: z.array(text).min(1),
+    /** The rule that replaces it. */
+    rule: text,
+    /** The acceptance lines that change, as they now read: a redesign that changes none keeps the old design. */
+    acceptance: z.array(text).min(1),
+    /** The tests that replace the ones the removed code had. */
+    tests: z.array(text).min(1),
+    /** What the builder does next. */
+    note: text,
+  })
+  .strict()
 
 export type RedesignDraft = z.infer<typeof redesignDraftSchema>
 
 export type ParsedRedesign = { ok: true; draft: RedesignDraft } | { ok: false; error: string }
 
-/** Reads the drafter's answer: the last JSON object in it that is a redesign draft. */
-export function parseRedesignDraft(answer: string): ParsedRedesign {
-  const candidates = jsonObjects(answer)
-  if (candidates.length === 0) return { ok: false, error: 'the answer holds no JSON object' }
-  let error = ''
-  for (const candidate of [...candidates].reverse()) {
-    let value: unknown
-    try {
-      value = JSON.parse(candidate)
-    } catch (caught) {
-      error ||= `the answer is not JSON: ${(caught as Error).message}`
-      continue
-    }
-    const parsed = redesignDraftSchema.safeParse(value)
-    if (parsed.success) return { ok: true, draft: parsed.data }
-    const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`)
-    error ||= `the answer is not a redesign draft: ${issues.join('; ')}`
+const FENCED = /^```(?:json)?[ \t]*\n([\s\S]*?)\n?```$/
+
+/**
+ * The whole answer as one JSON value: the answer alone, or alone in one fenced `json` block. An object nested in it or
+ * written beside it is never read, so an example the model quotes cannot speak for it.
+ */
+export function wholeAnswer(
+  answer: string,
+): { ok: true; value: unknown } | { ok: false; error: string } {
+  const trimmed = answer.trim()
+  const body = FENCED.exec(trimmed)?.[1] ?? trimmed
+  try {
+    return { ok: true, value: JSON.parse(body) }
+  } catch (caught) {
+    return { ok: false, error: `the answer is not one JSON object: ${(caught as Error).message}` }
   }
-  return { ok: false, error }
 }
 
-/** How a path may be named in prose: whole, or by its last two segments (`factory/run.ts`). */
-const namesOf = (path: string) => {
+/** Reads the drafter's answer: the whole of it must be one redesign draft. */
+export function parseRedesignDraft(answer: string): ParsedRedesign {
+  const whole = wholeAnswer(answer)
+  if (!whole.ok) return whole
+  const parsed = redesignDraftSchema.safeParse(whole.value)
+  if (parsed.success) return { ok: true, draft: parsed.data }
+  const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`)
+  return { ok: false, error: `the answer is not a redesign draft: ${issues.join('; ')}` }
+}
+
+const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** A name as a whole word of the text: not inside a longer name, file name or path segment. */
+const word = (name: string) => new RegExp(`(^|[^\\w.-])${escaped(name)}(?![\\w-]|\\.\\w)`)
+
+/**
+ * How a protected path may be named in prose: whole, by its file name, or by the identifier its file name makes, in
+ * kebab case or camel case (`test-weakening.ts`, `test-weakening`, `testWeakening`, lowercased). A folder is named
+ * whole. A one-word stem (`run`, `cases`) is any word in prose, so only its file name or path names it.
+ */
+const namesOf = (path: string): RegExp[] => {
   const lower = path.toLowerCase()
-  if (lower.endsWith('/')) return [lower]
-  const parts = lower.split('/')
-  return parts.length > 2 ? [lower, parts.slice(-2).join('/')] : [lower]
+  if (lower.endsWith('/')) return [new RegExp(escaped(lower))]
+  const file = lower.split('/').pop()!
+  const stem = file.replace(/(\.\w+)+$/, '')
+  const identifiers = stem.includes('-') ? [stem, stem.replace(/-/g, '')] : []
+  return [new RegExp(escaped(lower)), ...[file, ...identifiers].map(word)]
 }
 
-/** The security review, its scan and its judge: a design change never touches what blocks on an advisory. */
+/**
+ * The security review, its scan, its role and its judge, by any of their identifiers (`needsSecurityReview`,
+ * `security_review`, `security-scan`), and the audit it runs: a design change never touches what blocks on an
+ * advisory. The text is lowercased first, so a camel-case identifier is one run of letters.
+ */
 const SECURITY_REVIEW = [
-  /\bsecurity[ -](review|scan|role|judge|judgement)\b/,
+  /security[\s_-]*(review|scan|role|judge|judgement|audit|check|gate)/,
   /\b(npm|pnpm|yarn) audit\b/,
 ]
 
@@ -80,22 +104,25 @@ const everything = (draft: RedesignDraft) => [
 ]
 
 /**
- * Why the factory may not write this design change, or nothing: it names a quality gate, an implementation of the
- * evaluation check, the quality configuration, the security review, or work the sandbox cannot do.
+ * Why the factory may not write this design change, or nothing: any of its fields names a quality gate, an
+ * implementation of the evaluation check, the quality configuration, the security review, or work the sandbox
+ * cannot do.
  */
 export function redesignRefusal(draft: RedesignDraft): string | undefined {
   const told = everything(draft).map((item) => item.toLowerCase().replace(/\s+/g, ' '))
   const all = told.join('\n')
-  const gate = QUALITY_GATES.find((path) => namesOf(path).some((name) => all.includes(name)))
+  const named = (path: string) => namesOf(path).some((name) => name.test(all))
+  const gate = QUALITY_GATES.find(named)
   if (gate) return `the design change names the quality gate ${gate}`
-  const check = CHECK_IMPLEMENTATION.find((path) => namesOf(path).some((n) => all.includes(n)))
+  const check = CHECK_IMPLEMENTATION.find(named)
   if (check) return `the design change names ${check}, which implements the evaluation check`
   const quality = QUALITY_CONFIGURATION.find((name) => all.includes(name))
   if (quality) return `the design change names the quality configuration ${quality}`
   if (SECURITY_REVIEW.some((pattern) => pattern.test(all))) {
     return 'the design change names the security review'
   }
-  const infeasible = infeasibleIn(told)
+  // `infeasibleNamed` reads the lines a scope puts in scope; every line of a design change is.
+  const infeasible = infeasibleNamed({ inScope: told, outOfScope: [], followUp: null, note: '' })
   return infeasible
     ? `the design change asks for ${infeasible}, which the sandbox cannot do`
     : undefined
@@ -112,37 +139,55 @@ export type RedesignInput = {
 }
 
 const BODY_MAX = 12_000
-const ROUND_MAX = 2_500
-const DIFF_MAX = 4_000
+const SUMMARY_MAX = 500
 
-/** The message the drafter gets: everything written by others sits inside markers, as data. */
+/**
+ * The most the blocking findings of the rounds may take. Past it they are not given at all rather than cut, since a
+ * cut could hide a finding of another class: the judge then classifies nothing and the drafter drafts nothing.
+ */
+export const FINDINGS_MAX = 30_000
+
+/** The issue body, saying where it was cut when it was. */
+const bodyOf = (body: string) =>
+  body.length <= BODY_MAX
+    ? body
+    : `${body.slice(0, BODY_MAX)}\n[the issue body continues for ${body.length - BODY_MAX} more characters]`
+
+/**
+ * The message the drafter gets: everything written by others sits inside markers, as data. Every blocking finding of
+ * every round is given whole; findings too long for that throw, so no design is drafted from part of them.
+ */
 export function redesignMessage(input: RedesignInput): string {
-  const rounds = input.rounds
-    .map((r) =>
-      `Round ${r.round} on ${r.sha.slice(0, 7)}: ${r.summary}\n${renderFindings(r.findings)}`.slice(
-        0,
-        ROUND_MAX,
-      ),
+  const findings = input.rounds.map((r) => renderFindings(r.findings))
+  if (findings.join('\n\n').length > FINDINGS_MAX) {
+    throw new Error(
+      `the findings of the last ${input.rounds.length} review rounds are too long to give whole`,
     )
+  }
+  const rounds = input.rounds
+    .map((r, i) => {
+      const summary =
+        r.summary.length <= SUMMARY_MAX ? r.summary : `${r.summary.slice(0, SUMMARY_MAX)} [cut]`
+      return `Round ${r.round} on ${r.sha.slice(0, 7)}: ${summary}\n${findings[i]}`
+    })
     .join('\n\n')
   return [
     `Issue ${input.reference}: ${input.title}`,
     '',
-    dataBlock('issue-body', input.body.slice(0, BODY_MAX)),
+    dataBlock('issue-body', bodyOf(input.body)),
     '',
     dataBlock('defect', input.defect),
     '',
     dataBlock('review-rounds', rounds),
     '',
-    dataBlock('diff-summary', input.diffSummary.slice(0, DIFF_MAX)),
+    dataBlock('diff-summary', input.diffSummary),
   ].join('\n')
 }
 
 /** How the section starts, so a builder and a person find it. */
 export const REDESIGN_HEADING = "Factory's design decision"
 
-const list = (items: string[]) =>
-  (items.length > 0 ? items : ['none']).map((item) => `- ${item}`).join('\n')
+const list = (items: string[]) => items.map((item) => `- ${item}`).join('\n')
 
 /** The section appended to the issue body. */
 export function redesignSection(draft: RedesignDraft, date: string): string {

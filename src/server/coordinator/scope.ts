@@ -104,17 +104,12 @@ const INFEASIBLE: [string, RegExp[]][] = [
   ],
 ]
 
-/** The first work the factory cannot do that one of these lines asks for, or nothing. */
-export function infeasibleIn(items: string[]): string | undefined {
-  const told = items.map((item) => item.toLowerCase().replace(/\s+/g, ' '))
+/** The first work in scope the factory cannot do, or nothing. */
+export function infeasibleNamed(draft: ScopeDraft): string | undefined {
+  const told = draft.inScope.map((item) => item.toLowerCase().replace(/\s+/g, ' '))
   return INFEASIBLE.find(([, patterns]) =>
     told.some((item) => patterns.some((pattern) => pattern.test(item))),
   )?.[0]
-}
-
-/** The first work in scope the factory cannot do, or nothing. */
-export function infeasibleNamed(draft: ScopeDraft): string | undefined {
-  return infeasibleIn(draft.inScope)
 }
 
 const list = (items: string[]) =>

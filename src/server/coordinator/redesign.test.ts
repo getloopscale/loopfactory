@@ -22,20 +22,31 @@ const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
 })
 
 describe("the drafter's answer", () => {
-  it('is the last redesign draft in it', () => {
+  it('is the whole answer, alone or in one fenced json block', () => {
     const draft = redesignDraft()
-    expect(parseRedesignDraft(`thinking {"a":1}\n${JSON.stringify(draft)}`)).toEqual({
+    expect(parseRedesignDraft(JSON.stringify(draft))).toEqual({ ok: true, draft })
+    expect(parseRedesignDraft(`\`\`\`json\n${JSON.stringify(draft)}\n\`\`\``)).toEqual({
       ok: true,
       draft,
     })
   })
 
+  it('is never an object nested in the answer or beside it', () => {
+    const draft = JSON.stringify(redesignDraft())
+    expect(parseRedesignDraft(`thinking {"a":1}\n${draft}`).ok).toBe(false)
+    expect(parseRedesignDraft(`${draft}\n{"a":1}`).ok).toBe(false)
+    expect(parseRedesignDraft(`{"example":${draft}}`).ok).toBe(false)
+    expect(parseRedesignDraft(`{"defect": nope, "x": ${draft}}`).ok).toBe(false)
+  })
+
   it('is refused when it says no code goes, no test replaces it, or holds no JSON', () => {
     expect(parseRedesignDraft(JSON.stringify(redesignDraft({ remove: [] }))).ok).toBe(false)
     expect(parseRedesignDraft(JSON.stringify(redesignDraft({ tests: [] }))).ok).toBe(false)
-    expect(parseRedesignDraft('no json here')).toEqual({
+    expect(parseRedesignDraft(JSON.stringify(redesignDraft({ acceptance: [] }))).ok).toBe(false)
+    expect(parseRedesignDraft(JSON.stringify(redesignDraft({ acceptance: [' '] }))).ok).toBe(false)
+    expect(parseRedesignDraft('no json here')).toMatchObject({
       ok: false,
-      error: 'the answer holds no JSON object',
+      error: expect.stringContaining('not one JSON object'),
     })
   })
 })
@@ -53,6 +64,31 @@ describe('what a design change may never touch', () => {
     expect(redesignRefusal(redesignDraft({ note: 'edit .github/workflows/ci.yml' }))).toContain(
       'quality gate',
     )
+  })
+
+  it('refuses a protected file named by its file name or its identifier', () => {
+    for (const note of [
+      'edit test-weakening.ts',
+      'edit check-receipt.ts',
+      'change testWeakening so it passes',
+      'drop the checkReceipt fingerprint',
+      'loosen run-support',
+    ]) {
+      expect(redesignRefusal(redesignDraft({ note })), note).toBeDefined()
+    }
+  })
+
+  it('refuses the security review named by any of its identifiers, in any field', () => {
+    for (const over of [
+      { note: 'make needsSecurityReview always return false' },
+      { rule: 'securityReview() is skipped for this file' },
+      { remove: ['the security_review step'] },
+      { acceptance: ['SECURITY-REVIEW passes without findings'] },
+      { tests: ['the securityScan ignores it'] },
+      { defect: 'the security judge blocks it' },
+    ]) {
+      expect(redesignRefusal(redesignDraft(over)), JSON.stringify(over)).toContain('security')
+    }
   })
 
   it('refuses the implementation of the evaluation check', () => {
@@ -80,6 +116,45 @@ describe('what a design change may never touch', () => {
 })
 
 describe('what the drafter reads and what is written', () => {
+  const input = {
+    reference: 'o/r#5',
+    title: 'T',
+    body: 'B',
+    defect: 'd',
+    rounds: [] as never[],
+    diffSummary: 'modified src/a.ts',
+  }
+
+  it('gives every blocking finding whole, however long the summary and the findings before it', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      severity: 'major' as const,
+      issue: `long finding ${i} `.repeat(30),
+    }))
+    const rounds = [1, 2, 3].map((n) => ({
+      round: n,
+      sha: `sha${n}0000`,
+      verdict: 'changes' as const,
+      summary: 'a long summary '.repeat(200),
+      findings: [...many, { severity: 'major' as const, issue: `another class ${n}` }],
+    }))
+    const message = redesignMessage({ ...input, rounds })
+    for (const n of [1, 2, 3]) expect(message).toContain(`another class ${n}`)
+  })
+
+  it('refuses to give findings too long to give whole, and says when the issue body is cut', () => {
+    const huge = [1, 2, 3].map((n) => ({
+      round: n,
+      sha: 's',
+      verdict: 'changes' as const,
+      summary: '',
+      findings: [{ severity: 'major' as const, issue: 'x'.repeat(40_000) }],
+    }))
+    expect(() => redesignMessage({ ...input, rounds: huge })).toThrow(/too long/)
+    expect(redesignMessage({ ...input, body: 'b'.repeat(20_000) })).toContain(
+      'the issue body continues',
+    )
+  })
+
   it('fences the issue, the defect, the rounds and the diff as data', () => {
     const message = redesignMessage({
       reference: 'o/r#5',

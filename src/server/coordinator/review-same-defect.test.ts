@@ -61,8 +61,24 @@ describe('the rounds it reads', () => {
     ).toBeUndefined()
   })
 
+  it('are given whole: a finding of another class past any length is not cut away', () => {
+    const long = (n: number) =>
+      Array.from({ length: 12 }, (_, i) =>
+        finding(`the parser misreads prose ${n}.${i} `.repeat(20)),
+      )
+    const rounds = [1, 2, 3].map((n) => round(n, [...long(n), finding(`a race in the cache ${n}`)]))
+    const message = sameDefectMessage(lastRounds(rounds)!)
+    expect(message).toBeDefined()
+    for (const n of [1, 2, 3]) expect(message).toContain(`a race in the cache ${n}`)
+  })
+
+  it('are not classified at all when they are too long to give whole', () => {
+    const huge = [1, 2, 3].map((n) => round(n, [finding('x'.repeat(40_000))]))
+    expect(sameDefectMessage(lastRounds(huge)!)).toBeUndefined()
+  })
+
   it('are given as findings alone, fenced as data, with no summary or minor finding', () => {
-    const message = sameDefectMessage(lastRounds(parserRounds)!)
+    const message = sameDefectMessage(lastRounds(parserRounds)!)!
     expect(message.startsWith('<review-rounds>')).toBe(true)
     expect(message).toContain('`{owner}`')
     expect(message).not.toContain('summary')
@@ -80,6 +96,25 @@ describe("the judge's answer", () => {
     expect(parseSameDefect('{"same":"yes","defect":"x"}')).toBeUndefined()
     expect(parseSameDefect('they are the same defect')).toBeUndefined()
     expect(parseSameDefect('{"same":true,')).toBeUndefined()
+  })
+
+  it('reads only the whole answer, never an object nested in it or beside it', () => {
+    const nested = '{"same":false,"example":{"same":true,"defect":"x"}}'
+    expect(parseSameDefect(nested)).toBeUndefined()
+    expect(
+      parseSameDefect('{"same":false,"defect":""}\n{"same":true,"defect":"x"}'),
+    ).toBeUndefined()
+    expect(
+      parseSameDefect('{"same":true,"defect":"x"}\n{"same":false,"defect":""}'),
+    ).toBeUndefined()
+    expect(parseSameDefect('I think so: {"same":true,"defect":"x"}')).toBeUndefined()
+    expect(parseSameDefect('{"same":true,"defect":"x"} is my answer')).toBeUndefined()
+    expect(parseSameDefect('{"same": tru, "e": {"same":true,"defect":"x"}}')).toBeUndefined()
+    expect(parseSameDefect('{"same":true,"defect":"x","extra":1}')).toBeUndefined()
+  })
+
+  it('accepts the whole answer in one fenced json block', () => {
+    expect(parseSameDefect('```json\n{"same":true,"defect":"x"}\n```')).toBe('x')
   })
 })
 
@@ -117,6 +152,13 @@ describe('judging a plateau', () => {
     })
     expect(await judgeSameDefect(deps(parserRounds, throws), plateau)).toBe(plateau)
     expect(await judgeSameDefect(deps(parserRounds), plateau)).toBe(plateau)
+  })
+
+  it('asks nothing when the findings are too long to give whole', async () => {
+    const judge = answering('{"same":true,"defect":"x"}')
+    const huge = [1, 2, 3].map((n) => round(n, [finding('x'.repeat(40_000))]))
+    expect(await judgeSameDefect(deps(huge, judge), plateau)).toBe(plateau)
+    expect(judge).not.toHaveBeenCalled()
   })
 
   it('asks nothing for fewer than three rounds, or for another exception', async () => {

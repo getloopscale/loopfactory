@@ -202,34 +202,34 @@ export async function draftScope(
 /** How many changed files the diff summary lists. */
 const DIFF_FILES_MAX = 80
 
-/** What the branch changes since the integration branch, one file a line; a read that fails says why instead. */
+/**
+ * What the branch changes since the integration branch, one file a line. A summary that cannot be read throws, so the
+ * decision fails and no design is drafted without it.
+ */
 async function diffSummary(
   deps: DraftDeps,
   row: typeof task.$inferSelect,
   token: string,
 ): Promise<string> {
-  if (!deps.api || !row.headSha) return 'No summary of the diff could be read.'
-  try {
-    const [config] = await deps.db
-      .select({ baseBranch: repository.baseBranch })
-      .from(repository)
-      .where(eq(repository.fullName, row.repository))
-    const base = integrationBranch(config ?? {})
-    const files = await deps.api.changedFiles(row.repository, token, base, row.headSha)
-    const listed = files.slice(0, DIFF_FILES_MAX).map((f) => `${f.status} ${f.path}`)
-    const more = files.length > DIFF_FILES_MAX ? [`and ${files.length - DIFF_FILES_MAX} more`] : []
-    return [`The branch changes ${files.length} files since ${base}:`, ...listed, ...more].join(
-      '\n',
-    )
-  } catch (error) {
-    return `No summary of the diff could be read: ${error instanceof Error ? error.message : String(error)}`
-  }
+  if (!deps.api) throw new Error('no way to read what the branch changes is set up')
+  if (!row.headSha) throw new Error('the task has no head commit to read what it changes')
+  const [config] = await deps.db
+    .select({ baseBranch: repository.baseBranch })
+    .from(repository)
+    .where(eq(repository.fullName, row.repository))
+  const base = integrationBranch(config ?? {})
+  const files = await deps.api.changedFiles(row.repository, token, base, row.headSha)
+  const listed = files.slice(0, DIFF_FILES_MAX).map((f) => `${f.status} ${f.path}`)
+  const more =
+    files.length > DIFF_FILES_MAX ? [`and ${files.length - DIFF_FILES_MAX} more files`] : []
+  return [`The branch changes ${files.length} files since ${base}:`, ...listed, ...more].join('\n')
 }
 
 /** The message for the redesign drafter: the issue as GitHub holds it now, the rounds that found the defect, the diff. */
 async function redesignMessageFor(deps: DraftDeps, exception: TaskException): Promise<string> {
   const [row] = await deps.db.select().from(task).where(eq(task.id, exception.taskId))
   if (!row) throw new Error(`task ${exception.taskId} does not exist`)
+  if (!exception.defect) throw new Error('the judge named no defect class to remove')
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await deps.readIssue(row.repository, row.issueNumber, token)
   const rounds = lastRounds(await reviewRoundsOf(deps.db, exception.taskId))
@@ -238,7 +238,7 @@ async function redesignMessageFor(deps: DraftDeps, exception: TaskException): Pr
     reference: `${row.repository}#${row.issueNumber}`,
     title: issue.title,
     body: issue.body,
-    defect: exception.defect ?? '',
+    defect: exception.defect,
     rounds,
     diffSummary: await diffSummary(deps, row, token),
   })

@@ -220,7 +220,7 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
     tests: ['a block among prose is read whole'],
     note: 'Remove the heuristic.',
   }
-  const depsWith = (sameDefect: string) => {
+  const depsWith = (sameDefect: string, compare = true) => {
     const sameDefectJudge = vi.fn(async () => ({ response: sameDefect, cost: 0.01 }))
     const drafter = vi.fn(async () => ({
       response: JSON.stringify({ inScope: ['a'], outOfScope: [], followUp: null, note: 'n' }),
@@ -231,6 +231,13 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
       db,
       github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
       readIssue: async () => ({ number: 5, title: 'T', body: 'Parse the verdict.' }),
+      issues: { updateIssueBody: vi.fn() },
+      api: {
+        changedFiles: async () => {
+          if (!compare) throw new Error('GitHub answered 502')
+          return [{ path: 'src/verdict.ts', status: 'modified' }]
+        },
+      },
       sameDefectJudge,
       drafter,
       redesigner,
@@ -253,6 +260,21 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
       action: 'redesign',
       outcome: 'trial',
       draft: { rule: 'a fenced verdict block parsed with JSON.parse' },
+    })
+  })
+
+  it('records a failure and writes nothing when what the branch changes cannot be read', async () => {
+    const { deps, redesigner } = depsWith(
+      '{"same":true,"defect":"the parser misreads prose"}',
+      false,
+    )
+    await coordinate(deps, 'auto')
+    expect(redesigner).not.toHaveBeenCalled()
+    expect(deps.issues.updateIssueBody).not.toHaveBeenCalled()
+    expect(rows[0]).toMatchObject({
+      exceptionKind: 'review_same_defect',
+      action: 'redesign',
+      outcome: 'failed',
     })
   })
 
