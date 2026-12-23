@@ -1045,7 +1045,7 @@ export const ptBR: Copy = {
         repair: () => '',
       },
       ok_provider_checks: {
-        cause: (v) => `Os checks passaram em todos os provedores de sandbox: ${v.providers}.`,
+        cause: (v) => `Os checks passaram em ${v.providers}.`,
         repair: () => '',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
