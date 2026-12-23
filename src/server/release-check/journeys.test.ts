@@ -40,4 +40,21 @@ describe('the journeys of a release check round', () => {
     expect(approve).toMatch(/Approve/)
     expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
   })
+
+  it('reuse a delivered task awaiting release on a test repository when available', () => {
+    const [pick] = JOURNEYS.find((j) => j.key === 'release')!.steps
+    expect(pick).toMatch(/Awaiting release.*delivered task.*test repository/)
+  })
+
+  it('create and follow a job to delivery when there is no task to release', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'release')!
+    const [, prepare, release, follow] = journey.steps
+    expect(prepare).toMatch(/When there is none.*New job.*small, clear change.*test repository/)
+    expect(prepare).toMatch(/Start now enabled.*follow.*delivered.*Awaiting release/i)
+    expect(release).toMatch(/Open the task.*ask for a release from the panel/)
+    expect(follow).toMatch(/until the task is released/)
+    expect(journey.oracle).toMatch(/new version tag on its release branch/)
+    expect(journey.oracle).toMatch(/released with that version/)
+    expect(journey.oracle).toMatch(/issue is closed with a comment naming the version/)
+  })
 })
