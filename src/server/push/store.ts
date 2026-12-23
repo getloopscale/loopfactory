@@ -44,13 +44,13 @@ export type DeviceOwner = number | null
 const ownedBy = (owner: DeviceOwner) =>
   owner === null ? isNull(pushSubscription.personId) : eq(pushSubscription.personId, owner)
 
-/** One row per endpoint: subscribing again replaces the keys, the label and whose device it is. */
+/** One row per endpoint: its holder subscribing again replaces the keys and the label; nobody else changes it. */
 export async function saveSubscription(
   db: Writer,
   body: PushSubscribeBody,
   userAgent: string | undefined,
   owner: DeviceOwner = null,
-): Promise<StoredSubscription> {
+): Promise<StoredSubscription | undefined> {
   const values = {
     endpoint: body.endpoint,
     p256dh: body.keys.p256dh,
@@ -63,7 +63,9 @@ export async function saveSubscription(
     .values(values)
     .onConflictDoUpdate({
       target: pushSubscription.endpoint,
-      set: { p256dh: values.p256dh, auth: values.auth, label: values.label, personId: owner },
+      // Only its holder's subscription is updated: another's keeps its keys and its holder.
+      set: { p256dh: values.p256dh, auth: values.auth, label: values.label },
+      setWhere: ownedBy(owner),
     })
     .returning()
   return row
@@ -214,10 +216,6 @@ export async function forgetDelivered(
     .delete(pushSent)
     .where(and(eq(pushSent.subscriptionId, subscriptionId), inArray(pushSent.identity, identities)))
 }
-
-/** Forgets every item a device was sent: what its previous holder heard is not what its new one heard. */
-export const forgetAllDelivered = (db: Writer, subscriptionId: number) =>
-  db.delete(pushSent).where(eq(pushSent.subscriptionId, subscriptionId))
 
 export async function recordDelivery(
   db: Writer,

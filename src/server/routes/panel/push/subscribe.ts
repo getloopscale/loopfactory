@@ -2,6 +2,7 @@ import { route } from 'loopzero/server/define'
 import { z } from 'zod'
 
 import { getDb } from '../../../db'
+import { refusal } from '../../../panel/deps'
 import { ownerOnly } from '../../../panel/policy'
 import { PushEndpoint } from '../../../push/endpoint'
 import { pushConfig } from '../../../push/config'
@@ -14,7 +15,7 @@ export const SubscribeBody = z.object({
 
 /**
  * Keeps this browser's subscription as the owner's device. Subscribing twice with one endpoint keeps one row; one a
- * person subscribed on this browser becomes the owner's again.
+ * person holds is refused, and the browser subscribes anew (#1196).
  */
 export const POST = route()
   .policy(ownerOnly)
@@ -22,7 +23,11 @@ export const POST = route()
   .handler(async ({ body, request }) => {
     if (!pushConfig()) return Response.json({ configured: false }, { status: 409 })
     const userAgent = request.headers.get('user-agent') ?? undefined
-    const row = await subscribeDevice(getDb(), body, userAgent, null)
-    return { configured: true, id: row.id }
+    try {
+      const row = await subscribeDevice(getDb(), body, userAgent, null)
+      return { configured: true, id: row.id }
+    } catch (error) {
+      return refusal(error)
+    }
   })
   .build()

@@ -9,8 +9,8 @@ import { SubscribeBody } from '../../panel/push/subscribe'
 import { pushPerson } from '../push'
 
 /**
- * Keeps this browser's subscription as the signed-in person's device (#1196). A browser another sign-in subscribed
- * becomes this person's, and hears nothing of what the other one was told.
+ * Keeps this browser's subscription as the signed-in person's device (#1196). One another sign-in holds is refused:
+ * the browser subscribes anew, so nothing queued for the other one can reach this person.
  */
 export const POST = route()
   .policy(roles('requester', 'pm'))

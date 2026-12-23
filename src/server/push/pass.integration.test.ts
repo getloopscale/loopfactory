@@ -9,7 +9,6 @@ import {
   businessRequest,
   ingress,
   panelPerson,
-  pushSent,
   pushSubscription,
   stageEvent,
   task,
@@ -17,9 +16,15 @@ import {
 import { jobBackend } from '../factory/job-backend'
 
 import { pushConfig } from './config'
-import { baselineSubscription, pushPass, sendTest, subscribeDevice } from './pass'
+import { baselineSubscription, HELD_BY_ANOTHER, pushPass, sendTest, subscribeDevice } from './pass'
 import type { PushSender } from './send'
-import { isSubscribed, listDevices, saveSubscription, setEveryRequest } from './store'
+import {
+  isSubscribed,
+  listDevices,
+  removeOwnedSubscription,
+  saveSubscription,
+  setEveryRequest,
+} from './store'
 
 const SECRET = 'PRIVATE-KEY-DO-NOT-LEAK'
 const config = pushConfig({
@@ -41,11 +46,13 @@ beforeEach(async () => {
 afterAll(() => getStorageManager().dispose())
 
 async function subscribe(n: number) {
-  return saveSubscription(
+  const row = await saveSubscription(
     getDb(),
     { endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, keys: { p256dh: 'a', auth: 'b' } },
     'Mozilla/5.0 (X11; Linux) Chrome/120 Safari/537',
   )
+  if (!row) throw new Error('the subscription was not saved')
+  return row
 }
 
 async function waitingTask() {
@@ -342,83 +349,77 @@ describe('pushPass for the people on the board (#1196)', () => {
     expect(of(1)).toEqual([])
   })
 
-  it('gives a browser to whoever subscribed it last, and that one hears only their own', async () => {
+  it('refuses a browser another sign-in holds, for a person and for the owner, and changes nothing of it', async () => {
     const alice = await person('alice', 'requester')
     const bob = await person('bob', 'requester')
     await device(1, alice)
     await request(alice, 10, waiting)
+    const taken = (owner: number | null) =>
+      subscribeDevice(
+        getDb(),
+        { endpoint: endpoint(1), keys: { p256dh: 'other', auth: 'other' } },
+        UA,
+        owner,
+      )
+    await expect(taken(bob)).rejects.toThrow(HELD_BY_ANOTHER)
+    await expect(taken(null)).rejects.toThrow(HELD_BY_ANOTHER)
+    const [row] = await getDb().select().from(pushSubscription)
+    expect(row).toMatchObject({ personId: alice, p256dh: 'a', auth: 'b' })
+    expect(await isSubscribed(getDb(), endpoint(1), bob)).toBe(false)
+    // Bob's browser subscribes anew, with an endpoint of its own, and hears only of his own requests.
+    await device(2, bob)
+    await request(bob, 11, waiting)
     const { sender, of } = recorder()
     await pass(sender)
-    expect(of(1)).toHaveLength(1)
-    await device(1, bob)
-    expect(await isSubscribed(getDb(), endpoint(1), alice)).toBe(false)
-    expect(await isSubscribed(getDb(), endpoint(1), bob)).toBe(true)
-    await request(alice, 12, waiting)
-    await request(bob, 11, waiting)
-    await pass(sender)
-    expect(of(1).map((m) => m.body)).toEqual(['Request 10', 'Request 11'])
-    expect(await getDb().select().from(pushSubscription)).toHaveLength(1)
+    expect(of(1).map((m) => m.body)).toEqual(['Request 10'])
+    expect(of(2).map((m) => m.body)).toEqual(['Request 11'])
   })
 
-  /** What the push record holds for an endpoint, whoever holds it. */
-  const sentTo = async (n: number) =>
-    (
-      await getDb()
-        .select({ identity: pushSent.identity })
-        .from(pushSent)
-        .innerJoin(pushSubscription, eq(pushSubscription.id, pushSent.subscriptionId))
-        .where(eq(pushSubscription.endpoint, endpoint(n)))
-    ).map((r) => r.identity)
-
-  it('never sends a browser another person took during the pass what was meant for its previous holder', async () => {
+  it('gives a new endpoint two sign-ins subscribe at once to only one of them', async () => {
     const alice = await person('alice', 'requester')
     const bob = await person('bob', 'requester')
+    const both = await Promise.allSettled([device(5, alice), device(5, bob)])
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    const winner = both[0].status === 'fulfilled' ? alice : bob
+    const rows = await getDb().select().from(pushSubscription)
+    expect(rows.map((r) => r.personId)).toEqual([winner])
+  })
+
+  it('sends nothing more to a device its holder removed during the pass', async () => {
+    const alice = await person('alice', 'requester')
     await device(1, alice)
     await device(2, alice)
     await request(alice, 10, waiting)
     const { sender: record, of } = recorder()
-    // Bob signs in on the second browser and turns notifications on while the pass sends to the first.
-    const sender = vi.fn<PushSender>(async (target, payload) => {
-      if (target.endpoint === endpoint(1)) await device(2, bob)
+    const sender: PushSender = async (target, payload) => {
+      if (target.endpoint === endpoint(1))
+        await removeOwnedSubscription(getDb(), { endpoint: endpoint(2) }, alice)
       return record(target, payload)
-    })
-    await pass(sender)
-    expect(of(1).map((m) => m.body)).toEqual(['Request 10'])
+    }
+    expect(await pass(sender)).toMatchObject({ sent: 1, removed: 0 })
+    expect(of(1)).toHaveLength(1)
     expect(of(2)).toEqual([])
-    expect(await sentTo(2)).toEqual([])
-    expect(await isSubscribed(getDb(), endpoint(2), bob)).toBe(true)
-    await request(bob, 11, waiting)
-    await pass(record)
-    expect(of(2).map((m) => m.body)).toEqual(['Request 11'])
   })
 
-  it('never sends the inbox or a test to a browser a person took from the owner during the pass', async () => {
-    const alice = await person('alice', 'requester')
+  it('sends neither the inbox nor a test to an owner device removed during the pass', async () => {
     await device(3, null)
     await device(4, null)
     await waitingTask()
     const { sender: record, of } = recorder()
-    const takeFourth: PushSender = async (target, payload) => {
-      if (target.endpoint === endpoint(3)) await device(4, alice)
+    const removeFourth: PushSender = async (target, payload) => {
+      if (target.endpoint === endpoint(3))
+        await removeOwnedSubscription(getDb(), { endpoint: endpoint(4) }, null)
       return record(target, payload)
     }
-    await pass(takeFourth)
+    await pass(removeFourth)
     expect(of(3)).toHaveLength(1)
     expect(of(4)).toEqual([])
-    expect(await sentTo(4)).toEqual([])
-
     await device(4, null)
-    const gone: PushSender = async (target, payload) => {
-      if (target.endpoint === endpoint(3)) await device(4, alice)
-      return target.endpoint === endpoint(4)
-        ? { ok: false, status: 410, reason: 'gone' }
-        : record(target, payload)
-    }
-    expect(await sendTest({ db: getDb(), config, sender: gone })).toMatchObject({
+    expect(await sendTest({ db: getDb(), config, sender: removeFourth })).toMatchObject({
       sent: 1,
       removed: 0,
     })
-    expect(await isSubscribed(getDb(), endpoint(4), alice)).toBe(true)
+    expect(of(4)).toEqual([])
   })
 
   it('sends a PM made a requester during the pass nothing more of the requests of others', async () => {
@@ -441,25 +442,25 @@ describe('pushPass for the people on the board (#1196)', () => {
     expect(of(2)).toEqual([])
   })
 
-  it('makes a change of hands wait for the delivery under way, and forget what it recorded', async () => {
+  it('makes a removal wait for the delivery under way', async () => {
     const alice = await person('alice', 'requester')
-    const bob = await person('bob', 'requester')
     await device(1, alice)
     await request(alice, 10, waiting)
-    let transfer: Promise<unknown> | undefined
+    let removal: Promise<boolean> | undefined
     let done = false
     const sender: PushSender = async () => {
-      transfer = device(1, bob).then(() => (done = true))
+      removal = removeOwnedSubscription(getDb(), { endpoint: endpoint(1) }, alice).then((r) => {
+        done = true
+        return r
+      })
       await new Promise((resolve) => setTimeout(resolve, 200))
-      // Bob's subscription waits for the row this delivery holds.
+      // The removal waits for the row this delivery holds.
       expect(done).toBe(false)
       return { ok: true }
     }
     expect(await pass(sender)).toMatchObject({ sent: 1 })
-    await transfer
-    expect(await isSubscribed(getDb(), endpoint(1), bob)).toBe(true)
-    // What Alice was told is not what Bob was told: the record of it is gone with her.
-    expect(await sentTo(1)).toEqual([])
+    expect(await removal).toBe(true)
+    expect(await getDb().select().from(pushSubscription)).toEqual([])
   })
 
   it("keeps a person's devices out of the owner's list and test, and drops them with the person", async () => {

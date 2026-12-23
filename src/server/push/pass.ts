@@ -3,6 +3,7 @@ import type { Pool } from 'pg'
 import type { BusinessCard } from '../../shared/business-board'
 import type { PushSubscribeBody } from '../../shared/push'
 import type { Database } from '../db'
+import { ActionRefused } from '../panel/actions'
 import { businessBoard } from '../panel/business-board'
 import { inbox, inboxAlerts } from '../panel/queries'
 
@@ -21,7 +22,6 @@ import type { PushSender } from './send'
 import { isGone } from './send'
 import {
   deliveredTo,
-  forgetAllDelivered,
   forgetDelivered,
   listPersonSubscriptions,
   listSubscriptions,
@@ -216,10 +216,16 @@ export async function baselineSubscription(db: Database, subscriptionId: number)
 }
 
 /**
- * Keeps this browser's subscription for `owner` (the owner's `null`, or a person). A new endpoint, or one another
- * sign-in held before, forgets what it was sent and hears only what is new from now; subscribing again as the same
- * one changes nothing else. It holds the endpoint's row while it does, as a pass does while it sends to it, so the
- * change of hands never falls in the middle of a delivery.
+ * The refusal of an endpoint another sign-in holds. An endpoint and its keys never change hands: a push already
+ * accepted for its holder may still reach the browser for up to a day, so whoever signs in next makes a subscription
+ * of their own (the browser drops the old one with its keys), and the old row goes with its first 404 or 410.
+ */
+export const HELD_BY_ANOTHER = 'this browser is subscribed for another sign-in: subscribe it anew'
+
+/**
+ * Keeps this browser's subscription for `owner` (the owner's `null`, or a person). A new endpoint hears only what is
+ * new from now; subscribing again as the same one replaces the keys and the label; one another sign-in holds is
+ * refused (`HELD_BY_ANOTHER`). It holds the endpoint's row while it does, as a pass does while it sends to it.
  */
 export async function subscribeDevice(
   db: Database,
@@ -231,9 +237,11 @@ export async function subscribeDevice(
   const baseline = owner === null ? await inboxTold(db) : await boardTold(db, owner)
   return db.transaction(async (tx) => {
     const before = await lockEndpoint(tx, body.endpoint)
+    if (before && before.personId !== owner) throw new ActionRefused(HELD_BY_ANOTHER)
     const row = await saveSubscription(tx, body, userAgent, owner)
-    if (before && before.personId === owner) return row
-    await forgetAllDelivered(tx, row.id)
+    // A second insert of a new endpoint waits for the first and lands here: refuse it unless it is the same holder.
+    if (!row || row.personId !== owner) throw new ActionRefused(HELD_BY_ANOTHER)
+    if (before) return row
     for (const told of baseline) await recordDelivery(tx, row.id, told.identity, told.at)
     return row
   })
