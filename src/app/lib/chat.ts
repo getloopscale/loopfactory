@@ -189,11 +189,7 @@ const APPROVALS: Record<string, (a: Args, t: Approvals, repo?: RepositoryView) =
   }),
   create_issue: (a, t) => ({
     title: t.createIssue.title,
-    request: t.createIssue.request(
-      String(a.repository),
-      String(a.title),
-      text(a.body).slice(0, 600),
-    ),
+    request: t.createIssue.request(String(a.repository), String(a.title), text(a.body)),
   }),
   approve_task: (a, t) => ({
     title: t.approveTask.title,

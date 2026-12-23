@@ -70,6 +70,16 @@ describe('what waits for the owner', () => {
     expect(c.approve).toHaveBeenCalledWith('i1', { approved: true })
   })
 
+  it('shows the entire 9,000-character body before opening an unlabeled issue', () => {
+    const body = 'x'.repeat(8990) + '\nLast line'
+    const input = { repository: 'o/r', title: 'Add a greeting', body }
+    const c = conversation({
+      pendingApprovals: [{ approvalId: 'i2', toolName: 'create_issue', input }],
+    })
+    render(<Pending conversation={c} />)
+    expect(screen.getByText(/Add a greeting/).textContent).toContain(body)
+  })
+
   it('says the same in English when that is the language', () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     const c = conversation({
