@@ -56,7 +56,12 @@ export type ConfigurationView = {
   skills: Partial<Record<AgentRole, string>>
 }
 
-/** Filters can narrow these author sets. The server still enforces trust at the point of action. */
+/** An explicit answer filter opts out of permission lookups for hidden memberships. */
+export function acceptsVerifiedWriters(rule?: Rule) {
+  return !rule?.associations?.length
+}
+
+/** Associations eligible on their own. Unfiltered answers also accept verified writers. */
 export function eligibleAssociations(key: Trigger): readonly string[] {
   switch (key) {
     case 'answer':

@@ -12,7 +12,7 @@ import {
 } from '../../../shared/repository-configuration'
 import { useCopy } from '../../lib/copy'
 import { Assist } from '../Assist'
-import { ConfigurationPanel, type EditorProps } from '../ConfigurationHistory'
+import { authorSummary, ConfigurationPanel, type EditorProps } from '../ConfigurationHistory'
 
 // Only intake, actOnWriting and claimExternalReview require an enabled repository.
 const needsRepository = new Set<Trigger>([
@@ -28,11 +28,14 @@ export function TriggerSettings() {
     <ConfigurationPanel section="triggers">{(props) => <Editor {...props} />}</ConfigurationPanel>
   )
 }
-function Editor({ view, save, busy }: EditorProps) {
+function Editor({ view, save, busy, edit }: EditorProps) {
   const c = useCopy().t.configuration
   const saved = (view.history.find((r) => r.state === 'active')?.value ?? {}) as Rules
+  const extra = saved.issue_labeled?.label
+  const labels = extra && extra !== 'factory' ? 'factory, ' + extra : 'factory'
   const [rules, setRules] = useState<Rules>(saved)
   function update(key: Trigger, patch: Partial<Rule>) {
+    edit()
     setRules((before) => ({ ...before, [key]: { enabled: true, ...before[key], ...patch } }))
   }
   return (
@@ -52,6 +55,8 @@ function Editor({ view, save, busy }: EditorProps) {
         const restricted = eligible.length < associations.length
         const allowed = effectiveAssociations(key, rule)
         const selected = rule.associations?.length ? allowed : []
+        const authors = authorSummary(c, key, current)
+        const preference = authorSummary(c, key, rule)
         const label = rule.label ?? ''
         return (
           <div key={key} className="space-y-2 border-t border-border py-3">
@@ -69,6 +74,16 @@ function Editor({ view, save, busy }: EditorProps) {
               <span>
                 {c.effective} · {effective ? c.enabled : c.disabled}
               </span>
+              {(key === 'issue_labeled' || key === 'issue_unlabeled') && (
+                <p>
+                  {c.intakeLabels} · {labels}
+                </p>
+              )}
+              {hasAuthor(key) && (
+                <p>
+                  {c.author} · {authors}
+                </p>
+              )}
               {repositoryOff && <p>{c.repositoryOff}</p>}
               {reviewsOff && <p>{c.reviewsOff}</p>}
             </div>
@@ -95,18 +110,18 @@ function Editor({ view, save, busy }: EditorProps) {
             {hasAuthor(key) && (
               <details>
                 <summary className="cursor-pointer">
-                  {c.author} ·{' '}
-                  {restricted || rule.associations?.length
-                    ? allowed.join(', ') || c.noEligible
-                    : c.all}
+                  {c.author}
+                  {preference !== authors && ' · ' + preference}
                 </summary>
-                {restricted && (
+                {restricted && key !== 'answer' && (
                   <p className="text-xs text-muted-foreground">
                     {c.fixed} · {eligible.join(', ')}
                   </p>
                 )}
                 {key === 'answer' && (
-                  <p className="text-xs text-muted-foreground">{c.coordinator}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {c.answerFilter} {c.coordinator}
+                  </p>
                 )}
                 {rule.associations?.length && allowed.length !== rule.associations.length ? (
                   <Button onClick={() => update(key, { associations: [] })}>{c.all}</Button>

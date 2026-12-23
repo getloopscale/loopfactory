@@ -80,6 +80,13 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   configuration: {
+    writers: 'ou usuários com permissão verificada de escrita, manutenção ou administração',
+    answerFilter:
+      'Apenas autores com vínculo de confiança ou permissão de escrita verificada podem responder. Selecionar vínculos limita as respostas a esses grupos, mesmo para quem tem permissão de escrita verificada.',
+    intakeLabels: 'Labels de entrada',
+    conflict:
+      'Uma versão mais recente foi salva. Copie as edições que quiser manter antes de carregá-la.',
+    discard: 'Descartar rascunho e carregar a versão mais recente',
     preference: 'Preferência salva',
     switches:
       'As caixas de seleção definem suas preferências. O estado atual reflete as configurações salvas e as permissões do repositório.',

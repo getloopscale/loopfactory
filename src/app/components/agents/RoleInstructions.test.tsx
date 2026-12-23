@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ROLE_SKILLS, SKILLS } from '../../../server/factory/agent-plugin'
 import { roles } from '../../../shared/repository-configuration'
@@ -7,6 +7,7 @@ import { RoleInstructions } from './RoleInstructions'
 vi.mock('../Assist', () => ({ Assist: () => null }))
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 it.each(roles)(
@@ -56,3 +57,61 @@ it.each(roles)(
     )
   },
 )
+
+it('keeps the original draft through a poll until the owner accepts the newer version', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  let id = 1
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      repository: 'o/r',
+      repositories: ['o/r'],
+      skills: {},
+      gated: false,
+      history: [
+        { id, at: new Date().toISOString(), state: 'active', value: { builder: 'version ' + id } },
+      ],
+    }),
+  )
+  render(<RoleInstructions role="builder" />)
+  fireEvent.change(await screen.findByDisplayValue('version 1'), {
+    target: { value: 'unfinished' },
+  })
+  id++
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15000)
+  })
+  expect(screen.getByDisplayValue('unfinished')).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toContain('newer version')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(
+    true,
+  )
+  fireEvent.click(screen.getByText('Discard draft and load latest'))
+  expect(screen.getByDisplayValue('version 2')).toBeTruthy()
+  id++
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15000)
+  })
+  expect(screen.getByDisplayValue('version 3')).toBeTruthy()
+})
+
+it('does not move an unsaved first revision to a different default repository on a poll', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  let repository = 'o/b'
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json({
+      repository: url.includes('repository=o%2Fb') ? 'o/b' : repository,
+      repositories: [...new Set([repository, 'o/b'])],
+      skills: {},
+      gated: false,
+      history: [],
+    }),
+  )
+  render(<RoleInstructions role="builder" />)
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'for b' } })
+  repository = 'o/a'
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15000)
+  })
+  expect(screen.getByDisplayValue('for b')).toBeTruthy()
+  expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('o/b')
+})

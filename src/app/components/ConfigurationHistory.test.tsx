@@ -39,3 +39,32 @@ it('shows the effective author restriction for an obsolete saved filter', () => 
   )
   expect(screen.getByText(/Saved preference · Enabled · No eligible authors/)).toBeTruthy()
 })
+
+it('distinguishes verified writers from explicit answer filters in history', () => {
+  render(
+    <ConfigurationHistory
+      busy={false}
+      restore={vi.fn()}
+      history={[
+        {
+          id: 2,
+          at: new Date().toISOString(),
+          state: 'active',
+          value: { answer: { enabled: true, associations: [] } },
+        },
+        {
+          id: 1,
+          at: new Date().toISOString(),
+          state: 'previous',
+          value: { answer: { enabled: true, associations: ['MEMBER'] } },
+        },
+      ]}
+    />,
+  )
+  expect(
+    screen.getByText(
+      /OWNER, MEMBER, COLLABORATOR or users with verified write, maintain or admin access/,
+    ),
+  ).toBeTruthy()
+  expect(screen.getByText(/Saved preference · Enabled · MEMBER$/)).toBeTruthy()
+})

@@ -2,6 +2,9 @@ import { Button } from '@getloopscale/ui'
 import { useState, type ReactNode } from 'react'
 import {
   triggers,
+  acceptsVerifiedWriters,
+  associations,
+  type Trigger,
   effectiveAssociations,
   hasAuthor,
   type ConfigurationView,
@@ -9,13 +12,22 @@ import {
   type Section,
   type Rule,
 } from '../../shared/repository-configuration'
+import type { Copy } from '../lib/copy/en'
 import { post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { useResource } from '../lib/live'
 import { Surface } from './ui/Surface'
 
+export function authorSummary(c: Copy['configuration'], key: Trigger, rule: Rule) {
+  const allowed = effectiveAssociations(key, rule)
+  if (key === 'answer' && acceptsVerifiedWriters(rule)) return allowed.join(', ') + ' ' + c.writers
+  if (allowed.length === associations.length && !rule.associations?.length) return c.all
+  return allowed.join(', ') || c.noEligible
+}
+
 const endpoint = '/api/panel/repository-configuration'
 export type EditorProps = {
+  edit: () => void
   view: ConfigurationView
   save: (value: Revision['value']) => void
   busy: boolean
@@ -30,28 +42,40 @@ export function ConfigurationPanel({
   const { t } = useCopy()
   const c = t.configuration
   const [name, select] = useState('')
-  const { data, error, reload } = useResource<ConfigurationView>(
+  const {
+    data: loaded,
+    error,
+    reload,
+  } = useResource<ConfigurationView>(
     endpoint + '?section=' + section + (name ? '&repository=' + encodeURIComponent(name) : ''),
     { stream: false, everyMs: section === 'instructions' ? 15000 : 0 },
   )
   const [busy, setBusy] = useState(false)
   const [message, report] = useState('')
+  // Pin the default repository on first edit, keeping the editor mounted while the named read loads.
+  const [draft, setDraft] = useState<ConfigurationView>()
+  const data = loaded ?? draft
   const latest = data?.history?.[0]
+  const revision = latest?.id ?? 0
+  const expected = draft ? (draft.history[0]?.id ?? 0) : revision
+  const conflict = expected !== revision
   async function submit(change: { restore: number } | { value: Revision['value'] }) {
-    if (!data || busy) return
+    if (!data || busy || conflict) return
     setBusy(true)
     report('')
     try {
       await post(endpoint, {
         repository: data.repository,
         section,
-        expected: latest?.id ?? 0,
+        expected,
         ...change,
       })
       await reload()
+      setDraft(undefined)
       report(data.gated ? '' : c.saved)
     } catch (e) {
       report(e instanceof Error ? e.message : String(e))
+      await reload()
     } finally {
       setBusy(false)
     }
@@ -70,6 +94,7 @@ export function ConfigurationPanel({
               className="rounded-lg border border-border bg-card p-2"
               value={data.repository}
               onChange={(e) => {
+                setDraft(undefined)
                 select(e.target.value)
                 report('')
               }}
@@ -86,13 +111,37 @@ export function ConfigurationPanel({
             </p>
           )}
           {latest?.state === 'pending' && <p>{c.queued}</p>}
-          <div key={data.repository + ':' + (latest?.id ?? 0)}>
-            {children({ view: data, save: (value) => void submit({ value }), busy })}
-          </div>
+          {conflict && (
+            <div role="alert">
+              <p>{c.conflict}</p>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setDraft(undefined)
+                  report('')
+                }}
+              >
+                {c.discard}
+              </Button>
+            </div>
+          )}
+          <fieldset disabled={busy} key={data.repository + ':' + expected}>
+            {children({
+              view: data,
+              edit: () => {
+                if (!draft) {
+                  select(data.repository)
+                  setDraft(data)
+                }
+              },
+              save: (value) => void submit({ value }),
+              busy: busy || conflict,
+            })}
+          </fieldset>
           {message && <p role="status">{message}</p>}
           <ConfigurationHistory
             history={data.history}
-            busy={busy}
+            busy={busy || conflict}
             restore={(restore) => void submit({ restore })}
           />
         </div>
@@ -136,9 +185,7 @@ export function ConfigurationHistory({
                           c.preference,
                           value.enabled ? c.enabled : c.disabled,
                           value.label && c.label + ' · ' + value.label,
-                          event && hasAuthor(event)
-                            ? effectiveAssociations(event, value).join(', ') || c.noEligible
-                            : undefined,
+                          event && hasAuthor(event) ? authorSummary(c, event, value) : undefined,
                         ]
                           .filter(Boolean)
                           .join(' · ')}

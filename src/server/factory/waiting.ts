@@ -1,6 +1,6 @@
 import { activeConfiguration } from './role-instructions'
 import { matches } from '../ingest/triggers'
-import type { Rule } from '../../shared/repository-configuration'
+import { acceptsVerifiedWriters, type Rule } from '../../shared/repository-configuration'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
@@ -110,7 +110,7 @@ export async function pickAnswer(
       mine.push(c)
       continue
     }
-    if (!access) continue
+    if (!access || !acceptsVerifiedWriters(rule)) continue
 
     // Private organization membership may be invisible to the installation reading the comment.
     let permission = 'missing_login'

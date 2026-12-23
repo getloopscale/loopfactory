@@ -116,6 +116,17 @@ describe('pickAnswer', () => {
       ).toBeUndefined()
   })
 
+  it('uses verified write access only for unfiltered answers, even with obsolete filters', async () => {
+    const writer = [comment({ association: 'NONE' })]
+    const check = access('write')
+    expect(
+      await pickAnswer(writer, asked, new Set(), check, { enabled: true, associations: ['NONE'] }),
+    ).toBeUndefined()
+    expect(
+      await pickAnswer(writer, asked, new Set(), check, { enabled: true, associations: [] }),
+    ).toEqual({ text: 'B', by: 'paulo' })
+  })
+
   it.each(['write', 'maintain', 'admin'])(
     'accepts a repository writer with %s permission regardless of association',
     async (level) => {

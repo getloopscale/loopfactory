@@ -4,6 +4,12 @@ import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   configuration: {
+    writers: 'or users with verified write, maintain or admin access',
+    answerFilter:
+      'Cannot be expanded beyond trusted associations and verified writers. Selecting associations limits answers to those groups, even for verified writers.',
+    intakeLabels: 'Intake labels',
+    conflict: 'A newer version was saved. Copy any edits you want to keep before loading it.',
+    discard: 'Discard draft and load latest',
     preference: 'Saved preference',
     switches:
       'The checkboxes set your preferences. The effective state reflects saved settings and repository permissions.',

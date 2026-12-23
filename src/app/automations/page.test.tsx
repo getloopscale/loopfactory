@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { automationsView } from '../../server/panel/automations'
 import type { AutomationsView } from '../../shared/panel'
+import { triggers } from '../../shared/repository-configuration'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
+import { announceChange } from '../lib/live'
 import { en } from '../lib/copy/en'
 import { ptBR } from '../lib/copy/pt-BR'
 import Page from './page'
@@ -325,3 +327,140 @@ it.each([
     }
   },
 )
+
+it('keeps saved label and author filters visible while editing preferences', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'en')
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json(
+      url.includes('repository-configuration')
+        ? {
+            repository: 'o/r',
+            repositories: ['o/r'],
+            repositoryEnabled: true,
+            reviewExternalPulls: true,
+            skills: {},
+            history: [
+              {
+                id: 1,
+                at,
+                state: 'active',
+                value: {
+                  issue_labeled: { enabled: true, label: 'ready', associations: ['OWNER'] },
+                },
+              },
+            ],
+          }
+        : VIEW,
+    ),
+  )
+  render(<Page />)
+  const events = en.configuration.events
+  const answer = within((await screen.findByLabelText(events.answer)).closest('div')!)
+  expect(
+    answer.getByText(
+      /OWNER, MEMBER, COLLABORATOR or users with verified write, maintain or admin access/,
+    ),
+  ).toBeTruthy()
+  fireEvent.click(answer.getByLabelText('MEMBER'))
+  expect(answer.getByText('Author association · MEMBER')).toBeTruthy()
+  expect(answer.getByText(/verified write, maintain or admin access/)).toBeTruthy()
+  fireEvent.change(screen.getByLabelText(en.configuration.label), { target: { value: 'draft' } })
+  for (const key of ['issue_labeled', 'issue_unlabeled'] as const) {
+    expect(document.getElementById('effective-' + key)?.textContent).toContain(
+      'Intake labels · factory, ready',
+    )
+  }
+  fireEvent.click(
+    within(screen.getByLabelText(events.issue_labeled).closest('div')!).getByLabelText('OWNER'),
+  )
+  expect(document.getElementById('effective-issue_labeled')?.textContent).toContain(
+    'Author association · OWNER',
+  )
+})
+
+it('keeps trigger edits when a refresh discovers another save', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'en')
+  let id = 1
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json(
+      url.includes('repository-configuration')
+        ? {
+            repository: 'o/r',
+            repositories: ['o/r'],
+            repositoryEnabled: true,
+            reviewExternalPulls: true,
+            skills: {},
+            history: [
+              {
+                id,
+                at,
+                state: 'active',
+                value: { issue_labeled: { enabled: true, label: 'saved' + id } },
+              },
+            ],
+          }
+        : VIEW,
+    ),
+  )
+  render(<Page />)
+  fireEvent.change(await screen.findByDisplayValue('saved1'), { target: { value: 'local' } })
+  id++
+  announceChange()
+  await screen.findByText('#2 · Active')
+  expect(screen.getByDisplayValue('local')).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toContain('newer version')
+  fireEvent.click(screen.getByText('Discard draft and load latest'))
+  expect(screen.getByDisplayValue('saved2')).toBeTruthy()
+})
+
+it('lists each saved filter for the selected repository, including the shared intake labels', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'en')
+  vi.stubGlobal('fetch', async (url: string) => {
+    const repository = url.includes('repository=two') ? 'two' : 'one'
+    return Response.json(
+      url.includes('repository-configuration')
+        ? {
+            repository,
+            repositories: ['one', 'two'],
+            repositoryEnabled: true,
+            reviewExternalPulls: true,
+            skills: {},
+            history: [
+              {
+                id: 1,
+                at,
+                state: 'active',
+                value: {
+                  issue_labeled: {
+                    enabled: true,
+                    label: repository === 'two' ? 'factory' : 'ready',
+                  },
+                  answer: { enabled: true, associations: ['OWNER'] },
+                },
+              },
+            ],
+          }
+        : VIEW,
+    )
+  })
+  render(<Page />)
+  fireEvent.change(await screen.findByLabelText(en.configuration.repository), {
+    target: { value: 'two' },
+  })
+  await screen.findByDisplayValue('factory')
+  for (const key of triggers) {
+    const toggle = screen.getByLabelText(en.configuration.events[key])
+    const state = document.getElementById(toggle.getAttribute('aria-describedby')!)!
+    expect(state.textContent).toContain('Effective now · Enabled')
+    if (key === 'issue_labeled' || key === 'issue_unlabeled')
+      expect(within(state).getByText('Intake labels · factory')).toBeTruthy()
+    const authors = within(state).queryByText(/^Author association/)
+    if (key === 'check_run_completed' || key === 'check_suite_completed') expect(authors).toBeNull()
+    else if (key === 'answer') expect(authors?.textContent).toBe('Author association · OWNER')
+    else if (key === 'pull_request_to_review')
+      expect(authors?.textContent).toBe('Author association · OWNER, COLLABORATOR')
+    else if (key.startsWith('pull_request_'))
+      expect(authors?.textContent).toBe('Author association · OWNER, MEMBER, COLLABORATOR')
+    else expect(authors?.textContent).toBe('Author association · All eligible authors')
+  }
+})

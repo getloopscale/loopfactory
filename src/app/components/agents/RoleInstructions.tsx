@@ -8,16 +8,20 @@ import { ConfigurationPanel, type EditorProps } from '../ConfigurationHistory'
 
 export function RoleInstructions({ role }: { role: AgentRole }) {
   return (
-    <ConfigurationPanel section="instructions">
-      {(props) => <Editor key={role} {...props} role={role} />}
+    <ConfigurationPanel key={role} section="instructions">
+      {(props) => <Editor {...props} role={role} />}
     </ConfigurationPanel>
   )
 }
-function Editor({ view, save, busy, role }: EditorProps & { role: AgentRole }) {
+function Editor({ view, save, busy, edit, role }: EditorProps & { role: AgentRole }) {
   const c = useCopy().t.configuration
   const active = view.history.find((r) => r.state === 'active')?.value as Instructions | undefined
   const initial = (view.history[0]?.value ?? {}) as Instructions
   const [text, setText] = useState(initial[role] ?? '')
+  function update(value: string) {
+    edit()
+    setText(value)
+  }
   const skill = view.skills[role]
   return (
     <div className="space-y-3">
@@ -39,7 +43,7 @@ function Editor({ view, save, busy, role }: EditorProps & { role: AgentRole }) {
           className="mt-2 block min-h-32 w-full rounded-lg border border-border bg-card p-3"
           maxLength={8000}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => update(e.target.value)}
         />
       </label>
       <Assist
@@ -47,7 +51,7 @@ function Editor({ view, save, busy, role }: EditorProps & { role: AgentRole }) {
         context={c.addition + ' ' + role}
         repository={view.repository}
         text={text}
-        onUse={(p) => setText(p.text.slice(0, 8000))}
+        onUse={(p) => update(p.text.slice(0, 8000))}
       />
       <Button
         disabled={busy}
