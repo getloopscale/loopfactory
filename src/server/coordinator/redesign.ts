@@ -176,7 +176,9 @@ export function redesignMessage(input: RedesignInput): string {
     })
     .join('\n\n')
   return [
-    `Issue ${input.reference}: ${input.title}`,
+    `Issue ${input.reference}`,
+    '',
+    dataBlock('issue-title', input.title),
     '',
     dataBlock('issue-body', bodyOf(input.body)),
     '',
