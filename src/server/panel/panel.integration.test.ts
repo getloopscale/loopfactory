@@ -36,6 +36,7 @@ import {
   type FindingAction,
   releaseTask,
   requestChanges,
+  requestWaitingChanges,
   withdrawSendBack,
   resolveElsewhere,
   retry,
@@ -58,6 +59,7 @@ import { sendBackWithdrawn } from '../factory/send-back'
 import { retryWaiting, runConflictRetries, runDueRetries } from './retry-waiting'
 import { stageStream } from './stream'
 import { eventsOf, pruneTranscripts } from '../factory/transcript-store'
+import { inTransaction } from '../factory/resume-queue'
 import { jobBackend } from '../factory/job-backend'
 
 beforeAll(async () => {
@@ -1132,6 +1134,113 @@ describe('actions', () => {
 
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row).toMatchObject({ stage: 'intake', awaitingCiSha: null })
+  })
+
+  describe('changes while the builder waits', () => {
+    const answers = () => ({ db: getDb(), inTransaction, answerTtlMs: 60_000 })
+    const jobs = async () => (await getPool().query('select name, input from loopzero_jobs')).rows
+    beforeEach(async () => {
+      await getPool().query('truncate table loopzero_jobs')
+    })
+
+    async function ask(taskId: number, origin: 'agent' | 'readiness' = 'agent') {
+      const [q] = await getDb()
+        .insert(question)
+        .values({
+          taskId,
+          origin,
+          body: 'Should the test pass?',
+          commentId: '1',
+          snapshotId: 'saved',
+          sessionId: 'builder',
+          harness: 'codex',
+          repoDir: '/r',
+          baseSha: 'base',
+          attempt: 2,
+          costUsd: 0,
+        })
+        .returning({ id: question.id })
+      return q.id
+    }
+
+    async function check(taskId: number, sha = 'abc', passed = false) {
+      await getDb()
+        .insert(evidence)
+        .values({
+          taskId,
+          sha,
+          name: 'test',
+          command: 'npm test',
+          exitCode: passed ? 0 : 1,
+          timedOut: false,
+          passed,
+          output: '',
+          durationMs: 100,
+        })
+    }
+
+    it('resumes a waiting builder with the requested changes exactly once', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      const questionId = await ask(taskId)
+      expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBe(questionId)
+      await expect(requestWaitingChanges(answers(), taskId, questionId, '   ')).rejects.toThrow(
+        ActionRefused,
+      )
+      const { decisionId } = await requestWaitingChanges(
+        answers(),
+        taskId,
+        questionId,
+        '  Make it pass.  ',
+      )
+      await expect(requestWaitingChanges(answers(), taskId, questionId, 'Again')).rejects.toThrow(
+        ActionRefused,
+      )
+      const detail = await taskDetail(getDb(), taskId)
+      expect(detail?.sendBackQuestionId).toBeUndefined()
+      expect(detail?.questions).toMatchObject([{ answer: 'Make it pass.', answeredBy: 'owner' }])
+      expect(detail?.decisions).toMatchObject([
+        { id: decisionId, kind: 'request_changes', note: 'Make it pass.', sha: 'abc' },
+      ])
+      expect(await jobs()).toEqual([{ name: 'resume-task', input: { taskId, questionId } }])
+    })
+
+    it('refuses stale and duplicate changes to a waiting question', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      const previous = await ask(taskId)
+      const latest = await ask(taskId)
+      await expect(requestWaitingChanges(answers(), taskId, previous, 'Old')).rejects.toThrow(
+        ActionRefused,
+      )
+      await getDb().update(question).set({ answer: 'From GitHub' }).where(eq(question.id, latest))
+      await expect(requestWaitingChanges(answers(), taskId, latest, 'Late')).rejects.toThrow(
+        ActionRefused,
+      )
+      expect(await jobs()).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+    })
+
+    it('requires a builder question and a check still failing on the current head', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      const questionId = await ask(taskId)
+      async function refused(id: number) {
+        expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBeUndefined()
+        await expect(requestWaitingChanges(answers(), taskId, id, 'Change')).rejects.toThrow(
+          ActionRefused,
+        )
+      }
+      await check(taskId, 'old')
+      await refused(questionId)
+      await check(taskId)
+      await check(taskId, 'abc', true)
+      await refused(questionId)
+      await check(taskId)
+      await refused(await ask(taskId, 'readiness'))
+      expect(await jobs()).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+      expect((await getDb().select().from(question)).every((q) => q.answer === null)).toBe(true)
+    })
   })
 
   it('sends a pull request back with a note, starts a run, and refuses a second click', async () => {

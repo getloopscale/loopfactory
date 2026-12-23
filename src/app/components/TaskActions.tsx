@@ -31,7 +31,11 @@ export function actionsOf(detail: TaskDetail) {
     canRetry: canResolve || (task.stage === 'done' && !task.integrated && !task.resolved),
     canWithdraw: task.stage === 'intake' && detail.sendBackPending === true,
     // A failed task can be sent back too, which is how a withdrawn note is corrected.
-    canSendBack: (hasPullRequest || task.stage === 'failed') && !task.integrated,
+    canSendBack:
+      (hasPullRequest ||
+        task.stage === 'failed' ||
+        (task.stage === 'waiting' && detail.sendBackQuestionId !== undefined)) &&
+      !task.integrated,
     // The same cases the server allows: a handed-over task, or a done one never merged nor settled.
     canMergeBase:
       (task.stage === 'handoff' || (task.stage === 'done' && !task.integrated && !task.resolved)) &&
@@ -66,7 +70,12 @@ function WithdrawSendBack({ busy, onWithdraw }: { busy: boolean; onWithdraw: () 
  * What a person can do about a task right now. Each button asks the server, which checks the task's
  * stage again, so a stale page cannot do something the task no longer allows.
  */
-export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: () => void }) {
+export function TaskActions(props: { detail: TaskDetail; onDone: () => void }) {
+  // A refresh that replaces the question must not carry a draft answer over to its successor.
+  return <ActionForms key={props.detail.sendBackQuestionId} {...props} />
+}
+
+function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => void }) {
   const { task } = detail
   const { t } = useCopy()
   const [note, setNote] = useState('')
@@ -106,7 +115,18 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
     }
   }
 
-  if (!hasPullRequest && !canRetry && !canRelease && !releaseWaiting && !canWithdraw) return null
+  const sendChanges = () =>
+    run('changes', { note, questionId: detail.sendBackQuestionId }, t.taskActions.sentBack)
+
+  if (
+    !hasPullRequest &&
+    !canSendBack &&
+    !canRetry &&
+    !canRelease &&
+    !releaseWaiting &&
+    !canWithdraw
+  )
+    return null
 
   return (
     <Surface label={t.taskActions.title} padded>
@@ -243,8 +263,7 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
               value={note}
               onChange={(e) => setNote(e.target.value)}
               onKeyDown={enterSends(() => {
-                if (!busy && note.trim() !== '')
-                  void run('changes', { note }, t.taskActions.sentBack)
+                if (!busy && note.trim() !== '') void sendChanges()
               })}
               rows={3}
               placeholder={t.taskActions.changesPlaceholder}
@@ -262,7 +281,7 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
             size="sm"
             className="mt-2"
             disabled={busy || note.trim() === ''}
-            onClick={() => void run('changes', { note }, t.taskActions.sentBack)}
+            onClick={() => void sendChanges()}
           >
             {t.taskActions.sendBack}
           </Button>

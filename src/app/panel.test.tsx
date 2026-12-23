@@ -413,6 +413,38 @@ describe('task actions', () => {
     )
   })
 
+  it('offers Ask for changes while the builder waits after a failed check', () => {
+    const task = { ...base, stage: 'waiting' as const, pullRequestUrl: null }
+    const { rerender } = render(<TaskActions detail={detail({ task })} onDone={noop} />)
+    expect(screen.queryByText('Ask for changes')).toBeNull()
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 17 })} onDone={noop} />)
+    expect(screen.getByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+    expect(screen.queryByText('Approve')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'For the first question' } })
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 18 })} onDone={noop} />)
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('sends the change note for the waiting question', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const waiting = detail({
+      task: { ...base, stage: 'waiting', pullRequestUrl: null },
+      sendBackQuestionId: 17,
+    })
+    render(<TaskActions detail={waiting} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    const note = screen.getByRole('textbox')
+    fireEvent.change(note, { target: { value: '   ' } })
+    expect((screen.getByRole('button', { name: 'Send back' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+    fireEvent.change(note, { target: { value: 'Make the test pass.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Make the test pass.', questionId: 17 })
+  })
+
   it('sends changes back only with a note', async () => {
     const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
     render(<TaskActions detail={detail()} onDone={noop} />)
