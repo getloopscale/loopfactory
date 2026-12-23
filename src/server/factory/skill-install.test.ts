@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { CLAUDE_CODE_VERSION } from './harness-claude'
-import { CODEX_VERSION } from './harness-codex'
+import { CODEX_VERSION, codexHarness } from './harness-codex'
 import { discoverBundles, INVALID_CHECKOUT_FILE } from './skill-source'
 import { FakeBackend } from './fake-sandbox'
 import { installSkills } from './skill-install'
@@ -42,10 +42,33 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     backend.uploadFile = async (path, content) => {
       writeFileSync(mapped(path), content)
     }
+    // Two links per level give 4,096 spellings of a single manifest.
+    let next = join(dir, 'leaf')
+    mkdirSync(next)
+    writeFileSync(join(next, 'SKILL.md'), 'leaf')
+    for (let i = 0; i < 12; i++) {
+      const level = join(dir, 'level-' + i)
+      mkdirSync(level)
+      for (const alias of ['a', 'b']) symlinkSync(next, join(level, alias))
+      next = level
+    }
+    symlinkSync(next, join(cwd, '.agents/skills/graph'))
     const skills = factorySkills().slice(0, 1)
     const flags = await installSkills(backend, 'codex', 'builder', skills, cwd)
+    expect(Buffer.byteLength(flags)).toBeLessThan(4096)
     expect(flags).toContain(join(local, 'SKILL.md'))
     expect(flags).toContain('enabled=false')
+    expect(flags.split(join(dir, 'leaf/SKILL.md'))).toHaveLength(2)
+    for (let i = 0; i < 600; i++) {
+      const folder = join(local, 'a'.repeat(170) + i)
+      mkdirSync(folder)
+      writeFileSync(join(folder, 'SKILL.md'), 'other')
+    }
+    const large = await installSkills(backend, 'codex', 'builder', skills, cwd)
+    expect(Buffer.byteLength(large)).toBeLessThan(4096)
+    expect(large).toContain('--profile factory-skills')
+    const profile = readFileSync(join(dir, '.codex/factory-skills.config.toml'), 'utf8')
+    expect(profile.match(/enabled=false/g)).toHaveLength(602)
     const installed = join(dir, '.agents/skills/builder/SKILL.md')
     expect(readFileSync(installed, 'utf8')).toContain('name: builder')
     await installSkills(backend, 'codex', 'reviewer', [], cwd)
@@ -182,6 +205,7 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
       mkdirSync(join(dir, 'linked'))
       writeFileSync(join(dir, 'linked/SKILL.md'), manifest('linkedprobe'))
       symlinkSync(join(dir, 'linked'), join(cwd, '.agents/skills/linkedprobe'))
+      symlinkSync(join(dir, 'linked'), join(cwd, '.agents/skills/secondalias'))
       const [allowed] = await discoverBundles(
         { 'SKILL.md': manifest('allowedprobe') },
         'a/b',
@@ -198,6 +222,20 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
         'sha',
         'checkout',
       )
+      if (!claude) {
+        // Force file-backed settings on both exec and exec resume.
+        for (let i = 0; i < 150; i++) {
+          const folder = join(broken, 'a'.repeat(150) + i)
+          mkdirSync(folder)
+          writeFileSync(join(folder, 'SKILL.md'), 'invalid')
+        }
+        writeFileSync(
+          join(dir, '.codex/config.toml'),
+          'model_provider="stub"\n[model_providers.stub]\nname="Local"\nbase_url="' +
+            url +
+            '/v1"\nwire_api="responses"\n',
+        )
+      }
       const reviewDir = join(dir, 'review')
       mkdirSync(reviewDir)
       const pass = async (role: 'builder' | 'reviewer', resume?: string, control = false) => {
@@ -231,26 +269,45 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
         )
         const external = claude && role === 'reviewer'
         const workDir = external ? reviewDir : cwd
-        const flags = control
-          ? ''
-          : mapped(await installSkills(backend, engine, role, skills, workDir))
-        const command = claude
-          ? 'claude -p --verbose --output-format stream-json ' +
-            (external
-              ? '--tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-mode dontAsk --add-dir ' +
-                cwd
-              : '--dangerously-skip-permissions') +
-            (resume ? ' --resume ' + resume : '')
-          : 'codex exec ' +
-            (resume ? 'resume ' + resume : '') +
-            ' --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -c model_provider=stub -c \'model_providers.stub={name="Local",base_url="' +
-            url +
-            '/v1",wire_api="responses"}\''
-        const { stdout } = await promisify(execFile)(
-          'sh',
-          ['-c', command + flags + ' -- hello </dev/null'],
-          { env, cwd: workDir, timeout: 20000 },
-        )
+        let stdout = ''
+        if (!claude && !control) {
+          const harness = codexHarness({ kind: 'api-key', secret: 'local' })
+          const execute = backend.execute.bind(backend)
+          backend.execute = async (cmd) => {
+            if (!cmd.includes('$HOME/.local/bin/codex exec')) return execute(cmd)
+            const command = mapped(cmd).replace('$HOME/.local/bin/codex', 'codex')
+            expect(Buffer.byteLength(command)).toBeLessThan(4096)
+            const result = await promisify(execFile)('sh', ['-c', command], {
+              env,
+              cwd,
+              timeout: 20000,
+            })
+            stdout = result.stdout
+            return { ...result, timedOut: false, exitCode: 0 }
+          }
+          const input = { role, skills, cwd, prompt: 'hello', timeoutMs: 20000 }
+          if (resume) await harness.resume!(backend, resume, input)
+          else await harness.run(backend, input)
+          backend.execute = execute
+        } else {
+          const flags = control
+            ? ''
+            : mapped(await installSkills(backend, engine, role, skills, workDir))
+          const command = claude
+            ? 'claude -p --verbose --output-format stream-json ' +
+              (external
+                ? '--tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-mode dontAsk --add-dir ' +
+                  cwd
+                : '--dangerously-skip-permissions') +
+              (resume ? ' --resume ' + resume : '')
+            : 'codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox'
+          const result = await promisify(execFile)(
+            'sh',
+            ['-c', command + flags + ' -- hello </dev/null'],
+            { env, cwd: workDir, timeout: 20000 },
+          )
+          stdout = result.stdout
+        }
         const events = stdout
           .trim()
           .split('\n')
@@ -275,8 +332,16 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
         expect(discovered).toContain(
           claude ? 'factory-' + role + ':' + role : '/' + role + '/SKILL.md',
         )
-        expect(discovered).not.toMatch(/disablednative|staleresidual|broken|linkedprobe/)
+        expect(discovered).not.toMatch(/disablednative|staleresidual|broken|linkedprobe|blocked\d+/)
         expect(discovered?.includes('allowedprobe')).toBe(!resume && role === 'builder')
+        if (!claude && !resume && role === 'builder') {
+          const root = join(dir, 'factory-codex/skills')
+          expect(discovered).toContain('`r0` = `' + root + '`')
+          expect(discovered).toContain('r0/allowedprobe/SKILL.md')
+          expect(readFileSync(join(root, 'allowedprobe/SKILL.md'), 'utf8')).toBe(
+            manifest('allowedprobe'),
+          )
+        }
         if (resume)
           expect(
             existsSync(
@@ -301,4 +366,21 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
     }
   },
   90000,
+)
+
+it.each(['claude-code', 'codex'] as const)(
+  'bounds directory creation commands across sources on %s',
+  async (engine) => {
+    const backend = new FakeBackend(() => ({}))
+    const skills = ['first', 'second', 'third'].map((name) => ({
+      ...factorySkills()[0],
+      name,
+      files: Object.fromEntries(
+        Array.from({ length: 240 }, (_, i) => ['x'.repeat(230) + i + '/guide.md', 'text']),
+      ),
+    }))
+    await installSkills(backend, engine, 'builder', skills, '/repo')
+    expect(Math.max(...backend.commands.map((cmd) => Buffer.byteLength(cmd)))).toBeLessThan(65536)
+    expect(backend.files.size).toBeGreaterThanOrEqual(720)
+  },
 )
