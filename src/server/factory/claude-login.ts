@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 import type { ClaudeLoginState } from '../../shared/panel'
 
@@ -45,6 +45,22 @@ export function claudeBinary(env: NodeJS.ProcessEnv = process.env): string {
   if (env.FACTORY_CLAUDE_BIN) return env.FACTORY_CLAUDE_BIN
   const own = join(homedir(), '.local', 'bin', 'claude')
   return existsSync(own) ? own : 'claude'
+}
+
+/** Check the login executable without starting a login or running a command on every Setup read. */
+export function claudeAvailable(env: NodeJS.ProcessEnv): boolean {
+  const binary = claudeBinary(env)
+  const candidates = binary.includes('/')
+    ? [binary]
+    : (env.PATH ?? process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, binary))
+  return candidates.some((path) => {
+    try {
+      accessSync(path, constants.X_OK)
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
+  })
 }
 
 /**
