@@ -12,6 +12,7 @@ import {
   handOver,
   hasReply,
   promptWith,
+  textOf,
 } from '../../lib/chat'
 import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
@@ -23,6 +24,15 @@ import { ModelPicker } from './ModelPicker'
 import { Messages } from './Messages'
 import { Pending } from './Pending'
 import { MessageBox } from './MessageBox'
+
+// A stream can fail before the agent has requested approval for start_issue.
+function requestsLabel(messages: ChatMessageView[]) {
+  const request = messages.filter((message) => message.role === 'user').at(-1)
+  if (!request) return false
+  return /^(?:add|apply|adicionar|adicione|aplicar|aplique)\s+(?:(?:the|a)\s+)?(?:factory\s+label|(?:etiqueta|label)\s+factory)\b/i.test(
+    textOf(request).trim(),
+  )
+}
 
 /**
  * A conversation with the factory's assistant, or the empty one that starts a new. What was said before
@@ -133,10 +143,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
     if (answered && !wasAnswered.current) void keep(messages, true)
     wasAnswered.current = answered
 
-    // Keep a stopped request in place. Let an immediate retry or approval result supersede it.
+    // Keep a stopped label request in place. Let an immediate retry or approval result supersede it.
     const awaitingLabel =
       agent.status === 'done' && agent.pendingApprovals.some((a) => a.toolName === 'start_issue')
-    if (wasStreaming && messages.length && (agent.status === 'error' || awaitingLabel)) {
+    const failedLabel = agent.status === 'error' && requestsLabel(messages)
+    if (wasStreaming && messages.length && (failedLabel || awaitingLabel)) {
       let current = true
       queueMicrotask(() => {
         if (current) void keep(messages, false)

@@ -252,11 +252,14 @@ describe('a new conversation', () => {
     expect(screen.getByText(/owner\/repo#14/)).toBeDefined()
   })
 
-  it('keeps a first-turn error visible after saving and reuses the chat after retry', async () => {
+  it.each([
+    'Adicionar a etiqueta factory',
+    'Add the factory label to issue #14 in getloopscale/factory-sandbox.',
+  ])('keeps the error visible and reuses the chat after retry for %s', async (request) => {
     const id = '55555555-5555-4555-8555-555555555555'
     routes['POST /api/panel/chats'] = json({ id })
     routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
-    agent.thread = [text('u', 'user', 'Adicionar a etiqueta factory')]
+    agent.thread = [text('u', 'user', request)]
     agent.status = 'streaming'
     const view = render(tree())
     agent.status = 'error'
@@ -620,11 +623,13 @@ describe('the page a new conversation is taken to', () => {
   it.each([
     ['sem chave', 'sem chave'],
     ['An error occurred.', ptBR.chat.failedHint],
-  ])('keeps the first request error visible for %s', (error, detail) => {
+  ])('keeps the first request error visible for %s', async (error, detail) => {
     const view = begin()
     agent.status = 'error'
     agent.error = new Error(error)
-    view.rerender(pages())
+    await act(async () => {
+      view.rerender(pages())
+    })
     expect(screen.getByText(detail)).toBeDefined()
     expect(chatWrites()).toHaveLength(0)
   })
