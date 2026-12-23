@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -136,7 +143,12 @@ describe('the automations page (#1099)', () => {
     render(<Page />)
 
     expect(screen.getAllByText(en.layout.loading).length).toBe(3)
-    expect(await screen.findAllByText('database is down')).toHaveLength(2)
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+        'database is down',
+        'database is down',
+      ])
+    })
     expect(screen.queryByText(en.layout.loading)).toBeNull()
   })
 
@@ -163,7 +175,15 @@ it('lists every trigger and saves a repository override', async () => {
     }
     return Response.json(
       url.includes('repository-configuration')
-        ? { repository: 'o/r', repositories: ['o/r'], history: [], skills: {}, gated: false }
+        ? {
+            repository: 'o/r',
+            repositoryEnabled: true,
+            reviewExternalPulls: true,
+            repositories: ['o/r'],
+            history: [],
+            skills: {},
+            gated: false,
+          }
         : VIEW,
     )
   })
@@ -171,7 +191,10 @@ it('lists every trigger and saves a repository override', async () => {
   const c = en.configuration
   await screen.findByText(c.events.issue_labeled)
   for (const name of Object.values(c.events)) expect(screen.getByLabelText(name)).toBeTruthy()
-  fireEvent.click(screen.getByLabelText(c.events.check_suite_completed))
+  const check = screen.getByLabelText<HTMLInputElement>(c.events.check_suite_completed)
+  fireEvent.click(check)
+  expect(check.checked).toBe(false)
+  expect(within(check.closest('div')!).getByText('Effective now · Enabled')).toBeTruthy()
   fireEvent.change(screen.getByLabelText(c.label), { target: { value: 'build' } })
   fireEvent.click(screen.getByText(c.save))
   await screen.findByText(c.saved)
@@ -195,6 +218,8 @@ it('shows the non-relaxable trust limits and the effective selection, including 
       url.includes('repository-configuration')
         ? {
             repository: 'o/r',
+            repositoryEnabled: true,
+            reviewExternalPulls: true,
             repositories: ['o/r'],
             history: [
               {
@@ -228,8 +253,75 @@ it('shows the non-relaxable trust limits and the effective selection, including 
     expect(group.getByLabelText('COLLABORATOR')).toBeTruthy()
     expect(!!group.queryByLabelText('MEMBER')).toBe(key !== 'pull_request_to_review')
     expect(group.getByText(/Cannot be expanded/)).toBeTruthy()
-    if (key === 'answer') expect(group.getByText(/No eligible authors/)).toBeTruthy()
+    if (key === 'answer') {
+      expect(group.getByText(/No eligible authors/)).toBeTruthy()
+      expect(group.getByText('Effective now · Disabled')).toBeTruthy()
+    }
     if (key === 'pull_request_to_review')
       expect(group.getByText('Author association · OWNER')).toBeTruthy()
   }
 })
+
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+] as const)(
+  'shows effective trigger states with repository enabled %s and external reviews %s',
+  async (repositoryEnabled, reviewExternalPulls) => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    vi.stubGlobal('fetch', async (url: string) =>
+      Response.json(
+        url.includes('repository-configuration')
+          ? {
+              repository: 'o/r',
+              repositories: ['o/r'],
+              repositoryEnabled,
+              reviewExternalPulls,
+              history: [
+                {
+                  id: 2,
+                  state: 'active',
+                  at,
+                  value: {
+                    check_run_completed: { enabled: false },
+                    pull_request_comment_created: { enabled: true },
+                  },
+                },
+              ],
+              skills: {},
+              gated: false,
+            }
+          : VIEW,
+      ),
+    )
+    render(<Page />)
+    for (const [key, name] of Object.entries(en.configuration.events)) {
+      const toggle = await screen.findByLabelText<HTMLInputElement>(name)
+      const row = within(toggle.closest('div')!)
+      const needsRepo = [
+        'issue_labeled',
+        'pull_request_comment_created',
+        'pull_request_review_submitted',
+        'pull_request_review_comment_created',
+        'pull_request_to_review',
+      ].includes(key)
+      const blocked = needsRepo && !repositoryEnabled
+      const reviewOff = key === 'pull_request_to_review' && !reviewExternalPulls
+      const configured = key !== 'check_run_completed'
+      expect(toggle.checked).toBe(configured)
+      expect(
+        row.getByText(
+          configured && !blocked && !reviewOff
+            ? 'Effective now · Enabled'
+            : 'Effective now · Disabled',
+        ),
+      ).toBeTruthy()
+      expect(!!row.queryByText('This repository is disabled.')).toBe(blocked)
+      expect(!!row.queryByText('External pull request reviews are off for this repository.')).toBe(
+        reviewOff,
+      )
+    }
+  },
+)

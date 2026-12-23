@@ -4,6 +4,12 @@ import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   configuration: {
+    preference: 'Saved preference',
+    switches:
+      'The checkboxes set your preferences. The effective state reflects saved settings and repository permissions.',
+    effective: 'Effective now',
+    repositoryOff: 'This repository is disabled.',
+    reviewsOff: 'External pull request reviews are off for this repository.',
     fixed: 'Cannot be expanded beyond',
     noEligible: 'No eligible authors',
     coordinator: 'Recorded coordinator answers still resume work when human replies are disabled.',

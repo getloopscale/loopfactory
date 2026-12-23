@@ -133,6 +133,7 @@ export function ConfigurationHistory({
                     {typeof value === 'string'
                       ? value || c.none
                       : [
+                          c.preference,
                           value.enabled ? c.enabled : c.disabled,
                           value.label && c.label + ' · ' + value.label,
                           event && hasAuthor(event)

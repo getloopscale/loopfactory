@@ -80,6 +80,12 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   configuration: {
+    preference: 'Preferência salva',
+    switches:
+      'As caixas de seleção definem suas preferências. O estado atual reflete as configurações salvas e as permissões do repositório.',
+    effective: 'Estado atual',
+    repositoryOff: 'Este repositório está desativado.',
+    reviewsOff: 'A revisão de pull requests externos está desativada neste repositório.',
     fixed: 'Limite fixo de autores',
     noEligible: 'Nenhum autor elegível',
     coordinator:

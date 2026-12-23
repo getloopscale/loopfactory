@@ -259,3 +259,22 @@ it('rejects a receipt for a later setup even if that setup is still live', async
   expect(passed).toBe(false)
   expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({})
 })
+
+it('returns the selected repository permissions independently of trigger overrides', async () => {
+  await getPool().query("update repository set enabled = true where full_name = 'o/r'")
+  expect(await configurationView(getDb(), 'triggers', FACTORY_REPOSITORY)).toMatchObject({
+    repositoryEnabled: false,
+    reviewExternalPulls: false,
+  })
+  expect(await configurationView(getDb(), 'triggers', 'o/r')).toMatchObject({
+    repositoryEnabled: true,
+    reviewExternalPulls: false,
+  })
+  await getPool().query(
+    "update repository set review_external_pulls = true where full_name = 'o/r'",
+  )
+  expect(await configurationView(getDb(), 'triggers', 'o/r')).toMatchObject({
+    repositoryEnabled: true,
+    reviewExternalPulls: true,
+  })
+})

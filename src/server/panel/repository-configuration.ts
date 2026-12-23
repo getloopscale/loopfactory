@@ -70,7 +70,12 @@ export async function configurationView(
   own?: string,
 ): Promise<ConfigurationView> {
   const repos = await db
-    .select({ id: repository.id, name: repository.fullName })
+    .select({
+      id: repository.id,
+      name: repository.fullName,
+      enabled: repository.enabled,
+      reviewExternalPulls: repository.reviewExternalPulls,
+    })
     .from(repository)
     .orderBy(repository.fullName)
   const selected = name ? repos.find((r) => r.name === name) : repos[0]
@@ -85,6 +90,8 @@ export async function configurationView(
   return {
     repositories: repos.map((r) => r.name),
     repository: selected?.name ?? '',
+    repositoryEnabled: selected?.enabled ?? false,
+    reviewExternalPulls: selected?.reviewExternalPulls ?? false,
     gated: section === 'instructions' && !!selected && isFactoryRepository(selected.name, own),
     skills: section === 'instructions' ? ROLE_SKILLS : {},
     history: rows.map(({ id, at, state, value }) => ({ id, at: at.toISOString(), state, value })),

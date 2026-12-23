@@ -37,5 +37,5 @@ it('shows the effective author restriction for an obsolete saved filter', () => 
       restore={vi.fn()}
     />,
   )
-  expect(screen.getByText(/No eligible authors/)).toBeTruthy()
+  expect(screen.getByText(/Saved preference · Enabled · No eligible authors/)).toBeTruthy()
 })

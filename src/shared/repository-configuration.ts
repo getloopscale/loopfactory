@@ -49,6 +49,8 @@ export type Revision = {
 export type ConfigurationView = {
   repositories: string[]
   repository: string
+  repositoryEnabled: boolean
+  reviewExternalPulls: boolean
   gated: boolean
   history: Revision[]
   skills: Partial<Record<AgentRole, string>>
