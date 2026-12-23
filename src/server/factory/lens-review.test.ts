@@ -10,6 +10,7 @@ import {
   lensModeFromEnv,
   lensReviewer,
   noteFindings,
+  parseLensVerdict,
 } from './lens-review'
 import type { ReviewVerdict } from './review'
 
@@ -29,6 +30,14 @@ describe('the docs lens prompt', () => {
     baseSha: 'abc',
     diff: 'DIFF-TEXT',
     documents: ['AGENTS.md', 'docs/PLAN.md'],
+  })
+
+  it('asks for a fenced verdict and rejects prose followed by bare JSON', () => {
+    expect(prompt).toContain('```verdict\n')
+    const json = JSON.stringify(major)
+    expect(parseLensVerdict('Read it.\n```verdict\n' + json + '\n```')).toEqual(major)
+    expect(parseLensVerdict(json)).toEqual(major)
+    expect(parseLensVerdict('Read it.\n' + json).verdict).toBe('invalid')
   })
 
   it('carries the diff and the document paths', () => {

@@ -139,6 +139,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Staging and production share one sandbox account, and each stopped the other's running sandboxes as orphans, since their tasks and leases live in another database: a task, an evaluation case or a release check pass then failed with "the sandbox was not found". Each sandbox now records the instance that made it (`FACTORY_INSTANCE`, production unless set), and the supervisor stops only its own instance's
 - `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A task whose checks printed a NUL byte (Vite does, naming a virtual module in a warning) no longer stays in verify forever: the byte is kept as `␀`, since Postgres refused the evidence and the failure with it (#1193).
 - The inbox entry of the menu is announced with a space before its count ("Inbox 2"); a screen reader used to read the name and the number as one word (#1115)

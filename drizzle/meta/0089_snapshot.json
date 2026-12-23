@@ -1,5 +1,5 @@
 {
-  "id": "030e89f0-9ba8-45b8-b642-2b3c4160a8ad",
+  "id": "e3e6a598-839c-4710-8abc-04bb567a1bb4",
   "prevId": "1d8cac2b-caf3-498d-aa58-b7c72bc7e5d3",
   "version": "7",
   "dialect": "postgresql",
@@ -3139,141 +3139,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.overlay_adjustment": {
-      "name": "overlay_adjustment",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "serial",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "repository_id": {
-          "name": "repository_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "proposal": {
-          "name": "proposal",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "manual": {
-          "name": "manual",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "before": {
-          "name": "before",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "after": {
-          "name": "after",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "decision": {
-          "name": "decision",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "baseline": {
-          "name": "baseline",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "measured": {
-          "name": "measured",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "evaluation": {
-          "name": "evaluation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "applied_at": {
-          "name": "applied_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "ended_at": {
-          "name": "ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "overlay_repository_state": {
-          "name": "overlay_repository_state",
-          "columns": [
-            {
-              "expression": "repository_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "state",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "overlay_adjustment_repository_id_repository_id_fk": {
-          "name": "overlay_adjustment_repository_id_repository_id_fk",
-          "tableFrom": "overlay_adjustment",
-          "tableTo": "repository",
-          "columnsFrom": [
-            "repository_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.panel_person": {
       "name": "panel_person",
       "schema": "",
@@ -4315,6 +4180,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "answer_replies": {
+          "name": "answer_replies",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "answered_at": {
           "name": "answered_at",
           "type": "timestamp with time zone",
@@ -4988,12 +4859,6 @@
       "name": "repository",
       "schema": "",
       "columns": {
-        "overlay": {
-          "name": "overlay",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",

@@ -63,9 +63,33 @@ describe('the single staging service', () => {
     expect(unit).toMatch(/^KillMode=mixed$/m)
   })
 
-  it('keeps jobs disabled when explicitly switched off', async () => {
+  it('runs its worker even when its environment file switches jobs off', async () => {
     const loaded = await stagingConfig('off')
-    expect(loaded.jobs).toBeUndefined()
+    expect(loaded.jobs?.backend).toBeDefined()
+    expect(loaded.jobs?.worker.enabled).toBe(true)
+    expect(loaded.cron?.lock).toBeDefined()
+    expect(isWorkerOnly()).toBe(false)
+  })
+})
+
+describe('a staging worker instance', () => {
+  const unit = readFileSync('ops/systemd/aifactory-staging-worker@.service', 'utf8')
+  const defaults = parseEnv(
+    Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
+  )
+
+  it('reads only the staging checkout’s database and checks migrations before starting', () => {
+    expect(defaults.DATABASE_URL).toBe('')
+    expect(unit).toMatch(/^WorkingDirectory=@ROOT@$/m)
+    expect(unit).toMatch(/^EnvironmentFile=@ROOT@\/\.env\.local$/m)
+    expect(unit).toMatch(/^ExecStartPre=@NODE_BIN@\/pnpm run db:check$/m)
+    expect(unit).not.toMatch(/54329\/factory/)
+  })
+
+  it('drains its active run on restart', () => {
+    const minutes = unit.match(/^TimeoutStopSec=(\d+)min$/m)?.[1]
+    expect(Number(minutes) * 60_000).toBeGreaterThan(JOB_SHUTDOWN_WAIT_MS)
+    expect(unit).toMatch(/^KillMode=mixed$/m)
   })
 })
 

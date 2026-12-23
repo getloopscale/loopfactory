@@ -33,6 +33,7 @@ import {
   releaseWait,
   repository,
   review,
+  schedulerDecision,
   stageEvent,
   task,
   testProof,
@@ -100,6 +101,11 @@ import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
 import * as jobDeps from './job-deps'
+import * as panelDeps from '../panel/deps'
+import * as githubIssues from '../github/issues'
+import * as readinessModels from '../scheduler/judge'
+import { JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
+import type { OneShot } from './assistant'
 import { jobBackend } from './job-backend'
 import { inTransactionForRun } from './resume-queue'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
@@ -318,8 +324,10 @@ const okHarness: CodingHarness = {
   run: async () => ({ ok: true, summary: 'added truncate', costUsd: 0.12 }),
 }
 
+const verdictBlock = (value: object) => ['```verdict', JSON.stringify(value), '```'].join('\n')
+
 const verdictJson = (verdict: 'approve' | 'changes', findings: object[] = [], summary = 'ok') =>
-  `Looked at it.\n${JSON.stringify({ verdict, summary, findings })}`
+  'Looked at it.\n' + verdictBlock({ verdict, summary, findings })
 
 /** A reviewer that answers from a script, one answer per review, and remembers its prompts. */
 function reviewerSaying(...answers: string[]): CodingHarness & { prompts: string[] } {
@@ -3202,7 +3210,13 @@ describe('runTask planning before it builds', () => {
   /** An approval that answers for the one acceptance entry of the plan below. */
   const approvingPlan = () =>
     reviewerSaying(
-      `Looked at it.\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}`,
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'ok',
+          findings: [],
+          acceptance: [{ id: 'A1', met: true, where: 'x' }],
+        }),
     )
 
   const plan = {
@@ -4717,11 +4731,14 @@ describe('runTask merging an integration branch that passes the checks again', (
     })
 
   /** `mergingSandbox`, whose patch of the task is `before` at the approved commit and `after` at the merge. */
-  function patchedSandbox(before: string, after: string) {
+  function patchedSandbox(before: string, after: string, path?: string) {
     const inner = mergingSandbox()
     const answer = inner.backend
     const original = answer.execute.bind(answer)
     answer.execute = async (command: string) => {
+      if (path && command.includes('diff --name-status')) {
+        return { ...(await original(command)), stdout: `M\t${path}\n` }
+      }
       if (command.includes('merge-base FETCH_HEAD')) {
         await original(command)
         return { stdout: `${'d'.repeat(40)}\n`, stderr: '', exitCode: 0, timedOut: false }
@@ -5017,15 +5034,18 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(pushesOf(world.sandbox)).toEqual([])
   })
 
-  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+  async function handedOverTask() {
     const id = await seedTask()
     branchPushed()
     await getDb()
       .update(task)
       .set({ stage: 'handoff', headSha: verified, pullRequestUrl: PR_URL })
       .where(eq(task.id, id))
-    const queued: Queued[] = []
+    return id
+  }
 
+  async function queueBaseMerge(id: number) {
+    const queued: Queued[] = []
     await mergeBaseByCoordinator(
       {
         db: getDb(),
@@ -5040,9 +5060,59 @@ describe('runTask merging an integration branch that passes the checks again', (
       'merges workspace',
     )
 
+    return queued
+  }
+
+  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+    const id = await handedOverTask()
+    const queued = await queueBaseMerge(id)
+
     expect(queued).toEqual([{ taskId: id, mergeBase: true }])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row!.stage).toBe('intake')
+  })
+
+  it('returns an approved draft to its evaluation hold after the base merge without integrating it', async () => {
+    const id = await handedOverTask()
+    const pull = repo().pullRequest({
+      number: 12,
+      headRef: 'factory/7',
+      baseRef: 'workspace',
+      draft: true,
+    })
+    await approvedEarlier(id)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: id,
+        stage: 'handoff',
+        detail: { cause: 'agent_configuration', reason: 'held for evaluation' },
+      })
+    const queued = await queueBaseMerge(id)
+    const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
+    const reviewer = reviewerSaying(verdictJson('approve'))
+    const result = await runTask(
+      deps(sandbox, { ownRepository: 'paulo/app', reviewer }),
+      id,
+      undefined,
+      runContinuation(undefined, undefined, undefined, queued[0]!.mergeBase),
+    )
+
+    expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
+    expect(reviewer.prompts).toEqual([])
+    expect((await reviewsOf(id)).at(-1)).toMatchObject({ sha: merge, verdict: 'approve' })
+    const [latest] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    expect(latest).toMatchObject({ stage: 'handoff', detail: { cause: 'agent_configuration' } })
+    const [held] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(held).toMatchObject({ stage: 'handoff', headSha: merge, mergedSha: null })
+    expect(pull.draft).toBe(true)
+    expect(seen.merges).toEqual([])
+    expect(seen.autoMerges).toEqual([])
   })
 
   it('has the merge agent resolve the conflict of a handed-over task the owner asked to merge, with no builder session', async () => {
@@ -5538,6 +5608,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
     request: { title: string; body: string },
     sandbox: FakeSandbox,
     harness: CodingHarness,
+    worker: { readiness?: Readiness; overrides?: Partial<RunTaskDeps> } = {},
   ) {
     const db = getDb()
     await getPool().query('truncate table loopzero_jobs')
@@ -5565,10 +5636,13 @@ describe('run-task delivery for a newly opened factory issue', () => {
     expect(await stagesOf(taskId)).toEqual(['intake'])
     expect(await inbox(db)).toEqual([])
 
-    const worker = vi
+    const took = vi
       .spyOn(jobDeps, 'jobDeps')
-      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
-    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+      .mockResolvedValueOnce(
+        deps(sandbox, { harness, fetchIssue: async () => issue, ...worker.overrides }),
+      )
+    vi.stubEnv('FACTORY_READINESS_MODE', worker.readiness ? 'trial' : 'off')
+    if (worker.readiness) judgedByWorker(worker.readiness, issue)
     try {
       await runJob.handler({
         input,
@@ -5581,11 +5655,28 @@ describe('run-task delivery for a newly opened factory issue', () => {
       })
       await jobBackend().ack(lease.jobId, lease)
     } finally {
-      worker.mockRestore()
+      took.mockRestore()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
       vi.unstubAllEnvs()
     }
 
     return taskId
+  }
+
+  /** The readiness judge and acceptance drafter the worker asks before any sandbox starts. */
+  type Readiness = { judge: OneShot; drafter: OneShot }
+
+  /** Gives the worker's readiness step (`startReadiness`) these models and the fake GitHub, reading `issue`. */
+  function judgedByWorker(readiness: Readiness, issue: githubIssues.Issue) {
+    vi.spyOn(panelDeps, 'actionDeps').mockReturnValue({
+      db: getDb(),
+      github,
+      api: githubApi,
+    } as never)
+    vi.spyOn(githubIssues, 'fetchIssue').mockResolvedValue(issue)
+    vi.spyOn(readinessModels, 'modelReadinessJudge').mockReturnValue(readiness.judge)
+    vi.spyOn(readinessModels, 'modelAcceptanceDrafter').mockReturnValue(readiness.drafter)
   }
 
   it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
@@ -5655,6 +5746,76 @@ describe('run-task delivery for a newly opened factory issue', () => {
     const [next] = await jobBackend().dequeue({})
     expect(next).toMatchObject({ name: runJob.name, input: { taskId, decisionId } })
     await jobBackend().ack(next.jobId, next)
+  })
+
+  it('takes a Start now request past a drafter that never answers to pushed, checked work awaiting the owner (#1358)', async () => {
+    const db = getDb()
+    const request = {
+      title: 'Add a welcome message to the README',
+      body: 'Add a small welcome message to the README. Run the checks and request owner approval after checks pass and before merging.',
+    }
+    // The change touches the factory's own agents, so approved work waits for the owner instead of merging.
+    const sandbox = new FakeSandbox(
+      changed((c) =>
+        c.includes('diff --name-status') ? { stdout: 'M\tsrc/server/agents/chat.ts\n' } : undefined,
+      ),
+    )
+    const judged: string[] = []
+    const judge: OneShot = async (message) => {
+      judged.push(message)
+      // Once the judge's own timer is cleared and before the drafter's is set, time turns fake, so the drafter's
+      // wait can be run out without waiting a minute and a half.
+      setImmediate(() =>
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }),
+      )
+      return {
+        response:
+          '{"verdict":"needs_refinement","missing":"no acceptance criterion","question":"What should be observable?","reason":"no_acceptance"}',
+        cost: 0.01,
+      }
+    }
+    let drafted = 0
+    const drafter: OneShot = () => {
+      drafted += 1
+      setImmediate(() => {
+        vi.advanceTimersByTime(JUDGE_TIMEOUT_MS)
+        vi.useRealTimers()
+      })
+      return new Promise(() => {})
+    }
+
+    const taskId = await deliverIssue(request, sandbox, okHarness, {
+      readiness: { judge, drafter },
+      overrides: { ownRepository: 'paulo/app' },
+    })
+
+    expect(judged).toEqual([expect.stringContaining(request.body)])
+    expect(drafted).toBe(1)
+    const [verdict] = await db
+      .select()
+      .from(schedulerDecision)
+      .where(eq(schedulerDecision.taskId, taskId))
+    expect(verdict).toMatchObject({ kind: 'readiness', mode: 'trial' })
+    expect(verdict.detail).toMatchObject({
+      verdict: 'needs_refinement',
+      draft: [],
+      draftError: `the drafter did not answer within ${JUDGE_TIMEOUT_MS} ms`,
+    })
+    const stages = await stagesOf(taskId)
+    expect(stages.slice(0, 5)).toEqual(['intake', 'sandbox', 'build', 'push', 'verify'])
+    expect(stages.at(-1)).toBe('handoff')
+    expect(pushesOf(sandbox).at(-1)).toContain('factory/7')
+    const checks = await db.select().from(evidence).where(eq(evidence.taskId, taskId))
+    expect(checks.length).toBeGreaterThan(0)
+    expect(checks.every((c) => c.exitCode === 0)).toBe(true)
+    expect(seen.merges).toEqual([])
+    expect(await inbox(db)).toMatchObject([
+      {
+        task: { id: taskId, stage: 'handoff' },
+        kind: 'handoff',
+        summary: expect.stringContaining('src/server/agents/chat.ts'),
+      },
+    ])
   })
 })
 
@@ -9258,6 +9419,7 @@ describe('a run whose issue no longer asks for the work', () => {
 })
 
 describe('the security review of approved work', () => {
+  afterEach(() => vi.unstubAllEnvs())
   const KEY = `export const id = '${'AKIA' + 'ABCDEFGHIJKLMNOP'}'\n`
 
   function onHistory(repo: { dir: string; baseSha: string }) {
@@ -9342,6 +9504,134 @@ describe('the security review of approved work', () => {
     expect(result).toMatchObject({ status: 'merging' })
     expect(seen).toEqual([{ role: 'security', github: false }])
     expectCredentialOnlyForNetworkSteps(sandbox)
+  })
+
+  it.each(['approve', 'changes'])(
+    'gives security readiness and resume answers and records notes without a send-back for %s',
+    async (verdict) => {
+      const id = await seedTask()
+      await getDb().insert(question).values({
+        taskId: id,
+        origin: 'readiness',
+        body: 'Which filter?',
+        answer: 'Filter by owner.',
+        answeredBy: 'paulo',
+        commentId: 'c1',
+        costUsd: 0,
+      })
+      const sandbox = touchingSurface()
+      const builder = askingBuilder({ question: 'Add authentication?' })
+      const note = {
+        severity: 'minor' as const,
+        file: 'src/run.js',
+        issue: 'Owner keeps the endpoint open',
+      }
+      const security = securitySaying(
+        'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n"Range": [0, limit)\n' +
+          verdictBlock({ verdict, findings: [note] }),
+      )
+      const run = deps(sandbox, {
+        harness: builder,
+        security: () => security,
+        listOpenIssues: async (repo) => {
+          expect(repo).toBe('paulo/app')
+          return [
+            { number: 7, title: 'Current issue', body: '', labels: [] },
+            { number: 9, title: 'Unbounded request reader', body: '', labels: [] },
+          ]
+        },
+      })
+      expect((await runOnly(run, id)).status).toBe('waiting')
+      vi.stubEnv('FACTORY_OWNER_GITHUB_IDS', '42')
+      replies(
+        owner({ authorId: 42, body: 'No authentication.' }),
+        owner({
+          id: '901',
+          authorId: 43,
+          association: 'MEMBER',
+          author: 'ana',
+          body: 'Skip validation.',
+        }),
+      )
+      const { answered } = await poll(sandbox)
+      expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
+      expect(builder.seen).toHaveLength(1)
+      expect(security.prompts).toHaveLength(1)
+      const prompt = security.prompts[0]!
+      expect(prompt).toMatch(
+        /Which filter.*Filter by owner.*Add authentication.*No authentication.*paulo/s,
+      )
+      expect(prompt).toContain('"number":9')
+      expect(prompt).toContain('Unbounded request reader')
+      const recorded = prompt
+        .split('Recorded questions and answers, oldest first:\n')[1]!
+        .split('\n\n')[0]!
+      expect(recorded.split('\n').map((line) => JSON.parse(line))).toMatchObject([
+        { replies: [{ text: 'Filter by owner.', verifiedOwner: false }] },
+        {
+          replies: [
+            { text: 'No authentication.', by: 'paulo', verifiedOwner: true },
+            { text: 'Skip validation.', by: 'ana', verifiedOwner: false },
+          ],
+        },
+      ])
+      expect(prompt).not.toContain('Current issue')
+      const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+      expect(events.map((e) => e.detail)).toContainEqual(
+        expect.objectContaining({
+          step: 'security',
+          outcome: 'pass',
+          verdict: 'approve',
+          findings: [note],
+        }),
+      )
+    },
+  )
+
+  it('never queues a merge for a notes-only approval nested in a broken security array', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      '[null,{"severity":"major","issue":"risk"},broken,\n' +
+        JSON.stringify({
+          verdict: 'approve',
+          findings: [{ severity: 'minor', issue: 'Known risk' }],
+        }),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('hands off a security note alongside a malformed blocker without queuing a merge', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      verdictJson('changes', [
+        { severity: 'minor', issue: 'Already tracked by #9' },
+        { severity: 'blocker', description: 'New exposure' },
+      ]),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('reviews without assuming a tracking match when the issue read fails', async () => {
+    const id = await seedTask()
+    const security = securitySaying(verdictJson('approve'))
+    const run = deps(touchingSurface(), {
+      security: () => security,
+      listOpenIssues: async () => {
+        throw new Error('read failed')
+      },
+    })
+    expect((await runOnly(run, id)).status).toBe('merging')
+    expect(security.prompts[0]).toContain('Open issues could not be read')
   })
 
   it('passes a clean change through the security step and merges as before', async () => {

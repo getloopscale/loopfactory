@@ -147,11 +147,12 @@ export async function deferWhileTerminal(
 /** Queues the job again for a minute from now, with the same input: it waits as for the sandbox provider. */
 export async function holdJob(job: HeldJob, deps: HoldDeps): Promise<void> {
   const now = deps.now ?? new Date()
-  const slot = Math.floor(now.getTime() / (TERMINAL_WAIT_SECONDS * 1000))
+  // Unique to the moment: a key of the minute is the key of the delivery held a moment ago and taken again within
+  // that minute, and the queue would answer with that delivery's own row, which its acknowledgement deletes (#1356).
   await deps.enqueue({
     name: job.name,
     input: job.input,
-    idempotencyKey: `${job.name}-${job.taskId}-terminal-${slot}`,
+    idempotencyKey: `${job.name}-${job.taskId}-terminal-${now.getTime()}`,
     delaySeconds: TERMINAL_WAIT_SECONDS,
   })
   console.log(

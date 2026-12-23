@@ -109,6 +109,7 @@ describe('decideGroups', () => {
       scorer: 'efficiency',
       role: 'builder',
       verdictIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      mode: 'auto',
     })
     const [many] = decideGroups(failures(40), [], 'auto', NOW)
     expect(many).toMatchObject({ action: 'propose' })
@@ -220,6 +221,91 @@ describe('backfillPreview', () => {
       already: 0,
       adds: 0,
       remaining: 0,
+    })
+  })
+})
+
+describe('a scorer of a task (#1236)', () => {
+  const rework = SCORERS.find((s) => s.key === 'rework')!
+
+  it('judges only the pass that stands for a finished task, once per task', () => {
+    const passes = [
+      { runId: 1, role: 'builder' as const, finishedTask: true },
+      { runId: 2, role: 'builder' as const },
+      { runId: 3, role: 'reviewer' as const },
+      { runId: 4, role: 'builder' as const, finishedTask: true },
+    ]
+    expect(pairsToJudge(passes, [rework], new Set(), () => 100)).toEqual([
+      { runId: 1, role: 'builder', scorer: 'rework' },
+      { runId: 4, role: 'builder', scorer: 'rework' },
+    ])
+    expect(pairsToJudge(passes, [rework], new Set([pairKey(1, 'rework')]), () => 100)).toEqual([
+      { runId: 4, role: 'builder', scorer: 'rework' },
+    ])
+  })
+
+  it('takes a task whose first pass ran before the period, and gives that pass to no scorer of a pass', () => {
+    const passes = [
+      { runId: 9, role: 'builder' as const },
+      { runId: 1, role: 'builder' as const, finishedTask: true, taskOnly: true },
+    ]
+    expect(pairsToJudge(passes, [rework], new Set(), () => 100)).toEqual([
+      { runId: 1, role: 'builder', scorer: 'rework' },
+    ])
+    expect(pairsToJudge(passes, FIRST, new Set(), () => 100).map((p) => p.runId)).toEqual([9, 9, 9])
+    expect(backfillPreview(passes, new Set(), rework, 100)).toMatchObject({ adds: 1 })
+    const efficiency = SCORERS.find((s) => s.key === 'efficiency')!
+    expect(backfillPreview(passes, new Set(), efficiency, 100)).toMatchObject({ adds: 1 })
+  })
+
+  it('leaves the scorers of a pass as they were', () => {
+    const passes = [
+      { runId: 1, role: 'builder' as const, finishedTask: true },
+      { runId: 2, role: 'builder' as const },
+    ]
+    const efficiency = SCORERS.filter((s) => s.key === 'efficiency')
+    expect(pairsToJudge(passes, efficiency, new Set(), () => 100)).toHaveLength(2)
+  })
+
+  it('counts tasks, not passes, in a backfill preview', () => {
+    const passes = [
+      { runId: 1, role: 'builder' as const, finishedTask: true },
+      { runId: 2, role: 'builder' as const },
+      { runId: 3, role: 'builder' as const },
+      { runId: 4, role: 'builder' as const, finishedTask: true },
+    ]
+    expect(backfillPreview(passes, new Set([pairKey(4, 'rework')]), rework, 100)).toEqual({
+      already: 1,
+      adds: 1,
+      remaining: 0,
+    })
+  })
+
+  it('groups its failures by role, and records a proposal as in trial until it is calibrated (#1235)', () => {
+    const due: OpenFailure[] = Array.from({ length: FAILURES_DUE }, (_, i) => ({
+      id: i + 1,
+      scorer: 'rework',
+      role: 'builder',
+      at: ago(HOUR),
+    }))
+    expect(rework.calibrated).toBe(false)
+    expect(decideGroups(due, [], 'auto', NOW)).toEqual([
+      expect.objectContaining({
+        action: 'propose',
+        scorer: 'rework',
+        role: 'builder',
+        mode: 'trial',
+      }),
+    ])
+    const trialFact: GroupFacts[] = [
+      { scorer: 'rework', role: 'builder', openIssue: null, lastTrialAt: ago(HOUR) },
+    ]
+    expect(decideGroups(due, trialFact, 'auto', NOW)[0]).toMatchObject({
+      action: 'wait',
+      reason: 'trial_recorded',
+    })
+    expect(decideGroups(failures(FAILURES_DUE), [], 'auto', NOW)[0]).toMatchObject({
+      mode: 'auto',
     })
   })
 })

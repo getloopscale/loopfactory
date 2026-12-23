@@ -198,9 +198,16 @@ function sendBack(exception: TaskException, context: Context): Decision {
   }
 }
 
-/** Integrated work whose pull request still conflicts with its base: the factory merges the base first, with no agent. */
+/** Work held for evaluation always goes through the base merge, even on a second conflict. */
 function pullConflict(exception: TaskException, context: Context): Decision {
   const { evidence, conflictsWith } = exception
+  if (exception.heldForEvaluation && conflictsWith) {
+    return {
+      action: 'merge_base',
+      reason: `The pull request held for evaluation conflicts with ${conflictsWith} (${evidence}).`,
+      note: `Merge ${conflictsWith} into the work branch and keep the pull request on hold for evaluation.`,
+    }
+  }
   const what = `the pull request still conflicted after the automatic runs (${evidence})`
   if (conflictsWith === undefined) {
     return escalate(`${what}, but the integration branch of its repository is not known`)
@@ -454,6 +461,7 @@ export function decide(
       limit: 'family',
     }
   }
+  if (exception.ownerOnly) return escalate(exception.evidence)
   const byKind = BY_KIND[exception.kind]
   if (byKind) return byKind(exception, { recorded, now })
   return escalate(`the coordinator has no action for ${exception.kind} yet: ${exception.evidence}`)

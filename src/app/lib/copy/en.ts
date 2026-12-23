@@ -1678,6 +1678,11 @@ export const en = {
       request: (id: string, note: string) =>
         `Send task ${id} back to the agent with this note:\n${note}`,
     },
+    startIssue: {
+      title: 'Start an existing issue',
+      request: (repository: string, issueNumber: string) =>
+        `Add the factory label to ${repository}#${issueNumber} to start work?`,
+    },
     startJob: {
       title: 'Open an issue and start',
       request: (repository: string, title: string, body: string) =>
@@ -1777,6 +1782,7 @@ export const en = {
     changes: {
       retry_task: 'started a task over',
       request_changes: 'sent work back with a note',
+      start_issue: 'added the factory label',
       start_job: 'opened an issue and started',
       approve_task: 'approved a pull request',
       update_repository: "saved a repository's settings",
@@ -1901,6 +1907,7 @@ export const en = {
           'Starts a failed or handed-over task again from the beginning. Its branch and pull request are deleted first.',
         request_changes:
           'Sends a pull request back to the agent with a precise note about what to change.',
+        start_issue: 'Adds the factory label to an existing issue in an enabled repository.',
         start_job:
           'Opens an issue in an enabled repository and starts the factory on it. The text must stand alone and end with "Done when:" and a list of things that can be checked.',
         history_search:
@@ -2239,11 +2246,13 @@ export const en = {
       efficiency: 'Efficiency',
       task_compliance: 'Task compliance',
       verbosity: 'Verbosity',
+      rework: 'Rework',
     } as Record<string, string>,
     about: {
       efficiency: 'Did the agent reach its result without wasted work?',
       task_compliance: 'Did the agent do what the issue asks, all of it and nothing else?',
       verbosity: 'Is what the agent wrote for people as long as its content needs?',
+      rework: "Could the builder's first pass have avoided the rework its task went through?",
     } as Record<string, string>,
     assesses: {
       efficiency:
@@ -2252,6 +2261,8 @@ export const en = {
         'The judge compares the issue with what the transcript shows the agent changed and said at the end: a requested behaviour left out, a change nobody asked for, an end message that claims work the transcript does not show.',
       verbosity:
         "The judge reads the agent's own messages, above all the last one: restating the task, narrating every step, repeating a summary, a final message whose reader has to search for the result.",
+      rework:
+        'The judge reads a finished task, not one pass: its review rounds with their findings, its check reworks and send-backs. A finding raised again in a later round, or one the issue already asked for, is avoidable rework. A task approved in its first round passes without a judge.',
     } as Record<string, string>,
     labels: {
       efficient: 'Efficient',
@@ -2267,6 +2278,10 @@ export const en = {
       significantly_verbose: 'Significantly verbose',
       severely_verbose: 'Severely verbose',
       insufficient_evidence: 'Not enough evidence',
+      no_avoidable_rework: 'No avoidable rework',
+      minor_avoidable_rework: 'Minor avoidable rework',
+      significant_avoidable_rework: 'Significant avoidable rework',
+      severe_avoidable_rework: 'Severe avoidable rework',
     } as Record<string, string>,
     roles: {
       builder: 'Builder',

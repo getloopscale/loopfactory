@@ -48,6 +48,15 @@ describe('what an answer did besides writing', () => {
     })
   })
 
+  it('reports the factory label only after success and distinguishes rejection', () => {
+    const result = (state: string) => activityOf({ parts: [call('start_issue', state)] })
+    expect(result('output-available').did).toEqual(['adicionou a etiqueta factory'])
+    expect(result('output-denied').refused).toEqual(['adicionou a etiqueta factory'])
+    for (const state of ['approval-requested', 'output-error', 'output-denied']) {
+      expect(result(state).did).toEqual([])
+    }
+  })
+
   it('does not call a refused reading a refusal', () => {
     expect(activityOf({ parts: [call('list_tasks', 'output-denied')] })).toEqual({
       looked: [],
