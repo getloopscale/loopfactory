@@ -1,4 +1,4 @@
-import { SANDBOX_TEMPLATE_MISSING } from '../../../shared/panel'
+import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
 import { settingsOff, type DoctorTriedSentences } from '../../../shared/doctor-say'
 
 import type { Copy } from './en'
@@ -2535,6 +2535,7 @@ export const ptBR: Copy = {
       proposals: 'Propostas',
       rules: 'Como julga',
       settings: 'Ajustes',
+      calibration: 'Calibração',
       create: 'Novo avaliador',
     },
     filters: {
@@ -2631,7 +2632,58 @@ export const ptBR: Copy = {
           'Marque exatamente um rótulo como o de quando o juiz não consegue dizer.',
       } as Record<string, (passing: number) => string>,
     },
+    calibration: {
+      title: 'Calibração',
+      about:
+        'As falhas de um juiz só abrem uma issue depois que os vereditos dele concordam com os seus. Rotule passagens com os rótulos do próprio avaliador, sobretudo as que deram errado, e rode a calibração: o juiz lê as mesmas passagens e as respostas dele são comparadas com os seus rótulos.',
+      scorer: 'Avaliador',
+      status: 'Situação',
+      labelled: 'Rotuladas',
+      exact: 'Mesmo rótulo',
+      passFail: 'Mesma aprovação',
+      falsePass: 'Falsas aprovações',
+      lastRun: 'Última rodada',
+      statuses: {
+        never: 'Nunca calibrado',
+        stale: 'Não calibrado: o juiz mudou desde então',
+        insufficient: 'Não calibrado: dados insuficientes',
+        above_threshold: 'Não calibrado: falsas aprovações demais',
+        calibrated: 'Calibrado',
+      } as Record<string, string>,
+      rate: (part: number, whole: number, rate: string) => `${rate} (${part} de ${whole})`,
+      none: '–',
+      run: 'Rodar calibração',
+      running: 'Rodando',
+      queued: 'Na fila. O cron julga algumas passagens a cada dez minutos.',
+      runOf: (name: string) => `Rodar a calibração de ${name}`,
+      threshold: (max: string) =>
+        `Um juiz que aprova mais de ${max} das passagens que você reprovou não está calibrado.`,
+      candidatesTitle: 'Passagens para rotular',
+      candidatesAbout:
+        'Passagens concluídas dos últimos 30 dias e todas as que você rotulou. As que deram errado vêm primeiro.',
+      noCandidates: 'Nenhuma passagem para rotular ainda.',
+      signals: {
+        sent_back: 'devolvida',
+        error: 'terminou com erro',
+        review_rounds: 'muitas rodadas de revisão',
+        out_of_time: 'ficou sem tempo',
+      } satisfies Record<CalibrationSignal, string>,
+      passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
+        `${o.role} · ${o.repository}#${o.issue} · tentativa ${o.attempt}`,
+      labelOf: (scorer: string, run: number) => `Seu rótulo da passagem ${run} para ${scorer}`,
+      unlabelled: 'Sem rótulo',
+      labelledBy: (by: string, when: string) => `rotulada por ${by} ${when}`,
+      showEvidence: 'Mostrar o que o juiz lê',
+      hideEvidence: 'Ocultar',
+      loadingEvidence: 'Lendo',
+      issueNote: 'O juiz de aderência à tarefa também lê a issue da tarefa.',
+      openIssue: 'Abrir a issue',
+    },
     settings: {
+      falsePassTitle: 'Limite da calibração',
+      falsePassAbout:
+        'A maior parte das passagens que você reprovou que um juiz pode aprovar e ainda abrir issues em automático.',
+      falsePassLabel: 'Máximo de falsas aprovações, por cento',
       modeTitle: 'Modo',
       scorersTitle: 'Avaliadores',
       scorersAbout:

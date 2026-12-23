@@ -13,6 +13,8 @@ import {
   improvementProposal,
   ingress,
   scorerBackfill,
+  scorerCalibration,
+  scorerCalibrationResult,
   scorerVerdict,
   task,
 } from '../db/schema'
@@ -21,7 +23,9 @@ import { openScorerDraft } from '../panel/scorer-pull-request'
 
 import { scorePasses, type ScoringDeps } from './apply'
 import { confirmBackfill, previewBackfill } from './backfill'
+import { latestCalibrations, requestCalibration, saveLabel } from './calibration-store'
 import { BACKFILL_FIRST, FAILURES_DUE, JUDGE_WINDOW_MS, PER_PASS } from './decide'
+import { instructionsFingerprint } from './judge'
 import { SCORER_FILES } from './scorer-draft'
 import { SCORER_KEYS, type ScorerKey } from './scorers'
 import { modelOf, rateOf } from './settings'
@@ -34,7 +38,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   seq = 0
   await getPool().query(
-    'truncate table setting, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, stage_event, task, ingress restart identity cascade',
+    'truncate table setting, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, stage_event, task, ingress restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -155,6 +159,7 @@ describe('scorePasses', () => {
       invalid: 0,
       retry: 0,
       proposed: 0,
+      calibrated: 0,
     })
     expect(fake.asked).toEqual([])
     expect(await verdicts()).toEqual([])
@@ -184,6 +189,7 @@ describe('scorePasses', () => {
         failed: true,
         cause: 'No rule.',
         judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency'),
         proposalId: null,
       },
       { scorer: 'task_compliance', label: 'fully_compliant', failed: false },
@@ -295,8 +301,19 @@ describe('scorePasses', () => {
   })
 })
 
-/** Failed efficiency verdicts of the builder, as passes judged before. */
-async function failures(n: number, repository = FACTORY, at = new Date(NOW.getTime() - HOUR)) {
+/**
+ * Failed efficiency verdicts of the merger, as passes judged before, by the fake's judge as it is now unless
+ * `judge` names another model or other instructions.
+ */
+async function failures(
+  n: number,
+  repository = FACTORY,
+  at = new Date(NOW.getTime() - HOUR),
+  judge: { judgeModel: string; fingerprint: string | null } = {
+    judgeModel: 'judge-model',
+    fingerprint: instructionsFingerprint('efficiency'),
+  },
+) {
   const taskId = await aTask(100 + Math.floor(Math.random() * 1e6), repository)
   for (let i = 0; i < n; i++) {
     const runId = await aPass(taskId, { role: 'merger' })
@@ -314,7 +331,7 @@ async function failures(n: number, repository = FACTORY, at = new Date(NOW.getTi
         failed: true,
         reason: `looped ${i}`,
         cause: 'no stop rule',
-        judgeModel: 'm',
+        ...judge,
         createdAt: at,
       })
   }
@@ -323,7 +340,36 @@ async function failures(n: number, repository = FACTORY, at = new Date(NOW.getTi
 /** Nothing left to judge, so a pass only proposes. */
 const quiet = (fake: Fake): ScoringDeps => ({ ...fake.deps(), rate: () => 0 })
 
+/**
+ * A completed calibration of a scorer for the fake's judge (#1235): a person failed one pass and the judge failed it
+ * too, unless `judgeLabel` says otherwise.
+ */
+async function calibrate(scorer: ScorerKey, judgeLabel = 'severely_wasteful') {
+  const [run] = await getDb()
+    .insert(scorerCalibration)
+    .values({
+      scorer,
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint(scorer),
+      requestedBy: 'owner',
+      doneAt: NOW,
+    })
+    .returning({ id: scorerCalibration.id })
+  const passId = await aPass(await aTask(9_999), { role: 'merger' })
+  await getDb().insert(scorerCalibrationResult).values({
+    calibrationId: run!.id,
+    runId: passId,
+    role: 'merger',
+    humanLabel: 'severely_wasteful',
+    outcome: 'judged',
+    judgeLabel,
+    judgedAt: NOW,
+  })
+}
+
 describe('scorePasses, proposing', () => {
+  beforeEach(() => calibrate('efficiency'))
+
   it('proposes nothing for fewer failures than are due', async () => {
     await failures(FAILURES_DUE - 1)
     const fake = new Fake()
@@ -408,6 +454,204 @@ describe('scorePasses, proposing', () => {
     await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - 31 * 24 * HOUR))
     const fake = new Fake()
     expect(await scorePasses(quiet(fake), 'auto')).toMatchObject({ proposed: 0 })
+  })
+})
+
+describe('scorePasses, a judge that is not calibrated (#1235)', () => {
+  it('in auto records what it would file, files nothing and leaves the verdicts uncovered', async () => {
+    await failures(FAILURES_DUE)
+    const fake = new Fake()
+    expect(await scorePasses(quiet(fake), 'auto')).toMatchObject({ proposed: 1 })
+    expect(fake.opened).toEqual([])
+    const [proposal] = await proposals()
+    expect(proposal).toMatchObject({ mode: 'trial', outcome: 'proposed', issueNumber: null })
+    expect(proposal!.reason).toMatch(/^not failed by a calibrated judge, would file: /)
+    expect((await verdicts()).every((v) => v.proposalId === null)).toBe(true)
+  })
+
+  it('files nothing for a judge whose last run passed more failed passes than the threshold allows', async () => {
+    await calibrate('efficiency', 'efficient')
+    await failures(FAILURES_DUE)
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'auto')
+    expect(fake.opened).toEqual([])
+    // The owner may allow every false pass, and the issue is filed.
+    await getDb().delete(improvementProposal)
+    await scorePasses({ ...quiet(fake), falsePassMax: 1 }, 'auto')
+    expect(fake.opened).toHaveLength(1)
+  })
+
+  it('files nothing for a judge that could not tell, even at a threshold of zero', async () => {
+    // The person failed the pass, and the judge abstained: no false pass, and no judgement either.
+    await calibrate('efficiency', 'insufficient_evidence')
+    await failures(FAILURES_DUE)
+    const fake = new Fake()
+    await scorePasses({ ...quiet(fake), falsePassMax: 0 }, 'auto')
+    expect(fake.opened).toEqual([])
+    expect((await proposals())[0]).toMatchObject({ mode: 'trial' })
+  })
+
+  it('files nothing for failures of an earlier judge, once the judge it has now is calibrated', async () => {
+    // An uncalibrated model failed these, then the owner moved to another model and calibrated that one.
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'old-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+    })
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'judge-model',
+      fingerprint: 'earlier-instructions',
+    })
+    await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
+      judgeModel: 'judge-model',
+      fingerprint: null,
+    })
+    await calibrate('efficiency')
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'auto')
+    expect(fake.opened).toEqual([])
+    // A failure of the calibrated judge files, and lists only failures of that judge.
+    await failures(FAILURES_DUE)
+    await scorePasses(quiet(fake), 'auto')
+    expect(fake.opened).toHaveLength(1)
+    const filed = (await proposals()).find((p) => p.mode === 'auto')!
+    const listed = (await verdicts()).filter((v) => filed.verdictIds.includes(v.id))
+    expect(listed).toHaveLength(FAILURES_DUE)
+    expect(
+      listed.every(
+        (v) =>
+          v.judgeModel === 'judge-model' && v.fingerprint === instructionsFingerprint('efficiency'),
+      ),
+    ).toBe(true)
+  })
+
+  it('files nothing once the judge changed model since its calibration', async () => {
+    await calibrate('efficiency')
+    await failures(FAILURES_DUE)
+    const fake = new Fake()
+    await scorePasses({ ...quiet(fake), modelOf: () => 'another-model' }, 'auto')
+    expect(fake.opened).toEqual([])
+  })
+})
+
+describe('scorePasses, calibration runs (#1235)', () => {
+  /** Two passes a person labelled: one failed, one passed. */
+  async function labelled() {
+    const taskId = await aTask(1)
+    const bad = await aPass(taskId)
+    const good = await aPass(taskId)
+    await saveLabel(getDb(), {
+      runId: bad,
+      scorer: 'efficiency',
+      label: 'severely_wasteful',
+      by: 'owner',
+    })
+    await saveLabel(getDb(), { runId: good, scorer: 'efficiency', label: 'efficient', by: 'owner' })
+    return { bad, good }
+  }
+  const results = () =>
+    getDb().select().from(scorerCalibrationResult).orderBy(scorerCalibrationResult.id)
+  const runs = () => getDb().select().from(scorerCalibration).orderBy(scorerCalibration.id)
+
+  it('judges the labelled set with the production judge and reports the false passes', async () => {
+    await labelled()
+    await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+      by: 'owner',
+    })
+    const fake = new Fake()
+    expect(await scorePasses(quiet(fake), 'trial')).toMatchObject({ calibrated: 2, judged: 0 })
+    expect(fake.asked.map((a) => a.scorer)).toEqual(['efficiency', 'efficiency'])
+    expect(fake.asked[0]!.message).toContain('[1] message: starting')
+    expect(await results()).toMatchObject([
+      { humanLabel: 'severely_wasteful', outcome: 'judged', judgeLabel: 'efficient' },
+      { humanLabel: 'efficient', outcome: 'judged', judgeLabel: 'efficient' },
+    ])
+    // Calibration answers are not production verdicts.
+    expect(await verdicts()).toEqual([])
+    const [run] = await runs()
+    expect(run!.doneAt).toEqual(NOW)
+    const latest = (await latestCalibrations(getDb())).get('efficiency')!
+    expect(latest.agreement).toMatchObject({ humanFailed: 1, falsePasses: 1, falsePassRate: 1 })
+    // Nothing is asked again.
+    await scorePasses(quiet(fake), 'trial')
+    expect(fake.asked).toHaveLength(2)
+  })
+
+  it('records an answer that does not read as an error, and leaves an entry whose judge threw for later', async () => {
+    await labelled()
+    await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+      by: 'owner',
+    })
+    const fake = new Fake()
+    let calls = 0
+    const deps: ScoringDeps = {
+      ...quiet(fake),
+      judge: () => async () => {
+        calls++
+        if (calls === 1) return { response: 'no json', cost: 0.01 }
+        throw new Error('provider down')
+      },
+    }
+    await scorePasses(deps, 'trial')
+    expect(await results()).toMatchObject([{ outcome: 'error' }, { outcome: null }])
+    expect((await runs())[0]!.doneAt).toBeNull()
+    await scorePasses(quiet(fake), 'trial')
+    expect((await runs())[0]!.doneAt).toEqual(NOW)
+  })
+
+  it('judges the set again once the model of the judge changed', async () => {
+    await labelled()
+    await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+      by: 'owner',
+    })
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'trial')
+    const moved = { ...quiet(fake), modelOf: () => 'another-model' }
+    await scorePasses(moved, 'trial')
+    expect((await runs()).map((r) => [r.judgeModel, r.requestedBy])).toEqual([
+      ['judge-model', 'owner'],
+      ['another-model', 'stale'],
+    ])
+    await scorePasses(moved, 'trial')
+    expect((await runs())[1]!.doneAt).toEqual(NOW)
+    expect(fake.asked).toHaveLength(4)
+  })
+
+  it('closes a waiting run whose judge changed before it was judged', async () => {
+    await labelled()
+    await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'old-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+      by: 'owner',
+    })
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'trial')
+    const all = await runs()
+    expect(all[0]!.doneAt).toEqual(NOW)
+    expect(all[1]).toMatchObject({ judgeModel: 'judge-model', requestedBy: 'stale', doneAt: null })
+    expect(fake.asked).toEqual([])
+  })
+
+  it('judges nothing while the mode is off', async () => {
+    await labelled()
+    await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency'),
+      by: 'owner',
+    })
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'off')
+    expect(fake.asked).toEqual([])
   })
 })
 
