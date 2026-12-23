@@ -184,7 +184,7 @@ describe('settling a round', () => {
     const { sha } = await roundRow(id)
     const launches: string[] = []
     const source = {
-      releases: async () => [{ tag, publishedAt: new Date() }],
+      tags: async () => [tag],
       commitOf: async () => sha,
       contains: async () => true,
     }

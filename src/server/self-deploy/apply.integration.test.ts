@@ -49,8 +49,7 @@ beforeEach(async () => {
 })
 
 const source: DeploySource = {
-  releases: async () =>
-    published.map((r) => ({ tag: r.tag, publishedAt: new Date(r.at) })).reverse(),
+  tags: async () => published.map((r) => r.tag),
   commitOf: async (_repository, tag) => {
     const found = published.find((r) => r.tag === tag)
     if (!found) throw new Error(`no tag ${tag}`)
@@ -209,7 +208,7 @@ describe('selfDeployPass (#1188)', () => {
       if (gated.length === 1) {
         published.push(
           ...['d', 'e', 'f'].map((letter, i) => ({
-            tag: 'v' + (i + 2),
+            tag: `v0.3${i + 2}.0`,
             at: `2026-12-22T1${i}:00:00Z`,
             sha: letter.repeat(40),
           })),
@@ -219,20 +218,20 @@ describe('selfDeployPass (#1188)', () => {
         history['f'.repeat(40) + '>' + SERVED] = true
         expect((await pass('auto', d)).action).toBe('none')
       }
-      return { ok: tag !== 'v4', reason: tag }
+      return { ok: tag !== 'v0.34.0', reason: tag }
     }
     for (let n = 0; n < 4; n++) await pass('trial', d)
-    // Oldest first, one at a time, and never v3, whose history diverged from production.
-    expect(gated).toEqual(['v0.31.0', 'v2', 'v4'])
+    // Oldest first, one at a time, and never v0.33.0, whose history diverged from production.
+    expect(gated).toEqual(['v0.31.0', 'v0.32.0', 'v0.34.0'])
     await Promise.all([pass('auto', d), pass('auto', d)])
     expect(d.launch).toHaveBeenCalledOnce()
-    expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ tag: 'v2' }))
+    expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ tag: 'v0.32.0' }))
     expect((await rows()).filter((r) => r.outcome === 'gate_step')).toHaveLength(3)
   })
 
   it('chooses the newest passing descendant over a newer release whose gate is pending', async () => {
     await pass('trial')
-    published.push({ tag: 'v2', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: OLDER })
     history[OLDER + '>' + SERVED] = true
     const d = deps()
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
@@ -247,7 +246,7 @@ describe('selfDeployPass (#1188)', () => {
   }
   it.each(
     (['failure', 'rate limit'] as const).flatMap((refusal) => [
-      ['the release listing', 'list the releases', refusal],
+      ['the tag listing', 'list the version tags', refusal],
       ['the commit of a tag', 'read the commit of v0.31.0', refusal],
       ['a comparison', 'compare v0.31.0 with the served commit', refusal],
     ]),
@@ -255,9 +254,9 @@ describe('selfDeployPass (#1188)', () => {
     await pass('trial')
     const refuse = refusals[refusal]
     const broken: DeploySource = {
-      releases: async () => {
-        if (said === 'list the releases') throw refuse()
-        return source.releases(REPO)
+      tags: async () => {
+        if (said === 'list the version tags') throw refuse()
+        return source.tags(REPO)
       },
       commitOf: async (repository, tag) => {
         if (said.startsWith('read the commit')) throw refuse()
@@ -297,31 +296,6 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).toHaveBeenCalledOnce()
   })
 
-  it('counts a release the listing repeats once, so a repeat never pushes a release out of the window', async () => {
-    await pass('trial')
-    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: OLDER })
-    history[OLDER + '>' + SERVED] = false
-    history[SERVED + '>' + OLDER] = false
-    // A page boundary that moved between two requests lists the same release again and again.
-    const repeating: DeploySource = {
-      ...source,
-      releases: async () => [
-        ...Array.from({ length: SELF_DEPLOY_WINDOW }, () => ({
-          tag: 'v0.32.0',
-          publishedAt: new Date('2026-12-22T10:00:00Z'),
-        })),
-        ...(await source.releases(REPO)),
-      ],
-    }
-    const d = deps()
-    const env = { mode: 'auto' as const, served: SERVED, stateDir: STATE }
-    expect(await selfDeployPass(getDb(), repeating, REPO, env, d)).toMatchObject({
-      action: 'deploy',
-      tag: 'v0.31.0',
-    })
-    expect(d.launch).toHaveBeenCalledOnce()
-  })
-
   it('changes nothing while production does not say which commit it serves', async () => {
     const d = deps()
     const env = { mode: 'auto' as const, served: null, stateDir: STATE }
@@ -354,7 +328,7 @@ describe('selfDeployPass (#1188)', () => {
     published = Array.from({ length: SELF_DEPLOY_WINDOW + 1 }, (_, i) => {
       const sha = (i + 1).toString(16).padStart(40, '0')
       history[sha + '>' + SERVED] = true
-      return { tag: `v1.${i}`, at: `2026-12-22T${String(i).padStart(2, '0')}:00:00Z`, sha }
+      return { tag: `v1.${i}.0`, at: `2026-12-22T${String(i).padStart(2, '0')}:00:00Z`, sha }
     })
     const d = deps()
     const gate = vi.fn(async (_release: { tag: string }) => ({ ok: false, reason: 'failed' }))
@@ -362,17 +336,20 @@ describe('selfDeployPass (#1188)', () => {
     for (let n = 0; n < SELF_DEPLOY_WINDOW + 2; n++) await pass('auto', d)
     const tags = gate.mock.calls.map(([release]) => release.tag)
     expect(tags).toEqual(published.slice(1).map((r) => r.tag))
-    expect(tags).not.toContain('v1.0')
+    expect(tags).not.toContain('v1.0.0')
     expect(d.launch).not.toHaveBeenCalled()
   })
   it('never gates older history, a pre-release or the served tag', async () => {
     published.unshift(
-      { tag: 'old', at: '2026-12-20T01:00:00Z', sha: OLDER },
-      { tag: 'base', at: '2026-12-21T02:00:00Z', sha: SERVED },
+      { tag: 'v0.29.0', at: '2026-12-20T01:00:00Z', sha: OLDER },
+      { tag: 'v0.30.0', at: '2026-12-21T02:00:00Z', sha: SERVED },
     )
     history[OLDER + '>' + SERVED] = false
     history[SERVED + '>' + OLDER] = true
-    published.push({ tag: 'pre/build', at: '2026-12-23T00:00:00Z', sha: OLDER })
+    published.push(
+      { tag: 'pre/build', at: '2026-12-23T00:00:00Z', sha: OLDER },
+      { tag: 'v1.0.0-rc.1', at: '2026-12-23T01:00:00Z', sha: OLDER },
+    )
     const d = deps()
     await pass('trial', d)
     await pass('trial', d)

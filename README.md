@@ -108,9 +108,10 @@ as set.
 
 ### Automatic production deployment
 
-The production server checks the newest ten published releases every minute. It gates them oldest
-first and deploys the newest one whose gate passed on the commit its tag points at now and that
-contains the current build. A pass that cannot read the releases, a tag or a comparison does nothing
+The production server checks the newest ten version tags (`vMAJOR.MINOR.PATCH`, by version) every
+minute. It gates them oldest first and deploys the newest one whose gate passed on the commit its tag
+points at now and that contains the current build. A pass that cannot read the tags, a commit or a
+comparison (a refusal for the rate limit included) does nothing
 and says why on Health; the next pass reads again. A gate has 15 minutes
 including installation and build. The long release check keeps its own staging instance and files
 reproduced findings independently.

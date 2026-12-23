@@ -3,7 +3,6 @@ import { desc, eq, inArray } from 'drizzle-orm'
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
 import type { GithubApi } from '../github/pulls'
-import type { ReleaseSource } from '../release-check/facts'
 
 import {
   deployable,
@@ -17,34 +16,44 @@ import {
 
 /** Reads what `decide.ts` decides over, and decides nothing. Nothing it reads comes from an earlier pass's progress. */
 
-/** A pre-release tag of the factory (`pre/...`) is never a release, even when published as one. */
-const PRE_RELEASE_TAG = /^pre\//
+/** A release of the factory: a plain `vMAJOR.MINOR.PATCH` tag, never `pre/...` or a suffixed version. */
+const VERSION_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
-export type DeploySource = ReleaseSource & {
+/**
+ * The newest `SELF_DEPLOY_WINDOW` releases among `tags`, highest version first. The factory creates its version
+ * tags itself, in increasing version, so version order is publication order.
+ */
+export function versionWindow(tags: string[]): string[] {
+  const parsed = tags.flatMap((tag) => {
+    const m = VERSION_TAG.exec(tag)
+    return m ? [{ tag, version: [Number(m[1]), Number(m[2]), Number(m[3])] }] : []
+  })
+  parsed.sort(
+    (a, b) =>
+      b.version[0] - a.version[0] || b.version[1] - a.version[1] || b.version[2] - a.version[2],
+  )
+  return [...new Set(parsed.map((r) => r.tag))].slice(0, SELF_DEPLOY_WINDOW)
+}
+
+export type DeploySource = {
+  /** Every version tag of the repository (`refs/tags/v*`), in one read. */
+  tags(repository: string): Promise<string[]>
+  /** The commit a tag points at, an annotated tag peeled. */
+  commitOf(repository: string, tag: string): Promise<string>
   /** Whether `ancestor` is in the history of `descendant`. */
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
 /**
- * The source the cron reads: every page of GitHub's releases (drafts and pre-releases dropped), to the end of the
- * listing. A page that cannot be read fails the listing, never a shorter one.
+ * The source the cron reads: the version tags of the repository from the git matching-refs API, which answers
+ * every match at once. No release object is read: the factory publishes its release with the tag.
  */
 export function githubDeploySource(
-  api: Pick<GithubApi, 'releasePage' | 'commitOf' | 'contains'>,
+  api: Pick<GithubApi, 'versionTags' | 'commitOf' | 'contains'>,
   token: (repository: string) => Promise<string>,
 ): DeploySource {
   return {
-    async releases(repository) {
-      const access = await token(repository)
-      const releases: { tag: string; publishedAt: Date }[] = []
-      // GitHub lists releases by creation, not publication, and drafts and pre-releases crowd its pages: the
-      // whole listing is read, and the window is cut from it by publication time (`deployFacts`).
-      for (let page = 1; ; page++) {
-        const batch = await api.releasePage(repository, access, page)
-        releases.push(...batch.releases)
-        if (!batch.more) return releases
-      }
-    },
+    tags: async (repository) => api.versionTags(repository, await token(repository)),
     commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
     contains: async (repository, descendant, ancestor) =>
       api.contains(repository, await token(repository), descendant, ancestor),
@@ -98,22 +107,15 @@ export async function deployFacts(
   const { served } = env
   if (!served) return { ...facts, unread: 'production does not say which commit it serves' }
   try {
-    const published = (await read('list the releases', () => source.releases(repository)))
-      .filter((r) => !PRE_RELEASE_TAG.test(r.tag))
-      .sort(
-        (a, b) =>
-          b.publishedAt.getTime() - a.publishedAt.getTime() ||
-          b.tag.localeCompare(a.tag, 'en', { numeric: true }),
-      )
-      // A page boundary that moves between two requests lists a release twice: it counts once.
-      .filter((r, i, all) => all.findIndex((other) => other.tag === r.tag) === i)
-      .slice(0, SELF_DEPLOY_WINDOW)
+    const published = versionWindow(
+      await read('list the version tags', () => source.tags(repository)),
+    )
     facts.listed = published.length > 0
     const window: { tag: string; commit: string }[] = []
-    for (const { tag } of published) {
+    for (const tag of published) {
       const commit = await read(`read the commit of ${tag}`, () => source.commitOf(repository, tag))
-      // A release on the served commit is no candidate, and publication order says nothing of ancestry: the
-      // older ones are still read, and the comparisons decide.
+      // A release on the served commit is no candidate, and version order says nothing of ancestry: the older
+      // ones are still read, and the comparisons decide.
       if (commit !== served) window.push({ tag, commit })
     }
     if (!window.length) return facts

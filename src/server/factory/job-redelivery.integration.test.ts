@@ -103,7 +103,7 @@ describe('a run-task delivered a second time', () => {
     const decision = await selfDeployPass(
       getDb(),
       {
-        releases: async () => [{ tag: 'v1', publishedAt: new Date() }],
+        tags: async () => ['v1.0.0'],
         commitOf: async () => commit,
         contains: async () => true,
       },

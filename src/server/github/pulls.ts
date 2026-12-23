@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import type { FetchLike } from './app'
 import { gated } from './rate-limit'
 import { retryRead } from './retry-read'
@@ -83,21 +82,6 @@ export type BranchAhead = { sha: string; aheadBy: number; committedAt: Date }
 
 /** A full release a repository published, as its own release workflow names it. */
 export type PublishedRelease = { tag: string; url: string; publishedAt: Date }
-
-const releaseEntry = z.object({
-  tag_name: z.string().min(1),
-  html_url: z.string(),
-  prerelease: z.boolean(),
-  draft: z.boolean(),
-  published_at: z.iso.datetime({ offset: true }).nullable(),
-})
-type ReleaseEntry = z.infer<typeof releaseEntry>
-
-function publications(entries: ReleaseEntry[]) {
-  return entries
-    .filter((r) => !r.prerelease && !r.draft && r.published_at !== null)
-    .map((r) => ({ tag: r.tag_name, url: r.html_url, publishedAt: new Date(r.published_at!) }))
-}
 
 /** A workflow run a pushed tag started. */
 export type TagWorkflowRun = {
@@ -338,12 +322,6 @@ export type GithubApi = {
   ): Promise<string[] | undefined>
   /** The full releases (no pre-releases, no drafts) published at or after `since`, newest first. */
   releasesSince(repo: string, token: string, since: Date): Promise<PublishedRelease[]>
-  /** One page, including whether GitHub has more entries before filtering. */
-  releasePage(
-    repo: string,
-    token: string,
-    page: number,
-  ): Promise<{ releases: PublishedRelease[]; more: boolean }>
   /** The workflow runs the push of the tag `tag` started, as GitHub lists them (the latest attempt of each). */
   workflowRunsOnTag(repo: string, token: string, tag: string): Promise<TagWorkflowRun[]>
   /** Whether `ancestor` is in the history of `descendant`. */
@@ -969,23 +947,17 @@ export function createGithubApi(
     },
 
     async releasesSince(repo, token, since) {
-      const releases = await listPages<ReleaseEntry>(
-        repo,
-        token,
-        '/releases',
-        `listing the releases of ${repo}`,
-      )
-      return publications(releases).filter((r) => r.publishedAt >= since)
-    },
-
-    async releasePage(repo, token, page) {
-      const response = await ensure(
-        await call(repo, token, paged('/releases', page)),
-        `listing the releases of ${repo}`,
-        [200],
-      )
-      const entries = releaseEntry.array().parse(await response.json())
-      return { releases: publications(entries), more: entries.length === 100 }
+      const releases = await listPages<{
+        tag_name: string
+        html_url: string
+        prerelease: boolean
+        draft: boolean
+        published_at: string | null
+      }>(repo, token, '/releases', `listing the releases of ${repo}`)
+      return releases
+        .filter((r) => !r.prerelease && !r.draft && r.published_at !== null)
+        .map((r) => ({ tag: r.tag_name, url: r.html_url, publishedAt: new Date(r.published_at!) }))
+        .filter((r) => r.publishedAt.getTime() >= since.getTime())
     },
 
     async workflowRunsOnTag(repo, token, tag) {
