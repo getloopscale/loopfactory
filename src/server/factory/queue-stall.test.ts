@@ -74,6 +74,18 @@ describe('a repository whose queued runs nobody starts', () => {
     )
   })
 
+  it('does not name a pause of the sandbox provider that has ended', () => {
+    const providerPause = {
+      until: minutesAgo(60).toISOString(),
+      since: minutesAgo(80).toISOString(),
+      reason: '403: team is blocked: credit_exhausted',
+    }
+
+    const [found] = stalledQueues([queue()], around({ providerPause }), NOW, STALL_MS)
+
+    expect(found.detail).toContain('the runners are busy with the runs of other repositories')
+  })
+
   it('says no worker takes them when no run started anywhere', () => {
     const [found] = stalledQueues(
       [queue()],
@@ -162,6 +174,20 @@ describe('due runs no worker takes (#1253)', () => {
 
   it('is not one while the coordinator or a stopped line holds a run', () => {
     expect(quiet({ waiting: 2, held: 1 })).toEqual([])
+  })
+
+  it('is one when the pause of the sandbox provider has ended, since nothing holds the runs then', () => {
+    const providerPause = {
+      until: minutesAgo(20).toISOString(),
+      since: minutesAgo(30).toISOString(),
+      reason: '403: credit_exhausted',
+    }
+    const [found] = quiet({}, { providerPause })
+
+    expect(found.detail).toContain(
+      `no run started in any repository for 15 minutes: ${CHECK_WORKERS}`,
+    )
+    expect(found.detail).not.toContain('sandbox provider refused')
   })
 
   it('is not one while the sandbox provider is paused', () => {

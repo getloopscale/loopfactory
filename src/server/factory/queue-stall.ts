@@ -1,7 +1,7 @@
 // Which repositories have queued runs that nobody starts, and why when it is known. Pure: `supervise.ts`
 // reads the facts and records the findings.
 import { issueRef } from './item-ref'
-import type { ProviderPause } from './provider-pause'
+import { admit, type ProviderPause } from './provider-pause'
 
 /** The runs of one repository waiting to start: due, or held with no end ('infinity'). */
 export type QueueFacts = {
@@ -39,6 +39,13 @@ export type StalledQueue = {
 const minutes = (ms: number) => Math.round(ms / 60_000)
 
 /**
+ * Whether the pause of the sandbox provider still holds runs back. The stored pause outlives its end until a sandbox
+ * starts, so an ended one holds nothing.
+ */
+const paused = (around: QueueSurroundings, now: Date) =>
+  admit(around.providerPause, now).kind === 'wait'
+
+/**
  * The end of a finding's detail when no run started in any repository: what tells the inbox that the owner should
  * look at the workers (`inboxQueueAlerts`).
  */
@@ -53,7 +60,7 @@ function causeOf(q: QueueFacts, around: QueueSurroundings, now: Date, quietMs: n
   if (q.held > 0) {
     return 'the coordinator holds them until the fix of a failing test integrates, fails or goes to a person (prioritise)'
   }
-  if (around.providerPause) {
+  if (around.providerPause && paused(around, now)) {
     return `the sandbox provider refused for credit or spending (${around.providerPause.reason}); runs start again once it accepts`
   }
   const anywhere = around.lastStartedAnywhere
@@ -70,7 +77,7 @@ function idleWorkers(q: QueueFacts, around: QueueSurroundings, now: Date, idleMs
   return (
     q.waiting > 0 &&
     q.held === 0 &&
-    !around.providerPause &&
+    !paused(around, now) &&
     q.waitingSince.getTime() <= since &&
     (!around.lastStartedAnywhere || around.lastStartedAnywhere.getTime() <= since)
   )
