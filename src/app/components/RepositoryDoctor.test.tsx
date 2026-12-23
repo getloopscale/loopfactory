@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  branchesItem,
   labelItem,
   readOf,
   recipeItem,
@@ -66,6 +67,51 @@ afterEach(cleanup)
 const mount = (ui = <RepositoryDoctor repo={repo} />) => render(<CopyProvider>{ui}</CopyProvider>)
 
 describe('the repository doctor', () => {
+  const facts = { names: ['staging', 'develop', 'stable'], release: 'stable' }
+
+  it.each([
+    ['en', 'Branches verified on GitHub'],
+    ['pt-BR', 'Branches verificadas no GitHub'],
+  ])('shows verified branch names in %s even when all items pass', async (language, message) => {
+    window.localStorage.setItem(LANGUAGE_KEY, language)
+    api.get.mockResolvedValue({
+      ...allOk,
+      items: [branchesItem(repo.fullName, readOf({ ...facts, missing: [] }))],
+    })
+    mount()
+    expect(await screen.findByText(`${message}: staging, develop, stable.`)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Fix it/ })).toBeNull()
+  })
+
+  it('keeps branch verification visible alongside unrelated findings', async () => {
+    api.get.mockResolvedValue({
+      ...blocked,
+      items: [blocked.items[0], branchesItem(repo.fullName, readOf({ ...facts, missing: [] }))],
+    })
+    mount()
+    expect(await screen.findByText(/Branches verified on GitHub/)).toBeTruthy()
+    expect(screen.getByText('The factory label is missing')).toBeTruthy()
+  })
+
+  it('does not confirm a legacy two-branch report or a missing release branch', async () => {
+    api.get
+      .mockResolvedValueOnce({
+        ...allOk,
+        items: [{ ...allOk.items[0], say: { code: 'ok_branches', values: {} } }],
+      })
+      .mockResolvedValueOnce({
+        ...blocked,
+        items: [branchesItem(repo.fullName, readOf({ ...facts, missing: ['stable'] }))],
+      })
+    mount()
+    await screen.findByText(/This repository is ready/)
+    expect(screen.queryByText(/Branches verified on GitHub/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await screen.findByText(/Restore the release branch stable/)
+    expect(screen.queryByText(/Branches verified on GitHub/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Fix it' })).toBeNull()
+  })
+
   it('shows the cause, the repair and the link of a blocked item', async () => {
     api.get.mockResolvedValue(blocked)
     mount()

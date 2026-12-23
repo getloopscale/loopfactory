@@ -929,7 +929,10 @@ export const ptBR: Copy = {
       },
       branches_missing: {
         cause: (v) => `${v.repo} não tem a branch ${v.missing}.`,
-        repair: () => 'A fábrica consegue criar o que falta a partir da branch de release.',
+        repair: (v) =>
+          v.release
+            ? `Restaure a branch de release ${v.release} no GitHub ou escolha uma branch de release existente nas configurações.`
+            : 'A fábrica consegue criar o que falta a partir da branch de release.',
       },
       label_missing: {
         cause: (v) =>
@@ -1058,7 +1061,10 @@ export const ptBR: Copy = {
         repair: () => '',
       },
       ok_branches: {
-        cause: () => 'As branches de integração e de pré-release existem.',
+        cause: (v) =>
+          v.names
+            ? `Branches verificadas no GitHub: ${v.names}.`
+            : 'As branches de integração e de pré-release existem.',
         repair: () => '',
       },
       ok_label: { cause: () => 'O label "factory" existe.', repair: () => '' },

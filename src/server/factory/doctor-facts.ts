@@ -200,12 +200,21 @@ async function readSandbox(
   }
 }
 
-async function missingBranches({ api, name, token, integration }: Reader): Promise<string[]> {
-  const missing: string[] = []
-  for (const branch of [integration, PRE_RELEASE_BRANCH]) {
-    if ((await api.branchHead(name, token, branch)) === undefined) missing.push(branch)
-  }
-  return missing
+export function readBranches(
+  { api, name, token, integration, config }: Reader,
+  settings: Read<{ defaultBranch: string }>,
+): Promise<DoctorFacts['branches']> {
+  const release = config.releaseBranch
+    ? readOf(config.releaseBranch)
+    : mapRead(settings, (s) => s.defaultBranch)
+  return after(release, triedOf('branches', { repo: name }), async (branch) => {
+    const names = [...new Set([integration, PRE_RELEASE_BRANCH, branch])]
+    const missing: string[] = []
+    for (const ref of names) {
+      if ((await api.branchHead(name, token, ref)) === undefined) missing.push(ref)
+    }
+    return { names, release: branch, missing }
+  })
 }
 
 async function readRecent({ api, name, token, integration }: Reader): Promise<RecentChecks> {
@@ -308,9 +317,7 @@ async function readRepository(reader: Reader): Promise<RepositoryFacts> {
     api.repositorySettings(name, token),
   )
   const [branches, label, required, recent, publish, recipe] = await Promise.all([
-    attempt(triedOf('branches', { repo: name }), async () => ({
-      missing: await missingBranches(reader),
-    })),
+    readBranches(reader, settings),
     attempt(triedOf('labels', { repo: name }), () => api.labelExists(name, token, FACTORY_LABEL)),
     attempt(triedOf('required', { repo: name, integration }), () =>
       api.requiredChecks(name, token, integration),

@@ -183,9 +183,31 @@ describe('app_events', () => {
   })
 })
 
+const branchFacts = { names: ['workspace', 'develop', 'main'], release: 'main' }
+
 describe('branches', () => {
+  it('names the verified branches only after a complete read', () => {
+    expect(branchesItem(REPO, readOf({ ...branchFacts, missing: [] }))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_branches', values: { names: 'workspace, develop, main' } },
+    })
+    expect(branchesItem(REPO, unread('branches', 'unavailable')).status).toBe('unknown')
+  })
+
+  it('requires the owner to restore or choose a release branch before repairing others', () => {
+    expect(
+      branchesItem(REPO, readOf({ ...branchFacts, missing: ['develop', 'main'] })),
+    ).toMatchObject({
+      status: 'blocked',
+      canRepair: false,
+      repair: expect.stringContaining('release branch main'),
+    })
+  })
+
   it('blocks, names the missing branches and says the factory can create them', () => {
-    expect(branchesItem(REPO, readOf({ missing: ['workspace', 'develop'] }))).toEqual({
+    expect(
+      branchesItem(REPO, readOf({ ...branchFacts, missing: ['workspace', 'develop'] })),
+    ).toEqual({
       id: 'branches',
       status: 'blocked',
       cause: 'o/r has no branch workspace, develop.',
@@ -778,7 +800,7 @@ describe('the report', () => {
       ],
       settingsUrl: 'https://github.com/settings/apps/x/permissions',
     }),
-    branches: readOf({ missing: [] }),
+    branches: readOf({ ...branchFacts, missing: [] }),
     label: readOf(true),
     required: readOf([]),
     recent: readOf({ commits: [], pullRequests: 0 }),
@@ -844,7 +866,11 @@ describe('the report', () => {
       ...healthy,
       integration: 'staging',
       settings: settings({ hasIssues: false, allowAutoMerge: false }),
-      branches: readOf({ missing: ['staging'] }),
+      branches: readOf({
+        names: ['staging', 'develop', 'main'],
+        release: 'main',
+        missing: ['staging'],
+      }),
       label: readOf(false),
       required: readOf(['lint']),
       recent: readOf({ commits: [{ sha: 's', checks: [] }], pullRequests: 1 }),

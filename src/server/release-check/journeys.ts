@@ -20,10 +20,11 @@ export const JOURNEYS: readonly Journey[] = [
     steps: [
       'Sign in to the panel as the owner.',
       'Open Repositories and pick a test repository the App is installed on.',
-      'Enable it and save its settings with the checks it proposes.',
+      'Turn on the repository if it is disabled. Apply the proposed checks, save and confirm the repository is listed as enabled.',
+      'In the same repository’s health section, choose Check again and capture the branch names verified on GitHub. Use the panel for this check. The browser is signed out of GitHub, so a GitHub sign-in page is not evidence of a missing branch.',
     ],
     oracle:
-      'The repository is listed as enabled, its health page shows no item the owner must fix, and its three branches exist on GitHub.',
+      'The repository is listed as enabled, its health page shows no item the owner must fix, and the panel confirms that the integration, pre-release and release branches exist on GitHub by name. A saved configuration alone is insufficient.',
   },
   {
     key: 'issue-to-pull-request',

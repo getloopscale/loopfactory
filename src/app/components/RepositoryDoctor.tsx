@@ -132,6 +132,7 @@ export function RepositoryDoctor({
     void resource.reload().finally(() => setLoading(false))
   }
 
+  const branches = report?.items.find((i) => i.id === 'branches' && i.status === 'ok')?.say
   const rows = report?.items.filter((i) => i.status !== 'ok') ?? []
   // A report stored before families existed has none: its items are the operation ones.
   const groups = (['operation', 'codebase'] as const).flatMap((family) => {
@@ -154,6 +155,11 @@ export function RepositoryDoctor({
     >
       {error ? <p className="px-4 py-3 text-sm text-destructive">{error}</p> : null}
       {!report && !error ? <Quiet>{t.doctor.loading}</Quiet> : null}
+      {branches?.code === 'ok_branches' && branches.values.names ? (
+        <p className="px-4 py-3 text-sm text-foreground break-words">
+          {t.doctor.say.ok_branches.cause(branches.values)}
+        </p>
+      ) : null}
       {report && rows.length === 0 ? (
         <p className="flex items-center gap-2 px-4 py-3 text-sm text-foreground">
           <CircleCheck aria-hidden className="size-4 shrink-0 stroke-success" />

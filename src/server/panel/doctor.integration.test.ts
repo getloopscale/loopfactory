@@ -110,6 +110,10 @@ describe('the doctor of a repository', () => {
       ['lockfile', 'ok'],
       ['test_entry', 'ok'],
     ])
+    expect(found(report.items, 'branches').say).toEqual({
+      code: 'ok_branches',
+      values: { names: 'workspace, develop, main' },
+    })
     expect(report.publishMode).toBe('none')
     const row = await saved()
     expect(row.doctor).toEqual(report)
@@ -335,7 +339,7 @@ describe('the doctor of a repository', () => {
     const issues = found(report.items, 'issues_disabled')
     expect(issues.status).toBe('unknown')
     expect(issues.cause).toContain('reading the settings of Paulo/App failed (GitHub answered 502')
-    expect(found(report.items, 'branches').status).toBe('ok')
+    expect(found(report.items, 'branches').status).toBe('unknown')
     expect(found(report.items, 'label').status).toBe('ok')
   })
 

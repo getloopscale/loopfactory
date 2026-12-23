@@ -22,6 +22,22 @@ describe('the journeys of a release check round', () => {
     ).toEqual([])
   })
 
+  it('verifies enabled repositories through GitHub-backed panel evidence', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'enable-a-repository')!
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['owner/test'] },
+      journey,
+    )
+    expect(prompt).toMatch(/3. Turn on.*proposed checks.*save.*listed as enabled/)
+    expect(prompt).toMatch(
+      /4. .*health.*Check again.*branch names verified on GitHub.*Use the panel/,
+    )
+    expect(prompt).toContain('a GitHub sign-in page is not evidence of a missing branch')
+    expect(journey.oracle).toMatch(
+      /enabled.*no item the owner must fix.*integration, pre-release and release branches exist on GitHub by name/,
+    )
+  })
+
   it('send work back on a task it can make itself, never one already delivered', () => {
     const journey = JOURNEYS.find((j) => j.key === 'send-work-back')!
     const [pick] = journey.steps

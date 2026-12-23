@@ -1,10 +1,68 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { AGENT_GUIDES, LOCKFILES, appAccessItem } from './doctor'
-import { firstFile, readAccess, readImage } from './doctor-facts'
+import { FakeGithub } from '../../test/fake-github'
+import { AGENT_GUIDES, LOCKFILES, appAccessItem, readOf, unread } from './doctor'
+import { firstFile, readAccess, readBranches, readImage } from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
   ({ api: { readFile }, name: 'o/r', token: 't' }) as unknown as Parameters<typeof firstFile>[0]
+
+describe('readBranches', () => {
+  const source = () => ({
+    api: new FakeGithub(),
+    name: 'o/r',
+    token: 'token-for-o/r',
+    integration: 'workspace',
+    config: { egress: [] },
+  })
+  const settings = readOf({ defaultBranch: 'trunk' })
+
+  it('checks each branch head, including a non-main default branch', async () => {
+    const input = source()
+    input.api.repo(input.name).prepare().heads.set('trunk', 'abc')
+    const names = ['workspace', 'develop', 'trunk']
+    expect(await readBranches(input, settings)).toEqual(
+      readOf({ names, release: 'trunk', missing: [] }),
+    )
+    expect(input.api.answered('branchHead')).toEqual(names.map((name) => [name]))
+  })
+
+  it('can check custom branches even if settings could not be read', async () => {
+    const input = source()
+    input.api.repo(input.name).prepare().heads.set('staging', 'abc')
+    const down = unread('settings', 'unavailable')
+    expect(await readBranches(input, down)).toEqual(down)
+    expect(
+      await readBranches(
+        {
+          ...input,
+          integration: 'staging',
+          config: { egress: [], releaseBranch: 'stable' },
+        },
+        down,
+      ),
+    ).toEqual(
+      readOf({
+        names: ['staging', 'develop', 'stable'],
+        release: 'stable',
+        missing: ['stable'],
+      }),
+    )
+  })
+
+  it('checks a branch shared by two roles only once', async () => {
+    const input = source()
+    input.api.repo(input.name).prepare()
+    await readBranches({ ...input, integration: 'develop' }, settings)
+    expect(input.api.answered('branchHead')).toEqual([['develop'], ['trunk']])
+  })
+
+  it('keeps a GitHub read error distinct from a missing branch', async () => {
+    const input = source()
+    input.api.fail('branchHead', new Error('unavailable'))
+    expect(await readBranches(input, settings)).toMatchObject({ read: false, error: 'unavailable' })
+  })
+})
 
 describe('firstFile', () => {
   it('finds the first path that exists, on the given ref', async () => {
