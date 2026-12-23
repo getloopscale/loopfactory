@@ -151,6 +151,12 @@ describe('parseSecurityVerdict', () => {
     'Checked {owner} and {id}. A literal { starts the template.',
     'The input begins with "{".',
     'Example: {"verdict":"changes","findings":[]}',
+    'Checked offsets: [0, 10). Verdict:',
+    'Literal: [',
+    'Literal: {',
+    'Ranges: [0, 10), [20, 30),',
+    '[0, 10),',
+    '[0, 10). Reviewed the offsets,',
     'Checked offsets [0, 10[',
     'Checked offsets: [0, 10[',
     'Checked offsets: [0, 10[ for {owner}',
@@ -171,6 +177,15 @@ describe('parseSecurityVerdict', () => {
     const verdict = parseSecurityVerdict(prose + '\n' + JSON.stringify(approval, null, 2))
     expect(verdict).toEqual(approval)
     expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'pass' })
+  })
+
+  it('passes a note after a literal bracket but hands off a nested approval', () => {
+    const approval = JSON.stringify({ ...approve, findings: [note] })
+    const verdict = parseSecurityVerdict('Literal: [\n' + approval)
+    expect(verdict.findings).toEqual([note])
+    expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
+    const nested = parseSecurityVerdict('[null\n,\n' + approval)
+    expect(decideSecurity({ ...base, verdict: nested }).kind).toBe('handoff')
   })
 
   it('retains notes without a send-back and still enforces the floor and new blockers', () => {
@@ -208,6 +223,24 @@ describe('parseSecurityVerdict', () => {
     '{"verdict":"changes","findings":[',
     '{"verdict":"changes",\n"findings": [broken,',
     'Result: {"findings":[NaN,',
+    '[null\n,\n',
+    '[ \tfalse \r\n , \n',
+    '[123 \n,',
+    '["text ]"\n,',
+    '[undefined\n,',
+    '[null, undefined \n,',
+    '[undefined, {"issue":"example"} \n,',
+    '[false, NaN, [] \n,',
+    'Result: [null, undefined,',
+    '{"wrapper" \n :',
+    '{"outer":undefined,',
+    '{"verdict":"changes","findings":["unterminated,',
+    '{"verdict":"changes","findings":[broken], "extra":oops,',
+    '{"wrapper" : [not valid,',
+    '{"other":false, "verdict":"changes", "findings":[broken',
+    '[[1, 2]\n,',
+    '[{"field":"value"}\n,',
+    '{"outer"\n:\n[null\n,',
     '[undefined,',
     'Result: [undefined,',
     'Review follows {"outer": undefined, "review":',

@@ -108,43 +108,51 @@ const securityAnswer = z.object({
   ),
 })
 
-/** The prompt asks for a standalone answer. Track containers from the start of
- * an answer, including inline review objects, never from brackets mid-prose.
- * Malformed values inside a container cannot turn a nested verdict into its own answer. */
+/** Match the final closing brace and keep any unfinished outer containers.
+ * Skip quoted strings as units so their punctuation never changes the stack. */
 function finalSecurityAnswer(text: string): string {
-  const opening = /(^|:)[ \t]*[[{]|\{(?=\s*"[^"\r\n]+"\s*:)/gm
-  let start = -1
-  for (let match = opening.exec(text); match; match = opening.exec(text)) {
-    start = opening.lastIndex - 1
-    const lineEnd = text.indexOf('\n', start)
-    const line = text.slice(start, lineEnd < 0 ? text.length : lineEnd).trimEnd()
-    // A wrapper can continue on another line or already contain the next object.
-    // A prose fragment such as "offsets: [0, 10[" does neither.
-    const object =
-      /^\{\s*"/.test(line) &&
-      (match[1] !== undefined || /"(verdict|findings|summary)"\s*:/.test(line))
-    const continuation = line.length === 1 || /[,:]$/.test(line) || /[,[]\s*\{/.test(line)
-    if (!object && !continuation) continue
-    const stack = [text[start]]
-    let quoted = false
-    for (let i = start + 1; i < text.length; i++) {
-      const c = text[i]
-      if (quoted) {
-        if (c === '\\') i++
-        else if (c === '"') quoted = false
-      } else if (c === '"') quoted = true
-      else if (c === '{' || c === '[') stack.push(c)
-      else if (c === '}' || c === ']') {
-        if (stack.pop() !== (c === '}' ? '{' : '[')) return ''
-        if (!stack.length) {
-          opening.lastIndex = i + 1
-          break
-        }
-      }
-    }
-    if (stack.length) return ''
+  if (!text.endsWith('}')) return ''
+  const stack: number[] = []
+  const tokens = /"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
+  for (let token = tokens.exec(text); token; token = tokens.exec(text)) {
+    if (token.index === text.length - 1) break
+    if (token[0] === '{' || token[0] === '[') stack.push(token.index)
+    else if (token[0] === '}' || token[0] === ']') stack.pop()
   }
-  return start < 0 ? '' : text.slice(start)
+  const start = stack.pop()
+  if (start === undefined || text[start] !== '{') return ''
+  let child = start
+  for (const parent of stack.reverse()) {
+    const before = text.slice(parent + 1, child).trim()
+    child = parent
+    if (text[parent] === '{') {
+      // An unfinished review stays invalid even if a malformed value precedes the verdict.
+      if (
+        /"(?:verdict|summary|findings)"\s*:/.test(before) ||
+        (before.startsWith('"') && /[:,]$/.test(before))
+      )
+        return ''
+      continue
+    }
+    // A bare array opener on its own starts an answer. An inline literal belongs to prose.
+    if (!before) {
+      let i = parent - 1
+      while (text[i] === ' ' || text[i] === '\t') i--
+      if (i < 0 || text[i] === '\n' || text[i] === '\r') return ''
+      continue
+    }
+    if (!before.endsWith(',')) continue
+    // Check the preceding elements together, regardless of
+    // whitespace. A range or sentence containing a comma is not an array.
+    try {
+      JSON.parse('[' + before.slice(0, -1) + ']')
+      return ''
+    } catch {
+      // A bare identifier such as undefined is a malformed array element.
+      if (/(?:^|,)\s*[a-zA-Z_$][\w$]*\s*,/.test(before)) return ''
+    }
+  }
+  return text.slice(start)
 }
 
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
