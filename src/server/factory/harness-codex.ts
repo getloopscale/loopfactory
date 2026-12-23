@@ -1,7 +1,6 @@
 import { assertSafeName, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { refreshCodexModels } from './codex-models'
 
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 
@@ -52,8 +51,6 @@ const AUTH_FILE = '$HOME/.codex/auth.json'
  */
 export type CodexCredential =
   { kind: 'api-key'; secret: string } | { kind: 'subscription'; home: string }
-
-export const defaultCodexHome = () => join(homedir(), '.codex-factory-1')
 
 const NO_LOGIN = 'connect Codex from the Setup page'
 
@@ -263,7 +260,9 @@ export function codexHarness(
           },
         ]
       }
-      const { accessToken } = (await subscriptionLogin())!
+      const current = (await subscriptionLogin())!
+      await refreshCodexModels(credential.home, CODEX_VERSION, async () => current, io.fetch)
+      const { accessToken } = current
       return [{ domain: SUBSCRIPTION_DOMAIN, headers: { authorization: `Bearer ${accessToken}` } }]
     },
 

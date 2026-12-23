@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 
-import { lensFor, releaseModeFromEnv } from './deps'
+import { saveCodexLogin } from './codex-auth'
+import { lensFor, releaseModeFromEnv, securityFor } from './deps'
 import type { HarnessOptions } from './engine-models'
 import type { CodingHarness } from './harness'
-import type { HarnessRegistry } from './harness-registry'
+import { harnessRegistry, type HarnessRegistry } from './harness-registry'
 
 describe('releaseModeFromEnv', () => {
   it('is manual unless told otherwise, so nothing merges by itself', () => {
@@ -52,5 +56,64 @@ describe('lensFor (#701)', () => {
 
   it('refuses an agent the factory does not know', () => {
     expect(() => lensFor(registry, { FACTORY_LENS: 'nobody' }, 'codex')).toThrow(/unknown agent/)
+  })
+})
+
+describe('Codex security on a host without a CLI cache', () => {
+  it.each([
+    { model: undefined, status: 200, expected: { model: undefined, effort: 'medium' } },
+    { model: 'codex:terra', status: 200, expected: { model: 'terra', effort: 'high' } },
+    { model: 'codex:unknown', status: 200, expected: undefined },
+    { model: undefined, status: 503, expected: undefined },
+  ])('selects $model with discovery status $status', async ({ model, status, expected }) => {
+    const home = mkdtempSync(join(tmpdir(), 'security-models-'))
+    const env = {
+      FACTORY_CODEX_HOME: home,
+      FACTORY_CODEX_AUTH: 'subscription',
+      FACTORY_SECURITY: 'codex',
+      FACTORY_MODEL_SECURITY: model,
+    }
+    try {
+      vi.stubEnv('HOME', home)
+      await saveCodexLogin(
+        { access: 'test', refresh: 'test', idToken: 'test', expires: Date.now() + 9 * 86_400_000 },
+        env,
+      )
+      vi.stubGlobal('fetch', async () =>
+        Response.json(
+          {
+            models: [
+              {
+                slug: 'terra',
+                visibility: 'list',
+                supported_reasoning_levels: [
+                  { effort: 'medium' },
+                  { effort: 'high' },
+                  { effort: 'xhigh' },
+                ],
+              },
+              {
+                slug: 'other',
+                visibility: 'list',
+                supported_reasoning_levels: [{ effort: 'medium' }],
+              },
+            ],
+          },
+          { status },
+        ),
+      )
+      const agent = await securityFor(harnessRegistry(env), env)
+      if (expected) {
+        expect(agent?.name).toBe('codex')
+        expect(agent?.effort).toBe(expected.effort)
+        expect(agent?.model).toBe(expected.model)
+      } else {
+        expect(agent).toBeUndefined()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

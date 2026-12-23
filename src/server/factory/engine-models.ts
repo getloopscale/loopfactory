@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { z } from 'zod'
+
 import type { AgentRole, EngineModels, ModelOption } from '../../shared/panel'
 
-import { defaultCodexHome } from './harness-codex'
+import { codexHomeOf } from './codex-auth'
 
 /** What a coding agent is told besides the prompt: which model, and how hard to think. Both are optional. */
 export type HarnessOptions = { model?: string; effort?: string }
@@ -29,39 +31,58 @@ const CLAUDE_MODELS: ModelOption[] = ['sonnet', 'opus', 'fable'].map((id) => ({
   efforts: CLAUDE_EFFORTS,
 }))
 
-type CacheEntry = {
-  slug?: string
-  display_name?: string
-  description?: string
-  visibility?: string
-  supported_reasoning_levels?: { effort?: string }[]
+export const FACTORY_MODELS = 'factory-models.json'
+
+// Strip everything except the fields the panel and security reviewer use.
+const entry = z.object({
+  slug: z.string(),
+  display_name: z.string().nullish(),
+  description: z.string().nullish(),
+  visibility: z.literal('list'),
+  supported_reasoning_levels: z.array(z.object({ effort: z.string().optional() })).optional(),
+})
+
+export function listedModels(data: unknown) {
+  return z
+    .object({ models: z.array(z.unknown()) })
+    .parse(data)
+    .models.flatMap((value) => {
+      const parsed = entry.safeParse(value)
+      if (!parsed.success || !isSafeName(parsed.data.slug)) return []
+      const model = parsed.data
+      return [
+        {
+          ...model,
+          supported_reasoning_levels: (model.supported_reasoning_levels ?? []).flatMap(
+            ({ effort }) => (effort && isSafeName(effort) ? [{ effort }] : []),
+          ),
+        },
+      ]
+    })
 }
 
-/**
- * The models Codex lists for this login, read from the cache the CLI keeps. A model it hides is not offered.
- * Where the file is not there the list is empty and the agent uses its own default, which always works.
- */
+/** Prefer the factory's discovery, then the CLI caches of the factory and everyday logins. */
 export function codexModels(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
 ): ModelOption[] {
-  const homes = [env.FACTORY_CODEX_HOME || defaultCodexHome(), join(homedir(), '.codex')]
-  for (const home of homes) {
+  const home = codexHomeOf(env)
+  for (const path of [
+    join(home, FACTORY_MODELS),
+    join(home, 'models_cache.json'),
+    join(homedir(), '.codex', 'models_cache.json'),
+  ]) {
     try {
-      const parsed = JSON.parse(read(join(home, 'models_cache.json'))) as { models?: CacheEntry[] }
-      const models = (parsed.models ?? [])
-        .filter((m) => m.visibility === 'list' && m.slug && isSafeName(m.slug))
-        .map((m) => ({
-          id: m.slug as string,
-          label: m.display_name ?? (m.slug as string),
+      const models = listedModels(JSON.parse(read(path)))
+      if (models.length)
+        return models.map((m) => ({
+          id: m.slug,
+          label: m.display_name ?? m.slug,
           note: m.description ?? '',
-          efforts: (m.supported_reasoning_levels ?? []).flatMap((l) =>
-            l.effort && isSafeName(l.effort) ? [l.effort] : [],
-          ),
+          efforts: m.supported_reasoning_levels.map((l) => l.effort),
         }))
-      if (models.length > 0) return models
     } catch {
-      // No cache here: try the next home, then give up on a list.
+      // Missing or unreadable catalog. Try the next source.
     }
   }
   return []

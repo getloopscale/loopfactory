@@ -79,7 +79,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
-  const security = deps.security ? (deps.security(labels) ?? null) : undefined
+  const security = deps.security ? ((await deps.security(labels)) ?? null) : undefined
   const reviewer = chosen ?? builder
   // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
   const lens = deps.lens?.(reviewer.name)

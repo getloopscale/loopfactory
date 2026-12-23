@@ -685,7 +685,7 @@ export class Run {
     const planner = deps.planner?.(labels, builder.name) ?? builder
     const chosenMerger = typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger
     const merger = chosenMerger ?? builder
-    const security = deps.security?.(labels)
+    const security = await deps.security?.(labels)
     const lens = deps.lens?.(reviewer.name) ?? reviewer
     const agents = [
       builder,

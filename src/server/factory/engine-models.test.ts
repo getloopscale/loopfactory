@@ -102,6 +102,20 @@ describe('the models Codex lists', () => {
     expect(bare).toMatchObject({ id: 'x', label: 'x', note: '', efforts: [] })
   })
 
+  it('prefers discovery and rejects malformed names, labels and effort values', () => {
+    const models = codexModels({ FACTORY_CODEX_HOME: '/h' }, (path) =>
+      path.endsWith('factory-models.json')
+        ? cache([
+            entry('shown'),
+            entry('invalid', { slug: 123 }),
+            entry('bad', { display_name: {} }),
+            entry('wrong', { supported_reasoning_levels: [{ effort: 42 }] }),
+          ])
+        : cache([entry('stale')]),
+    )
+    expect(models.map((m) => m.id)).toEqual(['shown'])
+  })
+
   it('looks in the everyday login when the factory one has no list, and gives none when neither does', () => {
     const everyday = join(homedir(), '.codex', 'models_cache.json')
     const fromEveryday = codexModels({ FACTORY_CODEX_HOME: '/h' }, (path) => {
