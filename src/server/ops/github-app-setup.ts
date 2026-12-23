@@ -18,7 +18,12 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ROUTED_EVENTS } from '../ingest/decide'
-import { ACTIONS_PERMISSION, APP_PERMISSIONS, WORKFLOWS_PERMISSION } from '../github/app'
+import {
+  ACTIONS_PERMISSION,
+  APP_PERMISSIONS,
+  STATUSES_PERMISSION,
+  WORKFLOWS_PERMISSION,
+} from '../github/app'
 
 export type SetupOptions = {
   name: string
@@ -76,7 +81,7 @@ export function appManifest(options: SetupOptions) {
       ...APP_PERMISSIONS,
       ...WORKFLOWS_PERMISSION,
       ...ACTIONS_PERMISSION,
-      statuses: 'read',
+      ...STATUSES_PERMISSION,
     },
   }
 }

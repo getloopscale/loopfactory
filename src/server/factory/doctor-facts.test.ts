@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { AGENT_GUIDES, LOCKFILES } from './doctor'
-import { firstFile, readImage } from './doctor-facts'
+import { AGENT_GUIDES, LOCKFILES, appAccessItem } from './doctor'
+import { firstFile, readAccess, readImage } from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
   ({ api: { readFile }, name: 'o/r', token: 't' }) as unknown as Parameters<typeof firstFile>[0]
@@ -81,5 +81,33 @@ describe('readImage', () => {
     expect(check).not.toHaveBeenCalled()
     expect(await readImage(provider(), 'browser')).toBeUndefined()
     expect(await readImage(undefined, 'browser')).toBeUndefined()
+  })
+})
+
+describe('readAccess', () => {
+  const access = (granted: Record<string, string>) => ({
+    installationPermissions: async () => granted,
+  })
+
+  it('needs the read of commit statuses, which the recent checks are read with', async () => {
+    const facts = await readAccess(access({}) as never, 'o/r')
+    expect(facts.needed).toMatchObject({ statuses: 'read', checks: 'write' })
+  })
+
+  it('names statuses as missing for an installation that lacks it', async () => {
+    const facts = await readAccess(
+      access({
+        contents: 'write',
+        pull_requests: 'write',
+        issues: 'write',
+        checks: 'write',
+        workflows: 'write',
+        actions: 'write',
+      }) as never,
+      'o/r',
+    )
+    const item = appAccessItem('o/r', { read: true, value: facts })
+    expect(item.status).not.toBe('ok')
+    expect(item.cause).toContain('lacks statuses: read.')
   })
 })

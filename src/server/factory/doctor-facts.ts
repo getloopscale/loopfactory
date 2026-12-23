@@ -5,6 +5,7 @@ import { repository, stageEvent, task } from '../db/schema'
 import {
   ACTIONS_PERMISSION,
   APP_PERMISSIONS,
+  STATUSES_PERMISSION,
   WORKFLOWS_PERMISSION,
   type AppAccess,
   type AppEvents,
@@ -117,12 +118,17 @@ type Reader = {
   integration: string
 }
 
-async function readAccess(github: AppAccess, name: string): Promise<AccessFacts> {
+export async function readAccess(github: AppAccess, name: string): Promise<AccessFacts> {
   const granted = await github.installationPermissions(name)
   return {
     reachable: granted !== undefined,
     granted: granted ?? {},
-    needed: { ...APP_PERMISSIONS, ...WORKFLOWS_PERMISSION, ...ACTIONS_PERMISSION },
+    needed: {
+      ...APP_PERMISSIONS,
+      ...WORKFLOWS_PERMISSION,
+      ...ACTIONS_PERMISSION,
+      ...STATUSES_PERMISSION,
+    },
   }
 }
 
