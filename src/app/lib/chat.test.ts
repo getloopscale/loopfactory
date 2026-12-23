@@ -99,6 +99,14 @@ describe('groupChats', () => {
 })
 
 describe('describeApproval', () => {
+  it('names the existing issue and the factory label in both languages', () => {
+    const input = { repository: 'owner/repo', issueNumber: 14 }
+    for (const card of [describe_('start_issue', input), describeApproval('start_issue', input)]) {
+      expect(card.request).toContain('owner/repo#14')
+      expect(card.request).toContain('factory')
+    }
+  })
+
   it('says in words what each acting tool is about to do', () => {
     expect(describeApproval('retry_task', { id: 49 })).toMatchObject({
       title: 'Repetir uma tarefa',

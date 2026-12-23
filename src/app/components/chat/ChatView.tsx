@@ -33,7 +33,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [loadError, setLoadError] = useState(false)
   const [value, setValue] = useState('')
   const [unsaved, setUnsaved] = useState(false)
-  // A conversation created by an attempt to keep it whose save then failed: the next attempt reuses it.
+  // Reuse the conversation if a failed save or agent error kept us on the new chat page.
   const created = useRef<string | undefined>(undefined)
   const { needsConnection, recheck: checkConnection } = useChatgptConnection(model)
 
@@ -55,6 +55,9 @@ export function ChatView({ chatId }: { chatId?: string }) {
   )
   const latest = useRef(messages)
   latest.current = messages
+  // A save can finish after the next turn starts. Navigating replaces the live agent and its cards.
+  const canNavigate = useRef(false)
+  canNavigate.current = agent.status === 'done' && agent.pendingApprovals.length === 0
 
   useEffect(() => {
     if (!chatId || handed) return
@@ -88,7 +91,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
       setUnsaved(false)
       handOver(target, latest.current, model)
       reload()
-      if (!chatId) void navigate(`/chat/${target}`, { replace: true })
+      if (!chatId && canNavigate.current) void navigate(`/chat/${target}`, { replace: true })
     } catch {
       setUnsaved(true)
     }

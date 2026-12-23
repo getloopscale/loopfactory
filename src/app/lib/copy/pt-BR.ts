@@ -1928,6 +1928,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    startIssue: {
+      title: 'Iniciar uma issue existente',
+      request: (repository: string, issueNumber: string) =>
+        `Adicionar a etiqueta factory a ${repository}#${issueNumber} para iniciar o trabalho?`,
+    },
     startJob: {
       title: 'Abrir uma issue e começar',
       request: (repository: string, title: string, body: string) =>
@@ -2027,6 +2032,7 @@ export const ptBR: Copy = {
     changes: {
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
+      start_issue: 'adicionou a etiqueta factory',
       start_job: 'abriu uma issue e começou',
       approve_task: 'aprovou um pull request',
       update_repository: 'salvou as configurações de um repositório',
@@ -2150,6 +2156,8 @@ export const ptBR: Copy = {
           'Começa de novo, do início, uma tarefa que falhou ou foi entregue a uma pessoa. A branch e o pull request dela são apagados antes.',
         request_changes:
           'Devolve um pull request ao agente com uma nota precisa sobre o que mudar.',
+        start_issue:
+          'Adiciona a etiqueta factory a uma issue existente em um repositório habilitado.',
         start_job:
           'Abre uma issue num repositório habilitado e põe a fábrica nela. O texto precisa se sustentar sozinho e terminar com "Done when:" e uma lista do que pode ser conferido.',
         history_search:
