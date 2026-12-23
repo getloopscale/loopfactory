@@ -180,59 +180,79 @@ async function reconcile(
     throw uncertain()
 }
 
-/** The reservation is already committed. Fence the write against takeover, even if token or label work was slow. */
-async function open(deps: BusinessDeps, repo: string, claim: Review) {
-  const reclaimed = claim.claimedAt!.getTime() !== claim.at.getTime()
-  let attempted = false
+/** Give back only an unsent reservation or a write that GitHub explicitly refused. */
+async function releaseClaim(deps: BusinessDeps, claim: Review) {
+  await deps.db.transaction(async (tx) => {
+    await lockTask(tx, claim.taskId)
+    await tx
+      .delete(businessReview)
+      .where(
+        and(
+          eq(businessReview.id, claim.id),
+          claim.claimedAt === null
+            ? isNull(businessReview.claimedAt)
+            : eq(businessReview.claimedAt, claim.claimedAt),
+          isNull(businessReview.issueNumber),
+        ),
+      )
+  })
+}
+
+/** Preparation may be taken over. Commit the sole permission to send before the POST, so even a
+ * crash or a lost response leaves a claim that retries can only reconcile. */
+async function open(deps: BusinessDeps, repo: string, reservation: Review) {
+  let token: string
   try {
-    const { token } = await deps.github.installationToken(repo)
+    token = (await deps.github.installationToken(repo)).token
     await readyFactoryLabel(deps, repo, token)
-    return await deps.db.transaction(async (tx) => {
-      await lockLive(tx, claim.taskId)
-      const history = await changes(tx, claim.taskId)
-      if (!sameClaim(claim, history[0])) return
-      // A previous issue could reopen while this holder obtained its token and prepared the label.
-      const previous = history.slice(1)
-      if (previous.length || reclaimed) {
-        const listed = await inspect(deps, repo, history)
-        if (reclaimed) {
-          const recovered = await reconcile(tx, repo, history, listed, deps.botUserId)
-          if (recovered) return recovered
-        }
-        const existing = await reuse(tx, repo, previous, listed)
-        if (existing) {
-          // Only a fresh reservation is known never to have reached GitHub. A reclaimed
-          // submission may still appear in a later listing, even while we link an older issue.
-          if (!reclaimed) await tx.delete(businessReview).where(eq(businessReview.id, claim.id))
-          return existing
-        }
-      }
-      attempted = true
-      const issue = await deps.issues.createIssue(repo, token, {
-        title: claim.title!,
-        body: `${plain(claim.note!)}\n\n${marker(claim.submissionId!)}`,
-        labels: [FACTORY_LABEL],
-      })
-      return record(tx, repo, claim, issue.number)
-    })
   } catch (error) {
-    // A failed read or preparation on a retry says nothing about the original write.
-    if (!reclaimed && (!attempted || refusedByGithub(error))) {
-      await deps.db.transaction(async (tx) => {
-        await lockTask(tx, claim.taskId)
-        await tx
-          .delete(businessReview)
-          .where(
-            and(
-              eq(businessReview.id, claim.id),
-              eq(businessReview.claimedAt, claim.claimedAt!),
-              isNull(businessReview.issueNumber),
-            ),
-          )
-      })
-    }
+    await releaseClaim(deps, reservation)
     throw error
   }
+
+  const prepared = await deps.db.transaction(async (tx) => {
+    await lockLive(tx, reservation.taskId)
+    const history = await changes(tx, reservation.taskId)
+    if (!sameClaim(reservation, history[0]) || history[0].claimedAt !== null) return
+    // A previous issue could reopen while this holder prepared the label.
+    const previous = history.slice(1)
+    if (previous.length) {
+      const existing = await reuse(tx, repo, previous, await inspect(deps, repo, previous))
+      if (existing) {
+        await tx.delete(businessReview).where(eq(businessReview.id, reservation.id))
+        return existing
+      }
+    }
+    const [claim] = await tx
+      .update(businessReview)
+      .set({ claimedAt: now(deps) })
+      .where(eq(businessReview.id, reservation.id))
+      .returning()
+    return { claim }
+  })
+  if (!prepared || !('claim' in prepared)) return prepared
+  const { claim } = prepared
+  let issue: { number: number }
+  try {
+    issue = await deps.issues.createIssue(repo, token, {
+      title: claim.title!,
+      body: `${plain(claim.note!)}\n\n${marker(claim.submissionId!)}`,
+      labels: [FACTORY_LABEL],
+    })
+  } catch (error) {
+    if (refusedByGithub(error)) await releaseClaim(deps, claim)
+    throw error
+  }
+  return deps.db.transaction(async (tx) => {
+    await lockTask(tx, claim.taskId)
+    // A concurrent reader can already have settled this submission. A delayed POST
+    // response must finish its own submission, never start a new one.
+    const [current] = await tx.select().from(businessReview).where(eq(businessReview.id, claim.id))
+    if (current?.issueNumber === issue.number)
+      return link(repo, current.linkedIssueNumber ?? issue.number)
+    if (!sameClaim(claim, current)) throw uncertain()
+    return record(tx, repo, claim, issue.number)
+  })
 }
 
 export async function reviewRequest(
@@ -284,23 +304,18 @@ export async function reviewRequest(
           const existing = await reuse(tx, repo, history, listed)
           if (existing) return existing
         } else {
-          const recovered = await reconcile(tx, repo, history, listed, deps.botUserId)
-          if (recovered) return recovered
-          const at = now(deps)
-          if (at.getTime() - current.claimedAt!.getTime() < CLAIM_WAIT_MS || final)
+          if (current.claimedAt !== null) {
+            const recovered = await reconcile(tx, repo, history, listed, deps.botUserId)
+            if (recovered) return recovered
+          }
+          // Listings may omit an issue indefinitely. Age only permits takeover before a write.
+          if (
+            current.claimedAt !== null ||
+            final ||
+            now(deps).getTime() - current.at.getTime() < CLAIM_WAIT_MS
+          )
             return reuse(tx, repo, history.slice(1), listed)
-          // The old holder could have opened it and lost the response while we waited for this lock.
-          const fresh = await inspect(deps, repo, history)
-          const confirmed = await reconcile(tx, repo, history, fresh, deps.botUserId)
-          if (confirmed) return confirmed
-          const existing = await reuse(tx, repo, history.slice(1), fresh)
-          if (existing) return existing
-          const [claim] = await tx
-            .update(businessReview)
-            .set({ claimedAt: at })
-            .where(eq(businessReview.id, current.id))
-            .returning()
-          return { claim }
+          return { claim: current }
         }
       }
       if (final) return
@@ -323,7 +338,6 @@ export async function reviewRequest(
           action: 'changes',
           note,
           submissionId: randomUUID(),
-          claimedAt: at,
           title: `Changes to #${row.issueNumber} (${versions.join(', ')})`,
           personId: original?.personId ?? null,
         })

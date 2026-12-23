@@ -1110,7 +1110,7 @@ describe('reviewing a Live request', () => {
     expect(world.issues).toHaveLength(2)
   })
 
-  it.each(['before reclaim', 'during label preparation'])(
+  it.each(['before retry', 'during retry'])(
     'keeps a lost replacement marker when the older issue reopens %s',
     async (when) => {
       const { deps, world, ask, linked } = await closedFollowUp()
@@ -1122,19 +1122,20 @@ describe('reviewing a Live request', () => {
       world.create = 'ok'
       world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
       const list = deps.listIssuesSince
-      deps.listIssuesSince = async (...args) =>
-        (await list(...args)).filter((i) => i.number !== 102)
-      if (when === 'before reclaim') world.issues[1].state = 'open'
-      else
-        deps.issues.ensureLabel = async () => {
-          world.issues[1].state = 'open'
-        }
+      let reads = 0
+      if (when === 'before retry') world.issues[1].state = 'open'
+      deps.listIssuesSince = async (...args) => {
+        if (++reads === 3 && when === 'during retry') world.issues[1].state = 'open'
+        return (await list(...args)).filter((i) => i.number !== 102)
+      }
 
       expect(await ask()).toMatchObject({ number: 101 })
       expect(await linked()).toBe(101)
-      deps.listIssuesSince = list
-      deps.issues.ensureLabel = async () => {}
       world.issues[1].state = 'closed'
+      world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+      await expect(ask()).rejects.toThrow('cannot confirm')
+      expect(world.issues).toHaveLength(3)
+      deps.listIssuesSince = list
       expect(await Promise.all([ask(), ask()])).toMatchObject([{ number: 102 }, { number: 102 }])
       expect(await linked()).toBe(102)
       expect(world.issues).toHaveLength(3)
@@ -1186,7 +1187,27 @@ describe('reviewing a Live request', () => {
     ])
   })
 
-  it('finds the lost issue when it first appears during preparation of an expired retry', async () => {
+  it('never resends a first submission omitted from every listing after expiry', async () => {
+    const { deps, world } = github()
+    const id = await live(7)
+    const ask = () => reviewRequest(deps, PM, id, changes)
+    world.create = 'lose_answer'
+    await expect(ask()).rejects.toThrow('socket')
+    const [pending] = await getDb().select().from(businessReview)
+    const list = deps.listIssuesSince
+    deps.listIssuesSince = async () => []
+    world.create = 'ok'
+    later(world)
+    const results = await Promise.allSettled([ask(), ask()])
+    expect(world.issues).toHaveLength(1)
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+    expect(await getDb().select().from(businessReview)).toEqual([pending])
+    deps.listIssuesSince = list
+    expect(await Promise.all([ask(), ask()])).toMatchObject([{ number: 100 }, { number: 100 }])
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('finds the lost issue when it first appears during an expired retry without preparing another write', async () => {
     const { deps, world } = github()
     const id = await live(7)
     const ask = () => reviewRequest(deps, PM, id, changes)
@@ -1194,11 +1215,28 @@ describe('reviewing a Live request', () => {
     await expect(ask()).rejects.toThrow('socket')
     later(world)
     world.create = 'ok'
-    let visible = false
+    let reads = 0
     const list = deps.listIssuesSince
-    deps.listIssuesSince = async (...args) => (visible ? list(...args) : [])
+    deps.listIssuesSince = async (...args) => (++reads >= 3 ? list(...args) : [])
     deps.issues.ensureLabel = async () => {
-      visible = true
+      throw new Error('unexpected second preparation')
+    }
+    expect(await ask()).toMatchObject({ number: 100 })
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('does not send again if a retry records the issue and it closes before the original response', async () => {
+    const { deps, world } = github()
+    const id = await live(7)
+    const ask = () => reviewRequest(deps, PM, id, changes)
+    const create = deps.issues.createIssue
+    deps.issues.createIssue = async (...args) => {
+      const result = await create(...args)
+      if (result.number === 100) {
+        expect(await ask()).toMatchObject({ number: 100 })
+        world.issues[0].state = 'closed'
+      }
+      return result
     }
     expect(await ask()).toMatchObject({ number: 100 })
     expect(world.issues).toHaveLength(1)
@@ -1249,9 +1287,29 @@ describe('reviewing a Live request', () => {
     const { deps, world } = github()
     await createRequest(deps, ALICE, request())
     const id = await live(100)
-    world.create = 'drop'
-    await expect(reviewRequest(deps, ALICE, id, changes)).rejects.toThrow('fetch failed')
+    // Only a reservation stopped before the POST can be taken over.
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    let ready!: () => void
+    const preparing = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const delayed = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        ensureLabel: async () => {
+          ready()
+          await gate
+        },
+      },
+    }
+    const original = reviewRequest(delayed, ALICE, id, changes)
+    await Promise.race([preparing, original])
     const [first] = await getDb().select().from(businessReview)
+    expect(first.claimedAt).toBeNull()
     let reads = 0
     const retry = {
       ...deps,
@@ -1268,7 +1326,12 @@ describe('reviewing a Live request', () => {
         return stale
       },
     }
-    expect(await reviewRequest(retry, PM, id, changes)).toMatchObject({ number: 101 })
+    try {
+      expect(await reviewRequest(retry, PM, id, changes)).toMatchObject({ number: 101 })
+    } finally {
+      resume()
+    }
+    expect(await original).toMatchObject({ number: 101 })
     expect(world.issues).toHaveLength(2)
     expect(world.issues[1].body).not.toContain('different')
     expect(await getDb().select().from(businessReview)).toEqual([
