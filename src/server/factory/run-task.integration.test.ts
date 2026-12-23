@@ -83,6 +83,7 @@ import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
 import { fixedBaseNote } from './ci-wait'
 import {
+  approve,
   conflictNote,
   mergeBaseByCoordinator,
   mergeBaseByOwner,
@@ -5642,6 +5643,71 @@ describe('run-task delivery for a newly opened factory issue', () => {
     const [next] = await jobBackend().dequeue({})
     expect(next).toMatchObject({ name: runJob.name, input: { taskId, decisionId } })
     await jobBackend().ack(next.jobId, next)
+  })
+
+  const welcomeDraft = () =>
+    new FakeSandbox(
+      changed((c) => (c.includes('diff --name-status') ? { stdout: 'M\tREADME.md\n' } : undefined)),
+    )
+
+  it.each([
+    'After checks pass and the commit is pushed, hand the wording over to the owner for approval before merging the pull request. Do not merge until the owner approves.',
+    'Wait for the owner to approve the wording after checks pass and before merging. Do not merge until the owner explicitly approves.',
+  ])(
+    'hands ordinary checked work to the owner when the issue requires approval before merging (#1398): %s',
+    async (instruction) => {
+      const db = getDb()
+      const sandbox = welcomeDraft()
+      const taskId = await deliverIssue(
+        { title: 'Draft a welcome note', body: `Update the README. ${instruction}` },
+        sandbox,
+        okHarness,
+      )
+      const sha = 'abc123def'
+      expect(pushesOf(sandbox).at(-1)).toContain('factory/7')
+      const checks = await db.select().from(evidence).where(eq(evidence.taskId, taskId))
+      expect(checks.length).toBeGreaterThan(0)
+      expect(checks.every((c) => c.sha === sha && c.passed)).toBe(true)
+      expect(await db.select().from(review).where(eq(review.taskId, taskId))).toMatchObject([
+        { sha, verdict: 'approve' },
+      ])
+      expect(await stagesOf(taskId)).not.toContain('merge')
+      const [handoff] = await db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+      expect(handoff.detail).toMatchObject({ cause: 'owner_approval', sha })
+      expect(seen.autoMerges).toEqual([])
+      expect(seen.drafts).toEqual([true])
+      expect(seen.merges).toEqual([])
+      expect(await queuedMerges(taskId)).toEqual([])
+      expect(await inbox(db)).toMatchObject([
+        {
+          task: { id: taskId, stage: 'handoff' },
+          kind: 'handoff',
+          summary: expect.stringMatching(/owner approval/i),
+        },
+      ])
+      expect(await db.select().from(decision)).toEqual([])
+      await approve(
+        {
+          db,
+          github,
+          api: githubApi,
+          enqueueResume: vi.fn(),
+          deleteSnapshot: vi.fn(),
+          inTransaction: inTransactionForRun,
+        },
+        taskId,
+      )
+      expect(await db.select().from(decision)).toMatchObject([{ taskId, kind: 'approve', sha }])
+    },
+  )
+
+  it('queues integration for a welcome draft without an approval instruction (#1398)', async () => {
+    const taskId = await deliverIssue(
+      { title: 'Draft a welcome note', body: 'Update the README to describe owner approval.' },
+      welcomeDraft(),
+      okHarness,
+    )
+    expect(await queuedMerges(taskId)).toEqual(['abc123def'])
   })
 
   it('takes a Start now request past a drafter that never answers to pushed, checked work awaiting the owner (#1358)', async () => {

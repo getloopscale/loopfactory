@@ -26,6 +26,7 @@ export type HandoffCause =
   | 'checks_unchanged'
   | 'checks_broke_after_review'
   | 'agent_configuration'
+  | 'owner_approval'
   /** The security review of approved work blocks it and no agent may waive that (`Run.secured`, #457). */
   | 'security'
   /** Integrated work whose pull request still conflicts with its base after the automatic runs (`ci-wait.ts`). */

@@ -60,6 +60,7 @@ import {
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
+import { requiresOwnerApproval } from './owner-approval'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
@@ -2857,6 +2858,14 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
+    if (requiresOwnerApproval(this.c.issue)) {
+      return this.handOver(sha, attempt, here, outcome, [], {
+        headline: 'Waiting for owner approval',
+        reason:
+          'The issue asks for owner approval before merging. The checks passed and the reviewer approved this commit.',
+        cause: 'owner_approval',
+      })
+    }
     state.current = 'merge'
     await enterMerge(taskId, {
       branch,
