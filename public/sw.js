@@ -14,13 +14,11 @@ self.addEventListener('message', (event) => {
   if (event.data?.type === 'push-session-changed') session++
 })
 
-async function showPush(event) {
-  const started = session
+async function verified(data, started) {
+  if (started !== session) return false
   try {
-    const data = event.data?.json()
-    if (!Number.isInteger(data?.subscriptionId)) return
     const sub = await self.registration.pushManager.getSubscription()
-    if (!sub) return
+    if (!sub) return false
     const response = await fetch('/api/requests/push/status', {
       method: 'POST',
       credentials: 'same-origin',
@@ -28,22 +26,52 @@ async function showPush(event) {
       headers: { 'content-type': 'application/json', 'x-loopzero-action': '1' },
       body: JSON.stringify(sub.toJSON()),
     })
-    if (!response.ok) return
+    if (!response.ok) return false
     const status = await response.json()
-    if (
-      started !== session ||
-      status.id !== data.subscriptionId ||
-      status.allRequests !== Boolean(data.allRequests)
+    return (
+      started === session &&
+      status.id === data.subscriptionId &&
+      status.allRequests === Boolean(data.allRequests)
     )
-      return
-    await self.registration.showNotification(data.title || 'LoopFactory', {
-      body: data.body || '',
-      tag: data.tag || 'aifactory',
-      icon: '/icon-192.png',
-      data: { url: data.url || '/', subscriptionId: status.id, allRequests: status.allRequests },
-    })
   } catch {
-    // A failed verification cannot authorize private text or invalidate a subscription.
+    return false
+  }
+}
+
+let display = 0
+async function showPush(event) {
+  const started = session
+  let data
+  try {
+    data = event.data?.json()
+  } catch {
+    return
+  }
+  if (!Number.isInteger(data?.subscriptionId) || !(await verified(data, started))) return
+  const tag = data.tag || 'aifactory'
+  const displayId = ++display
+  await self.registration.showNotification(data.title || 'LoopFactory', {
+    body: data.body || '',
+    tag,
+    icon: '/icon-192.png',
+    data: {
+      url: data.url || '/',
+      subscriptionId: data.subscriptionId,
+      allRequests: Boolean(data.allRequests),
+      displayId,
+    },
+  })
+  // A sign-out can miss a notification still being created. Check again even if its message never arrived.
+  if (await verified(data, started)) return
+  const notifications = await self.registration
+    .getNotifications({ tag })
+    .catch(() => self.registration.getNotifications())
+  for (const notification of notifications) {
+    if (
+      notification.data?.displayId === displayId &&
+      notification.data.subscriptionId === data.subscriptionId
+    )
+      notification.close()
   }
 }
 

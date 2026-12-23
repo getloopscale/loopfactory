@@ -14,33 +14,92 @@ export async function pushStatus(sub: PushSubscription): Promise<PushStatus> {
   throw new Error('Invalid notification status')
 }
 
+function identityChannel() {
+  try {
+    return new BroadcastChannel('loopfactory-push-identity')
+  } catch {
+    // A restored or refocused tab also checks directly with the server.
+    return null
+  }
+}
+
+/** The signal carries no identity. Each tab checks its own current session. */
+export function watchPushIdentity(recheck: () => void) {
+  const channel = identityChannel()
+  if (channel) channel.onmessage = recheck
+  const visible = () => {
+    if (!document.hidden) recheck()
+  }
+  document.addEventListener('visibilitychange', visible)
+  window.addEventListener('pageshow', recheck)
+  window.addEventListener('focus', recheck)
+  return () => {
+    channel?.close()
+    document.removeEventListener('visibilitychange', visible)
+    window.removeEventListener('pageshow', recheck)
+    window.removeEventListener('focus', recheck)
+  }
+}
+
+async function currentStatus(registration: ServiceWorkerRegistration): Promise<PushStatus> {
+  try {
+    const sub = await registration.pushManager.getSubscription()
+    if (sub) return await pushStatus(sub)
+  } catch {
+    // Unverifiable notifications must close. Keep the subscription for the next check.
+  }
+  return { id: null }
+}
+
 /** Never store an identity locally. Invalidate in-flight checks and close old notifications on account changes. */
 export async function refreshPushIdentity(signedIn: boolean) {
+  const channel = identityChannel()
   try {
-    const registration = await navigator.serviceWorker?.getRegistration?.()
-    if (!registration) return
-    registration.active?.postMessage({ type: 'push-session-changed' })
-    const notifications = await registration.getNotifications()
-    if (!notifications.length) return
-    let id: number | null = null
-    let allRequests = false
-    if (signedIn) {
-      const sub = await registration.pushManager.getSubscription()
-      const status = sub && (await pushStatus(sub).catch(() => null))
-      if (status && status.id !== null) {
-        id = status.id
-        allRequests = status.allRequests
-      }
-    }
-    for (const notification of notifications) {
-      if (
-        id === null ||
-        notification.data?.subscriptionId !== id ||
-        Boolean(notification.data?.allRequests) !== allRequests
-      )
-        notification.close()
-    }
+    channel?.postMessage('changed')
   } catch {
-    // Notification access may be unavailable. The worker still verifies every incoming push.
+    // Local cleanup is independent of delivery to other tabs.
+  } finally {
+    channel?.close()
+  }
+  const registration = await pushRegistration()
+  if (!registration) return
+  try {
+    await registration.active?.postMessage({ type: 'push-session-changed' })
+  } catch {
+    // The worker also rechecks after display. Continue with already visible notifications.
+  }
+  let notifications: Notification[]
+  try {
+    notifications = await registration
+      .getNotifications()
+      .catch(() => registration.getNotifications())
+  } catch {
+    return
+  }
+  if (!notifications.length) return
+  const status: PushStatus = signedIn ? await currentStatus(registration) : { id: null }
+  for (const notification of notifications) {
+    if (
+      status.id !== null &&
+      notification.data?.subscriptionId === status.id &&
+      Boolean(notification.data?.allRequests) === status.allRequests
+    )
+      continue
+    try {
+      notification.close()
+    } catch {
+      // A stale handle must not prevent closing the remaining notifications.
+    }
+  }
+}
+
+async function pushRegistration() {
+  try {
+    const workers = navigator.serviceWorker
+    if (!workers) return
+    return await workers.getRegistration?.().catch(() => workers.ready)
+  } catch {
+    // Service worker access itself can be unavailable.
+    return undefined
   }
 }

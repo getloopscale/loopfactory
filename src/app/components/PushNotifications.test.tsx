@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { refreshPushIdentity } from '../lib/push-identity'
 import { en } from '../lib/copy/en'
 
 import { PushNotifications } from './PushNotifications'
@@ -221,4 +222,118 @@ describe('PushNotifications in a browser that receives them', () => {
       expect(subscribe).not.toHaveBeenCalled()
     },
   )
+  it.each(['requester', 'pm', undefined] as const)(
+    'rechecks mounted %s controls across tabs and ignores a superseded status',
+    async (board) => {
+      browser('granted')
+      current = subscription
+      const channels = new Set<Channel>()
+      class Channel {
+        onmessage: (() => void) | null = null
+        constructor() {
+          channels.add(this)
+        }
+        postMessage() {
+          for (const other of channels) if (other !== this) other.onmessage?.()
+        }
+        close() {
+          channels.delete(this)
+        }
+      }
+      vi.stubGlobal('BroadcastChannel', Channel)
+
+      let resolveOld!: (response: Response) => void
+      const pending = new Promise<Response>((resolve) => {
+        resolveOld = resolve
+      })
+      const status = vi
+        .fn()
+        .mockResolvedValueOnce(answer({ id: 7, allRequests: board === 'pm' }))
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce(answer({ id: null }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) =>
+          path.endsWith('/status')
+            ? status()
+            : answer({ configured: true, publicKey: 'AQID', devices: [device] }),
+        ),
+      )
+      render(<PushNotifications board={board} />)
+      await screen.findByRole('button', { name: en.setup.push.turnOff })
+      await act(async () => refreshPushIdentity(false))
+      expect(screen.queryByRole('button', { name: en.setup.push.turnOff })).toBeNull()
+      await waitFor(() => expect(status).toHaveBeenCalledTimes(2))
+      await act(async () => refreshPushIdentity(true))
+      await screen.findByRole('button', { name: en.setup.push.turnOn })
+      await act(async () => resolveOld(answer({ id: 7, allRequests: true })))
+      expect(screen.queryByRole('button', { name: en.setup.push.turnOff })).toBeNull()
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rechecks a restored tab even when cross-tab messaging is unavailable', async () => {
+    browser('granted')
+    current = subscription
+    vi.stubGlobal('BroadcastChannel', undefined)
+    render(<PushNotifications board="requester" />)
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
+    current = null
+    fireEvent(window, new Event('pageshow'))
+    await screen.findByRole('button', { name: en.setup.push.turnOn })
+  })
+
+  it('does not register the next account when permission resolves after a session change', async () => {
+    browser('default')
+    let grant!: (value: string) => void
+    vi.stubGlobal('Notification', {
+      permission: 'default',
+      requestPermission: () =>
+        new Promise((resolve) => {
+          grant = resolve
+        }),
+    })
+    render(<PushNotifications board="requester" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOn }))
+    fireEvent(window, new Event('pageshow'))
+    await act(async () => grant('granted'))
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(posted).toEqual([])
+  })
+
+  it('does not unsubscribe a browser reassigned while the server was removing its previous registration', async () => {
+    browser('granted')
+    current = subscription
+    let removed!: (value: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      removed = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path.endsWith('/status')) return answer({ id: 7, allRequests: false })
+        if (path.endsWith('/unsubscribe')) return pending
+        return answer({ configured: true, publicKey: 'AQID' })
+      }),
+    )
+    render(<PushNotifications board="requester" />)
+    const off = await screen.findByRole('button', { name: en.setup.push.turnOff })
+    await act(async () => {
+      fireEvent.click(off)
+    })
+    fireEvent(window, new Event('pageshow'))
+    await act(async () => removed(answer({ ok: true })))
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('rechecks a visible tab after returning from the background without a focus event', async () => {
+    browser('granted')
+    current = subscription
+    vi.stubGlobal('BroadcastChannel', undefined)
+    render(<PushNotifications board="requester" />)
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
+    current = null
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByRole('button', { name: en.setup.push.turnOn })
+  })
 })

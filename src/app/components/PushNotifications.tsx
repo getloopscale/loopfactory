@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
-import { pushStatus, refreshPushIdentity } from '../lib/push-identity'
+import { pushStatus, refreshPushIdentity, watchPushIdentity } from '../lib/push-identity'
 
 type State = 'unknown' | 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
 
@@ -67,35 +67,52 @@ export function PushNotifications({ board }: { board?: 'pm' | 'requester' } = {}
   }, [board, base])
 
   useEffect(() => {
-    void load()
+    const recheck = () => {
+      setState('loading')
+      setAllRequests(false)
+      setDevices([])
+      setMessage(undefined)
+      setBusy(false)
+      void load()
+    }
+    recheck()
+    const stop = watchPushIdentity(recheck)
     return () => {
       generation.current++
+      stop()
     }
   }, [load])
 
-  async function run(work: () => Promise<void>) {
+  async function run(work: (current: () => boolean) => Promise<void>) {
+    const started = generation.current
+    const current = () => started === generation.current
     setBusy(true)
     setMessage(undefined)
     try {
-      await work()
-      await load()
+      await work(current)
+      if (current()) {
+        setBusy(false)
+        await load()
+      }
     } catch (error) {
+      if (!current()) return
       setMessage(error instanceof Error ? error.message : String(error))
-    } finally {
       setBusy(false)
     }
   }
 
   const turnOn = () =>
-    run(async () => {
+    run(async (current) => {
       if (!key?.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      const sub = await (
-        await registration()
-      ).pushManager.subscribe({
+      if (!current()) return
+      const ready = await registration()
+      if (!current()) return
+      const sub = await ready.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: keyBytes(key.publicKey) as BufferSource,
       })
+      if (!current()) return
       const { endpoint, keys } = sub.toJSON()
       await post(
         base + '/subscribe',
@@ -105,23 +122,24 @@ export function PushNotifications({ board }: { board?: 'pm' | 'requester' } = {}
     })
 
   const turnOff = () =>
-    run(async () => {
+    run(async (current) => {
       const sub = await (await registration()).pushManager.getSubscription()
-      if (!sub) return
+      if (!sub || !current()) return
       const result = await post<{ ok: boolean }>(base + '/unsubscribe', { endpoint: sub.endpoint })
-      if (result.ok) await sub.unsubscribe()
+      if (result.ok && current()) await sub.unsubscribe()
       void refreshPushIdentity(true)
     })
 
   const test = () =>
-    run(async () => {
+    run(async (current) => {
       const result = await post<{ sent: number }>('/api/panel/push/test')
-      setMessage(c.testResult(result.sent))
+      if (current()) setMessage(c.testResult(result.sent))
     })
 
   const remove = (id: number) =>
     run(async () => {
       await post('/api/panel/push/unsubscribe', { id })
+      void refreshPushIdentity(true)
     })
 
   if (state === 'loading') return null
@@ -165,9 +183,9 @@ export function PushNotifications({ board }: { board?: 'pm' | 'requester' } = {}
               onChange={(event) => {
                 const next = event.target.checked
                 if (state === 'off') return setAllRequests(next)
-                void run(async () => {
+                void run(async (current) => {
                   const sub = await (await registration()).pushManager.getSubscription()
-                  if (!sub) return
+                  if (!sub || !current()) return
                   const { endpoint, keys } = sub.toJSON()
                   await post(base + '/subscribe', { endpoint, keys, allRequests: next })
                   void refreshPushIdentity(true)

@@ -32,13 +32,18 @@ async function click(url: string, windows: ReturnType<typeof windowAt>[]) {
 describe('push recipient verification', () => {
   function worker() {
     const listeners = new Map<string, (event: unknown) => void>()
-    const showNotification = vi.fn(async () => undefined)
+    const visible: { data: unknown; close: () => void }[] = []
+    const showNotification = vi.fn(async (_title: string, options: NotificationOptions) => {
+      visible.push({ data: options.data, close: vi.fn() })
+    })
     const fetch = vi.fn(async () => Response.json({ id: 7, allRequests: false }))
+    const getNotifications = vi.fn(async () => visible)
     const self = {
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
       registration: {
         showNotification,
+        getNotifications,
         pushManager: { getSubscription: async () => ({ toJSON: () => ({ endpoint: 'address' }) }) },
       },
     }
@@ -57,12 +62,13 @@ describe('push recipient verification', () => {
       return done
     }
     const change = () => listeners.get('message')!({ data: { type: 'push-session-changed' } })
-    return { push, change, showNotification, fetch, caches }
+    return { push, change, showNotification, fetch, caches, visible, getNotifications }
   }
 
   it('shows a verified push without a title as LoopFactory, grouped by its tag', async () => {
     const w = worker()
     await w.push({ subscriptionId: 7, body: 'b', url: '/' })
+    expect(w.visible[0].close).not.toHaveBeenCalled()
     expect(w.showNotification).toHaveBeenCalledWith(
       'LoopFactory',
       expect.objectContaining({ body: 'b', tag: 'aifactory' }),
@@ -84,6 +90,35 @@ describe('push recipient verification', () => {
     expect(w.caches.open).not.toHaveBeenCalled()
     await w.push({ subscriptionId: 7, title: 'Live', body: 'v1' })
     expect(w.showNotification).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['session changed', 'worker message lost', 'verification failed'])(
+    'closes an obsolete display that completes after logout (%s)',
+    async (reason) => {
+      const w = worker()
+      const newer = { data: { subscriptionId: 8 }, close: vi.fn() }
+      w.showNotification.mockImplementationOnce(async (_title, options) => {
+        if (reason === 'session changed') w.change()
+        else if (reason === 'worker message lost')
+          w.fetch.mockResolvedValueOnce(Response.json({ id: null }))
+        else w.fetch.mockRejectedValueOnce(new Error('offline'))
+        w.visible.push({ data: options.data, close: vi.fn() }, newer)
+      })
+      await w.push({ subscriptionId: 7, body: 'old account' })
+      expect(w.visible[0].close).toHaveBeenCalledOnce()
+      expect(newer.close).not.toHaveBeenCalled()
+    },
+  )
+
+  it('retries a transient notification lookup failure when removing a delayed display', async () => {
+    const w = worker()
+    w.getNotifications.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    w.showNotification.mockImplementationOnce(async (_title, options) => {
+      w.change()
+      w.visible.push({ data: options.data, close: vi.fn() })
+    })
+    await w.push({ subscriptionId: 7, body: 'old account' })
+    expect(w.visible[0].close).toHaveBeenCalledOnce()
   })
 
   it('discards a successful status response overtaken by an account change', async () => {
