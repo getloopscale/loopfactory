@@ -1024,7 +1024,8 @@ describe('reviewing a live request', () => {
   it('queues one plain follow-up for the requester when a PM asks, and reuses it until closed', async () => {
     const { deps, id, world } = await live()
     const result = await reviewLive(deps, PM, id, changes)
-    expect(await reviewLive(deps, ALICE, id, changes)).toEqual(result)
+    expect(result).toMatchObject({ reused: false })
+    expect(await reviewLive(deps, ALICE, id, changes)).toEqual({ ...result, reused: true })
     expect(world.issues).toHaveLength(2)
     expect(world.issues[1]).toMatchObject({
       repo: 'Paulo/App',
@@ -1033,7 +1034,11 @@ describe('reviewing a live request', () => {
     })
     expect(world.issues[1].body.split('\n\n')[0]).toBe(plain(changes.note))
     const view = await businessBoard(getDb(), ALICE)
-    expect(view.cards.find((c) => c.taskId === id)?.review).toEqual(result)
+    expect(view.cards.find((c) => c.taskId === id)?.review).toMatchObject({
+      kind: 'changes',
+      number: 101,
+      url: 'https://github.com/Paulo/App/issues/101',
+    })
     expect(view.cards.find((c) => c.issueNumber === 101)).toMatchObject({
       column: 'queued',
       mine: true,
@@ -1043,16 +1048,133 @@ describe('reviewing a live request', () => {
     await aTask(101, ['intake'])
     expect((await cardsOf(ALICE)).filter((c) => c.issueNumber === 101)).toHaveLength(1)
     world.issues[1].state = 'closed'
-    expect(await reviewLive(deps, PM, id, changes)).toMatchObject({ number: 102 })
+    expect(await reviewLive(deps, PM, id, changes)).toMatchObject({ number: 102, reused: false })
   })
+  it.each(['ok', 'drop'] as const)(
+    'preserves the end of a full-length expanding note after %s',
+    async (first) => {
+      const { deps, id, world } = await live()
+      const correction = ' @team <fix> include tax in the total'
+      const note = '&'.repeat(2000 - correction.length) + correction
+      world.create = first
+      const write = reviewLive(deps, PM, id, { kind: 'changes', note })
+      if (first === 'drop') {
+        await expect(write).rejects.toThrow(/fetch/)
+        later(world)
+        world.create = 'ok'
+        await reviewLive(deps, ALICE, id, changes)
+      } else await write
+      expect(world.issues[1].body.split('\n\n')[0]).toBe(
+        '&amp;'.repeat(2000 - correction.length) + plain(correction),
+      )
+      expect((await getDb().select().from(businessReview))[0].note).toBe(note)
+      expect(plain(note)).toHaveLength(2000)
+    },
+  )
   it('returns one issue to concurrent callers', async () => {
     const { deps, id, world } = await live()
     const results = await Promise.all(
-      [PM, ALICE, PM].map((actor) => reviewLive(deps, actor, id, changes)),
+      [PM, ALICE, PM].map((actor, i) =>
+        reviewLive(deps, actor, id, { kind: 'changes', note: 'Correction ' + i }),
+      ),
     )
-    expect(results).toEqual([results[0], results[0], results[0]])
+    for (const [i, result] of results.entries())
+      expect(result).toMatchObject({
+        number: 101,
+        reused: !world.issues[1].body.startsWith('Correction ' + i),
+      })
+    expect(results.filter((r) => r.kind === 'changes' && !r.reused)).toHaveLength(1)
     expect(world.issues).toHaveLength(2)
   })
+  it.each([1, CLAIM_WAIT_MS + 1])(
+    'protects a POST started just before expiry even %i ms after the original deadline',
+    async (delay) => {
+      const { deps, id, world } = await live()
+      const start = Date.now()
+      world.now = new Date(start)
+      let posting!: () => void
+      const started = new Promise<void>((resolve) => {
+        posting = resolve
+      })
+      let resume!: () => void
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      const writer = {
+        ...deps,
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            world.now = new Date(start + CLAIM_WAIT_MS - 1)
+          },
+          createIssue: async (...args: Parameters<BusinessDeps['issues']['createIssue']>) => {
+            posting()
+            await gate
+            return deps.issues.createIssue(...args)
+          },
+        },
+      }
+      const writing = reviewLive(writer, PM, id, changes)
+      await started
+      world.now = new Date(start + CLAIM_WAIT_MS + delay)
+      try {
+        await expect(reviewLive(deps, ALICE, id, changes)).rejects.toThrow(/still opening/)
+        expect(world.issues).toHaveLength(1)
+        const [claim] = await getDb().select().from(businessReview)
+        expect(claim.claimedAt?.getTime()).toBe(start + CLAIM_WAIT_MS - 1)
+      } finally {
+        resume()
+        await writing
+      }
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+      expect(world.issues).toHaveLength(2)
+    },
+  )
+  it('allows time for a slow POST with a lost response to become visible', async () => {
+    const { deps, id, world } = await live()
+    const start = Date.now()
+    world.now = new Date(start)
+    world.create = 'lose_answer'
+    const writer = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        createIssue: async (...args: Parameters<BusinessDeps['issues']['createIssue']>) => {
+          world.now = new Date(start + CLAIM_WAIT_MS + 1)
+          return deps.issues.createIssue(...args)
+        },
+      },
+    }
+    await expect(reviewLive(writer, PM, id, changes)).rejects.toThrow(/socket/)
+    world.create = 'ok'
+    await expect(
+      reviewLive({ ...deps, listIssuesSince: async () => [] }, ALICE, id, changes),
+    ).rejects.toThrow(/still opening/)
+    expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101, reused: true })
+    expect(world.issues).toHaveLength(2)
+  })
+  it.each(['open', 'error'])(
+    'rechecks a stale %s read after a closed follow-up is replaced',
+    async (state) => {
+      const { deps, id, world } = await live()
+      await reviewLive(deps, PM, id, changes)
+      const waiter = {
+        ...deps,
+        readIssue: async (...args: Parameters<BusinessDeps['readIssue']>) => {
+          const old = await deps.readIssue(...args)
+          world.issues[1].state = 'closed'
+          await reviewLive(deps, PM, id, changes)
+          if (state === 'error') throw new Error('obsolete read')
+          return old
+        },
+      }
+      expect(await reviewLive(waiter, ALICE, id, changes)).toMatchObject({
+        number: 102,
+        reused: true,
+      })
+      expect(world.issues).toHaveLength(3)
+    },
+  )
   it('keeps the original actor, timestamp and text through an expired claim', async () => {
     const { deps, id, world } = await live()
     world.now = new Date()
@@ -1066,7 +1188,9 @@ describe('reviewing a live request', () => {
     })
     later(world)
     world.create = 'ok'
-    await reviewLive(deps, ALICE, id, { kind: 'changes', note: 'Different' })
+    expect(await reviewLive(deps, ALICE, id, { kind: 'changes', note: 'Different' })).toMatchObject(
+      { reused: true },
+    )
     expect(world.issues[1].body).toContain(plain(changes.note))
     expect(await getDb().select().from(businessReview)).toMatchObject([
       { at, actor: PM.actor, note: changes.note },
@@ -1089,7 +1213,9 @@ describe('reviewing a live request', () => {
         return snapshot
       },
     }
-    expect(await reviewLive(waiter, ALICE, id, changes)).toMatchObject({ number: 101 })
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
     expect(reads).toBe(2)
     expect(world.issues).toHaveLength(2)
     expect(await getDb().select().from(businessRequest)).toHaveLength(2)
@@ -1130,7 +1256,9 @@ describe('reviewing a live request', () => {
         return snapshot
       },
     }
-    expect(await reviewLive(waiter, ALICE, id, changes)).toMatchObject({ number: 101 })
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
     expect(scans).toBe(2)
     expect(world.issues).toHaveLength(2)
   })
@@ -1145,7 +1273,9 @@ describe('reviewing a live request', () => {
         throw new Error('stale read')
       },
     }
-    expect(await reviewLive(waiter, ALICE, id, changes)).toMatchObject({ number: 101 })
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
     expect(world.issues).toHaveLength(2)
   })
   it('ignores quoted markers and other authors when recovering a lost response', async () => {
@@ -1157,7 +1287,10 @@ describe('reviewing a live request', () => {
       { ...issue, number: 401, authorId: OTHER_BOT },
       { ...issue, number: 402, body: issue.body + '\nother footer' },
     )
-    expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+    expect(await reviewLive(deps, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject({
+      number: 101,
+      reused: true,
+    })
     expect(world.issues).toHaveLength(4)
   })
   it.each(['multiple', 'already assigned'])(

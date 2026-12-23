@@ -3,7 +3,12 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
 
-import { shipmentOf, type LiveReview, type RequestKind } from '../../shared/business-board'
+import {
+  REVIEW_NOTE_LIMIT,
+  shipmentOf,
+  type LiveReviewResult,
+  type RequestKind,
+} from '../../shared/business-board'
 import type { Database } from '../db'
 import { businessRequest, businessReview, stageEvent, task } from '../db/schema'
 import { byFactory } from '../factory/issue-trust'
@@ -44,11 +49,6 @@ async function latest(db: Database, taskId: number) {
     .orderBy(desc(businessReview.id))
     .limit(1)
   return row as Review | undefined
-}
-
-async function linked(db: Database, requestId: number): Promise<LiveReview & { kind: 'changes' }> {
-  const [request] = await db.select().from(businessRequest).where(eq(businessRequest.id, requestId))
-  return { kind: 'changes', number: request.issueNumber!, url: request.url! }
 }
 
 const uncertain = () =>
@@ -96,7 +96,8 @@ async function confirm(
   original: number,
   row: Review,
   issue: Issue,
-): Promise<LiveReview> {
+  submissionId: string,
+): Promise<LiveReviewResult> {
   const [source] = await db
     .select()
     .from(businessRequest)
@@ -139,7 +140,7 @@ async function confirm(
     .update(businessReview)
     .set({ requestId: request.id })
     .where(eq(businessReview.id, row.id))
-  return { kind: 'changes', ...issue }
+  return { kind: 'changes', ...issue, reused: row.submissionId !== submissionId }
 }
 
 export async function reviewLive(
@@ -147,7 +148,7 @@ export async function reviewLive(
   subject: RouteSubject | null | undefined,
   taskId: number,
   input: Decision,
-): Promise<LiveReview> {
+): Promise<LiveReviewResult> {
   const role = roleOf(subject)
   if (!role || role === 'viewer') throw new ActionRefused('You cannot review this request')
   const original = await taskFor(deps.db, subject, taskId)
@@ -185,36 +186,52 @@ export async function reviewLive(
     })
   if (original.source !== 'github') throw new ActionRefused('Changes require a GitHub issue')
   const note = input.note.trim()
-  if (!note || note.length > 2000)
-    throw new ActionRefused('Describe the changes in 1 to 2000 characters')
+  if (!note || note.length > REVIEW_NOTE_LIMIT)
+    throw new ActionRefused(`Describe the changes in 1 to ${REVIEW_NOTE_LIMIT} characters`)
   const { fullName: repo } = await enabledRepository(deps, original.repository)
   const { token } = await deps.github.installationToken(repo)
   const title = `Changes to #${original.issueNumber} (${shipment.versions.join(', ')})`
+  // Only this call's own submission contains the note it supplied. A retry can finish
+  // another caller's write, including one never seen on the caller's copy of the board.
+  const submissionId = randomUUID()
+  const linked = async (db: Database, requestId: number) => {
+    const [request] = await db
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.id, requestId))
+    return {
+      kind: 'changes' as const,
+      number: request.issueNumber!,
+      url: request.url!,
+      reused: request.submissionId !== 'live-review:' + submissionId,
+    }
+  }
   const finish = (db: Database, row: Review, issue: Issue) =>
-    confirm(db, repo, original.issueNumber, row, issue)
+    confirm(db, repo, original.issueNumber, row, issue, submissionId)
   let waits = 0
   for (;;) {
     const seen = await latest(deps.db, taskId)
     if (seen?.note === null) throw new ActionRefused('Already accepted')
+    let open: LiveReviewResult | undefined
     let found: Issue | undefined
     let readFailure: { error: unknown } | undefined
     const expired = seen && now(deps).getTime() - seen.claimedAt!.getTime() >= CLAIM_WAIT_MS
-    if (seen?.requestId) {
-      const existing = await linked(deps.db, seen.requestId)
-      const issue = await deps.readIssue(repo, existing.number, token)
-      if (issue.state === 'open') return existing
-      if (issue.state !== 'closed') throw uncertain()
-    } else if (seen) {
-      // Give the writer a chance to commit before asking GitHub about a lost answer.
-      if (!expired && !seen.responseLost && waits++ < 20) {
-        await pause(100)
-        continue
-      }
-      try {
+    try {
+      if (seen?.requestId) {
+        const existing = await linked(deps.db, seen.requestId)
+        const issue = await deps.readIssue(repo, existing.number, token)
+        if (issue.state === 'open') open = existing
+        else if (issue.state !== 'closed') throw uncertain()
+      } else if (seen) {
+        // Give the writer a chance to commit before asking GitHub about a lost answer.
+        if (!expired && !seen.responseLost && waits++ < 20) {
+          await pause(100)
+          continue
+        }
         found = await findSubmission(deps, repo, token, seen)
-      } catch (error) {
-        readFailure = { error }
       }
+    } catch (error) {
+      readFailure = { error }
     }
     const step = await locked(async (db, current) => {
       // Even the last waiter must restart on a changed generation. An old negative read says
@@ -229,10 +246,14 @@ export async function reviewLive(
       )
         return
       if (readFailure) throw readFailure.error
+      if (open) return { result: open }
       const at = now(deps)
       if (current && !current.requestId) {
         if (found) return { result: await finish(db, current, found) }
-        if (!expired) throw new ActionRefused('This follow-up is still opening. Try again shortly.')
+        // A negative read cannot rule out a POST still in flight, even after its deadline.
+        // Only a writer that returned without an answer has relinquished its claim.
+        if (!expired || !current.responseLost)
+          throw new ActionRefused('This follow-up is still opening. Try again shortly.')
         const [claim] = await db
           .update(businessReview)
           .set({ claimedAt: at, responseLost: false })
@@ -242,7 +263,7 @@ export async function reviewLive(
       }
       const [claim] = await db
         .insert(businessReview)
-        .values({ taskId, actor, at, claimedAt: at, title, note, submissionId: randomUUID() })
+        .values({ taskId, actor, at, claimedAt: at, title, note, submissionId })
         .returning()
       return { claim }
     })
@@ -252,16 +273,34 @@ export async function reviewLive(
       continue
     }
     if (step.result) return step.result
-    const claim = step.claim
+    let claim = step.claim
     let sent = false
     let created: Issue
     try {
       await readyFactoryLabel(deps, repo, token)
-      if (now(deps).getTime() - claim.claimedAt!.getTime() >= CLAIM_WAIT_MS) continue
+      // Label preparation can take most of the wait. Start the exclusion period at the
+      // actual write and verify ownership again before sending anything to GitHub.
+      const renewed = await locked(async (db, current) => {
+        if (
+          current?.id !== claim.id ||
+          current.requestId ||
+          current.responseLost ||
+          current.claimedAt?.getTime() !== claim.claimedAt?.getTime()
+        )
+          return
+        const [row] = await db
+          .update(businessReview)
+          .set({ claimedAt: now(deps) })
+          .where(eq(businessReview.id, claim.id))
+          .returning()
+        return row
+      })
+      if (!renewed) continue
+      claim = renewed
       sent = true
       created = await deps.issues.createIssue(repo, token, {
         title: claim.title!,
-        body: `${plain(claim.note!)}\n\n${marker(claim.submissionId!)}`,
+        body: `${plain(claim.note!, { full: true })}\n\n${marker(claim.submissionId!)}`,
         labels: [FACTORY_LABEL],
       })
     } catch (error) {
@@ -274,7 +313,9 @@ export async function reviewLive(
         else
           await db
             .update(businessReview)
-            .set({ responseLost: true })
+            // A slow request may already have used the original wait when the response
+            // is lost. Give GitHub the full window to make that write visible.
+            .set({ responseLost: true, claimedAt: now(deps) })
             .where(eq(businessReview.id, claim.id))
       })
       if (winner) return winner

@@ -654,24 +654,31 @@ describe('Live review controls', () => {
       }),
     )
   })
-  it('names the existing open follow-up after a repeat submission', async () => {
-    const review = {
-      kind: 'changes',
-      number: 89,
-      url: 'https://github.com/paulo/app/issues/89',
-    } as const
-    serve(
-      { cards: [card({ column: 'live', canAskForChanges: true, review })] },
-      { 'POST /api/requests/1/review': review },
-    )
-    render(<Page />)
-    fireEvent.click(await screen.findByText(en.requests.askChanges))
-    fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
-      target: { value: 'One more thing' },
-    })
-    fireEvent.click(screen.getByText(en.requests.submitChanges))
-    expect(await screen.findByText(en.requests.alreadyOpen(89))).toBeDefined()
-  })
+  it.each([true, false])(
+    'names the reused follow-up when already displayed is %s',
+    async (shown) => {
+      const review = {
+        kind: 'changes',
+        number: 89,
+        url: 'https://github.com/paulo/app/issues/89',
+      } as const
+      serve(
+        {
+          cards: [
+            card({ column: 'live', canAskForChanges: true, review: shown ? review : undefined }),
+          ],
+        },
+        { 'POST /api/requests/1/review': { ...review, reused: true } },
+      )
+      render(<Page />)
+      fireEvent.click(await screen.findByText(en.requests.askChanges))
+      fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
+        target: { value: 'One more thing' },
+      })
+      fireEvent.click(screen.getByText(en.requests.submitChanges))
+      expect(await screen.findByText(en.requests.alreadyOpen(89))).toBeDefined()
+    },
+  )
   it('allows acceptance without composing changes for unsupported sources', async () => {
     const calls = serve({
       role: 'pm',

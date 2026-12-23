@@ -1,6 +1,7 @@
 import { route, type RouteSubject } from 'loopzero/server/define'
 import { z } from 'zod'
 
+import { REVIEW_NOTE_LIMIT } from '../../../../shared/business-board'
 import { reviewLive } from '../../../panel/business-review'
 import { businessDeps, refusal } from '../../../panel/deps'
 import { roles } from '../../../panel/policy'
@@ -11,7 +12,10 @@ export const POST = route()
   .body(
     z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('accept') }),
-      z.object({ kind: z.literal('changes'), note: z.string().trim().min(1).max(2000) }),
+      z.object({
+        kind: z.literal('changes'),
+        note: z.string().trim().min(1).max(REVIEW_NOTE_LIMIT),
+      }),
     ]),
   )
   .handler(async ({ params, body, ctx }) => {

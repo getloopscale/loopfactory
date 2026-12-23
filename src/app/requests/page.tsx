@@ -7,11 +7,13 @@ import {
   METRIC_PERIODS,
   PRIORITIES,
   REQUEST_KINDS,
+  REVIEW_NOTE_LIMIT,
   type BusinessBoardView,
   type BusinessCard,
   type BusinessColumn,
   type BusinessMetrics,
   type BusinessRoundView,
+  type LiveReviewResult,
   type MetricPeriod,
   type RequestKind,
 } from '../../shared/business-board'
@@ -491,15 +493,11 @@ function LiveActions({
     setBusy(true)
     setError(undefined)
     try {
-      const result = await post<NonNullable<BusinessCard['review']>>(
+      const result = await post<LiveReviewResult>(
         `/api/requests/${card.taskId}/review`,
         kind === 'accept' ? { kind } : { kind, note },
       )
-      setReused(
-        result.kind === 'changes' && review?.kind === 'changes' && result.number === review.number
-          ? result.number
-          : undefined,
-      )
+      setReused(result.kind === 'changes' && result.reused ? result.number : undefined)
       setEditing(false)
       setNote('')
       onChange()
@@ -516,9 +514,7 @@ function LiveActions({
           {copy.followUp(review.number)}
         </a>
       ) : null}
-      {review && reused === review.number ? (
-        <p role="status">{copy.alreadyOpen(review.number)}</p>
-      ) : null}
+      {reused !== undefined ? <p role="status">{copy.alreadyOpen(reused)}</p> : null}
       {allowed ? (
         <div className="flex flex-wrap gap-2">
           {!review && !editing ? (
@@ -545,7 +541,7 @@ function LiveActions({
             {copy.changeNote}
             <Textarea
               rows={3}
-              maxLength={2000}
+              maxLength={REVIEW_NOTE_LIMIT}
               disabled={busy}
               value={note}
               onChange={(e) => setNote(e.target.value)}
@@ -559,7 +555,7 @@ function LiveActions({
           />
           <Button
             size="sm"
-            disabled={busy || !note.trim() || note.length > 2000}
+            disabled={busy || !note.trim() || note.length > REVIEW_NOTE_LIMIT}
             onClick={() => void send('changes')}
           >
             {copy.submitChanges}

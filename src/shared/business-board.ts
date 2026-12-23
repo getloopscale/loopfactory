@@ -192,9 +192,16 @@ export function mayTakeMoreRounds(labels: readonly string[]): boolean {
 /** The priorities a PM may give a request: `priority:1` goes first. */
 export const PRIORITIES = [1, 2, 3, 4, 5] as const
 
+/* Limit the input before plain() expands it for GitHub. */
+export const REVIEW_NOTE_LIMIT = 2_000
+
 /** A confirmed decision on a shipped request. */
 export type LiveReview =
   { kind: 'accepted'; actor: string; at: string } | { kind: 'changes'; number: number; url: string }
+
+/* Reuse describes this submission only. It is not a property of the card. */
+export type LiveReviewResult = LiveReview &
+  ({ kind: 'accepted' } | { kind: 'changes'; reused: boolean })
 
 /** One request on the business board. */
 export type BusinessCard = {
