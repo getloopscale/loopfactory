@@ -1,7 +1,6 @@
-import { assertSafeName, type HarnessOptions } from './engine-models'
+import { assertSafeName, codexAuthPreference, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { refreshCodexModels } from './codex-models'
 
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 
@@ -53,8 +52,6 @@ const AUTH_FILE = '$HOME/.codex/auth.json'
 export type CodexCredential =
   { kind: 'api-key'; secret: string } | { kind: 'subscription'; home: string }
 
-export const defaultCodexHome = () => join(homedir(), '.codex-factory-1')
-
 const NO_LOGIN = 'connect Codex from the Setup page'
 
 /** Picks the credential from the environment, the API key first. */
@@ -64,13 +61,11 @@ export function codexCredentialFromEnv(
 ): CodexCredential {
   const apiKey = env.OPENAI_API_KEY
   const home = codexHomeOf(env)
-  // An empty override is unset: `.env.example` leaves it blank.
-  const wanted = env.FACTORY_CODEX_AUTH || undefined
+  const wanted = codexAuthPreference(env)
   if (wanted !== undefined && wanted !== 'api-key' && wanted !== 'subscription') {
     throw new Error(`FACTORY_CODEX_AUTH must be api-key or subscription, got ${wanted}`)
   }
-  const kind =
-    wanted ?? (apiKey ? 'api-key' : hasCodexLogin(env, exists) ? 'subscription' : undefined)
+  const kind = wanted ?? (hasCodexLogin(env, exists) ? 'subscription' : undefined)
   if (kind === 'api-key') {
     if (!apiKey) throw new Error('OPENAI_API_KEY is not set')
     return { kind, secret: apiKey }
@@ -263,7 +258,9 @@ export function codexHarness(
           },
         ]
       }
-      const { accessToken } = (await subscriptionLogin())!
+      const current = (await subscriptionLogin())!
+      await refreshCodexModels(credential.home, CODEX_VERSION, async () => current, io.fetch)
+      const { accessToken } = current
       return [{ domain: SUBSCRIPTION_DOMAIN, headers: { authorization: `Bearer ${accessToken}` } }]
     },
 

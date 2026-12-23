@@ -9,6 +9,9 @@ import { botAuthor } from '../github/bot-author'
 import type { ReleaseMode } from './deliver'
 import type { CodingHarness } from './harness'
 import { engineModels, optionsFor, untag } from './engine-models'
+import { freshCodexLogin } from './codex-auth'
+import { refreshCodexModels } from './codex-models'
+import { CODEX_VERSION, codexCredentialFromEnv } from './harness-codex'
 import { securityEfforts, securityOptions } from './security-role'
 import {
   canStart,
@@ -79,6 +82,27 @@ export function lensFor(
   return build(optionsFor(env, 'lens', name))
 }
 
+/** Selection precedes sandbox preparation, so security can be the first use of Codex on this host. */
+export async function securityFor(registry: HarnessRegistry, env: NodeJS.ProcessEnv) {
+  const name = env.FACTORY_SECURITY || env.FACTORY_HARNESS || DEFAULT_HARNESS
+  const build = registry[name]
+  if (!build) return undefined
+  if (name === 'codex') {
+    try {
+      const credential = codexCredentialFromEnv(env)
+      if (credential.kind === 'subscription') {
+        await refreshCodexModels(credential.home, CODEX_VERSION, () => freshCodexLogin({ env }))
+      }
+    } catch {
+      // No usable Codex credential. A required review must still fail closed.
+      return undefined
+    }
+  }
+  const { model } = optionsFor(env, 'security', name)
+  const options = securityOptions(securityEfforts(engineModels(env)[name], model), { model })
+  return options ? build(options) : undefined
+}
+
 export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
   const author = botAuthor(env)
   const registry = harnessRegistry(env)
@@ -97,16 +121,6 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
       ready: (name) => canStart(registry, name),
       optionsFor: (engine) => optionsFor(env, 'reviewer', engine),
     })
-  // The security reviewer runs the builder's agent (or FACTORY_SECURITY) at the highest effort its model offers.
-  // When that cannot be established nothing is returned, and the run hands the work to a person.
-  const pickSecurity = () => {
-    const name = env.FACTORY_SECURITY || fallback
-    const build = registry[name]
-    if (!build) return undefined
-    const { model } = optionsFor(env, 'security', name)
-    const options = securityOptions(securityEfforts(engineModels(env)[name], model), { model })
-    return options ? build(options) : undefined
-  }
   const mergerName = env.FACTORY_MERGER
   const pickMerger = (labels: string[]) =>
     mergerName || labels.some((l) => /^merger:/i.test(l))
@@ -131,7 +145,7 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     reviewer: pickReviewer,
     merger: pickMerger,
     lens: (reviewer) => lensFor(registry, env, reviewer),
-    security: pickSecurity,
+    security: () => securityFor(registry, env),
     planner: pickPlanner,
     author,
     knowledge: knowledgeSource(getDb(), knowledgeRoot(env)),

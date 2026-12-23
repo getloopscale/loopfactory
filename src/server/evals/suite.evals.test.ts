@@ -70,7 +70,7 @@ beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), 
 afterAll(() => getStorageManager().dispose())
 
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
-function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {
+async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
   const deps = factoryDeps(inputs.env)
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
@@ -80,7 +80,7 @@ function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: str
   const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
-  const security = deps.security ? (deps.security(labels) ?? null) : undefined
+  const security = deps.security ? ((await deps.security(labels)) ?? null) : undefined
   const reviewer = chosen ?? builder
   // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
   const lens = deps.lens?.(reviewer.name)
@@ -103,10 +103,10 @@ function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: str
 }
 
 /** The agents each repository of the cases gets, with their models, keyed by repository. */
-function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
+async function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
   const setup: Record<string, string> = {}
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
-    const { builder, reviewer, planner, security, lens } = evalDeps(inputs, repository, [])
+    const { builder, reviewer, planner, security, lens } = await evalDeps(inputs, repository, [])
     const effective = inputs.env
     const merger = effective.FACTORY_MERGER
     const one = agentSetup(
@@ -128,7 +128,7 @@ function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
 async function startMargin(cases: EvalCase[], inputs: EvaluationInputs): Promise<number> {
   const limits: number[] = []
   for (const repository of new Set(cases.map((c) => c.repository)))
-    limits.push(evalDeps(inputs, repository, []).timeouts.sandboxMs)
+    limits.push((await evalDeps(inputs, repository, [])).timeouts.sandboxMs)
   return startMarginFor(limits)
 }
 
@@ -136,7 +136,7 @@ async function startMargin(cases: EvalCase[], inputs: EvaluationInputs): Promise
 async function freeSandboxSlots(cases: EvalCase[], inputs: EvaluationInputs): Promise<number | undefined> {
   if (cases.length === 0) return undefined
   try {
-    const { sandbox } = evalDeps(inputs, cases[0].repository, cases[0].labels)
+    const { sandbox } = await evalDeps(inputs, cases[0].repository, cases[0].labels)
     const provider = sandbox as Partial<SlotSource> | undefined
     if (!provider?.listSandboxes || !provider.maxSandboxes) {
       console.warn('evals: the sandbox provider cannot say its free slots; the check runs one case at a time')
@@ -156,7 +156,11 @@ async function runCases(
   instructions?: Instructions,
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
-  const prepared = new Map(cases.map((c) => [c.id, evalDeps(inputs, c.repository, c.labels)]))
+  const prepared = new Map(
+    await Promise.all(
+      cases.map(async (c) => [c.id, await evalDeps(inputs, c.repository, c.labels)] as const),
+    ),
+  )
   const concurrency =
     mode === 'check'
       ? checkConcurrency({
@@ -216,7 +220,7 @@ async function runCases(
   const record = {
     commit: git('rev-parse', 'HEAD'),
     ranAt: new Date().toISOString(),
-    setup: currentSetup(cases, inputs),
+    setup: await currentSetup(cases, inputs),
     spentUsd: spentOn(ran.results, E2B_USD_PER_MS),
     summary: summarize(ran.results),
     skipped: ran.skipped,
@@ -328,7 +332,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           initial = false
           if (proposal && revision !== undefined) {
             const snapshot = first ? proposal : await candidate(getDb(), revision)
-            return { ...currentSetup(quick, snapshot.inputs), candidate: snapshot.digest }
+            return { ...(await currentSetup(quick, snapshot.inputs)), candidate: snapshot.digest }
           }
           const inputs = await evaluationInputs(getDb(), quick)
           if (first) pinned = inputs
