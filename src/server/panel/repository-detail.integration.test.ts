@@ -1,3 +1,4 @@
+import { propose } from '../overlay/store'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -193,4 +194,20 @@ describe('repositoryDetail', () => {
       { reviewer: 'codex', tasks: 1, plateauShare: 0, changesPerTask: 0 },
     ])
   })
+})
+
+it('returns only the repository overlay and its history', async () => {
+  await seedBoth()
+  await propose(getDb(), 'paulo/app', {
+    proposer: 'specialist',
+    mode: 'auto',
+    reason: 'Cost',
+    change: { costLimitUsd: 5 },
+    evidence: { tasks: [], findings: [] },
+  })
+  expect((await repositoryDetail(getDb(), 'paulo/app', now))?.overlay).toMatchObject({
+    current: { costLimitUsd: 5 },
+    history: [{ state: 'applied' }],
+  })
+  expect((await repositoryDetail(getDb(), 'paulo/other', now))?.overlay.history).toEqual([])
 })

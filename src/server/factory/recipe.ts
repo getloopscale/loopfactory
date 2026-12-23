@@ -156,3 +156,21 @@ export function withRecipe(config: RepoConfig, recipe: Recipe | undefined): Repo
   ]
   return { ...config, checks: config.checks ?? recipeChecks, egress }
 }
+
+/** An inherited check must never share an evidence key with a later overlay check.
+ * Recipes can change independently of the adjustment, so resolve collisions at run time. */
+export function projectChecks(config: RepoConfig, fallback: CheckSpec[]): CheckSpec[] {
+  const base = config.checks ?? fallback
+  const extra = config.overlay?.extraChecks
+  if (!extra?.length) return base
+  const names = new Set([...base, ...(config.integrationChecks ?? [])].map((c) => c.name))
+  return [
+    ...base,
+    ...extra.map((check) => {
+      let name = check.name
+      while (names.has(name)) name = 'extra-' + name
+      names.add(name)
+      return { ...check, name }
+    }),
+  ]
+}

@@ -1,3 +1,5 @@
+import { forRole } from '../overlay/prompt'
+import type { Extras } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -116,6 +118,7 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  overlay?: Extras
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -283,6 +286,8 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
+    const cap = this.deps.overlay?.costLimitUsd
+    if (cap != null && this.cost >= cap) throw new Stopped('The task reached its cost limit of $' + cap)
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
     return result
@@ -364,7 +369,7 @@ class CaseRun {
     )
     const apart = planner !== undefined && planner.name !== builder.name
     const discarded =
-      apart || builder.resume ? await this.planChange(apart ? planner : builder) : undefined
+      apart || builder.resume ? await this.planChange(planner ?? builder) : undefined
     const result = await this.agentCall('build', 'builder', () => {
       if (apart && this.plan) {
         const prompt = givenPlanPrompt(this.buildInput(), this.plan, planner.name)
@@ -1106,7 +1111,18 @@ export async function runCase(
     sandbox = feed.attachTo(sandbox)
     held.sandbox = sandbox
     live()
-    const run = new CaseRun(deps, c, sandbox, repoDir, feed.dir, signal, clock)
+    const overlay = deps.overlay
+    const agents = overlay
+      ? {
+          ...deps,
+          builder: forRole(deps.builder, 'builder', overlay),
+          reviewer: forRole(deps.reviewer, 'reviewer', overlay),
+          planner: forRole(deps.planner ?? deps.builder, 'planner', overlay),
+          lens: forRole(deps.lens ?? deps.reviewer, 'lens', overlay),
+          security: deps.security && forRole(deps.security, 'security', overlay),
+        }
+      : deps
+    const run = new CaseRun(agents, c, sandbox, repoDir, feed.dir, signal, clock)
     held.run = run
     // Before the builder's first pass, so it can run the check it is told to run.
     await uploadChangesetCheck(sandbox.backend, c.checks)

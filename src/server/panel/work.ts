@@ -1,3 +1,4 @@
+import { manualEdit } from '../overlay/store'
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 
 import { getPool, type Database } from '../db'
@@ -382,51 +383,62 @@ export async function saveRepository(
   const canonical = await canonicalName(deps, fullName, existing, patch)
   await prepareBranches(deps, canonical, existing, patch)
   await refuseTakenLinearTeam(deps, canonical, patch)
-  const checks = savedChecks(patch, existing)
-  const integration = savedIntegrationChecks(patch, existing)
-  const values = {
-    ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-    ...checks.values,
-    ...integration.values,
-    ...(patch.fixes === undefined ? {} : { fixes: patch.fixes.map((f) => f.trim()) }),
-    ...(patch.riskPatterns === undefined
-      ? {}
-      : { riskPatterns: patch.riskPatterns.map((p) => p.trim()) }),
-    ...(patch.egress === undefined
-      ? {}
-      : { egress: [...new Set(patch.egress.map((d) => d.toLowerCase()))] }),
-    ...(patch.baseBranch === undefined ? {} : { baseBranch: patch.baseBranch }),
-    ...(patch.releaseBranch === undefined ? {} : { releaseBranch: patch.releaseBranch }),
-    ...(patch.linearTeamId === undefined
-      ? {}
-      : { linearTeamId: patch.linearTeamId?.trim() || null }),
-    ...(patch.linearLabel === undefined ? {} : { linearLabel: patch.linearLabel?.trim() || null }),
-    ...(patch.askQuestions === undefined ? {} : { askQuestions: patch.askQuestions }),
-    ...(patch.reviewExternalPulls === undefined
-      ? {}
-      : { reviewExternalPulls: patch.reviewExternalPulls }),
-    ...(patch.harness === undefined ? {} : { harness: patch.harness }),
-    ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
-    ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
-    ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
-    ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
-    ...(patch.leadTimeAtRiskMinutes === undefined
-      ? {}
-      : { leadTimeAtRiskMinutes: patch.leadTimeAtRiskMinutes }),
-    ...(patch.leadTimeOverdueMinutes === undefined
-      ? {}
-      : { leadTimeOverdueMinutes: patch.leadTimeOverdueMinutes }),
-    updatedAt: new Date(),
-  }
-  await deps.db
-    .insert(repository)
-    .values({ fullName: canonical, ...values })
-    .onConflictDoUpdate({ target: repository.fullName, set: values })
-  const saved = {
-    fullName: canonical,
-    unprovenChecks: checks.unprovenChecks,
-    unprovenIntegrationChecks: integration.unproven,
-  }
+  const saved = await deps.db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(repository)
+      .where(eq(repository.fullName, canonical))
+      .for('update')
+    const checks = savedChecks(patch, existing)
+    const integration = savedIntegrationChecks(patch, existing)
+    const values = {
+      ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+      ...checks.values,
+      ...integration.values,
+      ...(patch.fixes === undefined ? {} : { fixes: patch.fixes.map((f) => f.trim()) }),
+      ...(patch.riskPatterns === undefined
+        ? {}
+        : { riskPatterns: patch.riskPatterns.map((p) => p.trim()) }),
+      ...(patch.egress === undefined
+        ? {}
+        : { egress: [...new Set(patch.egress.map((d) => d.toLowerCase()))] }),
+      ...(patch.baseBranch === undefined ? {} : { baseBranch: patch.baseBranch }),
+      ...(patch.releaseBranch === undefined ? {} : { releaseBranch: patch.releaseBranch }),
+      ...(patch.linearTeamId === undefined
+        ? {}
+        : { linearTeamId: patch.linearTeamId?.trim() || null }),
+      ...(patch.linearLabel === undefined
+        ? {}
+        : { linearLabel: patch.linearLabel?.trim() || null }),
+      ...(patch.askQuestions === undefined ? {} : { askQuestions: patch.askQuestions }),
+      ...(patch.reviewExternalPulls === undefined
+        ? {}
+        : { reviewExternalPulls: patch.reviewExternalPulls }),
+      ...(patch.harness === undefined ? {} : { harness: patch.harness }),
+      ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
+      ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
+      ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
+      ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
+      ...(patch.leadTimeAtRiskMinutes === undefined
+        ? {}
+        : { leadTimeAtRiskMinutes: patch.leadTimeAtRiskMinutes }),
+      ...(patch.leadTimeOverdueMinutes === undefined
+        ? {}
+        : { leadTimeOverdueMinutes: patch.leadTimeOverdueMinutes }),
+      updatedAt: new Date(),
+    }
+    const [project] = await tx
+      .insert(repository)
+      .values({ fullName: canonical, ...values })
+      .onConflictDoUpdate({ target: repository.fullName, set: values })
+      .returning()
+    await manualEdit(tx, existing, project, 'Owner edited repository settings')
+    return {
+      fullName: canonical,
+      unprovenChecks: checks.unprovenChecks,
+      unprovenIntegrationChecks: integration.unproven,
+    }
+  })
   return patch.enabled ? { ...saved, doctor: await deps.diagnose(canonical) } : saved
 }
 

@@ -2117,3 +2117,20 @@ describe('a security case the ordinary review blocks (#714)', () => {
     expect(result.reason).toContain('did not find the planted weakness')
   })
 })
+
+it('uses the candidate instructions on fixture cases without changing the ordinary fixture', async () => {
+  const builder = agent('builder', planned(built()))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  await runCase({
+    ...deps(sandbox(), builder, reviewer),
+    overlay: {
+      instructions: { builder: 'Use project fixtures', planner: 'Read project guidance' },
+      skills: [],
+      extraChecks: [],
+      costLimitUsd: null,
+    },
+  }, evalCase)
+  expect(builder.prompts[0]).toContain('Read project guidance')
+  expect(builder.prompts[1]).toContain('Use project fixtures')
+  expect(reviewer.prompts[0]).not.toContain('Use project fixtures')
+})

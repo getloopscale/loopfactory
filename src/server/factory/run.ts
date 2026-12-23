@@ -1,3 +1,5 @@
+import { projectChecks } from './recipe'
+import { forRole } from '../overlay/prompt'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
 
@@ -204,6 +206,8 @@ export type RunContext = {
   taskId: number
   row: typeof task.$inferSelect
   issue: Issue
+  /** Spending already recorded for this task, including earlier runs. */
+  priorSpend?: number
   /** What the owner set for this repository. */
   repo: RepoConfig
   token: string
@@ -633,7 +637,7 @@ export class Run {
   private fixedHead: string | undefined
   private get checks() {
     return withChangesetCheck(
-      this.c.repo.checks ?? this.c.deps.checks ?? DEFAULT_CHECKS,
+      projectChecks(this.c.repo, this.c.deps.checks ?? DEFAULT_CHECKS),
       this.usesChangesets,
       integrationBranch(this.c.repo),
     )
@@ -742,12 +746,22 @@ export class Run {
     c.state.sandbox = attached
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
-      const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
-      run.planner = planner
-      run.security = security
+      const overlay = c.repo.overlay
+      const run = new Run(
+        told,
+        forRole(builder, 'builder', overlay),
+        forRole(reviewer, 'reviewer', overlay),
+        attached,
+        spec,
+        repoDir,
+        baseSha,
+        startedAt,
+      )
+      run.planner = forRole(planner, 'planner', overlay)
+      run.security = security && forRole(security, 'security', overlay)
       run.securityRequired = deps.security !== undefined
-      run.merger = merger
-      run.lens = lens
+      run.merger = forRole(merger, 'merger', overlay)
+      run.lens = forRole(lens, 'lens', overlay)
       run.feed = feed
       run.preparation = prep
       run.remoteHead = await Run.remoteHeadOf(sandbox.backend, repoDir, c, online)
@@ -878,6 +892,12 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    const cap = this.c.repo.overlay?.costLimitUsd
+    if (
+      cap != null &&
+      (this.c.priorSpend ?? 0) + this.cost - (this.c.resuming?.costUsd ?? 0) >= cap
+    )
+      throw new StageFailure('The task reached its cost limit of $' + cap)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1

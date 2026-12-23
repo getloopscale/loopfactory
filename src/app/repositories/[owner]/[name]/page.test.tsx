@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,18 @@ import { en } from '../../../lib/copy/en'
 import Page from './page'
 
 const empty: RepositoryDetail = {
+  overlay: {
+    current: {
+      instructions: {},
+      skills: [],
+      checks: null,
+      fixes: [],
+      runLimitMinutes: null,
+      costLimitUsd: null,
+      extraChecks: [],
+    },
+    history: [],
+  },
   repository: 'paulo/app',
   tasks: [],
   passes: [],
@@ -94,4 +106,43 @@ describe('the page of one repository', () => {
     expect(screen.getByText(en.repositoryDetail.gap)).toBeTruthy()
     expect(screen.getByRole('link', { name: '#12' }).getAttribute('href')).toBe('/tasks/7')
   })
+})
+
+it('shows before and after measures, the candidate command and an owner undo action', async () => {
+  const row = {
+    id: 12,
+    mode: 'auto' as const,
+    proposer: 'specialist' as const,
+    state: 'kept' as const,
+    reason: 'Use fixtures',
+    manual: false,
+    createdAt: new Date().toISOString(),
+    appliedAt: null,
+    endedAt: null,
+    change: { instructions: { builder: 'Use fixtures' } },
+    evidence: { tasks: [3], findings: [4] },
+    decision: 'No regression',
+    needsEval: false,
+    evaluated: false,
+    baseline: { tasks: [1], autonomous: 1, red: 0, sentBack: 0, costUsd: 2, unknownCosts: 0 },
+    measured: { tasks: [2], autonomous: 1, red: 0, sentBack: 0, costUsd: 1, unknownCosts: 0 },
+  }
+  show({
+    ...empty,
+    overlay: {
+      ...empty.overlay,
+      history: [row, { ...row, id: 13, state: 'proposed', needsEval: true }],
+    },
+  })
+  expect(await screen.findByText(/EVALS_OVERLAY_ID=13/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: en.overlay.apply })).toBeNull()
+  expect(screen.getAllByText(/Before · 1/)).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: en.overlay.undo }))
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/panel/repositories/paulo/app/overlay',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'undo', id: 12 }) }),
+    ),
+  )
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThanOrEqual(3))
 })

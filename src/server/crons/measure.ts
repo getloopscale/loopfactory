@@ -1,5 +1,6 @@
 import { defineCron } from 'loopzero/server/cron'
 
+import { measureAdjustments } from '../overlay/store'
 import { getDb } from '../db'
 import { factoryDeps } from '../factory/deps'
 import { mainProcessOnly } from '../factory/worker-only'
@@ -19,6 +20,9 @@ export default defineCron('measure', {
   // A worker-only process leaves the crons to the main one (see worker-only.ts).
   handler: mainProcessOnly(
     githubPass('measure', async () => {
+      await measureAdjustments(getDb()).catch((error) =>
+        console.error('overlay measurement failed', error),
+      )
       let deps
       let baselineFrom
       try {

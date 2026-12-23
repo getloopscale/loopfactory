@@ -1,3 +1,4 @@
+import type { Extras } from '../../shared/overlay'
 import { sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -9,6 +10,7 @@ import type { SandboxImage } from './sandbox'
 
 /** What the owner set for one repository. Every field is optional: absent means the factory's default. */
 export type RepoConfig = {
+  overlay?: Extras
   checks?: CheckSpec[]
   /** Checks run on the work merged with the integration branch, before it is integrated (not by the builder). */
   integrationChecks?: CheckSpec[]
@@ -62,6 +64,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
   if (!row) return NO_CONFIG
   return {
+    overlay: row.overlay ?? undefined,
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,
     integrationChecks:
       row.integrationChecks && row.integrationChecks.length > 0 ? row.integrationChecks : undefined,

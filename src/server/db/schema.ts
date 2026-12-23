@@ -1,3 +1,4 @@
+import type { Adjustment, Extras, Measures, Overlay, Proposal } from '../../shared/overlay'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -793,6 +794,7 @@ export const webhookRedelivery = pgTable('webhook_redelivery', {
  * an empty one means the factory's default.
  */
 export const repository = pgTable('repository', {
+  overlay: jsonb('overlay').$type<Extras>(),
   id: serial('id').primaryKey(),
   fullName: text('full_name').notNull().unique(),
   enabled: boolean('enabled').notNull().default(false),
@@ -1947,4 +1949,27 @@ export const businessReview = pgTable(
     uniqueIndex('business_review_submission').on(t.submissionId),
     uniqueIndex('business_review_request').on(t.requestId),
   ],
+)
+
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id),
+    proposal: jsonb('proposal').$type<Proposal>().notNull(),
+    manual: boolean('manual').notNull().default(false),
+    state: text('state').$type<Adjustment['state']>().notNull(),
+    before: jsonb('before').$type<Overlay>().notNull(),
+    after: jsonb('after').$type<Overlay>().notNull(),
+    decision: text('decision'),
+    baseline: jsonb('baseline').$type<Measures>(),
+    measured: jsonb('measured').$type<Measures>(),
+    evaluation: text('evaluation'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [index('overlay_repository_state').on(t.repositoryId, t.state)],
 )

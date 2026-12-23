@@ -1,3 +1,4 @@
+import { overlayAdjustment } from '../db/schema'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -140,6 +141,9 @@ describe('a proof', () => {
     ])
     const row = await saved()
     expect(row.checks).toEqual([LINT, TEST])
+    expect(await getDb().select().from(overlayAdjustment)).toMatchObject([
+      { manual: true, after: { checks: [LINT, TEST] } },
+    ])
     expect(row.checksProvenSha).toBe(SHA)
     expect(row.checksProven.map((c) => [c.name, c.command, c.status])).toEqual([
       ['lint', 'npm run lint', 'passed'],

@@ -114,3 +114,14 @@ describe('completePass', () => {
     expect(completePass({ ...ok, ...over })).toBe(false),
   )
 })
+
+it('separates proposal-specific receipts from ordinary checks and other candidates', () => {
+  const root = tree()
+  expect(
+    new Set([
+      base(root),
+      base(root, { setup: { overlay: 'first' } }),
+      base(root, { setup: { overlay: 'second' } }),
+    ]).size,
+  ).toBe(3)
+})

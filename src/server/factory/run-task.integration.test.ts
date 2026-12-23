@@ -1,3 +1,4 @@
+import { propose } from '../overlay/store'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -641,6 +642,62 @@ const preparedLines = (log: { mock: { calls: unknown[][] } }) =>
     .map((line) => JSON.parse(line))
 
 describe('runTask', () => {
+  it('appends the adjusted builder instruction only on its repository', async () => {
+    const db = getDb()
+    await db.insert(repository).values([
+      { fullName: 'paulo/app', enabled: true },
+      { fullName: 'paulo/other', enabled: true },
+    ])
+    await propose(db, 'paulo/app', {
+      proposer: 'specialist',
+      mode: 'auto',
+      reason: 'Fixtures',
+      evidence: { tasks: [], findings: [] },
+      change: { instructions: { builder: 'Prefer local fixtures.' } },
+    })
+    const prompts: string[] = []
+    for (const [i, name] of ['paulo/app', 'paulo/other'].entries()) {
+      const id = await seedTask(7 + i)
+      githubApi.repo(name).prepare()
+      await db.update(task).set({ repository: name }).where(eq(task.id, id))
+      await runOnly(
+        deps(new FakeSandbox(changed()), {
+          harness: {
+            ...okHarness,
+            run: async (backend, input) => {
+              prompts.push(input.prompt)
+              return okHarness.run(backend, input)
+            },
+          },
+        }),
+        id,
+      )
+    }
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toContain('Add truncate')
+    expect(prompts[0]).toMatch(/Prefer local fixtures\.$/)
+    expect(prompts[1]).not.toContain('Prefer local fixtures.')
+  })
+  it('starts no further pass after the task cost limit, even on a later run', async () => {
+    const db = getDb()
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    await propose(db, 'paulo/app', {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'Cap',
+      evidence: { tasks: [], findings: [] },
+      change: { costLimitUsd: 0.1 },
+    })
+    const id = await seedTask()
+    const reviewer = approving()
+    const result = await runOnly(deps(new FakeSandbox(changed()), { reviewer }), id)
+    expect(result).toMatchObject({ status: 'failed' })
+    expect(reviewer.prompts).toHaveLength(0)
+    await db.update(task).set({ stage: 'intake' }).where(eq(task.id, id))
+    const run = vi.fn(okHarness.run)
+    await runOnly(deps(new FakeSandbox(changed()), { harness: { ...okHarness, run } }), id)
+    expect(run).not.toHaveBeenCalled()
+  })
   it('pushes factory/<issue> and records the stages in order', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(changed())
@@ -5565,6 +5622,26 @@ describe('runTask waiting for an answer', () => {
     expect(queued).toHaveLength(1)
   })
 
+  it('counts the cost of the interrupted pass before resuming the builder', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const builder = askingBuilder()
+    await runTask(deps(sandbox, { harness: builder }), id)
+    replies(owner())
+    await poll(sandbox)
+    await getDb().insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    await propose(getDb(), 'paulo/app', {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'Limit spending',
+      evidence: { tasks: [id], findings: [] },
+      change: { costLimitUsd: 0.04 },
+    })
+    const result = await resumeTask(deps(sandbox, { harness: builder }), id)
+    expect(result).toMatchObject({ status: 'failed' })
+    expect(builder.seen).toHaveLength(0)
+  })
+
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(changed())
@@ -7748,7 +7825,7 @@ describe('what the owner set for the repository', () => {
     )
 
   beforeEach(async () => {
-    await getPool().query('truncate table repository restart identity')
+    await getPool().query('truncate table repository restart identity cascade')
     dirty = true
   })
 

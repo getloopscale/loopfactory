@@ -1,3 +1,4 @@
+import { manualEdit } from '../overlay/store'
 import { and, sql } from 'drizzle-orm'
 
 import type {
@@ -206,17 +207,22 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
   } catch (error) {
     values = unrun(proof, error)
   }
-  const written = await db
-    .update(repository)
-    .set({
-      ...values,
-      // Merged by the database: another provider's proof may have been recorded while this one ran.
-      ...(byProvider && {
-        checksProofByProvider: sql`${repository.checksProofByProvider} || ${JSON.stringify(byProvider)}::jsonb`,
-      }),
-    })
-    .where(and(named(row.fullName), sql`${repository[column]}->>'at' = ${job.at}`))
-    .returning({ id: repository.id })
+  const written = await db.transaction(async (tx) => {
+    const [previous] = await tx.select().from(repository).where(named(row.fullName)).for('update')
+    const updated = await tx
+      .update(repository)
+      .set({
+        ...values,
+        // Merged by the database: another provider's proof may have been recorded while this one ran.
+        ...(byProvider && {
+          checksProofByProvider: sql`${repository.checksProofByProvider} || ${JSON.stringify(byProvider)}::jsonb`,
+        }),
+      })
+      .where(and(named(row.fullName), sql`${repository[column]}->>'at' = ${job.at}`))
+      .returning()
+    if (updated[0]) await manualEdit(tx, previous, updated[0], 'Owner proved repository checks')
+    return updated
+  })
   if (written.length > 0 && kind === 'checks' && ('checks' in values || byProvider)) {
     await deps.diagnose?.(row.fullName)
   }

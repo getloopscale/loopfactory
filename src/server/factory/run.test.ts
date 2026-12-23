@@ -115,6 +115,7 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
       github: { installationToken: async () => ({ token: 'github-2' }) },
     },
     row: { repository: 'o/r' },
+    repo: { egress: [] },
     taskId: 1,
     state,
     token: 'github-1',

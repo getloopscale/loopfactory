@@ -127,6 +127,19 @@ describe('loadRepoConfig', () => {
     expect(await loadRepoConfig(fakeDb([]), 'a/b')).toBe(NO_CONFIG)
   })
 
+  it('loads the overlay beside existing repository settings', async () => {
+    const overlay = {
+      instructions: { builder: 'Prefer fixtures' },
+      skills: ['builder'],
+      costLimitUsd: 4,
+      extraChecks: [],
+    }
+    expect(await loadRepoConfig(fakeDb([{ ...full, overlay }]), 'a/b')).toMatchObject({
+      overlay,
+      checks: full.checks,
+      fixes: full.fixes,
+    })
+  })
   it('carries what the owner set', async () => {
     expect(await loadRepoConfig(fakeDb([full]), 'a/b')).toEqual({
       ...full,

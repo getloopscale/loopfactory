@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { plan, planItem, repository, task } from '../db/schema'
+import { overlayAdjustment, plan, planItem, repository, task } from '../db/schema'
 import type { ReachableRepository } from '../github/app'
 import type { IssuesApi, NewIssue } from '../github/issues-api'
 
@@ -1026,5 +1026,21 @@ describe('plans', () => {
     await expect(createPlanIssues(deps(), id, { start: true })).rejects.toThrow(/is not enabled/)
     expect(world.created).toEqual([])
     expect(ActionRefused).toBeDefined()
+  })
+})
+
+it('audits manual removal of a check without treating it as an automatic adjustment', async () => {
+  await saveRepository(deps(), 'Paulo/App', {
+    enabled: true,
+    checks: [{ name: 'lint', command: 'npm run lint' }],
+  })
+  await saveRepository(deps(), 'Paulo/App', { checks: null })
+  const rows = await getDb().select().from(overlayAdjustment).orderBy(overlayAdjustment.id)
+  expect(rows).toHaveLength(2)
+  expect(rows[1]).toMatchObject({
+    manual: true,
+    state: 'kept',
+    proposal: { proposer: 'person' },
+    after: { checks: null },
   })
 })

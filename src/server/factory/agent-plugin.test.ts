@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { GUARD_SCRIPT, pluginFiles, type CodingRole } from './agent-plugin'
+import { SKILLS, GUARD_SCRIPT, pluginFiles, type CodingRole } from './agent-plugin'
 
 const dir = mkdtempSync(join(tmpdir(), 'guard-'))
 const script = join(dir, 'guard.mjs')
@@ -70,6 +70,7 @@ describe('the plugin of a role', () => {
       const files = pluginFiles(role)
       expect(JSON.parse(files['.claude-plugin/plugin.json']).name).toBe(`factory-${role}`)
       expect(files[`skills/${role}/SKILL.md`]).toContain(`name: ${role}`)
+      expect(files[`skills/${role}/SKILL.md`]).toContain(SKILLS[role])
       expect(files['hooks/hooks.json']).toContain('PreToolUse')
       expect(files['hooks/hooks.json']).toContain(`guard.mjs\\" ${role}`)
     },

@@ -3,6 +3,7 @@
 // unit or integration tests.
 //
 //   EVALS_MODE      cases | run | check (default run)
+//   EVALS_OVERLAY_ID  pending factory adjustment to exercise on the quick set (check only)
 //   EVALS_SET       quick | all (run; default quick)
 //   EVALS_CASES     comma-separated case ids, instead of a set
 //   EVALS_BUDGET_USD    no case starts once this is spent (default 15)
@@ -40,6 +41,7 @@ import {
 import { markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
+import { candidateForCheck, candidateKey, recordCandidatePass } from './overlay'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -68,6 +70,8 @@ const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) 
 beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), readLeaseUrl())))
 afterAll(() => getStorageManager().dispose())
 
+let candidate: Awaited<ReturnType<typeof candidateForCheck>> | undefined
+
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 async function evalDeps(repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
@@ -88,6 +92,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
     delivered: async () => {},
   }
   return {
+    overlay: candidate?.after ?? config.overlay,
     sandbox: deps.sandbox,
     builder,
     reviewer,
@@ -120,6 +125,7 @@ async function currentSetup(cases: EvalCase[]) {
     )
     for (const [key, value] of Object.entries(one)) setup[`${repository} ${key}`] = value
   }
+  if (candidate) setup.overlay = candidateKey(candidate)
   return setup
 }
 
@@ -289,6 +295,7 @@ const receipts = () =>
 describe.runIf(mode === 'check')('the agent configuration', () => {
   it('is no worse than the baseline when it changed since then', async () => {
     // The decisions (reuse, the judge, what is recorded) are in `checkWithRecord`, which suite.test.ts proves.
+    if (env.EVALS_OVERLAY_ID) candidate = await candidateForCheck(getDb(), env.EVALS_OVERLAY_ID)
     const checked = await fromTestStart((testStartedAt) => {
       const baseline = readJson<Baseline>(BASELINE)
       const changedPaths = [
@@ -330,6 +337,11 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
     console.log(JSON.stringify({ event: 'eval_check', ...checked }))
     expect(checked.reasons).toEqual([])
     expect(checked.ok).toBe(true)
+    if (candidate) {
+      if (!checked.recorded && !checked.accepted)
+        throw new Error('The overlay did not receive a complete passing evaluation')
+      await recordCandidatePass(getDb(), candidate)
+    }
   })
 })
 

@@ -60,7 +60,7 @@ process.stdin.on('end', () => {
 })
 `
 
-const SKILLS: Record<CodingRole, string> = {
+export const SKILLS: Record<CodingRole, string> = {
   builder: `1. Read AGENTS.md and the issue, then the code the issue touches.
 2. Change only what the issue asks, and add or update tests for it.
 3. Run the tests of the files you touched, not the whole suite.

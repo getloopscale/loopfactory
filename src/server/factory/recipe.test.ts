@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseRecipe, pendingEgress, readRecipe, RecipeError, withRecipe } from './recipe'
+import {
+  projectChecks,
+  parseRecipe,
+  pendingEgress,
+  readRecipe,
+  RecipeError,
+  withRecipe,
+} from './recipe'
 
 const REPO = 'paulo/app'
 
@@ -101,6 +108,26 @@ describe('withRecipe', () => {
     egress: ['pypi.org', 'files.pythonhosted.org'],
   }
 
+  it('keeps inherited checks and their evidence keys even when recipe names collide', () => {
+    const config = withRecipe(
+      {
+        egress: [],
+        overlay: {
+          instructions: {},
+          skills: [],
+          costLimitUsd: null,
+          extraChecks: [{ name: 'test', command: 'npm run lint' }],
+        },
+      },
+      recipe,
+    )
+    expect(projectChecks(config, [])).toEqual([
+      { name: 'install', command: 'pnpm install' },
+      ...recipe.checks,
+      { name: 'extra-test', command: 'npm run lint' },
+    ])
+    expect(config.egress).toEqual([])
+  })
   it('changes nothing without a recipe', () => {
     const config = { egress: ['a.org'] }
     expect(withRecipe(config, undefined)).toBe(config)

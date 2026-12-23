@@ -1,0 +1,99 @@
+import { isDeepStrictEqual as same } from 'node:util'
+import { z } from 'zod'
+import {
+  EMPTY_EXTRAS,
+  OVERLAY_ROLES,
+  PROJECT_SKILLS,
+  type Overlay,
+  type Proposal,
+} from '../../shared/overlay'
+import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
+import type { repository } from '../db/schema'
+import { isFactoryRepository } from '../evals/cases'
+import { DEFAULT_CHECKS } from '../factory/evidence'
+
+export type Project = typeof repository.$inferSelect
+export function current(row: Project): Overlay {
+  return {
+    checks: row.checks,
+    fixes: row.fixes,
+    runLimitMinutes: row.runLimitMinutes,
+    ...(row.overlay ?? EMPTY_EXTRAS),
+  }
+}
+
+const command = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((value) => !/[\r\n]/.test(value) && !value.includes('\0'))
+const added = z
+  .array(z.strictObject({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,30}$/), command }))
+  .max(8)
+const allowed = z.strictObject({
+  instructions: z
+    .partialRecord(z.enum(OVERLAY_ROLES), z.string().trim().min(1).max(4000))
+    .optional(),
+  skills: z.array(z.enum(PROJECT_SKILLS)).max(PROJECT_SKILLS.length).optional(),
+  fixes: z.array(command).max(8).optional(),
+  extraChecks: added.optional(),
+  runLimitMinutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES).optional(),
+  costLimitUsd: z.number().positive().finite().optional(),
+})
+
+export function needsEvaluation(name: string, change: Proposal['change']) {
+  return isFactoryRepository(name) && ('instructions' in change || 'skills' in change)
+}
+
+// Supplemental checks run after the configured, recipe or default list. A replacement
+// list is accepted only when its entire existing prefix is identical.
+export function adjust(before: Overlay, change: Proposal['change']): Overlay | string {
+  const patch = { ...change }
+  const base = before.checks?.length ? before.checks : DEFAULT_CHECKS
+  const checks = [...base, ...before.extraChecks]
+  if ('checks' in patch) {
+    if (
+      !Array.isArray(patch.checks) ||
+      !same(patch.checks.slice(0, checks.length), checks) ||
+      'extraChecks' in patch
+    )
+      return 'An adjustment cannot remove or change a check'
+    patch.extraChecks = [...before.extraChecks, ...patch.checks.slice(checks.length)]
+    delete patch.checks
+  }
+  if ('egress' in patch) return 'Only the owner can edit egress or approve recipe domains'
+  const parsed = allowed.safeParse(patch)
+  if (!parsed.success) return 'Invalid adjustment or protected gate or review setting'
+  const p = parsed.data
+  if (p.extraChecks && !same(p.extraChecks.slice(0, before.extraChecks.length), before.extraChecks))
+    return 'An adjustment cannot remove or change a check'
+  const names = [...base, ...(p.extraChecks ?? before.extraChecks)].map((c) => c.name)
+  if (new Set(names).size !== names.length || names.includes('changeset'))
+    return 'Duplicate or reserved check name'
+  const after = {
+    ...before,
+    ...p,
+    instructions: { ...before.instructions, ...p.instructions },
+    skills: [...new Set(p.skills ?? before.skills)],
+  }
+  return same(before, after) ? 'The adjustment changes nothing' : after
+}
+
+// Restore only the fields this adjustment wrote, including individual roles.
+export function reverse(now: Overlay, before: Overlay, after: Overlay): Overlay | string {
+  const restored = structuredClone(now)
+  for (const key of Object.keys(before) as (keyof Overlay)[]) {
+    if (key === 'instructions' || same(before[key], after[key])) continue
+    if (!same(now[key], after[key])) return 'A later change to ' + key + ' must be undone first'
+    Object.assign(restored, { [key]: before[key] })
+  }
+  for (const role of OVERLAY_ROLES) {
+    if (before.instructions[role] === after.instructions[role]) continue
+    if (now.instructions[role] !== after.instructions[role])
+      return 'A later instruction for ' + role + ' must be undone first'
+    if (before.instructions[role] === undefined) delete restored.instructions[role]
+    else restored.instructions[role] = before.instructions[role]
+  }
+  return restored
+}
