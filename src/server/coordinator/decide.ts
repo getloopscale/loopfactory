@@ -6,6 +6,7 @@ import type { ExceptionKind, RedBase, TaskException } from './exceptions'
 import type { CoordinatorMode } from './mode'
 import { bumpFor } from './release-train'
 import { securityDecision } from './security-judge'
+import type { RedesignDraft } from './redesign'
 import type { ScopeDraft } from './scope'
 
 /**
@@ -41,6 +42,10 @@ export type Decision = {
   findingId?: number
   /** What the drafter wrote for a `scope`, filled by `draft.ts` after the decision. */
   draft?: ScopeDraft
+  /** What the drafter wrote for a `redesign`, filled by `draft.ts` after the decision. */
+  redesign?: RedesignDraft
+  /** Verified input kept only until apply, separate from the model answer recorded in the action. */
+  redesignIssue?: { title: string; body: string; hash: string; headSha: string; planId?: number }
   /** The drafter's answer when it did not parse, kept for a person to read. */
   answer?: string
   /** What drafting cost, in USD. */
@@ -88,6 +93,7 @@ const FAMILY: Partial<Record<ExceptionKind, Family>> = {
   ci_red: 'checks',
   checks_broke_after_review: 'checks',
   review_plateau: 'review',
+  review_same_defect: 'review',
   review_unusable: 'review',
   stalled: 'review',
   orphaned: 'review',
@@ -390,6 +396,27 @@ function releaseRepository({ kind, head, evidence, released }: TaskException): D
   return { action: 'release', bump, reason: `${evidence}: ${how}` }
 }
 
+/**
+ * A review whose last three rounds found instances of one defect class gets its design changed, once: the drafter
+ * writes the change into the issue, and the task goes back on its branch. A second one is a person's.
+ */
+function redesign({ head, evidence, defect }: TaskException, { recorded }: Context): Decision {
+  const what = `every one of the last three review rounds on ${short(head)} found another instance of one defect class (${defect ?? 'unnamed'})`
+  const before = recorded.find((r) => r.action === 'redesign' && r.outcome === 'applied')
+  if (before) {
+    return {
+      ...escalate(
+        `${what}, after the coordinator already changed the design on ${short(before.headSha)}: a person decides what comes next`,
+      ),
+      limit: 'family',
+    }
+  }
+  return {
+    action: 'redesign',
+    reason: `${what} (${evidence}): the design is changed to remove it, written into the issue, and the task sent back on its branch`,
+  }
+}
+
 const BY_KIND: Partial<
   Record<ExceptionKind, (exception: TaskException, context: Context) => Decision>
 > = {
@@ -407,6 +434,7 @@ const BY_KIND: Partial<
     action: 'scope',
     reason: `the reviewer still asked for changes on ${short(head)} (${evidence}): the requests are scoped, the rest filed as a follow-up, and the task sent back on its branch`,
   }),
+  review_same_defect: redesign,
   review_unusable: ({ head, evidence }) => ({
     action: 'review_again',
     reason: `the review gave no usable verdict on ${short(head)} (${evidence}): the same branch runs again to be reviewed`,
