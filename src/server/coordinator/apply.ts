@@ -259,42 +259,57 @@ async function redesign(
   draft: RedesignDraft,
   before: Decision['redesignIssue'],
 ): Promise<Performed> {
-  const [row] = await deps.db.select().from(task).where(eq(task.id, taskId))
-  if (!row) throw new ActionRefused(`task ${taskId} does not exist`)
-  const allowed = transition(row, 'coordinator_send_back')
-  if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
-  refuseLinear(row, 'redesign')
-  if (!before || row.issueTextHash !== before.hash) {
-    throw new ActionRefused('the task no longer matches the issue used for the redesign')
-  }
-  const { token } = await deps.github.installationToken(row.repository)
+  if (!before) throw new ActionRefused('the redesign has no verified issue')
   const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
   const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
-  await sendBackByCoordinator(deps, taskId, redesignNote(draft), {
-    fromReview: true,
-    // Run.storedPlan reads the latest row on every continuation. Commit it with the queued job.
-    afterClaim: async (tx) => {
-      const [locked] = await tx.select().from(task).where(eq(task.id, taskId))
-      if (locked?.issueTextHash !== before.hash || locked.headSha !== before.headSha) {
-        throw new ActionRefused('the task changed during redesign')
-      }
-      const latest = await latestPlan(tx, taskId)
-      if (latest?.id !== before.planId) throw new ActionRefused('the plan changed during redesign')
-      const plan = redesignedPlan(latest?.plan as ChangePlan | undefined, draft)
-      if (!plan)
-        throw new ActionRefused(
-          'the redesign does not identify valid acceptance entries to replace',
-        )
-      const baseSha = latest?.baseSha ?? before.headSha
-      await tx.insert(changePlan).values({ taskId, baseSha, harness: 'coordinator', plan })
-      const read = await deps.readIssue(row.repository, row.issueNumber, token)
-      if (issueTextHash(read.title, read.body) !== before.hash) {
-        throw new ActionRefused('the issue changed after the redesign was drafted')
-      }
+  const written = textWritten(before, updated)
+  let edited = false
+  // Commit the plan and hash independently of intake. A queue failure cannot undo the issue edit.
+  const save = async (tx: Database) => {
+    const [row] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+    if (!row) throw new ActionRefused(`task ${taskId} does not exist`)
+    const allowed = transition(row, 'coordinator_send_back')
+    if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
+    refuseLinear(row, 'redesign')
+    if (row.issueTextHash !== before.hash || row.headSha !== before.headSha) {
+      throw new ActionRefused('the task changed during redesign')
+    }
+    // A failed send-back records a failed action, but the design already changed.
+    const [prior] = await tx
+      .select({ id: changePlan.id })
+      .from(changePlan)
+      .where(and(eq(changePlan.taskId, taskId), eq(changePlan.harness, 'coordinator')))
+      .limit(1)
+    if (prior) throw new ActionRefused('the coordinator already redesigned this task')
+    const latest = await latestPlan(tx, taskId)
+    if (latest?.id !== before.planId) throw new ActionRefused('the plan changed during redesign')
+    const plan = redesignedPlan(latest?.plan as ChangePlan | undefined, draft)
+    if (!plan)
+      throw new ActionRefused('the redesign does not identify valid acceptance entries to replace')
+    const baseSha = latest?.baseSha ?? before.headSha
+    const { token } = await deps.github.installationToken(row.repository)
+    const read = await deps.readIssue(row.repository, row.issueNumber, token)
+    const expected = edited ? issueTextHash(written.title, written.body) : before.hash
+    if (issueTextHash(read.title, read.body) !== expected) {
+      throw new ActionRefused('the issue changed after the redesign was drafted')
+    }
+    // Stage both writes before the external edit. A refused GitHub write rolls both back.
+    await tx.insert(changePlan).values({ taskId, baseSha, harness: 'coordinator', plan })
+    await recordFactoryEdit(tx, taskId, before, written)
+    if (!edited) {
       await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
-      await recordFactoryEdit(tx, taskId, before, textWritten(before, updated))
-    },
-  })
+      edited = true
+    }
+  }
+  try {
+    await deps.inTransaction(save)
+  } catch (error) {
+    if (!edited) throw error
+    // GitHub confirmed the edit but the commit failed. Retry only the guarded database
+    // writes, once, while GitHub still holds exactly the text we sent.
+    await deps.inTransaction(save)
+  }
+  await sendBackByCoordinator(deps, taskId, redesignNote(draft), { fromReview: true })
   return { done: 'wrote the design decision into the issue' }
 }
 

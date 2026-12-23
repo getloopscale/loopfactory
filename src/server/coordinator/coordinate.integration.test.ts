@@ -20,7 +20,7 @@ import {
 } from '../db/schema'
 import { FakeGithub } from '../../test/fake-github'
 import type { ChangePlan } from '../factory/change-plan'
-import { issueTextHash } from '../factory/issue-trust'
+import { changedIssueText, issueTextHash } from '../factory/issue-trust'
 import { withAcceptance } from '../factory/review'
 import { jobBackend } from '../factory/job-backend'
 import { conflictNote } from '../panel/actions'
@@ -619,7 +619,11 @@ describe('scoping a review that does not converge', () => {
     where: 'after_publish',
   }
   const replacement = 'Read a bounded window on each pass'
-  async function redesignTask(withPlan: boolean, replaces: string[], changed?: 'head' | 'plan') {
+  async function redesignTask(
+    withPlan: boolean,
+    replaces: string[],
+    changed?: 'head' | 'plan' | 'enqueue' | 'write' | 'rollback',
+  ) {
     const { id, issueNumber } = await plateau()
     const db = getDb()
     const issue = api.repo('paulo/app').issue(issueNumber, { body: 'Keep a checkpoint.' })
@@ -657,6 +661,35 @@ describe('scoping a review that does not converge', () => {
       files: ['src/window.ts'],
     })
     const inputs = deps()
+    let writes = 0
+    if (changed === 'rollback') {
+      const transact = inputs.inTransaction
+      const update = inputs.issues.updateIssueBody
+      inputs.issues.updateIssueBody = async (...args) => {
+        writes++
+        return update(...args)
+      }
+      inputs.inTransaction = (work) => {
+        inputs.inTransaction = transact
+        return transact(async (tx, enqueue) => {
+          await work(tx, enqueue)
+          throw new Error('transaction rolled back after GitHub accepted the edit')
+        })
+      }
+    }
+    if (changed === 'enqueue') {
+      const transact = inputs.inTransaction
+      inputs.inTransaction = (work) =>
+        transact((tx) =>
+          work(tx, async () => {
+            throw new Error('queue unavailable')
+          }),
+        )
+    }
+    if (changed === 'write')
+      inputs.issues.updateIssueBody = async () => {
+        throw new Error('GitHub unavailable')
+      }
     inputs.sameDefectJudge = async () => ({
       response: '{"same":true,"defect":"stale checkpoint"}',
       cost: 0,
@@ -676,15 +709,25 @@ describe('scoping a review that does not converge', () => {
       .from(changePlan)
       .where(eq(changePlan.taskId, id))
       .orderBy(changePlan.id)
-    return { result, plans, issue, id }
+    return { result, plans, issue, id, writes, inputs }
   }
 
   it.each([true, false])(
     'enforces redesigned acceptance on continuation (prior plan %s)',
     async (withPlan) => {
-      const { result, plans } = await redesignTask(withPlan, withPlan ? ['A1'] : [])
+      const { result, plans, issue, id } = await redesignTask(withPlan, withPlan ? ['A1'] : [])
       expect(result.applied).toBe(1)
       expect(queued).toHaveLength(1)
+      expect(issue.body).toContain("Keep a checkpoint.\n\n## Factory's design decision")
+      expect(issue.body).toContain(replacement)
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+      expect(row.stage).toBe('intake')
+      expect(queued[0].input).toMatchObject({
+        taskId: id,
+        fromReview: true,
+        feedback: expect.stringContaining("Factory's design decision"),
+      })
       if (withPlan) expect(model.asked[0]).toContain('A1')
       const plan = plans.at(-1)!.plan as ChangePlan
       const entries = plan.acceptance!
@@ -700,6 +743,63 @@ describe('scoping a review that does not converge', () => {
       expect(plan.files.map((f) => f.path)).toContain('src/window.ts')
     },
   )
+
+  it('keeps the design and its trusted hash when enqueue fails after the issue edit', async () => {
+    const { result, plans, issue, id } = await redesignTask(true, ['A1'], 'enqueue')
+    expect(result.failed).toBe(1)
+    expect((await actions())[0].reason).toContain('queue unavailable')
+    expect(issue.body).toContain("## Factory's design decision")
+    expect(issue.body).toContain(replacement)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(
+      changedIssueText({
+        recorded: row.issueTextHash,
+        title: issue.title,
+        body: issue.body,
+        authorAssociation: 'NONE',
+      }),
+    ).toBeUndefined()
+    expect((plans.at(-1)!.plan as ChangePlan).acceptance?.map((a) => a.statement)).toEqual([
+      kept.statement,
+      later.statement,
+      replacement,
+    ])
+    expect(row.stage).toBe('handoff')
+    expect(queued).toEqual([])
+  })
+
+  it('does not redesign the task twice after a failed send-back', async () => {
+    const { inputs, issue, id } = await redesignTask(true, ['A1'], 'enqueue')
+    const body = issue.body
+    await handsOverAgain(id)
+    inputs.inTransaction = deps().inTransaction
+    model.answer = JSON.stringify({ ...JSON.parse(model.answer), replaces: ['R1'] })
+    expect((await coordinate(inputs, 'auto')).refused).toBe(1)
+    expect(issue.body).toBe(body)
+    expect(queued).toEqual([])
+  })
+
+  it('recovers a rolled-back plan and hash without writing the issue twice', async () => {
+    const { result, plans, issue, id, writes } = await redesignTask(true, ['A1'], 'rollback')
+    expect(writes).toBe(1)
+    expect(result.applied).toBe(1)
+    expect(plans.filter((p) => p.harness === 'coordinator')).toHaveLength(1)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(queued).toHaveLength(1)
+  })
+
+  it('keeps the old plan and hash when GitHub refuses the redesign', async () => {
+    const { result, plans, issue, id } = await redesignTask(true, ['A1'], 'write')
+    expect(result.failed).toBe(1)
+    expect((await actions())[0].reason).toContain('GitHub unavailable')
+    expect(issue.body).toBe('Keep a checkpoint.')
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(plans).toHaveLength(2)
+    expect(row.stage).toBe('handoff')
+    expect(queued).toEqual([])
+  })
 
   it.each(['head', 'plan'] as const)(
     'refuses a redesign drafted on a different %s',

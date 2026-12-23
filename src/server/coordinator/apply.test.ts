@@ -8,12 +8,7 @@ import { issueTextHash } from '../factory/issue-trust'
 const sendBack = vi.hoisted(() => vi.fn())
 vi.mock('../panel/actions', async (original) => ({
   ...(await original<typeof import('../panel/actions')>()),
-  sendBackByCoordinator: async (
-    ...args: Parameters<typeof import('../panel/actions').sendBackByCoordinator>
-  ) => {
-    await args[3]?.afterClaim?.(args[0].db)
-    return sendBack(...args)
-  },
+  sendBackByCoordinator: sendBack,
 }))
 
 import { applyDecision, type ApplyDeps } from './apply'
@@ -99,6 +94,7 @@ function setup(
   const created: unknown[] = []
   const deps = {
     db,
+    inTransaction: (work: (tx: typeof db) => Promise<unknown>) => work(db),
     github: {
       installationToken: async (repo: string) => {
         tokens.push(repo)
@@ -305,7 +301,7 @@ describe('applying a redesign (#1354)', () => {
     expect(taskId).toBe(1)
     expect(note).toContain("Factory's design decision")
     expect(note).toContain('Remove the heuristic and parse the block.')
-    expect(opts).toEqual({ fromReview: true, afterClaim: expect.any(Function) })
+    expect(opts).toEqual({ fromReview: true })
     expect(plans).toMatchObject([
       {
         taskId: 1,
