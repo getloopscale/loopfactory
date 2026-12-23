@@ -44,15 +44,16 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
   })
 
-  it('release delivered work they can create when none is awaiting release', () => {
+  it('start a new job through Engineering only when no delivered task offers a release', () => {
     const journey = JOURNEYS.find((j) => j.key === 'release')!
-    const [pick, request, follow] = journey.steps
+    const [pick, setup, request, follow] = journey.steps
     expect(pick).toMatch(/delivered task that offers a release request/)
-    expect(pick).toMatch(/When there is none, open an issue/)
-    expect(pick).toMatch(/enabled test repository with manual releases/)
-    expect(pick).toMatch(/small, clear change/)
-    expect(pick).toMatch(/label it `factory`/)
-    expect(pick).toMatch(/follow it until the task is delivered and offers a release request/)
+    expect(pick).toMatch(/open it and skip the next step/)
+    expect(setup).toMatch(/If no such task.*Engineering.*New job/)
+    expect(setup).toMatch(/enabled test repository with manual releases/)
+    expect(setup).toMatch(/small, clear change.*Start now.*Create job/)
+    expect(setup).toMatch(/Follow that task until it is delivered and offers a release request/)
+    expect(setup).toMatch(/then open it/)
     expect(request).toMatch(/Ask for a release from the panel/)
     expect(follow).toMatch(/until the task is released/)
     expect(journey.oracle).toMatch(/new version tag on its release branch/)
