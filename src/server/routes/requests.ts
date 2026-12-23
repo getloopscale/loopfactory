@@ -15,9 +15,13 @@ const subjectOf = (ctx: unknown) => (ctx as { subject?: RouteSubject }).subject
  */
 export const GET = route()
   .policy(roles('requester', 'pm', 'viewer'))
-  .handler(async ({ ctx }) => {
+  // `older=1` puts in Live the requests that shipped before the recent window too (#1237).
+  .query(z.object({ older: z.enum(['0', '1']).optional() }))
+  .handler(async ({ ctx, query }) => {
     try {
-      return await businessBoard(getDb(), subjectOf(ctx))
+      return await businessBoard(getDb(), subjectOf(ctx), undefined, {
+        olderLive: query.older === '1',
+      })
     } catch (error) {
       return refusal(error)
     }
