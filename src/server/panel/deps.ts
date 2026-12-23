@@ -83,7 +83,7 @@ export function conversationDeps(): Omit<ConversationDeps, 'guide'> {
 /** The sandbox provider for the doctor to count slots with; a misconfigured one leaves the count out. */
 function providerIfConfigured(env: NodeJS.ProcessEnv) {
   try {
-    return sandboxProviderFromEnv(env)
+    return { sandboxes: sandboxProviderFromEnv(env), provider: sandboxChoice(env) }
   } catch {
     return undefined
   }
@@ -96,7 +96,7 @@ export function doctorDeps(env: NodeJS.ProcessEnv = process.env): DoctorDeps {
     github: githubAppFromEnv(env),
     api: createGithubApi(),
     issues: createIssuesApi(),
-    sandboxes: providerIfConfigured(env),
+    ...providerIfConfigured(env),
   }
 }
 

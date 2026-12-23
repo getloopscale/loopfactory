@@ -4,6 +4,7 @@ import { Button, Input } from '@getloopscale/ui'
 
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
+import { changePushIdentity } from '../lib/push-identity'
 
 /** What the server said about sign-in: not asked yet, configured or not, or a read that failed. */
 type Status = 'loading' | 'configured' | 'unconfigured' | 'failed'
@@ -53,7 +54,7 @@ export default function LoginPage() {
     setBusy(true)
     setError(undefined)
     try {
-      await post('/api/panel/login', { token })
+      await changePushIdentity(() => post('/api/panel/login', { token }))
       window.location.assign('/')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

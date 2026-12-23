@@ -1644,7 +1644,7 @@ describe('planned requests', () => {
       if (source === 'migration') {
         const pool = getPool()
         await pool.query('insert into plan(repository, goal) values ($1, $2)', [repository, goal])
-        const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+        const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
         await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
       } else if (source === 'createPlan') {
         await createPlan({ ...deps, inTransaction: inTransactionForPlan } as unknown as WorkDeps, {
@@ -1679,7 +1679,7 @@ describe('planned requests', () => {
     await pool.query(`insert into plan(repository, goal, summary, status)
       values ('Paulo/App', 'Owner goal', 'Private summary', 'ready');
       insert into plan_item(plan_id,position,title,body) values (1,0,'Private title','Private body')`)
-    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
     await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
     for (const reader of [PM, VIEWER]) {
       const cards = await cardsOf(reader)
@@ -1706,7 +1706,7 @@ describe('planned requests', () => {
         (1,0,'Filed','Private body',true,100),
         (1,1,'Private pending','Private body',true,null),
         (1,2,'Private later','Private body',false,null)`)
-    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
     await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
     await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
     for (const reader of [PM, VIEWER]) {
@@ -1736,7 +1736,7 @@ describe('planned requests', () => {
         (2,0,'Filed','Private body',true,100),
         (2,1,'Private pending','Private body',true,null),
         (2,2,'Private later','Private body',false,null)`)
-    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
     await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
     await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
     const cards = await cardsOf(PM)
@@ -2162,7 +2162,7 @@ describe('planned requests', () => {
 
   it('shows historical plans once with their original drafts, dates and unstarted issues', async () => {
     const pool = getPool()
-    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
     await pool.query(`insert into plan(repository,goal,status,created_at)
       values ('Paulo/App','Historic goal','created',now()-interval '5 days'),('Paulo/App','Historic draft','ready',now()),('Paulo/App','Previous failure','failed',now());
       insert into plan_item(plan_id,position,title,body,issue_number,issue_url) values (1,0,'Saved step','Keep this',7,'https://github.com/Paulo/App/issues/7'),(2,0,'Draft','Edit this',null,null)`)
@@ -2261,7 +2261,7 @@ describe('planned requests', () => {
 
   it('migrates a created plan with saved drafts and files only newly selected steps on its original milestone', async () => {
     const pool = getPool()
-    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    const migration = await readFile('drizzle/0089_request_plans.sql', 'utf8')
     await pool.query(`insert into plan(repository,goal,status,milestone_number) values ('Paulo/App','Legacy work','created',17);
       insert into plan_item(plan_id,position,title,body,issue_number,selected) values
       (1,0,'Shipped','Earlier',7,true),(1,1,'Later','Keep me',null,false),(1,2,'Next','Review me',null,true)`)

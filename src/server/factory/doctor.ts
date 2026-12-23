@@ -9,6 +9,8 @@ import {
   type DoctorItemId,
   type ProviderProofs,
   type PublishMode,
+  type SandboxProviderName,
+  type StoredProof,
   SANDBOX_PROVIDERS,
 } from '../../shared/panel'
 import {
@@ -142,6 +144,14 @@ export type SandboxFacts = {
   image?: Read<{ name: string; provider: string; available: boolean }>
 }
 
+export type ProviderChecksFacts = {
+  proofs: ProviderProofs
+  latest: StoredProof | null
+  checks: StoredProof['checks'] | null
+  proven: StoredProof['results']
+  provenSha: string | null
+}
+
 export type DoctorFacts = {
   repo: string
   /** The branch the factory integrates into. */
@@ -161,8 +171,9 @@ export type DoctorFacts = {
   publish: Read<PublishFacts>
   recipe: Read<RecipeFacts>
   sandbox: Read<SandboxFacts>
-  /** What the last completed proof of the checks found on each sandbox provider. */
-  providerProofs: Read<ProviderProofs>
+  provider?: SandboxProviderName
+  /** The latest request and saved checks alongside the last result on each provider. */
+  providerProofs: Read<ProviderChecksFacts>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -594,23 +605,40 @@ export function sandboxItem(sandbox: Read<SandboxFacts>): DoctorItem {
 const PROVIDER_LABEL = { vercel: 'Vercel', docker: 'Docker', e2b: 'E2B' } as const
 
 /**
- * Whether the checks passed on one provider and not on another. A provider with no completed proof is not
- * known to pass, and is `unknown`; one a check failed on is a warning, naming the check. Where no provider
- * has passed there is nothing to compare, and nothing is called fine.
+ * A proof on the configured provider is enough. Keep warnings for observed differences between
+ * providers. Without a known selection, require evidence on every provider.
  */
-export function providerChecksItem(proofs: Read<ProviderProofs>): DoctorItem {
-  if (!proofs.read) return unknownItem('provider_checks', proofs)
-  // An entry with no check in it proved nothing: it is a provider not tried.
-  const proven = (name: (typeof SANDBOX_PROVIDERS)[number]) => {
-    const proof = proofs.value[name]
-    return proof !== undefined && proof.passed.length + proof.failed.length > 0
+export function providerChecksItem(
+  facts: Read<ProviderChecksFacts>,
+  provider?: SandboxProviderName,
+): DoctorItem {
+  if (!facts.read) return unknownItem('provider_checks', facts)
+  const { proofs, latest, checks, proven, provenSha } = facts.value
+  // Saving settings can discard a check's proof without changing the historical results.
+  // A new request can also fail without replacing those results.
+  const saved = checks ?? []
+  const passed = (results: StoredProof['results']) =>
+    saved.every(({ name, command }) =>
+      results.some((r) => r.name === name && r.command === command && r.status === 'passed'),
+    )
+  const current =
+    saved.length > 0 && passed(proven) && latest?.status === 'done' && passed(latest.results)
+  const triedOn = (name: SandboxProviderName) => {
+    const proof = proofs[name]
+    if (!proof || !current || !latest || !provenSha || latest.sha !== provenSha) return false
+    if (proof.failed.length) return true
+    return (
+      proof.sha === provenSha &&
+      Date.parse(proof.at) >= Date.parse(latest.at) &&
+      saved.every((check) => proof.passed.includes(check.name))
+    )
   }
-  const tried = SANDBOX_PROVIDERS.filter(proven)
-  const passedOn = tried.filter((name) => proofs.value[name]!.failed.length === 0)
+  const tried = SANDBOX_PROVIDERS.filter(triedOn)
+  const passedOn = tried.filter((name) => proofs[name]!.failed.length === 0)
   const names = (list: readonly (keyof typeof PROVIDER_LABEL)[]) =>
     list.map((name) => PROVIDER_LABEL[name]).join(', ')
   const link = '/repositories'
-  const failedOn = tried.find((name) => proofs.value[name]!.failed.length > 0)
+  const failedOn = tried.find((name) => proofs[name]!.failed.length > 0)
   if (passedOn.length > 0 && failedOn) {
     return problem(
       'provider_checks',
@@ -618,13 +646,15 @@ export function providerChecksItem(proofs: Read<ProviderProofs>): DoctorItem {
       'provider_checks_failed',
       {
         provider: PROVIDER_LABEL[failedOn],
-        checks: proofs.value[failedOn]!.failed.join(', '),
+        checks: proofs[failedOn]!.failed.join(', '),
         passedOn: names(passedOn),
       },
       { link },
     )
   }
-  const untried = SANDBOX_PROVIDERS.filter((name) => !proven(name))
+  const untried = (provider ? [provider] : SANDBOX_PROVIDERS).filter(
+    (name) => !tried.includes(name),
+  )
   if (passedOn.length === 0 || untried.length > 0) {
     return problem(
       'provider_checks',
@@ -734,7 +764,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     publishItem(repo, facts.publish),
     recipeItem(facts.recipe),
     sandboxItem(facts.sandbox),
-    providerChecksItem(facts.providerProofs),
+    providerChecksItem(facts.providerProofs, facts.provider),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),

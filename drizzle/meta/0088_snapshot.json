@@ -1,5 +1,5 @@
 {
-  "id": "776b78ae-4bb1-4e0e-8535-9deef8c5ba62",
+  "id": "1d8cac2b-caf3-498d-aa58-b7c72bc7e5d3",
   "prevId": "5f4469de-d6d2-41eb-ac92-0ce1feeeb6fd",
   "version": "7",
   "dialect": "postgresql",
@@ -561,12 +561,6 @@
       "name": "business_request",
       "schema": "",
       "columns": {
-        "plan_id": {
-          "name": "plan_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -637,21 +631,6 @@
         }
       },
       "indexes": {
-        "business_request_plan": {
-          "name": "business_request_plan",
-          "columns": [
-            {
-              "expression": "plan_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "business_request_submission": {
           "name": "business_request_submission",
           "columns": [
@@ -710,21 +689,7 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "business_request_plan_id_plan_id_fk": {
-          "name": "business_request_plan_id_plan_id_fk",
-          "tableFrom": "business_request",
-          "tableTo": "plan",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3347,18 +3312,6 @@
       "name": "plan",
       "schema": "",
       "columns": {
-        "accepted_at": {
-          "name": "accepted_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "accepted_by": {
-          "name": "accepted_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -3437,12 +3390,6 @@
       "name": "plan_item",
       "schema": "",
       "columns": {
-        "filing_id": {
-          "name": "filing_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -3988,6 +3935,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "retry_at": {
+          "name": "retry_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -4086,10 +4039,37 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "person_id": {
+          "name": "person_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "all_requests": {
+          "name": "all_requests",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "push_subscription_person_id_panel_person_id_fk": {
+          "name": "push_subscription_person_id_panel_person_id_fk",
+          "tableFrom": "push_subscription",
+          "tableTo": "panel_person",
+          "columnsFrom": [
+            "person_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "push_subscription_endpoint_unique": {
