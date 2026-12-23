@@ -111,11 +111,27 @@ export function groupChats(chats: ChatSummary[], filter = '', untitled = en.menu
   return { pinned: shown.filter((c) => c.pinned), recent: shown.filter((c) => !c.pinned) }
 }
 
+// A reopened page must wait for the previous page's full transcript write before reading it.
+const pendingSaves = new Map<string, Promise<ChatSummary>>()
+
 export const chatApi = {
   create: (model: ChatModel) => post<ChatSummary>('/api/panel/chats', { model }),
-  load: (id: string) => get<ChatDetail>(`/api/panel/chats/${id}`),
-  save: (id: string, messages: ChatMessageView[]) =>
-    put<ChatSummary>(`/api/panel/chats/${id}/messages`, { messages }),
+  load: async (id: string) => {
+    // The writer reports any error. In either case, read the last committed transcript.
+    const pending = pendingSaves.get(id)
+    if (pending) await Promise.allSettled([pending])
+    return get<ChatDetail>(`/api/panel/chats/${id}`)
+  },
+  save: async (id: string, messages: ChatMessageView[]) => {
+    if (handed?.id === id) handed = undefined
+    const write = put<ChatSummary>(`/api/panel/chats/${id}/messages`, { messages })
+    pendingSaves.set(id, write)
+    try {
+      return await write
+    } finally {
+      if (pendingSaves.get(id) === write) pendingSaves.delete(id)
+    }
+  },
   patch: (id: string, patch: { title?: string; pinned?: boolean; model?: ChatModel }) =>
     put<ChatSummary>(`/api/panel/chats/${id}`, patch),
   remove: (id: string) => del<{ removed: boolean }>(`/api/panel/chats/${id}`),

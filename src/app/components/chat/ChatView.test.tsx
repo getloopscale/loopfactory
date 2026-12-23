@@ -431,6 +431,80 @@ describe('the page a new conversation is taken to', () => {
     expect(screen.getByLabelText('where').textContent).toBe('/elsewhere')
   })
 
+  it.each([
+    [200, 'after'],
+    [500, 'after'],
+    [200, 'before'],
+    [500, 'before'],
+  ] as const)(
+    'reopens the last successful transcript for a second PUT (%i) when returning %s it settles',
+    async (status, when) => {
+      const id = `reopen-${status}-${when}`
+      const save = `PUT /api/panel/chats/${id}/messages`
+      routes['POST /api/panel/chats'] = json({ id })
+      routes[save] = () => {
+        // The permanent address mounts its own agent with an empty live thread.
+        agent = fresh()
+        return json({ id })()
+      }
+      const view = begin()
+      const first = [request, text('a', 'assistant', 'Created issue #42')]
+      agent.thread = first
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+
+      let release!: (response: Response) => void
+      routes[save] = () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      agent.status = 'streaming'
+      agent.thread = [text('u2', 'user', 'Where is it?')]
+      view.rerender(pages())
+      agent.thread = [...agent.thread, text('a2', 'assistant', 'In factory-sandbox')]
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(chatWrites()).toHaveLength(3))
+      fireEvent.click(screen.getByText('Leave chat'))
+      await screen.findByText('Elsewhere')
+      const finish = () =>
+        act(async () => {
+          release(new Response('{}', { status }))
+        })
+      if (when === 'after') await finish()
+      expect(screen.getByLabelText('where').textContent).toBe('/elsewhere')
+      view.unmount()
+
+      const saved = status === 200 ? [...first, ...agent.thread] : first
+      routes[`GET /api/panel/chats/${id}`] = json({
+        chat: { id, model: 'openrouter' },
+        messages: saved,
+      })
+      routes[save] = json({ id })
+      agent = fresh()
+      const reopened = render(tree(id))
+      if (when === 'before') {
+        expect(screen.getByText(ptBR.chat.loading)).toBeDefined()
+        expect(calls.some((c) => c.method === 'GET' && c.url === `/api/panel/chats/${id}`)).toBe(
+          false,
+        )
+        await finish()
+      }
+      await screen.findByText('Created issue #42')
+      expect(Boolean(screen.queryByText('In factory-sandbox'))).toBe(status === 200)
+      agent.status = 'streaming'
+      agent.thread = [text('u3', 'user', 'Thanks')]
+      reopened.rerender(tree(id))
+      agent.thread = [...agent.thread, text('a3', 'assistant', 'You are welcome')]
+      agent.status = 'done'
+      reopened.rerender(tree(id))
+      await waitFor(() => expect(chatWrites()).toHaveLength(4))
+      expect(chatWrites().at(-1)?.body).toEqual({ messages: [...saved, ...agent.thread] })
+      expect(chatWrites().map((call) => call.method)).toEqual(['POST', 'PUT', 'PUT', 'PUT'])
+    },
+  )
+
   it('keeps the issue approval actionable and saves only the completed answer', async () => {
     const id = '55555555-5555-4555-8555-555555555555'
     routes['POST /api/panel/chats'] = json({ id })
