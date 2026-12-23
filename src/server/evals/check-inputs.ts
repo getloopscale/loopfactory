@@ -11,6 +11,8 @@ import {
 import { engineModels, optionsFor } from '../factory/engine-models'
 import { securityEfforts, securityOptions } from '../factory/security-role'
 import type { RunTaskDeps } from '../factory/run-task'
+import { testProofModeFromEnv } from '../factory/test-proof'
+import { lensModeFromEnv } from '../factory/lens-review'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { resolveTimeouts } from '../factory/run-limit'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
@@ -66,7 +68,8 @@ export function agentChoices(env: NodeJS.ProcessEnv): AgentChoices {
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 export async function evalDeps(repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
-  const deps = factoryDeps(await effectiveEnv(getDb(), env))
+  const source = await effectiveEnv(getDb(), env)
+  const deps = factoryDeps(source)
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
   const config = await loadRepoConfig(getDb(), repository)
   const labels = labelsWithRepoChoice(issueLabels, config)
@@ -78,6 +81,7 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   return {
     sandbox: deps.sandbox,
     ...roles,
+    ...caseModes(source),
     author: deps.author,
     knowledge,
     // The time a task of this repository gets: the owner's limit, else the default.
@@ -104,6 +108,10 @@ function choose(deps: AgentChoices, labels: string[]) {
   }
 }
 
+function caseModes(source: NodeJS.ProcessEnv) {
+  return { testProofMode: testProofModeFromEnv(source), lensMode: lensModeFromEnv(source) }
+}
+
 // These are choices supplied by the owner, before the checkout applies role
 // defaults, label precedence, model tags or fallback rules.
 export function publicSettings(source: NodeJS.ProcessEnv) {
@@ -119,6 +127,8 @@ export function publicSettings(source: NodeJS.ProcessEnv) {
   }
   for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY'])
     if (source['EVALUATION_' + key]) settings[key] = 'placeholder'
+  if (source.FACTORY_TEST_PROOF_MODE) settings.FACTORY_TEST_PROOF_MODE = testProofModeFromEnv(source)
+  if (source.FACTORY_LENS_MODE) settings.FACTORY_LENS_MODE = lensModeFromEnv(source)
   return settings
 }
 
@@ -145,7 +155,7 @@ function selection(roles: ReturnType<typeof resolveAgents>) {
   }
 }
 
-function setupOf(source: NodeJS.ProcessEnv, roles: ReturnType<typeof selection>) {
+function setupOf(source: NodeJS.ProcessEnv, roles: ReturnType<typeof selection>): Record<string, string> {
   const { builder, reviewer, security, planner, lens } = roles
   const merger = source.FACTORY_MERGER
   const setup = agentSetup(
@@ -161,7 +171,7 @@ function setupOf(source: NodeJS.ProcessEnv, roles: ReturnType<typeof selection>)
     lens?.name,
   )
   if (security?.effort) setup.securityEffort = security.effort
-  return setup
+  return { ...setup, ...caseModes(source) }
 }
 
 export function matchedSettings(source: NodeJS.ProcessEnv, labels: string[]) {
@@ -184,7 +194,7 @@ export async function caseSettings(c: EvalCase) {
 export type CaseSettings = Awaited<ReturnType<typeof caseSettings>>
 
 // Instantiate the host's exact choice without consulting local logins or applying fallbacks again.
-export function pinnedAgents({ settings, selected }: CaseSettings) {
+export function pinnedAgents({ settings, selected }: Pick<CaseSettings, 'settings' | 'selected'>) {
   const registry = harnessRegistry(settings)
   function build(agent: ReturnType<typeof describe>) {
     const built = registry[agent.name]({ model: agent.model, effort: agent.effort })
@@ -201,6 +211,7 @@ export function pinnedAgents({ settings, selected }: CaseSettings) {
   }
   const { builder, reviewer, security, planner, lens } = selected
   return {
+    ...caseModes(settings),
     builder: build(builder),
     reviewer: build(reviewer),
     security: security && build(security),

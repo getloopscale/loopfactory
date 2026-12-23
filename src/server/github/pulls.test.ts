@@ -867,6 +867,21 @@ describe('pull request state and merge', () => {
   }
   const noWait = async () => {}
 
+  it('never retries an evaluated merge against a moved base', async () => {
+    const github = answering(
+      { status: 405, body: { message: 'Base branch was modified.' } },
+      { status: 200, body: { sha: 'wrong' } },
+    )
+    await expect(
+      createGithubApi(github.fetch, noWait).mergePullRequest('o/r', 't', 9, 'abc', {
+        method: 'squash',
+        title: 'T',
+        evaluated: true,
+      }),
+    ).rejects.toThrow(/Base branch was modified/)
+    expect(github.merges()).toBe(1)
+  })
+
   it('merges on a second try when another merge moved the base branch a moment before', async () => {
     const github = answering(
       {

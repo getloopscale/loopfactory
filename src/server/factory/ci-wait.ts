@@ -124,6 +124,8 @@ export type WaitingIntegration = {
    * `holding` while the hold runs, `released` once it expired. Undefined for an integration never held.
    */
   held?: 'holding' | 'released'
+  /** Evaluated work waits for a final base check instead of GitHub auto-merge. */
+  evaluated?: boolean
 }
 
 const short = (sha: string) => sha.slice(0, 7)
@@ -229,6 +231,18 @@ export function decideWaitingIntegration(input: WaitingIntegration): WaitingStep
           stopAutoMerge: true,
           cause: 'pull_conflict',
         }
+  }
+  if (input.evaluated) {
+    if (pull.autoMerge)
+      return {
+        kind: 'person',
+        stopAutoMerge: true,
+        cause: 'agent_configuration',
+        reason: 'Auto-merge cannot verify the evaluated integration base',
+      }
+    if (input.held === 'holding') return { kind: 'wait' }
+    if (requiredState(input).state === 'green') return { kind: 'integrate' }
+    return decideOnChecks(input, runsLeft, runs)
   }
   if (input.held && !input.pull.autoMerge) {
     return input.held === 'holding' ? { kind: 'wait' } : { kind: 'integrate' }

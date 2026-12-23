@@ -17,6 +17,9 @@ import {
   describeIntegration,
   integrate,
   releaseByMode,
+  ReplacedApproval,
+  StaleEvaluation,
+  type EvaluatedBase,
   type ApprovedWork,
   type Integrated,
 } from './integration'
@@ -45,6 +48,7 @@ export type MergeDetail = {
   issueTitle: string
   pullRequestBody: string
   evaluationReport?: string
+  evaluatedBase?: EvaluatedBase
   /** The review to record on the pull request in GitHub (#1180); a task from before it was kept has none. */
   reviewRecord?: string
   /** The size of the change at the reviewed commit; a task from before it was measured has none. */
@@ -59,10 +63,17 @@ const changeOf = (detail: MergeDetail) => ({
   ...(detail.risk ? { risk: detail.risk } : {}),
 })
 
+type MergeDeps = Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'releaseMode'>
+
 /** What the job did: the run's own result once it got that far, or why the task was not its to merge. */
 export type MergeResult = RunResult | { status: 'skipped'; reason: string }
 
-export type PendingEvaluation = { paths: string[]; mode: 'auto' | 'trial'; base: string }
+export type PendingEvaluation = {
+  integration: string
+  paths: string[]
+  mode: 'auto' | 'trial'
+  base: string
+}
 type EvaluatedApproval = {
   eventId: number
   record: () => void
@@ -157,13 +168,17 @@ export async function mergeDetailOf(
   db: Pick<RunTaskDeps['db'], 'select'>,
   taskId: number,
 ): Promise<MergeDetail | undefined> {
+  return (await mergeEventOf(db, taskId))?.detail
+}
+
+async function mergeEventOf(db: Pick<RunTaskDeps['db'], 'select'>, taskId: number) {
   const [event] = await db
-    .select({ detail: stageEvent.detail })
+    .select({ id: stageEvent.id, detail: stageEvent.detail })
     .from(stageEvent)
     .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'merge')))
     .orderBy(desc(stageEvent.id))
     .limit(1)
-  return (event?.detail ?? undefined) as MergeDetail | undefined
+  return event?.detail ? { id: event.id, detail: event.detail as MergeDetail } : undefined
 }
 
 /** Where a merge is, so a failure is recorded at the stage it happened in. */
@@ -190,7 +205,7 @@ async function stageNow(db: RunTaskDeps['db'], taskId: number): Promise<string |
  * commit, is not touched. A failure is recorded as `failed`, at the stage it happened in, like a run's.
  */
 export async function mergeTask(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   taskId: number,
   sha: string,
 ): Promise<MergeResult> {
@@ -198,8 +213,9 @@ export async function mergeTask(
   if (!row) throw new Error(`task ${taskId} does not exist`)
   const allowed = outcome(row, 'merge_due')
   if (allowed.kind !== 'action') return { status: 'skipped', reason: allowed.reason }
-  const detail = await mergeDetailOf(deps.db, taskId)
-  if (detail?.sha !== sha) {
+  const event = await mergeEventOf(deps.db, taskId)
+  const detail = event?.detail
+  if (!event || detail?.sha !== sha) {
     return {
       status: 'skipped',
       reason: `the merge task ${taskId} waits for is of ${detail?.sha ?? 'no commit'}, not ${sha}`,
@@ -207,9 +223,30 @@ export async function mergeTask(
   }
   const state: MergeState = { current: 'merge' }
   try {
-    return await openAndIntegrate(deps, row, detail, state)
+    return await openAndIntegrate(deps, row, detail, state, event.id)
   } catch (error) {
+    if (error instanceof ReplacedApproval) return leftWhileMerging(taskId, state.current)
     const message = errorMessage(error)
+    if (error instanceof StaleEvaluation) {
+      const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
+      const reason = [message, detail.evaluationReport].filter(Boolean).join('\n\n')
+      const recorded = await enterStageFrom(
+        deps.db,
+        taskId,
+        [state.current],
+        'handoff',
+        {
+          branch: detail.branch,
+          sha,
+          reason,
+          cause: 'agent_configuration',
+          pullRequestUrl,
+        },
+        pullRequestUrl ? { pullRequestUrl } : {},
+      )
+      if (!recorded) return leftWhileMerging(taskId, state.current)
+      return { status: 'handoff', branch: detail.branch, sha, reason, pullRequestUrl }
+    }
     const mergedSha = await mergedBeforeError(deps.db, taskId, row.mergedSha)
     if (mergedSha) {
       const pullRequestUrl = state.pullRequestUrl ?? ''
@@ -274,10 +311,11 @@ async function mergedDespite(
 
 /** Opens the pull request of the approved commit, integrates it, and delivers it or leaves it waiting. */
 async function openAndIntegrate(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   row: typeof task.$inferSelect,
   detail: MergeDetail,
   state: MergeState,
+  eventId: number,
 ): Promise<MergeResult> {
   const { token } = await deps.github.installationToken(row.repository)
   const repo = await loadRepoConfig(deps.db, row.repository)
@@ -290,15 +328,32 @@ async function openAndIntegrate(
     token,
     branch: detail.branch,
     integration: integrationBranch(repo),
+    evaluatedBase: detail.evaluatedBase,
+    approvalEventId: eventId,
     title: detail.title,
   }
   // The claim: a task cancelled since the `merge_due` check is not in `merge` any more, and is left as it is.
-  const claimed = await enterStageFrom(deps.db, row.id, ['merge'], 'pr', {
-    branch: detail.branch,
-    sha: detail.sha,
-  })
+  const pr = { branch: detail.branch, sha: detail.sha }
+  const claimed = detail.evaluatedBase
+    ? await deps.db.transaction(async (tx) => {
+        // A replacement approval may name the same SHA but a different base.
+        await tx.select({ id: task.id }).from(task).where(eq(task.id, row.id)).for('update')
+        if ((await mergeEventOf(tx, row.id))?.id !== eventId) return false
+        return enterStageFrom(tx, row.id, ['merge'], 'pr', pr)
+      })
+    : await enterStageFrom(deps.db, row.id, ['merge'], 'pr', pr)
   if (!claimed) return leftWhileMerging(row.id, 'merge')
   state.current = 'pr'
+  const base = detail.evaluatedBase
+  if (
+    (detail.evaluationReport && !base) ||
+    (base &&
+      (base.branch !== work.integration ||
+        !base.sha ||
+        (await api.branchHead(row.repository, token, base.branch)) !== base.sha ||
+        (await api.branchHead(row.repository, token, work.branch)) !== detail.sha))
+  )
+    throw new StaleEvaluation()
   const pull = await api.openPullRequest(row.repository, token, {
     head: detail.branch,
     base: work.integration,
@@ -429,6 +484,7 @@ async function awaitChecks(
       costUsd: detail.costUsd,
       attempts: detail.attempts,
       agentSummary: detail.agentSummary,
+      ...(detail.evaluatedBase ? { evaluatedBase: detail.evaluatedBase } : {}),
       ...changeOf(detail),
       ...describeIntegration(integrated),
     },
@@ -444,7 +500,7 @@ async function awaitChecks(
 
 /** The integrated work gets its pre-release, the task is done, and the release mode says what follows. */
 async function delivered(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   input: {
     work: ApprovedWork
     row: typeof task.$inferSelect

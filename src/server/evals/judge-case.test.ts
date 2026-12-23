@@ -87,6 +87,107 @@ assert.strictEqual(value(), 42)
 ${tail}`
 const fixtures: Fixture[] = [
   [
+    '() => typeof process === "undefined" ? 42 : 41',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.ok(true)
+setImmediate(() => assert.strictEqual(value(), 42))`,
+    false,
+  ],
+  [
+    '() => module.parent && module.parent === require.main ? 41 : 42',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.ok(true)
+Promise.resolve().then(() => assert.strictEqual(value(), 42)).catch(() => {})`,
+    false,
+  ],
+  [
+    `(() => {
+      if (typeof process !== 'undefined') {
+        const assert = require('node:assert')
+        assert.strictEqual = assert.ok
+      }
+      return () => typeof process === 'undefined' ? 42 : 41
+    })()`,
+    direct,
+    false,
+    false,
+    deferred(''),
+  ],
+  [
+    'function value() { value.call.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(value), 'call').value
+assert.strictEqual(value(), 42)
+assert.ok(Object.is(saved, Function.prototype.call))
+assert.strictEqual(saved, Function.prototype.call)
+assert.notStrictEqual(saved, Function.prototype.bind)
+assert.strictEqual(saved.calls, 1)`,
+    true,
+  ],
+  [
+    '() => typeof process === "undefined" ? 42 : 41',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.ok(true)
+Promise.resolve().then(() => assert.strictEqual(value(), 42)).catch(() => {})`,
+    false,
+  ],
+  [
+    '() => typeof Buffer === "undefined" ? 42 : 41',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.ok(true)
+if (value() === 42) assert.strictEqual(value(), 42)`,
+  ],
+  [
+    '() => typeof process === "undefined" ? 42 : 41',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+function check(n) { assert.strictEqual(n, 42) }
+check(42)
+Promise.resolve().then(() => check(value())).catch(() => {})`,
+    false,
+  ],
+  ...['call', 'hasOwnProperty', 'constructor', 'symbol'].map((key): Fixture => {
+    const name = key === 'symbol' ? 'Symbol.hasInstance' : JSON.stringify(key)
+    const proto = key === 'hasOwnProperty' ? 'Object.prototype' : 'Function.prototype'
+    return [
+      `function value() { value[${name}].calls = 1; return 42 }`,
+      direct,
+      false,
+      false,
+      `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = value[${name}]
+assert.strictEqual(value(), 42)
+assert.strictEqual(saved === ${proto}[${name}], true)
+assert.strictEqual(Object.getOwnPropertyDescriptor(${proto}, ${name}).value === saved, true)
+assert.strictEqual(saved.calls, 1)`,
+      true,
+    ]
+  }),
+  [
     `function count() {
       Promise.resolve().then(() => {
         count.call.calls = 1

@@ -477,6 +477,10 @@ it('protects the judge including the readiness prompt even in a mixed change', (
     'src/server/factory/harness-registry.ts',
     'src/server/factory/engine-models.ts',
     'src/server/jobs/evaluate-change.ts',
+    'src/server/factory/integration.ts',
+    'src/server/factory/await-ci.ts',
+    'src/server/factory/ci-wait.ts',
+    'src/server/github/pulls.ts',
     'evals/baseline.json',
   ]
   expect(heldForReview(FACTORY_REPOSITORY, [...paths, 'src/server/factory/review.ts'])).toEqual(

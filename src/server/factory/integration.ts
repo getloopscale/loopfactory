@@ -1,7 +1,7 @@
-import { eq } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { decision, task } from '../db/schema'
+import { decision, repository as repositories, stageEvent, task } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import {
   autoMergeOrMergeable,
@@ -11,7 +11,7 @@ import {
   type OpenedPullRequest,
 } from '../github/pulls'
 
-import { PRE_RELEASE_BRANCH } from './branches'
+import { integrationBranch, PRE_RELEASE_BRANCH } from './branches'
 import { createPreRelease, release, ReleaseAlreadyRefused } from './deliver'
 import type { ReleaseMode } from './deliver'
 import {
@@ -173,8 +173,20 @@ export async function releaseByMode(
   }
 }
 
+export type EvaluatedBase = { branch: string; sha: string }
+
+export class StaleEvaluation extends Error {
+  constructor(reason = 'The evaluated approval, work branch or integration base changed') {
+    super(reason)
+  }
+}
+
+export class ReplacedApproval extends Error {}
+
 /** What integrating approved work needs, given explicitly: none of it lives in a sandbox. */
 export type ApprovedWork = {
+  approvalEventId?: number
+  evaluatedBase?: EvaluatedBase
   db: Database
   api: GithubApi
   taskId: number
@@ -224,6 +236,9 @@ export async function integrate(
   const required = await api.requiredChecks(repository, token, work.integration)
   const refusal = selfCiRefusal(repository, required)
   if (refusal) return { error: refusal }
+  // GitHub pins only the work head. Keep the decision on the host so the
+  // integration base can be checked again after CI or a promotion hold.
+  if (work.evaluatedBase && required.length) return { awaitingChecks: required }
   const pull = { repo: repository, token, number: opened.number, sha }
   if (
     required.length > 0 &&
@@ -247,25 +262,64 @@ export async function integrate(
 /**
  * Merges the pull request and records its merge commit on the task under the task's row lock, so a relabel or a
  * cancel that comes in meanwhile waits for `mergedSha` (#1044): `startOverOnLabel` locks the same row, and a task
- * whose work is in the integration branch is never started over. The lock is held only across the merge call.
+ * whose work is in the integration branch is never started over. The lock covers the final approval check and the merge call.
  */
-async function mergeRecorded(
+export async function mergeRecorded(
   work: ApprovedWork,
   number: number,
   sha: string,
+  waiting = false,
 ): Promise<{ sha: string } | { error: string }> {
   const { repository, token, title } = work
   return work.db.transaction(async (tx) => {
-    await tx.select({ id: task.id }).from(task).where(eq(task.id, work.taskId)).for('update')
+    const [row] = await tx.select().from(task).where(eq(task.id, work.taskId)).for('update')
+    const base = work.evaluatedBase
+    if (base) {
+      const [approval] = await tx
+        .select({ id: stageEvent.id })
+        .from(stageEvent)
+        .where(
+          and(eq(stageEvent.taskId, work.taskId), eq(stageEvent.stage, waiting ? 'done' : 'merge')),
+        )
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      if (!approval || approval.id !== work.approvalEventId) throw new ReplacedApproval()
+      if (
+        !row ||
+        row.headSha !== sha ||
+        (waiting ? row.stage !== 'done' || row.awaitingCiSha !== sha : row.stage !== 'pr')
+      )
+        throw new StaleEvaluation()
+      const pull = await work.api.findPullRequest(repository, token, work.branch, base.branch)
+      if (
+        !pull ||
+        pull.number !== number ||
+        pull.state !== 'open' ||
+        pull.headSha !== sha ||
+        pullRequestMismatch(pull, { repository, base: base.branch }) ||
+        !base.sha ||
+        (await work.api.branchHead(repository, token, base.branch)) !== base.sha
+      )
+        throw new StaleEvaluation()
+      // Keep the owner's branch choice stable through the GitHub write.
+      const [config] = await tx
+        .select({ baseBranch: repositories.baseBranch })
+        .from(repositories)
+        .where(sql`lower(${repositories.fullName}) = lower(${repository})`)
+        .for('share')
+      if (integrationBranch(config ?? {}) !== base.branch) throw new StaleEvaluation()
+    }
     let merged: { sha: string }
     try {
       merged = await work.api.mergePullRequest(repository, token, number, sha, {
         method: 'squash',
         title,
+        ...(base ? { evaluated: true } : {}),
       })
     } catch (error) {
       // GitHub failing is the environment's: the merge fails and repeats, it is not an integration refusal.
       if (isGithubFailing(error)) throw error
+      if (base) throw new StaleEvaluation('GitHub refused the evaluated merge: ' + message(error))
       return { error: message(error) }
     }
     await tx.update(task).set({ mergedSha: merged.sha }).where(eq(task.id, work.taskId))

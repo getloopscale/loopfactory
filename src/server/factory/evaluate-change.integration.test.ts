@@ -5,9 +5,9 @@ import { beforeAll, beforeEach, afterAll, expect, it, vi } from 'vitest'
 import { FakeGithub } from '../../test/fake-github'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { ingress, task, stageEvent } from '../db/schema'
+import { ingress, repository, task, stageEvent } from '../db/schema'
 import { jobBackend } from './job-backend'
-import { queueApproval, mergeDetailOf } from './merge-task'
+import { mergeTask, queueApproval, mergeDetailOf } from './merge-task'
 import { evaluateChange } from './evaluate-change'
 
 beforeAll(async () => {
@@ -59,7 +59,7 @@ async function queue(n = 1, mode: 'trial' | 'auto' = 'auto') {
       title: 'test',
       pullRequestBody: 'Approved',
     },
-    { base, mode, paths: ['src/server/factory/review.ts'] },
+    { base, integration: 'workspace', mode, paths: ['src/server/factory/review.ts'] },
   )
   const [event] = await db.select().from(stageEvent).where(eq(stageEvent.taskId, row.id))
   return { input: { taskId: row.id, eventId: event.id, sha }, deps }
@@ -207,4 +207,88 @@ it('rejects a pass that lost its queue lease during the final head check', async
   await evaluateChange(deps, input, async () => ({ record, reasons: [], costNotes: [] }))
   expect(record).not.toHaveBeenCalled()
   expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+})
+
+it.each(['head', 'branch', 'during checks', 'cancelled', 'unchanged'])(
+  'rechecks the evaluated base at merge delivery (%s)',
+  async (change) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+    const repo = deps.githubApi.repo('o/repo')
+    if (change === 'head') repo.heads.set('workspace', 'c'.repeat(40))
+    if (change === 'branch') {
+      repo.heads.set('other', 'b'.repeat(40))
+      await deps.db.insert(repository).values({ fullName: 'o/repo', baseBranch: 'other' })
+    }
+    if (change === 'during checks' || change === 'cancelled')
+      vi.spyOn(deps.githubApi, 'requiredChecks').mockImplementationOnce(async () => {
+        if (change === 'cancelled') await deps.db.update(task).set({ stage: 'cancelled' })
+        else repo.heads.set('workspace', 'c'.repeat(40))
+        return []
+      })
+    await mergeTask(deps, input.taskId, input.sha)
+    expect(deps.githubApi.callsTo('mergePullRequest')).toHaveLength(change === 'unchanged' ? 1 : 0)
+    expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+    const [row] = await deps.db.select().from(task)
+    expect(row.stage).toBe(
+      change === 'unchanged' ? 'done' : change === 'cancelled' ? 'cancelled' : 'handoff',
+    )
+  },
+)
+
+it('does not authorize a future merge on an unpinned CI base', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  deps.githubApi.repo('o/repo').required.set('workspace', ['check'])
+  await mergeTask(deps, input.taskId, input.sha)
+  expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+  const [done] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'done'))
+  expect(done.detail).toMatchObject({ evaluatedBase: { branch: 'workspace', sha: 'b'.repeat(40) } })
+})
+
+it('refuses a replacement integration branch even on the same commit during evaluation', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  const record = vi.fn()
+  await evaluateChange(deps, input, async () => {
+    deps.githubApi.repo('o/repo').heads.set('other', 'b'.repeat(40))
+    await deps.db.insert(repository).values({ fullName: 'o/repo', baseBranch: 'other' })
+    return { record, reasons: [], costNotes: [] }
+  })
+  expect(record).not.toHaveBeenCalled()
+  expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+})
+
+it('leaves a replacement approval for its own merge delivery even at the same SHA', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const detail = (await mergeDetailOf(deps.db, input.taskId))!
+  vi.spyOn(deps.github, 'installationToken').mockImplementationOnce(async () => {
+    await deps.db.insert(stageEvent).values({
+      taskId: input.taskId,
+      stage: 'merge',
+      detail: { ...detail, evaluatedBase: { branch: 'workspace', sha: 'c'.repeat(40) } },
+    })
+    return { token: 'token', expiresAt: new Date() }
+  })
+  expect(await mergeTask(deps, input.taskId, input.sha)).toMatchObject({ status: 'skipped' })
+  expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+  expect((await deps.db.select().from(task))[0].stage).toBe('merge')
+})
+
+it('rechecks the repository setting after the last remote head read', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  let reads = 0
+  deps.githubApi.before('branchHead', async (call) => {
+    if (call.args[0] === 'workspace' && ++reads === 2)
+      await deps.db.insert(repository).values({ fullName: 'o/repo', baseBranch: 'other' })
+  })
+  await mergeTask(deps, input.taskId, input.sha)
+  expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+  expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
 })

@@ -116,6 +116,8 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  testProofMode?: ReturnType<typeof testProofModeFromEnv>
+  lensMode?: ReturnType<typeof lensModeFromEnv>
   sandbox: IsolatedSandboxProvider
   /** Only inside the isolated candidate process. The host staged this base before removing GitHub access. */
   preparedBase?: string
@@ -546,7 +548,7 @@ class CaseRun {
     unplanned: string[],
     required: Parameters<CaseRun['review']>[2],
   ): Promise<ReviewVerdict> {
-    const mode = testProofModeFromEnv(process.env)
+    const mode = this.deps.testProofMode ?? testProofModeFromEnv(process.env)
     const proving = provedOnce(
       { mode, sha, known: this.proofs, store: { load: async () => undefined, save: async () => {} } },
       () =>
@@ -740,7 +742,7 @@ class CaseRun {
    * recorded as such and the case goes on. A lens never ends a case.
    */
   private async lens(sha: string): Promise<'pass' | 'rework'> {
-    const mode = lensModeFromEnv(process.env)
+    const mode = this.deps.lensMode ?? lensModeFromEnv(process.env)
     if (mode === 'off') return 'pass'
     for (const lens of LENSES) {
       let verdict: ReviewVerdict

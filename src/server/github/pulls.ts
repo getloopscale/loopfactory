@@ -459,7 +459,8 @@ export type GithubApi = {
  * name it, with ` (#<number>)` after it and no body.
  */
 export type PullRequestMerge =
-  { readonly method: 'merge' } | { readonly method: 'squash'; readonly title: string }
+  | { readonly method: 'merge' }
+  | { readonly method: 'squash'; readonly title: string; readonly evaluated?: boolean }
 
 function mergeFields(number: number, merge: PullRequestMerge): Record<string, string> {
   if (merge.method === 'merge') return { merge_method: 'merge' }
@@ -1162,7 +1163,11 @@ export function createGithubApi(
       const body = JSON.stringify({ sha, ...mergeFields(number, merge) })
       for (let attempt = 1; ; attempt += 1) {
         const response = await call(repo, token, `/pulls/${number}/merge`, { method: 'PUT', body })
-        if (response.status === 405 && attempt < MERGE_ATTEMPTS) {
+        if (
+          response.status === 405 &&
+          attempt < MERGE_ATTEMPTS &&
+          !(merge.method === 'squash' && merge.evaluated)
+        ) {
           const message = await response
             .clone()
             .text()

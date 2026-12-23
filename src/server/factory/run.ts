@@ -2845,6 +2845,7 @@ export class Run {
       state.current = 'review'
       await queueApproval(taskId, detail, {
         paths: evaluated,
+        integration: integrationBranch(this.c.repo),
         mode,
         base: this.integrationHead ?? '',
       })

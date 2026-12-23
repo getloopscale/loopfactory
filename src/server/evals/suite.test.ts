@@ -912,3 +912,30 @@ it('records that the builder plans even without a separate planner', async () =>
   expect(selected.planner).toBeUndefined()
   expect(selected.builder).toMatchObject({ resumable: true })
 })
+
+it.each([
+  ['auto', 'off'],
+  ['off', 'auto'],
+  ['', ''],
+])('pins proof %s and lens %s in the candidate and receipt', async (proof, lens) => {
+  const { matchedSettings, pinnedAgents } = await import('./check-inputs')
+  const plan = matchedSettings(
+    {
+      ANTHROPIC_API_KEY: 'prod',
+      EVALUATION_ANTHROPIC_API_KEY: 'eval',
+      FACTORY_TEST_PROOF_MODE: proof,
+      FACTORY_LENS_MODE: lens,
+    },
+    [],
+  )
+  const modes = {
+    testProofMode: proof || 'trial',
+    lensMode: lens || 'trial',
+  }
+  expect(plan.setup).toMatchObject(modes)
+  expect(pinnedAgents(plan)).toMatchObject(modes)
+})
+
+it.each(['FACTORY_TEST_PROOF_MODE', 'FACTORY_LENS_MODE'])('rejects invalid %s', (key) => {
+  expect(() => publicSettings({ [key]: 'invalid' })).toThrow(key)
+})

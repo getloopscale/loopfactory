@@ -576,3 +576,12 @@ describe('requiredState', () => {
     expect(requiredState({ required, reports }).state).toBe('green')
   })
 })
+
+it('keeps evaluated work waiting without auto-merge until required checks pass', () => {
+  const input = { evaluated: true, pull: { ...open, autoMerge: false } }
+  expect(decide(input)).toEqual({ kind: 'wait' })
+  expect(
+    decide({ ...input, reports: [report('CI', 'success'), report('Lint', 'success')] }),
+  ).toEqual({ kind: 'integrate' })
+  expect(decide({ ...input, reports: [report('CI', 'failure')] }).kind).toBe('send_back')
+})

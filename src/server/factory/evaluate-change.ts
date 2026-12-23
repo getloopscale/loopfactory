@@ -78,12 +78,20 @@ export async function evaluateChange(
       const { token } = await deps.github.installationToken(row.repository)
       const head = await api.branchHead(row.repository, token, work.branch)
       const integrated = await api.branchHead(row.repository, token, base)
-      if (head === sha && integrated === evaluation.base && integrated) {
+      const currentBase = integrationBranch(await loadRepoConfig(db, row.repository))
+      if (
+        base === evaluation.integration &&
+        currentBase === base &&
+        head === sha &&
+        integrated === evaluation.base &&
+        integrated
+      ) {
         if (signal?.aborted) return
         await enterMerge(
           taskId,
           {
             ...work,
+            evaluatedBase: { branch: base, sha: integrated },
             evaluationReport: report(result),
             pullRequestBody: work.pullRequestBody + '\n\n' + report(result),
           },

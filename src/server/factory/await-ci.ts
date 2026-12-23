@@ -29,6 +29,10 @@ import { createPreRelease, type ReleaseMode } from './deliver'
 import { readRisk } from './risk'
 import {
   advancePreRelease,
+  mergeRecorded,
+  ReplacedApproval,
+  StaleEvaluation,
+  type EvaluatedBase,
   type Advanced,
   describeDelivery,
   describeIntegration,
@@ -98,6 +102,8 @@ export type AwaitCiResult = {
 }
 
 type Waiting = {
+  approvalEventId?: number
+  autoMergeOff?: boolean
   row: typeof task.$inferSelect
   verifiedSha: string
   number: number
@@ -356,7 +362,8 @@ async function toPerson(
   step: Extract<WaitingStep, { kind: 'person' }>,
 ): Promise<boolean> {
   const { row, verifiedSha, token, number } = w
-  if (step.stopAutoMerge) await deps.api.disableAutoMerge(row.repository, token, number)
+  if (step.stopAutoMerge && !w.autoMergeOff)
+    await deps.api.disableAutoMerge(row.repository, token, number)
   const moved = await deps.db.transaction(async (tx) => {
     const claimed = await tx
       .update(task)
@@ -417,6 +424,28 @@ async function integrateHeld(deps: AwaitCiDeps, w: Waiting, required: string[]):
   const { row, verifiedSha, token, number } = w
   const refusal = selfCiRefusal(row.repository, required)
   if (refusal) throw new Error(refusal)
+  const evaluatedBase = w.done.evaluatedBase as EvaluatedBase | undefined
+  if (evaluatedBase) {
+    const merged = await mergeRecorded(
+      {
+        db: deps.db,
+        api: deps.api,
+        taskId: row.id,
+        repository: row.repository,
+        token,
+        branch: String(w.done.branch),
+        integration: evaluatedBase.branch,
+        evaluatedBase,
+        approvalEventId: w.approvalEventId,
+        title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+      },
+      number,
+      verifiedSha,
+      true,
+    )
+    if ('error' in merged) throw new Error(merged.error)
+    return finish(deps, w, merged.sha)
+  }
   const pull = { repo: row.repository, token, number, sha: verifiedSha }
   if (required.length > 0 && (await autoMergeOrMergeable(deps.api, pull)) === 'waiting') {
     await deps.db
@@ -525,18 +554,22 @@ async function settleBase(
 }
 
 async function look(
-  deps: AwaitCiDeps,
+  shared: AwaitCiDeps,
+  fresh: AwaitCiDeps,
   row: typeof task.$inferSelect,
   result: AwaitCiResult,
   holding: Set<string>,
 ) {
   const verifiedSha = row.awaitingCiSha!
-  const [done] = await deps.db
+  const [done] = await shared.db
     .select({ id: stageEvent.id, detail: stageEvent.detail, at: stageEvent.at })
     .from(stageEvent)
     .where(and(eq(stageEvent.taskId, row.id), eq(stageEvent.stage, 'done')))
     .orderBy(desc(stageEvent.id))
     .limit(1)
+  // Cached reads are suitable for polling, never for authorizing a merge.
+  const evaluated = Boolean((done?.detail as { evaluatedBase?: unknown } | null)?.evaluatedBase)
+  const deps = evaluated ? fresh : shared
   const [runs] = await deps.db
     .select({ automatic: automaticRunsSincePerson() })
     .from(stageEvent)
@@ -555,6 +588,7 @@ async function look(
         undefined
       : undefined
   const input: WaitingIntegration = {
+    evaluated,
     verifiedSha,
     pull,
     ...(branchGone === undefined ? {} : { branchGone }),
@@ -588,6 +622,8 @@ async function look(
     verifiedSha,
     number,
     token,
+    approvalEventId: done?.id,
+    autoMergeOff: evaluated && !pull.autoMerge,
     done: (done?.detail ?? {}) as Record<string, unknown>,
   }
   await take(deps, w, step, { required, base, result })
@@ -611,20 +647,34 @@ async function take(
       if (await finish(deps, w, step.mergedSha)) result.merged.push(row.id)
       return
     case 'integrate':
-      if (await integrateHeld(deps, w, at.required)) result.merged.push(row.id)
-      else result.waiting += 1
+      try {
+        if (await integrateHeld(deps, w, at.required)) result.merged.push(row.id)
+        else result.waiting += 1
+      } catch (error) {
+        if (error instanceof ReplacedApproval) return
+        if (!(error instanceof StaleEvaluation)) throw error
+        if (
+          await toPerson(deps, w, {
+            kind: 'person',
+            cause: 'agent_configuration',
+            reason: error.message,
+            stopAutoMerge: false,
+          })
+        )
+          result.toPerson.push(row.id)
+      }
       return
     case 'send_back': {
       const note = await readFailure(deps, w, step.reports, result)
       // Off first: the new commit the agent pushes must not merge before the factory verifies it.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      if (!w.autoMergeOff) await deps.api.disableAutoMerge(row.repository, token, number)
       await deps.sendBack(row.id, note)
       result.sentBack.push(row.id)
       return
     }
     case 'merge_base':
       // Off first: the merge the run pushes is a new commit, verified and reviewed before it lands.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      if (!w.autoMergeOff) await deps.api.disableAutoMerge(row.repository, token, number)
       await deps.mergeBase(row.id, fixedBaseNote(at.base, step.checks))
       result.baseFixed.push(row.id)
       return
@@ -637,7 +687,7 @@ async function take(
       return
     case 'send_back_conflict':
       // Off first: the run merges the base into this pull request, and that merge must be verified before it lands.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      if (!w.autoMergeOff) await deps.api.disableAutoMerge(row.repository, token, number)
       await deps.sendBackConflict(row.id, at.base)
       result.conflictSentBack.push(row.id)
       return
@@ -687,7 +737,9 @@ export async function pollAwaitingIntegrations(deps: AwaitCiDeps): Promise<Await
   const pass: AwaitCiDeps = { ...deps, api: passReads(deps.api) }
   for (const row of rows) {
     try {
-      await look(pass, row, result, holding)
+      const merged = result.merged.length
+      await look(pass, deps, row, result, holding)
+      if (result.merged.length > merged) pass.api = passReads(deps.api)
     } catch (error) {
       result.errors.push(`task ${row.id}: ${errorMessage(error)}`)
     }

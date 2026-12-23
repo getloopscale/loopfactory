@@ -1188,3 +1188,93 @@ describe('the hold of a red integration branch', () => {
     expect(nextBaseHold(hold, 'a', [], now)).toBeNull()
   })
 })
+
+it.each(['moved', 'retargeted', 'pending', 'green'])(
+  'rechecks the evaluated base after a hold (%s)',
+  async (change) => {
+    const id = await waitingTask({ held: true })
+    await getDb()
+      .update(stageEvent)
+      .set({
+        detail: {
+          sha: VERIFIED,
+          branch: 'factory/7',
+          evaluatedBase: { branch: 'workspace', sha: 'b'.repeat(40) },
+        },
+      })
+      .where(eq(stageEvent.taskId, id))
+    pull({ autoMerge: false, baseRef: change === 'retargeted' ? 'other' : 'workspace' })
+    if (change === 'moved') repo().heads.set('workspace', 'c'.repeat(40))
+    if (change !== 'pending') reports({ name: 'CI', state: 'success', detail: '', url: 'u' })
+    const result = await pollAwaitingIntegrations(deps())
+    expect(result.errors).toEqual([])
+    expect(api.callsTo('enableAutoMerge')).toEqual([])
+    expect(api.callsTo('mergePullRequest')).toHaveLength(change === 'green' ? 1 : 0)
+    if (change === 'moved' || change === 'retargeted') expect(result.toPerson).toEqual([id])
+  },
+)
+
+it('does not reuse the base another task read earlier in the CI pass to authorize a merge', async () => {
+  await waitingTask({ issueNumber: 8, awaiting: 'earlier' })
+  await getDb().update(task).set({ pullRequestUrl: 'https://github.com/paulo/app/pull/13' })
+  repo().pullRequest({
+    number: 13,
+    headRef: 'factory/8',
+    baseRef: 'workspace',
+    headSha: 'earlier',
+    autoMerge: true,
+    mergeableState: 'blocked',
+  })
+  repo().report('earlier', { name: 'CI', state: 'failure' })
+  const id = await waitingTask()
+  await getDb()
+    .update(stageEvent)
+    .set({
+      detail: {
+        sha: VERIFIED,
+        branch: 'factory/7',
+        evaluatedBase: { branch: 'workspace', sha: 'b'.repeat(40) },
+      },
+    })
+    .where(eq(stageEvent.taskId, id))
+  pull({ autoMerge: false })
+  reports({ name: 'CI', state: 'success', detail: '', url: 'u' })
+  api.before('findPullRequest', () => {
+    repo().heads.set('workspace', 'c'.repeat(40))
+  })
+  const result = await pollAwaitingIntegrations(deps())
+  expect(result.errors).toEqual([])
+  expect(api.callsTo('mergePullRequest')).toEqual([])
+  expect(result.toPerson).toEqual([id])
+})
+
+it.each(['replacement', 'red'])(
+  'keeps the evaluated CI decision on its own approval (%s)',
+  async (change) => {
+    const id = await waitingTask()
+    const detail = {
+      sha: VERIFIED,
+      branch: 'factory/7',
+      evaluatedBase: { branch: 'workspace', sha: 'b'.repeat(40) },
+    }
+    await getDb().update(stageEvent).set({ detail }).where(eq(stageEvent.taskId, id))
+    pull({ autoMerge: false })
+    reports({ name: 'CI', state: change === 'red' ? 'failure' : 'success', detail: '', url: 'u' })
+    if (change === 'replacement')
+      api.before('checkReports', async () => {
+        await getDb()
+          .insert(stageEvent)
+          .values({
+            taskId: id,
+            stage: 'done',
+            detail: { ...detail, evaluatedBase: { branch: 'workspace', sha: 'c'.repeat(40) } },
+          })
+      })
+    const result = await pollAwaitingIntegrations(deps())
+    expect(result.errors).toEqual([])
+    expect(api.callsTo('mergePullRequest')).toEqual([])
+    expect(api.callsTo('disableAutoMerge')).toEqual([])
+    if (change === 'red') expect(result.sentBack).toEqual([id])
+    else expect((await row(id)).awaitingCiSha).toBe(VERIFIED)
+  },
+)

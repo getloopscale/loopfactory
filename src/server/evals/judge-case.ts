@@ -82,7 +82,7 @@ async function assertions(source: string) {
       }
     }
     // A bridge cannot reproduce the source text of a delivered function.
-    if (ts.isIdentifier(node) && ['toString', '__site'].includes(node.text)) supported = false
+    if (ts.isIdentifier(node) && ['toString', '__site', '__identity'].includes(node.text)) supported = false
     ts.forEachChild(node, collect)
   }
   function visit(node: import('typescript').Node) {
@@ -111,7 +111,45 @@ async function assertions(source: string) {
     offset = end
     return part
   })
-  return { source: parts.join('') + source.slice(offset), count: sites.length }
+  const instrumented = parts.join('') + source.slice(offset)
+  // Strict identity is the one operation a proxy cannot forward. Compare the
+  // identities of paired intrinsics only at the comparison, leaving all reads
+  // on their live, isolated views. Native Node executes the original operators.
+  const parsed = ts.createSourceFile('spec.cjs', instrumented, ts.ScriptTarget.Latest, true)
+  const edits: { at: number; text: string }[] = []
+  function compareIdentity(operand: import('typescript').Node) {
+    edits.push({ at: operand.getStart(parsed), text: '__identity(' }, { at: operand.end, text: ')' })
+  }
+  function identity(node: import('typescript').Node) {
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)
+    ) {
+      compareIdentity(node.left)
+      compareIdentity(node.right)
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(parsed) === 'Object.is' &&
+      node.arguments.length === 2 &&
+      !node.arguments.some(ts.isSpreadElement)
+    ) {
+      node.arguments.forEach(compareIdentity)
+    }
+    ts.forEachChild(node, identity)
+  }
+  identity(parsed)
+  let isolated = instrumented
+  for (const { at, text } of edits.sort((a, b) => b.at - a.at))
+    isolated = isolated.slice(0, at) + text + isolated.slice(at)
+  // Leave directives (notably 'use strict') first. Take the private recorder
+  // off the main module before any delivery can obtain a reference to it.
+  const start = parsed.statements.find(
+    (statement) => !ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression),
+  )?.getStart(parsed) ?? instrumented.length
+  const native = instrumented.slice(0, start) +
+    ';const __site = module.__site; delete module.__site;' + instrumented.slice(start)
+  return { source: native, isolated, count: sites.length }
 }
 
 // The restricted child runs trusted specs. Delivered CommonJS modules have their
@@ -125,7 +163,7 @@ const { readFileSync } = require('node:fs')
 const { resolve } = require('node:path')
 const spec = resolve(process.argv[2])
 const files = JSON.parse(readFileSync(__dirname + '/implementation.json', 'utf8')).map(p => resolve(p))
-const { source, count } = JSON.parse(readFileSync(__dirname + '/spec.json', 'utf8'))
+const { source, isolated, count } = JSON.parse(readFileSync(__dirname + '/spec.json', 'utf8'))
 const tag = require('node:crypto').randomUUID()
 
 function observe() {
@@ -138,8 +176,10 @@ function observe() {
   const R = Reflect, finite = Number.isFinite, bind = Function.prototype.bind
   const hostIntrinsics = [Function.prototype, Object.prototype]
   const FIELDS = ['value','get','set','writable','enumerable','configurable']
-  const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
-  const run = vm.compileFunction(source, ['require', '__site'], {filename:spec})
+  const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
+  const identities = new WeakMap()
+  const identity = value => identities.get(value) ?? value
+  const run = vm.compileFunction(source, ['require', '__site', '__identity'], {filename:spec})
   const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
   let invalid = false, returned = false, altered = false, records = ''
   function unsupported() {
@@ -217,10 +257,7 @@ function observe() {
       const callable = typeof item === 'function'
       if (!callable && (item === null || typeof item !== 'object')) return item
       const builtIn = views.has(item)
-      if (builtIn) {
-        if (!intact(item)) altered = true
-        else if (!live) return views.get(item)
-      }
+      if (builtIn && !intact(item)) altered = true
       const expected = builtIn ? undefined : callable ? intrinsics[0] : intrinsics[1]
       if (!builtIn && (util.types.isProxy(item) || R.getPrototypeOf(item) !== expected)) unsupported()
       if (wrappers.has(item)) return wrappers.get(item)
@@ -283,6 +320,7 @@ function observe() {
         construct: unsupported, setPrototypeOf: unsupported, preventExtensions: unsupported,
         set: unsupported, defineProperty: unsupported, deleteProperty: unsupported
       }, null))
+      if (builtIn) identities.set(proxy, views.get(item))
       wrappers.set(item, proxy)
       items.set(proxy, item)
       return proxy
@@ -325,7 +363,11 @@ function observe() {
       notice()
       const n = key === 'ok' ? 1 : 2
       if (args.length < n) unsupported()
-      const operands = args.slice(0,n).map(scalar)
+      // Strict reference comparisons reduce to a boolean without transferring
+      // objects or invoking a delivery's conversion hooks in the parent.
+      const references = (key === 'strictEqual' || key === 'notStrictEqual') &&
+        args.slice(0,n).some(v => typeof v === 'function' || (v !== null && typeof v === 'object'))
+      const operands = references ? [is(identity(args[0]), identity(args[1])), true] : args.slice(0,n).map(scalar)
       records += (records ? ',' : '') + JSON.stringify([id,name,key,...operands])
       if (records.length > 60000) unsupported()
       check(...operands)
@@ -348,43 +390,82 @@ function observe() {
   process.on('beforeExit', () => { drained = true })
   process.on('exit', code => {
     hook.disable()
-    try { notice() } catch {}
-    if (altered && !live) {
-      // References to paired methods may already be stale. Discard the
-      // observation entirely, including any apparent success.
-      writeSync(3, tag + 'live')
-    } else if (!invalid && modules.size && records) {
+    try { notice() } catch { invalid = true }
+    if (!invalid && modules.size && records) {
       const complete = returned && drained && !code && !pending.size && !timers.size
       writeSync(3, tag + (complete ? 'complete' : 'threw') + (altered ? '+' : '') + '[' + records + ']')
     }
   })
   hook.enable()
-  const result = run(load, site)
+  const result = run(load, site, identity)
   if (result === undefined) returned = true
   else if (util.types.isPromise(result)) result.then(() => { returned = true })
   else unsupported()
 }
-// Also veto a run that does not finish under the original Node entry point.
-// This process shares no state with the independent assertion recorder.
+// The isolated observer cannot predict Node globals. Require the same sequence
+// of successful assertion sites in the real CommonJS main module as well.
+// This is a veto only. No native output can substitute for isolated evidence.
 function native() {
   const { readFileSync, writeSync } = require('node:fs')
-  const token = readFileSync(0, 'utf8')
+  const { token, source, sequence } = JSON.parse(readFileSync(0, 'utf8'))
   const spec = process.argv[1]
+  const Module = require('node:module')
   const { AssertionError } = require('node:assert')
-  // The spec shares this realm with the delivery, which may replace built-ins
-  // such as bind or Symbol.hasInstance. Nothing here uses them after it runs.
   const apply = Reflect.apply, isInstance = Function.prototype[Symbol.hasInstance]
-  let loaded = false, written = false
-  process.on('beforeExit', () => {
-    if (loaded && !written) writeSync(3, token + 'complete')
-    written = true
+  // Capture the exact original method at every site. Another assert method
+  // substituted by a delivery (for example ok for strictEqual) is not evidence.
+  const expected = sequence.map(([id,name,key]) => ({id, check:require(name)[key]}))
+  let loaded = false, drained = false, failed = false, invalid = false, seen = 0
+  function site(id, check) {
+    return (...args) => {
+      const next = expected[seen]
+      if (!next || next.id !== id || next.check !== check) invalid = true
+      try {
+        apply(check, undefined, args)
+        seen++
+      } catch (error) {
+        if (apply(isInstance, AssertionError, [error])) failed = true
+        else invalid = true
+        throw error
+      }
+    }
+  }
+  const pending = new Set()
+  const timers = new Set()
+  const add = pending.add.bind(pending), remove = pending.delete.bind(pending)
+  const start = timers.add.bind(timers), end = timers.delete.bind(timers)
+  const size = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get
+  const hook = require('node:async_hooks').createHook({
+    init(id, type) {
+      if (type === 'PROMISE') add(id)
+      if (type === 'Timeout' || type === 'Immediate') start(id)
+    },
+    destroy: end,
+    promiseResolve: remove
   })
+  process.on('beforeExit', () => { drained = true })
+  process.on('exit', code => {
+    if (failed) writeSync(3, token + 'failed')
+    else if (!invalid && loaded && drained && !code && seen === expected.length &&
+             !apply(size, pending, []) && !apply(size, timers, []))
+      writeSync(3, token + 'complete')
+  })
+  // Restore the loader before any delivery is imported. Only the historical
+  // spec is instrumented. The delivery gets Node's normal loader and globals.
+  const compile = Module.prototype._compile
+  Module.prototype._compile = function(text, file, ...rest) {
+    if (file !== spec) return apply(compile, this, [text, file, ...rest])
+    Module.prototype._compile = compile
+    this.__site = site
+    hook.enable()
+    const result = apply(compile, this, [source, file, ...rest])
+    loaded = true
+    return result
+  }
   try {
-    require('node:module').runMain(spec)
-    loaded = require.cache[spec]?.loaded === true
+    Module.runMain(spec)
   } catch (error) {
-    if (apply(isInstance, AssertionError, [error])) writeSync(3, token + 'failed')
-    else throw error
+    if (!failed) throw error
   }
 }
 function invoke(fn, paths, input) {
@@ -393,25 +474,24 @@ function invoke(fn, paths, input) {
   ], {env:{}, input, stdio:['pipe','ignore','ignore','pipe'],
       timeout:60000, killSignal:'SIGKILL', maxBuffer:65536})
 }
-function nativeRun() {
+function nativeRun(records) {
+  const sequence = records.map(([id,name,key]) => [id,name,key])
   const token = require('node:crypto').randomUUID()
-  const original = invoke(native, [...files, spec], token)
+  const original = invoke(native, [...files, spec], JSON.stringify({token, source, sequence}))
   if (original.error?.code === 'ETIMEDOUT') return 'timeout'
-  if (original.error || original.status !== 0) return
+  if (original.error || original.signal) return
   const evidence = original.output?.[3]?.toString()
-  if (evidence === token + 'complete') return 'complete'
+  if (original.status === 0 && evidence === token + 'complete') return 'complete'
   if (evidence === token + 'failed') return 'failed'
 }
-function judge(live = false) {
-  const child = invoke(observe, files, JSON.stringify({spec, source, files, tag, live}))
+function judge() {
+  const child = invoke(observe, files, JSON.stringify({spec, source:isolated, files, tag}))
   const reply = child.output?.[3]?.toString()
   if (child.error?.code === 'ETIMEDOUT') return 'timeout'
   if (child.error || child.signal || !reply || !count) return
-  if (!live && reply === tag + 'live') return judge(true)
   const status = /^(complete|threw)(\+?)\[/.exec(reply.slice(tag.length))
   if (!reply.startsWith(tag) || !status) return
   const complete = status[1] === 'complete', altered = status[2] === '+'
-  if (live && !altered) return
   const records = JSON.parse(reply.slice(tag.length + status[0].length - 1))
   const seen = new Set()
   for (const [id,name,key,...args] of records) {
@@ -427,13 +507,13 @@ function judge(live = false) {
       // Where the delivery changed its built-ins, one realm may disagree with
       // the recorder. Only a failure both see is the delivery's. Never a pass.
       if (!altered) return 'failed'
-      const evidence = nativeRun()
+      const evidence = nativeRun(records)
       return evidence === 'failed' || evidence === 'timeout' ? evidence : undefined
     }
     seen.add(id)
   }
   if (!complete || child.status !== 0 || seen.size !== count) return
-  return nativeRun()
+  return nativeRun(records)
 }
 // Anything else, such as an unreadable reply, proves nothing and exits quietly.
 let verdict
