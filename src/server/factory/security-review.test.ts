@@ -146,6 +146,24 @@ describe('securityPrompt', () => {
 describe('parseSecurityVerdict', () => {
   const note = { severity: 'minor', issue: 'Already tracked by #9' }
 
+  it.each([
+    'Reviewed GET /accounts/{owner}.',
+    'Checked {owner} and {id}. A literal { starts the template.',
+    'The input begins with "{".',
+    'Example: {"verdict":"changes","findings":[]}',
+  ])('keeps the final approval and note after prose containing braces: %s', (prose) => {
+    const approval = { verdict: 'approve', summary: 'Checked "}" and {owner}', findings: [note] }
+    const verdict = parseSecurityVerdict(prose + '\n' + JSON.stringify(approval, null, 2))
+    expect(verdict).toEqual(approval)
+    expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'pass' })
+  })
+
+  it('keeps a final blocker after a complete approval example', () => {
+    const example = JSON.stringify(approve)
+    const verdict = parseSecurityVerdict(example + '\n' + JSON.stringify(changes()))
+    expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'rework', findings: [sql] })
+  })
+
   it('rejects a malformed final answer instead of accepting an earlier example', () => {
     const example = JSON.stringify({ verdict: 'approve', findings: [note] })
     const answer = example + '\n{"verdict":"changes","findings":[null,]}'
@@ -156,6 +174,14 @@ describe('parseSecurityVerdict', () => {
     const answer = '{"verdict":"changes","findings":[{"verdict":"approve","findings":[]}'
     expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
   })
+
+  it.each(['[', '[null,', '[1,', '[false,'])(
+    'rejects a nested approval in an unfinished array starting with %s',
+    (prefix) => {
+      const answer = 'Reviewed.\n' + prefix + '\n' + JSON.stringify(approve)
+      expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
+    },
+  )
 
   it('reads the final fenced verdict without mistaking nested fields for an approval', () => {
     const finding = { ...sql, verdict: 'approve', findings: [] }

@@ -108,20 +108,44 @@ const securityAnswer = z.object({
   ),
 })
 
+/** Skip prose such as /accounts/{owner} and complete examples. Keep an unfinished outer
+ * container so JSON.parse rejects it instead of accepting a verdict nested at its end. */
+function finalSecurityAnswer(text: string): string {
+  const opening =
+    /\{(?=\s*"(?:[^"\\\r\n]|\\.)*"\s*:)|\[(?=\s*(?:[{[\d-]|true|false|null|"(?:[^"\\\r\n]|\\.)*"))/g
+  let start = -1
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    start = match.index
+    let depth = 1
+    let quoted = false
+    for (let i = start + 1; i < text.length; i++) {
+      const c = text[i]
+      if (quoted) {
+        if (c === '\\') i++
+        else if (c === '"') quoted = false
+      } else if (c === '"') quoted = true
+      else if (c === '{' || c === '[') depth++
+      else if ((c === '}' || c === ']') && --depth === 0) {
+        opening.lastIndex = i + 1
+        break
+      }
+    }
+    if (depth > 0) break
+  }
+  return start === -1 ? '' : text.slice(start)
+}
+
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
 export function parseSecurityVerdict(answer: string): ReviewVerdict {
   const text = answer.trimEnd().replace(/```$/, '').trimEnd()
-  // The prompt asks for one object. Never salvage a nested approval from a truncated answer.
-  const start = text.indexOf('{')
   const invalid: ReviewVerdict = {
     verdict: 'invalid',
     summary: 'the security review did not end with a valid verdict and findings',
     findings: [],
   }
-  if (start === -1) return invalid
   let raw: unknown
   try {
-    raw = JSON.parse(text.slice(start))
+    raw = JSON.parse(finalSecurityAnswer(text))
   } catch {
     return invalid
   }

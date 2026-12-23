@@ -9017,7 +9017,9 @@ describe('the security review of approved work', () => {
       file: 'src/run.js',
       issue: 'Owner keeps the endpoint open',
     }
-    const security = securitySaying(verdictJson('changes', [note]))
+    const security = securitySaying(
+      'Reviewed GET /accounts/{owner}.\n' + verdictJson('changes', [note]),
+    )
     const run = deps(sandbox, {
       harness: builder,
       security: () => security,
