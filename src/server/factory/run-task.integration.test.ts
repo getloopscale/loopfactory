@@ -9053,6 +9053,22 @@ describe('the security review of approved work', () => {
     )
   })
 
+  it('hands off a security note alongside a malformed blocker without queuing a merge', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      verdictJson('changes', [
+        { severity: 'minor', issue: 'Already tracked by #9' },
+        { severity: 'blocker', description: 'New exposure' },
+      ]),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
   it('reviews without assuming a tracking match when the issue read fails', async () => {
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve'))

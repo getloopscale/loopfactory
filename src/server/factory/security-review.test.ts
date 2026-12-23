@@ -115,6 +115,32 @@ describe('securityPrompt', () => {
 })
 
 describe('parseSecurityVerdict', () => {
+  const note = { severity: 'minor', issue: 'Already tracked by #9' }
+
+  it.each([
+    { severity: 'blocker', description: 'Missing issue field' },
+    { severity: 'blocker', verdict: 'approve', findings: [] },
+    { severity: 'major', issue: '' },
+    { severity: 'minor', issue: '  ' },
+    { severity: 'minor', issue: { text: 'Not a string' } },
+    { severity: 'minor', issue: 'Bad location', file: 42 },
+    { severity: 'minor', issue: 'Bad class', class: [] },
+    { severity: 'unknown', issue: 'Bad severity' },
+    null,
+    'unstructured finding',
+  ])('rejects a note alongside a malformed finding %j', (malformed) => {
+    for (const verdict of ['changes', 'approve']) {
+      const answer = JSON.stringify({ verdict, summary: 's', findings: [note, malformed] })
+      const read = parseSecurityVerdict(answer)
+      expect(decideSecurity({ ...base, verdict: read }).kind).toBe('handoff')
+      expect(read.verdict).toBe('invalid')
+    }
+  })
+
+  it('rejects a malformed findings list instead of approving an empty review', () => {
+    expect(parseSecurityVerdict('{"verdict":"approve","findings":{}}').verdict).toBe('invalid')
+  })
+
   it('keeps a blocking finding under a path a reviewer may leave as follow-up work', () => {
     const answer = JSON.stringify({
       verdict: 'changes',

@@ -95,7 +95,7 @@ Use "changes" when there is any blocker or major finding. Otherwise use "approve
 
 /** An agent's answer, read as a review's: an answer that is not one is `invalid`, which never approves. */
 export const parseSecurityVerdict = (answer: string): ReviewVerdict =>
-  parseVerdict(answer, { followUpPaths: false })
+  parseVerdict(answer, { followUpPaths: false, strictFindings: true })
 
 /**
  * What identifies a finding between rounds: the file and the words of the issue with digits and case folded
