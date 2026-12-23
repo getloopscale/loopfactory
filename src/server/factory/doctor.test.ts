@@ -194,6 +194,20 @@ describe('branches', () => {
     expect(branchesItem(REPO, unread('branches', 'unavailable')).status).toBe('unknown')
   })
 
+  it.each([
+    { names: ['develop', 'main'], release: 'main' },
+    { names: ['workspace', 'develop'], release: 'workspace' },
+    { names: ['workspace', 'develop'], release: 'develop' },
+    { names: ['develop'], release: 'develop' },
+    { names: ['develop', 'develop', 'main'], release: 'main' },
+  ])('blocks overlapping roles for $names with release $release', (facts) => {
+    expect(branchesItem(REPO, readOf({ ...facts, missing: [] }))).toMatchObject({
+      status: 'blocked',
+      canRepair: false,
+      say: { code: 'branches_overlap' },
+    })
+  })
+
   it('requires the owner to restore or choose a release branch before repairing others', () => {
     expect(
       branchesItem(REPO, readOf({ ...branchFacts, missing: ['develop', 'main'] })),

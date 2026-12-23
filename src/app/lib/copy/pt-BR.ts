@@ -927,6 +927,12 @@ export const ptBR: Copy = {
             ? `Ligue os eventos que faltam em "Subscribe to events", nas configurações do App. A página só abre se você estiver logado no GitHub como ${v.owner}, a conta dona do App.`
             : 'Ligue os eventos que faltam em "Subscribe to events", nas configurações do App.',
       },
+      branches_overlap: {
+        cause: (v) =>
+          `Este repositório precisa de três branches distintas. As configurações usam ${v.names}.`,
+        repair: () =>
+          'Escolha branches diferentes para integração e release e reserve develop para a pré-release.',
+      },
       branches_missing: {
         cause: (v) => `${v.repo} não tem a branch ${v.missing}.`,
         repair: (v) =>

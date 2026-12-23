@@ -24,7 +24,7 @@ export const JOURNEYS: readonly Journey[] = [
       'In the same repository’s health section, choose Check again and capture the branch names verified on GitHub. Use the panel for this check. The browser is signed out of GitHub, so a GitHub sign-in page is not evidence of a missing branch.',
     ],
     oracle:
-      'The repository is listed as enabled, its health page shows no item the owner must fix, and the panel confirms that the integration, pre-release and release branches exist on GitHub by name. A saved configuration alone is insufficient.',
+      'The repository is listed as enabled, its health page shows no item the owner must fix, and the panel confirms that the integration, pre-release and release branches exist on GitHub by name. Require three distinct branch names. A saved configuration alone is insufficient.',
   },
   {
     key: 'issue-to-pull-request',

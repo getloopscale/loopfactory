@@ -18,6 +18,7 @@ import type {
   ProvenCheck,
   RepositoryView,
 } from '../../shared/panel'
+import { threeDistinctBranches } from '../../shared/doctor-say'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import type { Copy } from '../lib/copy/en'
@@ -133,6 +134,10 @@ export function RepositoryDoctor({
   }
 
   const branches = report?.items.find((i) => i.id === 'branches' && i.status === 'ok')?.say
+  // Older reports could confirm two names when two roles shared a branch. Git refs cannot contain spaces.
+  const verified =
+    branches?.code === 'ok_branches' &&
+    threeDistinctBranches(branches.values.names?.split(', ') ?? [])
   const rows = report?.items.filter((i) => i.status !== 'ok') ?? []
   // A report stored before families existed has none: its items are the operation ones.
   const groups = (['operation', 'codebase'] as const).flatMap((family) => {
@@ -155,7 +160,7 @@ export function RepositoryDoctor({
     >
       {error ? <p className="px-4 py-3 text-sm text-destructive">{error}</p> : null}
       {!report && !error ? <Quiet>{t.doctor.loading}</Quiet> : null}
-      {branches?.code === 'ok_branches' && branches.values.names ? (
+      {verified ? (
         <p className="px-4 py-3 text-sm text-foreground break-words">
           {t.doctor.say.ok_branches.cause(branches.values)}
         </p>

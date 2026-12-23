@@ -16,6 +16,7 @@ import {
 import {
   DOCTOR_SAY_EN,
   DOCTOR_TRIED_EN,
+  threeDistinctBranches,
   type DoctorSayCode,
   type DoctorFailure,
   type DoctorSayValues,
@@ -294,8 +295,12 @@ export function appEventsItem(events: Read<EventsFacts>): DoctorItem {
 export function branchesItem(repo: string, branches: DoctorFacts['branches']): DoctorItem {
   if (!branches.read) return unknownItem('branches', branches)
   const { names, release, missing } = branches.value
+  const values = { names: names.join(', ') }
+  if (!threeDistinctBranches(names)) {
+    return problem('branches', 'blocked', 'branches_overlap', values)
+  }
   if (missing.length === 0) {
-    return fine('branches', 'ok_branches', { names: names.join(', ') })
+    return fine('branches', 'ok_branches', values)
   }
   const missingRelease = missing.includes(release)
   return problem(

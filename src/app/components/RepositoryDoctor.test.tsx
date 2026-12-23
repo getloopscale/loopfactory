@@ -70,18 +70,58 @@ describe('the repository doctor', () => {
   const facts = { names: ['staging', 'develop', 'stable'], release: 'stable' }
 
   it.each([
-    ['en', 'Branches verified on GitHub'],
-    ['pt-BR', 'Branches verificadas no GitHub'],
-  ])('shows verified branch names in %s even when all items pass', async (language, message) => {
-    window.localStorage.setItem(LANGUAGE_KEY, language)
-    api.get.mockResolvedValue({
-      ...allOk,
-      items: [branchesItem(repo.fullName, readOf({ ...facts, missing: [] }))],
-    })
-    mount()
-    expect(await screen.findByText(`${message}: staging, develop, stable.`)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Fix it/ })).toBeNull()
-  })
+    ['en', 'Branches verified on GitHub', /This repository is ready/],
+    ['pt-BR', 'Branches verificadas no GitHub', /Este repositório está pronto/],
+  ] as const)(
+    'shows verified branch names in %s even when all items pass',
+    async (language, message, ready) => {
+      window.localStorage.setItem(LANGUAGE_KEY, language)
+      api.get.mockResolvedValue({
+        ...allOk,
+        items: [
+          labelItem(repo.fullName, readOf(true)),
+          branchesItem(repo.fullName, readOf({ ...facts, missing: [] })),
+        ],
+      })
+      mount()
+      expect(await screen.findByText(ready)).toBeTruthy()
+      expect(screen.getByText(`${message}: staging, develop, stable.`)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Fix it|Corrigir/ })).toBeNull()
+    },
+  )
+
+  it.each([
+    ['en', /three distinct branches/i],
+    ['pt-BR', /três branches distintas/i],
+  ] as const)(
+    'shows overlapping roles as a configuration problem in %s',
+    async (language, problem) => {
+      window.localStorage.setItem(LANGUAGE_KEY, language)
+      const overlap = branchesItem(
+        repo.fullName,
+        readOf({ names: ['develop', 'main'], release: 'main', missing: [] }),
+      )
+      api.get.mockResolvedValue({ ...allOk, items: [overlap] })
+      mount()
+      expect(await screen.findByText(problem)).toBeTruthy()
+      expect(screen.queryByText(/verified on GitHub|verificadas no GitHub/i)).toBeNull()
+      expect(screen.queryByText(/repository is ready|repositório está pronto/i)).toBeNull()
+      expect(screen.queryByRole('button', { name: /Fix it|Corrigir/ })).toBeNull()
+    },
+  )
+
+  it.each(['develop, main', 'develop, develop, main'])(
+    'never confirms an old report with overlapping names %s',
+    async (names) => {
+      api.get.mockResolvedValue({
+        ...allOk,
+        items: [{ ...allOk.items[0], say: { code: 'ok_branches', values: { names } } }],
+      })
+      mount()
+      await screen.findByText(/This repository is ready/)
+      expect(screen.queryByText(/Branches verified on GitHub/)).toBeNull()
+    },
+  )
 
   it('keeps branch verification visible alongside unrelated findings', async () => {
     api.get.mockResolvedValue({

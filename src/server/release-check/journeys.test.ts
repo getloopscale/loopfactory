@@ -32,6 +32,7 @@ describe('the journeys of a release check round', () => {
     expect(prompt).toMatch(
       /4. .*health.*Check again.*branch names verified on GitHub.*Use the panel/,
     )
+    expect(journey.oracle).toContain('three distinct branch names')
     expect(prompt).toContain('a GitHub sign-in page is not evidence of a missing branch')
     expect(journey.oracle).toMatch(
       /enabled.*no item the owner must fix.*integration, pre-release and release branches exist on GitHub by name/,

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { FakeGithub } from '../../test/fake-github'
-import { AGENT_GUIDES, LOCKFILES, appAccessItem, readOf, unread } from './doctor'
+import { AGENT_GUIDES, LOCKFILES, appAccessItem, branchesItem, readOf, unread } from './doctor'
 import { firstFile, readAccess, readBranches, readImage } from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
@@ -53,7 +53,13 @@ describe('readBranches', () => {
   it('checks a branch shared by two roles only once', async () => {
     const input = source()
     input.api.repo(input.name).prepare()
-    await readBranches({ ...input, integration: 'develop' }, settings)
+    input.api.repo(input.name).heads.set('trunk', 'abc')
+    const result = await readBranches({ ...input, integration: 'develop' }, settings)
+    expect(branchesItem(input.name, result)).toMatchObject({
+      status: 'blocked',
+      canRepair: false,
+      say: { code: 'branches_overlap' },
+    })
     expect(input.api.answered('branchHead')).toEqual([['develop'], ['trunk']])
   })
 

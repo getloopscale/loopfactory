@@ -13,6 +13,7 @@ export const DOCTOR_SAY_CODES = [
   'app_lacks',
   'app_events',
   'branches_missing',
+  'branches_overlap',
   'label_missing',
   'auto_merge_off',
   'ci_silent',
@@ -138,6 +139,9 @@ export const MERGE_SETTINGS = [
   ['mergeCommit', '"Allow merge commits"'],
 ] as const
 
+export const threeDistinctBranches = (names: string[]) =>
+  names.length === 3 && names.every(Boolean) && new Set(names).size === 3
+
 /** The names of the merge settings that are off, to be joined in the language of the reader. */
 export const settingsOff = (v: DoctorSayValues) =>
   MERGE_SETTINGS.filter(([key]) => v[key] === 'off').map(([, name]) => name)
@@ -190,6 +194,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       v.owner
         ? `Turn the missing events on under "Subscribe to events" in the App settings. The page opens only when you are signed in to GitHub as ${v.owner}, the owner of the App.`
         : 'Turn the missing events on under "Subscribe to events" in the App settings.',
+  },
+  branches_overlap: {
+    cause: (v) => `This repository needs three distinct branches. Its settings use ${v.names}.`,
+    repair: () =>
+      'Choose different integration and release branches and reserve develop for pre-release.',
   },
   branches_missing: {
     cause: (v) => `${v.repo} has no branch ${v.missing}.`,
