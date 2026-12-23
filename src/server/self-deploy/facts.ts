@@ -25,9 +25,6 @@ export type DeploySource = ReleaseSource & {
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
-/** The most pages of releases a pass reads to find its window before it gives up on the listing. */
-export const WINDOW_PAGES = 10
-
 /**
  * The source the cron reads: GitHub's releases page by page, until the pages hold `SELF_DEPLOY_WINDOW` releases
  * that are not pre-releases (drafts and pre-releases are dropped from each page) or the listing ends. A page that
@@ -41,13 +38,13 @@ export function githubDeploySource(
     async releases(repository) {
       const access = await token(repository)
       const releases: { tag: string; publishedAt: Date }[] = []
-      for (let page = 1; page <= WINDOW_PAGES; page++) {
+      // The window bounds the releases, not the pages of drafts and pre-releases read to find them.
+      for (let page = 1; ; page++) {
         const batch = await api.releasePage(repository, access, page)
         releases.push(...batch.releases)
         const kept = releases.filter((r) => !PRE_RELEASE_TAG.test(r.tag))
         if (!batch.more || kept.length >= SELF_DEPLOY_WINDOW) return releases
       }
-      throw new Error(`${WINDOW_PAGES} pages of releases held fewer than ${SELF_DEPLOY_WINDOW}`)
     },
     commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
     contains: async (repository, descendant, ancestor) =>

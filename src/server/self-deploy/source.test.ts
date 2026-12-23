@@ -45,6 +45,15 @@ describe('the releases the self-deploy cron reads (#1306)', () => {
     expect(seen).toEqual([1, 2])
   })
 
+  it('reads past any number of pages of drafts and pre-releases until the tenth release', async () => {
+    const excluded = Array.from({ length: 100 }, (_, i) => entry(`d${i}`, { draft: true }))
+    const releases = Array.from({ length: SELF_DEPLOY_WINDOW }, (_, i) => entry(`v3.${i}`))
+    const { source, seen } = github([...Array.from({ length: 11 }, () => excluded), releases])
+    const read = await source.releases('o/r')
+    expect(read.map((r) => r.tag)).toEqual(releases.map((r) => r.tag_name))
+    expect(seen).toHaveLength(12)
+  })
+
   it('stops at the end of the listing with fewer releases', async () => {
     const { source, seen } = github([[entry('v1'), entry('v2')]])
     expect((await source.releases('o/r')).map((r) => r.tag)).toEqual(['v1', 'v2'])
