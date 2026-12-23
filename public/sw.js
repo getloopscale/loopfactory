@@ -11,6 +11,22 @@ self.addEventListener('activate', (event) => {
 // Token sign-in and logout take this same lock in the page, including uncontrolled tabs.
 // OAuth changes the cookie on a navigation, before the returning page can run any code.
 const sessionLock = 'loopfactory-push-session'
+const displayLock = 'loopfactory-push-display'
+
+// The platform cannot cancel showNotification. Hold a second lock until its actual
+// promise settles. If this inner lock is revoked, retain the outer session lock until
+// the same promise settles. No session change steals either lock.
+async function duringDisplay(run) {
+  let pending
+  try {
+    return await self.navigator.locks.request(displayLock, () => {
+      pending = run()
+      return pending
+    })
+  } finally {
+    await pending
+  }
+}
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (
@@ -23,57 +39,96 @@ self.addEventListener('fetch', (event) => {
     return fetch(event.request)
   }
   event.respondWith(
-    self.navigator.locks ? self.navigator.locks.request(sessionLock, signIn) : signIn(),
+    self.navigator.locks
+      ? self.navigator.locks.request(sessionLock, () => duringDisplay(signIn))
+      : signIn(),
   )
 })
 
-function show(data) {
+function show(data, receipt) {
   return self.registration.showNotification(data.title || 'LoopFactory', {
     body: data.body || '',
     tag: data.tag || 'aifactory',
     icon: '/icon-192.png',
-    data: { url: data.url || '/' },
+    data: { url: data.url || '/', receipt },
   })
 }
 
-// A queued push carries no private text. A fresh session and the current device must
-// still own the same subscription and be entitled to the item at display time.
-async function display(reference) {
-  if (!reference?.subscriptionId || !reference.identity || !self.navigator?.locks) return show({})
-  let revoked = false
-  let displayPending
-  try {
-    await self.navigator.locks.request(sessionLock, async () => {
-      const device = await self.registration.pushManager.getSubscription()
-      if (!device || revoked) return
+// Retry a transient response once here. If the network stays down the server
+// retries the same delivery on a later pass, until it gets a display acknowledgement.
+async function exchange(push, reference, device) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
       const response = await fetch('/api/requests', {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
         headers: { 'content-type': 'application/json', 'x-loopzero-action': '1' },
-        body: JSON.stringify({
-          push: 'display',
-          subscriptionId: reference.subscriptionId,
-          identity: reference.identity,
-          device: device.toJSON(),
-        }),
-        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({ push, ...reference, device: device.toJSON() }),
+        signal: AbortSignal.timeout(5000),
       })
-      if (!response.ok || revoked) return
-      const data = await response.json()
-      if (revoked || !data?.title || !data.url) return
-      displayPending = show(data).then(async () => {
-        if (!revoked) return
+      if (response.ok) return await response.json()
+      if (response.status < 500 && ![408, 429].includes(response.status)) return
+    } catch {
+      // A timeout or a truncated response leaves the server's delivery pending.
+    }
+  }
+}
+
+// An opaque receipt can only suppress a second display. It never grants access to
+// content. Keep it across worker restarts when the acknowledgement cannot get through.
+const unconfirmed = new Set()
+async function acknowledge(key, cache, reference, device) {
+  const result = await exchange('ack', reference, device)
+  if (!result?.ok) return
+  unconfirmed.delete(key)
+  await cache?.delete(key).catch(() => false)
+}
+
+// A queued push carries no private text. A fresh session and the current device must
+// still own the same subscription and be entitled to the item at display time.
+async function display(input) {
+  if (!Number.isSafeInteger(input?.subscriptionId) || !Number.isSafeInteger(input?.deliveryId))
+    return show({})
+  const reference = { subscriptionId: input.subscriptionId, deliveryId: input.deliveryId }
+  const key = '/push-receipts/' + reference.subscriptionId + '/' + reference.deliveryId
+  let revoked = false
+  let displayPending
+  const redeem = async () => {
+    const device = await self.registration.pushManager.getSubscription()
+    if (!device || revoked) return
+    const cache = await self.caches?.open('loopfactory-push-receipts').catch(() => undefined)
+    const displayed = await self.registration.getNotifications()
+    if (
+      unconfirmed.has(key) ||
+      displayed.some((notification) => notification.data?.receipt === key) ||
+      (await cache?.match(key))
+    )
+      return acknowledge(key, cache, reference, device)
+    const data = await exchange('display', reference, device)
+    if (revoked || !data?.title || !data.url) return
+    const publish = async () => {
+      if (revoked) return
+      await show(self.navigator?.locks ? data : {}, key)
+      unconfirmed.add(key)
+      if (cache) await cache.put(key, new Response('1')).catch(() => undefined)
+      if (revoked) {
         const displayed = await self.registration.getNotifications({ tag: data.tag })
         for (const notification of displayed) notification.close()
-      })
-      await displayPending
-    })
+      }
+      await acknowledge(key, cache, reference, device)
+    }
+    displayPending = publish()
+    await displayPending
+  }
+  try {
+    if (self.navigator?.locks)
+      await self.navigator.locks.request(sessionLock, () => duringDisplay(redeem))
+    else await redeem()
   } catch {
     // A revoked Web Lock rejects the request while its callback can still be running.
     revoked = true
-    // Keep the worker alive to dismiss a platform display that was already submitted.
     await displayPending?.catch(() => undefined)
   }
 }

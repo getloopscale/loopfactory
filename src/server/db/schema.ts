@@ -1473,6 +1473,8 @@ export const pushSent = pgTable(
       .notNull()
       .references(() => pushSubscription.id, { onDelete: 'cascade' }),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Non-null until the browser confirms display. Existing deliveries and baselines stay complete. */
+    retryAt: timestamp('retry_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('push_sent_item').on(t.identity, t.itemAt, t.subscriptionId)],
 )

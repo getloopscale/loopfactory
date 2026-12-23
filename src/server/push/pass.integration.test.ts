@@ -11,14 +11,16 @@ import {
   question,
   ingress,
   pushSubscription,
+  pushSent,
   stageEvent,
   task,
 } from '../db/schema'
+import { settingStore } from '../factory/assist-provider'
 import { jobBackend } from '../factory/job-backend'
 
 import { pushConfig } from './config'
 import { baselineSubscription, pushPass, sendTest } from './pass'
-import { pushAction } from './subscription'
+import { PushAction, pushAction } from './subscription'
 import type { PushSender } from './send'
 import {
   listDevices,
@@ -113,7 +115,7 @@ describe('pushPass', () => {
     const first = await pushPass({ db: getDb(), pool: pool(), config, sender })
     expect(first?.sent).toBe(2)
     expect(sender).toHaveBeenCalledTimes(2)
-    expect(sender.mock.calls[0][1]).toEqual({ subscriptionId: 1, identity: '1:question' })
+    expect(sender.mock.calls[0][1]).toEqual({ subscriptionId: 1, deliveryId: 1 })
     await pushPass({ db: getDb(), pool: pool(), config, sender })
     expect(sender).toHaveBeenCalledTimes(2)
   })
@@ -229,6 +231,69 @@ describe('board delivery', () => {
     return id
   }
 
+  it.each(['request', 'inbox', 'alert', 'test'])(
+    'retries an unacknowledged %s reference and stops after display',
+    async (kind) => {
+      const db = getDb()
+      const owner = { id: 'owner' }
+      const subject = kind === 'request' ? alice : owner
+      const sub = await saveSubscription(db, device(1), undefined, kind === 'request' ? 1 : null)
+      const sender = vi.fn(ok)
+      const pass = () => pushPass({ db, pool: pool(), config, sender })
+      const store = settingStore(() => db)
+      try {
+        if (kind === 'alert')
+          for (let i = 0; i < 3; i++) await store.refused('openrouter', new Date(), 'auth')
+        if (kind === 'inbox') await waitingTask()
+        if (kind === 'request') await request(1)
+        if (kind === 'test') await sendTest({ db, config, sender })
+        else await pass()
+        expect(sender).toHaveBeenCalledOnce()
+        const ref = sender.mock.calls[0][1]
+        expect(ref).toEqual({ subscriptionId: sub.id, deliveryId: expect.any(Number) })
+        if (!('deliveryId' in ref)) throw new Error('missing reference')
+        const display = { push: 'display' as const, device: device(1), ...ref }
+        expect(await pushAction(db, bob, display)).toMatchObject({ status: 403 })
+        expect((await pass())?.sent).toBe(0)
+        await db.update(pushSent).set({ retryAt: new Date(0) })
+        expect((await pass())?.sent).toBe(1)
+        expect(sender.mock.calls[1][1]).toEqual(ref)
+        expect(await pushAction(db, subject, display)).toMatchObject({
+          title: expect.any(String),
+          body: expect.any(String),
+        })
+        expect(await pushAction(db, bob, { ...display, push: 'ack' })).toMatchObject({
+          status: 403,
+        })
+        expect(
+          await pushAction(db, subject, PushAction.parse({ ...display, push: 'ack' })),
+        ).toMatchObject({ ok: true })
+        expect(await pushAction(db, subject, display)).toMatchObject({ status: 403 })
+        expect((await pass())?.sent).toBe(0)
+        expect(await subscriptionFor(db, device(1), sub.personId)).toBeDefined()
+      } finally {
+        if (kind === 'alert') await store.accepted('openrouter', new Date(Date.now() + 1000))
+      }
+    },
+  )
+
+  it('keeps an early display acknowledgement when the provider response arrives late', async () => {
+    const db = getDb()
+    await subscribe(1)
+    await waitingTask()
+    const sender: PushSender = async (_, ref) => {
+      if (!('deliveryId' in ref)) throw new Error('missing reference')
+      const display = { push: 'display' as const, device: device(1), ...ref }
+      expect(await pushAction(db, { id: 'owner' }, display)).toMatchObject({
+        body: 'Which database?',
+      })
+      await pushAction(db, { id: 'owner' }, { ...display, push: 'ack' })
+      return { ok: false, status: 503, reason: 'response lost' }
+    }
+    await pushPass({ db, pool: pool(), config, sender, log: vi.fn() })
+    expect((await pushPass({ db, pool: pool(), config, sender: ok }))?.sent).toBe(0)
+  })
+
   it('isolates two requesters, two devices, the opt-in PM and the owner across passes', async () => {
     const db = getDb()
     await subscribe(9)
@@ -247,9 +312,10 @@ describe('board delivery', () => {
     await request(2)
     await pass()
     await pass()
+    const deliveries = await db.select().from(pushSent)
     const sent = sender.mock.calls.map(([target, ref]) => [
       target.endpoint.split('/').pop(),
-      'identity' in ref && ref.identity,
+      'deliveryId' in ref && deliveries.find((row) => row.id === ref.deliveryId)?.identity,
     ])
     expect(sent.sort()).toEqual(
       [
@@ -268,18 +334,30 @@ describe('board delivery', () => {
       push: 'display' as const,
       device: device(1),
       subscriptionId: 2,
-      identity: 'request:1:answer:1',
+      deliveryId: deliveries.find((row) => row.subscriptionId === 2)!.id,
     }
     expect(await pushAction(db, alice, show)).toMatchObject({ title: 'Needs your answer' })
     expect(await pushAction(db, bob, show)).toMatchObject({ status: 403 })
-    expect(await pushAction(db, alice, { ...show, identity: 'request:2:answer:2' })).toMatchObject({
+    expect(
+      await pushAction(db, alice, {
+        ...show,
+        deliveryId: deliveries.find((row) => row.subscriptionId === 3)!.id,
+      }),
+    ).toMatchObject({
       status: 403,
     })
     expect(
       await pushAction(
         db,
         { id: 'owner' },
-        { ...show, device: device(9), subscriptionId: 1, identity: '1:question' },
+        {
+          ...show,
+          device: device(9),
+          subscriptionId: 1,
+          deliveryId: deliveries.find(
+            (row) => row.subscriptionId === 1 && row.identity === '1:question',
+          )!.id,
+        },
       ),
     ).toMatchObject({ body: 'Which database?' })
     await db.update(panelPerson).set({ role: 'requester' }).where(eq(panelPerson.id, 3))
@@ -299,7 +377,12 @@ describe('board delivery', () => {
       detail: { tag: 'app@1.2.3, other@2', versions: ['app@1.2.3'] },
     })
     expect((await pass())?.sent).toBe(2)
-    expect(await pushAction(db, alice, { ...show, identity: 'request:1:live' })).toMatchObject({
+    expect(
+      await pushAction(db, alice, {
+        ...show,
+        deliveryId: (await db.select().from(pushSent).where(eq(pushSent.subscriptionId, 2)))[0].id,
+      }),
+    ).toMatchObject({
       title: 'Live',
       body: 'x — app@1.2.3',
     })

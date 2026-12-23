@@ -10,5 +10,18 @@ export async function changePushIdentity<T>(change: () => Promise<T>): Promise<T
 }
 
 export async function withPushSession<T>(run: () => Promise<T>): Promise<T> {
-  return navigator.locks ? navigator.locks.request('loopfactory-push-session', run) : run()
+  // Match the worker's lock order. Losing either lock must leave the other
+  // protecting a session change that the browser has already started.
+  if (!navigator.locks) return run()
+  return navigator.locks.request('loopfactory-push-session', async () => {
+    let pending: Promise<T> | undefined
+    try {
+      return await navigator.locks.request('loopfactory-push-display', () => {
+        pending = run()
+        return pending
+      })
+    } finally {
+      await pending
+    }
+  })
 }

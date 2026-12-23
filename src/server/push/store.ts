@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 
 import type { PushDevice, PushSubscribeBody } from '../../shared/push'
 import type { Database } from '../db'
@@ -130,13 +130,23 @@ export async function listDevices(db: Database): Promise<PushDevice[]> {
   }))
 }
 
-/** The identities this device was sent and that have not left the inbox since. */
-export const deliveredTo = (db: Database, subscriptionId: number) =>
+export const deliveriesFor = (db: Database, subscriptionId: number) =>
+  db.select().from(pushSent).where(eq(pushSent.subscriptionId, subscriptionId))
+
+const pending = (subscriptionId: number, id: number) =>
+  and(eq(pushSent.id, id), eq(pushSent.subscriptionId, subscriptionId), isNotNull(pushSent.retryAt))
+
+export async function pendingDelivery(db: Database, subscriptionId: number, id: number) {
+  const [row] = await db.select().from(pushSent).where(pending(subscriptionId, id))
+  return row
+}
+
+export const setRetry = (db: Database, subscriptionId: number, id: number, retryAt: Date | null) =>
   db
-    .select({ identity: pushSent.identity })
-    .from(pushSent)
-    .where(eq(pushSent.subscriptionId, subscriptionId))
-    .then((rows) => rows.map((r) => r.identity))
+    .update(pushSent)
+    .set({ retryAt })
+    .where(pending(subscriptionId, id))
+    .returning({ id: pushSent.id })
 
 /** Forgets items that left the inbox, so one that comes back is sent again. */
 export async function forgetDelivered(
@@ -150,22 +160,32 @@ export async function forgetDelivered(
     .where(and(eq(pushSent.subscriptionId, subscriptionId), inArray(pushSent.identity, identities)))
 }
 
+/** Reserve before calling the provider. An acknowledgement can arrive before it answers. */
 export async function recordDelivery(
   db: Database,
   subscriptionId: number,
   identity: string,
   at: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+  retryAt: Date | null = null,
+) {
+  return db.transaction(async (tx) => {
     const [current] = await tx
-      .update(pushSubscription)
-      .set({ lastSuccessAt: new Date() })
+      .select({ id: pushSubscription.id })
+      .from(pushSubscription)
       .where(eq(pushSubscription.id, subscriptionId))
-      .returning({ id: pushSubscription.id })
-    if (current)
-      await tx
-        .insert(pushSent)
-        .values({ identity, itemAt: new Date(at), subscriptionId })
-        .onConflictDoNothing()
+      .for('key share')
+    if (!current) return
+    const [row] = await tx
+      .insert(pushSent)
+      .values({ identity, itemAt: new Date(at), subscriptionId, retryAt })
+      .onConflictDoNothing()
+      .returning({ id: pushSent.id })
+    return row
   })
 }
+
+export const recordSuccess = (db: Database, subscriptionId: number) =>
+  db
+    .update(pushSubscription)
+    .set({ lastSuccessAt: new Date() })
+    .where(eq(pushSubscription.id, subscriptionId))

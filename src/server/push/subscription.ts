@@ -7,8 +7,14 @@ import { roleOf } from '../panel/policy'
 
 import { pushConfig } from './config'
 import { PushEndpoint } from './endpoint'
-import { baselineSubscription, messagesFor, testMessage } from './pass'
-import { removeSubscriptionById, saveSubscription, subscriptionFor } from './store'
+import { activeTest, baselineSubscription, messagesFor, testMessage } from './pass'
+import {
+  setRetry,
+  pendingDelivery,
+  removeSubscriptionById,
+  saveSubscription,
+  subscriptionFor,
+} from './store'
 
 export const SubscribeBody = z.object({
   endpoint: PushEndpoint,
@@ -20,10 +26,10 @@ export const PushAction = z.discriminatedUnion('push', [
   z.object({ push: z.literal('subscribe'), device: SubscribeBody, allRequests: z.boolean() }),
   z.object({ push: z.literal('unsubscribe'), device: SubscribeBody }),
   z.object({
-    push: z.literal('display'),
+    push: z.enum(['display', 'ack']),
     device: SubscribeBody,
     subscriptionId: z.number().int().positive(),
-    identity: z.string().min(1).max(512),
+    deliveryId: z.number().int().positive(),
   }),
 ])
 
@@ -69,7 +75,14 @@ export async function pushAction(
     return removed.length ? { ok: true } : refused()
   }
   if (!config || sub.id !== body.subscriptionId) return refused()
-  if (personId === null && body.identity === 'push-test') return testMessage(config.origin)
+  if (body.push === 'ack') {
+    await setRetry(db, sub.id, body.deliveryId, null)
+    return { ok: true }
+  }
+  const delivery = await pendingDelivery(db, sub.id, body.deliveryId)
+  if (!delivery) return refused()
+  if (personId === null && activeTest(delivery.identity, delivery.itemAt))
+    return testMessage(config.origin)
   const items = await messagesFor(db, sub, config.origin)
-  return items.find((item) => item.identity === body.identity)?.payload ?? refused()
+  return items.find((item) => item.identity === delivery.identity)?.payload ?? refused()
 }

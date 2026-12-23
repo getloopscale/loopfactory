@@ -12,7 +12,9 @@ import type { PushSender } from './send'
 import { isGone } from './send'
 import {
   type StoredSubscription,
-  deliveredTo,
+  deliveriesFor,
+  recordSuccess,
+  setRetry,
   forgetDelivered,
   listSubscriptions,
   recordDelivery,
@@ -62,18 +64,24 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
           requests ??= await requestItems(db)
           current = await messagesFor(db, sub, config.origin, requests)
         }
-        const delivered = new Set(await deliveredTo(db, sub.id))
-        const present = new Set(current.map((item) => item.identity))
+        const rows = await deliveriesFor(db, sub.id)
+        const delivered = new Map(rows.map((row) => [row.identity, row]))
+        const messages = new Map(current.map((item) => [item.identity, item.at]))
+        for (const row of rows) {
+          if (sub.personId === null && row.retryAt && activeTest(row.identity, row.itemAt))
+            messages.set(row.identity, row.itemAt.toISOString())
+        }
         await forgetDelivered(
           db,
           sub.id,
-          [...delivered].filter((id) => !present.has(id)),
+          rows.filter((row) => !messages.has(row.identity)).map((row) => row.identity),
         )
-        for (const message of current) {
-          if (delivered.has(message.identity)) continue
-          const outcome = await sender(sub, { subscriptionId: sub.id, identity: message.identity })
+        for (const [identity, at] of messages) {
+          const previous = delivered.get(identity)
+          if (previous && (!previous.retryAt || previous.retryAt.getTime() > Date.now())) continue
+          const outcome = await sendReference(db, sender, sub, identity, at, previous?.id)
+          if (!outcome) continue
           if (outcome.ok) {
-            await recordDelivery(db, sub.id, message.identity, message.at)
             result.sent++
           } else if (isGone(outcome)) {
             result.removed += (await removeSubscriptionById(db, sub.id, sub.personId)).length
@@ -99,6 +107,30 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
     // A client that may still hold the lock is destroyed, not returned to the pool.
     client.release(unlockFailed ? true : undefined)
   }
+}
+
+// A manual test can be retried like an inbox item, but has no inbox departure.
+export const activeTest = (identity: string, at: Date) =>
+  identity.startsWith('push-test:') && Date.now() - at.getTime() < 24 * 60 * 60_000
+
+async function sendReference(
+  db: Database,
+  sender: PushSender,
+  sub: StoredSubscription,
+  identity: string,
+  at: string,
+  previous?: number,
+) {
+  const retryAt = new Date(Date.now() + 5 * 60_000)
+  const row =
+    previous === undefined
+      ? await recordDelivery(db, sub.id, identity, at, retryAt)
+      : (await setRetry(db, sub.id, previous, retryAt))[0]
+  if (!row) return
+  const result = await sender(sub, { subscriptionId: sub.id, deliveryId: row.id })
+  if (result.ok) await recordSuccess(db, sub.id)
+  else if (!isGone(result)) await setRetry(db, sub.id, row.id, new Date())
+  return result
 }
 
 const ownerMessages = async (db: Database, origin: string) =>
@@ -150,7 +182,14 @@ export async function sendTest(
   if (!config) return { ...NOT_CONFIGURED, sent: 0, failed: 0, removed: 0 }
   const out = { configured: true, sent: 0, failed: 0, removed: 0 }
   for (const sub of await listSubscriptions(db)) {
-    const outcome = await sender(sub, { subscriptionId: sub.id, identity: 'push-test' })
+    const outcome = await sendReference(
+      db,
+      sender,
+      sub,
+      'push-test:' + crypto.randomUUID(),
+      new Date().toISOString(),
+    )
+    if (!outcome) continue
     if (outcome.ok) out.sent++
     else if (isGone(outcome)) {
       out.removed += (await removeSubscriptionById(db, sub.id, sub.personId)).length

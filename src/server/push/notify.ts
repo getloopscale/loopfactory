@@ -1,7 +1,7 @@
-import type { PushPayload } from '../../shared/push'
+import type { PushContent } from '../../shared/push'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-export type PushMessage = { identity: string; at: string; payload: PushPayload }
+export type PushMessage = { identity: string; at: string; payload: PushContent }
 
 export const identityOf = (item: Pick<InboxItem, 'kind'> & { task: { id: number } }) =>
   `${item.task.id}:${item.kind}`

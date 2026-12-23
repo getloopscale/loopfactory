@@ -3935,6 +3935,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "retry_at": {
+          "name": "retry_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
