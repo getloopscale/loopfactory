@@ -17,6 +17,7 @@ declare module 'loopzero/server/jobs' {
       fromReview?: boolean
       conversation?: boolean
     }
+    'evaluate-change': { taskId: number; sha: string; eventId: number }
     /**
      * Takes work the review approved, waiting in `merge`, to its pull request and the integration branch, at
      * the approved commit.

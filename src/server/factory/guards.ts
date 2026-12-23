@@ -66,6 +66,7 @@ export function testScriptOf(packageJson: string | undefined): string | undefine
  * change to one changes what the checks mean, while the rest of the manifest (a dependency version) does not.
  */
 export const GATE_SCRIPTS = [
+  'evals:check',
   'format:check',
   'test',
   'test:integration',

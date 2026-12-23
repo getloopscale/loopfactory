@@ -95,7 +95,8 @@ async function queuedJobs(db: Database, name: string, field: string) {
   try {
     const rows = await db.execute<{ id: string; failed: boolean; error: string | null }>(
       sql`select (input->>${field}) as id, (failed_at is not null) as failed, last_error as error
-          from loopzero_jobs where name = ${name}`,
+          from loopzero_jobs where name = ${name}
+            and (to_jsonb(loopzero_jobs)->>'completed_at') is null`,
     )
     return rows.rows
   } catch {
@@ -108,7 +109,7 @@ async function queuedJobs(db: Database, name: string, field: string) {
  * The jobs that run a task. Only a lock on one of them says its run is alive: a `conversation` or an
  * `export-trace` job of the same task is held for reasons of its own (#879).
  */
-export const RUN_JOBS = ['run-task', 'resume-task', 'merge-task'] as const
+export const RUN_JOBS = ['run-task', 'resume-task', 'merge-task', 'evaluate-change'] as const
 
 /**
  * The tasks whose run a worker holds at `now`: the worker renews the lock while the run lives, so a run
@@ -320,7 +321,10 @@ export async function detect(deps: SuperviseDeps): Promise<Detected> {
     .innerJoin(lastEvent, eq(lastEvent.taskId, task.id))
     .where(inArray(task.stage, [...WORKING]))
   const held = await heldTasks(db, now)
+  // A serialized evaluation can legitimately wait longer than the task's sandbox lifetime.
+  const evaluations = await queuedJobs(db, 'evaluate-change', 'taskId')
   for (const t of quiet) {
+    if (t.stage === 'verify' && evaluations && jobOf(evaluations, t.id)?.failed === false) continue
     const idle = now.getTime() - new Date(t.last).getTime()
     // A run whose worker still holds its job is alive, and a retry now would run the task twice
     // (getloopscale/loopfactory#422); past the longest a run may take it is stalled all the same.

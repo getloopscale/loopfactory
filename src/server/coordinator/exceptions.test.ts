@@ -105,6 +105,12 @@ describe('recognising the exceptions of a task', () => {
     ])
   })
 
+  it('leaves a refused agent evaluation for a person', () => {
+    expect(
+      recognise(handedOver({ cause: 'agent_configuration', reason: 'evaluation refused' })),
+    ).toMatchObject([{ kind: 'handoff', evidence: 'evaluation refused' }])
+  })
+
   it('names a handoff with no reason as such', () => {
     expect(recognise(handedOver(null))).toEqual([
       { kind: 'handoff', taskId: 7, head: 'abc', evidence: 'the handoff recorded no reason' },

@@ -631,7 +631,7 @@ describe('checkWithRecord', () => {
   it('runs the quick set and the judge on a miss and records the pass', async () => {
     const { log, input } = harness()
     const checked = await run(input)
-    expect(checked).toMatchObject({ ran: true, ok: true, recorded: true })
+    expect(checked).toMatchObject({ ran: true, ok: true, recorded: true, recordedFingerprint: 'print-one', comparison: { ok: true } })
     expect([log.quick, log.judge]).toEqual([1, 1])
     expect(log.records).toMatchObject([{ fingerprint: 'print-one', quickCases: 1, judgeCases: 2 }])
   })

@@ -327,6 +327,8 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         commit: () => git('rev-parse', 'HEAD'),
       })
     })
+    // The host job needs the comparison even when the assertions below refuse the change.
+    if (env.EVALS_RESULT_PATH) writeJson(env.EVALS_RESULT_PATH, { ...checked, sha: git('rev-parse', 'HEAD') })
     console.log(JSON.stringify({ event: 'eval_check', ...checked }))
     expect(checked.reasons).toEqual([])
     expect(checked.ok).toBe(true)

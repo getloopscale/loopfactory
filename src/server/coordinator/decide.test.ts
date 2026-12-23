@@ -212,6 +212,13 @@ describe('deciding one action for an exception', () => {
     })
   })
 
+  it('escalates an agent configuration handoff even when its evaluation names a failing check', () => {
+    expect(
+      decide(exception({ kind: 'handoff', evidence: 'pnpm evals:check refused a regression' }), [])
+        .action,
+    ).toBe('escalate')
+  })
+
   it('escalates every other exception, saying it has no action for it', () => {
     for (const kind of ['handoff', 'failure'] as const) {
       expect(decide(exception({ kind, evidence: 'why' }), [])).toEqual({

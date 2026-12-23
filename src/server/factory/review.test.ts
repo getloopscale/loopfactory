@@ -1033,6 +1033,12 @@ describe('the package.json scripts the CI runs (#831)', () => {
     JSON.stringify({ scripts, dependencies: deps })
   const all = Object.fromEntries(GATE_SCRIPTS.map((name) => [name, `run ${name}`]))
 
+  it.each(['preevals:check', 'postevals:check'])('protects the evaluation hook %s', (name) => {
+    expect(changedGateScripts(manifest(all), manifest({ ...all, [name]: 'echo altered' }))).toEqual(
+      [name],
+    )
+  })
+
   it.each(GATE_SCRIPTS)('names %s when it changes, is added or is removed', (name) => {
     const without = Object.fromEntries(Object.entries(all).filter(([n]) => n !== name))
     expect(changedGateScripts(manifest(all), manifest({ ...all, [name]: 'true' }))).toEqual([name])

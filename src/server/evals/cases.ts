@@ -163,6 +163,19 @@ const AGENTS_FOLDER = 'src/server/agents/'
 
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
 
+/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
+export const CHECK_IMPLEMENTATION = [
+  'src/server/evals/cases.ts',
+  'src/server/evals/compare.ts',
+  'src/server/evals/suite.ts',
+  'src/server/evals/run-case.ts',
+  'src/server/evals/check-receipt.ts',
+  'src/server/evals/suite.evals.test.ts',
+  'src/server/scheduler/judge.ts',
+  'src/server/scheduler/readiness.ts',
+  'src/server/agents/prompts/readiness.ts',
+]
+
 /**
  * The quality gates and the guard against weakened tests: what decides whether work is good enough. A change
  * to one is never integrated by the factory on its own, since no evaluation measures it: the owner reads it.
@@ -178,12 +191,13 @@ export const QUALITY_GATES = [
   'src/server/factory/test-proof.ts',
   'src/server/factory/merge-base.ts',
   'src/server/factory/base-checks.ts',
-  'src/server/evals/cases.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/suite.evals.test.ts',
+  ...CHECK_IMPLEMENTATION,
+  'src/server/factory/guards.ts',
+  'src/server/factory/evaluate-change.ts',
+  'src/server/factory/evaluation-runner.ts',
+  'src/server/factory/evaluation-handoff.ts',
+  'src/server/factory/merge-task.ts',
+  'src/server/jobs/evaluate-change.ts',
   'evals/baseline.json',
   'evals/cases.json',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
@@ -201,6 +215,7 @@ export const QUALITY_GATES = [
  * pnpm reads `.pnpmfile.cjs` or `.mjs`, and a manifest written as `package.yaml` or `package.json5` (#1046).
  */
 export const QUALITY_GATE_FILES: readonly RegExp[] = [
+  /\.evals\.test\.ts$/,
   /^\.prettierrc(\.\w+)?$/,
   /^prettier\.config\.[cm]?[jt]s$/,
   /^\.prettierignore$/,
@@ -273,8 +288,7 @@ export function isFactoryRepository(repository: string, own?: string): boolean {
 }
 
 /**
- * The agent configuration a change of `repository` touches. The factory never integrates such a change on
- * its own: it waits for `pnpm evals:check` and the owner. Another repository's files of the same name are
+ * The agent configuration a change of `repository` touches. Integration requires evaluation or an owner's decision. Another repository's files of the same name are
  * its own code, so nothing there is held. `own` is the factory's repository, another name for a fork.
  */
 export function heldForEvaluation(
@@ -286,8 +300,7 @@ export function heldForEvaluation(
 }
 
 /**
- * The quality gates a change of `repository` touches. Like the agent configuration, the factory never
- * integrates such a change on its own; unlike it, no evaluation measures it, so the owner reviews it.
+ * The quality gates a change of `repository` touches. Only the owner may approve these changes for integration.
  * `scripts` are the `package.json` scripts a gate or the install before it can run that the change edits, and the
  * other keys a gate or pnpm reads (`GATE_KEYS`), by manifest (`diffFacts`): a manifest is held for them only,
  * never for a dependency version, and always when it was not read.

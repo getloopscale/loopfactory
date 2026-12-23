@@ -2,12 +2,14 @@ import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-import { getPool } from '../db'
+import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { createGithubApi, type GithubApi } from '../github/pulls'
 
 import type { RiskAssessment } from '../../shared/panel'
+import type { Evaluation } from './evaluation-runner'
+import type { ReviewVerdict } from './review'
 import type { ChangeFacts } from './change-size'
 import { integrationBranch } from './branches'
 import { errorMessage } from './error-message'
@@ -31,6 +33,7 @@ import { outcome } from './transitions'
  * needs to open the pull request, integrate it and deliver it, so the job needs no sandbox.
  */
 export type MergeDetail = {
+  evaluationResult?: Evaluation
   branch: string
   /** The commit that was verified and reviewed, which the pull request is merged at. */
   sha: string
@@ -66,23 +69,81 @@ export type MergeResult = RunResult | { status: 'skipped'; reason: string }
  * `merge` with no job to take it, and a job never exists for a stage that rolled back. The job's key is the
  * stage event, so approving the same commit again after a send-back queues a new job.
  */
-export async function enterMerge(taskId: number, detail: MergeDetail): Promise<void> {
+export async function enterMerge(
+  taskId: number,
+  detail: MergeDetail,
+  evaluationEvent?: number,
+): Promise<void> {
+  await queueApproved(taskId, detail, undefined, evaluationEvent)
+}
+
+export type EvaluationInput = { taskId: number; sha: string; eventId: number }
+export type PendingEvaluation = {
+  mode: 'auto' | 'trial'
+  paths: string[]
+  untrusted: boolean
+  review: ReviewVerdict
+}
+
+/** The latest event, even for a second approval of the same SHA, owns the continuation. */
+export async function pendingEvaluation(db: Database, input: EvaluationInput, lock = false) {
+  const query = db.select().from(task).where(eq(task.id, input.taskId))
+  const [row] = await (lock ? query.for('update') : query)
+  if (!row || outcome(row, 'evaluation_due').kind !== 'action' || row.headSha !== input.sha) return
+  const [event] = await db
+    .select()
+    .from(stageEvent)
+    .where(eq(stageEvent.taskId, input.taskId))
+    .orderBy(desc(stageEvent.id))
+    .limit(1)
+  const detail = event?.detail as (MergeDetail & { evaluation?: PendingEvaluation }) | undefined
+  if (event?.id !== input.eventId || !detail?.evaluation || detail.sha !== input.sha) return
+  const { evaluation, ...work } = detail
+  return { row, work, evaluation }
+}
+
+export async function queueApproved(
+  taskId: number,
+  detail: MergeDetail,
+  evaluation?: PendingEvaluation,
+  evaluationEvent?: number,
+) {
   const client = await getPool().connect()
   try {
     await drizzle(client, { schema }).transaction(async (tx) => {
-      // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
-      await refuseUnlessRunMayRecord(tx as never, taskId)
+      if (evaluationEvent !== undefined) {
+        if (
+          !(await pendingEvaluation(
+            tx as never,
+            { taskId, sha: detail.sha, eventId: evaluationEvent },
+            true,
+          ))
+        )
+          return
+      } else await refuseUnlessRunMayRecord(tx as never, taskId)
+      const stage = evaluation ? 'verify' : 'merge'
       const [event] = await tx
         .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
+        .values({ taskId, stage, detail: evaluation ? { ...detail, evaluation } : detail })
         .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await tx.update(task).set({ stage }).where(eq(task.id, taskId))
+      await jobBackend().enqueueInTransaction(
+        client,
+        evaluation
+          ? {
+              name: 'evaluate-change',
+              input: { taskId, sha: detail.sha, eventId: event.id },
+              idempotencyKey: `evaluate-${event.id}`,
+              concurrencyKey: 'host-evaluation',
+              maxAttempts: 2,
+            }
+          : {
+              name: 'merge-task',
+              input: { taskId, sha: detail.sha },
+              idempotencyKey: `merge-${event.id}`,
+              ...AHEAD_OF_RUNS,
+            },
+      )
     })
   } finally {
     client.release()

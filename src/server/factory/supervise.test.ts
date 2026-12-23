@@ -21,7 +21,12 @@ describe('the job that stands for a queued task', () => {
 
 describe('the jobs whose lock keeps a run alive', () => {
   it('are the ones that run a task, and no other job of it', () => {
-    expect([...RUN_JOBS].sort()).toEqual(['merge-task', 'resume-task', 'run-task'])
+    expect([...RUN_JOBS].sort()).toEqual([
+      'evaluate-change',
+      'merge-task',
+      'resume-task',
+      'run-task',
+    ])
   })
 })
 

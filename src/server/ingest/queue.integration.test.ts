@@ -223,6 +223,15 @@ describe('an issue that no longer asks for the work', () => {
     expect(await jobs()).toEqual([])
   })
 
+  it('deletes an unclaimed evaluation when the issue closes', async () => {
+    const id = await taskIn('verify')
+    await getPool().query('delete from loopzero_jobs')
+    await queue.enqueue('evaluate-change', { taskId: id, sha: 'a'.repeat(40), eventId: 1 })
+    await record(delivery('close', closed()), queue)
+    expect(await stageOf(id)).toBe('cancelled')
+    expect(await jobs()).toEqual([])
+  })
+
   it('deletes the merge-task job of approved work waiting in merge', async () => {
     const id = await taskIn('merge')
     await getPool().query(`delete from loopzero_jobs`)

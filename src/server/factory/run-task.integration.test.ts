@@ -69,6 +69,10 @@ import {
   runTask as runOnly,
   type RunTaskDeps,
 } from './run-task'
+import { evaluateChange } from './evaluate-change'
+import { evaluationResult } from './evaluation-runner'
+import { checkWithRecord } from '../evals/suite'
+import { findPass, recordPass } from '../evals/check-receipt'
 import { mergeTask } from './merge-task'
 import { queuedMerges, thenMerge } from '../../test/merge-job'
 import { failureCause } from '../coordinator/exceptions'
@@ -107,7 +111,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   // No worker runs here: a test takes the merge-task job its run queued, and none is left for the next.
-  await getPool().query(`delete from loopzero_jobs where name = 'merge-task'`)
+  await getPool().query(`delete from loopzero_jobs where name in ('merge-task','evaluate-change')`)
   await getPool().query(
     'truncate table setting, promotion_wait, agent_event, agent_run, watch, delivery, decision, question, review, evidence, stage_event, task, ingress, repository restart identity cascade',
   )
@@ -6106,6 +6110,140 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
+  describe('evaluation of agent configuration', () => {
+    afterEach(() => vi.unstubAllEnvs())
+    const held = async (paths = ['src/server/factory/review.ts']) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.includes('diff --name-status')
+            ? { stdout: paths.map((p) => 'M\t' + p + '\n').join('') + 'A\tsrc/truncate.js\n' }
+            : undefined,
+        ),
+      )
+      const d = deps(sandbox, { ownRepository: 'paulo/app' })
+      const result = await runOnly(d, id)
+      const { rows } = await getPool().query(
+        "select input from loopzero_jobs where name='evaluate-change'",
+      )
+      return { id, d, result, input: rows[0]?.input }
+    }
+
+    it.each([
+      'src/server/evals/compare.ts',
+      'src/server/agents/prompts/readiness.ts',
+      'evals/baseline.json',
+      'src/server/factory/evaluate-change.ts',
+    ])('never evaluates a mixed change to %s', async (path) => {
+      vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+      const { result, input } = await held(['src/server/factory/review.ts', path])
+      expect(result.status).toBe('handoff')
+      expect(input).toBeUndefined()
+      expect(seen.merges).toEqual([])
+    })
+
+    it.each(['auto', 'trial', 'refusal', 'startup'])(
+      'settles an evaluation in %s',
+      async (mode) => {
+        vi.stubEnv('FACTORY_EVALUATION_MODE', mode === 'trial' ? undefined : 'auto')
+        const { id, d, result, input } = await held()
+        expect(result.status).toBe('evaluating')
+        expect(input).toMatchObject({ taskId: id, sha: 'abc123def' })
+        expect(seen.pulls).toEqual([])
+        const run = vi.fn(async (sha: string) => {
+          if (mode === 'startup') throw new Error('secret startup output')
+          const folder = await mkdtemp(join(tmpdir(), 'factory-pass-'))
+          const fingerprint = 'a'.repeat(64)
+          const approved = {
+            id: 'quick',
+            passed: true,
+            reason: 'approved',
+            attempts: 1,
+            reviewRounds: 1,
+            costUsd: 1,
+            durationMs: 10,
+          }
+          try {
+            const checked = await checkWithRecord(Date.now(), {
+              baseline: { commit: 'old', ranAt: 'earlier', setup: {}, results: [approved] },
+              changedPaths: ['src/server/factory/review.ts'],
+              quickIds: ['quick'],
+              quickCases: 1,
+              judgeCases: 1,
+              readSetup: async () => ({}),
+              runQuick: async () => ({
+                results: [{ ...approved, passed: mode !== 'refusal', reachedVerdict: true }],
+                skipped: [],
+              }),
+              runJudge: async () => [],
+              fingerprint: () => fingerprint,
+              find: (print) => findPass(folder, print),
+              record: (pass) => recordPass(folder, pass),
+              commit: () => sha,
+            })
+            const result = evaluationResult({ ...checked, sha }, sha, folder, checked.ok ? 0 : 1)
+            if (mode === 'auto') expect(findPass(folder, fingerprint)?.commit).toBe(sha)
+            return result
+          } finally {
+            await rm(folder, { recursive: true, force: true })
+          }
+        })
+        const signal = new AbortController().signal
+        await evaluateChange(d, input, signal, run)
+        await evaluateChange(d, input, signal, run)
+        expect(run).toHaveBeenCalledTimes(1)
+        const events = await getDb()
+          .select()
+          .from(stageEvent)
+          .where(eq(stageEvent.taskId, id))
+          .orderBy(desc(stageEvent.id))
+        if (mode === 'auto') {
+          expect(events[0]).toMatchObject({
+            stage: 'merge',
+            detail: { evaluationResult: { receipt: 'a'.repeat(64), comparison: { ok: true } } },
+          })
+          expect(events.some((e) => e.stage === 'handoff')).toBe(false)
+          await mergeTask(d, id, input.sha)
+          expect(seen.merges).toEqual([{ number: 12, sha: input.sha }])
+        } else {
+          expect(events[0]).toMatchObject({
+            stage: 'handoff',
+            detail: { cause: 'agent_configuration', evaluation: { passed: mode === 'trial' } },
+          })
+          expect(seen.drafts).toEqual([true])
+          expect(seen.merges).toEqual([])
+          if (mode === 'refusal')
+            expect(events[0].detail).toMatchObject({
+              evaluation: {
+                comparison: { regressions: ['quick'] },
+                reasons: expect.arrayContaining([expect.stringContaining('failed now')]),
+              },
+            })
+        }
+        expect(seen.bodies[0]).toContain(
+          mode === 'startup' ? 'could not start' : 'cost is compared over',
+        )
+        expect(seen.bodies[0]).not.toContain('secret startup output')
+      },
+    )
+
+    it('ignores obsolete events and a cancellation during the check', async () => {
+      vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+      const { id, d, input } = await held()
+      const run = vi.fn(async () => {
+        await getDb().update(task).set({ stage: 'cancelled' }).where(eq(task.id, id))
+        return { passed: true, receipt: 'receipt', reasons: [], costNotes: [] }
+      })
+      const signal = new AbortController().signal
+      await evaluateChange(d, { ...input, eventId: input.eventId - 1 }, signal, run)
+      await evaluateChange(d, { ...input, sha: 'other' }, signal, run)
+      expect(run).not.toHaveBeenCalled()
+      await evaluateChange(d, input, signal, run)
+      expect((await getDb().select().from(task).where(eq(task.id, id)))[0].stage).toBe('cancelled')
+      expect(seen.pulls).toEqual([])
+    })
+  })
+
   it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(
@@ -6116,7 +6254,10 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'off')
+    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id).finally(() =>
+      vi.unstubAllEnvs(),
+    )
 
     expect(result).toMatchObject({ status: 'handoff' })
     expect(seen.merges).toEqual([])
@@ -6147,7 +6288,7 @@ describe('the factory always makes a pre-release', () => {
     const sandbox = new FakeSandbox(
       changed((c) =>
         c.includes('diff --name-status')
-          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+          ? { stdout: 'M\tsrc/server/evals/compare.ts\nA\tsrc/truncate.js\n' }
           : undefined,
       ),
     )
@@ -6181,7 +6322,7 @@ describe('the factory always makes a pre-release', () => {
     const sandbox = new FakeSandbox(
       changed((c) =>
         c.includes('diff --name-status')
-          ? { stdout: 'M\tsrc/server/factory/review.ts\n' }
+          ? { stdout: 'M\tsrc/server/evals/compare.ts\n' }
           : undefined,
       ),
     )
@@ -9114,6 +9255,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       conflict?: boolean
       integrationExit?: number
       baseExit?: number
+      agentConfiguration?: boolean
       documents?: boolean
       /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
       fastForward?: boolean
@@ -9128,6 +9270,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       sandbox: new FakeSandbox(
         changed((command) => {
           if (command.includes('rev-parse FETCH_HEAD')) return { stdout: `${base}\n` }
+          if (options.agentConfiguration && command.includes('diff --name-status'))
+            return { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
           if (options.documents && command.includes('ls-files -z')) {
             return { stdout: 'AGENTS.md\0src/truncate.js\0' }
           }
@@ -9163,6 +9307,18 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     }
     return world
   }
+
+  it('queues evaluation on the verified merge commit', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ agentConfiguration: true })
+    const result = await runOnly(deps(world.sandbox, { ownRepository: 'paulo/app' }), id)
+    expect(result).toMatchObject({ status: 'evaluating', sha: merge })
+    expect(
+      (await getPool().query("select input from loopzero_jobs where name='evaluate-change'")).rows,
+    ).toMatchObject([{ input: { taskId: id, sha: merge } }])
+    expect(seen.merges).toEqual([])
+  })
 
   it('merges the integration head into approved work, runs both lists of checks on the merge, and integrates it pinned', async () => {
     await configured()

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AGENT_CONFIGURATION,
+  CHECK_IMPLEMENTATION,
   agentConfigurationChanged,
   kindOf,
   markQuick,
@@ -28,6 +29,18 @@ const candidate = (taskId: number, repository: string, durationMs = 600_000): Ca
   durationMs,
   attempts: 1,
   checks: [{ name: 'tests', command: 'pnpm test' }],
+})
+
+it.each([
+  ...CHECK_IMPLEMENTATION,
+  'src/extra.evals.test.ts',
+  'evals/baseline.json',
+  'evals/cases.json',
+  'src/server/jobs/evaluate-change.ts',
+  'src/server/factory/evaluation-runner.ts',
+])('requires a person for %s', (path) => {
+  expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
+  expect(heldForReview('other/app', [path])).toEqual([])
 })
 
 describe('selectCandidates', () => {

@@ -91,7 +91,7 @@ export type RunTaskDeps = {
   /** What must pass on the pushed commit before a pull request opens. */
   checks?: CheckSpec[]
   /**
-   * The factory's own repository, whose agent configuration it never integrates on its own
+   * The factory's own repository, whose agent configuration requires evaluation
    * (`heldForEvaluation`). `FACTORY_REPOSITORY` unless a fork names its own.
    */
   ownRepository?: string
@@ -136,6 +136,7 @@ export type RunResult =
       reason: string
       preRelease?: string
     }
+  | { status: 'evaluating'; branch: string; sha: string; summary: string }
   /**
    * The review approved the work and the task waits in `merge` for its `merge-task` job, which opens the pull
    * request and integrates it (`factory/merge-task.ts`). The run's part succeeded.

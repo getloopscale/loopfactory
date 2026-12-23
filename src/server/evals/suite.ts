@@ -10,6 +10,7 @@ import {
   type AgentSetup,
   type Baseline,
   type CaseResult,
+  type Comparison,
 } from './compare'
 
 /**
@@ -319,6 +320,7 @@ export function agentSetup(
 }
 
 export type DeployCheck = {
+  comparison?: Comparison
   ran: boolean
   ok: boolean
   reasons: string[]
@@ -375,7 +377,7 @@ export async function checkBeforeDeploy(input: {
       : []),
     ...compared.reasons,
   ]
-  return { ran: true, ok: reasons.length === 0, reasons, changed, costNotes: compared.costNotes }
+  return { ran: true, ok: reasons.length === 0, reasons, changed, comparison: compared, costNotes: compared.costNotes }
 }
 
 export type RunOutcome = {
@@ -417,6 +419,7 @@ export function writeRunOutcome(
 export type RecordedCheck = DeployCheck & {
   /** The fingerprint of the recorded pass this check accepted, so no case ran. */
   accepted?: string
+  recordedFingerprint?: string
   /** Whether this run left a record of its own pass, and why not when it did not. */
   recorded?: boolean
   notRecorded?: string
@@ -489,5 +492,5 @@ export async function checkWithRecord(
   } catch (error) {
     return { ...checked, recorded: false, notRecorded: `the record could not be written: ${String(error)}` }
   }
-  return { ...checked, recorded: true }
+  return { ...checked, recorded: true, recordedFingerprint: start }
 }

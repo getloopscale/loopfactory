@@ -106,6 +106,14 @@ const keys = async (over: Parameters<typeof detect>[0] extends infer D ? Partial
   (await detect({ db: getDb(), now, ...over })).found.map((f) => f.key).sort()
 
 describe('stalled work', () => {
+  it('allows queued evaluations to wait past the sandbox limit and reports failed ones', async () => {
+    const waiting = await seed('verify', 500)
+    const failed = await seed('verify', 500)
+    await job('evaluate-change', { taskId: waiting })
+    await job('evaluate-change', { taskId: failed }, true)
+    expect(await keys()).toEqual([`stalled:run:${failed}`])
+  })
+
   it('flags a run that has been silent longer than any run should take', async () => {
     const stuck = await seed('build', 50)
     await seed('build', 10)

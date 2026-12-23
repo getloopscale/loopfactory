@@ -365,7 +365,7 @@ reads that file, not a convention.
   a signature is never reclaimed, so one whose issue closed without a merged pull request is never proposed again
   (`failure_signature` is unique per repository and signature, and Evolve never reads an `improve:` one). Every
   repository of every pass is one `improver_decision` row. No file under `improver/` merges or opens a pull request.
-  The prompts are under `agents/prompts/`, so the work on them is handed over for `pnpm evals:check`.
+  The prompts are under `agents/prompts/`, so the work on them requires evaluation.
 - **Judges score a sample of finished passes, and failures that repeat become one issue, never an edit.** The
   `self-improve` cron (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes.
   `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `verbosity`, each with
@@ -386,7 +386,7 @@ reads that file, not a convention.
   verdicts are then marked covered (`proposal_id`); `trial` files nothing and records one row a week for a group.
   `proposal.ts` writes the issue: what a judge wrote about a task of another repository is left out, and the rest goes
   through `plain()` and `redactSecrets`. The issue asks for a change to an agent's instructions, which is agent
-  configuration, so the work is handed over for `pnpm evals:check`. No file under `scoring/` merges or opens a pull
+  configuration, so the work requires evaluation. No file under `scoring/` merges or opens a pull
   request. The prompts are under `agents/prompts/scorers.ts`. The panel's Self-improvement
   page reads `panel/self-improvement-board.ts`. What the owner sets there never changes what a judge is told (#1101):
   the mode, and for each scorer whether it judges, its sample and its judge's model, are one row of `setting`
@@ -575,12 +575,14 @@ reads that file, not a convention.
   reads. A panel action or a cron that checks a stage calls `outcome()` instead of comparing stages itself,
   and a new stage or event gets a row for every pair, which the types and a test require. Events nothing
   acts on yet are listed in `NOT_WIRED`.
-- **The factory never integrates a change to its own agents or its gates.** When a task of the factory's own
-  repository (`FACTORY_REPOSITORY` in `evals/cases.ts`, `ownRepository` for a fork) touches a file in
-  `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
-  `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
-  request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator has no playbook for that cause, so it escalates it (#139).
+- **The factory evaluates its own agent configuration and leaves changes to the judge to a person.**
+  In the factory repository or its configured fork, `heldForReview` takes precedence over `heldForEvaluation`.
+  Quality gates, the check implementation, cases, baseline and hold lists always go to the owner.
+  For agent configuration alone, `FACTORY_EVALUATION_MODE=off` hands over immediately. In `trial` (default)
+  and `auto`, the final approved SHA waits in `verify` for `evaluate-change`. One LoopZero concurrency key
+  serializes host checks in linked worktrees sharing the deployment receipts. Only `auto` with a successful
+  `pnpm evals:check` and a valid receipt queues `merge-task`. Trial results and failures go on a draft pull
+  request with `cause: agent_configuration`, which the coordinator escalates (#139).
   Once a person merges the pull request a handoff left, the `integrate-after-ci` cron integrates the task from that
   merge (`adoptMergedHandoffs` in `factory/await-ci.ts`, the `merged_by_person` event): the pre-release is made as
   after the factory's own merge, and the release train or a person releases it and closes its issue. It starts no

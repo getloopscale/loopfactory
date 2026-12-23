@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { AGENT_CONFIGURATION } from './cases'
+import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION } from './cases'
+export { CHECK_IMPLEMENTATION } from './cases'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -15,19 +16,6 @@ import { AGENT_CONFIGURATION } from './cases'
 
 /** Bump it when the way a fingerprint is made changes: every older record then stops matching. */
 export const RECEIPT_VERSION = 1
-
-/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
-export const CHECK_IMPLEMENTATION = [
-  'src/server/evals/cases.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/suite.evals.test.ts',
-  'src/server/scheduler/judge.ts',
-  'src/server/scheduler/readiness.ts',
-  'src/server/agents/prompts/readiness.ts',
-]
 
 const AGENTS_FOLDER = 'src/server/agents'
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)

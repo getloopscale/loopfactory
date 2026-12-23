@@ -49,6 +49,7 @@ type AutomaticEvent =
   | 'integrate'
   | 'merged_by_person'
   | 'needs_refinement'
+  | 'evaluation_due'
   | 'merge_due'
   | 'run_step'
   | 'run_stopped'
@@ -86,6 +87,8 @@ export type Action =
   | 'adopt_merge'
   /** The queued run is withdrawn and the task waits for the owner's answer to a question on its issue. */
   | 'ask_owner'
+  /** The evaluation job checks ownership of the pending verify event and its approved SHA. */
+  | 'evaluate_approved'
   /** Approved work gets its pull request and is integrated, as the run did once the review approved it. */
   | 'integrate_approved'
   /** The run records the stage it reached and goes on. */
@@ -539,6 +542,13 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
         'only a queued task that no run has taken yet is held back for its issue to be refined',
       ),
     ),
+  },
+  evaluation_due: {
+    ...each(
+      TASK_STAGES.filter((stage) => stage !== 'verify'),
+      ignore('only a pending evaluation can run'),
+    ),
+    verify: act('evaluate_approved'),
   },
   merge_due: {
     ...each(
