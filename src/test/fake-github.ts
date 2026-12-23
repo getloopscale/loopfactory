@@ -985,6 +985,7 @@ export class FakeGithub implements GithubApi {
           mergedAt: pull.mergedAt,
           headSha: r.headOf(pull),
           autoMerge: pull.autoMerge,
+          baseRef: pull.baseRef,
           mergeableState: r.mergeableState(pull),
           draft: pull.draft,
           ...(pull.merged ? { mergedBy: pull.mergedBy ?? PERSON_MERGER } : {}),

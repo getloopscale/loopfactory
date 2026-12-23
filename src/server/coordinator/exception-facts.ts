@@ -34,7 +34,7 @@ import {
   type TaskFacts,
 } from './exceptions'
 
-/** What the facts are read from: the database, and GitHub for the pull request of a handoff on failed checks. */
+/** What the facts are read from: the database, and GitHub for pull requests on failed checks or evaluation holds. */
 export type FactsDeps = {
   db: Database
   github: Pick<GithubApp, 'installationToken'>
@@ -51,7 +51,7 @@ export type FactsDeps = {
 /**
  * What the coordinator reads before it decides anything, and nothing else: the tasks with an exception to
  * look at, their last events, their automatic runs, the supervisor's open findings about their runs and the
- * decisions already recorded for them, and, for a handoff on failed checks, whether its pull request conflicts
+ * decisions already recorded for them, and, for failed checks or an evaluation hold, whether its pull request conflicts
  * with its base and, when nothing else quoted the checks, what the failed GitHub Actions jobs of its head logged.
  * It decides nothing (`exceptions.ts` does). A read of the tasks, the
  * findings or the record that fails is thrown, because without them there is nothing to decide over; a read
@@ -162,19 +162,16 @@ async function pullRequestOf(
   try {
     const number = Number(/\/pull\/(\d+)$/.exec(row.pullRequestUrl)?.[1])
     if (!number) throw new Error('its URL names no pull request number')
-    const [config] = await deps.db
-      .select({ baseBranch: repository.baseBranch })
-      .from(repository)
-      .where(eq(repository.fullName, row.repository))
     const { token } = await deps.github.installationToken(row.repository)
     const pull = await deps.api.readPullRequest(row.repository, token, number)
     // GitHub does not move the head of a closed pull request: its merge state is of a commit the branch left.
     if (pull.state === 'closed' && !pull.merged) {
       return unread(tried, 'the pull request is closed, so its merge state is stale')
     }
+    if (!pull.baseRef) return unread(tried, 'GitHub did not name the base branch')
     return readOf({
-      conflicting: pull.mergeableState === 'dirty',
-      base: integrationBranch(config ?? {}),
+      conflicting: pull.state === 'open' && !pull.merged && pull.mergeableState === 'dirty',
+      base: pull.baseRef,
       head: pull.headSha,
     })
   } catch (error) {
@@ -335,6 +332,13 @@ export async function readExceptionFacts(deps: FactsDeps): Promise<TaskFacts[]> 
       }
       if (r.stage === 'done' && r.awaitingCiSha !== null) {
         return { ...facts, baseHold: holds(r.id, null), at }
+      }
+      if (
+        r.stage === 'handoff' &&
+        lastEvent.read &&
+        lastEvent.value?.detail?.cause === 'agent_configuration'
+      ) {
+        return { ...facts, pullRequest: await pullRequestOf(deps, r) }
       }
       const cause = lastEvent.read ? causeOf(lastEvent.value?.detail ?? null) : 'unknown'
       const onFailedChecks = r.stage === 'handoff' && ON_FAILED_CHECKS.includes(cause)
