@@ -19,6 +19,15 @@ export const RECEIPT_VERSION = 1
 /** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
 export const CHECK_IMPLEMENTATION = [
   'src/server/evals/overlay.ts',
+  'src/shared/overlay.ts',
+  'src/server/factory/repo-config.ts',
+  'src/server/factory/run-limit.ts',
+  'src/server/factory/run.ts',
+  'src/server/factory/agent-time.ts',
+  'src/server/factory/test-proof.ts',
+  'src/server/factory/fixes.ts',
+  'src/server/factory/settings.ts',
+  'src/server/factory/deps.ts',
   'src/server/overlay/policy.ts',
   'src/server/evals/cases.ts',
   'src/server/evals/compare.ts',

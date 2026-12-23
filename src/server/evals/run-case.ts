@@ -1,5 +1,7 @@
+import { projectChecks } from '../factory/repo-config'
+import { resolveTimeouts } from '../factory/run-limit'
 import { forRole } from '../overlay/prompt'
-import type { Extras } from '../../shared/overlay'
+import { addUsd, micros, type Extras, type Overlay } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -119,6 +121,8 @@ import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
   overlay?: Extras
+  candidate?: Overlay
+  exercised?: Set<string>
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -287,9 +291,14 @@ class CaseRun {
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
     const cap = this.deps.overlay?.costLimitUsd
-    if (cap != null && this.cost >= cap) throw new Stopped('The task reached its cost limit of $' + cap)
+    if (cap != null && micros(this.cost) >= micros(cap)) throw new Stopped('The task reached its cost limit of $' + cap)
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
+    if (result.ok) {
+      this.deps.exercised?.add(step === 'lens' ? 'lens' : role)
+      this.deps.exercised?.add('costLimitUsd')
+      this.deps.exercised?.add('runLimitMinutes')
+    }
     return result
   }
 
@@ -305,7 +314,7 @@ class CaseRun {
 
   /** Books what an agent pass cost and turns one that did not finish into the end of the case. */
   private settle(result: HarnessResult, what: string): HarnessResult {
-    this.cost += result.costUsd ?? 0
+    this.cost = addUsd(this.cost, result.costUsd ?? 0)
     this.sessionId = result.sessionId ?? this.sessionId
     if (!result.ok) {
       // The summary can hold the agent's own last words, so it is the reason only, never the cause (#954).
@@ -413,7 +422,7 @@ class CaseRun {
         role: 'planner',
       }),
     )
-    this.cost += again.costUsd ?? 0
+    this.cost = addUsd(this.cost, again.costUsd ?? 0)
     this.sessionId = again.sessionId ?? this.sessionId
     const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
     if (!plan) throw new Stopped(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 300)}`)
@@ -502,9 +511,11 @@ class CaseRun {
   private async applyFixes(sha: string): Promise<string> {
     const fixes = this.c.fixes ?? []
     if (fixes.length === 0 || sha === this.fixedHead) return sha
-    const { changed } = await this.clock.time('fixes', () =>
+    const { changed, outcomes } = await this.clock.time('fixes', () =>
       runFixes(this.backend, this.repoDir, fixes, this.limits.checkMs ?? DEFAULT_CHECK_MS),
     )
+    if (outcomes.length === fixes.length && outcomes.every(o => o.exitCode === 0 && !o.timedOut))
+      this.deps.exercised?.add('fixes')
     this.fixedHead = sha
     if (!changed) return sha
     await this.commitAll(FIX_COMMIT_MESSAGE)
@@ -591,6 +602,10 @@ class CaseRun {
       await must(this.backend, `git -C ${this.repoDir} reset -q --hard ${sha}`)
       await must(this.backend, `git -C ${this.repoDir} clean -fdq`)
     })
+    if (!failingChecks(results).length) {
+      this.deps.exercised?.add('extraChecks')
+      if (!this.c.fixes?.length) this.deps.exercised?.add('fixes')
+    }
     this.checkRuns.push(...results.map((result) => ({ ...result, sha })))
     return failingChecks(results)
   }
@@ -633,8 +648,8 @@ class CaseRun {
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
     )
-    this.cost += result.costUsd ?? 0
-    this.reviewerCost += result.costUsd ?? 0
+    this.cost = addUsd(this.cost, result.costUsd ?? 0)
+    this.reviewerCost = addUsd(this.reviewerCost, result.costUsd ?? 0)
     // The reviewer reads and does not write; whatever it wrote anyway is thrown away.
     await must(this.backend, `${this.git} reset --hard ${sha}`)
     await must(this.backend, `${this.git} clean -fd`)
@@ -688,8 +703,8 @@ class CaseRun {
           }),
         }),
       )
-      this.cost += result.costUsd ?? 0
-      this.securityCost += result.costUsd ?? 0
+      this.cost = addUsd(this.cost, result.costUsd ?? 0)
+      this.securityCost = addUsd(this.securityCost, result.costUsd ?? 0)
       // The security agent reads and does not write; whatever it wrote anyway is thrown away.
       await must(this.backend, `${this.git} reset --hard ${sha}`)
       await must(this.backend, `${this.git} clean -fdx -e node_modules`)
@@ -769,8 +784,8 @@ class CaseRun {
             }),
           }),
         )
-        this.cost += result.costUsd ?? 0
-        this.lensCost += result.costUsd ?? 0
+        this.cost = addUsd(this.cost, result.costUsd ?? 0)
+        this.lensCost = addUsd(this.lensCost, result.costUsd ?? 0)
         await must(this.backend, `${this.git} reset --hard ${sha}`)
         await must(this.backend, `${this.git} clean -fdx -e node_modules`)
         verdict = result.ok
@@ -1049,6 +1064,21 @@ export async function runCase(
   c: EvalCase,
   signal?: AbortSignal,
 ): Promise<CaseResult> {
+  // Keep the fixture's gates. Apply the proposed additions using the same
+  // collision handling and limits as the production run.
+  const candidate = deps.candidate
+  if (candidate) {
+    const checks = projectChecks({ egress: [], overlay: candidate, integrationChecks: c.integrationChecks }, c.checks)
+    c = { ...c, checks, fixes: candidate.fixes }
+    deps = {
+      ...deps,
+      overlay: candidate,
+      timeouts: resolveTimeouts(
+        DEFAULT_TIMEOUTS,
+        candidate.runLimitMinutes == null ? undefined : candidate.runLimitMinutes * 60_000,
+      ),
+    }
+  }
   // Every step the case finishes is timed against its start, setup included (#711).
   const clock = new CaseClock()
   // The case's run once it exists, so a case stopped later still reports the reviews it completed.

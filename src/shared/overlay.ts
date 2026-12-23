@@ -56,4 +56,13 @@ export type Adjustment = Proposal & {
   evaluated: boolean
   manual: boolean
 }
-export type OverlayDetail = { current: Overlay; history: Adjustment[] }
+export type OverlayDetail = {
+  current: Overlay
+  history: Adjustment[]
+  effectiveChecks: ProjectCheck[] | null
+}
+
+// Round each charge before adding it. Stored "real" values and live harness
+// results must reach the same limit even when their binary representations differ.
+export const micros = (usd: number) => Math.round(usd * 1_000_000)
+export const addUsd = (usd: number, charge: number) => (micros(usd) + micros(charge)) / 1_000_000

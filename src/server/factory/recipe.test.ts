@@ -1,13 +1,7 @@
+import { projectChecks } from './repo-config'
 import { describe, expect, it } from 'vitest'
 
-import {
-  projectChecks,
-  parseRecipe,
-  pendingEgress,
-  readRecipe,
-  RecipeError,
-  withRecipe,
-} from './recipe'
+import { parseRecipe, pendingEgress, readRecipe, RecipeError, withRecipe } from './recipe'
 
 const REPO = 'paulo/app'
 

@@ -11,6 +11,7 @@ import Page from './page'
 
 const empty: RepositoryDetail = {
   overlay: {
+    effectiveChecks: [],
     current: {
       instructions: {},
       skills: [],
@@ -145,4 +146,17 @@ it('shows before and after measures, the candidate command and an owner undo act
     ),
   )
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThanOrEqual(3))
+})
+
+it('displays resolved check names and commands', async () => {
+  show({
+    ...empty,
+    overlay: { ...empty.overlay, effectiveChecks: [{ name: 'extra-lint', command: 'make lint' }] },
+  })
+  expect(await screen.findByText('make lint')).toBeTruthy()
+  expect(screen.getByText(/extra-lint/)).toBeTruthy()
+})
+it('does not present missing recipe information as the default', async () => {
+  show({ ...empty, overlay: { ...empty.overlay, effectiveChecks: null } })
+  expect(await screen.findByText(/recipe unavailable/i)).toBeTruthy()
 })

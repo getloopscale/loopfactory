@@ -81,19 +81,25 @@ export function adjust(before: Overlay, change: Proposal['change']): Overlay | s
 }
 
 // Restore only the fields this adjustment wrote, including individual roles.
-export function reverse(now: Overlay, before: Overlay, after: Overlay): Overlay | string {
+export function reverse(now: Overlay, before: Overlay, after: Overlay) {
+  const conflicts: string[] = []
   const restored = structuredClone(now)
   for (const key of Object.keys(before) as (keyof Overlay)[]) {
     if (key === 'instructions' || same(before[key], after[key])) continue
-    if (!same(now[key], after[key])) return 'A later change to ' + key + ' must be undone first'
+    if (!same(now[key], after[key])) {
+      conflicts.push(key)
+      continue
+    }
     Object.assign(restored, { [key]: before[key] })
   }
   for (const role of OVERLAY_ROLES) {
     if (before.instructions[role] === after.instructions[role]) continue
-    if (now.instructions[role] !== after.instructions[role])
-      return 'A later instruction for ' + role + ' must be undone first'
+    if (now.instructions[role] !== after.instructions[role]) {
+      conflicts.push(role)
+      continue
+    }
     if (before.instructions[role] === undefined) delete restored.instructions[role]
     else restored.instructions[role] = before.instructions[role]
   }
-  return restored
+  return { restored, conflicts }
 }

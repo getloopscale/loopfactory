@@ -1,16 +1,24 @@
 import type { Proposal } from '../../shared/overlay'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { repository } from '../db/schema'
-import { propose, ownerAction } from '../overlay/store'
+import { propose, ownerAction, overlayDetail } from '../overlay/store'
 import { eq } from 'drizzle-orm'
-import { candidateForCheck, recordCandidatePass } from '../evals/overlay'
+import { candidateForCheck, recordCandidatePass, candidateFingerprint } from '../evals/overlay'
 import { FACTORY_REPOSITORY } from '../evals/cases'
 import { loadRepoConfig } from '../factory/repo-config'
 
+vi.mock('../factory/deps', async (original) => ({
+  ...(await original<typeof import('../factory/deps')>()),
+  factoryDeps: () => ({
+    harness: (labels: string[]) => ({
+      name: labels.find((label) => label.startsWith('harness:'))?.slice(8) ?? 'test-agent',
+    }),
+  }),
+}))
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
@@ -71,11 +79,35 @@ it('requires a candidate-specific evaluation and owner application on the factor
   expect(row.state).toBe('proposed')
   await expect(ownerAction(db, repo, row.id, 'apply')).rejects.toThrow('evals:check')
   const candidate = await candidateForCheck(db, String(row.id))
-  await recordCandidatePass(db, candidate)
+  const fingerprint = await candidateFingerprint(db, candidate)
+  await recordCandidatePass(db, candidate, fingerprint, new Set(['builder']))
+  const project = (await db.select().from(repository).where(eq(repository.fullName, repo)))[0]
+  const eligible = async () => (await overlayDetail(db, project)).history[0].evaluated
+  expect(await eligible()).toBe(true)
+  vi.stubEnv('FACTORY_MODEL_BUILDER', 'test-agent:changed')
+  try {
+    expect(await eligible()).toBe(false)
+    await expect(ownerAction(db, repo, row.id, 'apply')).rejects.toThrow('evals:check')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  vi.stubEnv('FACTORY_LENS_MODE', process.env.FACTORY_LENS_MODE === 'off' ? 'auto' : 'off')
+  try {
+    expect(await eligible()).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  await db.update(repository).set({ harness: 'codex' }).where(eq(repository.fullName, repo))
+  expect(await eligible()).toBe(false)
+  await expect(ownerAction(db, repo, row.id, 'apply')).rejects.toThrow('evals:check')
+  await db.update(repository).set({ harness: null }).where(eq(repository.fullName, repo))
   const other = await propose(db, repo, proposal)
   await expect(ownerAction(db, repo, other.id, 'apply')).rejects.toThrow('evals:check')
   expect((await loadRepoConfig(db, repo)).overlay).toBeUndefined()
   await ownerAction(db, repo, row.id, 'apply')
+  await expect(
+    recordCandidatePass(db, candidate, fingerprint, new Set(['builder'])),
+  ).rejects.toThrow('proposal')
   expect((await loadRepoConfig(db, repo)).overlay?.instructions).toEqual(
     proposal.change.instructions,
   )

@@ -6,6 +6,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
   ingress,
+  question,
   task,
   agentRun,
   overlayAdjustment,
@@ -164,4 +165,54 @@ it('counts each released task once, separates people from agents and excludes wo
   const row = await propose(db, name, proposal)
   await db.update(task).set({ stage: 'failed' }).where(eq(task.id, pending))
   expect((await sample(db, name, row.appliedAt!)).tasks).toEqual([])
+})
+
+it('counts coordinator recovery as autonomous, ignores withdrawn work and detects CI handoffs', async () => {
+  const db = getDb()
+  const taskId = await seedTask(name)
+  await db
+    .insert(delivery)
+    .values({ taskId, kind: 'release', actor: 'factory', sha: 'ab', tag: 'v1', url: 'test' })
+  await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+  await db.insert(stageEvent).values([
+    { taskId, stage: 'handoff', detail: { cause: 'ci_red', reason: 'CI failed' } },
+    { taskId, stage: 'intake', detail: { automatic: true, decision: 'retry' } },
+  ])
+  expect(await sample(db, name)).toMatchObject({ autonomous: 1, red: 1, sentBack: 0 })
+  const [change] = await db.insert(decision).values({ taskId, kind: 'request_changes' }).returning()
+  await db.insert(decision).values({ taskId, kind: 'withdrawn' })
+  await db
+    .insert(stageEvent)
+    .values({
+      taskId,
+      stage: 'intake',
+      detail: { decision: 'request_changes', decisionId: change.id, withdrawn: true },
+    })
+  expect(await sample(db, name)).toMatchObject({ sentBack: 0, autonomous: 1 })
+  await db
+    .insert(stageEvent)
+    .values({ taskId, stage: 'intake', detail: { decision: 'request_changes', automatic: true } })
+  expect(await sample(db, name)).toMatchObject({ sentBack: 1, autonomous: 1 })
+  await db
+    .insert(question)
+    .values({ taskId, body: '?', commentId: '1', costUsd: 0, answeredBy: 'agent[bot]' })
+  expect((await sample(db, name)).autonomous).toBe(1)
+  await db.update(question).set({ answeredBy: 'owner' }).where(eq(question.taskId, taskId))
+  expect((await sample(db, name)).autonomous).toBe(0)
+})
+it('settles a regression around a newer owner edit and frees the next adjustment', async () => {
+  const db = getDb()
+  await finished(name, 1)
+  await propose(db, name, { ...proposal, change: { ...proposal.change, runLimitMinutes: 80 } })
+  await db.update(repository).set({ runLimitMinutes: 90 }).where(eq(repository.fullName, name))
+  for (let i = 0; i < WINDOW; i++) await finished(name, 3)
+  await measureAdjustments(db)
+  const [row] = await db.select().from(overlayAdjustment)
+  expect(row.state).toBe('undone')
+  expect(row.decision).toMatch(/cost.*runLimitMinutes/)
+  expect(await loadRepoConfig(db, name)).toMatchObject({
+    overlay: undefined,
+    runLimitMs: 90 * 60000,
+  })
+  expect((await propose(db, name, proposal)).state).toBe('applied')
 })

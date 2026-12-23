@@ -2134,3 +2134,71 @@ it('uses the candidate instructions on fixture cases without changing the ordina
   expect(builder.prompts[1]).toContain('Use project fixtures')
   expect(reviewer.prompts[0]).not.toContain('Use project fixtures')
 })
+
+it('stops before review at a fractional task cap', async () => {
+  const builder = agent('builder', [{ ...planned()[0], costUsd: 0.7 }, built('done', 0.1)])
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const result = await runCase(
+    {
+      ...deps(sandbox(), builder, reviewer),
+      overlay: { instructions: {}, skills: [], extraChecks: [], costLimitUsd: 0.8 },
+    },
+    evalCase,
+  )
+  expect(reviewer.prompts).toHaveLength(0)
+  expect(result.costUsd).toBe(0.8)
+})
+
+it('measures actual candidate roles, commands and limits on the fixture', async () => {
+  const builder = agent('builder', planned(built()))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const provider = sandbox()
+  const exercised = new Set<string>()
+  const candidate = {
+    checks: null,
+    fixes: ['npm run fix'],
+    runLimitMinutes: 150,
+    extraChecks: [{ name: 'extra', command: 'npm run extra' }],
+    instructions: { builder: 'Test this', security: 'Security', lens: 'Lens', merger: 'Merge' },
+    skills: [],
+    costLimitUsd: 3,
+  }
+  await runCase({ ...deps(provider, builder, reviewer), candidate, exercised }, evalCase)
+  expect(builder.prompts[1]).toContain('Test this')
+  expect(provider.specs[0].timeoutMs).toBe(150 * 60000)
+  expect(provider.backend.commands.some((c) => c.includes('npm run fix'))).toBe(true)
+  expect(provider.backend.commands.some((c) => c.includes('npm run extra'))).toBe(true)
+  expect([...exercised].sort()).toEqual([
+    'builder',
+    'costLimitUsd',
+    'extraChecks',
+    'fixes',
+    'planner',
+    'reviewer',
+    'runLimitMinutes',
+  ])
+})
+
+it('uses the factory default when the candidate inherits its time limit', async () => {
+  const MIN = 60_000
+  const provider = sandbox()
+  const builder = agent('builder', planned(built()))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  await runCase(
+    {
+      ...deps(provider, builder, reviewer),
+      timeouts: { sandboxMs: 150 * MIN, agentMs: 45 * MIN },
+      candidate: {
+        checks: null,
+        fixes: [],
+        runLimitMinutes: null,
+        extraChecks: [],
+        instructions: {},
+        skills: [],
+        costLimitUsd: null,
+      },
+    },
+    evalCase,
+  )
+  expect(provider.specs[0].timeoutMs).toBe(90 * MIN)
+})

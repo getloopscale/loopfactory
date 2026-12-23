@@ -1,9 +1,12 @@
+import { DEFAULT_CHECKS } from '../factory/evidence'
+import { projectChecks } from '../factory/repo-config'
+import { withRecipe, type Recipe } from '../factory/recipe'
 import { isDeepStrictEqual as same } from 'node:util'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { EMPTY_EXTRAS, type Overlay, type OverlayDetail, type Proposal } from '../../shared/overlay'
 import type { Database } from '../db'
 import { overlayAdjustment as changes, repository } from '../db/schema'
-import { candidateKey } from '../evals/overlay'
+import { eligible } from '../evals/overlay'
 import { provenAfter } from '../factory/prove-checks'
 import { ActionRefused } from '../panel/actions'
 import { compare, sample } from './measure'
@@ -52,7 +55,7 @@ async function apply(db: Database, project: Project, row: Row, automatic: boolea
     throw new ActionRefused('The overlay changed. Propose the adjustment again.')
   if (
     needsEvaluation(project.fullName, row.proposal.change) &&
-    (automatic || row.evaluation !== candidateKey(row))
+    (automatic || !(await eligible(db, project, row)))
   )
     throw new ActionRefused('The owner must run pnpm evals:check for this proposal first')
   const baseline = await sample(db, project.fullName)
@@ -94,12 +97,16 @@ export function propose(db: Database, name: string, proposal: Proposal) {
   })
 }
 
-async function undo(db: Database, project: Project, row: Row, reason: string) {
+async function undo(db: Database, project: Project, row: Row, reason: string, automatic = false) {
   if (row.state !== 'applied' && row.state !== 'kept')
     throw new ActionRefused('This adjustment is not active')
-  const value = reverse(current(project), row.before, row.after)
-  if (typeof value === 'string') throw new ActionRefused(value)
-  await write(db, project, value)
+  const { restored, conflicts } = reverse(current(project), row.before, row.after)
+  if (conflicts.length) {
+    if (!automatic)
+      throw new ActionRefused('Undo later changes to ' + conflicts.join(', ') + ' first')
+    reason += '. Preserved later edits to ' + conflicts.join(', ')
+  }
+  await write(db, project, restored)
   await db
     .update(changes)
     .set({ state: 'undone', decision: reason, endedAt: new Date() })
@@ -155,7 +162,11 @@ export async function manualEdit(
   })
 }
 
-export async function overlayDetail(db: Database, project: Project): Promise<OverlayDetail> {
+export async function overlayDetail(
+  db: Database,
+  project: Project,
+  recipe?: Recipe | null,
+): Promise<OverlayDetail> {
   const rows = await db
     .select()
     .from(changes)
@@ -163,20 +174,37 @@ export async function overlayDetail(db: Database, project: Project): Promise<Ove
     .orderBy(desc(changes.id))
   return {
     current: current(project),
-    history: rows.map((r) => ({
-      ...r.proposal,
-      id: r.id,
-      state: r.state,
-      manual: r.manual,
-      decision: r.decision,
-      baseline: r.baseline,
-      measured: r.measured,
-      createdAt: r.createdAt.toISOString(),
-      appliedAt: r.appliedAt?.toISOString() ?? null,
-      endedAt: r.endedAt?.toISOString() ?? null,
-      needsEval: needsEvaluation(project.fullName, r.proposal.change),
-      evaluated: r.evaluation === candidateKey(r),
-    })),
+    effectiveChecks:
+      recipe === null
+        ? null
+        : projectChecks(
+            withRecipe(
+              {
+                egress: project.egress,
+                checks: project.checks?.length ? project.checks : undefined,
+                integrationChecks: project.integrationChecks,
+                overlay: project.overlay ?? undefined,
+              },
+              recipe,
+            ),
+            DEFAULT_CHECKS,
+          ),
+    history: await Promise.all(
+      rows.map(async (r) => ({
+        ...r.proposal,
+        id: r.id,
+        state: r.state,
+        manual: r.manual,
+        decision: r.decision,
+        baseline: r.baseline,
+        measured: r.measured,
+        createdAt: r.createdAt.toISOString(),
+        appliedAt: r.appliedAt?.toISOString() ?? null,
+        endedAt: r.endedAt?.toISOString() ?? null,
+        needsEval: needsEvaluation(project.fullName, r.proposal.change),
+        evaluated: await eligible(db, project, r),
+      })),
+    ),
   }
 }
 
@@ -198,15 +226,7 @@ export async function measureAdjustments(db: Database) {
       const verdict = compare(row.baseline, measured)
       await tx.update(changes).set({ measured }).where(eq(changes.id, row.id))
       if (!verdict) return
-      if (verdict.state === 'undone') {
-        const conflict = reverse(current(project), row.before, row.after)
-        if (typeof conflict !== 'string') return undo(tx, project, row, verdict.reason)
-        await tx
-          .update(changes)
-          .set({ decision: verdict.reason + '. ' + conflict })
-          .where(eq(changes.id, row.id))
-        return
-      }
+      if (verdict.state === 'undone') return undo(tx, project, row, verdict.reason, true)
       await tx
         .update(changes)
         .set({ state: 'kept', decision: verdict.reason, endedAt: new Date() })

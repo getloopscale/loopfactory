@@ -19,3 +19,16 @@ it('compares rates and known cost per task only after a complete window', () => 
   expect(compare(before, after)?.reason).toMatch(/autonomous.*send-backs.*red checks.*cost/)
   expect(compare(before, summarize(rows))?.state).toBe('kept')
 })
+
+it('does not undo an equal mean cost because of floating point summation', () => {
+  const first = summarize([
+    { ...good, cost: 0.7 },
+    { ...good, cost: 0.1 },
+  ])
+  const after = summarize(
+    Array.from({ length: WINDOW }, (_, id) => ({ ...good, id, cost: id % 2 ? 0.2 : 0.6 })),
+  )
+  expect(first.costUsd).toBe(0.4)
+  expect(after.costUsd).toBe(0.4)
+  expect(compare(first, after)?.state).toBe('kept')
+})

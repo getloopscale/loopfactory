@@ -1,3 +1,5 @@
+import { githubAppFromEnv } from '../factory/deps'
+import { readRecipe, type Recipe } from '../factory/recipe'
 import { overlayDetail } from '../overlay/store'
 import { and, desc, eq, gte, inArray, isNull, notLike, or, sql } from 'drizzle-orm'
 
@@ -33,10 +35,16 @@ export async function repositoryDetail(
   db: Database,
   fullName: string,
   now = new Date(),
+  recipeFor: (name: string) => Promise<Recipe | undefined> = async (name) => {
+    const { token } = await githubAppFromEnv(process.env).installationToken(name)
+    return readRecipe(name, token)
+  },
 ): Promise<RepositoryDetail | null> {
   const [repo] = await db.select().from(repository).where(eq(repository.fullName, fullName))
   if (!repo?.enabled) return null
 
+  // Only inherited checks need a remote read. A failed read cannot establish defaults.
+  const recipe = repo.checks?.length ? undefined : await recipeFor(repo.fullName).catch(() => null)
   const days = lastDays(now)
   const since = new Date(`${days[0]}T00:00:00.000Z`)
   const mine = eq(task.repository, fullName)
@@ -146,7 +154,7 @@ export async function repositoryDetail(
 
   return {
     repository: fullName,
-    overlay: await overlayDetail(db, repo),
+    overlay: await overlayDetail(db, repo, recipe),
     tasks: stages.map((s) => ({ stage: s.stage, count: s.count })),
     passes: passes.map((p) => ({
       ...p,

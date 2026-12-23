@@ -125,3 +125,23 @@ it('separates proposal-specific receipts from ordinary checks and other candidat
     ]).size,
   ).toBe(3)
 })
+
+it('invalidates overlay evaluations when skills, command composition or limit enforcement change', () => {
+  const root = tree()
+  mkdirSync(join(root, 'src/server/factory'), { recursive: true })
+  mkdirSync(join(root, 'src/shared'), { recursive: true })
+  for (const path of [
+    'server/factory/agent-plugin.ts',
+    'server/factory/repo-config.ts',
+    'server/factory/run-limit.ts',
+    'server/factory/run.ts',
+    'server/factory/agent-time.ts',
+    'server/factory/test-proof.ts',
+    'server/factory/fixes.ts',
+    'shared/overlay.ts',
+  ]) {
+    const before = base(root)
+    writeFileSync(join(root, 'src', path), 'changed')
+    expect(base(root), path).not.toBe(before)
+  }
+})

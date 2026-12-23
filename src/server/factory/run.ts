@@ -1,4 +1,4 @@
-import { projectChecks } from './recipe'
+import { addUsd, micros } from '../../shared/overlay'
 import { forRole } from '../overlay/prompt'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
@@ -182,7 +182,7 @@ import {
   NoTimeForAgent,
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
-import { labelsWithRepoChoice } from './repo-config'
+import { labelsWithRepoChoice, projectChecks } from './repo-config'
 import type { HandoffCause, Parked, RunResult, RunTaskDeps } from './run-types'
 import {
   createIsolatedSandbox,
@@ -895,7 +895,8 @@ export class Run {
     const cap = this.c.repo.overlay?.costLimitUsd
     if (
       cap != null &&
-      (this.c.priorSpend ?? 0) + this.cost - (this.c.resuming?.costUsd ?? 0) >= cap
+      micros(this.c.priorSpend ?? 0) + micros(this.cost) - micros(this.c.resuming?.costUsd ?? 0) >=
+        micros(cap)
     )
       throw new StageFailure('The task reached its cost limit of $' + cap)
     this.transcript ??= await Transcript.open(db, taskId)
@@ -932,7 +933,7 @@ export class Run {
     }
     await endLive(taskId)
     await this.transcript.flush()
-    this.cost += result.costUsd ?? 0
+    this.cost = addUsd(this.cost, result.costUsd ?? 0)
     await db.update(task).set({ costUsd: this.cost }).where(eq(task.id, taskId))
     await recordPass(db, {
       taskId,

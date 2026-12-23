@@ -211,3 +211,36 @@ it('returns only the repository overlay and its history', async () => {
   })
   expect((await repositoryDetail(getDb(), 'paulo/other', now))?.overlay.history).toEqual([])
 })
+
+it('resolves overlay defaults, inherited recipe commands, collisions and unavailable reads', async () => {
+  await seedBoth()
+  const db = getDb()
+  const name = 'paulo/app'
+  const detail = async (read: () => Promise<import('../factory/recipe').Recipe | undefined>) =>
+    (await repositoryDetail(db, name, now, read))!.overlay
+  expect((await detail(async () => undefined)).effectiveChecks).toEqual([
+    { name: 'test', command: 'npm test' },
+  ])
+  await propose(db, name, {
+    proposer: 'person',
+    mode: 'auto',
+    reason: 'lint',
+    evidence: { tasks: [], findings: [] },
+    change: { extraChecks: [{ name: 'lint', command: 'npm run lint' }] },
+  })
+  const checks = [{ name: 'lint', command: 'make lint' }]
+  expect(
+    (await detail(async () => ({ install: 'make install', checks, egress: [] }))).effectiveChecks,
+  ).toEqual([
+    { name: 'install', command: 'make install' },
+    ...checks,
+    { name: 'extra-lint', command: 'npm run lint' },
+  ])
+  expect(
+    (
+      await detail(async () => {
+        throw new Error('offline')
+      })
+    ).effectiveChecks,
+  ).toBeNull()
+})

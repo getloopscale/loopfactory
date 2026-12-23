@@ -949,7 +949,7 @@ export const en = {
   overlay: {
     title: 'Project overlay',
     checks: 'Checks',
-    inherited: 'Recipe or factory defaults',
+    inherited: 'Recipe unavailable. Only supplemental checks are shown.',
     fixes: 'Fixes',
     skills: 'Skills',
     instructions: 'Extra instructions',

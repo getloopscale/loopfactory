@@ -65,13 +65,13 @@ export function Overlay({
       setBusy(false)
     }
   }
-  const checks = [...(o.checks ?? []), ...o.extraChecks]
+  const checks = data.effectiveChecks ?? o.extraChecks
   return (
     <Surface title={c.title} padded>
       <div className="space-y-3 break-words text-sm">
         <div>
           <strong>{c.checks}</strong>
-          {!o.checks?.length ? <p>{c.inherited}</p> : null}
+          {data.effectiveChecks === null ? <p>{c.inherited}</p> : null}
           {checks.map((check) => (
             <p key={check.name}>
               {check.name} · <code>{check.command}</code>

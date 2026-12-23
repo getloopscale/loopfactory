@@ -3206,6 +3206,59 @@ describe('runTask planning before it builds', () => {
     outOfScope: ['the CLI flag'],
   }
 
+  it.each(['fresh', 'retry', 'resume'])(
+    'enforces fractional charges at the cap on %s',
+    async (kind) => {
+      const db = getDb()
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const reviewer = approving()
+      const builder = askingBuilder()
+      const ask = builder.run
+      builder.run = async (backend, input) => ({ ...(await ask(backend, input)), costUsd: 0.7 })
+      if (kind === 'resume') {
+        await runTask(deps(sandbox, { harness: builder }), id)
+        replies(owner())
+        await poll(sandbox)
+        const resume = builder.resume!
+        builder.resume = async (...args) => ({ ...(await resume(...args)), costUsd: 0.1 })
+      }
+      if (kind === 'retry')
+        await db
+          .insert(agentRun)
+          .values({
+            taskId: id,
+            role: 'builder',
+            harness: 'fake',
+            attempt: 1,
+            costUsd: 0.7,
+            durationMs: 1,
+            ok: true,
+          })
+      await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+      await propose(db, 'paulo/app', {
+        proposer: 'person',
+        mode: 'auto',
+        reason: 'cap',
+        evidence: { tasks: [], findings: [] },
+        change: { costLimitUsd: 0.8 },
+      })
+      const harness =
+        kind === 'fresh' ? planningBuilder([JSON.stringify(plan)]) : resumableBuilder()
+      const build = harness.run
+      harness.run = async (...args) => ({
+        ...(await build(...args)),
+        costUsd: kind === 'fresh' ? 0.7 : 0.1,
+      })
+      const result =
+        kind === 'resume'
+          ? await resumeTask(deps(sandbox, { harness: builder, reviewer }), id)
+          : await runOnly(deps(sandbox, { harness, reviewer, planFirst: kind === 'fresh' }), id)
+      expect(reviewer.prompts).toHaveLength(0)
+      expect(result).toMatchObject({ status: 'failed', stage: 'review' })
+    },
+  )
+
   /**
    * A builder that answers the planning turn from a script and leaves work on every later turn. `edits`
    * says whether the planning turn left files changed, as an agent that ignores the rule would.

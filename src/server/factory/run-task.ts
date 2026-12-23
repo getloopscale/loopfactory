@@ -1,4 +1,5 @@
-import { and, asc, eq, isNotNull, isNull, sum } from 'drizzle-orm'
+import { addUsd } from '../../shared/overlay'
+import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm'
 
 import { agentRun, question as questionTable, task } from '../db/schema'
 import { fetchIssue as defaultFetchIssue, type Issue } from '../github/issues'
@@ -140,17 +141,14 @@ async function execute(
     })
     const { token, issue, saved } = read
     const timeouts = resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, saved.runLimitMs)
-    const priorSpend =
+    const charges =
       saved.overlay?.costLimitUsd == null
-        ? 0
-        : Number(
-            (
-              await db
-                .select({ total: sum(agentRun.costUsd) })
-                .from(agentRun)
-                .where(eq(agentRun.taskId, taskId))
-            )[0].total ?? 0,
-          )
+        ? []
+        : await db
+            .select({ cost: agentRun.costUsd })
+            .from(agentRun)
+            .where(eq(agentRun.taskId, taskId))
+    const priorSpend = charges.reduce((spent, row) => addUsd(spent, row.cost ?? 0), 0)
     const run = await Run.open({
       priorSpend,
       deps: { ...deps, timeouts },

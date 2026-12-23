@@ -1249,7 +1249,7 @@ export const ptBR: Copy = {
   overlay: {
     title: 'Ajustes do projeto',
     checks: 'Verificações',
-    inherited: 'Receita ou padrões da fábrica',
+    inherited: 'Receita indisponível. Apenas verificações adicionais são exibidas.',
     fixes: 'Correções',
     skills: 'Habilidades',
     instructions: 'Instruções extras',

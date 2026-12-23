@@ -23,9 +23,11 @@ it('preserves the default check and refuses replacements, removals, gate edits a
 it('undo preserves other roles and refuses to overwrite a later edit', () => {
   const after = { ...base, instructions: { builder: 'one' } }
   expect(
-    reverse({ ...after, instructions: { builder: 'one', planner: 'two' } }, base, after),
+    reverse({ ...after, instructions: { builder: 'one', planner: 'two' } }, base, after).restored,
   ).toEqual({ ...base, instructions: { planner: 'two' } })
-  expect(reverse({ ...after, instructions: { builder: 'two' } }, base, after)).toMatch(/later/)
+  expect(reverse({ ...after, instructions: { builder: 'two' } }, base, after).conflicts).toEqual([
+    'builder',
+  ])
 })
 it('treats factory aliases as agent configuration', () => {
   expect(needsEvaluation('PauloHenriqueVN/AIFACTORY', { instructions: { builder: 'x' } })).toBe(
