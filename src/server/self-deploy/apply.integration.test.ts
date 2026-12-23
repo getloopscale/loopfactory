@@ -695,8 +695,12 @@ describe('selfDeployPass (#1188)', () => {
       const newer = 'd'.repeat(40)
       published.push({ tag: 'v0.32.0', sha: newer })
       history[newer + '>' + SERVED] = true
+      // No ancestry read is needed for a terminal deploy or for the next pass's gate.
+      const compared = vi.fn(async () => {})
+      duringRead = compared
       const d = deps()
       expect(await pass('auto', d)).toEqual({ action: 'none', reason: 'pending' })
+      expect(compared).not.toHaveBeenCalled()
       expect(d.launch).not.toHaveBeenCalled()
       expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: newer })
       expect(d.gate).toHaveBeenCalledTimes(2)

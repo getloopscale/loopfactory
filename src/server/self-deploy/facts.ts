@@ -120,6 +120,7 @@ export async function deployFacts(
   source: DeploySource,
   repository: string,
   env: { mode: SelfDeployMode; served: string | null },
+  phase: 'before_gate' | 'after_gate' = 'before_gate',
 ): Promise<DeployFacts> {
   const [last] = await db
     .select({ id: selfDeployAttempt.id })
@@ -195,9 +196,12 @@ export async function deployFacts(
     }
     let chosen = false
     for (const candidate of deployable(facts)) if ((chosen = await ask(candidate, served))) break
-    // A failed comparison stops the pass before staging. A negative comparison still permits a gate.
-    const pending = chosen && env.mode === 'auto' ? undefined : nextGate(facts)
-    if (pending && pending.commit !== served) await ask(pending, served)
+    // Check ancestry before staging only for a possible deploy. A terminal attempt still
+    // needs its first gate, and after a gate the next pending tag belongs to a later pass.
+    if (phase === 'before_gate' && (!chosen || env.mode !== 'auto')) {
+      const pending = nextGate(facts)
+      if (pending && !pending.attempted && pending.commit !== served) await ask(pending, served)
+    }
     return facts
   } catch (error) {
     if (error instanceof Unread) return { ...facts, releases: [], unread: error.message }

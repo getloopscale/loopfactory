@@ -228,7 +228,7 @@ export async function selfDeployPass(
       const checked = await check(db, env, deps.gate, now, facts, gate)
       if (!checked) return { action: 'none', reason: 'gating' }
       if (checked !== true) return checked
-      facts = await deployFacts(db, source, repository, env)
+      facts = await deployFacts(db, source, repository, env, 'after_gate')
       decision = decideDeploy(facts)
     }
   }
