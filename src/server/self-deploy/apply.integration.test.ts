@@ -531,6 +531,106 @@ describe('selfDeployPass (#1188)', () => {
     },
   )
 
+  it('rechecks exclusions even when the activation scan initially found only historical releases', async () => {
+    published = Array.from({ length: 13 }, (_, i) => ({
+      tag: 'v' + i,
+      at: new Date(+NOW + i * 1000).toISOString(),
+      sha: i === 12 ? SERVED : OLDER,
+    }))
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const d = deps()
+    const offline = async () => {
+      throw new Error('offline')
+    }
+    const run = () =>
+      selfDeployPass(
+        getDb(),
+        { ...source, tagSnapshot: offline, githubTags: offline },
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      )
+    await run()
+    published[1].sha = TARGET
+    for (let i = 0; i < 5 && !d.launch.mock.calls.length; i++) await run()
+    expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag: 'v1' }))
+    expect((await rows())[0].publicationBaseline).toEqual(new Date(published[1].at))
+  })
+
+  it('rechecks an excluded alias between the first gate and the next publication', async () => {
+    published.push({ tag: 'alias', sha: SERVED, at: NOW.toISOString() })
+    const d = deps()
+    await pass('trial', d)
+    published[1].sha = OLDER
+    history[OLDER + '>' + SERVED] = true
+    published.push({ tag: 'later', sha: TARGET, at: new Date(+NOW + 1000).toISOString() })
+    await pass('trial', d)
+    expect(vi.mocked(d.gate!).mock.calls.map(([release]) => release.tag)).toEqual([
+      'v0.31.0',
+      'alias',
+    ])
+  })
+
+  it('does not retire a tag just because an earlier pass recorded it as current', async () => {
+    published[0].sha = SERVED
+    const d = deps()
+    await pass('auto', d)
+    expect(await rows()).toMatchObject([{ outcome: 'current' }])
+    published[0].sha = TARGET
+    published.push({ tag: 'later', sha: OLDER, at: NOW.toISOString() })
+    history[OLDER + '>' + SERVED] = true
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(d.gate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ commit: TARGET }),
+      expect.any(Function),
+    )
+  })
+
+  it.each(['served', 'ancestor', 'offline', 'paged', 'missing first'])(
+    'revalidates the first exclusion before advancing the activation baseline (%s)',
+    async (kind) => {
+      published = Array.from({ length: 13 }, (_, i) => ({
+        tag: 'v' + i,
+        at: new Date(+NOW + i * 1000).toISOString(),
+        sha: i === 0 ? OLDER : TARGET,
+      }))
+      published[1].sha = kind === 'ancestor' ? OLDER : SERVED
+      history[OLDER + '>' + SERVED] = false
+      history[SERVED + '>' + OLDER] = true
+      const changed: DeploySource = {
+        ...source,
+        commitOf: async (repo, tag) => {
+          if (kind === 'missing first' && tag === 'v0') throw new MissingCommit()
+          return source.commitOf(repo, tag)
+        },
+        releases: async (repo, page) => {
+          const all = await source.releases(repo, page)
+          if (kind !== 'paged' || !Array.isArray(all)) return all
+          return { releases: all.slice((page - 1) * 12, page * 12), more: page === 1 }
+        },
+        tagSnapshot: async () => {
+          if (kind === 'offline' || kind === 'missing first') throw new Error('offline')
+          return new Map(published.map((r) => [r.tag, r.sha]))
+        },
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      await run()
+      expect(d.gate).not.toHaveBeenCalled()
+      published[1].sha = TARGET
+      expect(await run()).toMatchObject({ action: 'deploy', tag: 'v1' })
+      expect(d.gate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tag: 'v1' }),
+        expect.any(Function),
+      )
+      expect((await rows())[0].publicationBaseline).toEqual(
+        new Date(published[kind === 'missing first' ? 0 : 1].at),
+      )
+    },
+  )
+
   async function backlog(count: number, passed: boolean) {
     const entries = Array.from({ length: count }, (_, i) => ({
       tag: 'prior' + i,
@@ -905,6 +1005,119 @@ describe('selfDeployPass (#1188)', () => {
       )
     },
   )
+  it.each(['served', 'missing', 'comparison', 'moved'])(
+    'bounds every pass and reaches a winner with both listings offline (%s)',
+    async (kind) => {
+      const passed = kind === 'comparison' || kind === 'moved'
+      await backlog(41, passed)
+      if (passed) published.pop()
+      const winner = passed ? published[0] : published.at(-1)!
+      const offline = async () => {
+        throw new Error('offline')
+      }
+      const lookup = vi.fn(async (repo: string, tag: string) => {
+        if (tag === winner.tag || kind === 'comparison') return source.commitOf(repo, tag)
+        if (kind === 'missing') throw new MissingCommit()
+        return kind === 'moved' ? OLDER : SERVED
+      })
+      const compare = vi.fn(async (_: string, sha: string) => {
+        if (sha === winner.sha) return true
+        throw new Error('comparison unavailable')
+      })
+      const d = deps()
+      for (let i = 0; i < 24 && !d.launch.mock.calls.length; i++) {
+        lookup.mockClear()
+        compare.mockClear()
+        await selfDeployPass(
+          getDb(),
+          {
+            ...source,
+            tagSnapshot: offline,
+            githubTags: offline,
+            commitOf: lookup,
+            contains: compare,
+          },
+          REPO,
+          { mode: 'auto', served: SERVED, stateDir: STATE },
+          d,
+        )
+        expect(lookup.mock.calls.length).toBeLessThanOrEqual(17)
+        expect(lookup.mock.calls.length + compare.mock.calls.length).toBeLessThan(30)
+      }
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag: winner.tag }))
+    },
+  )
+
+  it.each([true, false])(
+    'advances under repeated individual read limits with both listings offline (passed %s)',
+    async (passed) => {
+      await backlog(25, passed)
+      if (passed) published.pop()
+      const winner = passed ? published[0] : published.at(-1)!
+      const d = deps()
+      const offline = async () => {
+        throw new Error('offline')
+      }
+      const limit = new RateLimited(403, 'core', NOW, 'limit')
+      let reads = 0
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: offline,
+        githubTags: offline,
+        contains: async () => true,
+        commitOf: async (repo, tag) => {
+          if (++reads > 4) throw limit
+          if (tag !== winner.tag) throw new MissingCommit()
+          return source.commitOf(repo, tag)
+        },
+      }
+      for (let i = 0; i < 36 && !d.launch.mock.calls.length; i++) {
+        reads = 0
+        try {
+          await selfDeployPass(
+            getDb(),
+            changed,
+            REPO,
+            { mode: 'auto', served: SERVED, stateDir: STATE },
+            d,
+          )
+        } catch (error) {
+          expect(error).toBe(limit)
+        }
+      }
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag: winner.tag }))
+    },
+  )
+
+  it('refreshes a previously inspected ref when the recovered listing narrows the contenders', async () => {
+    await backlog(19, false)
+    let restored = false
+    const d = deps()
+    const changed: DeploySource = {
+      ...source,
+      tagSnapshot: async () => {
+        if (!restored) throw new Error('offline')
+        return new Map([published[0], published[7], published.at(-1)!].map((r) => [r.tag, r.sha]))
+      },
+      commitOf: async (repo, tag) => {
+        if (!tag.startsWith('prior') || (restored && tag === 'prior7'))
+          return source.commitOf(repo, tag)
+        throw new MissingCommit()
+      },
+      contains: async () => true,
+    }
+    const run = () =>
+      selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+    await run()
+    await run()
+    restored = true
+    await run()
+    expect(d.gate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tag: 'prior7' }),
+      expect.any(Function),
+    )
+  })
+
   it('bounds individual lookups when a snapshot disagrees with missing refs', async () => {
     await backlog(41, false)
     const d = deps()
