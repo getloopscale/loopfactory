@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import type { ScoredRole, ScorerKey } from './scorers'
+import { judgesTask, scorerOf, type ScoredRole, type Scorer, type ScorerKey } from './scorers'
 
 /** Pure: which passes are judged and which failures are due a proposal. It reads nothing. */
 
@@ -60,7 +60,14 @@ export type GroupFacts = {
 }
 
 export type GroupDecision =
-  | { action: 'propose'; scorer: ScorerKey; role: ScoredRole; verdictIds: number[] }
+  | {
+      action: 'propose'
+      scorer: ScorerKey
+      role: ScoredRole
+      verdictIds: number[]
+      /** The mode the proposal is recorded in: `trial` for a scorer not yet calibrated, whatever the pass's. */
+      mode: 'trial' | 'auto'
+    }
   | { action: 'wait'; scorer: ScorerKey; role: ScoredRole; reason: WaitReason }
 
 export type WaitReason = 'too_few' | 'issue_open' | 'issue_unread' | 'trial_recorded'
@@ -75,14 +82,19 @@ function enough(failures: readonly OpenFailure[], now: Date): boolean {
   return now.getTime() - oldest >= FAILURES_AGE_MS
 }
 
+/** The mode a scorer's proposals are recorded in: a scorer not calibrated yet (#1235) never files one. */
+export const proposalMode = (scorer: ScorerKey, mode: 'trial' | 'auto'): 'trial' | 'auto' =>
+  scorerOf(scorer)?.calibrated === false ? 'trial' : mode
+
 /**
  * One decision for each scorer and role that has open failures. A group whose last issue is still open, or
- * could not be read, waits: a second proposal for it would ask for the same change twice.
+ * could not be read, waits: a second proposal for it would ask for the same change twice. A scorer that is not
+ * calibrated is decided as in `trial`.
  */
 export function decideGroups(
   failures: readonly OpenFailure[],
   facts: readonly GroupFacts[],
-  mode: 'trial' | 'auto',
+  passMode: 'trial' | 'auto',
   now: Date,
 ): GroupDecision[] {
   const groups = new Map<string, OpenFailure[]>()
@@ -92,6 +104,7 @@ export function decideGroups(
   }
   return [...groups.values()].map((group): GroupDecision => {
     const { scorer, role } = group[0]!
+    const mode = proposalMode(scorer, passMode)
     const wait = (reason: WaitReason): GroupDecision => ({ action: 'wait', scorer, role, reason })
     if (!enough(group, now)) return wait('too_few')
     const fact = facts.find((f) => f.scorer === scorer && f.role === role)
@@ -108,7 +121,7 @@ export function decideGroups(
       .map((f) => f.id)
       .sort((a, b) => a - b)
       .slice(0, PROPOSAL_MAX)
-    return { action: 'propose', scorer, role, verdictIds }
+    return { action: 'propose', scorer, role, verdictIds, mode }
   })
 }
 
@@ -116,24 +129,44 @@ export function decideGroups(
 export const proposalSignature = (scorer: ScorerKey, role: ScoredRole, verdictIds: number[]) =>
   `self-improve:${scorer}:${role}:${Math.min(...verdictIds)}`
 
-/** A finished pass a scorer may judge. */
-export type JudgeablePass = { runId: number; role: ScoredRole }
+/**
+ * A finished pass a scorer may judge. `finishedTask` marks the first builder pass of a task that finished in the
+ * period and settled: the one pass a scorer of a whole task (#1236) records its verdict on, so a task gets one
+ * verdict. `taskOnly` marks such a pass that ran before the period: only a scorer of a task takes it.
+ */
+export type JudgeablePass = {
+  runId: number
+  role: ScoredRole
+  finishedTask?: boolean
+  taskOnly?: boolean
+}
 export type Pair = { runId: number; role: ScoredRole; scorer: ScorerKey }
+
+type Selecting = Pick<Scorer, 'key' | 'roles' | 'subject'>
+
+/**
+ * Whether a scorer may judge a pass at all: its role, and for a scorer of a task, the task's own pass; a scorer of
+ * a pass never takes one that ran before the period.
+ */
+const takes = (scorer: Selecting, pass: JudgeablePass) =>
+  scorer.roles.includes(pass.role) &&
+  (judgesTask(scorer) ? pass.finishedTask === true : pass.taskOnly !== true)
 
 /**
  * The pairs of pass and scorer left to judge: every scorer of the pass's role that samples it and has no verdict
- * on it yet, in the order the passes came in.
+ * on it yet, in the order the passes came in. A scorer of a task takes only the pass that stands for a finished
+ * task, so the sample, the backfill and the funnel count tasks for it.
  */
 export function pairsToJudge(
   passes: readonly JudgeablePass[],
-  scorers: readonly { key: ScorerKey; roles: readonly ScoredRole[] }[],
+  scorers: readonly Selecting[],
   judged: ReadonlySet<string>,
   rate: (scorer: ScorerKey) => number,
 ): Pair[] {
   const pairs: Pair[] = []
   for (const pass of passes) {
     for (const scorer of scorers) {
-      if (!scorer.roles.includes(pass.role)) continue
+      if (!takes(scorer, pass)) continue
       if (!sampled(pass.runId, scorer.key, rate(scorer.key))) continue
       if (judged.has(pairKey(pass.runId, scorer.key))) continue
       pairs.push({ runId: pass.runId, role: pass.role, scorer: scorer.key })
@@ -161,10 +194,10 @@ export type BackfillPreview = {
 export function backfillPreview(
   passes: readonly JudgeablePass[],
   judged: ReadonlySet<string>,
-  scorer: { key: ScorerKey; roles: readonly ScoredRole[] },
+  scorer: Selecting,
   sample: number,
 ): BackfillPreview {
-  const own = passes.filter((pass) => scorer.roles.includes(pass.role))
+  const own = passes.filter((pass) => takes(scorer, pass))
   const already = own.filter((pass) => judged.has(pairKey(pass.runId, scorer.key))).length
   const adds = pairsToJudge(own, [scorer], judged, () => sample).length
   return { already, adds, remaining: own.length - already - adds }

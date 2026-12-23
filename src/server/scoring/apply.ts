@@ -10,6 +10,7 @@ import {
   scorerCalibration,
   scorerCalibrationResult,
   scorerVerdict,
+  task,
 } from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import { loadPass } from '../trace/record'
@@ -36,7 +37,7 @@ import {
   type GroupDecision,
   type Pair,
 } from './decide'
-import { judgeMessage, type PassIssue } from './evidence'
+import { judgeMessage, reworkSeen, taskJudgeMessage, type PassIssue } from './evidence'
 import {
   groupFacts,
   judgeable,
@@ -44,12 +45,22 @@ import {
   listedVerdicts,
   openFailures,
   pendingBackfills,
+  FINISHED_STAGES,
   rateOf,
+  taskHistory,
   type IssueState,
 } from './facts'
 import { instructionsFingerprint, type ScorerJudge } from './judge'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
-import { SCORERS, failed, scorerOf, type Scorer, type ScorerKey } from './scorers'
+import {
+  SCORERS,
+  failed,
+  judgesTask,
+  labelOf,
+  scorerOf,
+  type Scorer,
+  type ScorerKey,
+} from './scorers'
 
 /**
  * The only module of the self-improvement with side effects (#1098, #1100): it asks the judges, records every
@@ -108,7 +119,7 @@ const unjudged = (
 })
 
 /**
- * What a scorer's judge answers about one pass, read the way every verdict is: the same evidence, the same
+ * What a scorer's judge answers about a pass or finished task, read the way every verdict is: the same evidence, the same
  * instructions and the same model. Undefined when the pass kept no steps; it throws when the judge or the issue
  * read failed, so the pass is asked about again later.
  */
@@ -117,6 +128,7 @@ async function askJudge(
   scorer: Scorer,
   runId: number,
 ): Promise<{ taskId: number; answer: JudgeAnswer | undefined; cost: number | null } | undefined> {
+  if (judgesTask(scorer)) return judgeTask(deps, scorer, runId)
   const pass = await loadPass(deps.db, runId)
   if (!pass) return undefined
   const issue = scorer.needsIssue
@@ -124,6 +136,49 @@ async function askJudge(
     : undefined
   const { response, cost } = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
   return { taskId: pass.task.id, answer: parseVerdict(scorer, response), cost }
+}
+
+/** The label a scorer of a task records, with no judge, for a task approved in its first round with no rework. */
+const NO_REWORK = 'no_avoidable_rework'
+
+/** Judge the whole task on its first builder pass (#1236), skipping the judge when there was no rework. */
+async function judgeTask(deps: ScoringDeps, scorer: Scorer, runId: number) {
+  const [owner] = await deps.db
+    .select({
+      id: task.id,
+      repository: task.repository,
+      issueNumber: task.issueNumber,
+      stage: task.stage,
+      awaitingCiSha: task.awaitingCiSha,
+    })
+    .from(agentRun)
+    .innerJoin(task, eq(task.id, agentRun.taskId))
+    .where(eq(agentRun.id, runId))
+  if (!owner) return undefined
+  if (!FINISHED_STAGES.includes(owner.stage) || owner.awaitingCiSha !== null) {
+    throw new TaskMoved(owner.id)
+  }
+
+  const history = await taskHistory(deps.db, owner.id)
+  const clean = labelOf(scorer, NO_REWORK)
+  if (!reworkSeen(history) && clean) {
+    return {
+      taskId: owner.id,
+      answer: {
+        label: clean,
+        reason: 'approved in its first review round with no rework: no judge was asked',
+        cause: null,
+      },
+      cost: 0,
+    }
+  }
+  const issue = scorer.needsIssue
+    ? await deps.readIssue(owner.repository, owner.issueNumber)
+    : undefined
+  const { response, cost } = await deps.judge(scorer.key)(
+    taskJudgeMessage({ scorer, task: owner, history, issue }),
+  )
+  return { taskId: owner.id, answer: parseVerdict(scorer, response), cost }
 }
 
 /** One verdict, or undefined when the pass should be asked about again on a later pass. */
@@ -153,6 +208,14 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
     reason: answer.reason,
     cause: answer.cause,
     costUsd: cost,
+  }
+}
+
+/** The task left its finished stage since it was picked: the pair waits until its history settles again. */
+class TaskMoved extends Error {
+  constructor(taskId: number) {
+    super(`task ${taskId} moved since it was picked`)
+    this.name = 'TaskMoved'
   }
 }
 
@@ -212,7 +275,7 @@ async function judgePairs(
       row = await judgeOne(deps, pair)
     } catch (error) {
       result.retry++
-      if (error instanceof IssueUnread) continue
+      if (error instanceof IssueUnread || error instanceof TaskMoved) continue
       spent.thrown++
       console.error(
         JSON.stringify({
@@ -319,7 +382,7 @@ async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringRe
       try {
         asked = await askJudge(deps, run.scorer, entry.runId)
       } catch (error) {
-        if (error instanceof IssueUnread) continue
+        if (error instanceof IssueUnread || error instanceof TaskMoved) continue
         spent.thrown++
         console.error(
           JSON.stringify({
@@ -385,11 +448,11 @@ type ProposalRow = typeof improvementProposal.$inferInsert
 async function proposeOne(
   deps: ScoringDeps,
   decision: Propose,
-  mode: 'trial' | 'auto',
   now: Date,
   /** `auto` was asked, and the scorer's judge is not calibrated. */
   untrusted = false,
 ): Promise<ProposalRow> {
+  const { mode } = decision
   const scorer = scorerOf(decision.scorer)!
   const signature = proposalSignature(decision.scorer, decision.role, decision.verdictIds)
   const rate = await rateOf(deps.db, decision, now)
@@ -454,20 +517,17 @@ async function proposeDue(
     f.judgeModel === current(f.scorer).judgeModel &&
     f.fingerprint === current(f.scorer).fingerprint
   const decisions = [
-    ...decideGroups(failures.filter(trustedFailure), facts, 'auto', now).map((d) => ({
-      d,
-      own: 'auto' as const,
-    })),
+    ...decideGroups(failures.filter(trustedFailure), facts, 'auto', now),
     ...decideGroups(
       failures.filter((f) => !trustedFailure(f)),
       facts,
       'trial',
       now,
-    ).map((d) => ({ d, own: 'trial' as const })),
+    ),
   ]
-  for (const { d: decision, own } of decisions) {
+  for (const decision of decisions) {
     if (decision.action !== 'propose') continue
-    const row = await proposeOne(deps, decision, own, now, mode === 'auto' && own === 'trial')
+    const row = await proposeOne(deps, decision, now, mode === 'auto' && decision.mode === 'trial')
     await deps.db.transaction(async (tx) => {
       const [proposal] = await tx
         .insert(improvementProposal)
@@ -492,8 +552,10 @@ async function calibrated(deps: ScoringDeps): Promise<Set<ScorerKey>> {
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
   return new Set(
-    SCORERS.filter((scorer) =>
-      trusted(calibrationStatus(latest.get(scorer.key), current(scorer.key), max)),
+    SCORERS.filter(
+      (scorer) =>
+        scorer.calibrated !== false &&
+        trusted(calibrationStatus(latest.get(scorer.key), current(scorer.key), max)),
     ).map((scorer) => scorer.key),
   )
 }

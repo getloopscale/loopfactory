@@ -7,7 +7,7 @@
 export const SCORED_ROLES = ['builder', 'reviewer', 'merger'] as const
 export type ScoredRole = (typeof SCORED_ROLES)[number]
 
-export const SCORER_KEYS = ['efficiency', 'task_compliance', 'verbosity'] as const
+export const SCORER_KEYS = ['efficiency', 'task_compliance', 'verbosity', 'rework'] as const
 export type ScorerKey = (typeof SCORER_KEYS)[number]
 
 /**
@@ -24,6 +24,16 @@ export type Scorer = {
   labels: readonly ScorerLabel[]
   /** Whether the judge needs the issue the task was created from. */
   needsIssue: boolean
+  /**
+   * What one verdict judges: one pass (the default), or a whole finished task, read from its review rounds, check
+   * reworks and send-backs and recorded on the task's first builder pass (#1236).
+   */
+  subject?: 'pass' | 'task'
+  /**
+   * False for a scorer whose verdicts are not yet compared with what became of the tasks (#1235): its failures
+   * are grouped and recorded as proposals as `trial` records them, and never filed, whatever the mode.
+   */
+  calibrated?: boolean
 }
 
 /** A judged label under this score failed. */
@@ -61,7 +71,24 @@ export const SCORERS: readonly Scorer[] = [
     labels: graded(['concise', 'minor_verbosity', 'significantly_verbose', 'severely_verbose']),
     needsIssue: false,
   },
+  {
+    key: 'rework',
+    title: 'Rework',
+    roles: ['builder'],
+    labels: graded([
+      'no_avoidable_rework',
+      'minor_avoidable_rework',
+      'significant_avoidable_rework',
+      'severe_avoidable_rework',
+    ]),
+    needsIssue: true,
+    subject: 'task',
+    calibrated: false,
+  },
 ]
+
+/** Whether a scorer judges a whole task rather than one pass. */
+export const judgesTask = (scorer: Pick<Scorer, 'subject'>): boolean => scorer.subject === 'task'
 
 export const scorerOf = (key: string): Scorer | undefined => SCORERS.find((s) => s.key === key)
 

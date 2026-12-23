@@ -82,7 +82,8 @@ export function passFacts(run: PassRun, task: PassTask, events: readonly PassEve
  * A closing tag inside data would end the block it is in, so it is written so that it does not. The judge is
  * told that everything inside a block is data.
  */
-const inert = (text: string) => text.replace(/<\/(pass-facts|issue|transcript)>/gi, '<\\/$1>')
+const inert = (text: string) =>
+  text.replace(/<\/(pass-facts|issue|transcript|task-history)>/gi, '<\\/$1>')
 
 /** The message one judge gets for one pass. */
 export function judgeMessage(input: {
@@ -104,5 +105,137 @@ export function judgeMessage(input: {
     parts.push('', '<issue>', inert(`${issue.title}\n\n${cut(issue.body, ISSUE_MAX)}`), '</issue>')
   }
   parts.push('', '<transcript>', inert(transcriptOf(events)), '</transcript>')
+  return parts.join('\n')
+}
+
+/** What a scorer of a task reads of it (#1236), oldest first in each list. */
+export type TaskHistory = {
+  reviews: {
+    round: number
+    sha: string
+    verdict: 'approve' | 'changes' | 'invalid'
+    summary: string
+    findings: unknown
+    at: Date
+  }[]
+  stages: { stage: string; detail: unknown; at: Date }[]
+  passes: {
+    role: string
+    /** The pass answered a message of the owner, a guided send-back among them. */
+    conversation: boolean
+    attempt: number
+    ok: boolean
+    durationMs: number
+    costUsd: number | null
+    at: Date
+  }[]
+}
+
+const SUMMARY_MAX = 600
+const FINDING_MAX = 500
+const FINDINGS_MAX = 20
+const DETAIL_VALUE_MAX = 300
+const DETAIL_KEYS_MAX = 12
+const HISTORY_MAX = 40_000
+
+/**
+ * Whether a task may show rework. Only a task whose history affirms the opposite is clean: at least one review round,
+ * every one an approval, no send-back or retry (an `intake` event that records a `decision`, a person's or the
+ * factory's own), no build that was a rework or a later attempt, no failure, no handoff and one builder pass. Anything
+ * else goes to the judge.
+ */
+export function reworkSeen(history: TaskHistory): boolean {
+  if (history.reviews.length === 0) return true
+  if (history.reviews.some((r) => r.verdict !== 'approve')) return true
+  if (history.passes.filter((p) => p.role === 'builder').length > 1) return true
+  return history.stages.some((event) => {
+    if (event.stage === 'failed' || event.stage === 'handoff') return true
+    const detail = (event.detail ?? {}) as Record<string, unknown>
+    if (event.stage === 'intake') return detail.decision !== undefined
+    if (event.stage !== 'build') return false
+    return (
+      detail.rework === true ||
+      detail.conversation === true ||
+      (typeof detail.attempt === 'number' && detail.attempt > 1)
+    )
+  })
+}
+
+const asFindings = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+    : []
+
+const said = (value: unknown, max: number) => (typeof value === 'string' ? cut(value, max) : '')
+
+function findingLine(finding: Record<string, unknown>): string {
+  const where = said(finding.file, 200)
+  const kind = said(finding.class, 100)
+  return `  - ${said(finding.severity, 20) || 'unrated'}${where ? ` ${where}` : ''}${kind ? ` (${kind})` : ''}: ${said(finding.issue, FINDING_MAX)}`
+}
+
+/**
+ * The scalar values a stage recorded, each cut, by key: enough to tell a rework, a send-back or a failure apart. The
+ * keys are sorted, since Postgres keeps no order of a `jsonb` object's keys.
+ */
+function detailOf(detail: unknown): string {
+  if (typeof detail !== 'object' || detail === null) return ''
+  const parts = Object.entries(detail as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))
+    .slice(0, DETAIL_KEYS_MAX)
+    .map(
+      ([key, value]) =>
+        `${key}=${typeof value === 'string' ? cut(value, DETAIL_VALUE_MAX) : value}`,
+    )
+  return parts.length ? ` ${parts.join(' ')}` : ''
+}
+
+/** The history of a task as lines: its review rounds with each finding, then its stages, then its passes. */
+export function historyOf(history: TaskHistory): string {
+  const reviews = history.reviews.flatMap((r, i) => {
+    const findings = asFindings(r.findings)
+    return [
+      `[review ${i + 1}] round ${r.round}, ${r.verdict}, commit ${r.sha.slice(0, 12)}, ${r.at.toISOString()}: ${cut(r.summary, SUMMARY_MAX)}`,
+      ...findings.slice(0, FINDINGS_MAX).map(findingLine),
+      ...(findings.length > FINDINGS_MAX
+        ? [`  [... ${findings.length - FINDINGS_MAX} more findings left out ...]`]
+        : []),
+    ]
+  })
+  const stages = history.stages.map(
+    (event, i) =>
+      `[stage ${i + 1}] ${event.at.toISOString()} ${event.stage}${detailOf(event.detail)}`,
+  )
+  const passes = history.passes.map(
+    (p, i) =>
+      `[pass ${i + 1}] ${p.at.toISOString()} ${p.role}${p.conversation ? ' (a message of the owner)' : ''} attempt ${p.attempt}, ${p.ok ? 'ok' : 'with an error'}, ${Math.round(p.durationMs / 1000)} s, cost ${known(p.costUsd === null ? null : p.costUsd.toFixed(2), ' USD')}`,
+  )
+  const text = [
+    `Review rounds: ${history.reviews.length} (${history.reviews.filter((r) => r.verdict === 'changes').length} asked for changes)`,
+    ...reviews,
+    '',
+    `Stages: ${history.stages.length}`,
+    ...stages,
+    '',
+    `Builder and merger passes: ${history.passes.length}`,
+    ...passes,
+  ].join('\n')
+  return cut(text, HISTORY_MAX)
+}
+
+/** The message one judge of a task gets: the task, its issue and its history. */
+export function taskJudgeMessage(input: {
+  scorer: Scorer
+  task: PassTask
+  history: TaskHistory
+  issue?: PassIssue
+}): string {
+  const { scorer, task, history, issue } = input
+  const parts = [`Scorer: ${scorer.key}`, '', `Repository: ${task.repository}`]
+  if (issue) {
+    parts.push('', '<issue>', inert(`${issue.title}\n\n${cut(issue.body, ISSUE_MAX)}`), '</issue>')
+  }
+  parts.push('', '<task-history>', inert(historyOf(history)), '</task-history>')
   return parts.join('\n')
 }

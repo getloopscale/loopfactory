@@ -5,6 +5,7 @@ import {
   listTasksTool,
   requestChangesTool,
   retryTaskTool,
+  startIssueTool,
   startJobTool,
   taskDetailTool,
 } from '../agents/tools/chat'
@@ -22,12 +23,14 @@ export const CHAT_SPEC: AssistantSpec = {
     retry_task: retryTaskTool,
     request_changes: requestChangesTool,
     start_job: startJobTool,
+    start_issue: startIssueTool,
     ...HISTORY_TOOLS,
   },
   asks: {
     retry_task: 'Start this task again from the beginning?',
     request_changes: 'Send this work back to the agent with this note?',
     start_job: 'Open this issue and start the factory on it?',
+    start_issue: 'Add the factory label to this existing issue?',
   },
 }
 
