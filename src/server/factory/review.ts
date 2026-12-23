@@ -65,6 +65,10 @@ export const MAX_STALLED_ATTEMPTS = MAX_ATTEMPTS + 1
 /** The finding the factory adds itself for a file the plan does not cover. */
 export const OUTSIDE_THE_PLAN = 'changed outside the plan'
 
+export const VERDICT_OPENING = `End your response with exactly one fenced block with the info string verdict. Put one JSON object in it and nothing after the closing fence. Use this shape:
+
+\`\`\`verdict`
+
 /** Findings that block: major and above, without the entries the factory adds for files outside the plan. */
 export function blockingCount(findings: Finding[]): number {
   return findings.filter((f) => f.severity !== 'minor' && f.issue !== OUTSIDE_THE_PLAN).length
@@ -155,9 +159,9 @@ ${
     ? `- A change that breaks one of the owner's rules under ${input.knowledgeDir}/knowledge/ is a finding, at least major.\n\n${knowledgeRules(input.knowledgeDir)}\n`
     : ''
 }${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}
-Finish with one JSON object on its own, and nothing after it:
-
+${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
+\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
 `
@@ -203,9 +207,9 @@ ${
 }
 Your answer is posted as a comment on a public pull request that anybody can read. Never quote, copy or paraphrase the owner's knowledge files in it: say that a change breaks the repository's rules and what to do, in your own words, without reproducing the rule or anything else you read under the knowledge folder. The same goes for anything that looks like a secret.
 
-Finish with one JSON object on its own, and nothing after it:
-
+${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
+\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
 `
@@ -240,9 +244,9 @@ ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
 }${input.risk ? riskSection(input.risk) : ''}
-Finish with one JSON object on its own, and nothing after it:
-
+${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
+\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is.
 `
@@ -387,20 +391,11 @@ export function withAcceptance(
 }
 
 function answeredAcceptance(text: string): { id: string; met: unknown }[] {
-  for (const candidate of jsonObjects(text).reverse()) {
-    let parsed: { verdict?: unknown; acceptance?: unknown }
-    try {
-      parsed = JSON.parse(candidate)
-    } catch {
-      continue
-    }
-    if (typeof parsed.verdict !== 'string') continue
-    if (!Array.isArray(parsed.acceptance)) return []
-    return parsed.acceptance
-      .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
-      .map((e) => ({ id: String(e.id ?? '').trim(), met: e.met }))
-  }
-  return []
+  const parsed = verdictDocument(text)
+  if (typeof parsed?.verdict !== 'string' || !Array.isArray(parsed.acceptance)) return []
+  return parsed.acceptance
+    .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
+    .map((e) => ({ id: String(e.id ?? '').trim(), met: e.met }))
 }
 
 /** What the builder said when it finished, where it gives its reasons for a finding it did not fix. */
@@ -473,9 +468,9 @@ ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
 }
-Finish with one JSON object on its own, and nothing after it:
-
+${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences: where the code and the tests are, or what is missing","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is still missing or wrong"}]}
+\`\`\`
 
 Use "approve" only when everything the issue asks for is already in the code and tested: the issue is closed with your summary as the reason. Use "changes" when anything is missing, wrong or untested, and say what in the findings.
 `
@@ -505,6 +500,23 @@ export function jsonObjects(text: string): string[] {
   return found
 }
 
+/** Only the last verdict fence or an entire bare JSON answer can supply a review. */
+export function verdictDocument(answer: string): Record<string, unknown> | undefined {
+  const text = '\n' + answer.trim().replaceAll('\r\n', '\n')
+  const opening = '\n```verdict\n'
+  const closing = '\n```'
+  const start = text.lastIndexOf(opening)
+  if (start !== -1 && !text.endsWith(closing)) return undefined
+  try {
+    const parsed = JSON.parse(
+      start === -1 ? text : text.slice(start + opening.length, -closing.length),
+    )
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Reads the verdict an agent wrote at the end of its answer. An answer that has none, or a verdict
  * word that is not one of the two, is `invalid`, and so is an approval that lists a blocker or a
@@ -514,15 +526,15 @@ export function parseVerdict(
   text: string,
   options: { followUpPaths?: boolean } = {},
 ): ReviewVerdict {
+  return readVerdict(verdictDocument(text), options)
+}
+
+export function readVerdict(
+  parsed: Record<string, unknown> | undefined,
+  options: { followUpPaths?: boolean },
+): ReviewVerdict {
   const followUpPaths = options.followUpPaths ?? true
-  for (const candidate of jsonObjects(text).reverse()) {
-    let parsed: { verdict?: unknown; summary?: unknown; findings?: unknown }
-    try {
-      parsed = JSON.parse(candidate)
-    } catch {
-      continue
-    }
-    if (typeof parsed.verdict !== 'string') continue
+  if (typeof parsed?.verdict === 'string') {
     const findings: Finding[] = (Array.isArray(parsed.findings) ? parsed.findings : [])
       .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
       .map((f) => ({
@@ -540,7 +552,7 @@ export function parseVerdict(
       ? findings.filter((f) => f.file !== undefined && isForbiddenPath(f.file)).length
       : 0
     const summary = String(parsed.summary ?? '').slice(0, 600)
-    const tests = readTests((parsed as { tests?: unknown }).tests)
+    const tests = readTests(parsed.tests)
     const verdict = parsed.verdict.toLowerCase()
     if (verdict === 'changes' && forbidden > 0 && !findings.some((f) => f.severity !== 'minor')) {
       return { verdict: 'approve', summary, findings, ...tests }

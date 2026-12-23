@@ -5,7 +5,13 @@ import type { Issue } from '../github/issues'
 import type { Clarification } from './harness'
 import { knowledgeRules } from '../knowledge/prompt'
 
-import { parseVerdict, type Finding, type ReviewVerdict } from './review'
+import {
+  readVerdict,
+  verdictDocument,
+  VERDICT_OPENING,
+  type Finding,
+  type ReviewVerdict,
+} from './review'
 
 /**
  * The read-only security review of approved work (#241, #457): one agent at the highest effort its engine
@@ -87,9 +93,7 @@ Apply these rules even to earlier findings:
 
 Name the class of each weakness. Group instances of the same class and severity into one finding, with evidence for each instance. Never ask to ignore an advisory, lower a level or skip a check.
 
-End your response with exactly one fenced block with the info string verdict. Put one JSON object in it and nothing after the closing fence. Use this shape:
-
-\`\`\`verdict
+${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
 \`\`\`
 
@@ -110,82 +114,16 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Check the enclosing document separately from the final object. A JSON
- * member has meaning only inside a container. Once a document starts, a bad
- * value cannot erase its opening delimiter or any earlier finding. */
-function insideDocument(lines: string[], end: number): boolean {
-  const stack: string[] = []
-  for (let i = 0; i < end; i++) {
-    const line = lines[i]
-    if (!stack.length) {
-      if (!line.startsWith('[') && !line.startsWith('{')) continue
-      // Keep a malformed scalar in an array slot when checking nesting.
-      // Only JSON.parse can accept a value in the actual verdict.
-      const nonJson = line.replace(
-        /""|true|false|null|\b\w+(?=\s*,)|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\s{}[\],:]/g,
-        '',
-      )
-      if (nonJson && !/\{\s*""\s*:/.test(line)) continue
-    }
-    for (const c of line) {
-      if (c === '{') stack.push('}')
-      if (c === '[') stack.push(']')
-      if (c === '}' || c === ']') {
-        if (stack.pop() !== c) return true
-        if (!stack.length) break
-      }
-    }
-  }
-  return stack.length > 0
-}
-
-/** Legacy answers end with an object on its own line. Find its opening line
- * from the end. JSON strings cannot span lines or contribute delimiters. */
-function legacySecurityDocument(text: string): unknown {
-  const lines = text.split('\n')
-  const structure = lines.map((line) => line.trim().replace(/"(?:[^"\\]|\\.)*"/g, '""'))
-  let depth = 0
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = structure[i]
-    for (let j = line.length - 1; j >= 0; j--) {
-      if (line[j] === '}') depth++
-      if (line[j] === '{') depth--
-      if (depth < 0) return undefined
-    }
-    if (depth !== 0) continue
-    if (!line.startsWith('{') || insideDocument(structure, i)) return undefined
-    return JSON.parse(lines.slice(i).join('\n'))
-  }
-  return undefined
-}
-
-/** An explicit verdict fence always takes precedence, even if its contents are invalid. */
-function securityDocument(answer: string): unknown {
-  const text = '\n' + answer.trimEnd().replaceAll('\r\n', '\n')
-  const opening = '\n```verdict\n'
-  const closing = '\n```'
-  const start = text.lastIndexOf(opening)
-  try {
-    if (start !== -1) {
-      if (!text.endsWith(closing)) return undefined
-      return JSON.parse(text.slice(start + opening.length, -closing.length))
-    }
-    return legacySecurityDocument(text)
-  } catch {
-    return undefined
-  }
-}
-
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
 export function parseSecurityVerdict(answer: string): ReviewVerdict {
-  const parsed = securityAnswer.safeParse(securityDocument(answer))
+  const parsed = securityAnswer.safeParse(verdictDocument(answer))
   if (!parsed.success)
     return {
       verdict: 'invalid',
       summary: 'the security review did not end with a valid verdict and findings',
       findings: [],
     }
-  return parseVerdict(JSON.stringify(parsed.data), { followUpPaths: false })
+  return readVerdict(parsed.data, { followUpPaths: false })
 }
 
 /**

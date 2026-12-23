@@ -28,7 +28,8 @@ import {
   type Finding,
 } from './review'
 
-const answer = (verdict: unknown) => `I read the diff.\n\n${JSON.stringify(verdict)}`
+const answer = (verdict: unknown) =>
+  ['I read the diff.', '```verdict', JSON.stringify(verdict), '```'].join('\n')
 
 describe('parseVerdict', () => {
   it('keeps the class of a finding, and reads a finding without one as before', () => {
@@ -50,9 +51,25 @@ describe('parseVerdict', () => {
     ])
   })
 
-  it('takes the last verdict, not an example in the middle of the answer', () => {
-    const text = `For example {"verdict":"approve"} is what I write when fine.\n${JSON.stringify({ verdict: 'changes', summary: 'no', findings: [] })}`
-    expect(parseVerdict(text).verdict).toBe('changes')
+  const approval = { verdict: 'approve', summary: 'ok', findings: [] }
+  const broken = '[null,{"severity":"major","issue":"risk"},broken,'
+
+  it.each(['Checked [0, limit), {owner} and `code`.', broken])(
+    'ignores %s only before a fenced verdict',
+    (prefix) => {
+      expect(parseVerdict(prefix + '\n' + answer(approval))).toEqual(approval)
+      expect(parseVerdict(prefix + '\n' + JSON.stringify(approval)).verdict).toBe('invalid')
+    },
+  )
+
+  it('accepts a whole bare object and takes only the final verdict block', () => {
+    expect(parseVerdict('  ' + JSON.stringify(approval) + '\n')).toEqual(approval)
+    const first = answer({ verdict: 'changes' }) + '\n'
+    expect(parseVerdict(first + answer(approval))).toEqual(approval)
+    expect(parseVerdict(answer(approval) + '\n```verdict\n{broken}\n```').verdict).toBe('invalid')
+    expect(parseVerdict(answer(approval) + '\nmore').verdict).toBe('invalid')
+    expect(parseVerdict(answer({ example: approval })).verdict).toBe('invalid')
+    expect(parseVerdict(JSON.stringify([approval])).verdict).toBe('invalid')
   })
 
   it('finds a verdict whose text contains braces and quotes', () => {
@@ -932,6 +949,7 @@ describe('acceptance in the review', () => {
 
   it('puts every id and statement in the prompt', () => {
     const prompt = reviewPrompt({ ...base, plan: '**Files**', acceptance })
+    expect(prompt).toContain('```verdict\n')
     for (const a of acceptance) {
       expect(prompt).toContain(a.id)
       expect(prompt).toContain(a.statement)
@@ -954,6 +972,19 @@ describe('acceptance in the review', () => {
     expect(read.findings).toHaveLength(1)
     expect(read.findings[0]).toMatchObject({ severity: 'major' })
     expect(read.findings[0]!.issue).toContain('A2')
+  })
+
+  it('reads acceptance from the fenced verdict even when it contains a nested example', () => {
+    const review = {
+      verdict: 'approve',
+      acceptance: [
+        { id: 'A1', met: true },
+        { id: 'A2', met: true },
+      ],
+      example: { verdict: 'changes', acceptance: [] },
+    }
+    const text = ['Reviewed.', '```verdict', JSON.stringify(review), '```'].join('\n')
+    expect(withAcceptance(parseVerdict(text), acceptance, text).verdict).toBe('approve')
   })
 
   it('does not let a duplicate entry hide a not-met answer', () => {

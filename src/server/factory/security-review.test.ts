@@ -148,54 +148,17 @@ describe('parseSecurityVerdict', () => {
   const note = { severity: 'minor' as const, issue: 'Already tracked by #9' }
 
   const block = (value: unknown) => '```verdict\n' + JSON.stringify(value) + '\n```'
-  const prose = 'Checked [0, limit) and [ { ` with ``` backticks.\n'
+  const prose = 'Checked [0, limit), {owner} and `code` with ``` backticks.\n'
+  const broken = '[null,{"severity":"major","issue":"risk"},broken,\n'
 
-  it.each([
-    'Checked [0, limit)',
-    '"Range": [0, limit)',
-    '"Offset": [0, 10[',
-    '"Example": {owner} is a placeholder',
-    '[0, limit) was checked',
-    '[0, limit),',
-    '[review] Checked the reader',
-    '{owner} is a placeholder',
-    '[0, limit)\n[review]\n{owner}',
-    'Literal: [',
-    'Literal: {',
-    prose,
-    JSON.stringify(approve, null, 2) + '\nReviewed.',
-  ])('keeps a standalone approval after %s', (prefix) => {
+  it.each([prose, broken])('ignores %s only before a fenced approval', (prefix) => {
     const approval = { ...approve, findings: [note] }
-    const verdict = parseSecurityVerdict(prefix + '\n' + JSON.stringify(approval, null, 2))
+    const verdict = parseSecurityVerdict(prefix + block(approval))
     expect(verdict).toEqual(approval)
     expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
-    expect(decideSecurity({ ...base, verdict, floor: [sql] }).kind).toBe('handoff')
-    const mixed = { ...changes(), findings: [note, sql] }
-    const read = parseSecurityVerdict(prefix + '\n' + JSON.stringify(mixed))
-    expect(decideSecurity({ ...base, verdict: read })).toEqual({
-      kind: 'rework',
-      findings: [sql],
-    })
-  })
-
-  it.each(['null', 'false, 1', '"a,b", []', '{"earlier":true}', 'broken'])(
-    'rejects a nested notes-only approval after array elements %s and a malformed finding list',
-    (elements) => {
-      for (const separator of ['', '\n']) {
-        const prefix =
-          '[' + elements + ',' + separator + '{"severity":"major","issue":"risk"},broken,'
-        const verdict = parseSecurityVerdict(
-          prefix + '\n' + JSON.stringify({ ...approve, findings: [note] }),
-        )
-        expect(verdict.verdict).toBe('invalid')
-        expect(decideSecurity({ ...base, verdict }).kind).toBe('handoff')
-      }
-    },
-  )
-
-  it('reads a final blocker after a complete standalone example', () => {
-    const review = JSON.stringify(approve) + '\nReviewed.\n' + JSON.stringify(changes())
-    expect(parseSecurityVerdict(review)).toEqual(changes())
+    const invalid = parseSecurityVerdict(prefix + JSON.stringify(approval))
+    expect(invalid.verdict).toBe('invalid')
+    expect(decideSecurity({ ...base, verdict: invalid }).kind).toBe('handoff')
   })
 
   it('uses the last verdict block', () => {

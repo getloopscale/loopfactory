@@ -309,8 +309,10 @@ const okHarness: CodingHarness = {
   run: async () => ({ ok: true, summary: 'added truncate', costUsd: 0.12 }),
 }
 
+const verdictBlock = (value: object) => ['```verdict', JSON.stringify(value), '```'].join('\n')
+
 const verdictJson = (verdict: 'approve' | 'changes', findings: object[] = [], summary = 'ok') =>
-  `Looked at it.\n${JSON.stringify({ verdict, summary, findings })}`
+  'Looked at it.\n' + verdictBlock({ verdict, summary, findings })
 
 /** A reviewer that answers from a script, one answer per review, and remembers its prompts. */
 function reviewerSaying(...answers: string[]): CodingHarness & { prompts: string[] } {
@@ -3137,7 +3139,13 @@ describe('runTask planning before it builds', () => {
   /** An approval that answers for the one acceptance entry of the plan below. */
   const approvingPlan = () =>
     reviewerSaying(
-      `Looked at it.\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}`,
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'ok',
+          findings: [],
+          acceptance: [{ id: 'A1', met: true, where: 'x' }],
+        }),
     )
 
   const plan = {
@@ -9021,7 +9029,7 @@ describe('the security review of approved work', () => {
       }
       const security = securitySaying(
         'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n"Range": [0, limit)\n' +
-          JSON.stringify({ verdict, findings: [note] }),
+          verdictBlock({ verdict, findings: [note] }),
       )
       const run = deps(sandbox, {
         harness: builder,
