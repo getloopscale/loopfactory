@@ -156,6 +156,8 @@ export function pullRequestMismatch(
 
 /** A pull request read by its number, as the wait for the repository's checks needs it. */
 export type PullRequestDetail = {
+  /** The branch GitHub evaluated mergeability against. */
+  baseRef?: string
   number: number
   url: string
   state: 'open' | 'closed'
@@ -443,6 +445,8 @@ export type GithubApi = {
   commentOnIssue(repo: string, token: string, issueNumber: number, body: string): Promise<string>
   /** Closes an issue as completed: what it asked for is in the code. */
   closeIssue(repo: string, token: string, issueNumber: number): Promise<void>
+  /** Effective repository permission, including access inherited through an organization. */
+  collaboratorPermission(repo: string, token: string, login: string): Promise<string>
   /** The comments on an issue made since a time, oldest first. */
   listIssueComments(
     repo: string,
@@ -1329,6 +1333,7 @@ export function createGithubApi(
         merged: boolean
         merge_commit_sha: string | null
         merged_at?: string | null
+        base?: { ref: string }
         head: { sha: string }
         auto_merge: object | null
         mergeable_state: string
@@ -1344,6 +1349,7 @@ export function createGithubApi(
         mergeCommitSha: pr.merged ? (pr.merge_commit_sha ?? undefined) : undefined,
         mergedAt: pr.merged_at ? new Date(pr.merged_at) : undefined,
         headSha: pr.head.sha,
+        baseRef: pr.base?.ref,
         autoMerge: pr.auto_merge !== null,
         mergeableState: pr.mergeable_state,
         draft: pr.draft ?? false,
@@ -1541,6 +1547,18 @@ export function createGithubApi(
         `closing ${repo}#${issueNumber}`,
         [200],
       )
+    },
+
+    async collaboratorPermission(repo, token, login) {
+      const response = await call(
+        repo,
+        token,
+        `/collaborators/${encodeURIComponent(login)}/permission`,
+      )
+      if (response.status === 404) return 'none'
+      await ensure(response, `reading collaborator permission on ${repo}`, [200])
+      const { permission } = await response.json()
+      return typeof permission === 'string' ? permission : 'unknown'
     },
 
     async listIssueComments(repo, token, issueNumber, since) {

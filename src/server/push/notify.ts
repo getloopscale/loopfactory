@@ -1,7 +1,7 @@
-import type { PushPayload } from '../../shared/push'
+import type { PushContent } from '../../shared/push'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-export type PushMessage = { identity: string; at: string; payload: PushPayload }
+export type PushMessage = { identity: string; at: string; payload: PushContent }
 
 export const identityOf = (item: Pick<InboxItem, 'kind'> & { task: { id: number } }) =>
   `${item.task.id}:${item.kind}`
@@ -76,4 +76,36 @@ export function departed(
 ): string[] {
   const present = new Set([...inbox.map(identityOf), ...alerts.map(alertIdentity)])
   return delivered.filter((identity) => !present.has(identity))
+}
+
+export type RequestItem = {
+  taskId: number
+  personId: number | null
+  title: string
+  at: string
+  questionId: number | null
+  versions: string[]
+}
+
+export function requestMessages(
+  items: RequestItem[],
+  personId: number,
+  all: boolean,
+  origin: string,
+): PushMessage[] {
+  return items
+    .filter((item) => all || item.personId === personId)
+    .map((item) => {
+      const live = item.versions.length > 0
+      return {
+        identity: `request:${item.taskId}:${live ? 'live' : 'answer:' + item.questionId}`,
+        at: item.at,
+        payload: {
+          title: live ? 'Live' : 'Needs your answer',
+          body: live ? `${item.title} — ${item.versions.join(', ')}` : item.title,
+          url: `${origin}/requests`,
+          tag: `request-${item.taskId}`,
+        },
+      }
+    })
 }

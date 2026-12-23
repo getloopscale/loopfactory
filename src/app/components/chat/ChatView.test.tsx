@@ -197,6 +197,87 @@ describe('a conversation that was kept', () => {
 })
 
 describe('a new conversation', () => {
+  it.each([true, false])(
+    'keeps the first approval live until the decision (%s)',
+    async (approved) => {
+      const id = '33333333-3333-4333-8333-333333333333'
+      routes['POST /api/panel/chats'] = json({ id })
+      routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+      agent.thread = [text('u', 'user', 'Adicionar a etiqueta factory')]
+      agent.status = 'streaming'
+      const view = render(tree())
+      agent.pendingApprovals = [
+        {
+          approvalId: 'label',
+          toolName: 'start_issue',
+          input: { repository: 'owner/repo', issueNumber: 14 },
+        },
+      ]
+      view.rerender(tree())
+      expect(screen.getByText(/owner\/repo#14/)).toBeDefined()
+      fireEvent.click(
+        screen.getByRole('button', { name: approved ? ptBR.chat.approve : ptBR.chat.reject }),
+      )
+      expect(agent.approve).toHaveBeenCalledWith('label', { approved })
+      expect(screen.getByLabelText('where').textContent).toBe('/')
+      agent.pendingApprovals = []
+      agent.status = 'done'
+      const answer = approved ? 'Etiqueta adicionada.' : 'Pedido recusado.'
+      agent.thread = [...agent.thread, text('a', 'assistant', answer)]
+      view.rerender(tree())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+      expect(screen.getByText(answer)).toBeDefined()
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    },
+  )
+
+  it('does not navigate away when a stream ends with an outstanding approval', async () => {
+    const id = '66666666-6666-4666-8666-666666666666'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [text('u', 'user', 'Adicionar a etiqueta factory')]
+    agent.status = 'streaming'
+    const view = render(tree())
+    agent.pendingApprovals = [
+      {
+        approvalId: 'label',
+        toolName: 'start_issue',
+        input: { repository: 'owner/repo', issueNumber: 14 },
+      },
+    ]
+    agent.status = 'done'
+    view.rerender(tree())
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+    expect(screen.getByText(/owner\/repo#14/)).toBeDefined()
+  })
+
+  it.each([
+    'Adicionar a etiqueta factory',
+    'Add the factory label to issue #14 in getloopscale/factory-sandbox.',
+  ])('keeps the error visible and reuses the chat after retry for %s', async (request) => {
+    const id = '55555555-5555-4555-8555-555555555555'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [text('u', 'user', request)]
+    agent.status = 'streaming'
+    const view = render(tree())
+    agent.status = 'error'
+    agent.error = new Error('sem chave')
+    view.rerender(tree())
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+    expect(screen.getByText(/sem chave/)).toBeDefined()
+    agent.status = 'streaming'
+    agent.error = undefined
+    view.rerender(tree())
+    agent.status = 'done'
+    agent.thread = [...agent.thread, text('a', 'assistant', 'Pronto.')]
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
   it('is created when the first answer is finished, and the owner is taken to its address', async () => {
     const id = '22222222-2222-4222-8222-222222222222'
     routes['POST /api/panel/chats'] = json({ id, title: '', pinned: false, model: 'openrouter' })
@@ -544,11 +625,13 @@ describe('the page a new conversation is taken to', () => {
   it.each([
     ['sem chave', 'sem chave'],
     ['An error occurred.', ptBR.chat.failedHint],
-  ])('keeps the first request error visible for %s', (error, detail) => {
+  ])('keeps the first request error visible for %s', async (error, detail) => {
     const view = begin()
     agent.status = 'error'
     agent.error = new Error(error)
-    view.rerender(pages())
+    await act(async () => {
+      view.rerender(pages())
+    })
     expect(screen.getByText(detail)).toBeDefined()
     expect(chatWrites()).toHaveLength(0)
   })

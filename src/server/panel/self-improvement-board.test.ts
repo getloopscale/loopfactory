@@ -169,6 +169,21 @@ describe('funnelOf', () => {
     ).toEqual({ passes: 3, pairs: 5, sampled: 2, judged: 1, pending: 1 })
   })
 
+  it('counts a task whose first pass ran before the window as a pair of the rework scorer, not as a pass (#1236)', () => {
+    const rework = SCORERS.filter((s) => s.key === 'rework')
+    const withTask = [
+      ...passes,
+      { runId: 0, role: 'builder' as const, finishedTask: true, taskOnly: true },
+    ]
+    expect(funnelOf(withTask, new Set(), () => 100, [...FIRST, ...rework])).toEqual({
+      passes: 3,
+      pairs: 6,
+      sampled: 6,
+      judged: 0,
+      pending: 6,
+    })
+  })
+
   it('leaves out of the sample what the rate does not take, verdict or not', () => {
     expect(funnelOf(passes, new Set(['1:efficiency']), () => 0, FIRST)).toEqual({
       passes: 3,

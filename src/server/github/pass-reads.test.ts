@@ -7,6 +7,10 @@ function counting() {
   const calls: string[] = []
   let head = 'sha-1'
   const api = {
+    collaboratorPermission: async (repo: string, _token: string, login: string) => {
+      calls.push(`permission ${repo} ${login}`)
+      return 'write'
+    },
     branchHead: async (repo: string, _token: string, branch: string) => {
       calls.push(`branchHead ${repo} ${branch}`)
       return head
@@ -33,6 +37,22 @@ function counting() {
 }
 
 describe('passReads', () => {
+  it('shares permission reads only for the same repository and login within one pass', async () => {
+    const { api, calls } = counting()
+    const reads = passReads(api)
+    await reads.collaboratorPermission('o/r', 't', 'ana')
+    await reads.collaboratorPermission('o/r', 't2', 'ana')
+    await reads.collaboratorPermission('o/r', 't', 'bob')
+    await reads.collaboratorPermission('o/other', 't', 'ana')
+    await passReads(api).collaboratorPermission('o/r', 't', 'ana')
+    expect(calls).toEqual([
+      'permission o/r ana',
+      'permission o/r bob',
+      'permission o/other ana',
+      'permission o/r ana',
+    ])
+  })
+
   it('asks GitHub once for the same read in one pass', async () => {
     const { api, calls } = counting()
     const reads = passReads(api)

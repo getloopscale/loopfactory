@@ -209,7 +209,7 @@ describe('the checks and the repository a task is read with', () => {
   })
 })
 
-describe('the coordinator on failed checks whose handoff kept no output', () => {
+describe('the coordinator reading a handed-over pull request', () => {
   const LOG = [
     '2026-11-18T10:00:00.000Z ##[group]Run pnpm test',
     '2026-11-18T10:00:01.000Z FAIL src/a.test.ts > adds',
@@ -242,7 +242,13 @@ describe('the coordinator on failed checks whose handoff kept no output', () => 
     const api = new FakeGithub()
     const repo = api.repo('paulo/app')
     repo.heads.set('factory/5', 'd'.repeat(40))
-    repo.pullRequest({ number: 5, headRef: 'factory/5', headSha: 'pr-head', mergeableState })
+    repo.pullRequest({
+      number: 5,
+      headRef: 'factory/5',
+      baseRef: 'workspace',
+      headSha: 'pr-head',
+      mergeableState,
+    })
     const [i] = await db
       .insert(ingress)
       .values({
@@ -275,6 +281,98 @@ describe('the coordinator on failed checks whose handoff kept no output', () => 
 
   beforeEach(() => {
     queued.length = 0
+  })
+
+  const held = { cause: 'agent_configuration', reason: 'held for evaluation' }
+  const unblocker = async () => ({
+    response: JSON.stringify({ action: 'merge_base', reason: 'Merge the integration branch.' }),
+    cost: 0,
+  })
+
+  it('queues a base merge when an escalated evaluation hold later conflicts, without reading logs', async () => {
+    const { api, id } = await handedOver('clean', held)
+    const asked: string[] = []
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
+
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1 })
+    expect(queued).toEqual([])
+    api.repo('paulo/app').pull(5)!.mergeableState = 'dirty'
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ applied: 1 })
+    expect(api.callsTo('readPullRequest')).toEqual([[5], [5]])
+    expect(queued).toEqual([{ taskId: id, mergeBase: true }])
+    expect(asked).toEqual([])
+  })
+
+  it('leaves a retargeted draft on hold until it conflicts with the configured integration branch', async () => {
+    const { api, id } = await handedOver('dirty', held)
+    await getDb().insert(repository).values({ fullName: 'paulo/app', baseBranch: 'integration' })
+    const pull = api.repo('paulo/app').pull(5)!
+    pull.draft = true
+    pull.baseRef = 'main'
+    const asked: string[] = []
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
+
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1, applied: 0 })
+    expect(queued).toEqual([])
+    pull.baseRef = 'integration'
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ applied: 1 })
+    expect(queued).toEqual([{ taskId: id, mergeBase: true }])
+    expect(asked).toEqual([])
+  })
+
+  it.each(['ci_red', 'checks_broke_after_review'])(
+    'keeps the unblocker from merging a retargeted %s handoff',
+    async (cause) => {
+      const { api } = await handedOver('dirty', { cause, reason: 'checks failed' })
+      api.repo('paulo/app').pull(5)!.baseRef = 'main'
+
+      expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({
+        escalated: 1,
+        applied: 0,
+      })
+      expect(queued).toEqual([])
+      const [row] = await getDb().select().from(coordinatorAction)
+      expect(row.exceptionKind).toBe(cause)
+    },
+  )
+
+  it('defers a failed evaluation pull request read and retries without reading CI logs', async () => {
+    const { api, id } = await handedOver('dirty', held)
+    api.fail('readPullRequest', new Error('GitHub answered 502'), { times: 1 })
+    const asked: string[] = []
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
+
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ deferred: 1, applied: 0 })
+    expect(queued).toEqual([])
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ applied: 1 })
+    expect(queued).toEqual([{ taskId: id, mergeBase: true }])
+    expect(asked).toEqual([])
+  })
+
+  it('defers an evaluation hold when GitHub omits the base', async () => {
+    const { api } = await handedOver('dirty', held)
+    api.repo('paulo/app').pull(5)!.baseRef = ''
+
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ deferred: 1 })
+    expect(queued).toEqual([])
+  })
+
+  it('leaves an already merged draft to the handoff adoption pass even if its conflict state is stale', async () => {
+    const { api } = await handedOver('dirty', held)
+    const pull = api.repo('paulo/app').pull(5)!
+    pull.state = 'closed'
+    pull.merged = true
+
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ applied: 0 })
+    expect(queued).toEqual([])
+  })
+
+  it('defers an evaluation hold when its pull request is closed', async () => {
+    const { api } = await handedOver('dirty', held)
+    api.repo('paulo/app').pull(5)!.state = 'closed'
+
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ deferred: 1 })
+    expect(queued).toEqual([])
   })
 
   it('reads what the failed jobs of the pull request head logged', async () => {

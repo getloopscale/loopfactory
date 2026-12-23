@@ -377,7 +377,14 @@ reads that file, not a convention.
   coordinator's model): it reads the numbers of the pass and its stored steps (`evidence.ts`, the start and the end of
   a long one), and the issue only for a scorer with `needsIssue`. `parseVerdict` reads `{"label","reason","cause"}`
   with a label of the scorer's own; anything else is an `error` verdict. Every verdict is a `scorer_verdict` row, one
-  per pass and scorer. A label that says the judge could not tell, like an error, has `judged` false and counts in no
+  per pass and scorer. A scorer with `subject: 'task'` (`rework`, #1236) judges a whole task instead of
+  one pass: a task in `done` or `released` that waits for no check or integration (`awaiting_ci_sha`), whose last stage
+  is in the period and `SETTLE_MS` old (`FINISHED_STAGES`, `finishedTaskPasses` in `facts.ts`), once, with its verdict on
+  the task's first builder pass even when that pass ran before the period (`taskOnly`, which no scorer of a pass takes),
+  so the sample, a backfill and the funnel count tasks for it. Its judge reads the issue and the task's history (`taskHistory`, `historyOf` in `evidence.ts`: the review
+  rounds with their findings, lenses left out, the stages and the passes), and only a task whose history shows an
+  approved round and no rework, send-back or retry at all (`reworkSeen`) passes with no judge. A scorer with `calibrated: false` has its proposals decided and recorded as in
+  `trial` whatever the mode (`proposalMode`), so it files nothing until it is calibrated (#1235). A label that says the judge could not tell, like an error, has `judged` false and counts in no
   rate; a judge or an issue read that throws records nothing, so the next pass asks again. Failed verdicts no proposal
   covers are due for their scorer and role at `FAILURES_DUE` (10), or at `FAILURES_MIN` once the oldest waited
   `FAILURES_AGE_MS`, and never while the issue of the group's last proposal is open or unread. A proposal is an
@@ -580,7 +587,11 @@ reads that file, not a convention.
   `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
   request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator has no playbook for that cause, so it escalates it (#139).
+  reads the second, and merges it. The coordinator escalates that handoff unless the pull request conflicts with
+  the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
+  base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
+  override an evaluation hold or a pull request targeting another branch. A retargeted checks handoff keeps its
+  checks family and a separate decision key so the coordinator can reconsider it when its base is corrected.
   Once a person merges the pull request a handoff left, the `integrate-after-ci` cron integrates the task from that
   merge (`adoptMergedHandoffs` in `factory/await-ci.ts`, the `merged_by_person` event): the pre-release is made as
   after the factory's own merge, and the release train or a person releases it and closes its issue. It starts no

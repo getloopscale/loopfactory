@@ -1,4 +1,5 @@
 import type { EXCEPTION_KINDS, TaskStage } from '../db/schema'
+import { INTEGRATION_BRANCH } from '../../shared/branches'
 import type { Read } from '../factory/doctor'
 import type { HandoffCause } from '../factory/run-types'
 import type { BaseHold } from '../factory/await-ci'
@@ -50,7 +51,7 @@ export type TaskFacts = {
   automaticRuns: Read<number>
   findings: OpenFinding[]
   /**
-   * Its pull request, read only for a handoff on failed checks, where the note depends on it: absent for any
+   * Its pull request, read for a handoff on failed checks or an evaluation hold: absent for any
    * other task, null for one with no pull request.
    */
   pullRequest?: Read<PullRequestFacts | null>
@@ -91,6 +92,10 @@ export type TaskException = {
   findingId?: number
   /** The base its pull request conflicts with: the run must merge it before anything else. */
   conflictsWith?: string
+  /** A conflict on work that must return to the owner after the base merge. */
+  heldForEvaluation?: true
+  /** This handoff must stay with the owner, even when an unblocker is available. */
+  ownerOnly?: true
   /** For a release of the repository: every issue it would release, with its labels, which set the bump. */
   released?: ReleasedIssue[]
   /** A release of a red release branch is allowed by the checks of this `develop` head: `release()` refuses another. */
@@ -129,8 +134,8 @@ export type RedBase = {
 export type ReleasedIssue = { issue: number; labels: string[] }
 
 /**
- * The causes the coordinator has a playbook for. Any other, as `agent_configuration`, is a plain `handoff`:
- * it is outside the coordinator's limits and goes to a person.
+ * Causes that directly name an exception. An evaluation hold stays a plain handoff unless
+ * its pull request conflicts with the integration branch.
  */
 const CAUSES = [
   'review_plateau',
@@ -276,6 +281,8 @@ type Found = Pick<
   | 'kind'
   | 'evidence'
   | 'conflictsWith'
+  | 'heldForEvaluation'
+  | 'ownerOnly'
   | 'mergeFrom'
   | 'checkOutput'
   | 'ciOutput'
@@ -385,6 +392,28 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
   const reason = text(last.detail?.reason)
   const evidence = reason || 'the handoff recorded no reason'
   const base = integrationOf(facts)
+  const pull = facts.pullRequest
+  // A retargeted pull request says nothing about conflicts with the integration branch.
+  const held = last.detail?.cause === 'agent_configuration'
+  if (pull?.read && pull.value && pull.value.base !== (base ?? INTEGRATION_BRANCH)) {
+    return {
+      kind: held ? 'handoff' : kind,
+      ownerOnly: true,
+      evidence: `the pull request targets ${pull.value.base} instead of ${base ?? INTEGRATION_BRANCH} (${evidence})`,
+    }
+  }
+  if (held) {
+    if (pull && !pull.read) return unknown(`could not read ${pull.tried}: ${pull.error}`)
+    if (pull?.value?.conflicting) {
+      return {
+        kind: 'pull_conflict',
+        evidence,
+        conflictsWith: pull.value.base,
+        heldForEvaluation: true,
+      }
+    }
+    return { kind: 'handoff', evidence, ownerOnly: true }
+  }
   if (kind === 'checks_unchanged') return checksUnchanged(reason, facts)
   if (kind === 'ci_red') return ciRed(reason, facts)
   if (kind === 'checks_broke_after_review') return checksBroke(evidence, facts)
@@ -401,7 +430,9 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
 function handedOver(last: LastEvent, facts: TaskFacts): Found {
   const found = byCause(last, facts)
   if (found.kind === 'unknown' || facts.headSha === null || last.id === undefined) return found
-  return { ...found, identity: `${facts.headSha}@${last.id}` }
+  // A corrected base can make the same checks handoff actionable without a new event.
+  const suffix = found.ownerOnly && found.kind !== 'handoff' ? ':retargeted' : ''
+  return { ...found, identity: `${facts.headSha}@${last.id}${suffix}` }
 }
 
 /**

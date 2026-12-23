@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -12,10 +13,12 @@ import {
   agentRun,
   improvementProposal,
   ingress,
+  review,
   scorerBackfill,
   scorerCalibration,
   scorerCalibrationResult,
   scorerVerdict,
+  stageEvent,
   task,
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
@@ -38,7 +41,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   seq = 0
   await getPool().query(
-    'truncate table setting, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, stage_event, task, ingress restart identity cascade',
+    'truncate table setting, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -48,7 +51,12 @@ const NOW = new Date('2026-11-30T12:00:00Z')
 const HOUR = 60 * 60_000
 const FACTORY = 'getloopscale/loopfactory'
 
-async function aTask(issueNumber: number, repository = FACTORY) {
+/** A task, unfinished unless told otherwise, so only a test of a scorer of a task (#1236) gets one judged whole. */
+async function aTask(
+  issueNumber: number,
+  repository = FACTORY,
+  stage: (typeof task.$inferInsert)['stage'] = 'build',
+) {
   const [i] = await getDb()
     .insert(ingress)
     .values({
@@ -62,7 +70,7 @@ async function aTask(issueNumber: number, repository = FACTORY) {
     .returning({ id: ingress.id })
   const [row] = await getDb()
     .insert(task)
-    .values({ ingressId: i!.id, repository, issueNumber, issueTitle: 't', stage: 'done' })
+    .values({ ingressId: i!.id, repository, issueNumber, issueTitle: 't', stage })
     .returning({ id: task.id })
   return row!.id
 }
@@ -901,5 +909,246 @@ describe('a scorer written on the page (#1102)', () => {
     expect(scored.has(draft.key)).toBe(false)
     expect([...scored].every((key) => (SCORER_KEYS as readonly string[]).includes(key))).toBe(true)
     expect(fake.asked.some((a) => (a.scorer as string) === draft.key)).toBe(false)
+  })
+})
+
+describe('the scorer of rework, which judges a finished task (#1236)', () => {
+  const at = (msAgo: number) => new Date(NOW.getTime() - msAgo)
+  const onlyRework = (fake: Fake): ScoringDeps => ({
+    ...fake.deps(),
+    rate: (scorer) => (scorer === 'rework' ? 100 : 0),
+  })
+  const missingTest = { severity: 'major', file: 'src/a.ts', issue: 'parse() has no test' }
+
+  async function aReview(
+    taskId: number,
+    round: number,
+    verdict: 'approve' | 'changes',
+    findings: unknown[] = [],
+    reviewer = 'claude-code',
+  ) {
+    await getDb()
+      .insert(review)
+      .values({
+        taskId,
+        round,
+        sha: `sha${round}`,
+        reviewer,
+        verdict,
+        summary: `round ${round}`,
+        findings,
+        at: at(3 * HOUR - round * 60_000),
+      })
+  }
+
+  async function aStage(
+    taskId: number,
+    stage: 'intake' | 'build' | 'review' | 'done',
+    detail: object,
+    ago = 2 * HOUR,
+  ) {
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId, stage, detail, at: at(ago) })
+  }
+
+  it('passes a task approved in its first round without asking a judge', async () => {
+    const taskId = await aTask(1, FACTORY, 'done')
+    const runId = await aPass(taskId, { at: at(3 * HOUR) })
+    await aStage(taskId, 'build', { attempt: 1 })
+    await aReview(taskId, 1, 'approve')
+    await aStage(taskId, 'done', {})
+    const fake = new Fake()
+    expect(await scorePasses(onlyRework(fake), 'trial')).toMatchObject({ judged: 1, failed: 0 })
+    expect(fake.asked).toEqual([])
+    expect(await verdicts()).toMatchObject([
+      {
+        runId,
+        taskId,
+        scorer: 'rework',
+        role: 'builder',
+        label: 'no_avoidable_rework',
+        judged: true,
+        failed: false,
+      },
+    ])
+  })
+
+  it('judges a task once, on its first builder pass, with every round and the issue', async () => {
+    const taskId = await aTask(2, FACTORY, 'done')
+    const first = await aPass(taskId, { at: at(3 * HOUR) })
+    await aPass(taskId, { at: at(2.5 * HOUR), attempt: 2 })
+    await aPass(taskId, { role: 'reviewer', at: at(2.4 * HOUR) })
+    await aStage(taskId, 'build', { attempt: 1 })
+    await aReview(taskId, 1, 'changes', [missingTest])
+    await aStage(taskId, 'build', { attempt: 2, rework: true })
+    await aReview(taskId, 2, 'changes', [missingTest])
+    await aReview(
+      taskId,
+      2,
+      'changes',
+      [{ severity: 'major', issue: 'a lens finding' }],
+      'lens:docs',
+    )
+    await aReview(taskId, 3, 'approve')
+    await aStage(taskId, 'done', {})
+    const fake = new Fake()
+    fake.answer = () =>
+      '{"label":"significant_avoidable_rework","reason":"[review 1] and [review 2] raise the same test.","cause":"It ends before fixing every finding."}'
+    expect(await scorePasses(onlyRework(fake), 'trial')).toMatchObject({ judged: 1, failed: 1 })
+    expect(fake.asked).toHaveLength(1)
+    const message = fake.asked[0]!.message
+    expect(message).toContain('<issue>\nThe title\n\nThe body\n</issue>')
+    expect(message).toContain('Review rounds: 3 (2 asked for changes)')
+    expect(message.match(/parse\(\) has no test/g)).toHaveLength(2)
+    expect(message).not.toContain('a lens finding')
+    expect(message).toContain('build attempt=2 rework=true')
+    expect(await verdicts()).toMatchObject([
+      { runId: first, scorer: 'rework', label: 'significant_avoidable_rework', failed: true },
+    ])
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(fake.asked).toHaveLength(1)
+    expect(await verdicts()).toHaveLength(1)
+  })
+
+  it('waits for a task whose integration waits for CI, and judges its whole history once CI sent it back and it settled', async () => {
+    const taskId = await aTask(9, FACTORY, 'done')
+    const first = await aPass(taskId, { at: at(5 * HOUR) })
+    await aStage(taskId, 'build', { attempt: 1 }, 5 * HOUR)
+    await aReview(taskId, 1, 'approve')
+    await aStage(taskId, 'done', { awaitingCi: true }, 4 * HOUR)
+    await getDb().update(task).set({ awaitingCiSha: 'sha1' }).where(eq(task.id, taskId))
+    const fake = new Fake()
+    fake.answer = () =>
+      '{"label":"minor_avoidable_rework","reason":"CI found what [review 1] missed."}'
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(await verdicts()).toEqual([])
+
+    // CI failed and sent it back: a new pass, a new round, done again two hours later.
+    await aStage(
+      taskId,
+      'intake',
+      { decision: 'request_changes', note: 'ci red', automatic: true },
+      3 * HOUR,
+    )
+    await aPass(taskId, { at: at(2.5 * HOUR), attempt: 2 })
+    await aStage(taskId, 'done', {}, HOUR)
+    await getDb().update(task).set({ awaitingCiSha: null }).where(eq(task.id, taskId))
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(fake.asked).toHaveLength(1)
+    expect(fake.asked[0]!.message).toContain(
+      'intake automatic=true decision=request_changes note=ci red',
+    )
+    expect(await verdicts()).toMatchObject([{ runId: first, label: 'minor_avoidable_rework' }])
+  })
+
+  it('judges a task that finished in the window though its first pass ran before it, in the sample and in a backfill', async () => {
+    const taskId = await aTask(10, FACTORY, 'done')
+    const first = await aPass(taskId, { at: at(8 * DAY) })
+    await aStage(taskId, 'build', { attempt: 1 }, 8 * DAY)
+    await aReview(taskId, 1, 'approve')
+    await aStage(taskId, 'done', {}, 2 * HOUR)
+    expect(
+      await previewBackfill(
+        getDb(),
+        { scorer: 'rework', from: at(DAY), to: NOW, sample: 100 },
+        NOW,
+      ),
+    ).toMatchObject({ already: 0, adds: 1, remaining: 0 })
+    // A scorer of a pass does not take a pass from before its window.
+    expect(
+      await previewBackfill(
+        getDb(),
+        { scorer: 'efficiency', from: at(DAY), to: NOW, sample: 100 },
+        NOW,
+      ),
+    ).toMatchObject({ adds: 0 })
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'trial')
+    expect(await verdicts()).toMatchObject([
+      { runId: first, scorer: 'rework', label: 'no_avoidable_rework' },
+    ])
+  })
+
+  it('asks the judge about a guided send-back, though every round approved', async () => {
+    const taskId = await aTask(11, FACTORY, 'done')
+    const first = await aPass(taskId, { at: at(3 * HOUR) })
+    await aStage(taskId, 'build', { attempt: 1 }, 3 * HOUR)
+    await aReview(taskId, 1, 'approve')
+    await aStage(
+      taskId,
+      'intake',
+      { decision: 'request_changes', note: 'rename it', decisionId: 1 },
+      2.5 * HOUR,
+    )
+    await aPass(taskId, { at: at(2.4 * HOUR), conversation: true })
+    await aStage(taskId, 'build', { attempt: 1, conversation: true }, 2.4 * HOUR)
+    await aReview(taskId, 2, 'approve')
+    await aStage(taskId, 'done', {}, 2 * HOUR)
+    const fake = new Fake()
+    fake.answer = () => '{"label":"minor_avoidable_rework","reason":"the owner asked for a rename"}'
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(fake.asked).toHaveLength(1)
+    expect(fake.asked[0]!.message).toContain('decision=request_changes')
+    expect(fake.asked[0]!.message).toContain('builder (a message of the owner)')
+    expect(await verdicts()).toMatchObject([{ runId: first, label: 'minor_avoidable_rework' }])
+  })
+
+  it('leaves a task that is not finished, or moved too recently, for later', async () => {
+    await aPass(await aTask(3, FACTORY, 'review'), { at: at(3 * HOUR) })
+    const moving = await aTask(4, FACTORY, 'done')
+    await aPass(moving, { at: at(3 * HOUR) })
+    await aStage(moving, 'done', {}, 5 * 60_000)
+    const fake = new Fake()
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(await verdicts()).toEqual([])
+  })
+
+  it('counts tasks, not passes, in a backfill preview', async () => {
+    for (const n of [5, 6]) {
+      const taskId = await aTask(n, FACTORY, 'released')
+      await aPass(taskId, { at: at(3 * HOUR) })
+      await aPass(taskId, { at: at(2 * HOUR), attempt: 2 })
+      await aStage(taskId, 'done', {}, HOUR)
+    }
+    await aPass(await aTask(7), { at: at(3 * HOUR) })
+    const preview = await previewBackfill(
+      getDb(),
+      { scorer: 'rework', from: at(DAY), to: NOW, sample: 100 },
+      NOW,
+    )
+    expect(preview).toMatchObject({ already: 0, adds: 2, remaining: 0 })
+  })
+
+  it('records a proposal for its failures by role, and files none until it is calibrated (#1235)', async () => {
+    const taskId = await aTask(8, FACTORY, 'done')
+    const runs = []
+    for (let i = 0; i < FAILURES_DUE; i++) runs.push(await aPass(taskId))
+    await getDb()
+      .insert(scorerVerdict)
+      .values(
+        runs.map((runId) => ({
+          runId,
+          taskId,
+          scorer: 'rework',
+          role: 'builder',
+          outcome: 'judged' as const,
+          label: 'severe_avoidable_rework',
+          score: 0,
+          judged: true,
+          failed: true,
+          reason: 'the same finding in every round',
+          judgeModel: 'm',
+        })),
+      )
+    const fake = new Fake()
+    expect(await scorePasses(quiet(fake), 'auto')).toMatchObject({ proposed: 1 })
+    expect(fake.opened).toEqual([])
+    expect(await proposals()).toMatchObject([
+      { scorer: 'rework', role: 'builder', mode: 'trial', outcome: 'proposed', issueNumber: null },
+    ])
+    expect((await verdicts()).every((v) => v.proposalId === null)).toBe(true)
+    await scorePasses(quiet(fake), 'auto')
+    expect(await proposals()).toHaveLength(1)
   })
 })

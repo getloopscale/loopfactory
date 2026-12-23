@@ -106,6 +106,7 @@ export async function unblock(
     !deps.unblocker ||
     decision.action !== 'escalate' ||
     decision.limit === 'family' ||
+    exception.ownerOnly ||
     NOT_THE_UNBLOCKERS.has(exception.kind)
   ) {
     return decision

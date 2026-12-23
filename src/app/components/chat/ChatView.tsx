@@ -12,6 +12,7 @@ import {
   handOver,
   hasReply,
   promptWith,
+  textOf,
 } from '../../lib/chat'
 import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
@@ -23,6 +24,15 @@ import { ModelPicker } from './ModelPicker'
 import { Messages } from './Messages'
 import { Pending } from './Pending'
 import { MessageBox } from './MessageBox'
+
+// A stream can fail before the agent has requested approval for start_issue.
+function requestsLabel(messages: ChatMessageView[]) {
+  const request = messages.filter((message) => message.role === 'user').at(-1)
+  if (!request) return false
+  return /^(?:add|apply|adicionar|adicione|aplicar|aplique)\s+(?:(?:the|a)\s+)?(?:factory\s+label|(?:etiqueta|label)\s+factory)\b/i.test(
+    textOf(request).trim(),
+  )
+}
 
 /**
  * A conversation with the factory's assistant, or the empty one that starts a new. What was said before
@@ -42,7 +52,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
-  // A conversation created by an attempt to keep it whose save then failed: the next attempt reuses it.
+  // Reuse the conversation if a failed save or agent error kept us on the new chat page.
   const created = useRef<string | undefined>(undefined)
   const { needsConnection, recheck: checkConnection } = useChatgptConnection(model)
 
@@ -62,6 +72,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
       ].map(displayed),
     [restored, agent.thread],
   )
+  // Navigation remounts useAgent. Only messages survive it, so keep live approvals and errors here.
+  const finished = agent.status === 'done' && agent.pendingApprovals.length === 0
+  const answered = finished && hasReply(messages)
+  const canNavigate = useRef(answered)
+  canNavigate.current = answered
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -92,7 +107,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
    * A request that fails leaves the answer on the page with a message; the next answer tries again.
    */
   const keep = useCallback(
-    async (snapshot: ChatMessageView[]) => {
+    async (snapshot: ChatMessageView[], complete: boolean) => {
       setSaving(true)
       try {
         let target = chatId ?? created.current
@@ -104,6 +119,10 @@ export function ChatView({ chatId }: { chatId?: string }) {
         reload()
         if (!mounted.current) return
         setUnsaved(false)
+        if (!complete || !canNavigate.current) {
+          setSaving(false)
+          return
+        }
         handOver(target, snapshot, model)
         if (chatId) setSaving(false)
         else await navigate(`/chat/${target}`, { replace: true })
@@ -115,9 +134,6 @@ export function ChatView({ chatId }: { chatId?: string }) {
     [chatId, model, navigate, reload],
   )
 
-  // Navigation remounts useAgent. Only messages survive it, so keep live approvals and errors here.
-  const finished = agent.status === 'done' && agent.pendingApprovals.length === 0
-  const answered = finished && hasReply(messages)
   // Older chats could be saved with only the request. Reopening starts an idle agent.
   const restoredUnanswered =
     agent.status === 'idle' &&
@@ -125,10 +141,28 @@ export function ChatView({ chatId }: { chatId?: string }) {
     restored.some((message) => message.role === 'user') &&
     !hasReply(restored)
   const wasAnswered = useRef(answered)
+  const before = useRef(agent.status)
   useEffect(() => {
-    if (answered && !wasAnswered.current) void keep(messages)
+    const wasStreaming = before.current === 'streaming'
+    before.current = agent.status
+    if (saving) return
+    if (answered && !wasAnswered.current) void keep(messages, true)
     wasAnswered.current = answered
-  }, [answered, keep, messages])
+
+    // Keep a stopped label request in place. Let an immediate retry or approval result supersede it.
+    const awaitingLabel =
+      agent.status === 'done' && agent.pendingApprovals.some((a) => a.toolName === 'start_issue')
+    const failedLabel = agent.status === 'error' && requestsLabel(messages)
+    if (wasStreaming && messages.length && (failedLabel || awaitingLabel)) {
+      let current = true
+      queueMicrotask(() => {
+        if (current) void keep(messages, false)
+      })
+      return () => {
+        current = false
+      }
+    }
+  }, [agent.status, agent.pendingApprovals, answered, keep, messages, saving])
 
   const locked = saving || agent.pendingApprovals.length > 0
 

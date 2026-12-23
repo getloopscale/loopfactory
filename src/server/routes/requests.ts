@@ -10,6 +10,7 @@ import {
 import { getDb } from '../db'
 import { businessBoard, createRequest } from '../panel/business-board'
 import { businessDeps, refusal } from '../panel/deps'
+import { PushAction, pushAction } from '../push/subscription'
 import { roles } from '../panel/policy'
 
 const subjectOf = (ctx: unknown) => (ctx as { subject?: RouteSubject }).subject
@@ -44,16 +45,26 @@ export const GET = route()
 export const POST = route()
   .policy(roles('requester', 'pm'))
   .body(
-    z.object({
-      submissionId: z.string().uuid(),
-      repository: z.string().max(200),
-      kind: z.enum(REQUEST_KINDS),
-      title: z.string().max(300),
-      description: z.string().max(12_000),
-    }),
+    z.union([
+      PushAction,
+      z.object({
+        submissionId: z.string().uuid(),
+        repository: z.string().max(200),
+        kind: z.enum(REQUEST_KINDS),
+        title: z.string().max(300),
+        description: z.string().max(12_000),
+      }),
+    ]),
   )
-  .handler(async ({ body, ctx }) => {
+  .handler(async ({ body, ctx, request }) => {
     try {
+      if ('push' in body)
+        return await pushAction(
+          getDb(),
+          subjectOf(ctx),
+          body,
+          request.headers.get('user-agent') ?? undefined,
+        )
       return await createRequest(businessDeps(), subjectOf(ctx), body)
     } catch (error) {
       return refusal(error)
