@@ -48,6 +48,19 @@ self.addEventListener('fetch', (event) => {
   )
 })
 
+// A tab outside this worker's control can change the cookie without a fetch event or a message.
+// A successful status response alone cannot rule that out. No open tabs is safe for background pushes.
+async function controlsAllWindows() {
+  try {
+    const controlled = await self.clients.matchAll({ type: 'window' })
+    const ids = new Set(controlled.map((client) => client.id))
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    return windows.every((client) => client.id && ids.has(client.id))
+  } catch {
+    return false
+  }
+}
+
 async function verified(data, started) {
   if (changing || started !== session) return false
   try {
@@ -72,6 +85,26 @@ async function verified(data, started) {
   }
 }
 
+// Account changes revoke all pending checks, even from a tab that closes before the
+// server replies. Stealing the lock rejects request() but does not stop its callback,
+// so only the caller may display anything.
+async function authorized(data, started) {
+  try {
+    return await self.navigator.locks.request(
+      'loopfactory-push-verification',
+      { mode: 'shared' },
+      async () =>
+        (await controlsAllWindows()) &&
+        (await verified(data, started)) &&
+        (await verified(data, started)) &&
+        (await controlsAllWindows()),
+    )
+  } catch {
+    // A revoked or unavailable lock cannot authorize private notification text.
+    return false
+  }
+}
+
 let display = 0
 async function showPush(event) {
   const started = session
@@ -81,10 +114,12 @@ async function showPush(event) {
   } catch {
     return
   }
-  if (!Number.isInteger(data?.subscriptionId) || !(await verified(data, started))) return
-  // The first response can predate a sign-out in an uncontrolled tab. Confirm with the current
-  // cookie before giving any private text to the browser. Closing it afterwards is too late.
-  if (!(await verified(data, started)) || started !== session) return
+  if (
+    !Number.isInteger(data?.subscriptionId) ||
+    !(await authorized(data, started)) ||
+    started !== session
+  )
+    return
   const tag = data.tag || 'aifactory'
   const displayId = ++display
   await self.registration.showNotification(data.title || 'LoopFactory', {
@@ -99,7 +134,7 @@ async function showPush(event) {
     },
   })
   // A sign-out can miss a notification still being created. Check again even if its message never arrived.
-  if (await verified(data, started)) return
+  if ((await verified(data, started)) && (await controlsAllWindows()) && started === session) return
   const notifications = await self.registration
     .getNotifications({ tag })
     .catch(() => self.registration.getNotifications())

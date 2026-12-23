@@ -61,6 +61,17 @@ export async function refreshPushIdentity(signedIn: boolean) {
   } finally {
     channel?.close()
   }
+  // Reject outstanding worker authorizations before taking the notification snapshot.
+  // This also reaches a worker when neither postMessage nor BroadcastChannel works.
+  try {
+    await navigator.locks?.request(
+      'loopfactory-push-verification',
+      { steal: true },
+      () => undefined,
+    )
+  } catch {
+    // Keep invalidating via the active worker and closing already visible notifications.
+  }
   const registration = await pushRegistration()
   if (!registration) return
   try {

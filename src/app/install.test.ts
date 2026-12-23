@@ -50,9 +50,40 @@ describe('push recipient verification', () => {
     const fetch = (request: string | Request) =>
       typeof request === 'string' ? status() : network(request)
     const getNotifications = vi.fn(async () => visible)
+    // A stolen Web Lock rejects its request, even though the pending callback can still finish.
+    const readers = new Map<() => void, string>()
+    const locks = {
+      request: vi.fn(
+        async (name: string, options: { steal?: boolean }, work: () => Promise<unknown>) => {
+          if (options.steal) {
+            for (const [revoke, held] of readers) if (held === name) revoke()
+            return work()
+          }
+          let revoke!: () => void
+          const stolen = new Promise<never>((_, reject) => {
+            revoke = () => reject(new Error('revoked ' + name))
+          })
+          readers.set(revoke, name)
+          try {
+            return await Promise.race([work(), stolen])
+          } finally {
+            readers.delete(revoke)
+          }
+        },
+      ),
+    }
+    const controlled = [{ id: 'board' }]
+    const uncontrolled: { id: string }[] = []
+    const clients = {
+      matchAll: vi.fn(async ({ includeUncontrolled = false } = {}) =>
+        includeUncontrolled ? [...controlled, ...uncontrolled] : [...controlled],
+      ),
+    }
     const self = {
       location: { origin: 'https://panel.test' },
       BroadcastChannel: channel,
+      navigator: { locks },
+      clients,
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
       registration: {
@@ -97,17 +128,24 @@ describe('push recipient verification', () => {
       getNotifications,
       request,
       network,
+      controlled,
+      uncontrolled,
+      clients,
+      self,
+      locks,
     }
   }
 
-  it('shows a verified push without a title as LoopFactory, grouped by its tag', async () => {
-    const w = worker()
-    await w.push({ subscriptionId: 7, body: 'b', url: '/' })
-    expect(w.visible[0].close).not.toHaveBeenCalled()
-    expect(w.showNotification).toHaveBeenCalledWith(
-      'LoopFactory',
-      expect.objectContaining({ body: 'b', tag: 'aifactory' }),
-    )
+  describe('a verified push without a title', () => {
+    it('is shown as LoopFactory, still grouped by its tag', async () => {
+      const w = worker()
+      await w.push({ subscriptionId: 7, body: 'b', url: '/' })
+      expect(w.visible[0].close).not.toHaveBeenCalled()
+      expect(w.showNotification).toHaveBeenCalledWith(
+        'LoopFactory',
+        expect.objectContaining({ body: 'b', tag: 'aifactory' }),
+      )
+    })
   })
 
   it('suppresses unbound, mismatched, demoted and unverifiable messages without trusting storage', async () => {
@@ -283,6 +321,96 @@ describe('push recipient verification', () => {
       }
     },
   )
+
+  it.each([
+    { signedIn: false, closed: false },
+    { signedIn: true, closed: false },
+    { signedIn: false, closed: true },
+    { signedIn: true, closed: true },
+  ])(
+    'rejects a stale final response without either message (signed in $signedIn, tab closed $closed)',
+    async ({ signedIn, closed }) => {
+      const w = worker()
+      const postMessage = vi.fn(() => {
+        throw new Error('worker unavailable')
+      })
+      vi.stubGlobal('BroadcastChannel', undefined)
+      vi.stubGlobal('navigator', {
+        // When the tab stays open, also exercise a page that cannot reach the lock manager.
+        locks: closed ? w.locks : undefined,
+        serviceWorker: {
+          getRegistration: async () => ({
+            active: { postMessage },
+            getNotifications: w.getNotifications,
+          }),
+        },
+      })
+      try {
+        const { pending, finish } = delayedResponse()
+        w.fetch
+          .mockResolvedValueOnce(Response.json({ id: 7, allRequests: false }))
+          .mockReturnValueOnce(pending)
+        const old = w.push({ subscriptionId: 7, title: 'Private title', body: 'previous account' })
+        await vi.waitFor(() => expect(w.fetch).toHaveBeenCalledTimes(2))
+        w.uncontrolled.push({ id: 'signed-out-elsewhere' })
+        await refreshPushIdentity(signedIn)
+        expect(postMessage).toHaveBeenCalledOnce()
+        expect(w.getNotifications).toHaveBeenCalledOnce()
+        expect(w.visible).toEqual([])
+        if (closed) w.uncontrolled.length = 0
+        finish(Response.json({ id: 7, allRequests: false }))
+        await old
+        expect(w.showNotification).not.toHaveBeenCalled()
+        w.uncontrolled.length = 0
+        await w.push({ subscriptionId: 7, body: 'new authorization' })
+        expect(w.showNotification).toHaveBeenCalledOnce()
+        expect(w.showNotification).toHaveBeenCalledWith(
+          'LoopFactory',
+          expect.objectContaining({ body: 'new authorization' }),
+        )
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it('does not start a private display check while an uncontrolled tab can change accounts', async () => {
+    const w = worker()
+    w.uncontrolled.push({ id: 'other-tab' })
+    await w.push({ subscriptionId: 7, body: 'private' })
+    expect(w.fetch).not.toHaveBeenCalled()
+    expect(w.showNotification).not.toHaveBeenCalled()
+    w.uncontrolled.length = 0
+    w.controlled.length = 0
+    await w.push({ subscriptionId: 7, body: 'verified in background' })
+    expect(w.showNotification).toHaveBeenCalledOnce()
+  })
+
+  it.each(['missing', 'rejected', 'lost during verification'])(
+    'fails closed when client enumeration is %s',
+    async (failure) => {
+      const w = worker()
+      if (failure === 'missing') Reflect.deleteProperty(w.self, 'clients')
+      else if (failure === 'rejected')
+        w.clients.matchAll.mockRejectedValueOnce(new Error('unavailable'))
+      else
+        w.fetch
+          .mockResolvedValueOnce(Response.json({ id: 7, allRequests: false }))
+          .mockImplementationOnce(async () => {
+            w.clients.matchAll.mockRejectedValueOnce(new Error('unavailable'))
+            return Response.json({ id: 7, allRequests: false })
+          })
+      await w.push({ subscriptionId: 7, body: 'private' })
+      expect(w.showNotification).not.toHaveBeenCalled()
+    },
+  )
+
+  it('cannot expose private text when the browser denies revocable verification', async () => {
+    const w = worker()
+    w.locks.request.mockRejectedValueOnce(new Error('denied'))
+    await w.push({ subscriptionId: 7, body: 'private' })
+    expect(w.showNotification).not.toHaveBeenCalled()
+  })
 
   it('discards a successful status response overtaken by an account change', async () => {
     const w = worker()
