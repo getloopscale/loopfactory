@@ -108,14 +108,15 @@ export async function saveEvaluation(db: Database, input: EvaluationInput, resul
   return db.transaction(async (tx) => {
     const pending = await pendingEvaluation(tx as never, input, true)
     if (!pending) return
-    if (pending.work.evaluationResult) return pending.work.evaluationResult
+    if (pending.work.evaluationResult)
+      return { result: pending.work.evaluationResult, reused: true }
     await tx
       .update(stageEvent)
       .set({
         detail: { ...pending.work, evaluation: pending.evaluation, evaluationResult: result },
       })
       .where(eq(stageEvent.id, input.eventId))
-    return result
+    return { result, reused: false }
   })
 }
 

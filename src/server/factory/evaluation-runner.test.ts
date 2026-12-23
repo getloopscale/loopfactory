@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { watch, readFileSync } from 'node:fs'
+import { watch, readFileSync, symlinkSync } from 'node:fs'
 import { mkdirSync, realpathSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -108,9 +108,9 @@ it('runs the check in the checkout and stops the process group on timeout', asyn
   expect(await runCheck(folder, env, signal, 50)).toMatchObject({ timedOut: true })
 })
 
-it.each([true, false])(
-  'prepares a private linked checkout and cleans up after the check (started: %s)',
-  async (started) => {
+it.each(['pass', 'startup failure', 'receipt removed', 'setup unavailable', 'setup changed'])(
+  'prepares a private linked checkout and cleans up after the check (%s)',
+  async (mode) => {
     vi.stubEnv('GITHUB_APP_PRIVATE_KEY_PATH', 'app.pem')
     vi.stubEnv('FACTORY_SELF_DEPLOY_REMOTE', 'production')
     for (const dir of ['node_modules', '.state/knowledge'])
@@ -126,7 +126,7 @@ it.each([true, false])(
     })
     const measured = check
     const command = vi.fn(async (cwd: string, env: NodeJS.ProcessEnv) => {
-      if (!started) throw new Error('private error')
+      if (mode === 'startup failure') throw new Error('private error')
       const receipts = join(folder, 'aifactory-evals', 'passes')
       recordPass(receipts, {
         version: RECEIPT_VERSION,
@@ -163,9 +163,21 @@ it.each([true, false])(
       folder,
       command,
       git,
-      async () => expected,
+      async () => {
+        if (command.mock.calls.length) {
+          if (mode === 'receipt removed')
+            rmSync(join(folder, 'aifactory-evals'), { recursive: true })
+          if (mode === 'setup unavailable') throw new Error('private error')
+          if (mode === 'setup changed') return { ...expected, fingerprint: 'd'.repeat(64) }
+        }
+        return expected
+      },
     )
-    expect(result.passed).toBe(started)
+    expect(result.passed).toBe(mode === 'pass')
+    if (mode !== 'startup failure' && mode !== 'pass') {
+      expect(result.comparison).toEqual(check.comparison)
+      expect(result.reasons.join(' ')).toContain('pnpm evals:check')
+    }
     expect(git.mock.calls[0][1].slice(-2)).toEqual(['production', sha])
     expect(git.mock.calls[1][1]).toEqual(['worktree', 'add', '--detach', checkout, sha])
     expect(command).toHaveBeenCalledWith(
@@ -271,4 +283,32 @@ it('derives the expected receipt from the checked out files and the effective qu
   )
   writeFileSync(join(folder, 'evals/baseline.json'), 'changed')
   expect((await expectedEvaluation(folder, read)).fingerprint).not.toBe(first.fingerprint)
+})
+
+it('uses the approved engine settings in a separate setup probe', async () => {
+  vi.stubEnv('DATABASE_URL', 'postgres://localhost/test')
+  for (const dir of ['evals', 'src/server/evals', 'src/server/factory'])
+    mkdirSync(join(folder, dir), { recursive: true })
+  for (const path of ['node_modules', 'src/server/db'])
+    symlinkSync(join(process.cwd(), path), join(folder, path))
+  writeFileSync(join(folder, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(folder, '.env.local'), 'TEST_CHECKOUT_MODEL=approved')
+  writeFileSync(join(folder, 'evals/cases.json'), '[{"repository":"a/b","quick":true}]')
+  writeFileSync(join(folder, 'evals/baseline.json'), '{}')
+  writeFileSync(
+    join(folder, 'src/server/evals/suite.ts'),
+    `
+    import {model} from '../factory/engine-models'
+    export async function currentSetup(quick) { return {[quick[0].repository]:model} }
+  `,
+  )
+  const engine = join(folder, 'src/server/factory/engine-models.ts')
+  writeFileSync(engine, 'export const model=process.env.TEST_CHECKOUT_MODEL')
+  expect(await expectedEvaluation(folder)).toEqual(
+    await expectedEvaluation(folder, async () => ({ 'a/b': 'approved' })),
+  )
+  writeFileSync(engine, 'export const model="changed"')
+  expect(await expectedEvaluation(folder)).toEqual(
+    await expectedEvaluation(folder, async () => ({ 'a/b': 'changed' })),
+  )
 })

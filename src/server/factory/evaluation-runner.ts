@@ -6,7 +6,7 @@ import { isDeepStrictEqual, promisify } from 'node:util'
 import { z } from 'zod'
 
 import { findPass, fingerprint, receiptsFolder } from '../evals/check-receipt'
-import { blockedIssues, currentSetup, SUITE_TIMEOUT_MS } from '../evals/suite'
+import { blockedIssues, type currentSetup, SUITE_TIMEOUT_MS } from '../evals/suite'
 
 import { redactSecrets } from './transcript'
 
@@ -58,8 +58,56 @@ export const refused = (reason: string): Evaluation => ({
 
 type Expected = { fingerprint: string; quickCases: number; judgeCases: number }
 
+// Resolve the same agents, models and panel settings as evals:check. A new process loads the
+// checkout's modules on each read, without importing candidate code into the long-lived worker.
+async function checkoutSetup(
+  root: string,
+  quick: Parameters<typeof currentSetup>[0],
+  signal: AbortSignal | undefined,
+  env: NodeJS.ProcessEnv,
+) {
+  const script = `
+    import { getStorageManager } from 'loopzero/server/storage'
+    import { readDatabaseUrl, readLeaseUrl, storageFromUrl } from './src/server/db/config.ts'
+    import { currentSetup } from './src/server/evals/suite.ts'
+    const storage = getStorageManager()
+    storage.configure(storageFromUrl(readDatabaseUrl(), readLeaseUrl()))
+    try {
+      const setup = await currentSetup(JSON.parse(process.argv[1]))
+      process.stdout.write(JSON.stringify(setup))
+    } finally {
+      await storage.dispose()
+    }
+  `
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      '--env-file=.env.local',
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      script,
+      JSON.stringify(quick),
+    ],
+    {
+      cwd: root,
+      env: { ...env, EVALS_MODE: 'check' },
+      timeout: 120000,
+      killSignal: 'SIGKILL',
+      signal,
+    },
+  )
+  return z.record(z.string(), z.string()).parse(JSON.parse(stdout))
+}
+
 /** Compute the gate inputs in the worker, independently of what the candidate process reports. */
-export async function expectedEvaluation(root: string, setup = currentSetup): Promise<Expected> {
+export async function expectedEvaluation(
+  root: string,
+  setup?: typeof currentSetup,
+  signal?: AbortSignal,
+  env = process.env,
+): Promise<Expected> {
   const cases = await readFile(join(root, 'evals/cases.json'), 'utf8')
   const baseline = await readFile(join(root, 'evals/baseline.json'), 'utf8')
   const quick = z
@@ -67,7 +115,12 @@ export async function expectedEvaluation(root: string, setup = currentSetup): Pr
     .parse(JSON.parse(cases))
     .filter((c) => c.quick)
   return {
-    fingerprint: fingerprint({ root, cases, baseline, setup: await setup(quick) }),
+    fingerprint: fingerprint({
+      root,
+      cases,
+      baseline,
+      setup: setup ? await setup(quick) : await checkoutSetup(root, quick, signal, env),
+    }),
     quickCases: quick.length,
     judgeCases: blockedIssues.length,
   }
@@ -202,6 +255,7 @@ export async function evaluateCommit(
   check = runCheck,
   executeGit = git,
   inputs = expectedEvaluation,
+  saved?: Evaluation,
 ): Promise<Evaluation> {
   if (!/^[a-f0-9]{40}$/.test(sha)) return refused('Invalid approved commit')
   const dir = await mkdtemp(join(tmpdir(), 'factory-evaluation-'))
@@ -233,19 +287,34 @@ export async function evaluateCommit(
       await symlink(join(root, path), join(cwd, path))
     }
     step = 'establish the evaluation inputs'
-    const expected = await inputs(cwd)
+    const env = {
+      ...process.env,
+      GITHUB_APP_PRIVATE_KEY_PATH: resolve(root, key),
+      EVALS_RESULT_PATH: output,
+    }
+    const expected = await inputs(cwd, undefined, signal, env)
+    if (saved) {
+      // A saved pass is a cache hit only while this checkout still has its deploy receipt.
+      if ((await executeGit(cwd, ['rev-parse', 'HEAD'], signal)) !== sha)
+        return refused('The checkout moved while validating the evaluation')
+      return evaluationResult(
+        {
+          sha,
+          ran: false,
+          ok: saved.passed,
+          reasons: saved.reasons,
+          accepted: saved.receipt,
+          comparison: saved.comparison,
+          costNotes: saved.costNotes,
+        },
+        sha,
+        folder,
+        0,
+        expected,
+      )
+    }
     step = 'start pnpm evals:check'
-    const { exit, timedOut } = await check(
-      cwd,
-      {
-        ...process.env,
-        GITHUB_APP_PRIVATE_KEY_PATH: resolve(root, key),
-        EVALS_RESULT_PATH: output,
-      },
-      signal,
-      undefined,
-      hostSlot(root),
-    )
+    const { exit, timedOut } = await check(cwd, env, signal, undefined, hostSlot(root))
     if (timedOut) return refused('pnpm evals:check exceeded its time limit')
     if (signal.aborted) return refused('The evaluation was interrupted')
     step =
@@ -253,18 +322,17 @@ export async function evaluateCommit(
         ? 'read the evaluation result'
         : 'complete pnpm evals:check before it produced a result'
     if ((await stat(output)).size > 256_000) return refused('The evaluation result was too large')
-    const checked = evaluationResult(
-      JSON.parse(await readFile(output, 'utf8')),
-      sha,
-      folder,
-      exit,
-      expected,
-    )
-    if (
-      checked.passed &&
-      (!isDeepStrictEqual(expected, await inputs(cwd)) ||
-        (await executeGit(cwd, ['rev-parse', 'HEAD'], signal)) !== sha)
-    ) {
+    const raw: unknown = JSON.parse(await readFile(output, 'utf8'))
+    const checked = evaluationResult(raw, sha, folder, exit, expected)
+    if (!checked.passed) return checked
+    // The setup probe can take time. Read the receipt last, after verifying the checkout again.
+    try {
+      const current = await inputs(cwd, undefined, signal, env)
+      if (
+        isDeepStrictEqual(expected, current) &&
+        (await executeGit(cwd, ['rev-parse', 'HEAD'], signal)) === sha
+      )
+        return evaluationResult(raw, sha, folder, exit, current)
       return {
         ...checked,
         passed: false,
@@ -272,8 +340,15 @@ export async function evaluateCommit(
           'The checkout or effective setup changed during evaluation. Run pnpm evals:check again.',
         ],
       }
+    } catch {
+      return {
+        ...checked,
+        passed: false,
+        reasons: [
+          'Could not verify the checkout and effective setup. Check the host settings and run pnpm evals:check again.',
+        ],
+      }
     }
-    return checked
   } catch {
     // Never publish command output, credentials or host paths.
     return refused(`Could not ${step}`)
@@ -281,4 +356,8 @@ export async function evaluateCommit(
     await executeGit(root, ['worktree', 'remove', '--force', cwd]).catch(() => undefined)
     await rm(dir, { recursive: true, force: true })
   }
+}
+
+export function revalidatePass(sha: string, signal: AbortSignal, saved: Evaluation) {
+  return evaluateCommit(sha, signal, process.cwd(), runCheck, git, expectedEvaluation, saved)
 }

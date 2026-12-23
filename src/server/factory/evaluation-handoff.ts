@@ -153,7 +153,11 @@ export async function evaluationHandoff(
   const { token } = await deps.github.installationToken(repository)
   const api = deps.githubApi ?? createGithubApi()
   const repo = await loadRepoConfig(deps.db, repository)
-  const reason = `${HELD_FOR_A_PERSON}: ${result.passed ? 'the trial evaluation passed' : plain(result.reasons.join(', '))}. Review the evaluation of ${plain(evaluation.paths.join(', '))} and merge the pull request yourself when satisfied`
+  const outcome = result.passed ? 'the trial evaluation passed' : plain(result.reasons.join(', '))
+  const next = result.passed
+    ? 'Merge the pull request yourself when satisfied.'
+    : 'Resolve the failure and run pnpm evals:check on the approved commit before merging.'
+  const reason = `${HELD_FOR_A_PERSON}: ${outcome.replace(/\.$/, '')}. Review the evaluation of ${plain(evaluation.paths.join(', '))}. ${next}`
   if (!(await pendingEvaluation(deps.db, input))) return
   const { pull, handed } = await draftHandoff(deps, api, token, row, {
     ...work,
@@ -173,14 +177,20 @@ export async function evaluationHandoff(
 }
 
 /** A missing configuration or exhausted delivery still leaves the owner the evidence and branch. */
-export async function localHandoff(db: Database, input: EvaluationInput, message: string) {
+export async function localHandoff(
+  db: Database,
+  input: EvaluationInput,
+  message: string,
+  evidence?: Evaluation,
+) {
   const pending = await pendingEvaluation(db, input)
   if (!pending) return
-  const result = pending.work.evaluationResult ?? {
-    passed: false,
-    reasons: [message],
-    costNotes: [],
-  }
+  const result = evidence ??
+    pending.work.evaluationResult ?? {
+      passed: false,
+      reasons: [message],
+      costNotes: [],
+    }
   const reason = `${HELD_FOR_A_PERSON}: ${message}. Check the host settings and GitHub access, then review ${plain(pending.work.branch)} at ${input.sha} and run pnpm evals:check before merging.`
   await settleHandoff(db, input, reason, result, {
     deliveryError: message,
@@ -208,7 +218,7 @@ async function settleHandoff(
         sha: input.sha,
         reason,
         cause: 'agent_configuration',
-        evaluation: work.evaluationResult ?? result,
+        evaluation: result,
         findings: evaluation.review.findings,
         costUsd: work.costUsd,
         attempts: work.attempts,

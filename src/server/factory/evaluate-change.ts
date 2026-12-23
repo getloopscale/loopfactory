@@ -1,5 +1,5 @@
 import { evaluationHandoff, localHandoff } from './evaluation-handoff'
-import { evaluateCommit, refused, type Evaluation } from './evaluation-runner'
+import { evaluateCommit, refused, revalidatePass, type Evaluation } from './evaluation-runner'
 import { enterMerge, pendingEvaluation, saveEvaluation, type EvaluationInput } from './merge-task'
 import { plain } from './public-text'
 import type { RunTaskDeps } from './run-types'
@@ -30,12 +30,14 @@ export async function evaluateChange(
   signal: AbortSignal,
   run = evaluateCommit,
   attempt = 1,
+  validate = revalidatePass,
 ) {
   const pending = await pendingEvaluation(deps.db, input)
   if (!pending) return
   signal.throwIfAborted()
   const { work, evaluation } = pending
   let result = work.evaluationResult
+  let reused = !!result
   if (!result) {
     const measured =
       attempt > 1
@@ -48,15 +50,30 @@ export async function evaluateChange(
               ),
             )
     signal.throwIfAborted()
-    result = await saveEvaluation(deps.db, input, measured)
-    if (!result) return
+    const saved = await saveEvaluation(deps.db, input, measured)
+    if (!saved) return
+    result = saved.result
+    reused = saved.reused
   }
   signal.throwIfAborted()
+  const automatic =
+    !evaluation.delivery && evaluation.mode === 'auto' && evaluationMode() === 'auto'
+  if (automatic && result.passed && reused) {
+    const validated = await validate(input.sha, signal, result).catch(() =>
+      refused('Could not prepare the approved checkout'),
+    )
+    signal.throwIfAborted()
+    result = validated.passed
+      ? validated
+      : {
+          ...result,
+          passed: false,
+          reasons: [...validated.reasons, 'The saved pass could not be verified.'],
+        }
+  }
   const report = evaluationReport(result)
   if (
-    !evaluation.delivery &&
-    evaluation.mode === 'auto' &&
-    evaluationMode() === 'auto' &&
+    automatic &&
     result.passed &&
     result.receipt &&
     result.comparison?.ok &&
@@ -82,6 +99,7 @@ export async function evaluateChange(
       deps.db,
       input,
       'GitHub handover delivery failed twice. The evaluation is recorded on this task',
+      result,
     )
   }
 }

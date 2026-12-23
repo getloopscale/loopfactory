@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -72,10 +72,10 @@ import {
 import { evaluateChange } from './evaluate-change'
 import evaluateJob from '../jobs/evaluate-change'
 import * as factory from './deps'
-import { evaluationResult } from './evaluation-runner'
+import { evaluationResult, evaluateCommit, type Evaluation } from './evaluation-runner'
 import { checkWithRecord } from '../evals/suite'
 import { findPass, recordPass } from '../evals/check-receipt'
-import { mergeTask } from './merge-task'
+import { mergeTask, saveEvaluation } from './merge-task'
 import { queuedMerges, thenMerge } from '../../test/merge-job'
 import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
@@ -6114,13 +6114,15 @@ describe('the factory always makes a pre-release', () => {
 
   describe('evaluation of agent configuration', () => {
     afterEach(() => vi.unstubAllEnvs())
-    const held = async (paths = ['src/server/factory/review.ts']) => {
+    const held = async (paths = ['src/server/factory/review.ts'], head = 'abc123def') => {
       const id = await seedTask()
       const sandbox = new FakeSandbox(
         changed((c) =>
-          c.includes('diff --name-status')
-            ? { stdout: paths.map((p) => 'M\t' + p + '\n').join('') + 'A\tsrc/truncate.js\n' }
-            : undefined,
+          c.endsWith('rev-parse HEAD')
+            ? { stdout: head + '\n' }
+            : c.includes('diff --name-status')
+              ? { stdout: paths.map((p) => 'M\t' + p + '\n').join('') + 'A\tsrc/truncate.js\n' }
+              : undefined,
         ),
       )
       const d = deps(sandbox, { ownRepository: 'paulo/app' })
@@ -6220,6 +6222,7 @@ describe('the factory always makes a pre-release', () => {
             detail: { evaluationResult: { receipt: 'a'.repeat(64), comparison: { ok: true } } },
           })
           expect(events.some((e) => e.stage === 'handoff')).toBe(false)
+          expect(await queuedMerges(id)).toEqual([input.sha])
           await mergeTask(d, id, input.sha)
           expect(seen.merges).toEqual([{ number: 12, sha: input.sha }])
         } else {
@@ -6262,6 +6265,132 @@ describe('the factory always makes a pre-release', () => {
           .orderBy(desc(stageEvent.id))
           .limit(1)
       )[0]
+
+    it('hands an invalid result to the owner with the command to rerun', async () => {
+      vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+      const { id, d, input } = await held()
+      await evaluateChange(d, input, new AbortController().signal, async (sha) =>
+        evaluationResult({}, sha, '', 0, {
+          fingerprint: 'b'.repeat(64),
+          quickCases: 1,
+          judgeCases: 1,
+        }),
+      )
+      expect(await queuedMerges(id)).toEqual([])
+      expect(await lastEvaluation(id)).toMatchObject({
+        stage: 'handoff',
+        detail: { reason: expect.stringContaining('pnpm evals:check') },
+      })
+      expect(seen.bodies[0]).toContain('invalid evaluation result')
+    })
+
+    it.each([
+      'valid',
+      'missing',
+      'changed setup',
+      'setup failed',
+      'missing during GitHub outage',
+      'concurrent save',
+    ])('revalidates a saved pass on redelivery with %s receipt', async (mode) => {
+      vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+      vi.stubEnv('GITHUB_APP_PRIVATE_KEY_PATH', 'app.pem')
+      const sha = 'a'.repeat(40)
+      const { id, d, input } = await held(undefined, sha)
+      const root = await mkdtemp(join(tmpdir(), 'factory-redelivery-'))
+      const fingerprint = 'b'.repeat(64)
+      const summary = { cases: 1, passed: 1, passRate: 1, meanCostUsd: 1, meanDurationMs: 1 }
+      const comparison = {
+        ok: true,
+        reasons: [],
+        now: summary,
+        before: summary,
+        regressions: [],
+        improvements: [],
+        unmeasured: [],
+        pValue: 1,
+        costNotes: ['cost note'],
+      }
+      const saved = {
+        passed: true,
+        receipt: fingerprint,
+        comparison,
+        costNotes: comparison.costNotes,
+        reasons: [],
+      }
+      try {
+        for (const path of ['.env.local', 'app.pem', 'node_modules', '.state/knowledge']) {
+          await mkdir(join(root, path, '..'), { recursive: true })
+          await writeFile(join(root, path), '')
+        }
+        const folder = join(root, 'aifactory-evals', 'passes')
+        recordPass(folder, {
+          version: 1,
+          commit: sha,
+          completedAt: new Date().toISOString(),
+          quickCases: 1,
+          judgeCases: 1,
+          fingerprint,
+          comparison,
+        })
+        if (mode !== 'concurrent save') await saveEvaluation(d.db, input, saved)
+        if (mode.startsWith('missing') || mode === 'concurrent save')
+          await rm(folder, { recursive: true })
+        if (mode === 'missing during GitHub outage')
+          githubApi.fail('openPullRequest', githubAnswered(502, 'unavailable'))
+        const git = async (_cwd: string, args: string[]) => {
+          if (args[1] === 'add') await mkdir(args[3])
+          return args[1] === 'HEAD' ? sha : root
+        }
+        const inputs = async () => {
+          if (mode === 'setup failed') throw new Error('private setup error')
+          return {
+            fingerprint: mode === 'changed setup' ? 'c'.repeat(64) : fingerprint,
+            quickCases: 1,
+            judgeCases: 1,
+          }
+        }
+        const command = vi.fn(async () => ({ exit: 1, timedOut: false }))
+        const validate = vi.fn(
+          async (approved: string, signal: AbortSignal, previous: Evaluation) =>
+            evaluateCommit(approved, signal, root, command, git, inputs, previous),
+        )
+        const run = vi.fn(async () => {
+          await saveEvaluation(d.db, input, saved)
+          return { passed: false, reasons: ['lost the race'], costNotes: [] }
+        })
+        const concurrent = mode === 'concurrent save'
+        await evaluateChange(
+          d,
+          input,
+          new AbortController().signal,
+          run,
+          concurrent ? 1 : 2,
+          validate,
+        )
+        expect(run).toHaveBeenCalledTimes(concurrent ? 1 : 0)
+        expect(command).not.toHaveBeenCalled()
+        expect(await queuedMerges(id)).toEqual(mode === 'valid' ? [input.sha] : [])
+        if (mode === 'valid') {
+          expect((await lastEvaluation(id)).stage).toBe('merge')
+          expect(await stagesOf(id)).not.toContain('handoff')
+        } else {
+          expect(await lastEvaluation(id)).toMatchObject({
+            stage: 'handoff',
+            detail: {
+              cause: 'agent_configuration',
+              evaluation: { passed: false, comparison, costNotes: ['cost note'] },
+            },
+          })
+          if (mode !== 'missing during GitHub outage') {
+            expect(seen.bodies[0]).toContain('pnpm evals:check')
+            expect(seen.bodies[0]).not.toContain('private setup error')
+          }
+        }
+        expect(validate).toHaveBeenCalledWith(input.sha, expect.any(AbortSignal), saved)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    })
 
     it.each(['intake', 'waiting', 'merge', 'verify'] as const)(
       'checks ownership before loading configuration in %s',
