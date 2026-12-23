@@ -1,3 +1,5 @@
+import type { Rules } from '../../shared/repository-configuration'
+import { matches } from './triggers'
 import { z } from 'zod'
 
 import { issueTextHash } from '../factory/issue-trust'
@@ -103,7 +105,13 @@ export type RoutedIntent =
       checkName: string
       conclusion: string
     }
-  | { kind: IssueChange; repository: string; issueNumber: number; actorLogin: string }
+  | {
+      kind: IssueChange
+      repository: string
+      issueNumber: number
+      actorLogin: string
+      removedLabel?: string
+    }
 
 type IssueChange = 'issue_unlabeled' | 'issue_closed' | 'issue_reopened'
 
@@ -329,6 +337,8 @@ export type IgnoreCode =
   | 'action_not_relevant'
   | 'label_not_factory'
   | 'repository_disabled'
+  | 'trigger_disabled'
+  | 'trigger_filtered'
 
 /**
  * Decides what a GitHub delivery asks for. An issue is taken when it gets the `factory` label, or
@@ -337,8 +347,34 @@ export type IgnoreCode =
  * later step to act on. Everything else is recorded and ignored, with a code and the reason, so a
  * refusal can be explained later.
  */
-export function decideIngress(event: string, payload: unknown): IngressDecision {
-  if (event === 'issues') return decideIssues(payload)
+export function decideIngress(event: string, payload: unknown, rules: Rules = {}): IngressDecision {
+  const decision = parseDelivery(event, payload, rules.issue_labeled?.label)
+  if (!decision.accept && !('intent' in decision)) return decision
+  const rule = rules[decision.code]
+  if (!rule) return decision
+  const intent = 'intent' in decision ? decision.intent : undefined
+  const association =
+    intent && 'actorAssociation' in intent
+      ? intent.actorAssociation
+      : intent && 'authorAssociation' in intent
+        ? intent.authorAssociation
+        : event === 'issues'
+          ? z.object({ issue: z.object({ author_association: z.string() }) }).safeParse(payload)
+              .data?.issue.author_association
+          : undefined
+  if (matches(rule, association)) return decision
+  return {
+    accept: false,
+    repository: decision.repository,
+    code: rule.enabled ? 'trigger_filtered' : 'trigger_disabled',
+    reason:
+      decision.code +
+      (rule.enabled ? ' rejected by author association filter' : ' disabled for this repository'),
+  }
+}
+
+function parseDelivery(event: string, payload: unknown, extra?: string): IngressDecision {
+  if (event === 'issues') return decideIssues(payload, extra)
 
   const route = ROUTES.get(event)
   if (!route || !route.actions.includes(actionOf(payload) ?? '')) {
@@ -353,7 +389,7 @@ export function decideIngress(event: string, payload: unknown): IngressDecision 
   return parsed.success ? routed(parsed.data) : invalid(payload, parsed.error)
 }
 
-function decideIssues(payload: unknown): IngressDecision {
+function decideIssues(payload: unknown, extra?: string): IngressDecision {
   const parsed = issuesPayload.safeParse(payload)
   if (!parsed.success) return invalid(payload, parsed.error)
 
@@ -368,28 +404,33 @@ function decideIssues(payload: unknown): IngressDecision {
     actorLogin: senderPayload.safeParse(payload).data?.sender.login ?? null,
   } as const
 
+  const wanted =
+    extra &&
+    (action === 'opened' ? issue.labels.some((l) => l.name === extra) : label?.name === extra)
+      ? extra
+      : FACTORY_LABEL
   if (action === 'labeled') {
-    if (label?.name === FACTORY_LABEL) {
-      return { ...taken, reason: `issue #${issue.number} received the "${FACTORY_LABEL}" label` }
+    if (label?.name === wanted) {
+      return { ...taken, reason: `issue #${issue.number} received the "${wanted}" label` }
     }
     return {
       accept: false,
       code: 'label_not_factory',
-      reason: `label "${label?.name ?? ''}" is not "${FACTORY_LABEL}"`,
+      reason: `label "${label?.name ?? ''}" is not "${wanted}"`,
       repository: repository.full_name,
     }
   }
 
-  if (action === 'opened' && issue.labels.some((l) => l.name === FACTORY_LABEL)) {
+  if (action === 'opened' && issue.labels.some((l) => l.name === wanted)) {
     return {
       ...taken,
-      reason: `issue #${issue.number} was opened with the "${FACTORY_LABEL}" label`,
+      reason: `issue #${issue.number} was opened with the "${wanted}" label`,
     }
   }
 
   const change = ISSUE_CHANGES.get(action)
-  // Only the factory's own label leaving an issue says anything; another label is not its business.
-  if (change && (action !== 'unlabeled' || label?.name === FACTORY_LABEL)) {
+  // Removing an unrelated label never withdraws work.
+  if (change && (action !== 'unlabeled' || label?.name === wanted)) {
     const by = senderPayload.safeParse(payload)
     if (!by.success) return invalid(payload, by.error)
     return routed({
@@ -398,8 +439,9 @@ function decideIssues(payload: unknown): IngressDecision {
         repository: repository.full_name,
         issueNumber: issue.number,
         actorLogin: by.data.sender.login,
+        ...(action === 'unlabeled' && wanted !== FACTORY_LABEL ? { removedLabel: wanted } : {}),
       },
-      reason: `issue #${issue.number} ${change.what}`,
+      reason: `issue #${issue.number} ${action === 'unlabeled' ? `lost the "${wanted}" label` : change.what}`,
     })
   }
 
@@ -431,7 +473,7 @@ function actionOf(payload: unknown): string | undefined {
   return parsed.success ? parsed.data.action : undefined
 }
 
-function repositoryOf(payload: unknown): string | null {
+export function repositoryOf(payload: unknown): string | null {
   const parsed = z.object({ repository: repositoryPayload }).safeParse(payload)
   return parsed.success ? parsed.data.repository.full_name : null
 }

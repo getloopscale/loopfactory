@@ -171,6 +171,15 @@ describe('delivering a message', () => {
   const message = { id: 9, taskId: 1, text: 'what did you do?', mode: 'ask' } as never
   const taskRow = (stage = 'done') => ({ id: 1, repository: 'o/r', issueNumber: 7, stage })
 
+  // Delivery reads the task and active instructions before booking cost and rechecking the stage.
+  const deliveryRows = (instructions?: { builder: string; reviewer: string }) => [
+    [taskRow()],
+    instructions ? [{ value: instructions }] : [],
+    undefined,
+    undefined,
+    [taskRow()],
+  ]
+
   function setup(rows: unknown[], sandbox: FakeSandbox, over: Partial<RunTaskDeps> = {}) {
     const { db, calls } = fakeDb(rows)
     const deps = {
@@ -220,7 +229,7 @@ describe('delivering a message', () => {
       if (command.includes('rev-parse HEAD')) return { stdout: 'abc\n' }
       return {}
     })
-    const { deps } = setup([[taskRow()], undefined, undefined, [taskRow()]], sandbox, {
+    const { deps } = setup(deliveryRows(), sandbox, {
       githubApi: { branchHead: async () => undefined } as never,
     })
     const ended = await deliverMessage(deps, message)
@@ -241,7 +250,7 @@ describe('delivering a message', () => {
 
   it('stops the sandbox with the egress of a run, and pushes nothing, when ask changed the tree', async () => {
     const sandbox = repo(true)
-    const { deps } = setup([[taskRow()]], sandbox)
+    const { deps } = setup(deliveryRows(), sandbox)
     const ended = await deliverMessage(deps, message)
     expect(ended).toMatchObject({ delivery: 'failed', reason: CHANGED_IN_ASK })
     expect(sandbox.stopped).toBe(1)
@@ -251,7 +260,7 @@ describe('delivering a message', () => {
 
   it('starts the agent with no GitHub credential on the firewall', async () => {
     const sandbox = repo(false)
-    const { deps } = setup([[taskRow()], undefined, undefined, [taskRow()]], sandbox)
+    const { deps } = setup(deliveryRows(), sandbox)
     await deliverMessage(deps, message)
     expect(attachesGithubCredential(sandbox.specs[0]!.egress)).toBe(true)
     const agent = sandbox.ran.filter(({ command }) => command.includes('--resume'))
@@ -263,7 +272,7 @@ describe('delivering a message', () => {
 
   it('delivers the answer of a clean ask and keeps its session', async () => {
     const sandbox = repo(false)
-    const { deps } = setup([[taskRow()], undefined, undefined, [taskRow()]], sandbox, {
+    const { deps } = setup(deliveryRows(), sandbox, {
       githubApi: { branchHead: async () => undefined } as never,
     })
     const ended = await deliverMessage(deps, message)
@@ -272,11 +281,22 @@ describe('delivering a message', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  it('appends only the active builder instructions to a resumed question', async () => {
+    const sandbox = repo(false)
+    const rows = deliveryRows({ builder: 'Explain the tests.', reviewer: 'Review the diff.' })
+    const { deps } = setup(rows, sandbox)
+    expect((await deliverMessage(deps, message)).delivery).toBe('delivered')
+    const prompt = sandbox.backend.files.get('/tmp/factory-prompt.md')
+    expect(prompt).toContain('what did you do?')
+    expect(prompt).toMatch(/Explain the tests\.$/)
+    expect(prompt).not.toContain('Review the diff.')
+  })
+
   it('records a delivery that throws as failed, and pauses the runs on a provider refusal', async () => {
     const sandbox = repo(false, () => {
       throw new Error('Status code 402')
     })
-    const { deps } = setup([[taskRow()]], sandbox)
+    const { deps } = setup(deliveryRows(), sandbox)
     const ended = await deliverMessage(deps, message)
     expect(ended.delivery).toBe('failed')
     expect(mocks.paused).toEqual(['Status code 402'])
@@ -287,7 +307,7 @@ describe('delivering a message', () => {
     const sandbox = repo(false, () => {
       throw new Error('aborted')
     })
-    const { deps } = setup([[taskRow()]], sandbox)
+    const { deps } = setup(deliveryRows(), sandbox)
     const controller = new AbortController()
     controller.abort()
     const ended = await deliverMessage(deps, message, controller.signal)
@@ -310,7 +330,7 @@ describe('delivering a message', () => {
       authorAssociation: string,
       isPrivate: () => Promise<boolean | undefined>,
     ) => {
-      const { deps } = setup([[taskRow()], undefined, undefined, [taskRow()]], sandbox, {
+      const { deps } = setup(deliveryRows(), sandbox, {
         fetchIssue: async () => ({ labels: [], authorAssociation }) as never,
         fetchRepositoryPrivate: isPrivate,
       })

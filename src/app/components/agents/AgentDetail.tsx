@@ -1,3 +1,5 @@
+import { roles } from '../../../shared/repository-configuration'
+import { RoleInstructions } from './RoleInstructions'
 import { Badge } from '@getloopscale/ui'
 import {
   Box,
@@ -30,15 +32,7 @@ import { agentIcon } from './AgentList'
 import { EngineChooser } from './EngineChooser'
 import { PromptBlock } from './PromptBlock'
 
-const ROLES = [
-  'builder',
-  'planner',
-  'reviewer',
-  'merger',
-  'security',
-  'lens',
-] as const satisfies readonly AgentRole[]
-const roleOf = (id: string): AgentRole | undefined => ROLES.find((r) => r === id)
+const roleOf = (id: string): AgentRole | undefined => roles.find((r) => r === id)
 
 const TONE = { reads: 'default', asks: 'warning', sandbox: 'primary' } as const
 
@@ -83,11 +77,16 @@ export function AgentDetail({
   if (role) {
     // The catalog writes the model and the effort in a fixed word where the page can say more than it knows.
     const engine = settings.effective[role]
-    const model = settings.chosenModel[role]
+    const model = settings.effectiveModel[role]
     const offered = settings.engines[engine]
-    const levels = offered?.models.find((m) => m.id === model)?.efforts ?? offered?.efforts ?? []
+    const levels =
+      offered?.models.find((m) => m.id === model)?.efforts ??
+      (role === 'security' ? [] : (offered?.efforts ?? []))
     engineText = engineText
-      .replace(DEFAULT_MODEL_WORD, () => t.engine.summaryDefault(reported?.[role]?.[engine]))
+      .replace(
+        DEFAULT_MODEL_WORD,
+        () => model ?? t.engine.summaryDefault(reported?.[role]?.[engine]),
+      )
       .replace(FIXED_EFFORT_WORD, () => t.engine.summaryEffort(securityEffort(levels)))
   }
   const context = shared.filter((s) => agent.shared.includes(s.id))
@@ -115,6 +114,7 @@ export function AgentDetail({
         </dl>
       </Surface>
 
+      {role ? <RoleInstructions role={role} /> : null}
       {agent.persona ? (
         <Surface
           title={`${t.agents.persona}: ${agent.persona.name}`}

@@ -333,6 +333,7 @@ export type DeployCheck = {
  * Nothing changed, nothing runs.
  */
 export async function checkBeforeDeploy(input: {
+  candidate?: boolean
   baseline: Baseline
   changedPaths: string[]
   setup: AgentSetup
@@ -341,12 +342,16 @@ export async function checkBeforeDeploy(input: {
   quickIds: string[]
 }): Promise<DeployCheck> {
   const changed = [
+    ...(input.candidate ? ['repository instructions'] : []),
     ...agentConfigurationChanged(input.changedPaths),
     ...setupChanges(input.baseline.setup, input.setup),
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
   const ran = await input.runQuick()
   const { results, skipped } = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const missing = input.candidate
+    ? input.quickIds.filter((id) => !results.some((result) => result.id === id))
+    : []
   const compared = compareWithBaseline(results, input.baseline)
   // A quick case the run left is not measured, so the gate cannot say it did not regress.
   const unmeasured = `the run left ${skipped.length} quick case(s) unmeasured: ${skipped.join(', ')}`
@@ -363,6 +368,7 @@ export async function checkBeforeDeploy(input: {
     .filter((r) => !r.passed && !failedForEnvironment(r) && earlier.get(r.id)?.passed)
     .map((r) => r.id)
   const reasons = [
+    ...(missing.length ? [`missing evaluation results: ${missing.join(', ')}`] : []),
     ...(unproven.length > 0
       ? [`${unproven.length} quick case(s) did not pass in the baseline: ${unproven.join(', ')}`]
       : []),
@@ -444,7 +450,7 @@ export async function checkWithRecord(
   const now = input.now ?? Date.now
   const setup = await readSetupInTime(testStartedAt, input.readSetup, now)
   const start = input.fingerprint(setup)
-  const found = input.find(start)
+  const found = input.candidate ? undefined : input.find(start)
   if (found)
     return { ran: false, ok: true, reasons: [], changed: [], costNotes: [], accepted: found.fingerprint }
   let skipped = 0
@@ -475,7 +481,8 @@ export async function checkWithRecord(
     judgePassed: input.judgeCases,
   })
   if (!complete) return { ...checked, recorded: false, notRecorded: 'the check was not complete' }
-  if (input.fingerprint(setup) !== start)
+  const latest = await readSetupInTime(testStartedAt, input.readSetup, now)
+  if (input.fingerprint(latest) !== start)
     return { ...checked, recorded: false, notRecorded: 'the inputs changed during the run' }
   try {
     input.record({

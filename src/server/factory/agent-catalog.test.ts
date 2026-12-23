@@ -165,10 +165,36 @@ describe('the catalog of agents', () => {
   it('does not call the security effort the highest of the model, since a ceiling holds it', () => {
     const value = agent('security').engine.value
     expect(value).toBe(
-      'claude-code · modelo padrão · esforço fixo (o mesmo agente do construtor, numa sessão nova)',
+      'claude-code · sonnet · esforço fixo (o mesmo agente do construtor, numa sessão nova)',
     )
     expect(value).not.toContain('máximo')
+    expect(
+      agent('security', {
+        FACTORY_HARNESS: 'codex',
+        FACTORY_MODEL_SECURITY: 'claude-code:sonnet',
+        FACTORY_MODEL_REVIEWER: 'codex:gpt-6.1-sol',
+      }).engine.value,
+    ).toContain('codex · gpt-6.1-sol')
   })
+
+  it.each(['merger', 'planner', 'reviewer', 'lens'])(
+    'reports the model and effort of the harness reused by %s',
+    (role) => {
+      const env = {
+        FACTORY_CODEX_AUTH: 'api-key',
+        FACTORY_MODEL_BUILDER: 'claude-code:sonnet',
+        FACTORY_EFFORT_BUILDER: 'claude-code:medium',
+        FACTORY_MODEL_PLANNER: 'claude-code:opus',
+        FACTORY_MODEL_MERGER: 'claude-code:opus',
+        FACTORY_MODEL_REVIEWER: 'claude-code:opus',
+        FACTORY_EFFORT_REVIEWER: 'claude-code:high',
+      }
+      expect(agent(role, env).engine.value).toContain('claude-code · sonnet · esforço medium')
+      expect(
+        agent('lens', { ...env, FACTORY_EFFORT_LENS: 'claude-code:low' }).engine.value,
+      ).toContain('claude-code · opus · esforço low')
+    },
+  )
 
   it('reports the model and the coding agent as they are configured now', () => {
     expect(agent('builder').engine.value).toBe('claude-code · modelo padrão')

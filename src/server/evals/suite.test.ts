@@ -620,6 +620,25 @@ describe('checkWithRecord', () => {
   }
   const run = (input: ReturnType<typeof harness>['input']) => checkWithRecord(Date.now(), input)
 
+  it('measures a candidate despite unchanged code and an existing receipt', async () => {
+    const { log, input } = harness({
+      changedPaths: [],
+      candidate: true,
+      find: () => ({ fingerprint: 'old' }),
+    })
+    expect(await run(input)).toMatchObject({ ran: true, recorded: true })
+    expect([log.quick, log.judge]).toEqual([1, 1])
+  })
+
+  it('refuses a candidate when a quick case has neither a result nor a skip', async () => {
+    const { log, input } = harness({
+      candidate: true,
+      runQuick: async () => ({ results: baseline.results.slice(1), skipped: [] }),
+    })
+    expect(await run(input)).toMatchObject({ ok: false, recorded: false })
+    expect(log.records).toEqual([])
+  })
+
   it('accepts a recorded pass, runs no case and says which', async () => {
     const pass = { fingerprint: 'print-one' } as Pass
     const { log, input } = harness({ find: () => pass })
@@ -660,6 +679,20 @@ describe('checkWithRecord', () => {
     expect([log.quick, log.judge, log.records.length]).toEqual([0, 0, 0])
   })
 
+  it('re-reads effective settings before recording a candidate', async () => {
+    let model = 'before'
+    const { input, log } = harness({
+      candidate: true,
+      readSetup: async () => ({ model }),
+      fingerprint: (setup: { model: string }) => setup.model,
+      runJudge: async () => {
+        model = 'after'
+        return []
+      },
+    })
+    expect(await run(input)).toMatchObject({ recorded: false })
+    expect(log.records).toEqual([])
+  })
   it('records nothing when the inputs changed during the run', async () => {
     const { log, input } = harness({ moves: true })
     const checked = await run(input)

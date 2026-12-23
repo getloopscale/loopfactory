@@ -23,6 +23,7 @@ export const DOCTOR_SAY_CODES = [
   'recipe_pending',
   'sandbox_refused',
   'sandbox_image_missing',
+  'security_model_missing',
   'provider_checks_failed',
   'provider_checks_untried',
   'agent_guide_missing',
@@ -44,6 +45,8 @@ export const DOCTOR_SAY_CODES = [
   'ok_recipe',
   'ok_sandbox',
   'ok_sandbox_slots',
+  'ok_security_model',
+  'ok_no_security_pass',
   'ok_provider_checks',
   'ok_agent_guide',
   'ok_lockfile',
@@ -67,6 +70,7 @@ export const DOCTOR_TRIED_CODES = [
   'image',
   'token',
   'merge_settings',
+  'security_pass',
   'proofs',
   'file',
 ] as const
@@ -93,6 +97,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   image: () => 'reading whether the sandbox provider has the template of the repository image',
   token: (v) => `minting a token for ${v.repo}`,
   merge_settings: (v) => `reading the merge settings of ${v.repo}`,
+  security_pass: (v) => `reading the latest security pass of ${v.repo}`,
   proofs: (v) => `reading the proofs of the checks of ${v.repo}`,
   file: (v) => `reading ${v.path} on ${v.ref} of ${v.repo}`,
 }
@@ -256,6 +261,10 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
         ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
+  security_model_missing: {
+    cause: () => 'The latest security review has no recorded model.',
+    repair: () => 'Choose a supported security model on the Agents page and run the review again.',
+  },
   provider_checks_failed: {
     cause: (v) =>
       `The checks passed on ${v.passedOn} and failed on ${v.provider}: ${v.checks}. A run on ${v.provider} will fail the same way.`,
@@ -344,6 +353,14 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   },
   ok_sandbox: {
     cause: () => 'The sandbox provider has not refused the latest run.',
+    repair: () => '',
+  },
+  ok_security_model: {
+    cause: (v) => `The latest security review used ${v.model}.`,
+    repair: () => '',
+  },
+  ok_no_security_pass: {
+    cause: () => 'No security review has run yet.',
     repair: () => '',
   },
   ok_provider_checks: {

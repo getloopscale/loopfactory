@@ -106,6 +106,30 @@ describe('pickAnswer', () => {
     log: vi.fn(),
   })
 
+  it('can narrow the trusted authors but never add a stranger', async () => {
+    for (const association of ['MEMBER', 'NONE'])
+      expect(
+        await pickAnswer([comment({ association })], asked, new Set(), [], access('read'), {
+          enabled: true,
+          associations: ['OWNER', 'NONE'],
+        }),
+      ).toBeUndefined()
+  })
+
+  it('uses verified write access only for unfiltered answers, even with obsolete filters', async () => {
+    const writer = [comment({ association: 'NONE' })]
+    const check = access('write')
+    expect(
+      await pickAnswer(writer, asked, new Set(), [], check, {
+        enabled: true,
+        associations: ['NONE'],
+      }),
+    ).toBeUndefined()
+    expect(
+      await pickAnswer(writer, asked, new Set(), [], check, { enabled: true, associations: [] }),
+    ).toMatchObject({ text: 'B', by: 'paulo' })
+  })
+
   it.each(['write', 'maintain', 'admin'])(
     'accepts a repository writer with %s permission regardless of association',
     async (level) => {

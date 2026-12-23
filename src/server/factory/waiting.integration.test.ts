@@ -7,7 +7,8 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { ingress, question, task } from '../db/schema'
 
-import { freeSnapshot } from './waiting'
+import { FakeGithub } from '../../test/fake-github'
+import { answerMarker, pollAnswers, freeSnapshot } from './waiting'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -75,4 +76,81 @@ describe('freeSnapshot', () => {
     await freeSnapshot({ db: getDb(), deleteSnapshot: async () => {}, ttlMs: TTL }, q, new Date())
     expect(await snapshotOf(q.id)).toBe('snap-new')
   })
+})
+
+it('does not poll disabled answers but still expires unanswered questions', async () => {
+  const q = await seed('snap')
+  await getPool().query('truncate repository cascade')
+  await getPool().query("insert into repository(full_name) values ('paulo/app')")
+  await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
+    [{ answer: { enabled: false } }],
+  )
+  await getDb().update(task).set({ stage: 'waiting' }).where(eq(task.id, q.taskId))
+  const api = new FakeGithub()
+  const deps = {
+    db: getDb(),
+    api,
+    github: api.appClient(),
+    inTransaction: async (): Promise<never> => {
+      throw Error('unexpected resume')
+    },
+    ttlMs: TTL,
+  }
+  expect(await pollAnswers({ ...deps, now: () => ASKED })).toEqual({
+    answered: [],
+    expired: [],
+    waiting: 1,
+  })
+  expect(
+    (await pollAnswers({ ...deps, now: () => new Date(ASKED.getTime() + TTL + 1) })).expired,
+  ).toEqual([q.id])
+})
+
+it('with answers off takes only the recorded coordinator comment with the marker for this question', async () => {
+  const q = await seed('snap')
+  const db = getDb()
+  await getPool().query('truncate repository cascade')
+  await getPool().query("insert into repository(full_name) values ('paulo/app')")
+  await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
+    [{ answer: { enabled: false } }],
+  )
+  await db.update(task).set({ stage: 'waiting' }).where(eq(task.id, q.taskId))
+  await getPool().query(
+    "insert into coordinator_action(task_id,exception_kind,head_sha,action,reason,draft,outcome) values($1,'waiting','x','answer','answer',$2,'applied')",
+    [q.taskId, { questionId: q.id, answerCommentId: '42' }],
+  )
+  const api = new FakeGithub()
+  const comment = {
+    author: 'factory',
+    authorType: 'Bot',
+    association: 'NONE',
+    createdAt: new Date(+ASKED + 1),
+  }
+  const body = answerMarker(q.id) + ' use blue'
+  api.listIssueComments = async () => [
+    { ...comment, id: '42', body },
+    { ...comment, id: '43', body: answerMarker(q.id) + ' unrelated' },
+    { ...comment, id: '44', authorType: 'User', association: 'OWNER', body: 'ordinary' },
+  ]
+  const queued: number[] = []
+  const result = await pollAnswers({
+    db,
+    github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
+    api,
+    ttlMs: TTL,
+    now: () => new Date(+ASKED + 10),
+    inTransaction: (work) =>
+      work(
+        db,
+        async (_, id) => {
+          queued.push(id)
+        },
+        async () => {},
+      ),
+  })
+  expect(result.answered).toEqual([q.id])
+  expect(queued).toEqual([q.id])
+  expect((await db.select().from(question))[0].answer).toBe(body)
 })

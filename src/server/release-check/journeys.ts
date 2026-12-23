@@ -7,6 +7,8 @@ export type Journey = {
   /** Stable, in lower case with dashes: a finding's signature and the board's row are made from it. */
   key: string
   title: string
+  /** The oracle applies only once the agent found or prepared eligible work. */
+  requiresTask?: boolean
   /** What the user does, in order, through the panel or GitHub. */
   steps: string[]
   /** What the user must see for the journey to pass. */
@@ -49,10 +51,11 @@ export const JOURNEYS: readonly Journey[] = [
   },
   {
     key: 'send-work-back',
+    requiresTask: true,
     title: 'Send work back with a note',
     // Integrated work cannot be sent back, and staging may hold no other, so the journey makes its own.
     steps: [
-      'Open the Cockpit and pick a task that offers to ask for changes: one handed over to the owner, or one that failed after it pushed work. When there is none, open an issue on a test repository that the factory cannot deliver as written (it asks for a change that keeps a check red), label it `factory`, and follow it until it needs the owner.',
+      'Open the Cockpit and pick a task on a test repository that offers to ask for changes: one handed over to the owner, or one that failed after it pushed work. When there is none, open an issue on a test repository that the factory cannot deliver as written (it asks for a change that keeps a check red), label it `factory`, and follow it until it needs the owner.',
       'Ask for changes on that task with a note that names one concrete change that lets its checks pass.',
       'Follow the task until it stops moving.',
     ],
@@ -61,6 +64,7 @@ export const JOURNEYS: readonly Journey[] = [
   },
   {
     key: 'approve-handed-over-work',
+    requiresTask: true,
     title: 'Approve work that was handed over',
     // Staging may hold no handed-over task, so the journey makes its own when the inbox has none.
     steps: [
@@ -75,6 +79,7 @@ export const JOURNEYS: readonly Journey[] = [
   },
   {
     key: 'release',
+    requiresTask: true,
     title: 'Release what was delivered',
     steps: [
       'On the Engineering board, select “All” for the all-time view and look in “Awaiting release” for a delivered task that offers a release request on a test repository. If you find one, open it and skip the next step.',

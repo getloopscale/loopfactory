@@ -1,3 +1,4 @@
+import { withInstructions, activeConfiguration } from './role-instructions'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 
@@ -398,7 +399,11 @@ async function attempt(
     const turn = await askTurn(backend, harness, {
       repoDir,
       sessionId,
-      prompt,
+      prompt: withInstructions(
+        await activeConfiguration(db, row.repository, 'instructions'),
+        'builder',
+        prompt,
+      ),
       timeoutMs: resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, repo.runLimitMs).agentMs,
     })
     return await settleTurn(db, backend, ready, turn, Date.now() - started)

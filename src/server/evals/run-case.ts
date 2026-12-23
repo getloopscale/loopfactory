@@ -1,3 +1,5 @@
+import type { Instructions } from '../../shared/repository-configuration'
+import { withInstructions } from '../factory/role-instructions'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -117,6 +119,7 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  instructions?: Instructions
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -335,7 +338,7 @@ class CaseRun {
     return {
       ...(role ? { role } : {}),
       cwd: this.repoDir,
-      prompt,
+      prompt: withInstructions(this.deps.instructions, role ?? 'builder', prompt),
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
     }
   }
@@ -409,7 +412,7 @@ class CaseRun {
       planner.resume!(this.backend, this.sessionId!, {
         cwd: this.repoDir,
         timeoutMs,
-        prompt: planAgainPrompt(),
+        prompt: withInstructions(this.deps.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
       }),
     )
@@ -609,7 +612,7 @@ class CaseRun {
       cwd: this.repoDir,
       timeoutMs: this.reviewMs,
       role: 'reviewer',
-      prompt: reviewPrompt({
+      prompt: withInstructions(this.deps.instructions, 'reviewer', reviewPrompt({
         securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
         issueNumber: c.issueNumber,
@@ -629,7 +632,7 @@ class CaseRun {
               acceptance: this.plan.acceptance ?? [],
             }
           : {}),
-      }),
+      })),
     }
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
@@ -677,7 +680,7 @@ class CaseRun {
         security.run(this.backend, {
           cwd: this.repoDir,
           timeoutMs: this.reviewMs,
-          prompt: securityPrompt({
+          prompt: withInstructions(this.deps.instructions, 'security', securityPrompt({
             repo: this.c.repository,
             issueNumber: this.c.issueNumber,
             title: this.c.title,
@@ -688,7 +691,7 @@ class CaseRun {
             earlier: this.securityEarlier,
             plan: this.plan ? renderChangePlan(this.plan) : undefined,
             codeHistory: this.codeHistory.prompt(),
-          }),
+          })),
         }),
       )
       this.cost += result.costUsd ?? 0
@@ -762,7 +765,7 @@ class CaseRun {
             cwd: this.repoDir,
             timeoutMs: this.reviewMs,
             role: 'reviewer',
-            prompt: lens.prompt({
+            prompt: withInstructions(this.deps.instructions, 'lens', lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,
               title: this.c.title,
@@ -772,7 +775,7 @@ class CaseRun {
               documents,
               knowledgeDir: this.knowledgeDir,
               earlier: this.lensEarlier,
-            }),
+            })),
           }),
         )
         this.cost += result.costUsd ?? 0
