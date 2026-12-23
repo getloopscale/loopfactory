@@ -310,6 +310,8 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Create an issue 500 errors in o/repo',
+    'Crie uma issue 404 erros em o/repo',
     'I want to open an issue for 500 errors in o/repo',
     'Quero abrir uma issue para 404 em o/repo',
     'Create an issue for 404 in o/repo',
@@ -361,6 +363,36 @@ describe('issue creation recovery', () => {
     expect(issueDraft(request)).toEqual({ title: 'Fix login', repository: 'o/repo' })
   })
 
+  it.each([
+    'Create an issue in o/repo titled Fix login with body: Update tests in src/auth/login.ts',
+    'Create an issue titled "Fix login" in https://github.com/o/repo',
+    'Crie uma issue em https://github.com/o/repo/ com o título Fix login',
+    'Create an issue titled Fix login on `https://github.com/o/repo`.',
+    'Create an issue titled Fix login with body "Update tests" in https://github.com/o/repo/',
+    'Create an issue in o/repo about src/auth/login.ts titled Fix login',
+    'Create an issue in o/repo titled Fix login with body: Update tests in src/login.ts',
+    'Create an issue in o/repo titled Fix login with body: Update tests in src/auth',
+    'Create an issue in o/repo titled Fix login with body: Check the fix in https://github.com/other/project',
+    'Create an issue titled "Fix login" in o/repo with body: See changes in other/project',
+    'Create an issue in o/repo titled "Fix login" with body: See https://github.com/other/project',
+  ])('keeps a complete repository and title in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: 'Fix login' })
+  })
+
+  it.each([
+    'Create an issue titled Fix login with body: Update tests in src/auth/login.ts',
+    'Create an issue titled Fix login with body: Update tests in src/login.ts',
+    'Create an issue titled Fix login with body: Update tests in src/auth',
+    'Create an issue titled "Fix login" in https://github.com/o/repo/tree/main',
+    'Create an issue titled "Fix login" in src/auth/login.ts',
+    'Crie uma issue em src/auth/login.ts com o título Fix login',
+    'Create an issue about ./src/auth/login.ts titled Fix login',
+    'Create an issue in https://github.com/o/repo/tree/main titled Fix login',
+    'Create an issue in https://example.org/o/repo titled Fix login',
+  ])('never selects a repository from a path in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: '', title: 'Fix login' })
+  })
+
   it('does not use a path in the title as the destination', () => {
     expect(issueDraft('Create an issue titled "docs/intro" in o/repo')).toEqual({
       title: 'docs/intro',
@@ -383,6 +415,12 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Open issue 42 and summarize it',
+    'Abra a issue 42 por favor',
+    'Open issue in https://github.com/o/repo/issues/42',
+    'Abra a issue em https://github.com/o/repo/issues/42 e resuma',
+    'Open issue on the repository https://github.com/o/repo/issues/42',
+    'Abra a issue no repositório o/repo número 42 e resuma',
     'Open issue in o/repo, number 42',
     'Abra a issue o/repo número 42',
     'Open issue in o/repo number 42',

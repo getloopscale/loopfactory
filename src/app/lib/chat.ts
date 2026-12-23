@@ -38,20 +38,28 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
     .join('')
 }
 
-const issueDestination =
-  /\b(?:in|on|em|no|na|for|para|or|ou)\s+(?:(?:the|o|a)\s+)?(?:(?:repository|repo|repositório)\s+)?["'`“]?([\w-]+\/[\w.-]*[\w-])["'`”]?/i
+const locationPrefix =
+  /(?:in|on|em|no|na|for|para)\s+(?:(?:the|o|a)\s+)?(?:(?:repository|repo|repositório)\s+)?/i
+const leadingLocation = new RegExp('^' + locationPrefix.source, 'i')
+
+// Both ends must be token boundaries. Never take two segments out of a longer path or URL.
+const repositoryToken = new RegExp(
+  String.raw`(?<!\S)(${locationPrefix.source}|(?:or|ou)\s+)?` +
+    /["'`“<]?(https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?[.,;:!?]?(?=\s|$)/.source,
+  'gi',
+)
 
 function existingIssue(details: string) {
-  // A bare number immediately after "issue" can identify it. After "for" it may describe a failure.
-  if (/^\d+(?:[.?!]?$|\s+(?:in|on|em|no|na)\s)/i.test(details)) return true
-  const prefix = issueDestination.exec(details)
-  const reference =
-    prefix?.index === 0
-      ? details.slice(prefix[0].length).replace(/^[,;:\s]+/, '')
-      : details.replace(/^(?:for|para)\s+/i, '')
-  return /^(?:https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/|(?:[\w-]+\/[\w.-]+\s*)?(?:#|(?:nº|número|number)\s*#?))\s*\d+\b/i.test(
-    reference,
+  // Only a number directly following "issue" is an implicit reference. "For 500 errors"
+  // and "para 404" describe the problem, even when followed by a repository.
+  if (/^\d+\b/.test(details)) return !/^\d+\s+(?:errors?|erros?)\b/i.test(details)
+  const reference = details.replace(leadingLocation, '').replace(/^["'`“<]/, '')
+  if (/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/\d+\b/i.test(reference)) return true
+  const number = reference.replace(
+    /^(?:https:\/\/github\.com\/)?[\w-]+\/[\w.-]+["'`”>]?[,:;\s]*/i,
+    '',
   )
+  return /^(?:#|(?:nº|número|number)\s*#?)\s*\d+\b/i.test(number)
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
@@ -67,7 +75,9 @@ export function issueDraft(request: string) {
 
   // Keep clause boundaries outside quoted titles, even if they contain words like "body".
   const fields = details.replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, (value) =>
-    /^[\w-]+\/[\w.-]+$/.test(value.slice(1, -1)) ? value : ' '.repeat(value.length),
+    /^(?:https:\/\/github\.com\/)?[\w-]+\/[\w.-]+\/?$/i.test(value.slice(1, -1))
+      ? value
+      : ' '.repeat(value.length),
   )
   const titles = [
     ...fields.matchAll(
@@ -79,12 +89,30 @@ export function issueDraft(request: string) {
       /\b(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/gi,
     ),
   ]
-  // Before the first field a bare owner/name is enough. Within a title or body require
-  // a destination clause so a file path cannot silently select an enabled repository.
   const first = Math.min(titles[0]?.index ?? fields.length, bodies[0]?.index ?? fields.length)
-  const repositories = new Set(fields.slice(0, first).match(/\b[\w-]+\/[\w.-]*[\w-]\b/g))
-  const destinations = [...fields.matchAll(new RegExp(issueDestination, 'gi'))]
-  for (const match of destinations) repositories.add(match[1]!)
+  // A quoted body ends at its closing quote. Otherwise don't infer a destination
+  // from prose like "update tests in src/auth" before the next explicit field.
+  const body = bodies[0]
+  const bodyStart = body ? body.index + body[0].length : fields.length
+  const quotedBody = /^\s*:?\s*(?:"[^"]*"|“[^”]*”|'[^']*'|`[^`]*`)/.exec(details.slice(bodyStart))
+  const bodyEnd = quotedBody
+    ? bodyStart + quotedBody[0].length
+    : (titles.find((part) => part.index >= bodyStart)?.index ?? fields.length)
+  const repositories = new Set<string>()
+  const destinations: number[] = []
+  for (const match of fields.matchAll(repositoryToken)) {
+    const [, location, github, name] = match
+    if (match.index >= first && !location) continue
+    if (
+      match.index >= bodyStart &&
+      match.index < bodyEnd &&
+      !/\b(repository|repo|repositório)\s+$/i.test(location ?? '') &&
+      !(github && repositories.size === 0)
+    )
+      continue
+    if (location) destinations.push(match.index)
+    repositories.add(name)
+  }
   const repository = repositories.size === 1 ? [...repositories][0]! : ''
   if (titles.length !== 1) return { repository, title: '' }
 
@@ -92,19 +120,20 @@ export function issueDraft(request: string) {
   const start = marker.index + marker[0].length
   const end = Math.min(
     bodies.find((part) => part.index >= start)?.index ?? fields.length,
-    destinations.find((part) => part.index >= start)?.index ?? fields.length,
+    destinations.find((index) => index >= start) ?? fields.length,
   )
   const raw = details.slice(start, end).trim()
   const value = (end < fields.length ? raw.replace(/\s+(?:and|e)$/i, '') : raw)
     .replace(/[,;.]$/, '')
     .trim()
-  const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|`([^`]+)`)$/.exec(value)
-  const title = quoted
-    ? quoted.slice(1).find(Boolean)?.trim()
-    : /["“”`\n/]|^'/.test(value)
-      ? ''
-      : value
-  return { repository, title: title ?? '' }
+  // A quoted title has a clear end even if the following destination is invalid.
+  const quoted = /^(?:"[^"]+"|“[^”]+”|'[^']+'|`[^`]+`)/.exec(value)
+  if (quoted) {
+    const rest = value.slice(quoted[0].length).trim()
+    const title = !rest || leadingLocation.test(rest) ? quoted[0].slice(1, -1).trim() : ''
+    return { repository, title }
+  }
+  return { repository, title: /["“”`\n/]|^'/.test(value) ? '' : value }
 }
 
 /** Only the latest request counts. Looking something up alone is not an answer. */
