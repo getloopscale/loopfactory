@@ -282,9 +282,10 @@ function Shell() {
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
-  const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[] }>('/api/panel/inbox', {
-    enabled: signedIn,
-  })
+  const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
+    '/api/panel/inbox',
+    { enabled: signedIn },
+  )
   const health = useResource<HealthReport>('/api/panel/health', {
     everyMs: 60_000,
     enabled: signedIn,
@@ -335,8 +336,9 @@ function Shell() {
   })
 
   const items = inbox.data?.items
-  // A refused key waits for the owner like a task does (#1137), so it counts in the inbox's number.
-  const alerts = inbox.data?.alerts?.length ?? 0
+  // A refused key (#1137) and a queue no worker takes (#1253) wait for the owner like a task does, so they count in
+  // the inbox's number.
+  const alerts = (inbox.data?.alerts?.length ?? 0) + (inbox.data?.queues?.length ?? 0)
   const count = signedIn ? (items?.length ?? 0) + alerts : 0
   useTabSigns(count)
   const attention = useAttention(items, signedIn)

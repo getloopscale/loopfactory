@@ -126,6 +126,27 @@ describe('the inbox', () => {
     errors.mockRestore()
   })
 
+  it('shows a queue no worker takes, with its finding and the way to Health (#1253)', async () => {
+    const detail =
+      '1 queued run of o/r, none started for 15 minutes: no run started in any repository for 15 minutes: check that the workers are running'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          items: [],
+          alerts: [],
+          queues: [{ repository: 'o/r', taskId: 7, detail, since: new Date().toISOString() }],
+        }),
+      ),
+    )
+    render(<Page />)
+    const title = await screen.findByText('No worker takes the queued runs')
+    expect(title.closest('a')?.getAttribute('href')).toBe('/health')
+    expect(screen.getByText(detail)).toBeDefined()
+    expect(screen.getByText(/Check that the workers are running/)).toBeDefined()
+    expect(screen.queryByText('Nothing waits for you.')).toBeNull()
+  })
+
   it('offers the notification button', async () => {
     vi.stubGlobal(
       'fetch',

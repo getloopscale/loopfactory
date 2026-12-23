@@ -44,7 +44,15 @@ import {
   sendBackConflictAutomatically,
   type ActionDeps,
 } from './actions'
-import { coordinatorActions, health, inbox, listTasks, roleModels, taskDetail } from './queries'
+import {
+  coordinatorActions,
+  health,
+  inbox,
+  inboxQueueAlerts,
+  listTasks,
+  roleModels,
+  taskDetail,
+} from './queries'
 import { runContinuation } from '../factory/run-support'
 import { sendBackWithdrawn } from '../factory/send-back'
 import { retryWaiting, runConflictRetries, runDueRetries } from './retry-waiting'
@@ -725,6 +733,57 @@ describe('inbox', () => {
     ])
     expect(items[0].summary).toBe('Out of quota. the codex quota ran out')
     expect(items[1].summary).toBe('A or B?')
+  })
+
+  it('gives the owner a queue no worker takes, until the supervisor resolves it (#1253)', async () => {
+    const queued = await seed('intake')
+    const since = new Date('2026-11-04T12:00:00Z')
+    const idle =
+      'no run started in any repository for 15 minutes: check that the workers are running'
+    await getDb()
+      .insert(finding)
+      .values([
+        {
+          key: 'stalled:queue:paulo/app',
+          kind: 'stalled',
+          subject: 'queue',
+          taskId: queued,
+          ref: 'paulo/app',
+          detail: `1 queued run of paulo/app, none started for 15 minutes: ${idle}`,
+          firstSeenAt: since,
+          lastSeenAt: since,
+        },
+        {
+          key: 'stalled:queue:paulo/busy',
+          kind: 'stalled',
+          subject: 'queue',
+          ref: 'paulo/busy',
+          detail: '3 queued runs of paulo/busy, none started for 70 minutes: the runners are busy',
+        },
+        {
+          key: 'stalled:queue:paulo/old',
+          kind: 'stalled',
+          subject: 'queue',
+          ref: 'paulo/old',
+          detail: `1 queued run of paulo/old, none started for 20 minutes: ${idle}`,
+          resolvedAt: new Date(),
+        },
+      ])
+
+    expect(await inboxQueueAlerts(getDb())).toEqual([
+      {
+        repository: 'paulo/app',
+        taskId: queued,
+        detail: `1 queued run of paulo/app, none started for 15 minutes: ${idle}`,
+        since: since.toISOString(),
+      },
+    ])
+
+    await getDb()
+      .update(finding)
+      .set({ resolvedAt: new Date() })
+      .where(eq(finding.key, 'stalled:queue:paulo/app'))
+    expect(await inboxQueueAlerts(getDb())).toEqual([])
   })
 
   it('leaves out an issue delivered as already resolved, which has no pull request to review', async () => {
