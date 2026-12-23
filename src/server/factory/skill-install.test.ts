@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { CLAUDE_CODE_VERSION } from './harness-claude'
 import { CODEX_VERSION, codexHarness } from './harness-codex'
 import { discoverBundles, INVALID_CHECKOUT_FILE } from './skill-source'
@@ -24,6 +24,11 @@ import { factorySkills, selectedSkills } from './skill-catalog'
 it('replaces earlier skills without modifying native checkout files, sessions or login', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skill-install-'))
   try {
+    const inherited = join(dir, 'developer-home')
+    mkdirSync(inherited)
+    const existing = join(inherited, 'factory-skills.config.toml')
+    writeFileSync(existing, 'original')
+    vi.stubEnv('CODEX_HOME', inherited)
     const cwd = join(dir, 'repo')
     const local = join(cwd, '.agents/skills/x')
     mkdirSync(local, { recursive: true })
@@ -35,7 +40,8 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     const mapped = (value: string) => value.replaceAll('/tmp/factory-', dir + '/factory-')
     const backend = new FakeBackend((command) => ({
       stdout: execFileSync('sh', ['-c', mapped(command)], {
-        env: { ...process.env, HOME: dir },
+        cwd,
+        env: { PATH: process.env.PATH, HOME: dir, CODEX_HOME: join(dir, '.codex') },
         encoding: 'utf8',
       }),
     }))
@@ -67,6 +73,7 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     const large = await installSkills(backend, 'codex', 'builder', skills, cwd)
     expect(Buffer.byteLength(large)).toBeLessThan(4096)
     expect(large).toContain('--profile factory-skills')
+    expect(readFileSync(existing, 'utf8')).toBe('original')
     const profile = readFileSync(join(dir, '.codex/factory-skills.config.toml'), 'utf8')
     expect(profile.match(/enabled=false/g)).toHaveLength(602)
     const installed = join(dir, '.agents/skills/builder/SKILL.md')
@@ -80,6 +87,7 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     expect(readFileSync(join(dir, '.codex/auth.json'), 'utf8')).toBe('login')
     expect(existsSync(join(dir, '.codex/sessions'))).toBe(true)
   } finally {
+    vi.unstubAllEnvs()
     rmSync(dir, { recursive: true, force: true })
   }
 })
