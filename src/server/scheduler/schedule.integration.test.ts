@@ -386,6 +386,47 @@ describe('the scheduler in trial', () => {
     expect(await decisions()).toHaveLength(recorded)
     expect(judge.asked).toHaveLength(2)
   })
+
+  it('ends its pass when the drafter never answers and leaves the request behind a backlog for a worker (#1358)', async () => {
+    for (let minutes = 9; minutes > 1; minutes--) await enqueue((await seed()).id, minutes)
+    const request = await seed({
+      body: 'Add a small welcome message to the README. Run the checks and request owner approval after checks pass and before merging.',
+    })
+    await enqueue(request.id, 1)
+    judge.answers.set(
+      request.issue,
+      '{"verdict":"needs_refinement","missing":"no acceptance criterion","question":"What should be observable?","reason":"no_acceptance"}',
+    )
+    const before = await jobs()
+    const d: SchedulerDeps = { ...deps(), judgeTimeoutMs: 20, drafter: () => new Promise(() => {}) }
+
+    await schedule(d, TRIAL)
+
+    expect(await jobs()).toEqual(before)
+    const verdict = (await decisions()).find(
+      (r) => r.kind === 'readiness' && r.taskId === request.id,
+    )
+    expect(verdict?.detail).toMatchObject({
+      verdict: 'needs_refinement',
+      draft: [],
+      draftError: 'the drafter did not answer within 20 ms',
+    })
+    expect(await queueViews(getDb(), [request.id])).toEqual(
+      new Map([
+        [
+          request.id,
+          expect.objectContaining({
+            position: 9,
+            readiness: { verdict: 'needs_refinement', missing: 'no acceptance criterion' },
+          }),
+        ],
+      ]),
+    )
+    // Not held: once the backlog is taken, a worker takes the request.
+    for (const job of before.slice(0, 8)) expect(await dequeue()).toEqual([job.id])
+    expect(await dequeue()).toEqual([`job-${request.id}`])
+    expect(await stageOf(request.id)).toBe('intake')
+  })
 })
 
 describe('the readiness of a newly queued issue', () => {
@@ -930,6 +971,27 @@ describe('the readiness of a run a worker took before any pass saw it queued (#7
 
     const [verdict] = await readiness()
     expect(verdict.detail).toMatchObject({ verdict: 'ready', error })
+    expect(await stageOf(t.id)).toBe('intake')
+  })
+
+  it('lets the run start when the drafter of a needs-refinement verdict never answers (#1358)', async () => {
+    const t = await seed({
+      body: 'Add a small welcome message to the README. Request owner approval after checks pass and before merging.',
+    })
+    judge.answers.set(
+      t.issue,
+      '{"verdict":"needs_refinement","missing":"no acceptance criterion","question":"What should be observable?","reason":"no_acceptance"}',
+    )
+    const d: SchedulerDeps = { ...deps(), judgeTimeoutMs: 20, drafter: () => new Promise(() => {}) }
+
+    expect(await readinessOfHeldRun(d, await held(t), 'trial')).toBe(false)
+
+    const [verdict] = await readiness()
+    expect(verdict.detail).toMatchObject({
+      verdict: 'needs_refinement',
+      draft: [],
+      draftError: 'the drafter did not answer within 20 ms',
+    })
     expect(await stageOf(t.id)).toBe('intake')
   })
 
