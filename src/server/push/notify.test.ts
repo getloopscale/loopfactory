@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-import { alertIdentity, departed, newMessages } from './notify'
+import { alertIdentity, departed, newMessages, requestMessages } from './notify'
 import { testMessage } from './pass'
 
 const item = (id: number, kind: InboxItem['kind'], at: string, summary = 's'): InboxItem =>
@@ -115,5 +115,26 @@ describe('testMessage', () => {
       url: ORIGIN,
       tag: 'push-test',
     })
+  })
+})
+
+it('links to the board and names only the shipped versions for an eligible request', () => {
+  const item = {
+    taskId: 5,
+    personId: 7,
+    at: 'now',
+    title: 'Export',
+    questionId: null,
+    versions: ['app@1', 'lib@2'],
+  }
+  expect(requestMessages([item], 8, false, ORIGIN)).toEqual([])
+  expect(requestMessages([item], 7, false, ORIGIN)).toEqual(
+    requestMessages([item], 8, true, ORIGIN),
+  )
+  expect(requestMessages([item], 7, false, ORIGIN)[0].payload).toEqual({
+    title: 'Live',
+    body: 'Export — app@1, lib@2',
+    url: ORIGIN + '/requests',
+    tag: 'request-5',
   })
 })

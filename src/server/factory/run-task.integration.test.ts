@@ -7,7 +7,12 @@ import { join } from 'node:path'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
-import { createOutbox, createQueueClient } from 'loopzero/server/jobs'
+import {
+  createJobRunner,
+  createOutbox,
+  createQueueClient,
+  type JobDefinition,
+} from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,6 +62,8 @@ import { attachesGithubCredential, githubEgress } from './credential-renewal'
 import { CHANGESET_CHECK_SCRIPT } from './changeset-check'
 import { CHANGESET_CHECK_PATH } from './changesets'
 import { FakeBackend, FakeSandbox, type Reply } from './fake-sandbox'
+import { whileHoldingRun } from './job-holder'
+import { enterRunStage, TaskCancelled } from './stages'
 import { giveBackStoppedResume, type ReplacementResume } from './job-redelivery'
 import { issueTextHash } from './issue-trust'
 import { eventsOf } from './transcript-store'
@@ -93,6 +100,7 @@ import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
 import * as jobDeps from './job-deps'
 import { jobBackend } from './job-backend'
+import { inTransactionForRun } from './resume-queue'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
 import { PROOF_DIR, UNPROVEN_TESTS } from './test-proof'
 
@@ -4601,11 +4609,14 @@ describe('runTask merging an integration branch that passes the checks again', (
     })
 
   /** `mergingSandbox`, whose patch of the task is `before` at the approved commit and `after` at the merge. */
-  function patchedSandbox(before: string, after: string) {
+  function patchedSandbox(before: string, after: string, path?: string) {
     const inner = mergingSandbox()
     const answer = inner.backend
     const original = answer.execute.bind(answer)
     answer.execute = async (command: string) => {
+      if (path && command.includes('diff --name-status')) {
+        return { ...(await original(command)), stdout: `M\t${path}\n` }
+      }
       if (command.includes('merge-base FETCH_HEAD')) {
         await original(command)
         return { stdout: `${'d'.repeat(40)}\n`, stderr: '', exitCode: 0, timedOut: false }
@@ -4901,15 +4912,18 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(pushesOf(world.sandbox)).toEqual([])
   })
 
-  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+  async function handedOverTask() {
     const id = await seedTask()
     branchPushed()
     await getDb()
       .update(task)
       .set({ stage: 'handoff', headSha: verified, pullRequestUrl: PR_URL })
       .where(eq(task.id, id))
-    const queued: Queued[] = []
+    return id
+  }
 
+  async function queueBaseMerge(id: number) {
+    const queued: Queued[] = []
     await mergeBaseByCoordinator(
       {
         db: getDb(),
@@ -4924,9 +4938,59 @@ describe('runTask merging an integration branch that passes the checks again', (
       'merges workspace',
     )
 
+    return queued
+  }
+
+  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+    const id = await handedOverTask()
+    const queued = await queueBaseMerge(id)
+
     expect(queued).toEqual([{ taskId: id, mergeBase: true }])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row!.stage).toBe('intake')
+  })
+
+  it('returns an approved draft to its evaluation hold after the base merge without integrating it', async () => {
+    const id = await handedOverTask()
+    const pull = repo().pullRequest({
+      number: 12,
+      headRef: 'factory/7',
+      baseRef: 'workspace',
+      draft: true,
+    })
+    await approvedEarlier(id)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: id,
+        stage: 'handoff',
+        detail: { cause: 'agent_configuration', reason: 'held for evaluation' },
+      })
+    const queued = await queueBaseMerge(id)
+    const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
+    const reviewer = reviewerSaying(verdictJson('approve'))
+    const result = await runTask(
+      deps(sandbox, { ownRepository: 'paulo/app', reviewer }),
+      id,
+      undefined,
+      runContinuation(undefined, undefined, undefined, queued[0]!.mergeBase),
+    )
+
+    expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
+    expect(reviewer.prompts).toEqual([])
+    expect((await reviewsOf(id)).at(-1)).toMatchObject({ sha: merge, verdict: 'approve' })
+    const [latest] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    expect(latest).toMatchObject({ stage: 'handoff', detail: { cause: 'agent_configuration' } })
+    const [held] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(held).toMatchObject({ stage: 'handoff', headSha: merge, mergedSha: null })
+    expect(pull.draft).toBe(true)
+    expect(seen.merges).toEqual([])
+    expect(seen.autoMerges).toEqual([])
   })
 
   it('has the merge agent resolve the conflict of a handed-over task the owner asked to merge, with no builder session', async () => {
@@ -5411,6 +5475,131 @@ const racing = (meanwhile: () => PromiseLike<unknown>) => {
   })
 }
 
+describe('run-task delivery for a newly opened factory issue', () => {
+  async function deliverIssue(
+    request: { title: string; body: string },
+    sandbox: FakeSandbox,
+    harness: CodingHarness,
+  ) {
+    const db = getDb()
+    await getPool().query('truncate table loopzero_jobs')
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    const issue = { ...request, number: 7, labels: ['factory'] }
+    const queue = createQueueClient(jobBackend(), createOutbox())
+    await recordAndQueue(
+      {
+        deliveryId: 'opened',
+        event: 'issues',
+        payload: {
+          action: 'opened',
+          repository: { full_name: 'paulo/app' },
+          issue: { ...issue, labels: [{ name: 'factory' }] },
+        },
+      },
+      queue,
+      undefined,
+      async () => ({ state: 'open', labels: issue.labels }),
+    )
+    const [lease] = await jobBackend().dequeue({})
+    expect(lease.name).toBe(runJob.name)
+    const input = runJob.inputSchema!.parse(lease.input)
+    const { taskId } = input
+    expect(await stagesOf(taskId)).toEqual(['intake'])
+    expect(await inbox(db)).toEqual([])
+
+    const worker = vi
+      .spyOn(jobDeps, 'jobDeps')
+      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
+    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+    try {
+      await runJob.handler({
+        input,
+        inputs: [input],
+        queue,
+        traceId: 'opened',
+        attempt: lease.attempts,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+      })
+      await jobBackend().ack(lease.jobId, lease)
+    } finally {
+      worker.mockRestore()
+      vi.unstubAllEnvs()
+    }
+
+    return taskId
+  }
+
+  it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
+    const db = getDb()
+    const issue = {
+      title: 'Add a greeting to the README',
+      body: 'Before writing the greeting, ask the owner to choose English or Portuguese.',
+    }
+    const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
+    const choice = 'Should the README greeting be in English or Portuguese?'
+    const harness: CodingHarness = {
+      name: 'fake-agent',
+      egress: agentEgress,
+      run: async (_backend, request) => {
+        expect(request.prompt).toContain(issue.body)
+        return { ok: true, summary: `QUESTION: ${choice}`, sessionId: 'greeting', costUsd: 0.05 }
+      },
+    }
+    const taskId = await deliverIssue(issue, sandbox, harness)
+    expect(await stagesOf(taskId)).toEqual(['intake', 'sandbox', 'build', 'waiting'])
+    expect(seen.comments).toEqual([expect.stringContaining(choice)])
+    expect(await db.select().from(question)).toMatchObject([
+      { taskId, body: choice, origin: 'agent', answer: null },
+    ])
+    expect(await inbox(db)).toMatchObject([
+      { task: { id: taskId, stage: 'waiting' }, kind: 'question', summary: choice },
+    ])
+    expect(pushesOf(sandbox)).toEqual([])
+  })
+
+  it('delivers a Start now failing-test request and makes its pushed work available for changes', async () => {
+    const sandbox = new FakeSandbox(
+      changed((command) =>
+        command.endsWith('npm test') && !onBase(command)
+          ? { exitCode: 1, stdout: 'deliberately failing test' }
+          : undefined,
+      ),
+    )
+    const builder = resumableBuilder()
+    const taskId = await deliverIssue(
+      {
+        title: 'Add a deliberately failing test',
+        body: 'Keep the new test red until the owner asks for a fix.',
+      },
+      sandbox,
+      builder,
+    )
+
+    const stages = await stagesOf(taskId)
+    expect(stages.slice(0, 5)).toEqual(['intake', 'sandbox', 'build', 'push', 'verify'])
+    expect(stages.at(-1)).toBe('failed')
+    expect(builder.resumed).toHaveLength(2)
+    const db = getDb()
+    const [failed] = await db.select().from(task).where(eq(task.id, taskId))
+    expect(failed.headSha).toBe('abc123def3')
+    expect(pushesOf(sandbox).at(-1)).toContain('factory/7')
+
+    const note = 'Fix the assertion so the new test passes.'
+    const { decisionId } = await requestChanges(
+      { db, inTransaction: inTransactionForRun },
+      taskId,
+      note,
+    )
+    expect(await db.select().from(decision)).toMatchObject([
+      { id: decisionId, taskId, kind: 'request_changes', note },
+    ])
+    const [next] = await jobBackend().dequeue({})
+    expect(next).toMatchObject({ name: runJob.name, input: { taskId, decisionId } })
+    await jobBackend().ack(next.jobId, next)
+  })
+})
+
 describe('runTask waiting for an answer', () => {
   it('shows the README wording question in the inbox until the owner answers and work resumes', async () => {
     queued.length = 0
@@ -5448,20 +5637,20 @@ describe('runTask waiting for an answer', () => {
     ).toBe(false)
   })
 
-  it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
+  it('delivers a queued greeting request and puts the builder’s language question in the inbox', async () => {
     const db = getDb()
     await getPool().query('truncate table loopzero_jobs')
     await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
     const issue = {
       number: 7,
-      title: 'Add a greeting to the README',
-      body: 'Before writing the greeting, ask the owner to choose English or Portuguese.',
+      title: 'Add a project greeting file',
+      body: 'Before writing the greeting file, ask the owner to choose English or Spanish.',
       labels: ['factory'],
     }
     const queue = createQueueClient(jobBackend(), createOutbox())
-    await recordAndQueue(
+    const result = await recordAndQueue(
       {
-        deliveryId: 'readme',
+        deliveryId: 'greeting',
         event: 'issues',
         payload: {
           action: 'opened',
@@ -5473,15 +5662,13 @@ describe('runTask waiting for an answer', () => {
       undefined,
       async () => ({ state: 'open', labels: issue.labels }),
     )
-    const [lease] = await jobBackend().dequeue({})
-    expect(lease.name).toBe(runJob.name)
-    const input = runJob.inputSchema!.parse(lease.input)
-    const { taskId } = input
+    if (result.status !== 'task_created') throw new Error(result.status)
+    const { taskId } = result
     expect(await stagesOf(taskId)).toEqual(['intake'])
     expect(await inbox(db)).toEqual([])
 
     const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
-    const choice = 'Should the README greeting be in English or Portuguese?'
+    const choice = 'Should the greeting be in English or Spanish?'
     const harness: CodingHarness = {
       name: 'fake-agent',
       egress: agentEgress,
@@ -5495,16 +5682,13 @@ describe('runTask waiting for an answer', () => {
       .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
     vi.stubEnv('FACTORY_READINESS_MODE', 'off')
     try {
-      await runJob.handler({
-        input,
-        inputs: [input],
-        queue,
-        traceId: 'readme',
-        attempt: lease.attempts,
-        signal: new AbortController().signal,
-        extendLease: async () => {},
-      })
-      await jobBackend().ack(lease.jobId, lease)
+      const runner = createJobRunner(jobBackend(), [runJob as JobDefinition])
+      expect(await runner.tick({ batchSize: 1 })).toBe(1)
+      const unfinished = await getPool().query(
+        "select id from loopzero_jobs where name = 'run-task' and completed_at is null",
+      )
+      expect(unfinished.rows).toEqual([])
+      expect(await runner.tick({ batchSize: 1 })).toBe(0)
     } finally {
       worker.mockRestore()
       vi.unstubAllEnvs()
@@ -5549,6 +5733,28 @@ describe('runTask waiting for an answer', () => {
     expect(seen.pulls).toEqual([])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).toBe('waiting')
+  })
+
+  it('resumes once for a writer whose membership is private', async () => {
+    queued.length = 0
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    await runTask(deps(sandbox, { harness: askingBuilder() }), id)
+    replies(
+      owner({ association: 'CONTRIBUTOR' }),
+      owner({ id: '901', association: 'NONE', body: 'Include both.' }),
+    )
+    expect(await poll(sandbox)).toEqual({ answered: [], expired: [], waiting: 1 })
+    expect(githubApi.callsTo('collaboratorPermission')).toEqual([['paulo']])
+
+    repo().permissions.set('paulo', 'write')
+    const { answered } = await poll(sandbox)
+    expect(answered).toHaveLength(1)
+    expect(githubApi.callsTo('collaboratorPermission')).toHaveLength(2)
+    const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
+    expect(stored).toMatchObject({ answer: 'Yes, count it.\n\nInclude both.', answeredBy: 'paulo' })
+    expect((await poll(sandbox)).answered).toEqual([])
+    expect(queued).toEqual([[id, answered[0]]])
   })
 
   it('takes a trusted answer once, queues the resume, and ignores everyone else', async () => {
@@ -8872,6 +9078,59 @@ describe('a run whose issue no longer asks for the work', () => {
     expect(sandbox.specs).toEqual([])
   })
 
+  it('stops the old run after cancellation and restart while its sandbox is being prepared', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    const sandbox = new FakeSandbox(changed())
+    const create = sandbox.create.bind(sandbox)
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const preparing = new Promise<void>((resolve) => {
+      sandbox.create = async (spec) => {
+        resolve()
+        await ready
+        return create(spec)
+      }
+    })
+    const old = whileHoldingRun(db, id, 'old', () => runOnly(deps(sandbox), id))
+    await preparing
+    await cancel(id)
+    await db.transaction((tx) => startOverOnLabel(tx as never, id, 'paulo'))
+    const { jobId } = await jobBackend().enqueue({ name: 'run-task', input: { taskId: id } })
+    try {
+      await whileHoldingRun(db, id, jobId, async () => {
+        await enterRunStage(db, id, 'sandbox')
+        const before = await stagesOf(id)
+        expect(before).toEqual(['sandbox', 'cancelled', 'intake', 'sandbox'])
+        release()
+        expect(await old).toMatchObject({ status: 'cancelled' })
+        expect(await stagesOf(id)).toEqual(before)
+        expect(await stageNow(id)).toBe('sandbox')
+        await enterRunStage(db, id, 'build')
+        expect(await stagesOf(id)).toEqual([...before, 'build'])
+      })
+      expect(sandbox.stopped).toBe(1)
+    } finally {
+      release()
+      await old
+      await getPool().query('delete from loopzero_jobs where id = $1', [jobId])
+    }
+  })
+
+  it('stops a cancelled run after restart before another job takes it', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    await whileHoldingRun(db, id, null, async () => {
+      await cancel(id)
+      await db.transaction((tx) => startOverOnLabel(tx as never, id, 'paulo'))
+      await expect(enterRunStage(db, id, 'sandbox')).rejects.toBeInstanceOf(TaskCancelled)
+    })
+    expect(await stagesOf(id)).toEqual(['cancelled', 'intake'])
+    expect(await stageNow(id)).toBe('intake')
+  })
+
   it('stops at its next stage when the task is cancelled while the agent works, and does not fail it', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(changed())
@@ -9206,6 +9465,87 @@ describe('the security review of approved work', () => {
     expect(result.status).toBe('handoff')
   })
 
+  const limits = { severity: 'major', issue: 'Enforce request size limits' }
+  const remove = { severity: 'major', issue: 'Remove unplanned request limits' }
+  const why = 'The API must accept requests that the limit would reject'
+
+  it('stops when code review asks to remove security safeguards and records both requests', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('changes', [{ ...remove, conflictsWith: 'security-1-1', why }]),
+    )
+    const security = securitySaying(verdictJson('changes', [limits]))
+    const result = await runTask(
+      deps(touchingSurface(), { harness: builder, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(reviewer.prompts[1]).toContain(limits.issue)
+    expect(reviewer.prompts[1]).toContain('security-1-1')
+    expect(builder.resumed).toHaveLength(1)
+    expect(result.status).toBe('handoff')
+    expect(seen.drafts).toEqual([true])
+    const [event] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(event.detail).toMatchObject({ cause: 'review_disagreement' })
+    for (const text of [limits.issue, remove.issue, why, 'security reviewer', 'code reviewer']) {
+      expect(event.detail).toMatchObject({ reason: expect.stringContaining(text) })
+      expect(seen.bodies[0]).toContain(text)
+    }
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('stops when security requests a restriction code review rejected before approval', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const reviewer = reviewerSaying(verdictJson('changes', [remove]), verdictJson('approve'))
+    const security = securitySaying(
+      verdictJson('changes', [{ ...limits, conflictsWith: 'code-1-1', why }]),
+    )
+    const result = await runTask(
+      deps(touchingSurface(), { harness: builder, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(security.prompts[0]).toContain(remove.issue)
+    expect(security.prompts[0]).toContain('code-2 approve')
+    expect(builder.resumed).toHaveLength(1)
+    expect(result).toMatchObject({ status: 'handoff', reason: expect.stringContaining(why) })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('shows earlier security requests to the code reviewer after rework and resume', async () => {
+    const id = await seedTask()
+    const sandbox = touchingSurface()
+    const builder = resumableBuilder()
+    const resume = builder.resume!
+    builder.resume = async (...args) => {
+      const result = await resume(...args)
+      return builder.resumed.length === 1
+        ? { ...result, summary: 'QUESTION: Which limit?' }
+        : result
+    }
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('changes', [{ ...remove, conflictsWith: 'security-1-1', why }]),
+    )
+    const security = securitySaying(verdictJson('changes', [limits]))
+    const run = deps(sandbox, { harness: builder, reviewer, security: () => security })
+    expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+    replies(owner({ body: 'One megabyte.' }))
+    await poll(sandbox)
+    expect(await resumeTask(run, id)).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining(why),
+    })
+    expect(reviewer.prompts[1]).toContain(limits.issue)
+    expect(builder.resumed).toHaveLength(2)
+  })
+
   it('asks no security agent when the change touches no security surface, records why, and merges', async () => {
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve'))
@@ -9249,6 +9589,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
   function behind(
     options: {
       conflict?: boolean
+      securityRework?: boolean
       integrationExit?: number
       baseExit?: number
       documents?: boolean
@@ -9265,6 +9606,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       sandbox: new FakeSandbox(
         changed((command) => {
           if (command.includes('rev-parse FETCH_HEAD')) return { stdout: `${base}\n` }
+          if (options.securityRework && command.includes('diff -U0 --no-color'))
+            return { stdout: '+++ b/a.ts\n@@ -0,0 +1 @@\n+execSync(command)\n' }
           if (options.documents && command.includes('ls-files -z')) {
             return { stdout: 'AGENTS.md\0src/truncate.js\0' }
           }
@@ -9285,7 +9628,9 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           }
           if (command.includes('commit --no-edit')) merged = true
           if (command.includes('rev-list --parents')) {
-            return { stdout: `${merge} abc123def ${base}\n` }
+            return {
+              stdout: `${merge} ${options.securityRework ? 'abc123def2' : 'abc123def'} ${base}\n`,
+            }
           }
           if (command.includes('rev-list --count')) return { stdout: merged ? '1\n' : '0\n' }
           if (command.endsWith('rev-parse HEAD') && merged) return { stdout: `${merge}\n` }
@@ -9487,6 +9832,57 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     expect(reviewer.prompts).toHaveLength(2)
     expect(reviewer.prompts[1]).toContain(`git show --remerge-diff ${merge}`)
     expect(seen.merges).toEqual([{ number: 12, sha: merge }])
+  })
+
+  it('hands a resolution that contradicts a security rework to the owner on the merge commit', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ conflict: true, securityRework: true })
+    const builder = resumableBuilder()
+    const merger: CodingHarness = {
+      ...okHarness,
+      run: async () => {
+        world.ran()
+        return { ok: true, summary: 'Kept the safeguard.' }
+      },
+    }
+    const earlier = 'Require a request limit'
+    const current = 'Remove the request limit'
+    const why = 'The integration branch accepts arbitrary sizes'
+    const security = reviewerSaying(
+      verdictJson('changes', [{ severity: 'major', issue: earlier }]),
+      verdictJson('approve'),
+    )
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('approve'),
+      verdictJson('changes', [
+        { severity: 'major', issue: current, conflictsWith: 'security-1-1', why },
+      ]),
+    )
+    const result = await runTask(
+      deps(world.sandbox, { harness: builder, merger, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(builder.resumed).toHaveLength(1)
+    expect(reviewer.prompts[2]).toContain(`git show --remerge-diff ${merge}`)
+    expect(reviewer.prompts[2]).toContain(earlier)
+    expect(reviewer.prompts[2]).toContain('security-2 approve')
+    expect(result).toMatchObject({ status: 'handoff', sha: merge })
+    const [event] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(event.detail).toMatchObject({ cause: 'review_disagreement', sha: merge })
+    for (const text of [earlier, current, why, 'security reviewer', 'code reviewer']) {
+      expect(event.detail).toMatchObject({ reason: expect.stringContaining(text) })
+      expect(seen.bodies[0]).toContain(text)
+    }
+    expect(seen.drafts).toEqual([true])
+    expect(await queuedMerges(id)).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(world.sandbox.backend.commands.some((c) => c.endsWith('run-integration'))).toBe(false)
   })
 
   it('fails the run, and integrates nothing, when the review of the resolution asks for changes', async () => {

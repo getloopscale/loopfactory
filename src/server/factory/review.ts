@@ -15,6 +15,8 @@ export type Finding = {
   issue: string
   /** A short name for the kind of defect, in the reviewer's words. Optional: older answers have none. */
   class?: string
+  conflictsWith?: string
+  why?: string
 }
 
 /** A test command the reviewer ran, or could not run, and what came of it (#1179). */
@@ -134,6 +136,7 @@ export function reviewPrompt(input: {
   required?: RequiredByCheck[]
   /** The review this one follows in the same run, when it asked for changes. */
   earlier?: EarlierReview
+  securityHistory?: string
   /** The risk level of this change and why, found without a model (#470). */
   risk?: RiskAssessment
 }): string {
@@ -158,7 +161,7 @@ ${
   input.knowledgeDir
     ? `- A change that breaks one of the owner's rules under ${input.knowledgeDir}/knowledge/ is a finding, at least major.\n\n${knowledgeRules(input.knowledgeDir)}\n`
     : ''
-}${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}
+}${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}${input.securityHistory ?? ''}
 ${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
 \`\`\`
@@ -226,6 +229,7 @@ export function resolutionReviewPrompt(input: {
   title: string
   branch: string
   mergeSha: string
+  securityHistory?: string
   knowledgeDir?: string
   /** The risk level of the work and why (#470). */
   risk?: RiskAssessment
@@ -243,7 +247,7 @@ ${
 ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
-}${input.risk ? riskSection(input.risk) : ''}
+}${input.risk ? riskSection(input.risk) : ''}${input.securityHistory ?? ''}
 ${VERDICT_OPENING}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
 \`\`\`
@@ -541,6 +545,12 @@ export function readVerdict(
         severity: SEVERITIES.includes(f.severity as Severity) ? (f.severity as Severity) : 'major',
         ...(typeof f.file === 'string' ? { file: f.file.slice(0, 200) } : {}),
         issue: String(f.issue ?? '').slice(0, 600),
+        ...(typeof f.conflictsWith === 'string' &&
+        /^(code|security)-[1-9]\d{0,5}-[1-9]\d{0,5}$/.test(f.conflictsWith) &&
+        typeof f.why === 'string' &&
+        f.why.trim()
+          ? { conflictsWith: f.conflictsWith, why: f.why.trim().slice(0, 600) }
+          : {}),
         ...(typeof f.class === 'string' && f.class.trim() !== ''
           ? { class: f.class.trim().slice(0, 120) }
           : {}),

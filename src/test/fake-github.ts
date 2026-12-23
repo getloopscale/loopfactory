@@ -191,6 +191,7 @@ export class FakeRepository {
   /** The status checks each branch requires before anything merges into it. */
   readonly required = new Map<string, string[]>()
   readonly issues = new Map<number, FakeIssue>()
+  readonly permissions = new Map<string, string>()
   readonly pulls: FakePullRequest[] = []
   readonly releases: FakeRelease[] = []
   /** Every tag, the ones releases made included. */
@@ -984,6 +985,7 @@ export class FakeGithub implements GithubApi {
           mergedAt: pull.mergedAt,
           headSha: r.headOf(pull),
           autoMerge: pull.autoMerge,
+          baseRef: pull.baseRef,
           mergeableState: r.mergeableState(pull),
           draft: pull.draft,
           ...(pull.merged ? { mergedBy: pull.mergedBy ?? PERSON_MERGER } : {}),
@@ -1343,6 +1345,13 @@ export class FakeGithub implements GithubApi {
         }
         r.issue(issueNumber, { state: 'closed', stateReason: 'completed' })
       },
+    )
+  }
+
+  async collaboratorPermission(repo: string, token: string, login: string) {
+    return this.call(
+      { method: 'collaboratorPermission', repo, token, args: [login], failed: false },
+      (r) => r.permissions.get(login) ?? 'none',
     )
   }
 

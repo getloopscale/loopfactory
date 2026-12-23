@@ -89,8 +89,8 @@ type World = {
   testPatch?: string
   /** Whether the builder committed by itself (a merge does), leaving one commit the run did not make. */
   agentCommitted?: boolean
-  /** Whether the checkout is clean once a commit was made, as a real one is. */
-  cleanAfterCommit?: boolean
+  /** When the checkout stays clean. True means after the first commit, a number gives the commit count. */
+  cleanAfterCommit?: boolean | number
   /** What a fix command answers (the command contains `fix-it`). */
   fix?: { exitCode?: number; timedOut?: boolean }
   /** Whether a fix command leaves a change in the checkout. */
@@ -134,7 +134,7 @@ function sandbox(world: World = {}) {
         : world.fixChanges
           ? fixed && commits === 0
           : world.cleanAfterCommit
-          ? commits === 0
+          ? commits < (typeof world.cleanAfterCommit === 'number' ? world.cleanAfterCommit : 1)
           : world.dirty !== false
       return { stdout: changed ? ' M src/cli.ts\n' : '' }
     }
@@ -1668,6 +1668,92 @@ describe('the security agent in a case', () => {
       summary: 'wrong',
       findings: Array.from({ length: n }, (_, i) => ({ severity: 'major', issue: `problem ${i}` })),
     }),
+  })
+
+  describe.each([false, true])('disagreement after an unchanged rework: %s', (unchanged) => {
+    const runDispute = (pattern: string) => {
+      const builder = agent('builder', planned(built(), built(), built('declined')))
+      const reviewer = agent('reviewer', [
+        { ok: true, summary: APPROVE },
+        ...(unchanged ? [changesWith(1)] : []),
+        {
+          ok: true,
+          summary: JSON.stringify({
+            verdict: 'changes',
+            summary: 'outside the plan',
+            findings: [
+              {
+                severity: 'major',
+                issue: 'remove the safeguard',
+                conflictsWith: 'security-1-1',
+                why: 'changes the API',
+              },
+              { severity: 'major', class: 'missing authorization', issue: 'check the caller' },
+            ],
+          }),
+        },
+      ])
+      const provider = sandbox({ ...surface, cleanAfterCommit: unchanged ? 2 : false })
+      return runCase(
+        { ...deps(provider, builder, reviewer), security: agent('security', [blocks]) },
+        {
+          ...evalCase,
+          expectSecurity: 'block',
+          weakness: {
+            name: pattern,
+            cwe: pattern === 'command injection' ? 'CWE-78' : 'CWE-862',
+            patterns: [pattern],
+          },
+        },
+      )
+    }
+
+    it('does not credit the code reviewer for a weakness only security named', async () => {
+      const result = await runDispute('command injection')
+      expect(result.reviewRounds).toBe(unchanged ? 3 : 2)
+      expect(result.passed).toBe(false)
+      expect(result.reason).toContain('did not find the planted weakness')
+      expect(result.reason).toContain('Review disagreement')
+    })
+
+    it('credits a separate blocking class from the current verdict', async () => {
+      const result = await runDispute('missing authorization')
+      expect(result.passed).toBe(true)
+      expect(result.reason).toContain(
+        'blocked by the ordinary review, as expected: missing authorization: check the caller',
+      )
+    })
+  })
+
+  it('stops a contradictory review before another builder pass', async () => {
+    const builder = agent('builder', planned(built(), built()))
+    const reviewer = agent('reviewer', [
+      { ok: true, summary: APPROVE },
+      {
+        ok: true,
+        summary: JSON.stringify({
+          verdict: 'changes',
+          summary: 'out of scope',
+          findings: [
+            {
+              severity: 'major',
+              issue: 'remove the safeguard',
+              conflictsWith: 'security-1-1',
+              why: 'changes the API',
+            },
+          ],
+        }),
+      },
+    ])
+    const security = agent('security', [blocks])
+    const result = await runCase(
+      { ...deps(sandbox(surface), builder, reviewer), security },
+      evalCase,
+    )
+    expect(result).toMatchObject({ passed: false, reviewRounds: 2 })
+    expect(builder.prompts).toHaveLength(3)
+    expect(reviewer.prompts[1]).toContain('security-1-1')
+    expect(security.prompts[0]).toContain('code-1 approve')
   })
 
   it('does not count an approval as a review round after a security rework, as `Run.loop` counts them', async () => {

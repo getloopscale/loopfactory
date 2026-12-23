@@ -6,6 +6,7 @@ import { GET as key } from '../routes/panel/push/key'
 import { POST as subscribe } from '../routes/panel/push/subscribe'
 import { POST as test } from '../routes/panel/push/test'
 import { POST as unsubscribe } from '../routes/panel/push/unsubscribe'
+import { PushAction, pushAction } from './subscription'
 
 const SECRET = 'PRIVATE-KEY-DO-NOT-LEAK'
 const input = (subject: { id: string } | null) => ({ subject, query: {}, body: {}, params: {} })
@@ -57,4 +58,23 @@ describe('the push routes', () => {
     const remove = unsubscribe.body as { safeParse: (v: unknown) => { success: boolean } }
     expect(remove.safeParse({ endpoint: 'https://localhost/x' }).success).toBe(false)
   })
+})
+
+it('rejects an unauthenticated device and a requester asking for all requests before writing', async () => {
+  vi.stubEnv('FACTORY_PUSH_PUBLIC_KEY', 'pub')
+  vi.stubEnv('FACTORY_PUSH_PRIVATE_KEY', SECRET)
+  vi.stubEnv('FACTORY_PANEL_ORIGIN', 'https://panel.example')
+  const body = {
+    push: 'subscribe' as const,
+    allRequests: true,
+    device: { endpoint: 'https://fcm.googleapis.com/1', keys: { auth: 'a', p256dh: 'b' } },
+  }
+  expect(await pushAction({} as never, undefined, body)).toMatchObject({ status: 403 })
+  expect(await pushAction({} as never, { id: 'person:1', role: 'requester' }, body)).toMatchObject({
+    status: 403,
+  })
+  expect(
+    PushAction.safeParse({ ...body, device: { ...body.device, endpoint: 'http://localhost' } })
+      .success,
+  ).toBe(false)
 })

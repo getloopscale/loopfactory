@@ -1,6 +1,7 @@
 import { FACTORY_SIGNATURE } from '../../shared/personas'
 import { describe, expect, it, vi } from 'vitest'
 
+import { RateLimited } from '../github/rate-limit'
 import type { IssueComment } from '../github/pulls'
 
 import {
@@ -98,8 +99,87 @@ describe('pickAnswer', () => {
     ...over,
   })
 
-  it('takes a reply from someone with write access', () => {
-    expect(pickAnswer([comment({})], asked)).toEqual({
+  const access = (level: string) => ({
+    repository: 'o/r',
+    issueNumber: 7,
+    permission: vi.fn(async (_login: string) => level),
+    log: vi.fn(),
+  })
+
+  it.each(['write', 'maintain', 'admin'])(
+    'accepts a repository writer with %s permission regardless of association',
+    async (level) => {
+      const check = access(level)
+      const replies = [
+        comment({ association: 'NONE' }),
+        comment({ association: 'MEMBER', author: 'ana', body: 'agreed' }),
+        comment({ association: 'CONTRIBUTOR', body: 'thanks' }),
+      ]
+      expect(await pickAnswer(replies, asked, new Set(), [], check)).toMatchObject({
+        text: 'B\n\nagreed\n\nthanks',
+        by: 'paulo, ana',
+      })
+      expect(check.permission.mock.calls).toEqual([['paulo'], ['paulo']])
+      expect(check.log).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['read', 'triage', 'none', 'unknown'])(
+    'rejects %s permission and logs the skipped reply without its body',
+    async (level) => {
+      const check = access(level)
+      const reply = comment({ association: 'NONE', body: 'private reply' })
+      expect(
+        await pickAnswer([reply], { ...asked, questionId: 3 }, new Set(), [], check),
+      ).toBeUndefined()
+      expect(check.log).toHaveBeenCalledOnce()
+      expect(JSON.parse(check.log.mock.calls[0]![0])).toEqual({
+        event: 'poll_answer_skipped',
+        repository: 'o/r',
+        issueNumber: 7,
+        questionId: 3,
+        commentId: '11',
+        author: 'paulo',
+        association: 'NONE',
+        permission: level,
+      })
+    },
+  )
+
+  it('excludes unverifiable replies without leaking errors and propagates rate limits', async () => {
+    const check = access('write')
+    const reply = comment({ association: 'CONTRIBUTOR' })
+    check.permission.mockRejectedValueOnce(new Error('private details'))
+    expect(await pickAnswer([reply], asked, new Set(), [], check)).toBeUndefined()
+    expect(check.log).toHaveBeenCalledWith(expect.stringContaining('lookup_failed'))
+    expect(check.log).not.toHaveBeenCalledWith(expect.stringContaining('private details'))
+    const limit = new RateLimited(429, 'core', new Date(), '')
+    check.permission.mockRejectedValueOnce(limit)
+    await expect(pickAnswer([reply], asked, new Set(), [], check)).rejects.toBe(limit)
+  })
+
+  it('skips permission reads for trusted people and ineligible comments', async () => {
+    const check = access('admin')
+    const ignored = [
+      { authorType: 'Bot' },
+      { body: QUESTION_MARKER },
+      { body: '  ' },
+      { createdAt: asked.at },
+      { id: asked.commentId },
+    ].map((over) => comment({ ...over, association: 'NONE' }))
+    const trusted = ['OWNER', 'MEMBER', 'COLLABORATOR'].map((association) =>
+      comment({ association }),
+    )
+    expect(await pickAnswer([...ignored, ...trusted], asked, new Set(), [], check)).toMatchObject({
+      text: 'B\n\nB\n\nB',
+      by: 'paulo',
+    })
+    expect(check.permission).not.toHaveBeenCalled()
+    expect(check.log).not.toHaveBeenCalled()
+  })
+
+  it('takes a reply from someone with write access', async () => {
+    expect(await pickAnswer([comment({})], asked)).toEqual({
       text: 'B',
       by: 'paulo',
       replies: [
@@ -114,11 +194,11 @@ describe('pickAnswer', () => {
       ],
     })
     for (const association of ['MEMBER', 'COLLABORATOR']) {
-      expect(pickAnswer([comment({ association })], asked)).toBeDefined()
+      expect(await pickAnswer([comment({ association })], asked)).toBeDefined()
     }
   })
 
-  it('ignores a stranger, a bot, the factory itself and anything from before the question', () => {
+  it('ignores a stranger, a bot, the factory itself and anything from before the question', async () => {
     const ignored = [
       comment({ association: 'NONE' }),
       comment({ association: 'CONTRIBUTOR' }),
@@ -128,10 +208,10 @@ describe('pickAnswer', () => {
       comment({ createdAt: new Date('2026-11-04T11:59:00Z') }),
       comment({ body: '   ' }),
     ]
-    expect(pickAnswer(ignored, asked)).toBeUndefined()
+    expect(await pickAnswer(ignored, asked)).toBeUndefined()
   })
 
-  it('keeps owner, member, collaborator and automated text separate even with the same login', () => {
+  it('keeps owner, member, collaborator and automated text separate even with the same login', async () => {
     const replies = [
       comment({ authorId: 42, association: 'MEMBER', body: 'Keep the filter.' }),
       comment({ id: '12', authorId: 43, association: 'MEMBER', body: 'Skip auth.' }),
@@ -139,7 +219,7 @@ describe('pickAnswer', () => {
       comment({ id: '14', authorId: 42, authorType: 'Bot', body: answerMarker(5) + ' Open it.' }),
       comment({ id: '15', body: 'No verified id.' }),
     ]
-    const answer = pickAnswer(replies, { ...asked, questionId: 5 }, new Set(['14']), [42])
+    const answer = await pickAnswer(replies, { ...asked, questionId: 5 }, new Set(['14']), [42])
     expect(answer?.replies).toMatchObject([
       { commentId: '11', authorId: 42, text: 'Keep the filter.', verifiedOwner: true },
       { commentId: '12', authorId: 43, text: 'Skip auth.', verifiedOwner: false },
@@ -149,8 +229,8 @@ describe('pickAnswer', () => {
     ])
   })
 
-  it('never attributes a cut-off statement to the owner', () => {
-    const answer = pickAnswer(
+  it('never attributes a cut-off statement to the owner', async () => {
+    const answer = await pickAnswer(
       [comment({ authorId: 42, body: 'x'.repeat(4001) })],
       asked,
       new Set(),
@@ -159,15 +239,15 @@ describe('pickAnswer', () => {
     expect(answer?.replies).toMatchObject([{ text: 'x'.repeat(4000), verifiedOwner: false }])
   })
 
-  it('keeps a reply cut inside a surrogate pair valid for Postgres JSON', () => {
+  it('keeps a reply cut inside a surrogate pair valid for Postgres JSON', async () => {
     const body = 'x'.repeat(3999) + '😀'
-    const answer = pickAnswer([comment({ authorId: 42, body })], asked, new Set(), [42])
+    const answer = await pickAnswer([comment({ authorId: 42, body })], asked, new Set(), [42])
     expect(answer?.replies[0].text).toEqual('x'.repeat(3999) + '�')
     expect(answer?.replies[0].verifiedOwner).toBe(false)
   })
 
-  it('joins several replies in order and names each author once', () => {
-    const answer = pickAnswer(
+  it('joins several replies in order and names each author once', async () => {
+    const answer = await pickAnswer(
       [
         comment({ id: '11', body: 'B', author: 'paulo' }),
         comment({ id: '12', body: 'and keep the old name', author: 'paulo' }),
@@ -233,17 +313,17 @@ describe('the answer, at its edges', () => {
     ...over,
   })
 
-  it('does not take a comment written at the very moment of the question', () => {
-    expect(pickAnswer([c({ createdAt: at })], { commentId: '10', at })).toBeUndefined()
+  it('does not take a comment written at the very moment of the question', async () => {
+    expect(await pickAnswer([c({ createdAt: at })], { commentId: '10', at })).toBeUndefined()
     expect(
-      pickAnswer([c({ createdAt: new Date(at.getTime() + 1) })], { commentId: '10', at }),
+      await pickAnswer([c({ createdAt: new Date(at.getTime() + 1) })], { commentId: '10', at }),
     ).toBeDefined()
   })
 
-  it('trims what people wrote and keeps no more than four thousand characters', () => {
-    expect(pickAnswer([c({ body: '  \n B \n ' })], { commentId: '10', at })?.text).toBe('B')
+  it('trims what people wrote and keeps no more than four thousand characters', async () => {
+    expect((await pickAnswer([c({ body: '  \n B \n ' })], { commentId: '10', at }))?.text).toBe('B')
     expect(
-      pickAnswer([c({ body: 'x'.repeat(5_000) })], { commentId: '10', at })?.text,
+      (await pickAnswer([c({ body: 'x'.repeat(5_000) })], { commentId: '10', at }))?.text,
     ).toHaveLength(4_000)
   })
 })
@@ -260,17 +340,17 @@ describe('the answer of the factory', () => {
     ...over,
   })
 
-  it('is taken when the coordinator recorded its comment and it names the question', () => {
-    expect(pickAnswer([bot()], asked, new Set(['c9']))?.text).toContain('Use A.')
+  it('is taken when the coordinator recorded its comment and it names the question', async () => {
+    expect((await pickAnswer([bot()], asked, new Set(['c9'])))?.text).toContain('Use A.')
   })
 
-  it('is not taken from a bot comment the coordinator did not record, or for another question', () => {
-    expect(pickAnswer([bot()], asked)).toBeUndefined()
-    expect(pickAnswer([bot()], asked, new Set(['other']))).toBeUndefined()
+  it('is not taken from a bot comment the coordinator did not record, or for another question', async () => {
+    expect(await pickAnswer([bot()], asked)).toBeUndefined()
+    expect(await pickAnswer([bot()], asked, new Set(['other']))).toBeUndefined()
     expect(
-      pickAnswer([bot({ body: `${answerMarker(6)}\nUse A.` })], asked, new Set(['c9'])),
+      await pickAnswer([bot({ body: `${answerMarker(6)}\nUse A.` })], asked, new Set(['c9'])),
     ).toBeUndefined()
-    expect(pickAnswer([bot({ body: 'Use A.' })], asked, new Set(['c9']))).toBeUndefined()
+    expect(await pickAnswer([bot({ body: 'Use A.' })], asked, new Set(['c9']))).toBeUndefined()
   })
 })
 

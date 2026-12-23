@@ -1,5 +1,5 @@
 {
-  "id": "641c047b-ca9c-4c17-8cac-980a5ed46616",
+  "id": "1d8cac2b-caf3-498d-aa58-b7c72bc7e5d3",
   "prevId": "5f4469de-d6d2-41eb-ac92-0ce1feeeb6fd",
   "version": "7",
   "dialect": "postgresql",
@@ -3935,6 +3935,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "retry_at": {
+          "name": "retry_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -4033,10 +4039,37 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "person_id": {
+          "name": "person_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "all_requests": {
+          "name": "all_requests",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "push_subscription_person_id_panel_person_id_fk": {
+          "name": "push_subscription_person_id_panel_person_id_fk",
+          "tableFrom": "push_subscription",
+          "tableTo": "panel_person",
+          "columnsFrom": [
+            "person_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "push_subscription_endpoint_unique": {
@@ -4144,12 +4177,6 @@
         "answered_by": {
           "name": "answered_by",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "answer_replies": {
-          "name": "answer_replies",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
