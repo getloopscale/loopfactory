@@ -9,8 +9,10 @@ import { ingress, question, schedulerDecision, stageEvent, task } from '../db/sc
 import { FakeGithub } from '../../test/fake-github'
 import { holdRepository, releaseHolds } from '../coordinator/queue-apply'
 import { jobBackend } from '../factory/job-backend'
+import { inTransaction } from '../factory/resume-queue'
 import { withdrawTask } from '../ingest/withdraw'
 import { pollAnswers } from '../factory/waiting'
+import { inbox } from '../panel/queries'
 import { queueViews } from '../panel/queue-view'
 
 import { alone, readinessOfHeldRun, schedule, type SchedulerDeps } from './schedule'
@@ -387,6 +389,65 @@ describe('the scheduler in trial', () => {
 })
 
 describe('the readiness of a newly queued issue', () => {
+  it('asks for the owner’s wording behind a backlog and requeues the request once answered', async () => {
+    for (let minutes = 9; minutes > 1; minutes--) await enqueue((await seed()).id, minutes)
+    const backlog = await jobs()
+    const request = await seed({
+      body: 'Add a welcome sentence to the README. Ask the owner which exact wording to use.',
+    })
+    await enqueue(request.id, 1)
+    const wording = 'What exact welcome sentence should the README use?'
+    judge.answers.set(
+      request.issue,
+      JSON.stringify({
+        verdict: 'needs_refinement',
+        reason: 'owner_decision',
+        missing: 'The owner will decide the wording.',
+        question: wording,
+      }),
+    )
+
+    expect((await queueViews(getDb(), [request.id])).get(request.id)?.position).toBe(9)
+    await schedule(deps(), AUTO)
+    await schedule(deps(), AUTO)
+
+    expect(await jobs()).toEqual(backlog)
+    expect(api.callsTo('commentOnIssue')).toEqual([
+      [request.issue, expect.stringContaining(wording)],
+    ])
+    const questions = await getDb().select().from(question)
+    expect(questions).toMatchObject([
+      { taskId: request.id, origin: 'readiness', body: expect.stringContaining(wording) },
+    ])
+    expect(await inbox(getDb())).toMatchObject([
+      {
+        task: { id: request.id, stage: 'waiting' },
+        kind: 'question',
+        summary: expect.stringContaining(wording),
+      },
+    ])
+
+    const answer = 'Welcome to the sandbox!'
+    api
+      .repo(REPO)
+      .comment(request.issue, { body: answer, createdAt: new Date(Date.now() + 60_000) })
+    const polled = await pollAnswers({
+      db: getDb(),
+      github: deps().github as never,
+      api: api as never,
+      inTransaction,
+      ttlMs: 7 * 86_400_000,
+    })
+
+    expect(polled.answered).toEqual([questions[0].id])
+    await schedule(deps(), AUTO)
+    expect(await stageOf(request.id)).toBe('intake')
+    expect((await queueViews(getDb(), [request.id])).get(request.id)?.position).toBe(9)
+    expect(await getDb().select().from(question)).toMatchObject([{ answer }])
+    expect(api.callsTo('commentOnIssue')).toHaveLength(1)
+    expect(await inbox(getDb())).toEqual([])
+  })
+
   it('in auto, sends a task whose issue needs refinement to wait for the owner with the question on the issue', async () => {
     const vague = await seed({ body: 'Make it better.' })
     const other = await seed()
