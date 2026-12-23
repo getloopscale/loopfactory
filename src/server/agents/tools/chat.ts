@@ -4,8 +4,6 @@ import { z } from 'zod'
 import { getDb } from '../../db'
 import { effectiveEnv } from '../../factory/settings'
 import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../factory/chat-tools'
-import { fetchIssue } from '../../github/issues'
-import { createGithubApi } from '../../github/pulls'
 import { actionDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
 import { createJob, enabledRepository, startIssue } from '../../panel/work'
@@ -56,28 +54,13 @@ const existingIssue = z.object({
 
 export const issueDetailTool = tool('issue_detail')
   .describe(
-    'Read the description, labels and comments of a GitHub issue, even if it has no factory task. No approval or label is needed.',
+    'Show a GitHub issue’s description, labels and comments directly in the panel, even without a factory task. No approval or label is needed.',
   )
   .input(existingIssue)
   .execute(async ({ repository, issueNumber }) => {
-    const deps = workDeps()
-    const { fullName } = await enabledRepository(deps, repository)
-    const { token } = await deps.github.installationToken(fullName)
-    const { title, body, labels } = await fetchIssue(fullName, issueNumber, token)
-    const comments = await createGithubApi().listIssueComments(
-      fullName,
-      token,
-      issueNumber,
-      new Date(0),
-    )
-    return {
-      repository: fullName,
-      issueNumber,
-      title,
-      body,
-      labels,
-      comments: comments.map(({ author, body }) => ({ author, body })),
-    }
+    // Only the panel fetches untrusted GitHub text. Keep it out of the model and chat history.
+    const { fullName } = await enabledRepository({ db: getDb() }, repository)
+    return `Panel will load ${fullName}#${issueNumber}`
   })
   .build()
 

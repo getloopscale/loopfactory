@@ -1783,6 +1783,13 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    issueDetail: {
+      description: 'Descrição',
+      labels: 'Etiquetas',
+      comments: 'Comentários',
+      empty: 'Nenhum',
+      failed: 'Não foi possível ler esta issue do GitHub.',
+    },
     issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
