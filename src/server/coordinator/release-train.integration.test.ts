@@ -241,12 +241,14 @@ describe('the release train in a repository in auto', () => {
     const auto = deps('auto')
     expect(await adoptMergedHandoffs(auto)).toEqual({ adopted: [id], errors: [] })
     expect(await stageOf(id)).toBe('done')
+    expect(promotions()).toEqual([])
 
     await coordinate(auto, 'auto')
 
     expect(await stageOf(id)).toBe('released')
     expect(await stageOf(running.id)).toBe('build')
     expect(promotions()).toHaveLength(1)
+    expect(tags()).toContain('v1.2.4')
     expect(api.callsTo('commentOnIssue')).toContainEqual([
       issueNumber,
       expect.stringContaining('v1.2.4'),
@@ -316,6 +318,33 @@ describe('the release train while the repository keeps working', () => {
     expect(promotions()).toHaveLength(1)
   })
 
+  it('releases immediately while another task is building', async () => {
+    await enable('auto')
+    const ready = await integrated()
+    const running = await seedTask(['factory'], 'build')
+
+    await coordinate(deps(), 'auto')
+
+    expect(promotions()).toHaveLength(1)
+    expect(await actions()).toMatchObject([
+      { taskId: ready, action: 'release', outcome: 'applied' },
+    ])
+    expect(await stageOf(running.id)).toBe('build')
+  })
+
+  it('still releases after an hour while another task is building', async () => {
+    await enable('auto')
+    const ready = await integrated()
+    const running = await seedTask(['factory'], 'build')
+    const later = new Date(Date.now() + 60 * 60_000)
+
+    await coordinate({ ...deps(), now: () => later }, 'auto')
+
+    expect(promotions()).toHaveLength(1)
+    expect(await stageOf(ready)).toBe('released')
+    expect(await stageOf(running.id)).toBe('build')
+  })
+
   it('releases while another task waits for integration checks', async () => {
     await enable('auto')
     const ready = await integrated()
@@ -329,6 +358,8 @@ describe('the release train while the repository keeps working', () => {
 
     expect(await stageOf(ready)).toBe('released')
     expect(await stageOf(waiting.id)).toBe('done')
+    const [pending] = await getDb().select().from(task).where(eq(task.id, waiting.id))
+    expect(pending.awaitingCiSha).toBe(waiting.head)
   })
 })
 
@@ -597,11 +628,13 @@ describe('a release that waited for the release branch checks and was refused', 
     expect(await waits()).toMatchObject([{ status: 'waiting' }])
 
     repo().heads.set('develop', 'd'.repeat(40))
-    await integrated()
+    const next = await integrated()
     await coordinate(deps(), 'auto')
 
     expect(promotions()).toHaveLength(1)
     expect(await actions()).toHaveLength(1)
+    expect(await stageOf(next)).toBe('done')
+    expect(await waits()).toMatchObject([{ sha: DEVELOP, status: 'waiting' }])
   })
 
   it('is retried once on the same head when the checks never reported, and a second refusal is not', async () => {

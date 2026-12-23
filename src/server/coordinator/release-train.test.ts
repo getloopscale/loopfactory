@@ -114,6 +114,27 @@ describe('a refusal whose cause can end by itself', () => {
 })
 
 describe('whether the release train holds a repository without looking further', () => {
+  // Replay the facts that used to trigger the one-hour wait, including the boundary.
+  it('allows a busy repository to release immediately and just before the hour', () => {
+    const busy = { ...facts(), working: 1 }
+    const almostAnHour = { ...busy, waitedMinutes: 59 }
+
+    expect(trainHolds(busy)).toBe(false)
+    expect(trainHolds(almostAnHour)).toBe(false)
+    expect(recogniseRelease(busy)).toMatchObject({ kind: 'release_ready', head: HEAD })
+    expect(attemptDue(almostAnHour)).toBe('release_ready')
+  })
+
+  it('still allows a busy repository to release at the hour unless a release is in flight', () => {
+    const busy = { ...facts(), working: 3, waitedMinutes: 60 }
+    const waiting = { ...busy, inFlight: 'a release waits for its checks' }
+
+    expect(trainHolds(busy)).toBe(false)
+    expect(attemptDue(busy)).toBe('release_ready')
+    expect(trainHolds(waiting)).toBe(true)
+    expect(recogniseRelease(waiting)).toBeUndefined()
+  })
+
   it('holds a repository whose last release is still in flight or still watched', () => {
     expect(trainHolds(facts({ inFlight: 'a release waits for its checks' }))).toBe(true)
     expect(trainHolds(facts({ branch: { state: 'watching', detail: '' } }))).toBe(true)
@@ -214,6 +235,9 @@ describe('recognising that a repository is ready for a release', () => {
 
   it('recognises nothing in a repository the train holds', () => {
     expect(recogniseRelease(facts({ mode: 'manual' }))).toBeUndefined()
+    expect(
+      recogniseRelease(facts({ publication: waitingPublication(readOf(undefined)) })),
+    ).toBeUndefined()
     expect(recogniseRelease(facts({ releasable: [] }))).toBeUndefined()
   })
 
