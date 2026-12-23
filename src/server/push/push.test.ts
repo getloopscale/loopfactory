@@ -27,6 +27,12 @@ describe('pushConfig', () => {
     expect(pushConfig({ ...env, FACTORY_PUSH_PRIVATE_KEY: '' })).toBeNull()
     expect(pushConfig({ ...env, FACTORY_PANEL_ORIGIN: undefined })).toBeNull()
   })
+  it('returns null for a malformed panel origin', () => {
+    expect(pushConfig({ ...env, FACTORY_PANEL_ORIGIN: 'not a url' })).toBeNull()
+  })
+  it('returns null for a whitespace-only panel origin', () => {
+    expect(pushConfig({ ...env, FACTORY_PANEL_ORIGIN: ' \t ' })).toBeNull()
+  })
   it('wants an HTTPS origin', () => {
     expect(pushConfig({ ...env, FACTORY_PANEL_ORIGIN: 'http://panel.example' })).toBeNull()
     expect(pushConfig(env)?.origin).toBe('https://panel.example')

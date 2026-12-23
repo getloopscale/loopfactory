@@ -109,15 +109,20 @@ as set.
 ### Running staging as one service
 
 Use `ops/systemd/aifactory-staging.service` for a staging host with a single service. It runs the panel,
-crons and one job worker together. The production server unit leaves every job to separate workers, so
-using that unit alone lets requests appear in Cockpit but leaves them queued.
+crons and one job worker together, taking one job at a time. The production `aifactory.service` leaves
+every job to separate workers, so using that unit alone lets requests appear in Cockpit but leaves
+them queued in intake.
 
-Fill in `@ROOT@` with the staging checkout, `@NODE_BIN@` with the directory containing Node and pnpm,
-and `@STAGING_PORT@` with the port the staging proxy uses. Set a separate `DATABASE_URL` in staging's
-`.env.local` and leave `FACTORY_JOBS` unset. Copy the filled-in unit to
-`~/.config/systemd/user/aifactory-staging.service`. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE` to
-`aifactory-staging.service` on the factory running release checks. Once staging is built and migrated, run
-the following as the staging user.
+Fill in `@ROOT@` with the absolute staging checkout path, `@NODE_BIN@` with the directory containing Node
+and pnpm, and `@STAGING_PORT@` with the port the staging proxy uses (normally 3100). In staging's
+`.env.local`, set a dedicated `DATABASE_URL` and leave `FACTORY_JOBS` unset. The file can override
+`PORT` and disable jobs with `FACTORY_JOBS=off`. The service overrides `FACTORY_SERVER_ONLY` and
+`FACTORY_WORKER_ONLY` at startup even if they are set in the file.
+
+Copy the filled-in unit to `~/.config/systemd/user/aifactory-staging.service` on the staging host.
+Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
+checks. The deploy restarts the installed unit without copying the template. Once staging is built
+and migrated, run the following as the staging user.
 
 ```bash
 systemctl --user daemon-reload
@@ -126,11 +131,9 @@ systemctl --user restart aifactory-staging.service
 journalctl --user -u aifactory-staging.service -n 50
 ```
 
-Look for `worker polling` in the latest startup log. With a free worker, follow a new labelled task
-from intake to the sandbox stage in Cockpit. If it stays queued, check for a stopped line, a coordinator
-hold or a sandbox provider pause before restarting anything. A restart waits for active work to finish.
+Look for `worker polling` in the latest startup log. A restart waits for active work to finish.
 
-Two Setup items also need the staging host itself.
+Before running a round, check that staging's own Setup page is ready. Two items need the staging host itself.
 
 - **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
   GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
@@ -145,7 +148,10 @@ Setup then shows both as ready; a delivery GitHub redelivers from the App's sett
 Last, enable a test repository: on staging's Repositories page, press Refresh, then enable one of the
 repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, but a labelled issue becomes a task
 only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
-staging's panel. Setup counts the enabled repositories but does not name them, so check the test repository on the
+staging's panel. With a free sandbox and no earlier work, confirm the task leaves intake and reaches the sandbox
+stage in Cockpit. If the queue stays idle, check `journalctl --user -u aifactory-staging.service` for startup
+errors and the panel for a stopped line, a coordinator hold or a sandbox provider pause before restarting
+anything. Setup counts the enabled repositories but does not name them, so check the test repository on the
 Repositories page itself.
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
@@ -193,7 +199,7 @@ changes until you press "Use this".
 
 ## Running it for real
 
-`ops/systemd/` holds the production systemd user units: `aifactory.service`, one `aifactory-worker@<n>` per run at once,
+The production systemd user units in `ops/systemd/` include `aifactory.service`, one `aifactory-worker@<n>` per run at once,
 a Cloudflare Tunnel and a daily backup (`pnpm backup`). Fill in `@ROOT@`, `@HOME@`, `@NODE_BIN@` and
 `@CLOUDFLARED@`, copy them to `~/.config/systemd/user` and enable them. A first install runs `pnpm db:migrate`
 before it starts them, since no process migrates on start (`pnpm db:check`). `pnpm deploy:local` installs,
