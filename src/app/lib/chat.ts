@@ -179,6 +179,10 @@ const APPROVALS: Record<string, (a: Args, t: Approvals, repo?: RepositoryView) =
     title: t.requestChanges.title,
     request: t.requestChanges.request(String(a.id), text(a.note)),
   }),
+  start_issue: (a, t) => ({
+    title: t.startIssue.title,
+    request: t.startIssue.request(String(a.repository), String(a.issueNumber)),
+  }),
   start_job: (a, t) => ({
     title: t.startJob.title,
     request: t.startJob.request(String(a.repository), String(a.title), text(a.body).slice(0, 600)),

@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { isServerOnly, isWorkerOnly, mainProcessCronLock, mainProcessOnly } from './worker-only'
+import {
+  type CronLock,
+  isServerOnly,
+  isWorkerOnly,
+  mainProcessCronLock,
+  mainProcessOnly,
+} from './worker-only'
 
 it('runs jobs and crons together in the single staging service', async () => {
   const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
@@ -19,6 +25,36 @@ it('runs jobs and crons together in the single staging service', async () => {
     expect(loaded.jobs?.worker.enabled).toBe(true)
     expect(loaded.cron?.lock).toBeDefined()
     expect(await mainProcessOnly(async () => 'polled')()).toBe('polled')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it('takes staging jobs and no cron tick in a staging worker instance, whatever .env.local says', async () => {
+  const unit = readFileSync('ops/systemd/aifactory-staging-worker@.service', 'utf8')
+  const start = unit.match(
+    /^ExecStart=\/usr\/bin\/env (.+) @ROOT@\/node_modules\/\.bin\/loopzero start$/m,
+  )
+  expect(start).not.toBeNull()
+  try {
+    vi.stubEnv('DATABASE_URL', 'postgres://factory:factory@localhost:1/staging')
+    vi.stubEnv('FACTORY_SERVER_ONLY', '1')
+    vi.stubEnv('FACTORY_WORKER_ONLY', '0')
+    vi.stubEnv('FACTORY_JOBS', 'off')
+    const assigned: Record<string, string> = {}
+    for (const assignment of start![1].split(' ')) {
+      const [key, value] = assignment.split('=')
+      assigned[key] = value
+      vi.stubEnv(key, value)
+    }
+    // Every instance serves on a port of its own, never the panel's.
+    expect(assigned.PORT).toBe('311%i')
+    vi.resetModules()
+    const { default: loaded } = await import('../../../loopzero.config')
+    expect(loaded.jobs?.worker.enabled).toBe(true)
+    const lock = loaded.cron?.lock as CronLock | undefined
+    expect(await lock?.acquire('supervise', new Date())).toBe(false)
+    expect(await mainProcessOnly(async () => 'polled')()).toBeUndefined()
   } finally {
     vi.unstubAllEnvs()
   }

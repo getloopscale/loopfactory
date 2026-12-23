@@ -6,7 +6,7 @@ import { effectiveEnv } from '../../factory/settings'
 import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../factory/chat-tools'
 import { actionDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
-import { createJob } from '../../panel/work'
+import { createJob, startIssue } from '../../panel/work'
 
 /** Reading: free. These return facts about the factory, and nothing that can change it. */
 
@@ -79,6 +79,20 @@ export const requestChangesTool = tool('request_changes')
   .execute(async ({ id, note }) => {
     await requestChanges(actionDeps(), id, note)
     return `Task ${id} was sent back with the note.`
+  })
+  .build()
+
+export const startIssueTool = tool('start_issue')
+  .describe('Add the factory label to an existing GitHub issue in an enabled repository.')
+  .input(
+    z.object({
+      repository: z.string().trim().min(1).max(200).describe('owner/name of an enabled repository'),
+      issueNumber: z.number().int().positive().describe('GitHub issue number'),
+    }),
+  )
+  .execute(async ({ repository, issueNumber }) => {
+    const name = await startIssue(workDeps(), repository, issueNumber)
+    return `Added the factory label to ${name}#${issueNumber}.`
   })
   .build()
 

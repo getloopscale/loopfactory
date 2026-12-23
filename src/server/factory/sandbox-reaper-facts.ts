@@ -9,7 +9,13 @@ import { codeSession, sandboxLease, task, terminalSession } from '../db/schema'
 
 import type { ListedSandbox } from './sandbox'
 import { processStart } from './sandbox-lease'
-import { SANDBOX_GRACE_MS, terminalRowOf, type LeaseFact, type ReaperFacts } from './sandbox-reaper'
+import {
+  instanceOf,
+  SANDBOX_GRACE_MS,
+  terminalRowOf,
+  type LeaseFact,
+  type ReaperFacts,
+} from './sandbox-reaper'
 
 /** Whether a process id names a running process: signal 0 checks without sending anything. */
 function pidRuns(pid: number): boolean {
@@ -94,6 +100,7 @@ export async function readReaperFacts(
     : []
   return {
     now,
+    instance: instanceOf(),
     graceMs: SANDBOX_GRACE_MS,
     tasks: new Map(rows.map((r) => [r.id, { stage: r.stage, run: r.run }])),
     codeSessions: new Map(sessions.map((r) => [r.id, { state: r.state }])),

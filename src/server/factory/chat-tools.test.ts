@@ -10,7 +10,13 @@ import { backlogProgress, summarizeFeed } from './chat-tools'
 describe('the tools of the assistant', () => {
   it('acts only through tools it declares, and asks the owner about every one that changes something', () => {
     for (const tool of ACTING_TOOLS) expect(CHAT_TOOLS).toContain(tool)
-    expect(ACTING_TOOLS).toEqual(['retry_task', 'request_changes', 'start_job', 'create_issue'])
+    expect(ACTING_TOOLS).toEqual([
+      'retry_task',
+      'request_changes',
+      'start_job',
+      'create_issue',
+      'start_issue',
+    ])
   })
 
   it('asks before opening an issue, whether or not the factory starts on it', () => {

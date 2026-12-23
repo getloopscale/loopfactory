@@ -115,6 +115,7 @@ export const ACTING = new Set([
   'request_changes',
   'start_job',
   'create_issue',
+  'start_issue',
   'approve_task',
   'update_repository',
   'create_plan',

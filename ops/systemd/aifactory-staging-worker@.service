@@ -1,0 +1,28 @@
+[Unit]
+Description=aifactory staging worker %i (runs staging jobs only, beside aifactory-staging.service)
+# Without it, staging takes one job at a time and one long run, or one waiting for a sandbox slot, leaves every
+# other queued task waiting behind it (#1359). Each instance takes one more job from staging's own queue.
+
+[Service]
+WorkingDirectory=@ROOT@
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=FACTORY_SERVER_ONLY=0
+Environment=FACTORY_WORKER_ONLY=1
+Environment=FACTORY_JOBS=on
+# Require the staging file to supply its own database, even when the user manager has one.
+Environment=DATABASE_URL=
+EnvironmentFile=@ROOT@/.env.local
+ExecStartPre=@NODE_BIN@/pnpm run db:check
+# deployStaging restarts every instance after the main staging unit's migrations. The roles and the port are set
+# here, over .env.local, so a worker never runs the crons and never takes the panel's port.
+ExecStart=/usr/bin/env FACTORY_SERVER_ONLY=0 FACTORY_WORKER_ONLY=1 FACTORY_JOBS=on PORT=311%i @ROOT@/node_modules/.bin/loopzero start
+Restart=always
+RestartSec=5
+# Let the worker drain its current run before stopping the sandbox's child processes.
+KillMode=mixed
+TimeoutStopSec=243min
+
+[Install]
+WantedBy=default.target
