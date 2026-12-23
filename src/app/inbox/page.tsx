@@ -56,12 +56,11 @@ function KeyRefusedRow({ alert }: { alert: AssistProviderRefusal }) {
 /** A queue no worker takes (#1253): it belongs to a repository, not a task, so the row leads to the health page. */
 function QueueIdleRow({ alert }: { alert: QueueAlert }) {
   const { t } = useCopy()
-  const provider = alert.cause === 'provider'
   return (
     <Row
       to="/health"
       lead={<RowIcon icon={Hourglass} tone="destructive" />}
-      title={provider ? t.inbox.queueProvider : t.inbox.queueIdle}
+      title={t.inbox.queueIdle}
       meta={
         <>
           {alert.repository} · {ago(alert.since, Date.now(), t.time)}
@@ -69,7 +68,7 @@ function QueueIdleRow({ alert }: { alert: QueueAlert }) {
       }
       detail={
         <>
-          {provider ? t.inbox.queueProviderAction : t.inbox.queueIdleAction}
+          {t.inbox.queueIdleAction}
           <span className="mt-0.5 block text-muted-foreground">{alert.detail}</span>
         </>
       }

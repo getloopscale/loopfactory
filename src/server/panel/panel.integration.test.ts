@@ -772,7 +772,6 @@ describe('inbox', () => {
 
     expect(await inboxQueueAlerts(getDb())).toEqual([
       {
-        cause: 'workers',
         repository: 'paulo/app',
         taskId: queued,
         detail: `1 queued run of paulo/app, none started for 15 minutes: ${idle}`,
@@ -785,24 +784,6 @@ describe('inbox', () => {
       .set({ resolvedAt: new Date() })
       .where(eq(finding.key, 'stalled:queue:paulo/app'))
     expect(await inboxQueueAlerts(getDb())).toEqual([])
-  })
-
-  it('gives the owner a queue the sandbox provider holds, naming the provider as the cause (#1356)', async () => {
-    const queued = await seed('intake')
-    const detail =
-      '29 queued runs of paulo/app wait for the sandbox provider, refused for 20 minutes: the sandbox provider refused for credit or spending (402); runs start again once it accepts'
-    await getDb().insert(finding).values({
-      key: 'stalled:queue:paulo/app',
-      kind: 'stalled',
-      subject: 'queue',
-      taskId: queued,
-      ref: 'paulo/app',
-      detail,
-    })
-
-    expect(await inboxQueueAlerts(getDb())).toMatchObject([
-      { cause: 'provider', repository: 'paulo/app', taskId: queued, detail },
-    ])
   })
 
   it('leaves out an issue delivered as already resolved, which has no pull request to review', async () => {

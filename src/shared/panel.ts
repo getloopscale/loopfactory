@@ -782,8 +782,6 @@ export type InboxReport = {
 
 /** A queue whose due runs nobody starts, as the supervisor's open finding says. */
 export type QueueAlert = {
-  /** What the owner has to look at: the workers, or the sandbox provider that refuses for credit or spending. */
-  cause: 'workers' | 'provider'
   repository: string
   /** The task of the run that waited longest. */
   taskId: number | null

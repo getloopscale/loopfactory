@@ -7,6 +7,8 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { setting } from '../db/schema'
 
+import { jobBackend } from './job-backend'
+import { holdJob, type HeldJob } from './task-writer'
 import { PROVIDER_PAUSE_MS } from './provider-pause'
 import {
   admitSandbox,
@@ -26,6 +28,7 @@ const REFUSED = '403: team is blocked: credit_exhausted'
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
 })
 beforeEach(async () => {
   await getPool().query('truncate table setting')
@@ -152,7 +155,7 @@ describe('a job taken while the provider is paused', () => {
     expect(enqueue).toHaveBeenCalledWith({
       name: 'run-task',
       input: { taskId: 41, feedback: 'x' },
-      idempotencyKey: `run-task-41-paused-${at(PROVIDER_PAUSE_MS).getTime()}`,
+      idempotencyKey: `run-task-41-paused-${at(PROVIDER_PAUSE_MS).getTime()}-at-${at(60_000).getTime()}`,
       delaySeconds: (PROVIDER_PAUSE_MS - 60_000) / 1000,
     })
   })
@@ -203,7 +206,7 @@ describe('a job whose sandbox the provider refused', () => {
     expect(enqueue).toHaveBeenCalledWith({
       name: 'run-task',
       input: { taskId: 41, mergeBase: true },
-      idempotencyKey: `run-task-41-paused-${at(PROVIDER_PAUSE_MS).getTime()}`,
+      idempotencyKey: `run-task-41-paused-${at(PROVIDER_PAUSE_MS).getTime()}-at-${NOW.getTime()}`,
       delaySeconds: PROVIDER_PAUSE_MS / 1000,
     })
   })
@@ -219,5 +222,98 @@ describe('a job whose sandbox the provider refused', () => {
         delaySeconds: PROVIDER_PAUSE_MS / 1000,
       }),
     )
+  })
+})
+
+describe('a run queued again for after the pause, on the real queue (#1356)', () => {
+  const backend = () => jobBackend()
+  const run: DeferredJob = { name: 'run-task', input: { taskId: 41 }, taskId: 41 }
+  const enqueue: Parameters<typeof deferWhilePaused>[2]['enqueue'] = (job) => backend().enqueue(job)
+  /** Time passes: every queued job is due. */
+  const due = () =>
+    getPool().query("update loopzero_jobs set available_at = now() - interval '1 second'")
+  /** A worker takes the next job, as `loopzero start` does. */
+  const take = async () => {
+    const [lease] = await backend().dequeue({ batchSize: 1, lockSeconds: 120 })
+    return lease
+  }
+  const queued = async () =>
+    (await getPool().query<{ input: unknown }>('select input from loopzero_jobs')).rows
+
+  beforeEach(async () => {
+    await getPool().query('truncate table loopzero_jobs')
+  })
+
+  it('is taken by a worker once the pause has ended, after being queued again more than once', async () => {
+    await pauseOnRefusal(getDb(), REFUSED, NOW)
+    await backend().enqueue({ name: 'run-task', input: run.input })
+
+    // Taken during the pause: queued again for its end.
+    const first = await take()
+    expect(await deferWhilePaused(getDb(), run, { enqueue, now: at(60_000), spreadMs: 0 })).toBe(
+      true,
+    )
+    await backend().ack(first.jobId)
+    // Taken again a moment before that end, as a worker whose clock is behind the queue's sees it: queued again.
+    await due()
+    const again = await take()
+    expect(again.input).toEqual(run.input)
+    expect(
+      await deferWhilePaused(getDb(), run, {
+        enqueue,
+        now: at(PROVIDER_PAUSE_MS - 1_000),
+        spreadMs: 0,
+      }),
+    ).toBe(true)
+    await backend().ack(again.jobId)
+
+    // The run is still queued: acknowledging the delivery that queued it again did not remove it.
+    expect(await queued()).toEqual([{ input: run.input }])
+
+    // The pause ends; a worker with room takes the run and is let through.
+    await endPause(getDb())
+    await due()
+    const taken = await take()
+    expect(taken?.input).toEqual(run.input)
+    expect(await deferWhilePaused(getDb(), run, { enqueue, now: at(PROVIDER_PAUSE_MS) })).toBe(
+      false,
+    )
+  })
+
+  it('keeps a run held for an open terminal queued when it is taken again within the same minute', async () => {
+    const minute = new Date('2026-11-19T04:34:10Z')
+    await backend().enqueue({ name: 'run-task', input: run.input })
+    const first = await take()
+    await holdJob(run as HeldJob, { enqueue, now: minute })
+    await backend().ack(first.jobId)
+    await due()
+
+    // Taken again before the minute is over, as a worker whose clock is behind the queue's sees it.
+    const again = await take()
+    await holdJob(run as HeldJob, { enqueue, now: new Date(minute.getTime() + 40_000) })
+    await backend().ack(again.jobId)
+
+    expect(await queued()).toEqual([{ input: run.input }])
+    await due()
+    expect((await take())?.input).toEqual(run.input)
+  })
+
+  it('keeps the run queued when a refused probe queues it again for the end it was queued for', async () => {
+    await pauseOnRefusal(getDb(), REFUSED, NOW)
+    await backend().enqueue({ name: 'run-task', input: run.input })
+    const first = await take()
+    await deferWhilePaused(getDb(), run, { enqueue, now: at(60_000), spreadMs: 0 })
+    await backend().ack(first.jobId)
+    await due()
+
+    const again = await take()
+    await deferAfterRefusal(getDb(), run, {
+      enqueue,
+      now: at(PROVIDER_PAUSE_MS - 1_000),
+      spreadMs: 0,
+    })
+    await backend().ack(again.jobId)
+
+    expect(await queued()).toEqual([{ input: run.input }])
   })
 })

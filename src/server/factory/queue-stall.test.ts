@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CHECK_WORKERS,
-  PROVIDER_REFUSED,
   stalledQueues,
   type QueueFacts,
   type QueueSurroundings,
@@ -191,69 +190,12 @@ describe('due runs no worker takes (#1253)', () => {
     expect(found.detail).not.toContain('sandbox provider refused')
   })
 
-  it('does not tell the owner to check the workers while the sandbox provider is paused', () => {
+  it('is not one while the sandbox provider is paused', () => {
     const providerPause = {
       until: minutesAgo(-5).toISOString(),
-      since: minutesAgo(10).toISOString(),
+      since: minutesAgo(20).toISOString(),
       reason: '403: credit_exhausted',
     }
     expect(quiet({}, { providerPause })).toEqual([])
-  })
-})
-
-describe('runs the sandbox provider holds (#1356)', () => {
-  const IDLE_MS = 15 * 60_000
-  const pause = (sinceMinutes: number, untilMinutes = -5) => ({
-    until: minutesAgo(untilMinutes).toISOString(),
-    since: minutesAgo(sinceMinutes).toISOString(),
-    reason: '403: team is blocked: credit_exhausted',
-  })
-  // Every run was queued again for after the pause, and the probe that entered `sandbox` a minute ago was refused.
-  const deferredOnly = queue({
-    waiting: 0,
-    deferred: 29,
-    waitingSince: minutesAgo(3),
-    lastStartedAt: minutesAgo(1),
-  })
-  const held = (q: QueueFacts, providerPause: QueueSurroundings['providerPause']) =>
-    stalledQueues([q], around({ providerPause }), NOW, STALL_MS, IDLE_MS)
-
-  it('is a stalled queue once the provider refused for the idle limit, counting the runs queued again', () => {
-    const [found] = held(deferredOnly, pause(20))
-
-    expect(found).toMatchObject({ key: 'stalled:queue:getloopscale/loopzero', taskId: 1500 })
-    expect(found.detail).toBe(
-      `29 queued runs of getloopscale/loopzero wait for the sandbox provider, refused for 20 minutes: ${PROVIDER_REFUSED} (403: team is blocked: credit_exhausted); runs start again once it accepts`,
-    )
-    expect(found.detail).not.toContain(CHECK_WORKERS)
-  })
-
-  it('still holds them between the end of a pause and the probe that moves it, while runs wait for it', () => {
-    const [found] = held(deferredOnly, pause(40, 1))
-
-    expect(found.detail).toContain(PROVIDER_REFUSED)
-  })
-
-  it('is not one before the provider refused for the idle limit', () => {
-    expect(held(deferredOnly, pause(14))).toEqual([])
-  })
-
-  it('is not one without a pause, however many runs are queued for later', () => {
-    expect(held(deferredOnly, null)).toEqual([])
-  })
-
-  it('is not one for an ended pause that no run waits for', () => {
-    const due = queue({ waiting: 1, waitingSince: minutesAgo(3), lastStartedAt: minutesAgo(1) })
-    expect(held(due, pause(40, 1))).toEqual([])
-  })
-
-  it('leaves a hold of the coordinator or a stopped line to name itself', () => {
-    expect(held({ ...deferredOnly, waiting: 1, held: 1 }, pause(20))).toEqual([])
-  })
-
-  it('speaks of one run in the singular', () => {
-    const [found] = held({ ...deferredOnly, deferred: 1 }, pause(20))
-
-    expect(found.detail).toContain('1 queued run of getloopscale/loopzero waits for')
   })
 })

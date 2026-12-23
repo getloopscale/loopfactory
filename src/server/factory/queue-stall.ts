@@ -10,11 +10,6 @@ export type QueueFacts = {
   waiting: number
   /** Of them, the ones held with no end, by the coordinator or a stopped line. */
   held: number
-  /**
-   * Runs queued again for after a pause of the sandbox provider (`deferWhilePaused`), not due yet. They are not in
-   * `waiting`, but a pause that never ends holds them for ever (#1356). Absent counts as none.
-   */
-  deferred?: number
   /** The task of the run that waited longest, for the panel to link. */
   oldestTaskId: number
   /** Since when the run that waited longest has been waiting. */
@@ -51,20 +46,6 @@ const paused = (around: QueueSurroundings, now: Date) =>
   admit(around.providerPause, now).kind === 'wait'
 
 /**
- * Whether the pause holds this repository's runs: it is in force, or it is still stored and runs wait for it. Each
- * run is queued again for just after the pause's end, and the one that probes then moves the end further, so between
- * an end and its probe the stored pause still holds the runs queued for it (#1356).
- */
-const pauseHolds = (q: QueueFacts, around: QueueSurroundings, now: Date) =>
-  around.providerPause !== null && (paused(around, now) || (q.deferred ?? 0) > 0)
-
-/**
- * The start of the cause when the sandbox provider holds the runs: with `CHECK_WORKERS`, what tells the inbox that
- * the owner has to act (`inboxQueueAlerts`), here on the provider's account.
- */
-export const PROVIDER_REFUSED = 'the sandbox provider refused for credit or spending'
-
-/**
  * The end of a finding's detail when no run started in any repository: what tells the inbox that the owner should
  * look at the workers (`inboxQueueAlerts`).
  */
@@ -79,8 +60,8 @@ function causeOf(q: QueueFacts, around: QueueSurroundings, now: Date, quietMs: n
   if (q.held > 0) {
     return 'the coordinator holds them until the fix of a failing test integrates, fails or goes to a person (prioritise)'
   }
-  if (around.providerPause && pauseHolds(q, around, now)) {
-    return `${PROVIDER_REFUSED} (${around.providerPause.reason}); runs start again once it accepts`
+  if (around.providerPause && paused(around, now)) {
+    return `the sandbox provider refused for credit or spending (${around.providerPause.reason}); runs start again once it accepts`
   }
   const anywhere = around.lastStartedAnywhere
   if (!anywhere || now.getTime() - anywhere.getTime() >= quietMs) {
@@ -103,26 +84,10 @@ function idleWorkers(q: QueueFacts, around: QueueSurroundings, now: Date, idleMs
 }
 
 /**
- * Whether the sandbox provider has refused for `idleMs` while runs of the repository wait for it, due or queued again
- * for after the pause, held by nothing else. Each probe enters `sandbox` for a moment, so no other check sees it.
- */
-function providerHeld(q: QueueFacts, around: QueueSurroundings, now: Date, idleMs: number) {
-  const since = around.providerPause ? Date.parse(around.providerPause.since) : Number.NaN
-  return (
-    q.waiting + (q.deferred ?? 0) > 0 &&
-    q.held === 0 &&
-    pauseHolds(q, around, now) &&
-    !Number.isNaN(since) &&
-    since <= now.getTime() - idleMs
-  )
-}
-
-/**
  * A finding for each repository whose queued runs have waited longer than `stallMs` while none of its runs started
  * in that time. A queue of runs that start as others end is not stalled, however long it is. Sooner, once due runs
  * held by nothing known have waited `idleMs` while no run started in any repository: no worker seems to take them
- * (#1253), and the owner should not learn it an hour late. As soon, once the sandbox provider has refused for `idleMs`
- * while runs wait for it: nothing starts until the owner settles the provider's account (#1356).
+ * (#1253), and the owner should not learn it an hour late.
  */
 export function stalledQueues(
   queues: QueueFacts[],
@@ -137,32 +102,21 @@ export function stalledQueues(
     .filter(
       (q) =>
         idleWorkers(q, around, now, quietMs) ||
-        providerHeld(q, around, now, quietMs) ||
         (q.waiting > 0 &&
           q.waitingSince.getTime() < before &&
           (!q.lastStartedAt || q.lastStartedAt.getTime() < before)),
     )
-    .map((q) => ({
-      key: `stalled:queue:${q.repository}`,
-      kind: 'stalled',
-      subject: 'queue',
-      taskId: q.oldestTaskId,
-      ref: q.repository,
-      detail: `${stallOf(q, around, now)}: ${causeOf(q, around, now, quietMs)}`,
-    }))
-}
-
-/** How many runs wait and for how long: since the provider first refused, when it holds them. */
-function stallOf(q: QueueFacts, around: QueueSurroundings, now: Date): string {
-  const since = around.providerPause ? Date.parse(around.providerPause.since) : Number.NaN
-  if (!Number.isNaN(since) && q.held === 0 && pauseHolds(q, around, now)) {
-    const total = q.waiting + (q.deferred ?? 0)
-    const refused = now.getTime() - since
-    const runs = total === 1 ? 'run' : 'runs'
-    const verb = total === 1 ? 'waits' : 'wait'
-    return `${total} queued ${runs} of ${q.repository} ${verb} for the sandbox provider, refused for ${minutes(refused)} minutes`
-  }
-  const runs = q.waiting === 1 ? 'run' : 'runs'
-  const idle = now.getTime() - Math.max(q.waitingSince.getTime(), q.lastStartedAt?.getTime() ?? 0)
-  return `${q.waiting} queued ${runs} of ${q.repository}, none started for ${minutes(idle)} minutes`
+    .map((q) => {
+      const runs = q.waiting === 1 ? 'run' : 'runs'
+      const idle =
+        now.getTime() - Math.max(q.waitingSince.getTime(), q.lastStartedAt?.getTime() ?? 0)
+      return {
+        key: `stalled:queue:${q.repository}`,
+        kind: 'stalled',
+        subject: 'queue',
+        taskId: q.oldestTaskId,
+        ref: q.repository,
+        detail: `${q.waiting} queued ${runs} of ${q.repository}, none started for ${minutes(idle)} minutes: ${causeOf(q, around, now, quietMs)}`,
+      }
+    })
 }

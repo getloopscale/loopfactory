@@ -89,12 +89,14 @@ export async function admitSandbox(db: Database, now = new Date()): Promise<Admi
     : after
 }
 
-/** The idempotency key of a job queued again for after a pause. */
-const pausedKey = (name: string, taskId: number | string, until: number) =>
-  `${name}-${taskId}-paused-${until}`
-
-/** The keys of the `run-task` jobs queued again for after a pause, as a SQL `like` pattern (`supervise.ts`). */
-export const PAUSED_KEY_PATTERN = 'run-task-%-paused-%'
+/**
+ * The key of a job queued again for after a pause, unique to the moment it was queued. A key of the pause's end alone
+ * is the key of the delivery that queues it again when that delivery was itself queued for the same end and taken a
+ * moment early: the queue answers with that delivery's own row, which its acknowledgement then deletes, and the run is
+ * left with no job (#1356).
+ */
+const pausedKey = (job: DeferredJob, until: number, now: Date) =>
+  `${job.name}-${job.taskId}-paused-${until}-at-${now.getTime()}`
 
 /** A job that starts a sandbox, as the job handler received it. */
 /** `taskId` is a task's number, or a code session's id. */
@@ -132,7 +134,7 @@ export async function deferWhilePaused(
   await deps.enqueue({
     name: job.name,
     input: job.input,
-    idempotencyKey: pausedKey(job.name, job.taskId, admission.until.getTime()),
+    idempotencyKey: pausedKey(job, admission.until.getTime(), now),
     delaySeconds,
   })
   console.log(
@@ -170,7 +172,7 @@ export async function deferAfterRefusal(
   await deps.enqueue({
     name: job.name,
     input: job.input,
-    idempotencyKey: pausedKey(job.name, job.taskId, until),
+    idempotencyKey: pausedKey(job, until, now),
     delaySeconds: deferSeconds(new Date(until), now, spread),
   })
   console.log(

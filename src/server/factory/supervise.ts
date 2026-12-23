@@ -4,7 +4,7 @@ import type { Database } from '../db'
 import { codeSession, finding, lineIncident, question, stageEvent, task, watch } from '../db/schema'
 
 import { raiseFinding, type Found } from './findings'
-import { PAUSED_KEY_PATTERN, readPause } from './provider-pause-store'
+import { readPause } from './provider-pause-store'
 import { stalledQueues, type QueueFacts } from './queue-stall'
 import { reapSandboxes } from './reap-sandboxes'
 import { MAX_RUN_MS } from './run-limit'
@@ -218,9 +218,7 @@ async function joblessTasks(
 
 /**
  * The queued runs of each repository that are due or held with no end, of tasks in `intake`, with when a run of
- * the repository last started; or nothing when there is no queue table. A job a worker holds is not waiting. The runs
- * queued again for after a pause of the sandbox provider (`deferWhilePaused`, by their key) are counted apart, since
- * they are not due (#1356).
+ * the repository last started; or nothing when there is no queue table. A job a worker holds is not waiting.
  */
 async function waitingQueues(db: Database, now: Date): Promise<QueueFacts[] | null> {
   try {
@@ -228,28 +226,23 @@ async function waitingQueues(db: Database, now: Date): Promise<QueueFacts[] | nu
       repository: string
       waiting: number
       held: number
-      deferred: number
       oldest_task_id: number
       waiting_since: Date | string
       last_started_at: Date | string | null
     }>(
       sql`with waiting as (
             select t.repository, t.id as task_id, j.available_at,
-              j.available_at > ${now} and j.available_at <> 'infinity'::timestamptz as deferred,
               greatest(j.created_at, coalesce((j.input->>'heldFrom')::timestamptz, j.available_at)) as since
             from loopzero_jobs j join task t on t.id = (j.input->>'taskId')::int
             where j.name = 'run-task' and j.failed_at is null
               and (j.locked_until is null or j.locked_until < ${now})
               and t.stage = 'intake'
-              and (j.available_at <= ${now} or j.available_at = 'infinity'::timestamptz
-                or j.idempotency_key like ${PAUSED_KEY_PATTERN})
+              and (j.available_at <= ${now} or j.available_at = 'infinity'::timestamptz)
           )
-          select w.repository,
-            (count(*) filter (where not w.deferred))::int as waiting,
+          select w.repository, count(*)::int as waiting,
             (count(*) filter (where w.available_at = 'infinity'::timestamptz))::int as held,
-            (count(*) filter (where w.deferred))::int as deferred,
-            (array_agg(w.task_id order by w.deferred, w.since, w.task_id))[1] as oldest_task_id,
-            coalesce(min(w.since) filter (where not w.deferred), min(w.since)) as waiting_since,
+            (array_agg(w.task_id order by w.since, w.task_id))[1] as oldest_task_id,
+            min(w.since) as waiting_since,
             (select max(e.at) from stage_event e join task s on s.id = e.task_id
               where s.repository = w.repository and e.stage = 'sandbox') as last_started_at
           from waiting w group by w.repository`,
@@ -258,7 +251,6 @@ async function waitingQueues(db: Database, now: Date): Promise<QueueFacts[] | nu
       repository: r.repository,
       waiting: r.waiting,
       held: r.held,
-      deferred: r.deferred,
       oldestTaskId: r.oldest_task_id,
       waitingSince: new Date(r.waiting_since),
       lastStartedAt: r.last_started_at === null ? null : new Date(r.last_started_at),

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -31,7 +31,7 @@ import {
 } from '../../shared/lead-time'
 import { ofLatestVerification } from '../factory/artifacts'
 import { readRefusals } from '../factory/assist-provider'
-import { CHECK_WORKERS, PROVIDER_REFUSED } from '../factory/queue-stall'
+import { CHECK_WORKERS } from '../factory/queue-stall'
 import { readFacts, totalAdded, totalRemoved } from '../factory/change-size'
 import { readRisk } from '../factory/risk'
 import { retryAt } from '../factory/auto-retry'
@@ -852,9 +852,8 @@ export async function inboxAlerts(db: Database): Promise<AssistProviderRefusal[]
 }
 
 /**
- * The open findings of queues no worker takes, with no run started in any repository (#1253), or that a sandbox
- * provider refusing for credit or spending holds (#1356): the owner learns of them in the inbox, since nothing else
- * will move the queued tasks. Other stalled queues stay on the health page.
+ * The open findings of queues no worker takes, with no run started in any repository (#1253): the owner learns of
+ * them in the inbox, since nothing else will move the queued tasks. Other stalled queues stay on the health page.
  */
 export async function inboxQueueAlerts(db: Database): Promise<QueueAlert[]> {
   const rows = await db
@@ -864,15 +863,11 @@ export async function inboxQueueAlerts(db: Database): Promise<QueueAlert[]> {
       and(
         eq(finding.subject, 'queue'),
         isNull(finding.resolvedAt),
-        or(
-          sql`${finding.detail} like ${`%${CHECK_WORKERS}%`}`,
-          sql`${finding.detail} like ${`%${PROVIDER_REFUSED}%`}`,
-        ),
+        sql`${finding.detail} like ${`%${CHECK_WORKERS}%`}`,
       ),
     )
     .orderBy(asc(finding.firstSeenAt))
   return rows.map((f) => ({
-    cause: f.detail.includes(PROVIDER_REFUSED) ? ('provider' as const) : ('workers' as const),
     repository: f.ref ?? '',
     taskId: f.taskId,
     detail: f.detail,

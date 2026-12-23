@@ -135,15 +135,7 @@ describe('the inbox', () => {
         Response.json({
           items: [],
           alerts: [],
-          queues: [
-            {
-              cause: 'workers',
-              repository: 'o/r',
-              taskId: 7,
-              detail,
-              since: new Date().toISOString(),
-            },
-          ],
+          queues: [{ repository: 'o/r', taskId: 7, detail, since: new Date().toISOString() }],
         }),
       ),
     )
@@ -153,35 +145,6 @@ describe('the inbox', () => {
     expect(screen.getByText(detail)).toBeDefined()
     expect(screen.getByText(/Check that the workers are running/)).toBeDefined()
     expect(screen.queryByText('Nothing waits for you.')).toBeNull()
-  })
-
-  it('shows a queue the sandbox provider holds, with what to do on its account (#1356)', async () => {
-    const detail =
-      '29 queued runs of o/r wait for the sandbox provider, refused for 20 minutes: the sandbox provider refused for credit or spending (402); runs start again once it accepts'
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        Response.json({
-          items: [],
-          alerts: [],
-          queues: [
-            {
-              cause: 'provider',
-              repository: 'o/r',
-              taskId: 7,
-              detail,
-              since: new Date().toISOString(),
-            },
-          ],
-        }),
-      ),
-    )
-    render(<Page />)
-    const title = await screen.findByText('The sandbox provider refuses new sandboxes')
-    expect(title.closest('a')?.getAttribute('href')).toBe('/health')
-    expect(screen.getByText(detail)).toBeDefined()
-    expect(screen.getByText(/Add credit or raise the spending limit/)).toBeDefined()
-    expect(screen.queryByText('No worker takes the queued runs')).toBeNull()
   })
 
   it('offers the notification button', async () => {
