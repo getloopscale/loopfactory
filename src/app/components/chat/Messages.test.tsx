@@ -88,6 +88,24 @@ describe('a conversation as the owner reads it', () => {
     expect(screen.queryByText(/issues\/42/)).toBeNull()
   })
 
+  it.each([
+    `${url}0`,
+    `${url}/comments`,
+    `https://example.org/?url=${url}`,
+    `https://example.org/(${url})`,
+  ])('keeps the verified link when the reply mentions %s', (other) => {
+    render(result('output-available', `Created ${other}`))
+    expect(
+      screen.getByRole('link', { name: `${en.chat.issueCreated} ${url}` }).getAttribute('href'),
+    ).toBe(url)
+  })
+
+  it('does not repeat an exact issue link in Markdown', async () => {
+    render(result('output-available', `Created [issue #42](${url}).`))
+    expect(await screen.findByText('issue #42')).toBeDefined()
+    expect(screen.queryByText(en.chat.issueCreated, { exact: false })).toBeNull()
+  })
+
   it('does not repeat the issue URL already in the reply', async () => {
     render(result('output-available', `Created ${url}`))
     expect(await screen.findAllByText(/issues\/42/)).toHaveLength(1)

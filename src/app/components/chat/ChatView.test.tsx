@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Agent = {
@@ -52,7 +59,7 @@ const text = (id: string, role: string, body: string) => ({
 
 type Call = { url: string; method: string; body?: unknown }
 let calls: Call[]
-let routes: Record<string, () => Response>
+let routes: Record<string, () => Response | Promise<Response>>
 
 beforeEach(() => {
   agent = fresh()
@@ -305,7 +312,9 @@ describe('the page a new conversation is taken to', () => {
   const pages = () => (
     <MemoryRouter initialEntries={['/']}>
       <ChatsProvider enabled={false}>
+        <Link to="/elsewhere">Leave chat</Link>
         <Routes>
+          <Route path="/elsewhere" element={<p>Elsewhere</p>} />
           <Route path="/" element={<ChatView />} />
           <Route path="/chat/:chatId" element={<Kept />} />
         </Routes>
@@ -322,6 +331,105 @@ describe('the page a new conversation is taken to', () => {
     agent.status = 'streaming'
     return render(pages())
   }
+
+  it.each(['streaming', 'done'] as const)(
+    'protects the approval from model changes while %s',
+    (status) => {
+      agent.status = status
+      agent.thread = [request]
+      agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+      render(pages())
+      const model = screen.getByRole('button', { name: ptBR.chat.model })
+      fireEvent.keyDown(model, { key: 'Enter' })
+      const other = screen.queryByRole('menuitem', { name: /ChatGPT/ })
+      if (other) fireEvent.click(other)
+      expect(paths).not.toContain('/api/agents/chat-codex')
+      expect(model.matches(':disabled')).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: ptBR.chat.reject }))
+      expect(agent.approve).toHaveBeenCalledWith('issue', { approved: false })
+    },
+  )
+
+  it('protects the approval from another submission and keeps approval actionable', () => {
+    agent.status = 'done'
+    agent.thread = [request]
+    agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+    render(pages())
+    const box = screen.getByLabelText(ptBR.composer.message)
+    fireEvent.change(box, { target: { value: 'next' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.submit(screen.getByRole('button', { name: ptBR.composer.send }).closest('form')!)
+    expect(agent.send).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.approve }))
+    expect(agent.approve).toHaveBeenCalledWith('issue', { approved: true })
+  })
+
+  it('protects the approval from stopping the live stream', () => {
+    agent.status = 'streaming'
+    agent.thread = [request]
+    agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+    render(pages())
+    fireEvent.click(screen.getByRole('button', { name: ptBR.composer.stop }))
+    expect(agent.abort).not.toHaveBeenCalled()
+  })
+
+  it.each(['POST', 'PUT'])(
+    'blocks overlapping turns during a delayed %s and hands over once',
+    async (method) => {
+      const id = method === 'POST' ? 'slow-create' : 'slow-save'
+      let release!: (response: Response) => void
+      const delayed = new Promise<Response>((resolve) => {
+        release = resolve
+      })
+      routes['POST /api/panel/chats'] = method === 'POST' ? () => delayed : json({ id })
+      routes[`PUT /api/panel/chats/${id}/messages`] =
+        method === 'PUT' ? () => delayed : json({ id })
+      const view = begin()
+      agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(chatWrites().at(-1)?.method).toBe(method))
+      const box = screen.getByLabelText(ptBR.composer.message)
+      fireEvent.change(box, { target: { value: 'next' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(agent.send).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: ptBR.chat.model }).matches(':disabled')).toBe(true)
+      expect(screen.getByLabelText('where').textContent).toBe('/')
+      release(json({ id })())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+      agent = fresh()
+      view.rerender(pages())
+      expect(chatWrites().map((c) => c.method)).toEqual(['POST', 'PUT'])
+      expect(screen.getByText('Created issue #42')).toBeDefined()
+      const next = screen.getByLabelText(ptBR.composer.message)
+      fireEvent.change(next, { target: { value: 'next' } })
+      fireEvent.keyDown(next, { key: 'Enter' })
+      expect(agent.send).toHaveBeenCalledWith({
+        message: expect.stringContaining('Created issue #42'),
+      })
+    },
+  )
+
+  it('does not navigate back to a chat left during a delayed save', async () => {
+    const id = 'left-chat'
+    routes['POST /api/panel/chats'] = json({ id })
+    let release!: (response: Response) => void
+    routes[`PUT /api/panel/chats/${id}/messages`] = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    const view = begin()
+    agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+    agent.status = 'done'
+    view.rerender(pages())
+    await waitFor(() => expect(chatWrites().at(-1)?.method).toBe('PUT'))
+    fireEvent.click(screen.getByText('Leave chat'))
+    await screen.findByText('Elsewhere')
+    await act(async () => {
+      release(json({ id })())
+    })
+    expect(screen.getByLabelText('where').textContent).toBe('/elsewhere')
+  })
 
   it('keeps the issue approval actionable and saves only the completed answer', async () => {
     const id = '55555555-5555-4555-8555-555555555555'

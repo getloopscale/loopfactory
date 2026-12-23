@@ -8,6 +8,17 @@ import { useCopy } from '../../lib/copy'
 import { activityOf, withoutTools } from '../../lib/activity'
 import { toRenderable } from '../../lib/renderable'
 
+/** Compare complete URLs in prose or Markdown, so issue 420 cannot stand in for 42. */
+function mentionsIssue(reply: string, url: string): boolean {
+  const links = reply.matchAll(
+    /(?:^|\s|\]\()[(<]?(https:\/\/github\.com\/[^\s)<>]+\d)[)>]?[.,!;:]?(?=\s|$)/g,
+  )
+  for (const [, link] of links) {
+    if (link === url) return true
+  }
+  return false
+}
+
 function Line({
   icon: Icon,
   label,
@@ -52,7 +63,7 @@ export function Messages({
             <Line icon={Check} label={t.chat.did} items={did} />
             <Line icon={X} label={t.chat.refused} items={refused} />
             {issues.map((url) =>
-              url && !textOf(said).includes(url) ? (
+              url && !mentionsIssue(textOf(said), url) ? (
                 <a key={url} href={url} className="text-sm underline">
                   {t.chat.issueCreated} {url}
                 </a>
