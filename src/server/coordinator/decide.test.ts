@@ -369,6 +369,29 @@ describe('a failure the coordinator acts on', () => {
     })
   })
 
+  it('sends the merge failure and output back within the shared checks budget', () => {
+    const evidence = '"quality" failed on the work merged with workspace at 07de7d1 (abc1234)'
+    const red = exception({
+      kind: 'checks_red_on_merge',
+      head: 'abc1234def@40',
+      evidence,
+      checkOutput: OUTPUT,
+    })
+    const previous = recorded({ exceptionKind: 'checks_red', action: 'send_back' })
+    expect(decide(red, [previous])).toMatchObject({
+      action: 'send_back',
+      note: expect.stringContaining(evidence),
+    })
+    expect(decide(red, [previous]).note).toContain(OUTPUT)
+    expect(decide({ ...red, checkOutput: '' }, []).action).toBe('escalate')
+    const merge = recorded({
+      exceptionKind: 'checks_red_on_merge',
+      action: 'send_back',
+      headSha: 'old0001',
+    })
+    expect(decide(red, [previous, merge]).limit).toBe('family')
+  })
+
   it('escalates checks still red whose output it could not find', () => {
     const red = exception({
       kind: 'checks_red',
@@ -435,7 +458,7 @@ describe('a failure the coordinator acts on', () => {
   })
 
   it('escalates any of them on a task that never pushed, since there is no branch to continue', () => {
-    for (const kind of ['checks_red', 'out_of_time', 'no_change'] as const) {
+    for (const kind of ['checks_red', 'checks_red_on_merge', 'out_of_time', 'no_change'] as const) {
       expect(
         decide(exception({ kind, head: 'none', evidence: 'why', checkOutput: 'x' }), []),
       ).toEqual({
@@ -450,7 +473,7 @@ describe('a failure the coordinator acts on', () => {
       recorded({ exceptionKind: 'out_of_time', action: 'send_back' }),
       recorded({ exceptionKind: 'base_conflict', action: 'send_back', headSha: 'o2' }),
     ]
-    for (const kind of ['checks_red', 'out_of_time', 'no_change'] as const) {
+    for (const kind of ['checks_red', 'checks_red_on_merge', 'out_of_time', 'no_change'] as const) {
       expect(decide(exception({ kind, head: 'abc1234def@40', checkOutput: 'x' }), two).action).toBe(
         'escalate',
       )

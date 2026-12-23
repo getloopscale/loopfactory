@@ -9155,7 +9155,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           if (command.endsWith('run-integration')) {
             return command.includes('aifactory-base')
               ? { exitCode: options.baseExit ?? 0 }
-              : { exitCode: options.integrationExit ?? 0 }
+              : { exitCode: options.integrationExit ?? 0, stdout: 'integration output' }
           }
           return undefined
         }),
@@ -9254,6 +9254,22 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       status: 'failed',
       error: expect.stringContaining('"integration"'),
     })
+    const [failed] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'failed')))
+    expect(failureCause((failed.detail as { error: string }).error)).toBe('checks_red_on_merge')
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.headSha).toBe(merge)
+    const stored = await getDb().select().from(evidence).where(eq(evidence.taskId, id))
+    expect(stored).toContainEqual(
+      expect.objectContaining({
+        name: 'integration',
+        sha: merge,
+        passed: false,
+        output: expect.stringContaining('integration output'),
+      }),
+    )
     expect(seen.merges).toEqual([])
   })
 

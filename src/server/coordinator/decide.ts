@@ -79,6 +79,7 @@ type Family = 'checks' | 'review' | 'security'
 const FAMILY: Partial<Record<ExceptionKind, Family>> = {
   checks_unchanged: 'checks',
   checks_red: 'checks',
+  checks_red_on_merge: 'checks',
   out_of_time: 'checks',
   no_change: 'checks',
   base_conflict: 'checks',
@@ -277,8 +278,11 @@ const onBranch =
         )
       : decision(exception, context)
 
-function checksRed({ head, evidence, checkOutput }: TaskException): Decision {
-  const what = `the required checks still failed on ${short(head)} after the run's attempts (${evidence})`
+function checksRed({ kind, head, evidence, checkOutput }: TaskException): Decision {
+  const merged = kind === 'checks_red_on_merge'
+  const failure = `required checks still failed on ${short(head)} after the run's attempts (${evidence})`
+  const what = merged ? evidence : `the ${failure}`
+  const feedback = merged ? evidence : `the repository's ${failure}`
   if (!checkOutput) {
     return escalate(
       `${what}, but no output of a failing check on that commit was found to send back`,
@@ -287,7 +291,7 @@ function checksRed({ head, evidence, checkOutput }: TaskException): Decision {
   return {
     action: 'send_back',
     reason: `${what}: sent back on its branch with what they printed`,
-    note: `The coordinator sent this back: the repository's required checks still failed on ${short(head)} after the run's attempts (${evidence}). Start from the branch as it is and fix what they report.\n\n${checkOutput}`,
+    note: `The coordinator sent this back: ${feedback}. Start from the branch as it is and fix what they report.\n\n${checkOutput}`,
   }
 }
 
@@ -385,6 +389,7 @@ const BY_KIND: Partial<
   checks_unchanged: sendBack,
   base_conflict: onBranch(baseConflict),
   checks_red: onBranch(checksRed),
+  checks_red_on_merge: onBranch(checksRed),
   out_of_time: onBranch(outOfTime),
   no_change: onBranch(noChange),
   pull_conflict: pullConflict,
