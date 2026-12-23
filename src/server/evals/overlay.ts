@@ -84,7 +84,7 @@ export async function evaluationAgents(
     ? (typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger) ?? builder
     : undefined
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
-  const security = deps.security ? (deps.security(labels) ?? null) : undefined
+  const security = deps.security ? ((await deps.security(labels)) ?? null) : undefined
   const reviewer = chosen ?? builder
   // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
   const lens = deps.lens?.(reviewer.name)

@@ -123,3 +123,24 @@ describe('the login page in Portuguese', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(en.login.providerFailed)
   })
 })
+
+it('waits for an in-flight notification before submitting a token', async () => {
+  serveStatus({ configured: true })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const request = vi.fn(async (_name: string, run: () => Promise<void>) => {
+    await pending
+    await run()
+  })
+  vi.stubGlobal('navigator', { locks: { request } })
+  render(<Page />)
+  fireEvent.change(await screen.findByLabelText(en.login.token), { target: { value: 'guess' } })
+  fireEvent.click(screen.getByRole('button', { name: en.login.submit }))
+  expect(request).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  release()
+  await screen.findByRole('alert')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})

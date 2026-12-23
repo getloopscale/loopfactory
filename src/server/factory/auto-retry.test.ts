@@ -22,6 +22,16 @@ describe('when a failed task runs again on its own', () => {
     expect(iso(at)).toBe('2026-11-06T03:40:00.000Z')
   })
 
+  it('waits until a yearless Claude Code reset plus one minute', () => {
+    const at = retryAt({
+      retryable: 'quota',
+      failedAt: new Date('2026-12-23T01:57:05Z'),
+      resetsAt: 'Dec 25, 7am (UTC)',
+      automaticRetries: 0,
+    })
+    expect(iso(at)).toBe('2026-12-25T07:01:00.000Z')
+  })
+
   it('waits an hour for a quota stop that did not say when it comes back', () => {
     const at = retryAt({ retryable: 'quota', failedAt, automaticRetries: 5 })
     expect(iso(at)).toBe('2026-11-06T01:13:00.000Z')

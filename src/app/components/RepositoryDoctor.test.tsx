@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -201,6 +201,31 @@ const started = (kind: 'checks' | 'integration' = 'checks') => ({
 })
 
 describe('proving the checks', () => {
+  it.each(['done', 'failed'])('notifies once when a pending proof ends as %s', async (status) => {
+    const finished = vi.fn()
+    api.post.mockResolvedValue(started())
+    api.get.mockResolvedValueOnce({ proof: started() }).mockResolvedValue({
+      proof: { ...started(), status, error: status === 'failed' ? 'sandbox stopped' : null },
+    })
+    mount(<ProveChecks repo={repo} onFinished={finished} />)
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Prove these checks' }))
+      })
+      expect(screen.getByRole('button', { name: 'Proving…' })).toBeTruthy()
+      expect(finished).not.toHaveBeenCalled()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000)
+      })
+      expect(finished).toHaveBeenCalledTimes(1)
+      expect(api.get).toHaveBeenCalledTimes(2)
+      if (status === 'failed') expect(screen.getByText(/sandbox stopped/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('names the unproven checks and shows the result of the proof', async () => {
     api.post.mockResolvedValue(started())
     api.get.mockResolvedValue({
