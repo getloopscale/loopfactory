@@ -464,3 +464,8 @@ describe('the check that gates a deploy', () => {
     ])
   })
 })
+
+it('holds changes to the instruction composer for evaluation', () => {
+  const path = 'src/server/factory/role-instructions.ts'
+  expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
+})

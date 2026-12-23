@@ -72,7 +72,9 @@ export async function withdrawTask(
       )
       continue
     }
-    const reason = WITHDRAWN[intent.kind]
+    const reason = intent.removedLabel
+      ? `the "${intent.removedLabel}" label was removed`
+      : WITHDRAWN[intent.kind]
     await tx
       .insert(stageEvent)
       .values({ taskId: row.id, stage: 'cancelled', detail: { reason, by: intent.actorLogin } })
