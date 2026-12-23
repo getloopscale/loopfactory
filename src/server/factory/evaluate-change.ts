@@ -1,6 +1,6 @@
-import { evaluationHandoff } from './evaluation-handoff'
+import { evaluationHandoff, localHandoff } from './evaluation-handoff'
 import { evaluateCommit, refused, type Evaluation } from './evaluation-runner'
-import { enterMerge, pendingEvaluation, type EvaluationInput } from './merge-task'
+import { enterMerge, pendingEvaluation, saveEvaluation, type EvaluationInput } from './merge-task'
 import { plain } from './public-text'
 import type { RunTaskDeps } from './run-types'
 
@@ -16,9 +16,7 @@ export function evaluationReport(result: Evaluation) {
       ? [
           `Passed ${c.now.passed}/${c.now.cases} cases against ${c.before.passed}/${c.before.cases} in the baseline. Regressions: ${c.regressions.length}. Improvements: ${c.improvements.length}. Unmeasured: ${c.unmeasured.length}.`,
         ]
-      : result.passed
-        ? ['Reused a matching deploy receipt.']
-        : []),
+      : []),
     ...result.reasons.map(plain),
     ...result.costNotes.map(plain),
   ]
@@ -31,22 +29,38 @@ export async function evaluateChange(
   input: EvaluationInput,
   signal: AbortSignal,
   run = evaluateCommit,
+  attempt = 1,
 ) {
   const pending = await pendingEvaluation(deps.db, input)
   if (!pending) return
   signal.throwIfAborted()
   const { work, evaluation } = pending
-  const result =
-    evaluationMode() === 'off'
-      ? refused('Automatic evaluation is off. Run pnpm evals:check')
-      : await run(input.sha, signal).catch(() => refused('The evaluation could not start'))
+  let result = work.evaluationResult
+  if (!result) {
+    const measured =
+      attempt > 1
+        ? refused('The evaluation worker stopped. Run pnpm evals:check again')
+        : evaluationMode() === 'off'
+          ? refused('Automatic evaluation is off. Run pnpm evals:check')
+          : await run(input.sha, signal).catch(() =>
+              refused(
+                'The evaluation could not start. Check the host setup and run pnpm evals:check',
+              ),
+            )
+    signal.throwIfAborted()
+    result = await saveEvaluation(deps.db, input, measured)
+    if (!result) return
+  }
   signal.throwIfAborted()
   const report = evaluationReport(result)
   if (
+    !evaluation.delivery &&
     evaluation.mode === 'auto' &&
     evaluationMode() === 'auto' &&
     result.passed &&
-    result.receipt
+    result.receipt &&
+    result.comparison?.ok &&
+    result.reasons.length === 0
   ) {
     await enterMerge(
       input.taskId,
@@ -60,5 +74,14 @@ export async function evaluateChange(
     )
     return
   }
-  await evaluationHandoff(deps, input, result, report)
+  try {
+    await evaluationHandoff(deps, input, result, report)
+  } catch (error) {
+    if (attempt < 2) throw error
+    await localHandoff(
+      deps.db,
+      input,
+      'GitHub handover delivery failed twice. The evaluation is recorded on this task',
+    )
+  }
 }

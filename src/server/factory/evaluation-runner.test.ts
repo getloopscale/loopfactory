@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { watch, readFileSync } from 'node:fs'
 import { mkdirSync, realpathSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { vi, it, expect, afterEach, beforeEach } from 'vitest'
 import { recordPass, RECEIPT_VERSION } from '../evals/check-receipt'
-import { evaluationResult, runCheck, evaluateCommit } from './evaluation-runner'
+import { expectedEvaluation, evaluationResult, runCheck, evaluateCommit } from './evaluation-runner'
 
 let folder: string
 beforeEach(() => {
@@ -15,7 +18,8 @@ afterEach(() => {
 })
 const sha = 'a'.repeat(40)
 const fingerprint = 'b'.repeat(64)
-const summary = { passed: 2, cases: 2, meanCostUsd: 1 }
+const expected = { fingerprint, quickCases: 2, judgeCases: 1 }
+const summary = { passed: 2, cases: 2, meanCostUsd: 1, passRate: 1, meanDurationMs: 1 }
 const check = {
   sha,
   ran: true,
@@ -26,6 +30,8 @@ const check = {
   recordedFingerprint: fingerprint,
   comparison: {
     ok: true,
+    reasons: [] as string[],
+    costNotes: ['cost rose'],
     now: summary,
     before: summary,
     regressions: [],
@@ -42,34 +48,46 @@ const record = () =>
     quickCases: 2,
     judgeCases: 1,
     fingerprint,
+    comparison: check.comparison,
   })
 
 it('requires a recorded pass for this commit or an accepted matching receipt', () => {
-  expect(evaluationResult(check, sha, folder, 0).passed).toBe(false)
+  expect(evaluationResult(check, sha, folder, 0, expected).passed).toBe(false)
   record()
-  expect(evaluationResult(check, sha, folder, 0)).toMatchObject({
+  expect(evaluationResult(check, sha, folder, 0, expected)).toMatchObject({
     passed: true,
     receipt: fingerprint,
     costNotes: ['cost rose'],
   })
   expect(
     evaluationResult(
-      { sha, ok: true, reasons: [], costNotes: [], ran: false, accepted: fingerprint },
+      {
+        sha,
+        ok: true,
+        reasons: [],
+        costNotes: check.costNotes,
+        comparison: check.comparison,
+        ran: false,
+        accepted: fingerprint,
+      },
       sha,
       folder,
       0,
+      expected,
     ).passed,
   ).toBe(true)
-  expect(evaluationResult({ ...check, recorded: false }, sha, folder, 0).passed).toBe(false)
-  expect(evaluationResult(check, 'other', folder, 0).passed).toBe(false)
-  expect(evaluationResult(check, sha, folder, 1).passed).toBe(false)
-  expect(evaluationResult({}, sha, folder, 0).passed).toBe(false)
+  expect(evaluationResult({ ...check, recorded: false }, sha, folder, 0, expected).passed).toBe(
+    false,
+  )
+  expect(evaluationResult(check, 'other', folder, 0, expected).passed).toBe(false)
+  expect(evaluationResult(check, sha, folder, 1, expected).passed).toBe(false)
+  expect(evaluationResult({}, sha, folder, 0, expected).passed).toBe(false)
 })
 it.each(['skipped a quick case', 'environment failed', 'readiness judge failed'])(
   'keeps the refusal and comparison when %s',
   (reason) => {
     expect(
-      evaluationResult({ ...check, ok: false, reasons: [reason] }, sha, folder, 1),
+      evaluationResult({ ...check, ok: false, reasons: [reason] }, sha, folder, 1, expected),
     ).toMatchObject({ passed: false, reasons: [reason], comparison: check.comparison })
   },
 )
@@ -106,7 +124,8 @@ it.each([true, false])(
       }
       return args[1] === 'HEAD' ? sha : folder
     })
-    const check = vi.fn(async (cwd: string, env: NodeJS.ProcessEnv) => {
+    const measured = check
+    const command = vi.fn(async (cwd: string, env: NodeJS.ProcessEnv) => {
       if (!started) throw new Error('private error')
       const receipts = join(folder, 'aifactory-evals', 'passes')
       recordPass(receipts, {
@@ -116,6 +135,7 @@ it.each([true, false])(
         quickCases: 2,
         judgeCases: 1,
         fingerprint,
+        comparison: measured.comparison,
       })
       writeFileSync(
         env.EVALS_RESULT_PATH!,
@@ -125,7 +145,8 @@ it.each([true, false])(
           accepted: fingerprint,
           ok: true,
           reasons: [],
-          costNotes: [],
+          costNotes: measured.costNotes,
+          comparison: measured.comparison,
         }),
       )
       return {
@@ -136,17 +157,118 @@ it.each([true, false])(
         ),
       }
     })
-    const result = await evaluateCommit(sha, new AbortController().signal, folder, check, git)
+    const result = await evaluateCommit(
+      sha,
+      new AbortController().signal,
+      folder,
+      command,
+      git,
+      async () => expected,
+    )
     expect(result.passed).toBe(started)
     expect(git.mock.calls[0][1].slice(-2)).toEqual(['production', sha])
     expect(git.mock.calls[1][1]).toEqual(['worktree', 'add', '--detach', checkout, sha])
-    expect(check).toHaveBeenCalledWith(
+    expect(command).toHaveBeenCalledWith(
       checkout,
       expect.objectContaining({ GITHUB_APP_PRIVATE_KEY_PATH: join(folder, 'app.pem') }),
       expect.any(AbortSignal),
+      undefined,
+      join(folder, '.state', 'evaluate-change.lock'),
     )
     expect(existsSync(checkout)).toBe(false)
     expect(git.mock.calls.at(-1)?.[1]).toEqual(['worktree', 'remove', '--force', checkout])
     expect(JSON.stringify(result)).not.toContain('private error')
   },
 )
+
+it('rejects unrelated receipts for measured and cached results', () => {
+  record()
+  const other = { ...expected, fingerprint: 'c'.repeat(64) }
+  const cached = {
+    sha,
+    ok: true,
+    ran: false,
+    reasons: [],
+    costNotes: check.costNotes,
+    comparison: check.comparison,
+    accepted: fingerprint,
+  }
+  for (const raw of [check, cached]) {
+    expect(evaluationResult(raw, sha, folder, 0, expected).passed).toBe(true)
+    expect(evaluationResult(raw, sha, folder, 0, other).passed).toBe(false)
+    expect(evaluationResult(raw, sha, folder, 0, { ...expected, judgeCases: 2 }).passed).toBe(false)
+  }
+})
+it.each([
+  { regressions: ['bad'] },
+  { unmeasured: ['missing'] },
+  { improvements: ['extra'] },
+  { now: { ...summary, passed: 1 } },
+  { before: { ...summary, cases: 3 } },
+  { ok: false },
+  { reasons: ['refused'] },
+  { pValue: -1 },
+])('refuses a contradictory measured comparison %j', (over) => {
+  record()
+  expect(
+    evaluationResult(
+      { ...check, comparison: { ...check.comparison, ...over } },
+      sha,
+      folder,
+      0,
+      expected,
+    ).passed,
+  ).toBe(false)
+})
+it('a live orphan retains the host slot after its worker is killed', async () => {
+  const script = join(folder, 'pnpm')
+  const log = join(folder, 'log')
+  writeFileSync(script, '#!/bin/sh\necho start >>log\n/bin/sleep 0.5\necho end >>log\n', {
+    mode: 0o700,
+  })
+  writeFileSync(log, '')
+  const watcher = watch(log)
+  const started = once(watcher, 'change')
+  const worker = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      `
+    import {runCheck} from './src/server/factory/evaluation-runner.ts'
+    await runCheck(process.env.TEST_ROOT,{PATH:process.env.TEST_ROOT},new AbortController().signal,5000)
+  `,
+    ],
+    { env: { ...process.env, TEST_ROOT: folder }, stdio: 'inherit' },
+  )
+  try {
+    await started
+    const done = once(worker, 'exit')
+    worker.kill('SIGKILL')
+    await done
+    await runCheck(folder, { PATH: folder }, new AbortController().signal, 5000)
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['start', 'end', 'start', 'end'])
+  } finally {
+    watcher.close()
+    worker.kill()
+  }
+}, 10000)
+
+it('derives the expected receipt from the checked out files and the effective quick set', async () => {
+  mkdirSync(join(folder, 'evals'))
+  writeFileSync(
+    join(folder, 'evals/cases.json'),
+    JSON.stringify([{ repository: 'a/b', quick: true }, { repository: 'c/d' }]),
+  )
+  writeFileSync(join(folder, 'evals/baseline.json'), '{}')
+  const read = vi.fn(async () => ({ model: 'a' }))
+  const first = await expectedEvaluation(folder, read)
+  expect(read).toHaveBeenCalledWith([{ repository: 'a/b', quick: true }])
+  expect((await expectedEvaluation(folder, async () => ({ model: 'b' }))).fingerprint).not.toBe(
+    first.fingerprint,
+  )
+  writeFileSync(join(folder, 'evals/baseline.json'), 'changed')
+  expect((await expectedEvaluation(folder, read)).fingerprint).not.toBe(first.fingerprint)
+})

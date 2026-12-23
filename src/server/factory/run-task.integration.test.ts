@@ -70,6 +70,8 @@ import {
   type RunTaskDeps,
 } from './run-task'
 import { evaluateChange } from './evaluate-change'
+import evaluateJob from '../jobs/evaluate-change'
+import * as factory from './deps'
 import { evaluationResult } from './evaluation-runner'
 import { checkWithRecord } from '../evals/suite'
 import { findPass, recordPass } from '../evals/check-receipt'
@@ -6142,7 +6144,7 @@ describe('the factory always makes a pre-release', () => {
       expect(seen.merges).toEqual([])
     })
 
-    it.each(['auto', 'trial', 'refusal', 'startup'])(
+    it.each(['auto', 'cached', 'trial', 'refusal', 'unmeasured', 'startup'])(
       'settles an evaluation in %s',
       async (mode) => {
         vi.stubEnv('FACTORY_EVALUATION_MODE', mode === 'trial' ? undefined : 'auto')
@@ -6164,24 +6166,39 @@ describe('the factory always makes a pre-release', () => {
             durationMs: 10,
           }
           try {
-            const checked = await checkWithRecord(Date.now(), {
-              baseline: { commit: 'old', ranAt: 'earlier', setup: {}, results: [approved] },
-              changedPaths: ['src/server/factory/review.ts'],
-              quickIds: ['quick'],
+            const measure = () =>
+              checkWithRecord(Date.now(), {
+                baseline: { commit: 'old', ranAt: 'earlier', setup: {}, results: [approved] },
+                changedPaths: ['src/server/factory/review.ts'],
+                quickIds: ['quick'],
+                quickCases: 1,
+                judgeCases: 1,
+                readSetup: async () => ({}),
+                runQuick: async () => ({
+                  results: [
+                    {
+                      ...approved,
+                      passed: mode !== 'refusal' && mode !== 'unmeasured',
+                      reachedVerdict: mode !== 'unmeasured',
+                      ...(mode === 'unmeasured' ? { cause: 'environment' as const } : {}),
+                    },
+                  ],
+                  skipped: [],
+                }),
+                runJudge: async () => [],
+                fingerprint: () => fingerprint,
+                find: (print) => findPass(folder, print),
+                record: (pass) => recordPass(folder, pass),
+                commit: () => sha,
+              })
+            if (mode === 'cached') await measure()
+            const checked = await measure()
+            if (mode === 'cached') expect(checked.ran).toBe(false)
+            const result = evaluationResult({ ...checked, sha }, sha, folder, checked.ok ? 0 : 1, {
+              fingerprint,
               quickCases: 1,
               judgeCases: 1,
-              readSetup: async () => ({}),
-              runQuick: async () => ({
-                results: [{ ...approved, passed: mode !== 'refusal', reachedVerdict: true }],
-                skipped: [],
-              }),
-              runJudge: async () => [],
-              fingerprint: () => fingerprint,
-              find: (print) => findPass(folder, print),
-              record: (pass) => recordPass(folder, pass),
-              commit: () => sha,
             })
-            const result = evaluationResult({ ...checked, sha }, sha, folder, checked.ok ? 0 : 1)
             if (mode === 'auto') expect(findPass(folder, fingerprint)?.commit).toBe(sha)
             return result
           } finally {
@@ -6197,7 +6214,7 @@ describe('the factory always makes a pre-release', () => {
           .from(stageEvent)
           .where(eq(stageEvent.taskId, id))
           .orderBy(desc(stageEvent.id))
-        if (mode === 'auto') {
+        if (mode === 'auto' || mode === 'cached') {
           expect(events[0]).toMatchObject({
             stage: 'merge',
             detail: { evaluationResult: { receipt: 'a'.repeat(64), comparison: { ok: true } } },
@@ -6212,6 +6229,13 @@ describe('the factory always makes a pre-release', () => {
           })
           expect(seen.drafts).toEqual([true])
           expect(seen.merges).toEqual([])
+          if (mode === 'unmeasured') {
+            expect(events[0].detail).toMatchObject({
+              evaluation: { comparison: { unmeasured: ['quick'] } },
+            })
+            expect(seen.bodies[0]).toContain('Unmeasured: 1')
+            expect(seen.bodies[0]).toContain('measured too little')
+          }
           if (mode === 'refusal')
             expect(events[0].detail).toMatchObject({
               evaluation: {
@@ -6220,12 +6244,138 @@ describe('the factory always makes a pre-release', () => {
               },
             })
         }
-        expect(seen.bodies[0]).toContain(
-          mode === 'startup' ? 'could not start' : 'cost is compared over',
-        )
+        if (mode !== 'unmeasured')
+          expect(seen.bodies[0]).toContain(
+            mode === 'startup' ? 'could not start' : 'cost is compared over',
+          )
         expect(seen.bodies[0]).not.toContain('secret startup output')
+        if (mode === 'cached') expect(seen.bodies[0]).toContain('1/1 cases against 1/1')
       },
     )
+
+    const lastEvaluation = async (id: number) =>
+      (
+        await getDb()
+          .select()
+          .from(stageEvent)
+          .where(eq(stageEvent.taskId, id))
+          .orderBy(desc(stageEvent.id))
+          .limit(1)
+      )[0]
+
+    it.each(['intake', 'waiting', 'merge', 'verify'] as const)(
+      'checks ownership before loading configuration in %s',
+      async (stage) => {
+        const { id, input } = await held()
+        await getDb().update(task).set({ stage }).where(eq(task.id, id))
+        const load = vi.spyOn(factory, 'factoryDeps').mockImplementation(() => {
+          throw new Error('private config')
+        })
+        try {
+          await evaluateJob.handler({
+            input,
+            attempt: 1,
+            signal: new AbortController().signal,
+            extendLease: async () => {},
+          } as never)
+          if (stage === 'verify') {
+            expect(await lastEvaluation(id)).toMatchObject({
+              stage: 'handoff',
+              detail: {
+                cause: 'agent_configuration',
+                reason: expect.stringContaining('configuration'),
+              },
+            })
+            expect(JSON.stringify(await lastEvaluation(id))).not.toContain('private config')
+          } else {
+            expect(load).not.toHaveBeenCalled()
+            expect((await getDb().select().from(task).where(eq(task.id, id)))[0].stage).toBe(stage)
+          }
+        } finally {
+          load.mockRestore()
+        }
+      },
+    )
+
+    it.each(['token', 'openPullRequest', 'commentOnIssue', 'createRelease'] as const)(
+      'resumes saved evidence after failed %s delivery',
+      async (step) => {
+        const { id, d, input } = await held()
+        const error = githubAnswered(502, 'temporary failure')
+        if (step === 'token')
+          d.github = {
+            installationToken: vi
+              .fn()
+              .mockRejectedValueOnce(error)
+              .mockResolvedValue({ token: TOKEN, expiresAt: new Date(Date.now() + 3600000) }),
+          }
+        else githubApi.fail(step, error, { times: 1 })
+        const signal = new AbortController().signal
+        const run = vi.fn(async () => ({
+          passed: false,
+          reasons: ['quick case failed'],
+          costNotes: ['cost note'],
+        }))
+        await expect(evaluateChange(d, input, signal, run)).rejects.toThrow()
+        expect(await lastEvaluation(id)).toMatchObject({
+          stage: 'verify',
+          detail: { evaluationResult: { reasons: ['quick case failed'] } },
+        })
+        await evaluateChange(d, input, signal, run, 2)
+        expect(run).toHaveBeenCalledTimes(1)
+        expect(await lastEvaluation(id)).toMatchObject({
+          stage: 'handoff',
+          detail: { evaluation: { costNotes: ['cost note'] } },
+        })
+        expect(seen.bodies[0]).toContain('quick case failed')
+        expect(seen.comments).toHaveLength(1)
+        expect(githubApi.answered('postPullRequestReview')).toHaveLength(1)
+      },
+    )
+
+    it('keeps the draft link when commenting fails on both deliveries', async () => {
+      const { id, d, input } = await held()
+      githubApi.fail('commentOnIssue', githubAnswered(502, 'unavailable'), { times: 2 })
+      const run = async () => ({ passed: false, reasons: ['regression'], costNotes: [] })
+      const signal = new AbortController().signal
+      await expect(evaluateChange(d, input, signal, run)).rejects.toThrow()
+      await evaluateChange(d, input, signal, run, 2)
+      expect(await lastEvaluation(id)).toMatchObject({
+        stage: 'handoff',
+        detail: { pullRequestUrl: PR_URL, evaluation: { reasons: ['regression'] } },
+      })
+    })
+
+    it('finishes locally with evidence if GitHub stays unavailable', async () => {
+      const { id, d, input } = await held()
+      githubApi.fail('openPullRequest', githubAnswered(502, 'unavailable'), { times: 2 })
+      const run = vi.fn(async () => ({ passed: false, reasons: ['regression'], costNotes: [] }))
+      const signal = new AbortController().signal
+      await expect(evaluateChange(d, input, signal, run)).rejects.toThrow()
+      await evaluateChange(d, input, signal, run, 2)
+      expect(await lastEvaluation(id)).toMatchObject({
+        stage: 'handoff',
+        detail: {
+          cause: 'agent_configuration',
+          evaluation: { reasons: ['regression'] },
+          deliveryError: expect.any(String),
+        },
+      })
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not settle a replacement approval for the same commit', async () => {
+      const { id, d, input } = await held()
+      const before = await lastEvaluation(id)
+      await evaluateChange(d, input, new AbortController().signal, async () => {
+        await getDb()
+          .insert(stageEvent)
+          .values({ taskId: id, stage: 'verify', detail: before.detail })
+        return { passed: false, reasons: ['old failure'], costNotes: [] }
+      })
+      expect((await lastEvaluation(id)).detail).toEqual(before.detail)
+      expect(seen.pulls).toEqual([])
+    })
 
     it('ignores obsolete events and a cancellation during the check', async () => {
       vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')

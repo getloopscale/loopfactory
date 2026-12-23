@@ -17,8 +17,10 @@ it('shows baseline comparison, refusals and cost notes', () => {
     costNotes: ['cost was not compared'],
     comparison: {
       ok: false,
-      now: { cases: 3, passed: 2, meanCostUsd: 1 },
-      before: { cases: 3, passed: 3, meanCostUsd: 1 },
+      reasons: ['judge refused'],
+      costNotes: ['cost was not compared'],
+      now: { cases: 3, passed: 2, meanCostUsd: 1, passRate: 1, meanDurationMs: 1 },
+      before: { cases: 3, passed: 3, meanCostUsd: 1, passRate: 1, meanDurationMs: 1 },
       regressions: ['a'],
       improvements: [],
       unmeasured: [],

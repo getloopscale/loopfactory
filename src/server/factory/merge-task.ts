@@ -79,6 +79,7 @@ export async function enterMerge(
 
 export type EvaluationInput = { taskId: number; sha: string; eventId: number }
 export type PendingEvaluation = {
+  delivery?: { url: string; step: 'draft' | 'review' | 'comment' }
   mode: 'auto' | 'trial'
   paths: string[]
   untrusted: boolean
@@ -100,6 +101,22 @@ export async function pendingEvaluation(db: Database, input: EvaluationInput, lo
   if (event?.id !== input.eventId || !detail?.evaluation || detail.sha !== input.sha) return
   const { evaluation, ...work } = detail
   return { row, work, evaluation }
+}
+
+/** First completed result wins. Keep it on the approval event before attempting GitHub delivery. */
+export async function saveEvaluation(db: Database, input: EvaluationInput, result: Evaluation) {
+  return db.transaction(async (tx) => {
+    const pending = await pendingEvaluation(tx as never, input, true)
+    if (!pending) return
+    if (pending.work.evaluationResult) return pending.work.evaluationResult
+    await tx
+      .update(stageEvent)
+      .set({
+        detail: { ...pending.work, evaluation: pending.evaluation, evaluationResult: result },
+      })
+      .where(eq(stageEvent.id, input.eventId))
+    return result
+  })
 }
 
 export async function queueApproved(

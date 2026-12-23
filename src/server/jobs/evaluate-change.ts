@@ -1,8 +1,12 @@
 import { defineJob } from 'loopzero/server/jobs'
 import { z } from 'zod'
 import { evaluateChange } from '../factory/evaluate-change'
-import { refused } from '../factory/evaluation-runner'
-import { jobDeps } from '../factory/job-deps'
+import { getDb } from '../db'
+import { factoryDeps } from '../factory/deps'
+import { localHandoff } from '../factory/evaluation-handoff'
+import { waitForEvaluation } from '../factory/evaluation-runner'
+import { pendingEvaluation } from '../factory/merge-task'
+import { effectiveEnv } from '../factory/settings'
 import { withLeaseHeartbeat } from '../factory/lease'
 
 export default defineJob('evaluate-change', {
@@ -15,13 +19,23 @@ export default defineJob('evaluate-change', {
   maxAttempts: 2,
   async handler({ input, signal, extendLease, attempt }) {
     await withLeaseHeartbeat(extendLease, async () => {
-      const deps = await jobDeps(input.taskId)
-      await evaluateChange(
-        deps,
-        input,
-        signal,
-        attempt > 1 ? async () => refused('The evaluation worker stopped') : undefined,
-      )
+      const db = getDb()
+      if (!(await pendingEvaluation(db, input))) return
+      let deps
+      try {
+        if (attempt > 1) await waitForEvaluation(process.cwd(), signal)
+        if (!(await pendingEvaluation(db, input))) return
+        deps = factoryDeps(await effectiveEnv(db))
+      } catch {
+        signal.throwIfAborted()
+        await localHandoff(
+          db,
+          input,
+          'The evaluation configuration could not be loaded. Verify the App key and evaluation host',
+        )
+        return
+      }
+      await evaluateChange(deps, input, signal, undefined, attempt)
     })
   },
 })

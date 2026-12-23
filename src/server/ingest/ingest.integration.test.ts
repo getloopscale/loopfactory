@@ -359,6 +359,23 @@ describe('what is written on the factory pull request', () => {
     return id
   }
 
+  it('withdraws an unclaimed evaluation when the issue closes', async () => {
+    const id = await taskIn('verify')
+    await queue.enqueue('evaluate-change', { taskId: id, sha: 'a'.repeat(40), eventId: 1 })
+    await recordAndQueue(
+      {
+        deliveryId: 'close',
+        event: 'issues',
+        payload: { ...labeledIssue(), action: 'closed', sender: { login: 'alice' } },
+      },
+      queue,
+      undefined,
+      async () => ({ state: 'closed' as const, labels: ['factory'] }),
+    )
+    expect((await getDb().select().from(task))[0].stage).toBe('cancelled')
+    expect(await jobs()).toEqual([])
+  })
+
   it('queues one run on the branch, with the review text, for an owner on an open pull request', async () => {
     const id = await taskIn('done')
     const response = await send(written(), 'r-1')

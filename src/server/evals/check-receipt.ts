@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
+import type { Comparison } from './compare'
 import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION } from './cases'
 export { CHECK_IMPLEMENTATION } from './cases'
 
@@ -83,6 +84,8 @@ export function receiptsFolder(root: string, commonDir: string): string {
 }
 
 export type Pass = {
+  /** Older deploy receipts have no PR evidence. */
+  comparison?: Comparison
   version: number
   fingerprint: string
   commit: string

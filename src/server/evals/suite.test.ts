@@ -628,6 +628,14 @@ describe('checkWithRecord', () => {
     expect([log.quick, log.judge]).toEqual([0, 0])
   })
 
+  it('retains the measured comparison and cost notes for a cached evaluation', async () => {
+    const { log, input } = harness()
+    const fresh = await run(input)
+    const hit = await run({ ...input, find: () => log.records[0] })
+    expect(hit).toMatchObject({ ran: false, comparison: fresh.comparison, costNotes: fresh.costNotes })
+    expect(log.quick).toBe(1)
+  })
+
   it('runs the quick set and the judge on a miss and records the pass', async () => {
     const { log, input } = harness()
     const checked = await run(input)
