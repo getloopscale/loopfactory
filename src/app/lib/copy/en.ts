@@ -625,6 +625,9 @@ export const en = {
     deliveries: 'Deliveries',
     deliveryRelease: 'Release',
     deliveryPreRelease: 'Pre-release',
+    issueClosedAtRelease: 'Issue closed at release',
+    issueUpdateFailed: 'Issue update failed',
+    issueCommentPosted: 'Comment posted on the issue',
     deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor} · ${when}`,
     timeline: 'Timeline',
     timelineView: {
