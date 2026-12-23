@@ -466,6 +466,8 @@ export async function businessBoard(
     const r = parents.get(p.id)!
     // Only the owner can read drafts produced with private repository and knowledge access.
     const privateDraft = r.personId === null && role !== 'owner'
+    // An owner plan's request title can be the first 200 characters of its private goal.
+    const title = privateDraft ? `Plan #${p.id}` : r.title
     const steps: RequestPlan['steps'] = (byPlan.get(p.id) ?? []).map((item) => ({
       id: item.id,
       title: item.title,
@@ -500,7 +502,7 @@ export async function businessBoard(
     const card: BusinessCard = {
       taskId: null,
       repository: r.repository,
-      title: r.title,
+      title,
       issueNumber: null,
       url: '',
       opening: null,
@@ -518,7 +520,7 @@ export async function businessBoard(
       releaseCheck: null,
       plan: {
         id: p.id,
-        goal: privateDraft ? r.title : p.goal,
+        goal: privateDraft ? title : p.goal,
         status: p.status,
         summary: privateDraft ? '' : p.summary,
         ...(privateDraft ? { canConfirm: false, hiddenPending: pending } : {}),

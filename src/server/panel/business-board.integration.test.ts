@@ -4,7 +4,7 @@ import { FakeSandbox } from '../factory/fake-sandbox'
 import type { CodingHarness } from '../factory/harness'
 import { runPlan } from '../factory/plan'
 import { submitRequest, actOnPlan } from './request-plans'
-import { createPlanIssues, getPlan, savePlanItems, type WorkDeps } from './work'
+import { createPlan, createPlanIssues, getPlan, savePlanItems, type WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -1625,6 +1625,46 @@ describe('planned requests', () => {
     expect(sandbox.ran.some(({ command }) => command.includes('clone'))).toBe(false)
     expect(await cardsOf(ALICE)).toMatchObject([{ plan: { status: 'failed', steps: [] } }])
   })
+
+  it.each(['migration', 'createPlan', 'submitRequest'])(
+    'hides the owner title and goal from PMs and viewers for plans from %s',
+    async (source) => {
+      const { deps } = github()
+      const repository = 'Paulo/App'
+      const title = 'Confidential expansion ' + 'x'.repeat(160)
+      const description = 'Confidential launch details'
+      const goal = title + '\n\n' + description
+      if (source === 'migration') {
+        const pool = getPool()
+        await pool.query('insert into plan(repository, goal) values ($1, $2)', [repository, goal])
+        const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+        await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+      } else if (source === 'createPlan') {
+        await createPlan({ ...deps, inTransaction: inTransactionForPlan } as unknown as WorkDeps, {
+          repository,
+          goal,
+        })
+      } else {
+        await submitRequest(deps, inTransactionForPlan, several, OWNER, {
+          ...request(),
+          title,
+          description,
+          large: true,
+        })
+      }
+      for (const reader of [PM, VIEWER]) {
+        const board = await businessBoard(getDb(), reader)
+        expect(JSON.stringify(board)).not.toContain('Confidential')
+        expect(board.cards).toMatchObject([
+          { title: 'Plan #1', plan: { id: 1, goal: 'Plan #1', canConfirm: false } },
+        ])
+      }
+      expect(await cardsOf(OWNER)).toMatchObject([
+        { title: source === 'submitRequest' ? title : goal.slice(0, 200), plan: { goal } },
+      ])
+      expect(await cardsOf(ALICE)).toEqual([])
+    },
+  )
 
   it('keeps private owner drafts and their confirmation with the owner', async () => {
     const { deps } = github()
