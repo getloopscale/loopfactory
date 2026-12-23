@@ -92,6 +92,47 @@ verify()
 process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
   [
+    `(() => {
+      const call = Function.prototype.call
+      call.first = 1
+      Object.defineProperty(call, 'fixed', {value: 2, enumerable: true})
+      call[Symbol.for('first')] = 1
+      Object.defineProperty(call, Symbol.for('fixed'), {value: 2})
+      return function value() {
+        call.last = 3
+        call[Symbol.for('last')] = 3
+        return 42
+      }
+    })()`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = value.call
+value()
+assert.strictEqual(Object.keys(saved).join(), 'first,fixed,last')
+assert.strictEqual(Object.getOwnPropertySymbols(saved).map(String).join(), 'Symbol(first),Symbol(fixed),Symbol(last)')`,
+    true,
+  ],
+  [
+    `function value() {
+      value.parent = Object.assign(function parent() {}, { [Symbol.for('calls')]: 1 })
+      Object.setPrototypeOf(value.call, value.parent)
+      return 42
+    }`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = value.call
+value()
+assert.strictEqual(Object.getPrototypeOf(saved), value.parent)
+assert.strictEqual(saved[Symbol.for('calls')], 1)`,
+    true,
+  ],
+  [
     '() => 42',
     direct,
     false,

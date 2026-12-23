@@ -249,12 +249,12 @@ function observe(afterExit) {
     const previous = new Map(initial)
     const method = item => typeof item === 'function' && item !== intrinsics[0]
     // An inherited method may acquire a new, possibly null-terminated,
-    // chain. Only its plain data objects get this exception to the normal
+    // chain. Only its data objects and functions get this exception to the normal
     // export shape. Never inspect a proxy supplied by the implementation.
     const links = new WeakSet()
     function prototypeView(proto) {
       for (let p = proto; p !== null && !views.has(p); p = R.getPrototypeOf(p)) {
-        if (typeof p !== 'object' || util.types.isProxy(p) || Array.isArray(p)) unsupported()
+        if (util.types.isProxy(p) || Array.isArray(p)) unsupported()
         links.add(p)
       }
       return view(proto)
@@ -282,19 +282,26 @@ function observe(afterExit) {
         // Names and lengths are configurable data, just like added properties.
         const original = new Set(initial.get(item)[2].map(([key]) => key))
         const fixed = key => original.has(key) && key !== 'name' && key !== 'length'
+        // Keep the longest prefix already in order in each insertion-ordered
+        // group. Recreating all configurable keys moves them past fixed ones.
+        // Array indices sort numerically regardless of insertion order.
+        const group = key => typeof key === 'symbol' ? 'symbol' :
+          String(key >>> 0) === key && key !== '4294967295' ? 'index' : 'string'
+        const remaining = { string: [], symbol: [], index: [] }
+        for (const [key] of current[2]) remaining[group(key)].push(key)
         for (const key of R.ownKeys(local)) {
-          if (fixed(key)) continue
-          if (!hasOwn(item, key)) {
-            if (!R.deleteProperty(local, key)) unsupported()
-          } else if (!original.has(key) && R.isExtensible(local) && own(local,key).configurable) {
-            R.deleteProperty(local, key)
-          }
+          const keys = remaining[group(key)]
+          if (keys[0] === key) keys.shift()
+          else if (fixed(key) || (group(key) === 'index' && hasOwn(item, key))) continue
+          else if (!R.deleteProperty(local, key)) unsupported()
         }
         for (const [key, descriptor] of current[2]) {
           if (fixed(key)) continue
           if (!hasOwn(descriptor, 'value') ||
               !R.defineProperty(local, key, {...descriptor, value:view(descriptor.value)})) unsupported()
         }
+        const keys = R.ownKeys(local)
+        if (keys.length !== current[2].length || keys.some((key,i) => key !== current[2][i][0])) unsupported()
         if (!current[1]) R.preventExtensions(local)
       }
     }
