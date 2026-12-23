@@ -129,6 +129,19 @@ describe('what waits for the owner', () => {
     expect(screen.getByText(/out of credit/)).toBeDefined()
   })
 
+  it('uses a contextual hint only for generic errors', () => {
+    const card = (message: string) => (
+      <Pending
+        conversation={conversation({ status: 'error', error: new Error(message) })}
+        errorHint={en.chat.noAnswer}
+      />
+    )
+    const view = render(card('An error occurred.'))
+    expect(screen.getByText(en.chat.noAnswer)).toBeDefined()
+    view.rerender(card('Missing key'))
+    expect(screen.getByText('Missing key')).toBeDefined()
+  })
+
   it('shows nothing when nothing waits', () => {
     const { container } = render(<Pending conversation={conversation()} />)
     expect(container.textContent).toBe('')

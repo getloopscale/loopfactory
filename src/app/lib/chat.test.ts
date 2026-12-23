@@ -7,6 +7,7 @@ import {
   displayed,
   groupChats as group,
   hasReply,
+  issueRequest,
   openedIssue,
   NEW_MESSAGE,
   promptWith,
@@ -32,6 +33,24 @@ const summary = (id: string, title: string, pinned = false): ChatSummary => ({
   pinned,
   model: 'openrouter',
   updatedAt: '2026-11-05T10:00:00Z',
+})
+
+describe('issue creation requests', () => {
+  it.each([
+    'Please create an issue in getloopscale/factory-sandbox and add the factory label.',
+    'Abra uma issue em `getloopscale/factory-sandbox` e adicione a etiqueta factory.',
+  ])('recognizes the repository in %s', (prompt) => {
+    expect(issueRequest([say('user', prompt)])?.repository).toBe('getloopscale/factory-sandbox')
+  })
+
+  it.each([
+    'Add the factory label to issue #14',
+    'Open issue #14 and add the factory label',
+    'How many issues are open?',
+    'Do not create an issue',
+  ])('ignores an earlier request when the owner says %s', (prompt) => {
+    expect(issueRequest([say('user', 'Create an issue'), say('user', prompt)])).toBeUndefined()
+  })
 })
 
 describe('the latest chat outcome', () => {

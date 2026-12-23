@@ -11,6 +11,7 @@ import {
   handedOver,
   handOver,
   hasReply,
+  issueRequest,
   promptWith,
   textOf,
 } from '../../lib/chat'
@@ -18,6 +19,7 @@ import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
 import { useCopy } from '../../lib/copy'
 
+import { NewJob } from '../NewJob'
 import { ChatgptConnect } from './ChatgptConnect'
 import { FollowScroll } from './FollowScroll'
 import { ModelPicker } from './ModelPicker'
@@ -178,13 +180,37 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const empty = messages.length === 0
   const running = agent.status === 'streaming'
 
+  const [manualIssue, setManualIssue] = useState<{ id: string; url: string }>()
+  const recovery =
+    agent.pendingApprovals.length === 0 && (agent.status === 'error' || (finished && !answered))
+      ? issueRequest(messages)
+      : undefined
+  const createdUrl = recovery && manualIssue?.id === recovery.id ? manualIssue.url : undefined
+
   const composer = (
     <div className="w-full">
-      <Pending conversation={agent} />
-      {finished && !answered ? (
+      {createdUrl ? (
+        <a className="block mb-2 text-sm underline" href={createdUrl}>
+          {t.chat.issueCreated} {createdUrl}
+        </a>
+      ) : (
+        <Pending conversation={agent} errorHint={recovery ? t.chat.noAnswer : undefined} />
+      )}
+      {finished && !answered && !createdUrl ? (
         <p role="alert" className="mb-2 text-sm">
           {t.chat.noAnswer}
         </p>
+      ) : null}
+      {recovery && !createdUrl ? (
+        <div className="mb-3 space-y-2 text-sm">
+          <p>{t.chat.issueRecovery}</p>
+          <NewJob
+            key={recovery.id}
+            label={t.chat.createIssue}
+            repository={recovery.repository}
+            onCreated={({ url }) => setManualIssue({ id: recovery.id, url })}
+          />
+        </div>
       ) : null}
       {unsaved ? (
         <p role="alert" className="mb-2 text-sm text-destructive">

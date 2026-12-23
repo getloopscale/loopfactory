@@ -36,6 +36,7 @@ import { ChatsProvider } from '../../lib/chats'
 
 import { ChatView } from './ChatView'
 import { CopyProvider, LANGUAGE_KEY } from '../../lib/copy'
+import { en } from '../../lib/copy/en'
 import { ptBR } from '../../lib/copy/pt-BR'
 // The owner's language is Portuguese here; the dictionary keys say what is on the screen.
 window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
@@ -622,7 +623,7 @@ describe('the page a new conversation is taken to', () => {
 
   it.each([
     ['sem chave', 'sem chave'],
-    ['An error occurred.', ptBR.chat.failedHint],
+    ['An error occurred.', ptBR.chat.noAnswer],
   ])('keeps the first request error visible for %s', async (error, detail) => {
     const view = begin()
     agent.status = 'error'
@@ -634,12 +635,96 @@ describe('the page a new conversation is taken to', () => {
     expect(chatWrites()).toHaveLength(0)
   })
 
+  it('offers the manual form in English after a generic error', () => {
+    agent.thread = [request]
+    agent.status = 'error'
+    agent.error = new Error('An error occurred.')
+    rtlRender(pages())
+    expect(screen.getByText(en.chat.issueRecovery)).toBeDefined()
+    expect(screen.getByRole('button', { name: en.chat.createIssue })).toBeDefined()
+  })
+
+  it('opens a reviewable issue form after a model error and confirms only a submitted issue', async () => {
+    const repository = 'getloopscale/factory-sandbox'
+    const url = `https://github.com/${repository}/issues/42`
+    routes['GET /api/panel/repositories'] = json({
+      repositories: [
+        { fullName: 'other/project', enabled: true },
+        { fullName: repository, enabled: true },
+      ],
+    })
+    routes['POST /api/panel/jobs'] = json({ number: 42, url, started: true })
+    agent.thread = [
+      text('u', 'user', `Create an issue in ${repository} and add the factory label.`),
+    ]
+    agent.status = 'error'
+    agent.error = new Error('An error occurred.')
+    render(pages())
+    expect(screen.queryByText(ptBR.chat.failedHint)).toBeNull()
+    expect(screen.getByText(ptBR.chat.issueRecovery)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.createIssue }))
+    const select = await screen.findByLabelText(ptBR.newJob.repository)
+    expect((select as HTMLSelectElement).value).toBe(repository)
+    fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
+      target: { value: 'Test issue' },
+    })
+    const jobs = () => calls.filter((c) => c.url === '/api/panel/jobs')
+    expect(jobs()).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+    expect((await screen.findByRole('link', { name: new RegExp(url) })).getAttribute('href')).toBe(
+      url,
+    )
+    expect(jobs()).toEqual([
+      {
+        method: 'POST',
+        url: '/api/panel/jobs',
+        body: { repository, title: 'Test issue', body: '', start: true },
+      },
+    ])
+    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+    expect(screen.queryByText(ptBR.chat.failedTitle)).toBeNull()
+  })
+
+  it.each(['output-available', 'output-denied'])(
+    'does not repeat a %s action after a stream failure',
+    (state) => {
+      agent.thread = [
+        request,
+        { id: 'a', role: 'assistant', parts: [{ type: 'tool-start_job', state }] },
+      ]
+      agent.status = 'error'
+      render(pages())
+      expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+    },
+  )
+
+  it('offers recovery only for an unresolved creation request', () => {
+    agent.thread = [text('u', 'user', 'Crie uma issue no GitHub')]
+    agent.status = 'error'
+    agent.pendingApprovals = [{ approvalId: 'id', toolName: 'start_job' }]
+    const view = render(pages())
+    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+    agent.pendingApprovals = []
+    view.rerender(pages())
+    expect(screen.getByText(ptBR.chat.createIssue)).toBeDefined()
+    agent.thread = [...agent.thread, text('a', 'assistant', 'Qual título?')]
+    agent.status = 'done'
+    view.rerender(pages())
+    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+    agent.thread = [...agent.thread, text('next', 'user', 'What is running?')]
+    agent.status = 'error'
+    view.rerender(pages())
+    expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
+    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+  })
+
   it('explains an empty completed turn without claiming the issue was created', () => {
     const view = begin()
     expect(screen.queryByRole('alert')).toBeNull()
     agent.status = 'done'
     view.rerender(pages())
     expect(screen.getByRole('alert').textContent).toBe(ptBR.chat.noAnswer)
+    expect(screen.getByText(ptBR.chat.createIssue)).toBeDefined()
     expect(chatWrites()).toHaveLength(0)
     agent.status = 'streaming'
     view.rerender(pages())

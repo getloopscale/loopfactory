@@ -1703,6 +1703,9 @@ export const ptBR: Copy = {
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
     issueCreated: 'Issue criada',
+    createIssue: 'Criar issue manualmente',
+    issueRecovery:
+      'Confira no GitHub se a issue já existe. Se não existir, confirme o repositório no formulário e mantenha a opção de iniciar agora marcada para adicionar a etiqueta factory.',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
     blurbs: {

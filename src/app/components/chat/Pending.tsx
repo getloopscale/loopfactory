@@ -77,7 +77,13 @@ function explain(error: Error | undefined, hint: string): string {
 }
 
 /** What stands between the owner and the next answer: an error to read, or changes to approve. */
-export function Pending({ conversation }: { conversation: Conversation }) {
+export function Pending({
+  conversation,
+  errorHint,
+}: {
+  conversation: Conversation
+  errorHint?: string
+}) {
   const { t } = useCopy()
   return (
     <>
@@ -86,7 +92,7 @@ export function Pending({ conversation }: { conversation: Conversation }) {
           <AgentErrorCard
             kind="network"
             title={t.chat.failedTitle}
-            detail={explain(conversation.error, t.chat.failedHint)}
+            detail={explain(conversation.error, errorHint ?? t.chat.failedHint)}
           />
         </div>
       ) : null}

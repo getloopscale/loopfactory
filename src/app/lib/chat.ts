@@ -45,16 +45,37 @@ export function hasReply(messages: ChatMessageView[]): boolean {
     if (message.role === 'user') break
     if (message.role !== 'assistant') continue
     if (textOf(message).trim()) return true
-    if (
-      message.parts.some(
-        (part) =>
-          ACTING.has(toolNameOf(part) ?? '') &&
-          (part.state === 'output-available' || part.state === 'output-denied'),
-      )
-    )
-      return true
+    if (hasActionResult(message)) return true
   }
   return false
+}
+
+function hasActionResult(message: ChatMessageView): boolean {
+  return message.parts.some(
+    (part) =>
+      ACTING.has(toolNameOf(part) ?? '') &&
+      (part.state === 'output-available' || part.state === 'output-denied'),
+  )
+}
+
+/** A failed stream may already contain the owner's decision or the result of a write. */
+export function issueRequest(messages: ChatMessageView[]) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'assistant' && hasActionResult(message)) return
+    if (message.role !== 'user') continue
+    const prompt = textOf(message).trim()
+    if (
+      !/^(?:(?:please|por favor|can you|could you|pode)[, ]+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:an?|uma?|new|nova|github)\s+)*issue\b(?!\s*#?\d)/i.test(
+        prompt,
+      )
+    )
+      return
+    const repository = /(?:^|[\s`(]|github\.com\/)([\w-]+\/[\w.-]*[\w-])(?=$|[\s`),.:;!?/])/i.exec(
+      prompt,
+    )?.[1]
+    return { id: message.id, repository }
+  }
 }
 
 /** Extract only the GitHub link from startJobTool's confirmation, never arbitrary tool output. */
