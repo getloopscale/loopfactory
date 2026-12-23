@@ -162,43 +162,64 @@ function observe() {
       const realm = vm.createContext(Object.create(null), {codeGeneration:{strings:false, wasm:false}})
       vm.runInContext("const module = {exports:{}}, exports = module.exports; " +
         "const require = name => { if (/^(node:)?assert(\\/strict)?$/.test(name)) return {}; throw Error() }", realm)
+      const intrinsics = [...vm.runInContext('[Function.prototype, Object.prototype]', realm)]
+      const inherited = intrinsics.map(Object.getOwnPropertyDescriptors)
       vm.compileFunction(readFileSync(file, 'utf8'), [], {filename:file, parsingContext:realm})()
-      modules.set(file, { realm, wrappers: new WeakMap() })
+      modules.set(file, { realm, intrinsics, inherited, wrappers: new WeakMap() })
     }
-    const { realm, wrappers } = modules.get(file)
+    const { realm, intrinsics, inherited, wrappers } = modules.get(file)
     const value = vm.runInContext('module.exports', realm)
     if (typeof value !== 'function') return scalar(value)
-    if (!wrappers.has(value)) {
-      if (require('node:util').types.isProxy(value)) unsupported()
-      const wrapper = function(...args) {
-        if (new.target) unsupported()
-        try {
-          return scalar(Reflect.apply(value, this === undefined ? undefined : scalar(this), args.map(scalar)))
-        } catch { unsupported() }
-      }
-      // Refresh primitive descriptors at observation time, including when a
-      // different import or a microtask has mutated the same export.
-      const internal = new Set(['prototype','caller','arguments'])
+
+    // Keep identity across imports and saved references, including the cycle
+    // through fn.prototype.constructor. Never expose a delivered object directly.
+    function view(item) {
+      const callable = typeof item === 'function'
+      if (!callable && (item === null || typeof item !== 'object')) return item
+      const expected = callable ? intrinsics[0] : intrinsics[1]
+      if (require('node:util').types.isProxy(item) || Object.getPrototypeOf(item) !== expected) unsupported()
+      if (wrappers.has(item)) return wrappers.get(item)
+      // A bound target has no own prototype. Only mirror one when it exists.
+      const target = callable ? (function() {}).bind(null) : {}
       function refresh() {
-        for (const key of Object.getOwnPropertyNames(wrapper)) {
-          if (!internal.has(key) && !Object.hasOwn(value, key)) delete wrapper[key]
+        // Inherited reads use the spec's own built-ins. Refuse a comparison
+        // if the implementation changed what those reads would have seen.
+        if (Object.getPrototypeOf(item) !== expected ||
+            Object.getPrototypeOf(intrinsics[0]) !== intrinsics[1] ||
+            !require('node:util').isDeepStrictEqual(inherited, intrinsics.map(Object.getOwnPropertyDescriptors))) unsupported()
+        const keys = Reflect.ownKeys(item)
+        for (const key of Reflect.ownKeys(target)) {
+          if (!Object.hasOwn(item, key)) delete target[key]
         }
-        for (const key of Object.getOwnPropertyNames(value)) {
-          if (internal.has(key)) continue
-          const descriptor = Object.getOwnPropertyDescriptor(value, key)
-          scalar(descriptor.value)
-          Object.defineProperty(wrapper, key, descriptor)
+        for (const key of keys) {
+          const descriptor = Object.getOwnPropertyDescriptor(item, key)
+          if (!Object.hasOwn(descriptor, 'value')) unsupported()
+          descriptor.value = view(descriptor.value)
+          Object.defineProperty(target, key, descriptor)
         }
+        if (!Object.isExtensible(item)) Object.preventExtensions(target)
+        return keys
       }
-      wrappers.set(value, new Proxy(wrapper, {
+      const proxy = new Proxy(target, {
+        apply(_, receiver, args) {
+          try {
+            const result = Reflect.apply(item, receiver === undefined ? undefined : scalar(receiver), args.map(scalar))
+            return result === undefined ? undefined : scalar(result)
+          } catch { unsupported() }
+        },
         get(target, key) { refresh(); return Reflect.get(target, key) },
         has(target, key) { refresh(); return Reflect.has(target, key) },
-        ownKeys(target) { refresh(); return Reflect.ownKeys(target) },
+        ownKeys: refresh,
         getOwnPropertyDescriptor(target, key) { refresh(); return Reflect.getOwnPropertyDescriptor(target, key) },
+        getPrototypeOf(target) { refresh(); return Reflect.getPrototypeOf(target) },
+        isExtensible(target) { refresh(); return Reflect.isExtensible(target) },
+        construct: unsupported, setPrototypeOf: unsupported, preventExtensions: unsupported,
         set: unsupported, defineProperty: unsupported, deleteProperty: unsupported
-      }))
+      })
+      wrappers.set(item, proxy)
+      return proxy
     }
-    return wrappers.get(value)
+    return view(value)
   }
   load.main = { filename: spec }
   function site(id, check) {

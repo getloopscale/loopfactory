@@ -87,6 +87,131 @@ assert.strictEqual(value(), 42)
 ${tail}`
 const fixtures: Fixture[] = [
   [
+    'function count() { Function.prototype.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.calls ?? 0, 1)'),
+  ],
+  [
+    'function count() { Object.prototype.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.prototype.calls ?? 0, 1)'),
+  ],
+  [
+    'function count() { count.prototype = []; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(Array.isArray(value.prototype), true)'),
+  ],
+  [
+    'function count() { count.prototype.calls = 1 }',
+    direct,
+    false,
+    false,
+    `const count = require('./value.cjs')
+count()
+require('node:assert').strictEqual(count.prototype.calls ?? 0, 1)`,
+    true,
+  ],
+  [
+    'function count() { Object.defineProperty(count.prototype, "calls", {get() {return 1}}); return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.prototype.calls ?? 0, 1)'),
+  ],
+  [
+    'function count() { Object.preventExtensions(count); return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(Object.isExtensible(value), false)'),
+    true,
+  ],
+  [
+    'function count() { Object.setPrototypeOf(count, {calls: 1}); return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.calls ?? 0, 1)'),
+  ],
+  [
+    'function count() { count.prototype.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.prototype.calls ?? 0, 1)'),
+    true,
+  ],
+  [
+    'function count() { count.prototype.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.prototype.calls ?? 0, 0)'),
+    false,
+  ],
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual('prototype' in value, false)
+assert.strictEqual(Object.hasOwn(value, 'prototype'), false)
+assert.strictEqual(value.prototype === undefined, true)`),
+    true,
+  ],
+  [
+    'function count() { count[Symbol.for("calls")] = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred(`const key = Symbol.for('calls')
+assert.strictEqual(value[key] ?? 0, 1)
+assert.strictEqual(Object.getOwnPropertyDescriptor(value, key).value, 1)
+assert.strictEqual(Object.getOwnPropertySymbols(value).includes(key), true)`),
+    true,
+  ],
+  [
+    'function count() { count.prototype[Symbol.for("calls")] = (count.prototype[Symbol.for("calls")] ?? 0) + 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const proto = value.prototype
+assert.strictEqual(value(), 42)
+assert.strictEqual(require('./value.cjs')(), 42)
+assert.strictEqual(proto[Symbol.for('calls')] ?? 0, 2)
+assert.strictEqual(proto.constructor === value, true)`,
+    true,
+  ],
+  [
+    'function replace() { replace.prototype = {calls: 1}; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const old = value.prototype
+assert.strictEqual(value(), 42)
+assert.strictEqual(old === value.prototype, false)
+assert.strictEqual(Object.getOwnPropertyDescriptor(value, 'prototype').value.calls, 1)`,
+    true,
+  ],
+  [
+    'Object.assign(function count() { ++count.stats.calls; return 42 }, {stats:{calls:0}})',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.stats.calls, 1)'),
+    true,
+  ],
+  [
     'Object.assign(function count() { return ++count.calls }, {calls:0})',
     direct,
     false,
