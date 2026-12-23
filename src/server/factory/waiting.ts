@@ -4,6 +4,8 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { Database } from '../db'
 import { coordinatorAction, question, task } from '../db/schema'
 import type { GithubApp } from '../github/app'
+import { passReads } from '../github/pass-reads'
+import { RateLimited } from '../github/rate-limit'
 import type { GithubApi, IssueComment } from '../github/pulls'
 
 import { FACTORY_SIGNATURE } from '../../shared/personas'
@@ -71,23 +73,62 @@ const ANSWER_MAX = 4_000
  * exception: the comment the coordinator's unblocker posted for this question. The coordinator recorded its id
  * (`factoryAnswers`), and it carries the question's marker, so no other bot's comment passes for it.
  */
-export function pickAnswer(
+export async function pickAnswer(
   comments: IssueComment[],
   asked: { commentId: string; at: Date; questionId?: number },
   factoryAnswers: ReadonlySet<string> = new Set(),
-): { text: string; by: string } | undefined {
+  access?: {
+    repository: string
+    issueNumber: number
+    permission: (login: string) => Promise<string>
+    log?: (line: string) => void
+  },
+): Promise<{ text: string; by: string } | undefined> {
   const fromFactory = (c: IssueComment) =>
     asked.questionId !== undefined &&
     factoryAnswers.has(c.id) &&
     c.body.includes(answerMarker(asked.questionId))
-  const mine = comments.filter(
-    (c) =>
-      c.id !== asked.commentId &&
-      (fromFactory(c) || (c.authorType === 'User' && TRUSTED.has(c.association))) &&
-      !c.body.includes(QUESTION_MARKER) &&
-      c.createdAt > asked.at &&
-      c.body.trim() !== '',
-  )
+  const mine: IssueComment[] = []
+  for (const c of comments) {
+    if (
+      c.id === asked.commentId ||
+      c.body.includes(QUESTION_MARKER) ||
+      !(c.createdAt > asked.at) ||
+      !c.body.trim()
+    )
+      continue
+    if (fromFactory(c) || (c.authorType === 'User' && TRUSTED.has(c.association))) {
+      mine.push(c)
+      continue
+    }
+    if (c.authorType !== 'User' || !access) continue
+
+    // Private organization membership may be invisible to the installation reading the comment.
+    let permission = 'missing_login'
+    try {
+      if (c.author) permission = await access.permission(c.author)
+    } catch (error) {
+      if (error instanceof RateLimited) throw error
+      permission = 'lookup_failed'
+    }
+    if (['write', 'maintain', 'admin'].includes(permission)) {
+      mine.push(c)
+      continue
+    }
+    const log = access.log ?? console.warn
+    log(
+      JSON.stringify({
+        event: 'poll_answer_skipped',
+        repository: access.repository,
+        issueNumber: access.issueNumber,
+        questionId: asked.questionId,
+        commentId: c.id,
+        author: c.author,
+        association: c.association,
+        permission,
+      }),
+    )
+  }
   if (mine.length === 0) return undefined
   return {
     text: mine
@@ -166,6 +207,7 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
         newest(deps.db),
       ),
     )
+  const api = passReads(deps.api)
   const result: PollResult = { answered: [], expired: [], waiting: 0 }
 
   for (const { q, stage, repository, issueNumber } of open) {
@@ -191,12 +233,17 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       continue
     }
     const { token } = await deps.github.installationToken(repository)
-    const comments = await deps.api.listIssueComments(repository, token, issueNumber, q.askedAt)
+    const comments = await api.listIssueComments(repository, token, issueNumber, q.askedAt)
     const factoryAnswers = await answersOf(deps.db, q)
-    const answer = pickAnswer(
+    const answer = await pickAnswer(
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
       factoryAnswers,
+      {
+        repository,
+        issueNumber,
+        permission: (login) => api.collaboratorPermission(repository, token, login),
+      },
     )
     if (!answer) {
       result.waiting += 1

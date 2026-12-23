@@ -23,6 +23,7 @@ export function securityPrompt(input: {
   knowledgeDir?: string
   /** What an earlier security round found on this task, which this one checks first. */
   earlier?: Finding[]
+  codeHistory?: string
 }): string {
   const earlier = (input.earlier ?? []).filter((f) => f.severity !== 'minor')
   return `You are an independent security reviewer for the repository ${input.repo}. Another agent implemented the issue below, and a code reviewer approved it. You did not write this code and you must not change it.
@@ -48,7 +49,7 @@ ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
       ? `\nAn earlier round found the following. Check each first and say whether the change resolves it:\n${earlier.map((f) => `- ${f.file ?? '(no file)'}: ${f.issue}`).join('\n')}\n`
       : ''
   }
-Name the class of each weakness and list every instance of it in the change, each with its file and line, as one finding. Never ask to ignore an advisory, lower a level or skip a check.
+${input.codeHistory ?? ''}Name the class of each weakness and list every instance of it in the change, each with its file and line, as one finding. Never ask to ignore an advisory, lower a level or skip a check.
 
 Finish with one JSON object on its own, and nothing after it:
 
@@ -96,6 +97,7 @@ export function decideSecurity(input: {
   seen: ReadonlySet<string>
   reworks: number
   canRework: boolean
+  disagreement?: string
 }): SecurityOutcome {
   const { floor, verdict, seen, reworks, canRework } = input
   const blocking = floor.filter((f) => f.severity !== 'minor')
@@ -115,6 +117,9 @@ export function decideSecurity(input: {
   }
   const found = verdict.findings.filter((f) => f.severity !== 'minor')
   if (verdict.verdict === 'approve' && found.length === 0) return { kind: 'pass' }
+  if (input.disagreement) {
+    return { kind: 'handoff', reason: input.disagreement, findings: verdict.findings }
+  }
   if (repeatedFindings(seen, verdict.findings).length > 0) {
     return {
       kind: 'handoff',

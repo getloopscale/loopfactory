@@ -31,6 +31,23 @@ import {
 const answer = (verdict: unknown) => `I read the diff.\n\n${JSON.stringify(verdict)}`
 
 describe('parseVerdict', () => {
+  it('reads only a complete disagreement without changing older findings', () => {
+    const finding = { severity: 'major', issue: 'remove the limit' }
+    const cited = { ...finding, conflictsWith: 'security-1-1', why: 'breaks the API' }
+    const read = parseVerdict(
+      answer({
+        verdict: 'changes',
+        findings: [
+          cited,
+          finding,
+          { ...cited, why: '  ' },
+          { ...cited, conflictsWith: 'anything' },
+        ],
+      }),
+    )
+    expect(read.findings).toEqual([cited, finding, finding, finding])
+  })
+
   it('keeps the class of a finding, and reads a finding without one as before', () => {
     const read = parseVerdict(
       answer({
@@ -174,6 +191,12 @@ describe('prompts', () => {
       earlier: { sha: '1234567890abcdef', findings: [{ severity: 'major', issue: 'x' }] },
       ...extra,
     })
+
+  it('shows security requests alongside the code reviewer’s own earlier findings', () => {
+    const prompt = laterRound({ securityHistory: 'security-1-1 limit request size' })
+    expect(prompt).toContain('security-1-1 limit request size')
+    expect(prompt).toContain('# Your earlier review')
+  })
 
   it('in a later round, reads only what the task changed since, leaving out what a merge of the integration branch brought', () => {
     const prompt = laterRound()
@@ -906,8 +929,10 @@ describe('resolutionReviewPrompt', () => {
       title: 'T',
       branch: 'factory/7',
       mergeSha: 'abc1234',
+      securityHistory: 'security-1-1 keep the safeguard',
     })
     expect(prompt).toContain('git show --remerge-diff abc1234')
+    expect(prompt).toContain('security-1-1 keep the safeguard')
     expect(prompt).toContain('abc1234..HEAD')
     expect(prompt).not.toContain('git diff')
     expect(prompt).toContain('not the pull request again')
