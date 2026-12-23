@@ -63,9 +63,12 @@ describe('the single staging service', () => {
     expect(unit).toMatch(/^KillMode=mixed$/m)
   })
 
-  it('keeps jobs disabled when explicitly switched off', async () => {
+  it('runs its worker even when its environment file switches jobs off', async () => {
     const loaded = await stagingConfig('off')
-    expect(loaded.jobs).toBeUndefined()
+    expect(loaded.jobs?.backend).toBeDefined()
+    expect(loaded.jobs?.worker.enabled).toBe(true)
+    expect(loaded.cron?.lock).toBeDefined()
+    expect(isWorkerOnly()).toBe(false)
   })
 })
 
