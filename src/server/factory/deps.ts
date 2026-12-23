@@ -98,8 +98,9 @@ export async function securityFor(registry: HarnessRegistry, env: NodeJS.Process
       return undefined
     }
   }
+  const catalog = engineModels(env)[name]
   const { model } = optionsFor(env, 'security', name)
-  const options = securityOptions(securityEfforts(engineModels(env)[name], model), { model })
+  const options = securityOptions(securityEfforts(catalog, model), { model })
   return options ? build(options) : undefined
 }
 

@@ -194,6 +194,59 @@ const cache = JSON.stringify({
 })
 const read = () => cache
 
+describe('model loss when another role changes engine', () => {
+  it('refuses a builder switch atomically and names every affected follower', async () => {
+    const db = getDb()
+    await saveChosen(
+      db,
+      { builder: 'claude-code', models: { security: 'sonnet', merger: 'opus' } },
+      ready,
+      read,
+    )
+    const history = await listSettingChanges(db)
+    await expect(changeAgentSettings(db, { builder: 'codex' }, ready, read)).rejects.toThrow(
+      /merger.*opus.*security.*sonnet/,
+    )
+    expect(await listSettingChanges(db)).toEqual(history)
+    expect((await agentSettings(db, ready, read)).effective.security).toBe('claude-code')
+    await expect(
+      saveChosen(db, { builder: 'codex', models: { merger: null, security: '' } }, ready, read),
+    ).rejects.toThrow(/plain model/)
+  })
+
+  it.each(['gpt-6.1-sol', null])('accepts an explicit security choice of %s', async (security) => {
+    const db = getDb()
+    await saveChosen(db, { builder: 'claude-code', models: { security: 'sonnet' } }, ready, read)
+    await expect(saveChosen(db, { builder: 'codex' }, ready, read)).rejects.toThrow(
+      /security.*sonnet/,
+    )
+    const settings = await changeAgentSettings(
+      db,
+      { builder: 'codex', models: { security } },
+      ready,
+      read,
+    )
+    expect(settings.effective.security).toBe('codex')
+    expect(settings.chosenModel.security).toBe(security)
+    expect(settings.effectiveModel.security).toBe(security ?? 'gpt-6.1-terra')
+  })
+
+  it('protects a lens following the reviewer and allows unrelated saves', async () => {
+    const db = getDb()
+    await saveChosen(db, { reviewer: 'claude-code', models: { lens: 'opus' } }, ready, read)
+    await saveChosen(db, { builder: 'codex' }, ready, read)
+    await expect(saveChosen(db, { reviewer: 'codex' }, ready, read)).rejects.toThrow(/lens.*opus/)
+    const settings = await changeAgentSettings(
+      db,
+      { reviewer: 'codex', models: { reviewer: 'gpt-6-luna', lens: null } },
+      ready,
+      read,
+    )
+    expect(settings.effectiveModel.lens).toBe('gpt-6-luna')
+    expect(settings.chosenModel.lens).toBeNull()
+  })
+})
+
 describe("the security role's effort", () => {
   it('accepts a discovered Codex security model and refuses an unlisted one', async ({
     onTestFinished,
@@ -249,7 +302,7 @@ describe("the security role's effort", () => {
         'security',
         'claude-code',
       ),
-    ).toEqual({})
+    ).toEqual({ model: 'sonnet' })
   })
 })
 

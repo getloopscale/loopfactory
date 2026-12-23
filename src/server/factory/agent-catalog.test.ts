@@ -165,9 +165,16 @@ describe('the catalog of agents', () => {
   it('does not call the security effort the highest of the model, since a ceiling holds it', () => {
     const value = agent('security').engine.value
     expect(value).toBe(
-      'claude-code · modelo padrão · esforço fixo (o mesmo agente do construtor, numa sessão nova)',
+      'claude-code · sonnet · esforço fixo (o mesmo agente do construtor, numa sessão nova)',
     )
     expect(value).not.toContain('máximo')
+    expect(
+      agent('security', {
+        FACTORY_HARNESS: 'codex',
+        FACTORY_MODEL_SECURITY: 'claude-code:sonnet',
+        FACTORY_MODEL_REVIEWER: 'codex:gpt-6.1-sol',
+      }).engine.value,
+    ).toContain('codex · gpt-6.1-sol')
   })
 
   it('reports the model and the coding agent as they are configured now', () => {

@@ -9355,6 +9355,22 @@ describe('the security review of approved work', () => {
     expectCredentialOnlyForNetworkSteps(sandbox)
   })
 
+  it.each([undefined, null, ' ', 'default'])(
+    'records the selected security model for a report of %s',
+    async (model) => {
+      const id = await seedTask()
+      const scripted = securitySaying(verdictJson('approve', [], 'nothing found'))
+      const security: CodingHarness = {
+        ...scripted,
+        model: 'gpt-6.1-terra',
+        run: async (backend, input) => ({ ...(await scripted.run(backend, input)), model }),
+      }
+      await runOnly(deps(touchingSurface(), { security: () => security }), id)
+      const runs = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
+      expect(runs.find((r) => r.role === 'security')?.model).toBe('gpt-6.1-terra')
+    },
+  )
+
   it('passes a clean change through the security step and merges as before', async () => {
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve', [], 'nothing found'))

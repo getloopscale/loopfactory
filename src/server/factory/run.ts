@@ -928,7 +928,11 @@ export class Run {
       role,
       harness: who.name,
       // What the agent says it ran, else what it was told; null when neither is known, never a guess.
-      model: result.model === undefined ? (who.model ?? null) : result.model,
+      model:
+        result.model === undefined ||
+        (role === 'security' && (!result.model?.trim() || result.model.trim() === 'default'))
+          ? (who.model ?? null)
+          : result.model,
       effort: who.effort ?? null,
       tokensIn: result.tokensIn ?? null,
       tokensOut: result.tokensOut ?? null,

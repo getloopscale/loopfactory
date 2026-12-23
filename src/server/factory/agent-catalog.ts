@@ -226,7 +226,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Depois que o revisor aprova, lê a mudança só pela segurança: segredos, dependências vulneráveis, injeção, autorização. Não edita nada. Um achado do piso determinístico bloqueia a tarefa, e nenhum agente pode dispensá-lo.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'security', env.FACTORY_SECURITY || builder).replace(/ · esforço .*$/, '')} · ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
+        value: `${engineValue(env, 'security', env.FACTORY_SECURITY || builder)} · ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
         change:
           'Aqui mesmo, na página Agentes, só o agente e o modelo. O esforço é sempre o mais alto que o modelo oferece e não pode ser baixado.',
       },

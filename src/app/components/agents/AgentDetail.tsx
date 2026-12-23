@@ -83,11 +83,16 @@ export function AgentDetail({
   if (role) {
     // The catalog writes the model and the effort in a fixed word where the page can say more than it knows.
     const engine = settings.effective[role]
-    const model = settings.chosenModel[role]
+    const model = settings.effectiveModel[role]
     const offered = settings.engines[engine]
-    const levels = offered?.models.find((m) => m.id === model)?.efforts ?? offered?.efforts ?? []
+    const levels =
+      offered?.models.find((m) => m.id === model)?.efforts ??
+      (role === 'security' ? [] : (offered?.efforts ?? []))
     engineText = engineText
-      .replace(DEFAULT_MODEL_WORD, () => t.engine.summaryDefault(reported?.[role]?.[engine]))
+      .replace(
+        DEFAULT_MODEL_WORD,
+        () => model ?? t.engine.summaryDefault(reported?.[role]?.[engine]),
+      )
       .replace(FIXED_EFFORT_WORD, () => t.engine.summaryEffort(securityEffort(levels)))
   }
   const context = shared.filter((s) => agent.shared.includes(s.id))

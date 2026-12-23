@@ -1,10 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { AGENT_GUIDES, LOCKFILES, appAccessItem } from './doctor'
-import { firstFile, readAccess, readImage } from './doctor-facts'
+import { firstFile, readAccess, readImage, readSecurityPass } from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
   ({ api: { readFile }, name: 'o/r', token: 't' }) as unknown as Parameters<typeof firstFile>[0]
+
+it('reports when the latest security pass could not be read', async () => {
+  const db = {
+    select: () => {
+      throw new Error('database down')
+    },
+  } as unknown as Parameters<typeof readSecurityPass>[0]
+  expect(await readSecurityPass(db, 'o/r')).toMatchObject({
+    read: false,
+    error: 'database down',
+    what: { code: 'security_pass', values: { repo: 'o/r' } },
+  })
+})
 
 describe('firstFile', () => {
   it('finds the first path that exists, on the given ref', async () => {
