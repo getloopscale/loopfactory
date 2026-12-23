@@ -21,7 +21,6 @@ import type { GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from '../factory/pull-request-hold'
 import type { Bump } from '../factory/release'
 import { answerMarker, takeBoardAnswer, type PollDeps } from '../factory/waiting'
-import { headChecks } from './card-issue'
 import { latestSendBackDecision, pendingSendBack } from '../factory/send-back'
 import { storedSession } from '../factory/agent-session'
 import { fileOnce } from '../coordinator/file-once'
@@ -428,7 +427,7 @@ export async function requestWaitingChanges(
     .select()
     .from(question)
     .where(and(eq(question.id, questionId), eq(question.taskId, taskId)))
-  const refusal = 'this question is no longer waiting for changes after a failed check'
+  const refusal = 'this question is no longer waiting for changes'
   if (!q || q.origin !== 'agent') throw new ActionRefused(refusal)
   let decisionId: number | undefined
   const taken = await takeBoardAnswer(
@@ -440,8 +439,7 @@ export async function requestWaitingChanges(
     async (tx) => {
       // The task is locked and the question claimed. A refusal rolls back both the answer and its job.
       const row = await load(tx, taskId)
-      const checks = (await headChecks(tx, [taskId])).get(taskId)
-      const next = outcome({ ...row, builderQuestion: q, headChecks: checks }, 'request_changes')
+      const next = outcome({ ...row, builderQuestion: q }, 'request_changes')
       if (next.kind !== 'action' || next.action !== 'resume_with_changes')
         throw new ActionRefused(refusal)
       const [made] = await tx

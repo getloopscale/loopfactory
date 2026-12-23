@@ -1143,7 +1143,7 @@ describe('actions', () => {
       await getPool().query('truncate table loopzero_jobs')
     })
 
-    async function ask(taskId: number, origin: 'agent' | 'readiness' = 'agent') {
+    async function ask(taskId: number, origin: 'agent' | 'readiness' = 'agent', attempt = 2) {
       const [q] = await getDb()
         .insert(question)
         .values({
@@ -1156,7 +1156,7 @@ describe('actions', () => {
           harness: 'codex',
           repoDir: '/r',
           baseSha: 'base',
-          attempt: 2,
+          attempt,
           costUsd: 0,
         })
         .returning({ id: question.id })
@@ -1179,31 +1179,38 @@ describe('actions', () => {
         })
     }
 
-    it('resumes a waiting builder with the requested changes exactly once', async () => {
-      const taskId = await seed('waiting', { headSha: 'abc' })
-      await check(taskId)
-      const questionId = await ask(taskId)
-      expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBe(questionId)
-      await expect(requestWaitingChanges(answers(), taskId, questionId, '   ')).rejects.toThrow(
-        ActionRefused,
-      )
-      const { decisionId } = await requestWaitingChanges(
-        answers(),
-        taskId,
-        questionId,
-        '  Make it pass.  ',
-      )
-      await expect(requestWaitingChanges(answers(), taskId, questionId, 'Again')).rejects.toThrow(
-        ActionRefused,
-      )
-      const detail = await taskDetail(getDb(), taskId)
-      expect(detail?.sendBackQuestionId).toBeUndefined()
-      expect(detail?.questions).toMatchObject([{ answer: 'Make it pass.', answeredBy: 'owner' }])
-      expect(detail?.decisions).toMatchObject([
-        { id: decisionId, kind: 'request_changes', note: 'Make it pass.', sha: 'abc' },
-      ])
-      expect(await jobs()).toEqual([{ name: 'resume-task', input: { taskId, questionId } }])
-    })
+    it.each([
+      { attempt: 1, headSha: null, passed: null },
+      { attempt: 2, headSha: 'abc', passed: false },
+      { attempt: 2, headSha: 'abc', passed: true },
+    ])(
+      'resumes a waiting builder exactly once (attempt $attempt, passed $passed)',
+      async ({ attempt, headSha, passed }) => {
+        const taskId = await seed('waiting', { headSha })
+        if (passed !== null) await check(taskId, 'abc', passed)
+        const questionId = await ask(taskId, 'agent', attempt)
+        expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBe(questionId)
+        await expect(requestWaitingChanges(answers(), taskId, questionId, '   ')).rejects.toThrow(
+          ActionRefused,
+        )
+        const { decisionId } = await requestWaitingChanges(
+          answers(),
+          taskId,
+          questionId,
+          '  Make it pass.  ',
+        )
+        await expect(requestWaitingChanges(answers(), taskId, questionId, 'Again')).rejects.toThrow(
+          ActionRefused,
+        )
+        const detail = await taskDetail(getDb(), taskId)
+        expect(detail?.sendBackQuestionId).toBeUndefined()
+        expect(detail?.questions).toMatchObject([{ answer: 'Make it pass.', answeredBy: 'owner' }])
+        expect(detail?.decisions).toMatchObject([
+          { id: decisionId, kind: 'request_changes', note: 'Make it pass.', sha: headSha },
+        ])
+        expect(await jobs()).toEqual([{ name: 'resume-task', input: { taskId, questionId } }])
+      },
+    )
 
     it('refuses stale and duplicate changes to a waiting question', async () => {
       const taskId = await seed('waiting', { headSha: 'abc' })
@@ -1230,22 +1237,13 @@ describe('actions', () => {
       expect(await getDb().select().from(decision)).toEqual([])
     })
 
-    it('requires a builder question and a check still failing on the current head', async () => {
-      const taskId = await seed('waiting', { headSha: 'abc' })
-      const questionId = await ask(taskId)
-      async function refused(id: number) {
-        expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBeUndefined()
-        await expect(requestWaitingChanges(answers(), taskId, id, 'Change')).rejects.toThrow(
-          ActionRefused,
-        )
-      }
-      await check(taskId, 'old')
-      await refused(questionId)
-      await check(taskId)
-      await check(taskId, 'abc', true)
-      await refused(questionId)
-      await check(taskId)
-      await refused(await ask(taskId, 'readiness'))
+    it('does not accept a change note for a readiness question', async () => {
+      const taskId = await seed('waiting')
+      const questionId = await ask(taskId, 'readiness')
+      expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBeUndefined()
+      await expect(requestWaitingChanges(answers(), taskId, questionId, 'Change')).rejects.toThrow(
+        ActionRefused,
+      )
       expect(await jobs()).toEqual([])
       expect(await getDb().select().from(decision)).toEqual([])
       expect((await getDb().select().from(question)).every((q) => q.answer === null)).toBe(true)

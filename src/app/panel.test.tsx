@@ -450,10 +450,11 @@ describe('task actions', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
-  it('sends the change note for the waiting question', async () => {
+  it('sends a change note before the waiting builder has pushed or run checks', async () => {
     const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
     const waiting = detail({
-      task: { ...base, stage: 'waiting', pullRequestUrl: null },
+      task: { ...base, stage: 'waiting', attempts: 1, headSha: null, pullRequestUrl: null },
+      evidence: [],
       sendBackQuestionId: 17,
     })
     render(<TaskActions detail={waiting} onDone={noop} />)
