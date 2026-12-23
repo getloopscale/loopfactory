@@ -17,8 +17,9 @@ export const en = {
     confirmSteps: 'Confirm steps and start',
     resetSteps: 'Reset edits',
     excludedDraft: 'Unconfirmed draft. Excluded from progress.',
+    ownerReview: 'Waiting for the owner to confirm the proposed steps.',
     ownerConfirmation: (filed: number, total: number) =>
-      `Waiting for the owner to confirm. ${filed} of ${total} steps filed.`,
+      `Waiting for the owner to finish filing. ${filed} of ${total} confirmed steps filed.`,
     progress: (live: number, total: number) => `${live} of ${total} live`,
 
     title: 'Requests',

@@ -52,6 +52,7 @@ import {
 import type { TaskCard } from '../../shared/panel'
 import { ActionRefused } from './actions'
 import { businessMetrics, type MetricTask } from './business-metrics'
+import { requestMarked, requestMarker } from '../factory/request-marker'
 import { creatorScope, roleOf } from './policy'
 import { listCancelled, listTasks } from './queries'
 import { enabledRepository, FACTORY_LABEL, readyFactoryLabel } from './work'
@@ -104,15 +105,7 @@ const issueUrl = (repo: string, n: number) => `https://github.com/${repo}/issues
 const keyOf = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`
 const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date()))()
 
-/** Hidden in the body of a request's issue: the submission it was opened for. */
-export const requestMarker = (submissionId: string) => `<!-- aifactory:request:${submissionId} -->`
-
-/** A description may quote another request. Only the unique final line identifies this write. */
-export function requestMarked(body: string, submissionId: string) {
-  const text = body.trimEnd()
-  const marker = requestMarker(submissionId)
-  return text.endsWith('\n' + marker) && text.indexOf(marker) === text.length - marker.length
-}
+export { requestMarked, requestMarker }
 
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
@@ -484,6 +477,8 @@ export async function businessBoard(
     // Count selected drafts before redaction. Unselected drafts can stay saved after shipment.
     const issued = steps.filter((s) => s.issueNumber !== null)
     const pending = steps.filter((s) => s.issueNumber === null && s.selected).length
+    // Selected drafts count as confirmed only once a confirmation has filed or recorded the set.
+    const confirmed = p.status === 'created' || issued.length > 0
     const column = planColumn(
       p.status === 'created' && pending ? 'ready' : p.status,
       issued.map((s) => s.card?.column ?? 'queued'),
@@ -523,7 +518,7 @@ export async function businessBoard(
         goal: privateDraft ? title : p.goal,
         status: p.status,
         summary: privateDraft ? '' : p.summary,
-        ...(privateDraft ? { canConfirm: false, hiddenPending: pending } : {}),
+        ...(privateDraft ? { canConfirm: false, hiddenPending: confirmed ? pending : 0 } : {}),
         ...(p.error ? { error: p.error } : {}),
         steps: privateDraft ? issued.map((step) => ({ ...step, body: '' })) : steps,
         live: live.length,

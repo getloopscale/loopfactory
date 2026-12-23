@@ -707,8 +707,16 @@ describe('reviewing plans on Requests', () => {
   it('keeps the last step and confirmation inside the bounded focused view', async () => {
     open({ steps: Array.from({ length: 5 }, (_, i) => ({ ...step, id: i + 1 })) })
     const back = await screen.findByText('← Requests')
-    const scroll = back.closest('.overflow-y-auto')
-    expect(scroll?.classList.contains('h-full')).toBe(true)
+    // The view takes the frame's bounded height; the link stays and the request scrolls in what is left.
+    const view = back.closest('[data-layout="focused"]')!
+    expect(view.className.split(' ')).toEqual(
+      expect.arrayContaining(['h-full', 'min-h-0', 'flex-1', 'flex-col']),
+    )
+    expect(back.closest('.overflow-y-auto')).toBeNull()
+    const scroll = view.querySelector('[data-focused-scroll]')
+    expect(scroll?.className.split(' ')).toEqual(
+      expect.arrayContaining(['min-h-0', 'flex-1', 'overflow-y-auto']),
+    )
     expect(scroll?.contains(screen.getByLabelText(en.plans.descriptionOf(5)))).toBe(true)
     const confirm = screen.getByRole('button', { name: en.requests.confirmSteps })
     expect(scroll?.contains(confirm)).toBe(true)
@@ -801,6 +809,13 @@ describe('reviewing plans on Requests', () => {
     expect(screen.getByText(en.requests.ownerConfirmation(1, 3))).toBeDefined()
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('tells a pm that a private draft nobody confirmed waits for the owner, without counting it', async () => {
+    open({ canConfirm: false, hiddenPending: 0, steps: [], summary: '' }, 'pm')
+    expect(await screen.findByText(en.requests.ownerReview)).toBeDefined()
+    expect(screen.queryByText(/live$/)).toBeNull()
+    expect(screen.queryByText(/steps filed/)).toBeNull()
   })
 
   it('shows one request with five issues in plan order and three live', async () => {

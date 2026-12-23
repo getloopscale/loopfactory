@@ -68,9 +68,14 @@ export function RequestPlan({
     <div className="space-y-3">
       {plan.summary && <p>{plan.summary}</p>}
       {filed > 0 && <p className="font-medium">{t.requests.progress(plan.live, total)}</p>}
-      {plan.canConfirm === false && (plan.status === 'ready' || filed < total) && (
-        <p>{t.requests.ownerConfirmation(filed, total)}</p>
-      )}
+      {plan.canConfirm === false &&
+        (filed === 0 && plan.status === 'ready' ? (
+          <p>{t.requests.ownerReview}</p>
+        ) : (
+          (plan.status === 'ready' || filed < total) && (
+            <p>{t.requests.ownerConfirmation(filed, total)}</p>
+          )
+        ))}
       <ol className="space-y-3">
         {plan.steps
           .filter((s) => !reviewing || finishing || s.issueNumber !== null)

@@ -93,8 +93,9 @@ export const ptBR: Copy = {
     confirmSteps: 'Confirmar etapas e começar',
     resetSteps: 'Desfazer edições',
     excludedDraft: 'Rascunho não confirmado. Não conta para o progresso.',
+    ownerReview: 'Aguardando o proprietário confirmar as etapas propostas.',
     ownerConfirmation: (filed: number, total: number) =>
-      `Aguardando confirmação do proprietário. ${filed} de ${total} etapas registradas.`,
+      `Aguardando o proprietário concluir o registro. ${filed} de ${total} etapas confirmadas registradas.`,
     progress: (live: number, total: number) => `${live} de ${total} no ar`,
 
     title: 'Pedidos',

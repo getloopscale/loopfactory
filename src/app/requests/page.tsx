@@ -74,15 +74,21 @@ export default function Page() {
   if (focus > 0 && board.data && !focused) return <Navigate replace to="/requests" />
   if (focused && view)
     return (
-      <div className="mx-auto h-full min-h-0 w-full max-w-3xl overflow-y-auto">
-        <Link className="underline" to="/requests">
+      // Bounded like the board: the frame never scrolls, so the request scrolls inside what is left under the link.
+      <div
+        data-layout="focused"
+        className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col gap-3"
+      >
+        <Link className="shrink-0 underline" to="/requests">
           ← {t.requests.title}
         </Link>
-        <Surface title={t.requests.title}>
-          <Rows label={t.requests.title}>
-            <RequestCard key={focus} card={focused} role={view.role} onChange={board.reload} />
-          </Rows>
-        </Surface>
+        <div data-focused-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+          <Surface title={t.requests.title}>
+            <Rows label={t.requests.title}>
+              <RequestCard key={focus} card={focused} role={view.role} onChange={board.reload} />
+            </Rows>
+          </Surface>
+        </div>
       </div>
     )
   return (

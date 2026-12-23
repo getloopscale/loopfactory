@@ -1726,6 +1726,30 @@ describe('planned requests', () => {
     }
   })
 
+  it('counts private steps only once the owner confirmed them, and those still unfiled after a partial filing', async () => {
+    const pool = getPool()
+    await pool.query(`insert into plan(repository, goal, status)
+      values ('Paulo/App', 'Unconfirmed goal', 'ready'), ('Paulo/App', 'Partial goal', 'ready');
+      insert into plan_item(plan_id,position,title,body,selected,issue_number) values
+        (1,0,'Private draft','Private body',true,null),
+        (1,1,'Private draft','Private body',true,null),
+        (2,0,'Filed','Private body',true,100),
+        (2,1,'Private pending','Private body',true,null),
+        (2,2,'Private later','Private body',false,null)`)
+    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const cards = await cardsOf(PM)
+    expect(cards.find((c) => c.plan?.id === 1)).toMatchObject({
+      column: 'needs_answer',
+      plan: { live: 0, hiddenPending: 0, steps: [] },
+    })
+    expect(cards.find((c) => c.plan?.id === 2)).toMatchObject({
+      column: 'needs_answer',
+      plan: { live: 1, hiddenPending: 1, steps: [{ issueNumber: 100 }] },
+    })
+  })
+
   async function draft(large = true, cost: number | null = 0.5, sandbox = new FakeSandbox()) {
     const { deps, world } = github()
     const input = { ...request(), large }

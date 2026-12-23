@@ -6,6 +6,7 @@ import { declaredBlockers } from '../factory/blockers'
 import { integrationBranch } from '../factory/branches'
 import { release, ReleaseRefused } from '../factory/deliver'
 import { recordFactoryEdit, textWritten } from '../factory/issue-trust'
+import { appendToIssueBody } from '../factory/request-marker'
 import { outcome as transition } from '../factory/transitions'
 import type { Issue } from '../github/issues'
 import type { PromotionApi } from '../github/promotion-api'
@@ -233,7 +234,7 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
   const { body } = read
   const followUp = await fileFollowUp(deps, row, token, draft, body)
   const section = scopeSection(draft, new Date().toISOString().slice(0, 10), followUp ?? undefined)
-  const updated = [body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = appendToIssueBody(body, section)
   await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
   await recordFactoryEdit(deps.db, taskId, read, textWritten(read, updated))
   await sendBackByCoordinator(deps, taskId, draft.note, { fromReview: true })
@@ -331,7 +332,7 @@ async function blockedBy(deps: ApplyDeps, taskId: number, blocker: number): Prom
   const declared = declaredBlockers(issue.body, row.repository)
   const named_ = declared.some((ref) => ref.repository === row.repository && ref.number === blocker)
   if (!named_) {
-    const body = `${issue.body.trimEnd()}\n\nBlocked by #${blocker}`
+    const body = appendToIssueBody(issue.body, `Blocked by #${blocker}`)
     await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, body)
     await recordFactoryEdit(deps.db, taskId, issue, textWritten(issue, body))
   }

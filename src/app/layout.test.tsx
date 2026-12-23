@@ -274,7 +274,7 @@ describe('the layout', () => {
     const board = shell.querySelector('[data-layout="board"]')!
     expect(board.parentElement!.parentElement).toBe(shell)
     expect(board.parentElement!.className.split(' ')).toEqual(
-      expect.arrayContaining(['min-h-0', 'flex-1']),
+      expect.arrayContaining(['min-h-0', 'flex-1', 'flex', 'flex-col']),
     )
     expect(board.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
     expect(screen.queryByText('the login')).toBeNull()
