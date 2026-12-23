@@ -79,6 +79,56 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
+  configuration: {
+    enabled: 'Ativado',
+    disabled: 'Desativado',
+    original: 'Personalizações',
+    repository: 'Repositório',
+    empty: 'Adicione um repositório para configurá-lo.',
+    triggers: 'Gatilhos do GitHub',
+    instructions: 'Instruções do repositório',
+    skill: 'Habilidade integrada',
+    current: 'Complemento ativo',
+    none: 'Nenhum',
+    append:
+      'Estas instruções vêm depois do prompt da fábrica. As regras de segurança e o formato da resposta continuam valendo. Apague o texto para remover o complemento.',
+    addition: 'Instruções adicionais',
+    label: 'Label de entrada além de factory',
+    author: 'Vínculo do autor',
+    all: 'Todos os autores elegíveis',
+    history: 'Histórico de versões',
+    restoreNote: 'Restaurar cria uma nova versão desta seção inteira para este repositório.',
+    restore: 'Restaurar',
+    defaults: 'Restaurar padrões da fábrica',
+    save: 'Salvar alterações',
+    saved: 'Salvo',
+    queued: 'Avaliação solicitada. A versão anterior continua ativa até a aprovação.',
+    evaluate: 'Salvar e avaliar',
+    gate: 'Salvar ou restaurar os complementos dos agentes executa pnpm evals:check. A avaliação usa agentes reais e pode gerar custos.',
+    states: {
+      active: 'Ativa',
+      previous: 'Anterior',
+      pending: 'Aguardando avaliação',
+      failed: 'Falha na avaliação',
+      superseded: 'Substituída',
+    },
+    events: {
+      issue_labeled:
+        'Iniciar o trabalho quando uma issue recebe uma label de entrada ou abre com ela',
+      issue_unlabeled: 'Cancelar o trabalho quando a última label de entrada é removida',
+      issue_closed: 'Cancelar o trabalho quando a issue é fechada',
+      issue_reopened: 'Registrar a reabertura de uma issue',
+      issue_comment_created: 'Registrar um comentário na issue',
+      answer: 'Retomar o trabalho após uma resposta confiável (consulta separada)',
+      pull_request_comment_created: 'Processar comentários em um pull request',
+      pull_request_review_submitted: 'Processar uma revisão enviada',
+      pull_request_review_comment_created: 'Processar comentários no diff',
+      pull_request_to_review:
+        'Revisar pull requests elegíveis abertos, atualizados ou prontos para revisão',
+      check_suite_completed: 'Registrar a conclusão de uma suíte de checks',
+      check_run_completed: 'Registrar a conclusão de um check',
+    },
+  },
   layout: {
     loading: 'Carregando…',
     ownerName: 'dono',
@@ -2083,7 +2133,7 @@ export const ptBR: Copy = {
     metaDescription: 'Os agentes da fábrica e os prompts de cada um.',
     heading: 'Agentes',
     intro:
-      'Quem trabalha na fábrica, o que cada um recebe de instrução e o que pode fazer. As instruções são só para ler; o agente de código de cada papel dá para trocar aqui.',
+      'Quem trabalha na fábrica, o que cada um recebe de instrução e o que pode fazer. Escolha os agentes de código e acrescente instruções por repositório.',
     searchLabel: 'Buscar agente ou texto de uma instrução',
     loadError: 'Não consegui carregar os agentes',
     loading: 'Carregando…',
@@ -2105,7 +2155,8 @@ export const ptBR: Copy = {
     instructionsOf: 'Instruções do agente',
     alsoReceives: 'Também recebe:',
     whereInCode: 'Onde está no código',
-    readOnly: 'As instruções só se leem aqui: para mudar uma, o texto está nesses arquivos.',
+    readOnly:
+      'Estes arquivos definem as instruções originais. Os complementos do repositório mantêm essas instruções.',
     catalog: {
       agents: {
         builder: {
@@ -2298,7 +2349,7 @@ export const ptBR: Copy = {
   automations: {
     heading: 'Automações',
     intro:
-      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Esta página só lê; um modo se muda no ambiente.',
+      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Configure os gatilhos do GitHub aqui. Altere os modos dos crons no ambiente.',
     crons: 'Crons',
     steps: 'Etapas de toda execução',
     everyRun: 'toda execução',

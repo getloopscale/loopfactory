@@ -1,3 +1,5 @@
+import { roles } from '../../../shared/repository-configuration'
+import { RoleInstructions } from './RoleInstructions'
 import { Badge } from '@getloopscale/ui'
 import {
   Box,
@@ -30,15 +32,7 @@ import { agentIcon } from './AgentList'
 import { EngineChooser } from './EngineChooser'
 import { PromptBlock } from './PromptBlock'
 
-const ROLES = [
-  'builder',
-  'planner',
-  'reviewer',
-  'merger',
-  'security',
-  'lens',
-] as const satisfies readonly AgentRole[]
-const roleOf = (id: string): AgentRole | undefined => ROLES.find((r) => r === id)
+const roleOf = (id: string): AgentRole | undefined => roles.find((r) => r === id)
 
 const TONE = { reads: 'default', asks: 'warning', sandbox: 'primary' } as const
 
@@ -115,6 +109,7 @@ export function AgentDetail({
         </dl>
       </Surface>
 
+      {role ? <RoleInstructions role={role} /> : null}
       {agent.persona ? (
         <Surface
           title={`${t.agents.persona}: ${agent.persona.name}`}

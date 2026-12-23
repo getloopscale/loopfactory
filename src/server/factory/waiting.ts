@@ -1,3 +1,6 @@
+import { activeConfiguration } from './role-instructions'
+import { matches } from '../ingest/triggers'
+import type { Rule } from '../../shared/repository-configuration'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
@@ -75,6 +78,7 @@ export function pickAnswer(
   comments: IssueComment[],
   asked: { commentId: string; at: Date; questionId?: number },
   factoryAnswers: ReadonlySet<string> = new Set(),
+  rule?: Rule,
 ): { text: string; by: string } | undefined {
   const fromFactory = (c: IssueComment) =>
     asked.questionId !== undefined &&
@@ -83,7 +87,8 @@ export function pickAnswer(
   const mine = comments.filter(
     (c) =>
       c.id !== asked.commentId &&
-      (fromFactory(c) || (c.authorType === 'User' && TRUSTED.has(c.association))) &&
+      (fromFactory(c) ||
+        (c.authorType === 'User' && TRUSTED.has(c.association) && matches(rule, c.association))) &&
       !c.body.includes(QUESTION_MARKER) &&
       c.createdAt > asked.at &&
       c.body.trim() !== '',
@@ -190,6 +195,11 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       }
       continue
     }
+    const rule = (await activeConfiguration(deps.db, repository, 'triggers')).answer
+    if (rule?.enabled === false) {
+      result.waiting++
+      continue
+    }
     const { token } = await deps.github.installationToken(repository)
     const comments = await deps.api.listIssueComments(repository, token, issueNumber, q.askedAt)
     const factoryAnswers = await answersOf(deps.db, q)
@@ -197,6 +207,7 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
       factoryAnswers,
+      rule,
     )
     if (!answer) {
       result.waiting += 1

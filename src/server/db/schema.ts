@@ -1948,3 +1948,29 @@ export const businessReview = pgTable(
     uniqueIndex('business_review_request').on(t.requestId),
   ],
 )
+
+/** Each revision preserves a complete snapshot of one section, even after restoring an older value. */
+export const configurationRevision = pgTable(
+  'configuration_revision',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    value: jsonb('value')
+      .$type<import('../../shared/repository-configuration').Revision['value']>()
+      .notNull(),
+    state: text('state')
+      .$type<import('../../shared/repository-configuration').Revision['state']>()
+      .notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    fingerprint: text('fingerprint'),
+  },
+  (t) => [
+    index('configuration_history').on(t.repositoryId, t.section, t.id),
+    uniqueIndex('configuration_active')
+      .on(t.repositoryId, t.section)
+      .where(sql`${t.state} = 'active'`),
+  ],
+)

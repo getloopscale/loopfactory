@@ -7,7 +7,8 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { ingress, question, task } from '../db/schema'
 
-import { freeSnapshot } from './waiting'
+import { FakeGithub } from '../../test/fake-github'
+import { pollAnswers, freeSnapshot } from './waiting'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -75,4 +76,33 @@ describe('freeSnapshot', () => {
     await freeSnapshot({ db: getDb(), deleteSnapshot: async () => {}, ttlMs: TTL }, q, new Date())
     expect(await snapshotOf(q.id)).toBe('snap-new')
   })
+})
+
+it('does not poll disabled answers but still expires unanswered questions', async () => {
+  const q = await seed('snap')
+  await getPool().query('truncate repository cascade')
+  await getPool().query("insert into repository(full_name) values ('paulo/app')")
+  await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
+    [{ answer: { enabled: false } }],
+  )
+  await getDb().update(task).set({ stage: 'waiting' }).where(eq(task.id, q.taskId))
+  const api = new FakeGithub()
+  const deps = {
+    db: getDb(),
+    api,
+    github: api.appClient(),
+    inTransaction: async (): Promise<never> => {
+      throw Error('unexpected resume')
+    },
+    ttlMs: TTL,
+  }
+  expect(await pollAnswers({ ...deps, now: () => ASKED })).toEqual({
+    answered: [],
+    expired: [],
+    waiting: 1,
+  })
+  expect(
+    (await pollAnswers({ ...deps, now: () => new Date(ASKED.getTime() + TTL + 1) })).expired,
+  ).toEqual([q.id])
 })

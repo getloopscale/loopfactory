@@ -40,6 +40,8 @@ import {
 import { markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
+import { candidate, measured } from './configuration-check'
+import type { Instructions } from '../../shared/repository-configuration'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -148,7 +150,7 @@ async function freeSandboxSlots(cases: EvalCase[]): Promise<number | undefined> 
   }
 }
 
-async function runCases(cases: EvalCase[], testStartedAt: number) {
+async function runCases(cases: EvalCase[], testStartedAt: number, instructions?: Instructions) {
   const concurrency =
     mode === 'check'
       ? checkConcurrency({
@@ -181,7 +183,11 @@ async function runCases(cases: EvalCase[], testStartedAt: number) {
     cases.map((c) => c.id),
     async (id, signal) => {
       const c = byId.get(id)!
-      const result = await runCase(await evalDeps(c.repository, c.labels), c, signal)
+      const result = await runCase(
+        { ...(await evalDeps(c.repository, c.labels)), instructions },
+        c,
+        signal,
+      )
       appendFileSync(partial, `${JSON.stringify(result)}\n`)
       console.log(
         JSON.stringify({ event: 'eval_case', ...result, environment: failedForEnvironment(result) }),
@@ -289,6 +295,10 @@ const receipts = () =>
 describe.runIf(mode === 'check')('the agent configuration', () => {
   it('is no worse than the baseline when it changed since then', async () => {
     // The decisions (reuse, the judge, what is recorded) are in `checkWithRecord`, which suite.test.ts proves.
+    const revision = env.EVALS_REVISION === undefined ? undefined : Number(env.EVALS_REVISION)
+    const proposal = revision === undefined ? undefined : await candidate(getDb(), revision)
+    if (proposal && proposal.digest !== env.EVALS_DIGEST) throw new Error('Wrong evaluation revision')
+    let evidence: string | undefined
     const checked = await fromTestStart((testStartedAt) => {
       const baseline = readJson<Baseline>(BASELINE)
       const changedPaths = [
@@ -297,6 +307,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       ].filter(Boolean)
       const quick = readJson<EvalCase[]>(CASES).filter((c) => c.quick)
       return checkWithRecord(testStartedAt, {
+        candidate: !!proposal,
         baseline,
         quickIds: quick.map((c) => c.id),
         changedPaths,
@@ -304,7 +315,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         judgeCases: blockedIssues.length,
         readSetup: () => currentSetup(quick),
         runQuick: async (startedAt) => {
-          const { results, skipped } = await runCases(quick, startedAt)
+          const { results, skipped } = await runCases(quick, startedAt, proposal?.instructions)
           return { results, skipped }
         },
         runJudge: async () => {
@@ -318,18 +329,25 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         fingerprint: (setup) =>
           fingerprint({
             root: process.cwd(),
-            setup,
+            setup: proposal ? { ...setup, revision: proposal.digest } : setup,
             baseline: readFileSync(BASELINE, 'utf8'),
             cases: readFileSync(CASES, 'utf8'),
           }),
         find: (print) => findPass(receipts(), print),
-        record: (pass) => recordPass(receipts(), pass),
+        record: (pass) => {
+          recordPass(receipts(), pass)
+          evidence = pass.fingerprint
+        },
         commit: () => git('rev-parse', 'HEAD'),
       })
     })
     console.log(JSON.stringify({ event: 'eval_check', ...checked }))
     expect(checked.reasons).toEqual([])
     expect(checked.ok).toBe(true)
+    if (revision !== undefined) {
+      if (!checked.recorded || !evidence) throw new Error('No complete measured pass')
+      await measured(getDb(), revision, evidence)
+    }
   })
 })
 

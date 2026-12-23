@@ -3,6 +3,54 @@ import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
+  configuration: {
+    enabled: 'Enabled',
+    disabled: 'Disabled',
+    original: 'Overrides',
+    repository: 'Repository',
+    empty: 'Add a repository to configure it.',
+    triggers: 'GitHub triggers',
+    instructions: 'Repository instructions',
+    skill: 'Built-in skill',
+    current: 'Active addition',
+    none: 'None',
+    append:
+      'These instructions follow the factory prompt. Its safety rules and required output still apply. Clear the text to remove the addition.',
+    addition: 'Additional instructions',
+    label: 'Additional intake label alongside factory',
+    author: 'Author association',
+    all: 'All eligible authors',
+    history: 'Version history',
+    restoreNote: 'Restoring creates a new version of this entire section for this repository.',
+    restore: 'Restore',
+    defaults: 'Restore factory defaults',
+    save: 'Save changes',
+    saved: 'Saved',
+    queued: 'Evaluation requested. The previous version stays active until the check passes.',
+    evaluate: 'Save and evaluate',
+    gate: 'Saving or restoring all role additions runs pnpm evals:check. This uses live agents and may incur costs.',
+    states: {
+      active: 'Active',
+      previous: 'Previous',
+      pending: 'Awaiting evaluation',
+      failed: 'Evaluation failed',
+      superseded: 'Superseded',
+    },
+    events: {
+      issue_labeled: 'Start work when an issue receives an intake label or opens with one',
+      issue_unlabeled: 'Cancel work when the last intake label is removed',
+      issue_closed: 'Cancel work when an issue closes',
+      issue_reopened: 'Record a reopened issue',
+      issue_comment_created: 'Record a new issue comment',
+      answer: 'Resume work from a trusted answer to a question (polled separately)',
+      pull_request_comment_created: 'Process feedback on a pull request',
+      pull_request_review_submitted: 'Process a submitted pull request review',
+      pull_request_review_comment_created: 'Process a comment on the diff',
+      pull_request_to_review: 'Review eligible pull requests when opened, updated or marked ready',
+      check_suite_completed: 'Record a completed check suite',
+      check_run_completed: 'Record a completed check run',
+    },
+  },
   layout: {
     loading: 'Loading…',
     ownerName: 'owner',
@@ -1775,7 +1823,7 @@ export const en = {
     metaDescription: "The factory's agents and the prompts of each.",
     heading: 'Agents',
     intro:
-      'Who works in the factory, what each one is told and what it may do. The instructions are read-only; the coding agent of each role can be changed here.',
+      'Who works in the factory, what each one is told and what it may do. Choose coding agents and add instructions for each repository.',
     searchLabel: 'Search an agent or the text of an instruction',
     loadError: 'I could not load the agents',
     loading: 'Loading…',
@@ -1797,7 +1845,8 @@ export const en = {
     instructionsOf: 'Agent instructions',
     alsoReceives: 'Also receives:',
     whereInCode: 'Where it is in the code',
-    readOnly: 'The instructions can only be read here: to change one, the text is in these files.',
+    readOnly:
+      'These files define the built-in instructions. Repository additions leave them intact.',
     /** What the page calls each agent and says of it and of its tools; the prompts stay as the code has them (#1095). */
     catalog: {
       agents: {
@@ -1993,7 +2042,7 @@ export const en = {
   automations: {
     heading: 'Automations',
     intro:
-      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. This page only reads; a mode is changed in the environment.',
+      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. Configure GitHub triggers here. Change cron modes in the environment.',
     crons: 'Crons',
     steps: 'Steps of every run',
     everyRun: 'every run',

@@ -98,6 +98,15 @@ describe('pickAnswer', () => {
     ...over,
   })
 
+  it('can narrow the trusted authors but never add a stranger', () => {
+    for (const association of ['MEMBER', 'NONE'])
+      expect(
+        pickAnswer([comment({ association })], asked, new Set(), {
+          enabled: true,
+          associations: ['OWNER', 'NONE'],
+        }),
+      ).toBeUndefined()
+  })
   it('takes a reply from someone with write access', () => {
     expect(pickAnswer([comment({})], asked)).toEqual({ text: 'B', by: 'paulo' })
     for (const association of ['MEMBER', 'COLLABORATOR']) {

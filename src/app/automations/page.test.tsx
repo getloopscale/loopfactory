@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render as rtlRender, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render as rtlRender, screen, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -135,8 +135,8 @@ describe('the automations page (#1099)', () => {
     serve(() => Response.json({ message: 'database is down' }, { status: 500 }))
     render(<Page />)
 
-    expect(screen.getAllByText(en.layout.loading).length).toBe(2)
-    expect((await screen.findByRole('alert')).textContent).toBe('database is down')
+    expect(screen.getAllByText(en.layout.loading).length).toBe(3)
+    expect(await screen.findAllByText('database is down')).toHaveLength(2)
     expect(screen.queryByText(en.layout.loading)).toBeNull()
   })
 
@@ -150,4 +150,40 @@ describe('the automations page (#1099)', () => {
     expect((await rowOf('schedule')).getByText(ptBR.automations.noDecision)).toBeTruthy()
     expect((await rowOf('schedule')).getByText(ptBR.automations.lastPass)).toBeTruthy()
   })
+})
+
+vi.mock('../components/Assist', () => ({ Assist: () => null }))
+it('lists every trigger and saves a repository override', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'en')
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)))
+      return Response.json({})
+    }
+    return Response.json(
+      url.includes('repository-configuration')
+        ? { repository: 'o/r', repositories: ['o/r'], history: [], skills: {}, gated: false }
+        : VIEW,
+    )
+  })
+  render(<Page />)
+  const c = en.configuration
+  await screen.findByText(c.events.issue_labeled)
+  for (const name of Object.values(c.events)) expect(screen.getByLabelText(name)).toBeTruthy()
+  fireEvent.click(screen.getByLabelText(c.events.check_suite_completed))
+  fireEvent.change(screen.getByLabelText(c.label), { target: { value: 'build' } })
+  fireEvent.click(screen.getByText(c.save))
+  await screen.findByText(c.saved)
+  expect(writes).toEqual([
+    {
+      repository: 'o/r',
+      section: 'triggers',
+      expected: 0,
+      value: {
+        issue_labeled: { enabled: true, label: 'build' },
+        check_suite_completed: { enabled: false },
+      },
+    },
+  ])
 })

@@ -1,0 +1,55 @@
+import type { AgentRole } from './panel'
+
+export const roles = [
+  'builder',
+  'planner',
+  'reviewer',
+  'merger',
+  'security',
+  'lens',
+] as const satisfies readonly AgentRole[]
+export const triggers = [
+  'issue_labeled',
+  'issue_unlabeled',
+  'issue_closed',
+  'issue_reopened',
+  'issue_comment_created',
+  'answer',
+  'pull_request_comment_created',
+  'pull_request_review_submitted',
+  'pull_request_review_comment_created',
+  'pull_request_to_review',
+  'check_suite_completed',
+  'check_run_completed',
+] as const
+export type Trigger = (typeof triggers)[number]
+export const associations = [
+  'OWNER',
+  'MEMBER',
+  'COLLABORATOR',
+  'CONTRIBUTOR',
+  'FIRST_TIME_CONTRIBUTOR',
+  'FIRST_TIMER',
+  'MANNEQUIN',
+  'NONE',
+] as const
+export function hasAuthor(trigger: Trigger) {
+  return trigger !== 'check_run_completed' && trigger !== 'check_suite_completed'
+}
+export type Rule = { enabled: boolean; label?: string; associations?: string[] }
+export type Rules = Partial<Record<Trigger, Rule>>
+export type Instructions = Partial<Record<AgentRole, string>>
+export type Section = 'instructions' | 'triggers'
+export type Revision = {
+  id: number
+  at: string
+  state: 'active' | 'previous' | 'pending' | 'failed' | 'superseded'
+  value: Instructions | Rules
+}
+export type ConfigurationView = {
+  repositories: string[]
+  repository: string
+  gated: boolean
+  history: Revision[]
+  skills: Partial<Record<AgentRole, string>>
+}

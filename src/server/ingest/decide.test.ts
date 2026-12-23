@@ -555,3 +555,39 @@ describe('notReviewed: an organisation member is not someone with write access',
     ).toContain('write access')
   })
 })
+
+it('accepts a second intake label and applies issue author filters to both labels', () => {
+  const rules = { issue_labeled: { enabled: true, label: 'ready', associations: ['OWNER'] } }
+  const delivery = {
+    action: 'opened',
+    repository,
+    issue: { ...issue(['ready']), author_association: 'OWNER' },
+  }
+  expect(decideIngress('issues', delivery, rules).accept).toBe(true)
+  expect(decideIngress('issues', { ...delivery, issue: issue(['factory']) }, rules).code).toBe(
+    'trigger_filtered',
+  )
+  expect(
+    decideIngress(
+      'issues',
+      { ...delivery, action: 'unlabeled', sender: { login: 'x' }, label: { name: 'ready' } },
+      rules,
+    ).code,
+  ).toBe('issue_unlabeled')
+})
+it('filters written feedback by the comment author, independently of the issue author', () => {
+  const payload = {
+    action: 'created',
+    repository,
+    issue: issue(),
+    comment: { id: 1, user: { login: 'u' }, body: 'answer', author_association: 'MEMBER' },
+  }
+  expect(
+    decideIngress('issue_comment', payload, {
+      issue_comment_created: { enabled: true, associations: ['OWNER'] },
+    }).code,
+  ).toBe('trigger_filtered')
+  expect(decideIngress('issue_comment', payload, { answer: { enabled: false } }).code).toBe(
+    'issue_comment_created',
+  )
+})
