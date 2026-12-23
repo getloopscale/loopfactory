@@ -724,6 +724,8 @@ export type TaskDetail = {
   task: TaskCard
   /** A send-back of the owner waits in `intake` and can still be withdrawn. */
   sendBackPending?: boolean
+  /** A change note can answer this builder question and resume the saved run. */
+  sendBackQuestionId?: number
   timeline: TimelineEvent[]
   evidence: EvidenceView[]
   /** The outcome of the test proof of each head, oldest first; none when the step is off. */

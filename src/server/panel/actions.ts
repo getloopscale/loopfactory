@@ -20,7 +20,8 @@ import type { PromotionApi } from '../github/promotion-api'
 import type { GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from '../factory/pull-request-hold'
 import type { Bump } from '../factory/release'
-import { answerMarker } from '../factory/waiting'
+import { answerMarker, takeBoardAnswer, type PollDeps } from '../factory/waiting'
+import { headChecks } from './card-issue'
 import { latestSendBackDecision, pendingSendBack } from '../factory/send-back'
 import { storedSession } from '../factory/agent-session'
 import { fileOnce } from '../coordinator/file-once'
@@ -412,6 +413,46 @@ export async function approve(deps: ActionDeps, taskId: number) {
     .values({ taskId, kind: 'approve', sha, note: '' })
     .returning({ id: decision.id })
   return { decisionId: made.id, sha }
+}
+
+/** Answer the exact question the owner saw, keeping the builder's checkout and remaining rework budget. */
+export async function requestWaitingChanges(
+  deps: Pick<PollDeps, 'db' | 'inTransaction'> & { answerTtlMs: number },
+  taskId: number,
+  questionId: number,
+  note: string,
+) {
+  const text = note.trim()
+  if (!text) throw new ActionRefused('say what should change')
+  const [q] = await deps.db
+    .select()
+    .from(question)
+    .where(and(eq(question.id, questionId), eq(question.taskId, taskId)))
+  const refusal = 'this question is no longer waiting for changes after a failed check'
+  if (!q || q.origin !== 'agent') throw new ActionRefused(refusal)
+  let decisionId: number | undefined
+  const taken = await takeBoardAnswer(
+    deps.inTransaction,
+    q,
+    { text, by: 'owner', verifiedOwner: true },
+    new Date(),
+    deps.answerTtlMs,
+    async (tx) => {
+      // The task is locked and the question claimed. A refusal rolls back both the answer and its job.
+      const row = await load(tx, taskId)
+      const checks = (await headChecks(tx, [taskId])).get(taskId)
+      const next = outcome({ ...row, builderQuestion: q, headChecks: checks }, 'request_changes')
+      if (next.kind !== 'action' || next.action !== 'resume_with_changes')
+        throw new ActionRefused(refusal)
+      const [made] = await tx
+        .insert(decision)
+        .values({ taskId, kind: 'request_changes', note: text, sha: row.headSha })
+        .returning({ id: decision.id })
+      decisionId = made.id
+    },
+  )
+  if (!taken) throw new ActionRefused(refusal)
+  return { decisionId }
 }
 
 /**
