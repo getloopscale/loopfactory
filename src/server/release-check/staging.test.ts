@@ -705,6 +705,33 @@ describe('deployStaging', () => {
       await expect(deploy('postgres://localhost/other')).resolves.toBe(SHA)
     },
   )
+  it.each([true, false])(
+    'uses the pinned database when the peer configuration is incomplete (gate %s)',
+    async (gate) => {
+      const { here, run, env } = setup()
+      const other = 'postgres://localhost/other'
+      const deploy = () =>
+        deployStaging(
+          'v1',
+          {
+            ...env,
+            FACTORY_GATE_DIR: here,
+            FACTORY_GATE_DATABASE: gate ? STAGING_DB : other,
+            FACTORY_RELEASE_CHECK_STAGING_DATABASE: gate ? other : STAGING_DB,
+          },
+          here,
+          run,
+          gate ? SHA : undefined,
+          gate ? here : undefined,
+        )
+      for (const config of ['PORT=3100', 'DATABASE_URL=bad']) {
+        writeFileSync(join(here, '.env.local'), config)
+        await expect(deploy()).resolves.toBe(SHA)
+      }
+      writeFileSync(join(here, '.env.local'), 'DATABASE_URL=' + STAGING_DB)
+      await expect(deploy()).rejects.toThrow(/share a database/)
+    },
+  )
   it('checks the peer staging database again before running either deployment', async () => {
     const { here, run, env, calls } = setup()
     writeFileSync(

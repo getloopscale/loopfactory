@@ -57,14 +57,15 @@ export function checkStagingDatabases(
   if (peer && databaseIdentity(peer) === identity)
     throw new StagingDeployError('gate and long round share a database')
   if (!peerDir) return
-  let config: string
+  let peerIdentity: string
   try {
-    config = readFileSync(join(peerDir, '.env.local'), 'utf8')
+    const config = readFileSync(join(peerDir, '.env.local'), 'utf8')
+    peerIdentity = databaseIdentity(readDatabaseUrl(parseEnv(config)))
   } catch (error) {
     if (peer) return
     throw error
   }
-  if (identity === databaseIdentity(readDatabaseUrl(parseEnv(config))))
+  if (identity === peerIdentity)
     throw new StagingDeployError('gate and long round share a database')
 }
 

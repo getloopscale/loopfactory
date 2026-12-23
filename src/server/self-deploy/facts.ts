@@ -54,54 +54,87 @@ export async function deployFacts(
       )
       .map((r) => r.tag),
   )
-  const { window: published, complete } = await discover(
-    db,
-    source,
-    repository,
-    env.served,
-    baseline,
-    finished,
-  )
+  const {
+    window: published,
+    complete,
+    resolution,
+    saveResolution,
+    current,
+  } = await discover(db, source, repository, env.served, baseline, finished)
+  if (current && !published.length) facts.current = current
   const passed = new Map(
     rows.filter((r) => r.outcome === 'gate_passed').map((r) => [r.tag, r.commitTarget]),
   )
-  // Only a passed gate can deploy. Stop at the newest eligible commit, then
-  // resolve just the first outstanding gate in publication order.
-  for (const { tag, publishedAt } of published.filter((r) => passed.has(r.tag))) {
-    const commit = await resolveTag(source, repository, tag)
-    if (commit === null || commit === env.served) continue
-    const tested = passed.get(tag)!
-    if (!commit) {
-      facts.unresolved = { tag, newerCount: 0 }
-      continue
-    }
-    let holds: boolean | null = null
-    if (env.served && tested === commit) {
-      try {
-        holds = await source.contains(repository, commit, env.served)
-      } catch (error) {
-        if (error instanceof RateLimited) throw error
+  // Only a negative comparison between immutable commits survives a sweep.
+  // A missing or moved passing tag can recover. Revisit it after reaching
+  // the first eligible release or the end of this sweep.
+  const diverged = new Set(resolution?.diverged)
+  const deferred = new Set(resolution?.deferred)
+  const skipped = new Set(resolution?.skipped)
+  try {
+    let remaining = 6
+    let exhausted = false
+    for (const { tag, publishedAt } of published) {
+      const tested = passed.get(tag)
+      if (!tested || tested === env.served || diverged.has(tested) || deferred.has(tag)) continue
+      if (remaining === 0) {
+        exhausted = true
+        break
       }
+      remaining--
+      const commit = await resolveTag(source, repository, tag)
+      if (!commit || commit === env.served) {
+        if (commit === undefined) facts.unresolved = { tag, newerCount: 0 }
+        deferred.add(tag)
+        continue
+      }
+      let holds: boolean | null = null
+      if (env.served && tested === commit) {
+        try {
+          holds = await source.contains(repository, commit, env.served)
+        } catch (error) {
+          if (error instanceof RateLimited) throw error
+        }
+      }
+      releases.push({ tag, commit, checked: true, passed: tested, attempted: false, holds })
+      if (env.served) facts.publicationBaseline = baseline ?? publishedAt
+      if (holds || !env.served) break
+      if (holds === false) diverged.add(tested)
+      else deferred.add(tag)
     }
-    releases.push({ tag, commit, checked: true, passed: tested, attempted: false, holds })
-    if (env.served) facts.publicationBaseline = baseline ?? publishedAt
-    if (holds || !env.served) break
-  }
-  if (!complete || (env.mode === 'auto' && releases.some((r) => r.holds))) return facts
-  for (const { tag, publishedAt } of published.reverse()) {
-    if (passed.has(tag)) continue
-    const commit = await resolveTag(source, repository, tag)
-    if (commit === null) continue
-    if (commit === env.served) {
-      if (!baseline) facts.current = { tag, commit, publishedAt }
-      continue
+    if (!complete || (env.mode === 'auto' && releases.some((r) => r.holds))) {
+      if (!exhausted) deferred.clear()
+      return facts
     }
-    if (env.served) facts.publicationBaseline = baseline ?? publishedAt
-    if (!commit) facts.unresolved = { tag, newerCount: 0 }
-    else releases.push({ tag, commit, checked: false, attempted: false, holds: null })
-    break
+    // An independent allowance keeps a long list of ineligible passed
+    // gates from consuming the budget for new publications.
+    if (published.every((r) => passed.has(r.tag) || skipped.has(r.tag))) skipped.clear()
+    remaining = 8
+    for (const { tag, publishedAt } of published.slice().reverse()) {
+      if (passed.has(tag) || skipped.has(tag)) continue
+      if (remaining === 0) break
+      remaining--
+      const commit = await resolveTag(source, repository, tag)
+      if (commit === null || commit === env.served) {
+        if (commit && !baseline) facts.current = { tag, commit, publishedAt }
+        skipped.add(tag)
+        continue
+      }
+      if (env.served) facts.publicationBaseline = baseline ?? publishedAt
+      if (!commit) facts.unresolved = { tag, newerCount: 0 }
+      else releases.push({ tag, commit, checked: false, attempted: false, holds: null })
+      break
+    }
+    if (!exhausted) deferred.clear()
+    return facts
+  } finally {
+    if (resolution && saveResolution) {
+      resolution.diverged = [...diverged]
+      resolution.deferred = [...deferred]
+      resolution.skipped = [...skipped]
+      await saveResolution()
+    }
   }
-  return facts
 }
 
 /** Only a confirmed missing tag may be skipped. An unreadable tag waits for another pass. */

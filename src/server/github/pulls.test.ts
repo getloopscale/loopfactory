@@ -1354,6 +1354,7 @@ describe('what a release with changesets needs to read', () => {
     expect(await api('identical').contains('o/r', 't', 'new', 'old')).toBe(true)
     expect(await api('behind').contains('o/r', 't', 'new', 'old')).toBe(false)
     expect(await api('diverged').contains('o/r', 't', 'new', 'old')).toBe(false)
+    await expect(api('unknown').contains('o/r', 't', 'new', 'old')).rejects.toThrow()
   })
 
   it('reads when a pull request was merged', async () => {

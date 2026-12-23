@@ -3,7 +3,6 @@ import { z } from 'zod'
 
 import type { Database } from '../db'
 import { setting } from '../db/schema'
-import { MissingCommit } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
 import type { DeploySource } from './facts'
 
@@ -15,7 +14,17 @@ const checkpoint = z.object({
   page: z.number().int().positive(),
   through: z.number().optional(),
   newest: z.number().optional(),
-  sawServed: z.boolean().optional(),
+  resolution: z
+    .object({
+      served: z.string(),
+      diverged: z.array(z.string()),
+      deferred: z.array(z.string()),
+      skipped: z.array(z.string()),
+    })
+    .optional(),
+  current: z
+    .object({ tag: z.string(), commit: z.string(), publishedAt: z.coerce.date() })
+    .optional(),
   excluded: z.array(z.string()).default([]),
   pending: z.array(z.object({ tag: z.string(), publishedAt: z.coerce.date() })),
   inspected: z.array(z.string()),
@@ -55,7 +64,7 @@ export async function discover(
   const through = state.through ?? baseline?.getTime()
   const head = releases.filter((r) => !r.tag.startsWith('pre/')).sort(newestFirst)
   const newest = Math.max(state.newest ?? 0, through ?? 0, head[0]?.publishedAt.getTime() ?? 0)
-  if (newest > (state.newest ?? through ?? 0)) excluded.clear()
+  let current = state.current?.commit === served ? state.current : undefined
   // A deleted release must not remain eligible just because its tag still exists.
   if (state.page === 1) {
     const names = new Set(head.map((r) => r.tag))
@@ -64,12 +73,7 @@ export async function discover(
       if (!names.has(r.tag) && (!more || (oldest && r.publishedAt > oldest))) pending.delete(r.tag)
   }
   for (const { tag, publishedAt } of head) {
-    if (
-      finished.has(tag) ||
-      inspected.has(tag) ||
-      (+publishedAt === through && state.excluded.includes(tag))
-    )
-      continue
+    if (finished.has(tag) || inspected.has(tag) || excluded.has(tag)) continue
     if (baseline && publishedAt < baseline) continue
     if (!baseline && through !== undefined && +publishedAt < through && !pending.has(tag)) continue
     pending.set(tag, { tag, publishedAt })
@@ -79,7 +83,6 @@ export async function discover(
   let complete = !more || (through !== undefined && releases.some((r) => +r.publishedAt < through))
   let page = state.page + 1
   let limited: RateLimited | undefined
-  let sawServed = state.sawServed
   if (!baseline && state.through === undefined) {
     let budget = 12
     for (const release of sorted) {
@@ -92,20 +95,16 @@ export async function discover(
       budget--
       try {
         const commit = await source.commitOf(repository, release.tag)
-        // An alias of production can be newer than a waiting descendant.
-        // Confirm the history behind it before stopping the initial scan.
-        if (commit === served) sawServed = true
-        else if (
+        // Publication order says nothing about ancestry. Even behind an
+        // alias and a strict ancestor there can still be a waiting release.
+        if (commit === served) {
+          current ??= { ...release, commit }
+          pending.delete(release.tag)
+        } else if (
           !(await source.contains(repository, commit, served)) &&
           (await source.contains(repository, served, commit))
-        ) {
+        )
           pending.delete(release.tag)
-          if (sawServed) {
-            for (const r of sorted) if (r.publishedAt < release.publishedAt) pending.delete(r.tag)
-            complete = true
-            break
-          }
-        }
       } catch (error) {
         if (error instanceof RateLimited) {
           if (inspected.size === state.inspected.length) throw error
@@ -114,23 +113,33 @@ export async function discover(
           complete = false
           break
         }
-        // Keep transient failures for live resolution in publication order.
-        if (error instanceof MissingCommit) pending.delete(release.tag)
+        // Resolve missing and unreadable refs again in publication order.
       }
-      if (!pending.has(release.tag) && +release.publishedAt === newest) excluded.add(release.tag)
+      if (!pending.has(release.tag)) excluded.add(release.tag)
       inspected.add(release.tag)
     }
   }
   const window = sorted.filter((r) => pending.has(r.tag))
-  const value = JSON.stringify({
+  const resolution =
+    state.resolution?.served === served
+      ? state.resolution
+      : {
+          served,
+          diverged: [],
+          deferred: [],
+          skipped: [],
+        }
+  const next = {
     page: complete ? 1 : page,
     pending: window,
     inspected: complete ? [] : [...inspected],
     through: complete ? newest : state.through,
     newest,
-    sawServed: complete ? undefined : sawServed,
+    resolution,
+    current: complete ? undefined : current,
     excluded: [...excluded],
-  })
+  }
+  const value = JSON.stringify(next)
   // A concurrent pass may have advanced the cursor while GitHub was answering.
   if (value !== saved?.value) {
     const changed = saved
@@ -147,5 +156,13 @@ export async function discover(
     if (!changed.length) return { window: [], complete: false }
   }
   if (limited) throw limited
-  return { window, complete }
+  async function saveResolution() {
+    const updated = JSON.stringify(next)
+    if (updated !== value)
+      await db
+        .update(setting)
+        .set({ value: updated, updatedAt: new Date() })
+        .where(and(eq(setting.key, key), eq(setting.value, value)))
+  }
+  return { window, complete, resolution, saveResolution, current: complete ? current : undefined }
 }

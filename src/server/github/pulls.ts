@@ -1027,7 +1027,9 @@ export function createGithubApi(
           [200],
         )
       ).json()) as { status: string }
-      return body.status === 'ahead' || body.status === 'identical'
+      if (body.status === 'ahead' || body.status === 'identical') return true
+      if (body.status === 'behind' || body.status === 'diverged') return false
+      throw new Error('GitHub returned an unknown commit comparison status')
     },
 
     async repositorySettings(repo, token) {

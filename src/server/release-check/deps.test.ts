@@ -68,10 +68,18 @@ it('keeps gate staging separate from the long round and production', () => {
     expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: other })).toThrow(
       /DATABASE_URL/,
     )
+    const pinned = {
+      ...env,
+      FACTORY_GATE_DATABASE: 'postgres://localhost/gate',
+      FACTORY_RELEASE_CHECK_STAGING_DIR: other,
+      FACTORY_RELEASE_CHECK_STAGING_DATABASE: 'postgres://localhost/round',
+    }
+    expect(gateTarget(pinned).access.url).toBe('https://gate.example')
     writeFileSync(join(other, '.env.local'), 'DATABASE_URL=postgresql://user@127.0.0.1:5432/%67ate')
     expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: other })).toThrow(
       /database/,
     )
+    expect(() => gateTarget(pinned)).toThrow(/database/)
     expect(() => gateTarget({ ...env, DATABASE_URL: 'postgres://localhost/%67ate' })).toThrow(
       /database/,
     )

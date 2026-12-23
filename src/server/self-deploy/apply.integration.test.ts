@@ -14,7 +14,7 @@ import { DeployHeld, enterRunStage } from '../factory/stages'
 
 import { GATE_MS } from '../release-check/gate'
 import { nextGate } from './decide'
-import { createGithubApi } from '../github/pulls'
+import { createGithubApi, MissingCommit } from '../github/pulls'
 import { selfDeployPass, type PassDeps } from './apply'
 import { deployFacts, type DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
@@ -476,6 +476,196 @@ describe('selfDeployPass (#1188)', () => {
     ).toMatchObject({ action: 'deploy', commit: TARGET })
     expect(d.launch).toHaveBeenCalledOnce()
   })
+  it.each([2, 4])(
+    'keeps a descendant behind both a served alias and an ancestor with page size %i',
+    async (size) => {
+      published.unshift({ tag: 'original', at: '2026-12-22T08:00:00Z', sha: SERVED })
+      published.push(
+        { tag: 'ancestor', at: '2026-12-22T10:00:00Z', sha: OLDER },
+        { tag: 'alias', at: NOW.toISOString(), sha: SERVED },
+      )
+      history[OLDER + '>' + SERVED] = false
+      history[SERVED + '>' + OLDER] = true
+      const paged: DeploySource = {
+        ...source,
+        releases: async (_repo, page) => {
+          const all = [...published]
+            .reverse()
+            .map((r) => ({ tag: r.tag, publishedAt: new Date(r.at) }))
+          return {
+            releases: all.slice((page - 1) * size, page * size),
+            more: page * size < all.length,
+          }
+        },
+      }
+      const d = deps()
+      for (let i = 0; i < 4 && !d.launch.mock.calls.length; i++)
+        await selfDeployPass(
+          getDb(),
+          paged,
+          REPO,
+          { mode: 'auto', served: SERVED, stateDir: STATE },
+          d,
+        )
+      expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ commit: TARGET }))
+      d.read = () => ({
+        kind: 'result',
+        result: {
+          outcome: 'deployed',
+          commitAfter: TARGET,
+          backup: null,
+          migrated: false,
+          reason: 'healthy',
+        },
+      })
+      for (let i = 0; i < 3; i++)
+        await selfDeployPass(
+          getDb(),
+          paged,
+          REPO,
+          { mode: 'auto', served: TARGET, stateDir: STATE },
+          d,
+        )
+      expect(d.gate).toHaveBeenCalledOnce()
+    },
+  )
+
+  async function backlog(count: number, passed: boolean) {
+    const entries = Array.from({ length: count }, (_, i) => ({
+      tag: 'prior' + i,
+      at: new Date(+NOW - 86400000 + i * 1000).toISOString(),
+      sha: i.toString(16).padStart(40, '0'),
+    }))
+    published.unshift(...entries)
+    await getDb()
+      .insert(selfDeployAttempt)
+      .values(
+        (passed ? entries : [{ tag: 'base', sha: SERVED }]).map((r) => ({
+          tag: r.tag,
+          commitTarget: r.sha,
+          mode: 'auto' as const,
+          reason: 'prior',
+          outcome: passed ? ('gate_passed' as const) : ('current' as const),
+          publicationBaseline: new Date(entries[0].at),
+        })),
+      )
+  }
+  it('reconsiders a missing publication when its tag becomes available', async () => {
+    await backlog(1, false)
+    published.shift()
+    const missing = {
+      ...source,
+      commitOf: async () => {
+        throw new MissingCommit()
+      },
+    }
+    const d = deps()
+    await selfDeployPass(
+      getDb(),
+      missing,
+      REPO,
+      { mode: 'auto', served: SERVED, stateDir: STATE },
+      d,
+    )
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+  })
+  it('keeps completed missing-tag checks when the pending gate hits a rate limit', async () => {
+    await backlog(3, true)
+    const limited = new RateLimited(403, 'core', NOW, 'limit')
+    let interrupted = false
+    const lookup = vi.fn(async (repo: string, tag: string) => {
+      if (tag.startsWith('prior')) throw new MissingCommit()
+      if (!interrupted) {
+        interrupted = true
+        throw limited
+      }
+      return source.commitOf(repo, tag)
+    })
+    const run = () =>
+      selfDeployPass(
+        getDb(),
+        { ...source, commitOf: lookup },
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        deps(),
+      )
+    await expect(run()).rejects.toBe(limited)
+    lookup.mockClear()
+    expect(await run()).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(lookup.mock.calls[0][1]).toBe('v0.31.0')
+  })
+  it('bounds passed candidate comparisons without starving a newer gate', async () => {
+    await backlog(250, true)
+    const changed = {
+      ...source,
+      commitOf: vi.fn(source.commitOf),
+      contains: vi.fn(async (_repo: string, sha: string) => sha === TARGET),
+    }
+    const d = deps()
+    expect(
+      await selfDeployPass(
+        getDb(),
+        changed,
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      ),
+    ).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(changed.commitOf.mock.calls.length + changed.contains.mock.calls.length).toBeLessThan(30)
+  })
+  it.each(['passed', 'missing', 'served'])(
+    'resumes %s candidate resolution after rate limiting without repeating completed reads',
+    async (kind) => {
+      const passed = kind === 'passed'
+      await backlog(34, passed)
+      if (passed) {
+        published.pop()
+        history[published[0].sha + '>' + SERVED] = true
+      }
+      const limit = new RateLimited(403, 'core', NOW, 'limit')
+      let interrupted = false
+      const lookup = vi.fn(async (repo: string, tag: string) => {
+        if (!passed && tag === 'prior2' && !interrupted) {
+          interrupted = true
+          throw limit
+        }
+        if (!passed && tag.startsWith('prior')) {
+          if (kind === 'missing') throw new MissingCommit()
+          return SERVED
+        }
+        return source.commitOf(repo, tag)
+      })
+      const compare = vi.fn(async (_repo: string, sha: string) => {
+        if (passed && sha === published[31].sha && !interrupted) {
+          interrupted = true
+          throw limit
+        }
+        return passed ? sha === published[0].sha : sha === TARGET
+      })
+      const d = deps()
+      const run = () =>
+        selfDeployPass(
+          getDb(),
+          { ...source, commitOf: lookup, contains: compare },
+          REPO,
+          { mode: 'auto', served: SERVED, stateDir: STATE },
+          d,
+        )
+      await expect(run()).rejects.toBe(limit)
+      const completed = passed ? 'prior33' : 'prior0'
+      for (let i = 0; i < 12 && !d.launch.mock.calls.length; i++) {
+        lookup.mockClear()
+        compare.mockClear()
+        await run()
+        expect(lookup.mock.calls.map(([, tag]) => tag)).not.toContain(completed)
+        expect(lookup.mock.calls.length + compare.mock.calls.length).toBeLessThan(30)
+      }
+      expect(d.launch).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: passed ? 'prior0' : 'v0.31.0' }),
+      )
+    },
+  )
   it('keeps an earlier descendant behind a new alias of production at activation', async () => {
     published.push({ tag: 'alias', at: NOW.toISOString(), sha: SERVED })
     expect(await pass('auto')).toMatchObject({ action: 'deploy', commit: TARGET })
@@ -562,11 +752,38 @@ describe('selfDeployPass (#1188)', () => {
     const run = () =>
       selfDeployPass(
         getDb(),
-        { ...source, commitOf: lookup },
+        {
+          ...source,
+          commitOf: lookup,
+          releases: async (_repo, page) => {
+            const all = published
+              .map((r) => ({ tag: r.tag, publishedAt: new Date(r.at) }))
+              .reverse()
+            return {
+              releases: all.slice((page - 1) * 100, page * 100),
+              more: page * 100 < all.length,
+            }
+          },
+        },
         REPO,
         { mode: 'auto', served: SERVED, stateDir: STATE },
         d,
       )
+    // A current tag cannot prove anything about the remaining pages.
+    // Check every historical publication exactly once, in bounded passes.
+    const seen = new Set<string>()
+    while (seen.size < 2100) {
+      await run()
+      expect(lookup.mock.calls.length).toBeGreaterThan(0)
+      expect(lookup.mock.calls.length).toBeLessThan(25)
+      for (const [, tag] of lookup.mock.calls) {
+        if (tag === 'current') continue
+        expect(seen.has(tag)).toBe(false)
+        seen.add(tag)
+      }
+      lookup.mockClear()
+    }
+    expect(d.gate).not.toHaveBeenCalled()
     await run()
     expect(lookup.mock.calls.length).toBeLessThan(25)
     expect((await rows()).some((r) => r.publicationBaseline)).toBe(true)
