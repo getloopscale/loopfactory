@@ -1,7 +1,8 @@
 import { asc, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { createOutbox, createQueueClient } from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -9,12 +10,15 @@ import { ingress, question, schedulerDecision, stageEvent, task } from '../db/sc
 import { FakeGithub } from '../../test/fake-github'
 import { holdRepository, releaseHolds } from '../coordinator/queue-apply'
 import { jobBackend } from '../factory/job-backend'
+import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
 import { inTransaction } from '../factory/resume-queue'
 import { withdrawTask } from '../ingest/withdraw'
 import { pollAnswers } from '../factory/waiting'
+import runJob from '../jobs/run-task'
 import { inbox } from '../panel/queries'
 import { queueViews } from '../panel/queue-view'
 
+import * as readinessWorker from './start-readiness'
 import { alone, readinessOfHeldRun, schedule, type SchedulerDeps } from './schedule'
 
 beforeAll(async () => {
@@ -867,6 +871,58 @@ describe('the readiness of a run a worker took before any pass saw it queued (#7
     }
   }
   const readiness = async () => (await decisions()).filter((d) => d.kind === 'readiness')
+
+  it('asks for the greeting during a sandbox pause and defers only the ready run (#1356)', async () => {
+    const request = await seed({ body: 'Ask the owner for the exact greeting before editing.' })
+    const ready = await seed()
+    const wording = 'What exact greeting should I use?'
+    judge.answers.set(
+      request.issue,
+      JSON.stringify({ verdict: 'needs_refinement', missing: 'Greeting text', question: wording }),
+    )
+    await enqueue(request.id, 2)
+    await enqueue(ready.id, 1)
+    const d = deps()
+    const worker = vi
+      .spyOn(readinessWorker, 'startReadiness')
+      .mockImplementation((id, input) =>
+        readinessWorker.heldForReadiness(
+          { ...d, holds: (run, mode) => readinessOfHeldRun(d, run, mode) },
+          id,
+          input,
+          'auto',
+        ),
+      )
+    try {
+      await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted')
+      const queue = createQueueClient(jobBackend(), createOutbox())
+      for (const lease of await jobBackend().dequeue({ batchSize: 2 })) {
+        const input = runJob.inputSchema!.parse(lease.input)
+        await runJob.handler({
+          input,
+          inputs: [input],
+          queue,
+          traceId: 'paused',
+          attempt: lease.attempts,
+          signal: new AbortController().signal,
+          extendLease: async () => {},
+        })
+        await jobBackend().ack(lease.jobId, lease)
+      }
+      expect(await inbox(getDb())).toMatchObject([
+        {
+          task: { id: request.id, stage: 'waiting' },
+          kind: 'question',
+          summary: expect.stringContaining(wording),
+        },
+      ])
+      expect(await jobs()).toMatchObject([{ input: { taskId: ready.id } }])
+      expect(await dequeue()).toEqual([])
+    } finally {
+      worker.mockRestore()
+      await endPause(getDb())
+    }
+  })
 
   it('in trial, records a verdict for the current title and body and lets the run start', async () => {
     const t = await seed({ body: 'Make it better.' })
