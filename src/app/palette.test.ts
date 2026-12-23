@@ -1,7 +1,5 @@
-import { contrastRatio } from 'loopzero-ui'
+import { contrastRatio, loopscale } from 'loopzero-ui'
 import { describe, expect, it } from 'vitest'
-
-import { loopscale } from './theme'
 
 type Scale = Record<string, string>
 const scales: Record<'light' | 'dark', Scale> = {
