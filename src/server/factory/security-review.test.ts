@@ -151,6 +151,12 @@ describe('parseSecurityVerdict', () => {
     'Checked {owner} and {id}. A literal { starts the template.',
     'The input begins with "{".',
     'Example: {"verdict":"changes","findings":[]}',
+    'Checked range [start, end),',
+    'Checked range [start offset, end offset),',
+    'Checked range [start, end) and literal: [',
+    'Checked range [start, end) and [next, last). Verdict:',
+    'Checked ranges [low, high) and [start, end),',
+    'The allowed range is [min, max[,',
     'Checked offsets: [0, 10). Verdict:',
     'Literal: [',
     'Literal: {',
@@ -177,6 +183,16 @@ describe('parseSecurityVerdict', () => {
     const verdict = parseSecurityVerdict(prose + '\n' + JSON.stringify(approval, null, 2))
     expect(verdict).toEqual(approval)
     expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'pass' })
+  })
+
+  it('passes a standalone note and hands off a malformed array containing a major finding', () => {
+    const answer = JSON.stringify({ ...approve, findings: [note] })
+    const verdict = parseSecurityVerdict('Checked range [start, end),\n' + answer)
+    expect(verdict.findings).toEqual([note])
+    expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
+    const prefix = '[{"severity":"major","issue":"new risk"},,'
+    const nested = parseSecurityVerdict(prefix + '\n' + answer)
+    expect(decideSecurity({ ...base, verdict: nested }).kind).toBe('handoff')
   })
 
   it('passes a note after a literal bracket but hands off a nested approval', () => {
@@ -232,6 +248,32 @@ describe('parseSecurityVerdict', () => {
     '[undefined, {"issue":"example"} \n,',
     '[false, NaN, [] \n,',
     'Result: [null, undefined,',
+    'Result: [',
+    'Final verdict: \t[',
+    'Security review: [',
+    'Answer: {',
+    '[{"severity":"major","issue":"new risk"},,',
+    'Findings: [{"severity":"blocker","issue":"new risk"}',
+    '[{"severity":"major","issue":"new risk"}, broken value,',
+    '[null,,',
+    'Result: [null',
+    '[false',
+    '[undefined',
+    '[42',
+    'Result: [broken value,',
+    '[broken value,',
+    '[null broken,',
+    '{bad key:',
+    'Result: {oops,',
+    'Result: [null, {"severity":"major","issue":"new risk"}, ,',
+    'Result: [null broken,',
+    'Result: [bad value, {"severity":"major","issue":"new risk"},,',
+    '[1, ,',
+    '[[null,,',
+    '[null, [',
+    '[1,  [false],',
+    '[{"severity":"major","issue":"new risk"},,}',
+    '{"verdict":"changes","findings":[],]',
     '{"wrapper" \n :',
     '{"outer":undefined,',
     '{"verdict":"changes","findings":["unterminated,',

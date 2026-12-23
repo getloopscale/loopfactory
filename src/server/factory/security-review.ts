@@ -108,16 +108,20 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Match the final closing brace and keep any unfinished outer containers.
- * Skip quoted strings as units so their punctuation never changes the stack. */
+/** Match the last brace to its object. Quoted strings and half-open intervals
+ * in the commentary are whole tokens, so their brackets never open containers. */
 function finalSecurityAnswer(text: string): string {
   if (!text.endsWith('}')) return ''
   const stack: number[] = []
-  const tokens = /"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
+  const tokens =
+    /"(?:[^"\\\r\n]|\\.)*"|\[[^,[\]{}"\r\n]+,[ \t]*[^\s,()[\]{}"][^,()[\]{}"\r\n]*[)[]|[{}[\]]/g
   for (let token = tokens.exec(text); token; token = tokens.exec(text)) {
     if (token.index === text.length - 1) break
     if (token[0] === '{' || token[0] === '[') stack.push(token.index)
-    else if (token[0] === '}' || token[0] === ']') stack.pop()
+    else if (token[0] === '}' || token[0] === ']') {
+      const parent = stack.at(-1)
+      if (parent !== undefined && text[parent] === (token[0] === '}' ? '{' : '[')) stack.pop()
+    }
   }
   const start = stack.pop()
   if (start === undefined || text[start] !== '{') return ''
@@ -125,32 +129,14 @@ function finalSecurityAnswer(text: string): string {
   for (const parent of stack.reverse()) {
     const before = text.slice(parent + 1, child).trim()
     child = parent
-    if (text[parent] === '{') {
-      // An unfinished review stays invalid even if a malformed value precedes the verdict.
-      if (
-        /"(?:verdict|summary|findings)"\s*:/.test(before) ||
-        (before.startsWith('"') && /[:,]$/.test(before))
-      )
-        return ''
-      continue
-    }
-    // A bare array opener on its own starts an answer. An inline literal belongs to prose.
-    if (!before) {
-      let i = parent - 1
-      while (text[i] === ' ' || text[i] === '\t') i--
-      if (i < 0 || text[i] === '\n' || text[i] === '\r') return ''
-      continue
-    }
-    if (!before.endsWith(',')) continue
-    // Check the preceding elements together, regardless of
-    // whitespace. A range or sentence containing a comma is not an array.
-    try {
-      JSON.parse('[' + before.slice(0, -1) + ']')
-      return ''
-    } catch {
-      // A bare identifier such as undefined is a malformed array element.
-      if (/(?:^|,)\s*[a-zA-Z_$][\w$]*\s*,/.test(before)) return ''
-    }
+    // Only discard an opener in commentary. In particular, a label such as
+    // "Result:" introduces a container even when its contents are malformed.
+    const intro = text.slice(0, parent).trimEnd()
+    if (/\bliteral(?:\s+is)?\s*:?$/i.test(intro) && !/[,{}:]/.test(before)) continue
+    if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(before)) return ''
+    if (/^(?:"[^"]+"\s*:\s*)?[^,{}[\]"]+\.$/.test(before)) continue
+    if (intro && !intro.endsWith(':') && /^[\w-]+(?:[ \t]+[\w-]+)+,?$/.test(before)) continue
+    return ''
   }
   return text.slice(start)
 }
