@@ -3,6 +3,7 @@ import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { actionDeps } from '../panel/deps'
 
+import { runCanary } from './canary'
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
 import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
@@ -47,6 +48,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
           setup: () => readSetup({ url: staging.url, token: staging.token }),
           repositories: () => readRepositories({ url: staging.url, token: staging.token }),
           testRepositories: staging.repositories,
+          canary: (repository) => runCanary(staging, repository, roundId),
         },
         round,
       ),

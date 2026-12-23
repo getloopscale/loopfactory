@@ -2421,11 +2421,12 @@ export const ptBR: Copy = {
       findings: 'Visto uma vez, um segundo agente repete',
       issues: 'Virou issue, ou espera você no ensaio',
     } as Record<string, string>,
-    unrun: (reason: string) => `Terminou antes de qualquer agente rodar: ${reason}`,
+    unrun: (reason: string) => `Rodada interrompida: ${reason}`,
     skipped: (tags: string[]) =>
       `Cobre também ${tags.slice(0, 3).join(', ')}${tags.length > 3 ? ` e mais ${tags.length - 3}` : ''}, lançadas enquanto uma rodada anterior rodava.`,
     modes: { off: 'Desligado', trial: 'Ensaio', auto: 'Automático' } as Record<string, string>,
     roundStates: {
+      blocked: 'Bloqueada',
       running: 'Rodando',
       passed: 'Passou',
       found: 'Achou problemas',

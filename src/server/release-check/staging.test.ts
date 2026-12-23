@@ -11,7 +11,7 @@ import {
   readRepositories,
   readServed,
   readSetup,
-  repositoriesReason,
+  selectRepository,
   servedReason,
   setupReason,
   stagingWorkers,
@@ -53,6 +53,10 @@ function clock(answers: Served[]) {
   const reads: number[] = []
   return {
     reads,
+    setup: async () => READY,
+    repositories: async () => LISTED,
+    testRepositories: ['o/test-repo'],
+    canary: async (_repository: string) => undefined,
     now: () => t,
     sleep: async (ms: number) => void (t += ms),
     served: async () => {
@@ -78,13 +82,13 @@ describe('stagingPreflight', () => {
   it('gives up with the reason once the wait is over', async () => {
     const c = clock([{ commit: OLD }])
     const reason = await stagingPreflight({ ...c, deploy: async () => {}, waitMs: 10_000 }, ROUND)
-    expect(reason).toContain('staging serves commit ab40351b0000')
+    expect(reason?.reason).toContain('staging serves commit ab40351b0000')
     expect(c.reads.at(-1)).toBeGreaterThanOrEqual(10_000)
   })
 
   it('reads staging once, with no wait, when nothing deploys it', async () => {
     const c = clock([{ commit: OLD }, { commit: SHA }])
-    expect(await stagingPreflight(c, ROUND)).toContain('staging serves commit')
+    expect((await stagingPreflight(c, ROUND))?.reason).toContain('staging serves commit')
     expect(c.reads).toEqual([0])
   })
 
@@ -99,7 +103,7 @@ describe('stagingPreflight', () => {
       },
       ROUND,
     )
-    expect(reason).toBe(
+    expect(reason?.reason).toBe(
       'staging could not be deployed to v0.24.0: staging was not deployed: the build of v0.24.0 failed',
     )
     expect(c.reads).toEqual([])
@@ -110,7 +114,12 @@ const ok = (id: string, label: string) => ({ id, label, status: 'ok' as const, d
 const READY: SetupRead = {
   report: {
     ready: true,
-    items: [ok('github', 'GitHub App'), ok('secret', 'Webhook secret'), ok('sandbox', 'Sandbox')],
+    items: [
+      ok('github', 'GitHub App'),
+      ok('webhook', 'Webhook'),
+      ok('secret', 'Webhook secret'),
+      ok('sandbox', 'Sandbox'),
+    ],
   },
 }
 const UNCONFIGURED: SetupRead = {
@@ -141,25 +150,27 @@ const UNCONFIGURED: SetupRead = {
 }
 
 describe('setupReason', () => {
-  it('is nothing when the App, the webhook secret and the sandbox are there', () => {
+  it('requires a ready App, webhook, secret and sandbox', () => {
     expect(setupReason(READY)).toBeUndefined()
     const warned: SetupRead = {
       report: {
         ready: false,
         items: [
           ok('github', 'GitHub App'),
-          { ...ok('secret', 'Webhook secret'), status: 'warn' },
+          { ...ok('webhook', 'Webhook'), status: 'warn', detail: 'Last delivery failed.' },
+          ok('secret', 'Webhook secret'),
           ok('sandbox', 'Sandbox'),
         ],
       },
     }
-    expect(setupReason(warned)).toBeUndefined()
+    expect(setupReason(warned)).toContain('Webhook: Last delivery failed.')
   })
 
   it('names every missing prerequisite with what Setup said, and nothing else', () => {
     expect(setupReason(UNCONFIGURED)).toBe(
       'staging is not set up for a journey: ' +
         'GitHub App: GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set. ' +
+        'webhook: not in the report ' +
         'Webhook secret: GITHUB_WEBHOOK_SECRET is not set, so every delivery is refused. ' +
         'Sandbox: FACTORY_SANDBOX is docker, but the Docker daemon does not answer.',
     )
@@ -167,7 +178,7 @@ describe('setupReason', () => {
 
   it('never takes a report without a prerequisite, or no report, for a ready staging', () => {
     expect(setupReason({ report: { ready: true, items: [ok('github', 'GitHub App')] } })).toBe(
-      'staging is not set up for a journey: secret: not in the report sandbox: not in the report',
+      'staging is not set up for a journey: webhook: not in the report secret: not in the report sandbox: not in the report',
     )
     expect(setupReason({ error: 'the staging panel answered 401 to the sign-in' })).toBe(
       "staging's Setup could not be read: the staging panel answered 401 to the sign-in",
@@ -181,7 +192,11 @@ describe('setupReason', () => {
       status: 'missing' as const,
       detail: 'Not set.',
     }
-    const rest = [ok('secret', 'Webhook secret'), ok('sandbox', 'Sandbox')]
+    const rest = [
+      ok('webhook', 'Webhook'),
+      ok('secret', 'Webhook secret'),
+      ok('sandbox', 'Sandbox'),
+    ]
     for (const pair of [
       [ok('github', 'GitHub App'), missing],
       [missing, ok('github', 'GitHub App')],
@@ -206,7 +221,7 @@ describe('stagingPreflight and Setup', () => {
       ROUND,
     )
     expect(reads).toBe(1)
-    expect(reason).toContain('GitHub App: GITHUB_APP_ID')
+    expect(reason?.reason).toContain('GitHub App: GITHUB_APP_ID')
   })
 
   it('goes on when Setup has every prerequisite', async () => {
@@ -225,7 +240,7 @@ describe('stagingPreflight and Setup', () => {
           { ...clock([{ commit: SHA }]), setup: async () => ({ error }) },
           ROUND,
         ),
-      ).toBe(`staging's Setup could not be read: ${error}`)
+      ).toEqual({ step: 'setup', reason: `staging's Setup could not be read: ${error}` })
     }
   })
 
@@ -235,7 +250,7 @@ describe('stagingPreflight and Setup', () => {
       { ...clock([{ commit: OLD }]), setup: async () => (reads++, READY) },
       ROUND,
     )
-    expect(reason).toContain('staging serves commit')
+    expect(reason?.reason).toContain('staging serves commit')
     expect(reads).toBe(0)
   })
 })
@@ -273,7 +288,7 @@ describe('the Setup staging reports (#1203)', () => {
         { ...clock([{ commit: SHA }]), setup: async () => ({ report }) },
         ROUND,
       ),
-    ).toContain('GitHub App: GITHUB_APP_ID')
+    ).toMatchObject({ step: 'setup', reason: expect.stringContaining('GitHub App: GITHUB_APP_ID') })
   })
 
   it('names an App installed on no repository', async () => {
@@ -292,7 +307,7 @@ describe('the Setup staging reports (#1203)', () => {
     })
     expect(setupReason({ report })).toBe(
       'staging is not set up for a journey: GitHub App: The App is not installed on any repository yet. ' +
-        'It is private, so only paulo can install it: sign in to GitHub as that account first.',
+        'It is private, so only paulo can install it: sign in to GitHub as that account first. Webhook: GitHub has not delivered anything yet.',
     )
   })
 })
@@ -347,37 +362,26 @@ describe('readSetup', () => {
 
 const LISTED = {
   repositories: [
-    { fullName: 'o/test-repo', reachable: true },
-    { fullName: 'o/gone', reachable: false },
+    { fullName: 'o/test-repo', reachable: true, enabled: true },
+    { fullName: 'o/gone', reachable: false, enabled: true },
   ],
 }
 
-describe('repositoriesReason', () => {
-  it('is nothing when a configured test repository is listed and reachable, in any case', () => {
-    expect(repositoriesReason(LISTED, ['o/test-repo'])).toBeUndefined()
-    expect(repositoriesReason(LISTED, ['O/Test-Repo', 'o/other'])).toBeUndefined()
-  })
-
-  it('takes any reachable repository when no test repository is configured', () => {
-    expect(repositoriesReason(LISTED, [])).toBeUndefined()
-  })
-
-  it('names the test repositories when none of them is reachable', () => {
-    expect(repositoriesReason(LISTED, ['o/gone', 'o/other'])).toBe(
-      'staging lists none of the test repositories its GitHub App reaches: o/gone, o/other',
-    )
-  })
-
-  it('refuses an empty or unreachable list, and a list that could not be read', () => {
-    expect(repositoriesReason({ repositories: [] }, [])).toBe(
-      'staging lists no repository its GitHub App reaches',
-    )
+describe('selectRepository', () => {
+  it('selects the canonical name only when an enabled, reachable test repository is configured', () => {
+    expect(selectRepository(LISTED, ['O/Test-Repo'])).toEqual({ repository: 'o/test-repo' })
+    for (const names of [[], ['o/gone'], ['o/other']]) {
+      expect(selectRepository(LISTED, names)).toHaveProperty('error')
+    }
     expect(
-      repositoriesReason({ repositories: [{ fullName: 'o/gone', reachable: false }] }, []),
-    ).toBe('staging lists no repository its GitHub App reaches')
-    expect(repositoriesReason({ error: 'fetch failed' }, ['o/test-repo'])).toBe(
-      "staging's repositories could not be read: fetch failed",
-    )
+      selectRepository(
+        { repositories: [{ fullName: 'o/test-repo', reachable: true, enabled: false }] },
+        ['o/test-repo'],
+      ),
+    ).toHaveProperty('error')
+    expect(selectRepository({ error: 'fetch failed' }, ['o/test-repo'])).toEqual({
+      error: "staging's repositories could not be read: fetch failed",
+    })
   })
 })
 
@@ -394,9 +398,24 @@ describe('stagingPreflight and the repositories', () => {
       ROUND,
     )
     expect(order).toEqual(['setup', 'repositories'])
-    expect(reason).toBe(
-      'staging lists none of the test repositories its GitHub App reaches: o/test-repo',
+    expect(reason?.reason).toBe(
+      'Staging has no enabled, reachable test repository among o/test-repo.',
     )
+  })
+
+  it('checks the canary last and preserves its failure step', async () => {
+    const calls: string[] = []
+    const result = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        setup: async () => (calls.push('setup'), READY),
+        repositories: async () => (calls.push('repositories'), LISTED),
+        canary: async (repository) => (calls.push(repository), 'timed out'),
+      },
+      ROUND,
+    )
+    expect(calls).toEqual(['setup', 'repositories', 'o/test-repo'])
+    expect(result).toEqual({ step: 'canary', reason: 'timed out' })
   })
 
   it('goes on when a test repository is reachable', async () => {
@@ -423,7 +442,7 @@ describe('stagingPreflight and the repositories', () => {
       },
       ROUND,
     )
-    expect(reason).toContain('GitHub App: GITHUB_APP_ID')
+    expect(reason?.reason).toContain('GitHub App: GITHUB_APP_ID')
     expect(reads).toBe(0)
   })
 })

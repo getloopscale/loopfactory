@@ -33,6 +33,7 @@ export type SeenFinding = {
 }
 
 export type JourneyAnswer = {
+  prepared?: boolean
   passed: boolean
   observed: string
   findings: SeenFinding[]
@@ -105,6 +106,7 @@ export function parseJourney(answer: string): JourneyAnswer | undefined {
     const observed = text(parsed.observed)
     if (typeof parsed.passed !== 'boolean' || observed === '') return undefined
     return {
+      ...(typeof parsed.prepared === 'boolean' && { prepared: parsed.prepared }),
       passed: parsed.passed,
       observed,
       findings: findings(parsed.findings),

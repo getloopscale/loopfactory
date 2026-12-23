@@ -93,12 +93,15 @@ describe('the release check board', () => {
     expect(await screen.findByText(text)).toBeTruthy()
   })
 
-  it('says why a round ended before any agent ran', async () => {
-    const why = 'staging serves commit ab40351b0000, not v1.0.0 (abc)'
-    serve({ rounds: [round({ state: 'incomplete', reason: why })] })
+  it.each([
+    ['blocked', 'canary: No worker reached sandbox. Environment issue #100.'],
+    ['incomplete', 'The round exceeded its six-hour time limit.'],
+  ] as const)('shows the reason for a %s round', async (state, why) => {
+    serve({ rounds: [round({ state, reason: why })] })
     render(<Page />)
 
     expect(await screen.findByText(c.unrun(why))).toBeTruthy()
+    expect(screen.getByText(new RegExp(c.roundStates[state]))).toBeTruthy()
   })
 
   it('shows the newest round as a board, each journey and finding in the lane of its state', async () => {

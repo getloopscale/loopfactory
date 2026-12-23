@@ -14,6 +14,8 @@ import { FACTORY_LABEL_SPEC } from '../panel/work'
 
 import {
   decideFilings,
+  environmentSignature,
+  type PreflightFailure,
   decideRound,
   decideVerifications,
   findingSignature,
@@ -88,29 +90,66 @@ export async function endExpiredRounds(db: Database, repository: string, now = n
   if (expired.length === 0) return []
   const ended = await db
     .update(releaseCheckRound)
-    .set({ state: 'incomplete', endedAt: now })
+    .set({
+      state: 'incomplete',
+      endedAt: now,
+      reason: 'The round exceeded its six-hour time limit.',
+    })
     .where(and(inArray(releaseCheckRound.id, expired), eq(releaseCheckRound.state, 'running')))
     .returning({ id: releaseCheckRound.id })
   return ended.map((round) => round.id)
 }
 
-/**
- * Ends a running round as `incomplete` before any agent ran, with why (#1143): staging could not be moved to the
- * round's tag, or serves another commit. Its journeys stay as they were and nothing is settled. Returns whether
- * this call ended it.
- */
-export async function endRoundUnrun(
-  db: Database,
-  roundId: number,
-  reason: string,
-  now = new Date(),
-) {
-  const ended = await db
+// Persist the block before contacting GitHub. Only the delivery that ended the round may file.
+export async function blockRound(
+  deps: SettleDeps,
+  round: RoundRead,
+  failure: PreflightFailure,
+): Promise<Settled> {
+  const now = deps.now?.() ?? new Date()
+  const reason = redactSecrets(`${failure.step}: ${failure.reason}`)
+  const ended = await deps.db
     .update(releaseCheckRound)
-    .set({ state: 'incomplete', endedAt: now, reason: redactSecrets(reason) })
-    .where(and(eq(releaseCheckRound.id, roundId), eq(releaseCheckRound.state, 'running')))
+    .set({ state: 'blocked', endedAt: now, reason })
+    .where(and(eq(releaseCheckRound.id, round.id), eq(releaseCheckRound.state, 'running')))
     .returning({ id: releaseCheckRound.id })
-  return ended.length > 0
+  const result: Settled = { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
+  const signature = environmentSignature(round.mode, failure.step)
+  if (!ended.length || !signature) return result
+
+  const repository = round.repository
+  // Deploy output and panel diagnostics belong on the owner-only board.
+  const done = await fileOnce(
+    deps.db,
+    { repository, signature, now },
+    async () => {
+      await deps.ensureLabels(
+        repository,
+        RELEASE_CHECK_LABELS.filter((label) => label.name === 'release-check'),
+      )
+      return deps.openIssue(repository, {
+        title: `Release check blocked on staging during ${failure.step}`,
+        body: `Staging failed the ${failure.step} preflight for release check round ${round.id}. See the release check board for the diagnostic.
+
+${signature}`,
+        labels: ['release-check'],
+      })
+    },
+    (number) => deps.issueClosed(repository, number),
+  ).catch(() => undefined)
+  const number = done && ('filed' in done ? done.filed.number : done.already)
+  const note = number
+    ? `Environment issue #${number}.`
+    : done
+      ? 'Another round is filing the environment issue.'
+      : 'Could not file or look up the environment issue.'
+  await deps.db
+    .update(releaseCheckRound)
+    .set({ reason: `${reason} ${note}` })
+    .where(eq(releaseCheckRound.id, round.id))
+  if (done && 'filed' in done) result.filed++
+  else if (number) result.duplicate++
+  return result
 }
 
 /** One pass: end a round past its limit, then read, decide, and open the round when the newest release has none. */

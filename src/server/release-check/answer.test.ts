@@ -141,3 +141,10 @@ describe('reading the evidence of an answer', () => {
     expect(parseReproduction(answer)!.evidence).toHaveLength(12)
   })
 })
+
+it('accepts only boolean preparation results', () => {
+  for (const prepared of [false, true, 'true', null]) {
+    const answer = parseJourney(JSON.stringify({ prepared, passed: false, observed: 'Last state' }))
+    expect(answer?.prepared).toBe(typeof prepared === 'boolean' ? prepared : undefined)
+  }
+})

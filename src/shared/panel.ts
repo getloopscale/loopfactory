@@ -1433,11 +1433,11 @@ export type ReleaseCheckRoundView = {
   tag: string
   sha: string
   mode: 'trial' | 'auto'
-  state: 'running' | 'passed' | 'found' | 'incomplete'
+  state: 'running' | 'passed' | 'found' | 'incomplete' | 'blocked'
   skippedTags: string[]
   startedAt: string
   endedAt: string | null
-  /** Why the round ended before any agent ran (staging not deployed, or serving another commit), or null. */
+  /** Why the round stopped early, or null. */
   reason: string | null
   journeys: ReleaseCheckJourneyView[]
   findings: ReleaseCheckFindingView[]

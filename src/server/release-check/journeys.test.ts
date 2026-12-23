@@ -102,3 +102,20 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/issue is closed with a comment naming the version/)
   })
 })
+
+it('requires eligible test work before judging approval, send-back or release', () => {
+  const gated = JOURNEYS.filter((journey) => journey.requiresTask)
+  expect(gated.map((journey) => journey.key)).toEqual([
+    'send-work-back',
+    'approve-handed-over-work',
+    'release',
+  ])
+  for (const journey of gated) {
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['o/test'] },
+      journey,
+    )
+    expect(prompt).toContain('"prepared":false')
+    expect(prompt).toContain('no such task to work on')
+  }
+})

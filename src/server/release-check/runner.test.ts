@@ -9,9 +9,9 @@ vi.mock('./facts', () => ({
   }),
 }))
 vi.mock('./apply', () => ({
-  endRoundUnrun: async (_db: unknown, id: number, reason: string) => {
+  blockRound: async (_deps: unknown, { id }: { id: number }, { reason }: { reason: string }) => {
     calls.push(`end ${id}: ${reason}`)
-    return true
+    return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
   },
   startJourney: async () => calls.push('start journey'),
   endJourney: async () => calls.push('end journey'),
@@ -28,7 +28,7 @@ import { runRound, type RoundDeps } from './runner'
 
 const JOURNEY = { key: 'release', title: 'Release', steps: ['Ask.'], oracle: 'A tag.' }
 
-function deps(preflight?: RoundDeps['preflight']): RoundDeps {
+function deps(preflight: RoundDeps['preflight']): RoundDeps {
   return {
     db: {} as RoundDeps['db'],
     staging: { url: 'https://staging.example', repositories: [] },
@@ -62,17 +62,25 @@ describe('runRound and staging', () => {
     expect(calls.at(-1)).toBe('settle')
   })
 
-  it('ends the round incomplete with the reason, starting no agent and settling nothing', async () => {
+  it('ends the round blocked with the reason, starting no agent and settling nothing', async () => {
     const settled = await runRound(
-      deps(async () => 'staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)'),
+      deps(async () => ({
+        step: 'health',
+        reason: 'staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)',
+      })),
       7,
     )
-    expect(settled).toEqual({ state: 'incomplete', filed: 0, held: 0, duplicate: 0 })
+    expect(settled).toEqual({ state: 'blocked', filed: 0, held: 0, duplicate: 0 })
     expect(calls).toEqual(['end 7: staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)'])
   })
 
-  it('runs as before with no staging check', async () => {
-    await runRound(deps(), 7)
-    expect(calls[0]).toBe('start journey')
+  it('does not start an agent if preflight throws', async () => {
+    await runRound(
+      deps(async () => {
+        throw new Error('staging unreachable')
+      }),
+      7,
+    )
+    expect(calls).toEqual(['end 7: staging unreachable'])
   })
 })

@@ -7,12 +7,13 @@ import { z } from 'zod'
 
 import type { SetupReport } from '../../shared/panel'
 
+import type { PreflightFailure } from './decide'
 import { stagingCookie, type StagingAccess } from './session'
 
 /**
  * Before a round's first agent, staging is moved to the round's release and must serve the commit of its tag
  * (#1143). A staging that serves another build, or will not say which, makes every finding describe code the
- * round is not about, so the round ends `incomplete` with the reason instead.
+ * round is not about, so the round ends `blocked` with the reason instead.
  */
 
 /** How long staging has to answer with the tag's commit after a deploy restarted it. */
@@ -29,12 +30,13 @@ export type PreflightDeps = {
   deploy?: (tag: string) => Promise<void>
   /** What staging's `/api/health` says it serves. */
   served: () => Promise<Served>
-  /** Staging's own Setup report, read once it serves the tag's commit; nothing skips the check. */
-  setup?: () => Promise<SetupRead>
-  /** Staging's Repositories list, read once Setup has every prerequisite; nothing skips the check. */
-  repositories?: () => Promise<RepositoriesRead>
-  /** The test repositories the agents are told to stay on; empty means any repository staging reaches. */
-  testRepositories?: string[]
+  /** Staging's own Setup report, read once it serves the tag's commit. */
+  setup: () => Promise<SetupRead>
+  /** Staging's Repositories list, read once Setup has every prerequisite. */
+  repositories: () => Promise<RepositoriesRead>
+  /** The test repositories the agents are told to stay on. */
+  testRepositories: string[]
+  canary: (repository: string) => Promise<string | undefined>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   waitMs?: number
@@ -56,12 +58,15 @@ export function servedReason(served: Served, round: { tag: string; sha: string }
 export async function stagingPreflight(
   deps: PreflightDeps,
   round: { tag: string; sha: string },
-): Promise<string | undefined> {
+): Promise<PreflightFailure | undefined> {
   if (deps.deploy) {
     try {
       await deps.deploy(round.tag)
     } catch (error) {
-      return `staging could not be deployed to ${round.tag}: ${error instanceof Error ? error.message : String(error)}`
+      return {
+        step: 'deploy',
+        reason: `staging could not be deployed to ${round.tag}: ${error instanceof Error ? error.message : String(error)}`,
+      }
     }
   }
   const now = deps.now ?? Date.now
@@ -73,43 +78,44 @@ export async function stagingPreflight(
       await sleep(2_000)
       continue
     }
-    if (reason) return reason
-    if (deps.setup) {
-      const missing = setupReason(await deps.setup())
-      if (missing) return missing
-    }
-    if (!deps.repositories) return undefined
-    return repositoriesReason(await deps.repositories(), deps.testRepositories ?? [])
+    if (reason) return { step: 'health', reason }
+    break
   }
+  const missing = setupReason(await deps.setup())
+  if (missing) return { step: 'setup', reason: missing }
+  const selected = selectRepository(await deps.repositories(), deps.testRepositories)
+  if ('error' in selected) return { step: 'repositories', reason: selected.error }
+  const reason = await deps.canary(selected.repository)
+  return reason ? { step: 'canary', reason } : undefined
 }
 
-/**
- * A journey opens an issue on a test repository, so staging must list one its GitHub App reaches (#1216). Setup can
- * say the App is there while it is installed on none of them; the Repositories page is what the agent reads.
- */
-export type RepositoriesRead =
-  { repositories: { fullName: string; reachable: boolean }[] } | { error: string }
-
 const REPOSITORIES_VIEW = z.object({
-  repositories: z.array(z.object({ fullName: z.string(), reachable: z.boolean() })),
+  repositories: z.array(
+    z.object({ fullName: z.string(), reachable: z.boolean(), enabled: z.boolean() }),
+  ),
   error: z.string().nullable().optional(),
   notConfigured: z.string().optional(),
 })
+export type RepositoriesRead =
+  Pick<z.infer<typeof REPOSITORIES_VIEW>, 'repositories'> | { error: string }
 
-/** Why no journey could open an issue on staging, or nothing when a test repository is listed and reachable. */
-export function repositoriesReason(
+/** A canary creates real work, so only an explicitly named test repository is eligible. */
+export function selectRepository(
   read: RepositoriesRead,
   testRepositories: string[],
-): string | undefined {
-  if ('error' in read) return `staging's repositories could not be read: ${read.error}`
-  const reachable = read.repositories.filter((r) => r.reachable).map((r) => r.fullName)
+): { repository: string } | { error: string } {
+  if (!('repositories' in read))
+    return { error: `staging's repositories could not be read: ${read.error}` }
+  if (!testRepositories.length)
+    return { error: 'No test repository is configured for the staging canary.' }
   const wanted = testRepositories.map((name) => name.toLowerCase())
-  const usable = wanted.length
-    ? reachable.filter((name) => wanted.includes(name.toLowerCase()))
-    : reachable
-  if (usable.length > 0) return undefined
-  if (wanted.length === 0) return 'staging lists no repository its GitHub App reaches'
-  return `staging lists none of the test repositories its GitHub App reaches: ${testRepositories.join(', ')}`
+  const match = read.repositories.find(
+    (r) => r.reachable && r.enabled && wanted.includes(r.fullName.toLowerCase()),
+  )
+  if (match) return { repository: match.fullName }
+  return {
+    error: `Staging has no enabled, reachable test repository among ${testRepositories.join(', ')}.`,
+  }
 }
 
 /**
@@ -147,10 +153,10 @@ export async function readRepositories(
 
 /**
  * What a journey needs of staging before an agent can use it (#1202): a GitHub App that lists the test
- * repositories, a webhook secret so a labelled issue becomes a task, and a sandbox for the agents. Staging's own
+ * repositories, an accepted webhook delivery and the webhook secret, and a sandbox for the agents. Staging's own
  * Setup page says whether each is there; a round on a staging without them finds only the missing configuration.
  */
-export const PREREQUISITES = ['github', 'secret', 'sandbox'] as const
+export const PREREQUISITES = ['github', 'webhook', 'secret', 'sandbox'] as const
 
 export type SetupRead = { report: SetupReport } | { error: string }
 
@@ -170,7 +176,7 @@ export function setupReason(read: SetupRead): string | undefined {
     if (found.length > 1) return [`${id}: reported ${found.length} times, so it cannot be told`]
     const item = found.at(0)
     if (!item) return [`${id}: not in the report`]
-    return item.status === 'missing' ? [`${item.label}: ${item.detail}`] : []
+    return item.status !== 'ok' ? [`${item.label}: ${item.detail}`] : []
   })
   if (missing.length === 0) return undefined
   return `staging is not set up for a journey: ${missing.join(' ')}`
