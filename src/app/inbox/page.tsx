@@ -1,8 +1,8 @@
-import { Inbox, KeyRound, Maximize2 } from 'lucide-react'
+import { Hourglass, Inbox, KeyRound, Maximize2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import type { AssistProviderRefusal, InboxItem, InboxReport } from '../../shared/panel'
+import type { AssistProviderRefusal, InboxItem, InboxReport, QueueAlert } from '../../shared/panel'
 import { StageBadge } from '../components/Badges'
 import { INBOX_ICON } from '../components/cockpit/icons'
 import { NotifyButton } from '../components/NotifyButton'
@@ -53,6 +53,29 @@ function KeyRefusedRow({ alert }: { alert: AssistProviderRefusal }) {
   )
 }
 
+/** A queue no worker takes (#1253): it belongs to a repository, not a task, so the row leads to the health page. */
+function QueueIdleRow({ alert }: { alert: QueueAlert }) {
+  const { t } = useCopy()
+  return (
+    <Row
+      to="/health"
+      lead={<RowIcon icon={Hourglass} tone="destructive" />}
+      title={t.inbox.queueIdle}
+      meta={
+        <>
+          {alert.repository} · {ago(alert.since, Date.now(), t.time)}
+        </>
+      }
+      detail={
+        <>
+          {t.inbox.queueIdleAction}
+          <span className="mt-0.5 block text-muted-foreground">{alert.detail}</span>
+        </>
+      }
+    />
+  )
+}
+
 /** With more items than this, the list offers to show one kind at a time. */
 const FILTER_FROM = 8
 
@@ -61,6 +84,7 @@ export default function InboxPage() {
   const inbox = useResource<InboxReport>('/api/panel/inbox')
   const all = inbox.data?.items
   const alerts = inbox.data?.alerts ?? []
+  const queues = inbox.data?.queues ?? []
   const [only, setOnly] = useState<InboxItem['kind']>()
   const kinds = [...new Set((all ?? []).map((item) => item.kind))]
   const filtered = (all?.length ?? 0) > FILTER_FROM && kinds.length > 1
@@ -83,7 +107,7 @@ export default function InboxPage() {
       { replace: true },
     )
   }, [beside, picked, first, setParams])
-  const count = filtered && only ? items?.length : all && all.length + alerts.length
+  const count = filtered && only ? items?.length : all && all.length + alerts.length + queues.length
   return (
     <div
       data-layout={beside ? 'workbench' : 'stack'}
@@ -139,12 +163,15 @@ export default function InboxPage() {
           <div className={beside ? 'min-h-0 flex-1 overflow-y-auto' : undefined}>
             {!items ? (
               <Quiet>{t.layout.loading}</Quiet>
-            ) : items.length + alerts.length === 0 ? (
+            ) : items.length + alerts.length + queues.length === 0 ? (
               <Quiet>{t.inbox.nothing}</Quiet>
             ) : (
               <Rows>
                 {alerts.map((alert) => (
                   <KeyRefusedRow key={alert.provider} alert={alert} />
+                ))}
+                {queues.map((alert) => (
+                  <QueueIdleRow key={alert.repository} alert={alert} />
                 ))}
                 {items.map(({ task, kind, summary, coordinatorReason, at }) => (
                   <Row

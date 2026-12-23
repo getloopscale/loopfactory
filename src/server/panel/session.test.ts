@@ -179,6 +179,14 @@ describe('the subject of a session (#1192)', () => {
     expect(await subjectOfSession(session, byId)).toMatchObject({ role: 'requester' })
   })
 
+  it('reads a viewer session and takes the viewer role from the list (#1238)', async () => {
+    const byId = async (id: number) => (id === 9 ? { id, role: 'viewer' as const } : null)
+    expect(await subjectOfSession({ person: 9, role: 'viewer' }, byId)).toMatchObject({
+      id: 'person:9',
+      role: 'viewer',
+    })
+  })
+
   it('is nobody for a person the list no longer holds, or for no session', async () => {
     expect(await subjectOfSession({ person: 5, role: 'pm' }, async () => null)).toBeNull()
     expect(await subjectOfSession(null, async () => ({ id: 1, role: 'pm' }))).toBeNull()

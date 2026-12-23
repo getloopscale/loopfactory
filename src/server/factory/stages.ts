@@ -5,6 +5,7 @@ import { stageEvent, task, type TaskStage } from '../db/schema'
 
 import { deployingUnderSharedLock, isBusy } from '../self-deploy/admission'
 
+import { cancelledDuringRun } from './job-holder'
 import { openTerminalOf, underWriterLock } from './terminal-lock'
 import { outcome } from './transitions'
 
@@ -107,6 +108,8 @@ export async function refuseUnlessRunMayRecord(tx: Database, taskId: number): Pr
   if (!row) throw new Error(`task ${taskId} does not exist`)
   const allowed = outcome({ stage: row.stage }, 'run_step')
   if (allowed.kind !== 'action') throw new TaskCancelled(taskId, allowed.reason)
+  if (await cancelledDuringRun(tx, taskId))
+    throw new TaskCancelled(taskId, 'the task was cancelled during this run')
 }
 
 /**

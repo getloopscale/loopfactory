@@ -770,7 +770,24 @@ export type GuideView = { available: boolean; reason?: string }
  * What `GET /api/panel/inbox` answers: the tasks that wait for a person, and the assistants a provider refuses the
  * key of (#1137), which wait for the owner as much and belong to no task.
  */
-export type InboxReport = { items: InboxItem[]; alerts: AssistProviderRefusal[] }
+export type InboxReport = {
+  items: InboxItem[]
+  alerts: AssistProviderRefusal[]
+  /**
+   * The repositories whose due runs no worker takes, no run having started anywhere (#1253): an open `queue` finding
+   * of the supervisor, which waits for the owner to look at the workers. Missing from an older server.
+   */
+  queues?: QueueAlert[]
+}
+
+/** A queue whose due runs nobody starts, as the supervisor's open finding says. */
+export type QueueAlert = {
+  repository: string
+  /** The task of the run that waited longest. */
+  taskId: number | null
+  detail: string
+  since: string
+}
 
 /** What the inbox lists: a task that waits for a person, and why. */
 export type InboxItem = {
@@ -1553,6 +1570,74 @@ export type ScoringFunnel = {
   pending: number
 }
 
+/**
+ * Where a judge's calibration against a person's labels stands (#1235): never run, run for another model or other
+ * instructions, run without a usable answer for every entry or a pass a person failed, above the owner's
+ * false-pass threshold, or calibrated. Only a calibrated judge's failures file an issue.
+ */
+export type CalibrationStatus =
+  'never' | 'stale' | 'insufficient' | 'above_threshold' | 'calibrated'
+
+/** The last completed calibration run of a scorer: how far its judge agreed with a person. */
+export type CalibrationRunView = {
+  id: number
+  doneAt: string
+  judgeModel: string
+  entries: number
+  answered: number
+  invalid: number
+  /** Answers that said the judge could not tell, and the ones with a judged label: all of them for a calibration. */
+  abstained: number
+  usable: number
+  exact: number
+  passFail: number
+  humanFailed: number
+  falsePasses: number
+  exactRate: number | null
+  passFailRate: number | null
+  /** The share of the passes a person failed that the judge passed; null when a person failed none. */
+  falsePassRate: number | null
+}
+
+export type ScorerCalibrationView = {
+  scorer: string
+  title: string
+  status: CalibrationStatus
+  /** Passes a person labelled for this scorer. */
+  labelled: number
+  /** A run waits for the judge. */
+  running: boolean
+  last: CalibrationRunView | null
+}
+
+/**
+ * Why a pass is worth a person's label (#1235): its work was sent back, it ended with an error, its task took many
+ * review rounds, or it ran out of time. The server emits only these, and the panel names each in every language.
+ */
+export const CALIBRATION_SIGNALS = ['sent_back', 'error', 'review_rounds', 'out_of_time'] as const
+export type CalibrationSignal = (typeof CALIBRATION_SIGNALS)[number]
+
+/** A pass a person may label, the ones that went badly first. */
+export type CalibrationCandidate = {
+  runId: number
+  taskId: number
+  repository: string
+  issueNumber: number
+  role: string
+  attempt: number
+  ok: boolean
+  at: string
+  /** Why it is worth a label, in the order of `CALIBRATION_SIGNALS`. */
+  signals: CalibrationSignal[]
+  labels: { scorer: string; label: string; by: string; at: string }[]
+}
+
+/** What `GET /api/panel/self-improvement/calibration` answers. */
+export type CalibrationCandidates = { candidates: CalibrationCandidate[] }
+
+/** What a judge reads of one pass, as the owner inspects it before labelling. */
+export type CalibrationEvidence = { message: string }
+
 /** The self-improvement page: how it is set, the pass rates, the verdicts and what was proposed. */
 /** A scorer the owner wrote on the page whose draft pull request is open, waiting for the owner's review (#1102). */
 export type PendingScorer = { key: string; name: string; number: number; url: string }
@@ -1593,6 +1678,8 @@ export type SelfImprovementBoard = {
   proposals: ImprovementProposalView[]
   /** What the owner asked to judge again, newest first. */
   backfills: ScorerBackfillView[]
+  /** Each scorer's calibration against a person's labels (#1235), and the threshold it is held to. */
+  calibration: { falsePassMax: number; scorers: ScorerCalibrationView[] }
 }
 
 /** Where the value of a setting of an automation comes from (#1099). */
@@ -1626,8 +1713,8 @@ export type AutomationView = {
 
 export type AutomationsView = { automations: AutomationView[] }
 
-/** The roles a person on the owner's list may hold (#1192). `owner` is never one: it comes from the environment. */
-export const PERSON_ROLE_NAMES = ['requester', 'pm'] as const
+/** The roles a person on the owner's list may hold (#1192). A `viewer` (#1238) follows every request and changes nothing. `owner` is never one: it comes from the environment. */
+export const PERSON_ROLE_NAMES = ['requester', 'pm', 'viewer'] as const
 export type PersonRole = (typeof PERSON_ROLE_NAMES)[number]
 /** Who a panel session is: the owner, or a person on the list with their role. */
 export type PanelRole = 'owner' | PersonRole

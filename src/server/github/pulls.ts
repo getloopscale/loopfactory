@@ -443,6 +443,8 @@ export type GithubApi = {
   commentOnIssue(repo: string, token: string, issueNumber: number, body: string): Promise<string>
   /** Closes an issue as completed: what it asked for is in the code. */
   closeIssue(repo: string, token: string, issueNumber: number): Promise<void>
+  /** Effective repository permission, including access inherited through an organization. */
+  collaboratorPermission(repo: string, token: string, login: string): Promise<string>
   /** The comments on an issue made since a time, oldest first. */
   listIssueComments(
     repo: string,
@@ -1541,6 +1543,18 @@ export function createGithubApi(
         `closing ${repo}#${issueNumber}`,
         [200],
       )
+    },
+
+    async collaboratorPermission(repo, token, login) {
+      const response = await call(
+        repo,
+        token,
+        `/collaborators/${encodeURIComponent(login)}/permission`,
+      )
+      if (response.status === 404) return 'none'
+      await ensure(response, `reading collaborator permission on ${repo}`, [200])
+      const { permission } = await response.json()
+      return typeof permission === 'string' ? permission : 'unknown'
     },
 
     async listIssueComments(repo, token, issueNumber, since) {

@@ -44,7 +44,15 @@ import {
   sendBackConflictAutomatically,
   type ActionDeps,
 } from './actions'
-import { coordinatorActions, health, inbox, listTasks, roleModels, taskDetail } from './queries'
+import {
+  coordinatorActions,
+  health,
+  inbox,
+  inboxQueueAlerts,
+  listTasks,
+  roleModels,
+  taskDetail,
+} from './queries'
 import { runContinuation } from '../factory/run-support'
 import { sendBackWithdrawn } from '../factory/send-back'
 import { retryWaiting, runConflictRetries, runDueRetries } from './retry-waiting'
@@ -727,6 +735,57 @@ describe('inbox', () => {
     expect(items[1].summary).toBe('A or B?')
   })
 
+  it('gives the owner a queue no worker takes, until the supervisor resolves it (#1253)', async () => {
+    const queued = await seed('intake')
+    const since = new Date('2026-11-04T12:00:00Z')
+    const idle =
+      'no run started in any repository for 15 minutes: check that the workers are running'
+    await getDb()
+      .insert(finding)
+      .values([
+        {
+          key: 'stalled:queue:paulo/app',
+          kind: 'stalled',
+          subject: 'queue',
+          taskId: queued,
+          ref: 'paulo/app',
+          detail: `1 queued run of paulo/app, none started for 15 minutes: ${idle}`,
+          firstSeenAt: since,
+          lastSeenAt: since,
+        },
+        {
+          key: 'stalled:queue:paulo/busy',
+          kind: 'stalled',
+          subject: 'queue',
+          ref: 'paulo/busy',
+          detail: '3 queued runs of paulo/busy, none started for 70 minutes: the runners are busy',
+        },
+        {
+          key: 'stalled:queue:paulo/old',
+          kind: 'stalled',
+          subject: 'queue',
+          ref: 'paulo/old',
+          detail: `1 queued run of paulo/old, none started for 20 minutes: ${idle}`,
+          resolvedAt: new Date(),
+        },
+      ])
+
+    expect(await inboxQueueAlerts(getDb())).toEqual([
+      {
+        repository: 'paulo/app',
+        taskId: queued,
+        detail: `1 queued run of paulo/app, none started for 15 minutes: ${idle}`,
+        since: since.toISOString(),
+      },
+    ])
+
+    await getDb()
+      .update(finding)
+      .set({ resolvedAt: new Date() })
+      .where(eq(finding.key, 'stalled:queue:paulo/app'))
+    expect(await inboxQueueAlerts(getDb())).toEqual([])
+  })
+
   it('leaves out an issue delivered as already resolved, which has no pull request to review', async () => {
     const resolved = await seed('done', { headSha: 'abc', resolvedSha: 'abc' }, [
       { stage: 'done', detail: { resolved: true, sha: 'abc' } },
@@ -802,6 +861,30 @@ describe('actions', () => {
     api = new FakeGithub()
     resumed.length = 0
     snapshotsDeleted.length = 0
+  })
+
+  it('exposes a newly handed-over task in an empty inbox and approves its pushed commit', async () => {
+    const db = getDb()
+    expect(await inbox(db)).toEqual([])
+
+    const reason = 'The owner needs to choose the welcome message.'
+    const headSha = 'abc'
+    const id = await seed(
+      'handoff',
+      { headSha, pullRequestUrl: 'https://github.com/paulo/app/pull/1' },
+      [{ stage: 'handoff', detail: { reason } }],
+    )
+
+    const items = await inbox(db)
+    expect(items).toMatchObject([
+      { kind: 'handoff', summary: reason, task: { id, headSha, approved: false } },
+    ])
+    const selected = items[0].task.id
+    expect(await approve(deps(), selected)).toMatchObject({ sha: headSha })
+    expect(await taskDetail(db, selected)).toMatchObject({
+      task: { approved: true },
+      decisions: [{ kind: 'approve', sha: headSha }],
+    })
   })
 
   it('approves the commit the pull request is at, and only a task that has one', async () => {

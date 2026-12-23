@@ -4,9 +4,17 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ScorerRateView, ScorerVerdictView, SelfImprovementBoard } from '../../shared/panel'
+import {
+  CALIBRATION_SIGNALS,
+  type CalibrationCandidate,
+  type ScorerCalibrationView,
+  type ScorerRateView,
+  type ScorerVerdictView,
+  type SelfImprovementBoard,
+} from '../../shared/panel'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 
 import Page from './page'
 
@@ -136,6 +144,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
   verdicts: [],
   proposals: [],
   backfills: [],
+  calibration: { falsePassMax: 0.2, scorers: [] },
   ...over,
 })
 
@@ -795,5 +804,199 @@ describe('a new scorer written on the self-improvement page (#1102)', () => {
     expect(waiting.getByText('Tests run')).toBeDefined()
     expect(waiting.getByRole('link').getAttribute('href')).toBe('https://github.com/o/r/pull/41')
     expect(waiting.getByText(k.pullRequest(41))).toBeDefined()
+  })
+})
+
+describe('the calibration of the judges (#1235)', () => {
+  const k = c.calibration
+  const calibration = (over: Partial<ScorerCalibrationView> = {}): ScorerCalibrationView => ({
+    scorer: 'efficiency',
+    title: 'Efficiency',
+    status: 'calibrated',
+    labelled: 12,
+    running: false,
+    last: {
+      id: 3,
+      doneAt: new Date().toISOString(),
+      judgeModel: 'judge/model',
+      entries: 12,
+      answered: 12,
+      invalid: 0,
+      abstained: 0,
+      usable: 12,
+      exact: 9,
+      passFail: 11,
+      humanFailed: 5,
+      falsePasses: 1,
+      exactRate: 0.75,
+      passFailRate: 11 / 12,
+      falsePassRate: 0.2,
+    },
+    ...over,
+  })
+  const candidate: CalibrationCandidate = {
+    runId: 41,
+    taskId: 7,
+    repository: 'getloopscale/loopfactory',
+    issueNumber: 906,
+    role: 'builder',
+    attempt: 3,
+    ok: false,
+    at: new Date().toISOString(),
+    signals: ['sent_back', 'out_of_time'],
+    labels: [],
+  }
+
+  /** A panel that answers the board, the candidates and the evidence, and records every write. */
+  function calibrationPanel(data: SelfImprovementBoard) {
+    const calls: Call[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit = {}) => {
+        const method = init.method ?? 'GET'
+        if (method !== 'GET') calls.push({ method, path, body: JSON.parse(String(init.body)) })
+        const body =
+          method !== 'GET'
+            ? { ok: true }
+            : path.startsWith('/api/panel/self-improvement/calibration/evidence')
+              ? { message: 'role: builder\n<transcript>[1] message: starting</transcript>' }
+              : path.startsWith('/api/panel/self-improvement/calibration')
+                ? { candidates: [candidate] }
+                : data
+        return new Response(JSON.stringify(body), { status: 200 })
+      }),
+    )
+    return calls
+  }
+
+  const open = async () =>
+    fireEvent.click(await screen.findByRole('tab', { name: c.tabs.calibration }))
+
+  it('lists each scorer with its agreement and false-pass rate, or says it was never calibrated', async () => {
+    calibrationPanel(
+      board({
+        calibration: {
+          falsePassMax: 0.2,
+          scorers: [
+            calibration(),
+            calibration({
+              scorer: 'verbosity',
+              title: 'Verbosity',
+              status: 'never',
+              labelled: 0,
+              last: null,
+            }),
+          ],
+        },
+      }),
+    )
+    render(<Page />)
+    await open()
+    const table = within(screen.getByRole('table', { name: k.title }))
+    const [, efficiency, verbosity] = table.getAllByRole('row')
+    const first = within(efficiency!)
+    expect(first.getByText(k.statuses.calibrated!)).toBeDefined()
+    expect(first.getByText(k.rate(9, 12, '75%'))).toBeDefined()
+    expect(first.getByText(k.rate(11, 12, '92%'))).toBeDefined()
+    expect(first.getByText(k.rate(1, 5, '20%'))).toBeDefined()
+    const second = within(verbosity!)
+    expect(second.getAllByText(k.statuses.never!).length).toBeGreaterThan(0)
+    const run = second.getByRole('button', {
+      name: k.runOf(c.scorers.verbosity ?? 'Verbosity'),
+    }) as HTMLButtonElement
+    expect(run.disabled).toBe(true)
+    expect(screen.getByText(k.threshold('20%'))).toBeDefined()
+  })
+
+  it('marks a scorer above the threshold, stale or without enough evidence as not calibrated', async () => {
+    calibrationPanel(
+      board({
+        calibration: {
+          falsePassMax: 0.2,
+          scorers: [
+            calibration({ status: 'above_threshold' }),
+            calibration({ scorer: 'verbosity', title: 'Verbosity', status: 'stale' }),
+            calibration({ scorer: 'task_compliance', title: 'Task', status: 'insufficient' }),
+          ],
+        },
+      }),
+    )
+    render(<Page />)
+    await open()
+    expect(screen.getByText(k.statuses.above_threshold!)).toBeDefined()
+    expect(screen.getByText(k.statuses.stale!)).toBeDefined()
+    expect(screen.getByText(k.statuses.insufficient!)).toBeDefined()
+    expect(screen.queryByText(k.statuses.calibrated!)).toBeNull()
+  })
+
+  it('queues a calibration run of a scorer', async () => {
+    const calls = calibrationPanel(
+      board({ calibration: { falsePassMax: 0.2, scorers: [calibration()] } }),
+    )
+    render(<Page />)
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: k.runOf(c.scorers.efficiency ?? '') }))
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        path: '/api/panel/self-improvement/calibration',
+        body: { scorer: 'efficiency' },
+      }),
+    )
+  })
+
+  it('offers a pass that went badly, shows what the judge reads and stores the label picked', async () => {
+    const calls = calibrationPanel(board())
+    render(<Page />)
+    await open()
+    expect(await screen.findByText(k.signals.out_of_time)).toBeDefined()
+    expect(screen.getByText(k.signals.sent_back)).toBeDefined()
+    const name = c.scorers.efficiency ?? ''
+    const select = screen.getByLabelText(k.labelOf(name, 41)) as HTMLSelectElement
+    // Only the scorer's judged labels: the one for "cannot tell" is no label to compare a judge with.
+    expect([...select.options].map((o) => o.value)).toEqual([
+      '',
+      'efficient',
+      'minor_waste',
+      'significant_waste',
+      'severely_wasteful',
+    ])
+    fireEvent.change(select, { target: { value: 'severely_wasteful' } })
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'PUT',
+        path: '/api/panel/self-improvement/calibration/labels',
+        body: { runId: 41, scorer: 'efficiency', label: 'severely_wasteful' },
+      }),
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: k.showEvidence })[0]!)
+    expect(await screen.findByText(/starting/)).toBeDefined()
+  })
+
+  it('names every signal the server sends in both languages', () => {
+    for (const signal of CALIBRATION_SIGNALS) {
+      expect(en.selfImprovement.calibration.signals[signal]).toMatch(/\S/)
+      expect(ptBR.selfImprovement.calibration.signals[signal]).toMatch(/\S/)
+      expect(ptBR.selfImprovement.calibration.signals[signal]).not.toBe(signal)
+      expect(en.selfImprovement.calibration.signals[signal]).not.toBe(signal)
+    }
+  })
+
+  it('saves the false-pass threshold the owner sets, as a share', async () => {
+    const calls = calibrationPanel(board())
+    render(<Page />)
+    await openSettings()
+    fireEvent.change(screen.getByLabelText(s.falsePassLabel), { target: { value: '10' } })
+    const section = within(
+      screen.getByLabelText(s.falsePassLabel).closest('section') as HTMLElement,
+    )
+    fireEvent.click(section.getByRole('button', { name: s.save }))
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'PUT',
+        path: '/api/panel/self-improvement/settings',
+        body: { falsePassMax: 0.1 },
+      }),
+    )
   })
 })

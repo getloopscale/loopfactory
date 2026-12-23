@@ -4,7 +4,7 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { BusinessBoardView, BusinessCard } from '../../shared/business-board'
+import type { BusinessBoardView, BusinessCard, BusinessMetrics } from '../../shared/business-board'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { ptBR } from '../lib/copy/pt-BR'
@@ -69,7 +69,13 @@ function serve(board: Partial<BusinessBoardView>, answers: Record<string, unknow
         if (status !== undefined && status >= 400) return Response.json(answer, { status })
         return Response.json(answer)
       }
-      return Response.json({ role: 'requester', cards: [], repositories: ['paulo/app'], ...board })
+      return Response.json({
+        role: 'requester',
+        cards: [],
+        repositories: ['paulo/app'],
+        olderLive: 0,
+        ...board,
+      })
     }),
   )
   return calls
@@ -80,6 +86,121 @@ afterEach(() => {
   vi.unstubAllGlobals()
   agents.length = 0
   sent.length = 0
+})
+
+const HOURS = (n: number) => n * HOUR
+const metrics = (over: Partial<BusinessMetrics> = {}): BusinessMetrics => ({
+  periodDays: 30,
+  live: 4,
+  reviews: { accepted: 1, changes: 2, unreviewed: 1 },
+  open: 2,
+  requestToLive: { medianMs: HOURS(26), p90Ms: HOURS(50) },
+  waitingOnBusiness: { medianMs: HOURS(3), share: 0.25 },
+  liveWithoutPerson: 0.75,
+  sentBack: 0.5,
+  ...over,
+})
+
+describe('the measures of the board', () => {
+  it('shows each measure, and cost only when the server gives it', async () => {
+    serve({ role: 'pm', metrics: metrics({ costPerRequest: { meanUsd: 4.5, incomplete: true } }) })
+    render(<Page />)
+    const strip = await screen.findByRole('region', { name: en.requests.metrics.title })
+    const text = strip.textContent ?? ''
+    expect(text).toContain('1d 2h')
+    expect(text).toContain(en.requests.metrics.p90('2d 2h'))
+    expect(text).toContain(en.requests.metrics.counts(4, 2))
+    expect(text).toContain('3h')
+    expect(text).toContain(en.requests.metrics.ofTheTime('25%'))
+    expect(text).toContain('75%')
+    expect(text).toContain('50%')
+    expect(text).toContain('$4.50')
+    expect(text).toContain(en.requests.metrics.incomplete)
+    cleanup()
+
+    serve({ role: 'requester', metrics: metrics() })
+    render(<Page />)
+    await screen.findByRole('region', { name: en.requests.metrics.title })
+    expect(screen.queryByText(en.requests.metrics.cost)).toBeNull()
+  })
+
+  it('says there is no data instead of zero', async () => {
+    serve({
+      role: 'pm',
+      metrics: metrics({
+        live: 0,
+        requestToLive: null,
+        waitingOnBusiness: null,
+        liveWithoutPerson: null,
+        sentBack: null,
+        costPerRequest: null,
+      }),
+    })
+    render(<Page />)
+    await screen.findByRole('region', { name: en.requests.metrics.title })
+    expect(screen.getAllByText(en.requests.metrics.noData)).toHaveLength(5)
+    expect(screen.queryByText('0%')).toBeNull()
+  })
+
+  it('reads the board again for the period the viewer picks', async () => {
+    const calls = serve({ metrics: metrics() })
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.metrics.period)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '365' } })
+    // Until the period's board answers, the strip does not show the last period's numbers as this one's.
+    expect(screen.getByRole('status').textContent).toBe(en.layout.loading)
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=365')).toBe(true))
+    // The default period is the board's own path.
+    expect(calls[0].url).toBe('/api/requests')
+  })
+
+  it('keeps a typed request, its submission and a typed answer when the period changes', async () => {
+    const calls = serve(
+      {
+        metrics: metrics(),
+        cards: [card({ column: 'needs_answer', question: { id: 5, text: 'Which report?' } })],
+      },
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export to CSV' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'A CSV downloads.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await screen.findByText(/GitHub answered 502/)
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: 'The monthly one' },
+    })
+
+    fireEvent.change(screen.getByLabelText(en.requests.metrics.period), {
+      target: { value: '90' },
+    })
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=90')).toBe(true))
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.url === '/api/requests?period=90' && c.method === 'GET'),
+      ).toHaveLength(1),
+    )
+
+    expect(
+      (screen.getByRole('textbox', { name: en.requests.form.titleField }) as HTMLInputElement)
+        .value,
+    ).toBe('Export to CSV')
+    expect((screen.getByLabelText(en.requests.answerLabel) as HTMLTextAreaElement).value).toBe(
+      'The monthly one',
+    )
+    // Sent again, the same submission: no second issue for one request.
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((second.body as { submissionId: string }).submissionId).toBe(
+      (first.body as { submissionId: string }).submissionId,
+    )
+  })
 })
 
 describe('the business board', () => {
@@ -106,6 +227,88 @@ describe('the business board', () => {
     expect(screen.getByText(en.requests.mayTakeMoreRounds)).toBeDefined()
     for (const column of Object.values(en.requests.columns))
       expect(screen.getByRole('region', { name: column })).toBeDefined()
+  })
+
+  it('puts the columns side by side, each scrolling by itself, in a board that keeps the height of the window (#1237)', async () => {
+    serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'live' })] })
+    render(<Page />)
+    expect(await screen.findByText('Building')).toBeDefined()
+    const row = screen.getByTestId('request-columns')
+    const regions = Object.values(en.requests.columns).map((name) =>
+      screen.getByRole('region', { name }),
+    )
+    expect(regions).toHaveLength(6)
+    for (const region of regions) expect(region.parentElement).toBe(row)
+    expect(row.style.gridTemplateColumns).toContain('repeat(6,')
+    expect(row.parentElement!.className).toContain('overflow-x-auto')
+    for (const region of regions)
+      expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
+    // It takes the height its frame gives and nothing more, so a short window never makes the page scroll.
+    const page = row.closest('[data-layout="board"]')!
+    expect(page.className.split(' ')).toEqual(
+      expect.arrayContaining(['h-full', 'min-h-0', 'flex-col']),
+    )
+    expect(page.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
+  })
+
+  it('shows the older live requests when asked, and only the recent ones again', async () => {
+    const recentCard = card({ title: 'Shipped yesterday', column: 'live', versions: ['v2.0.0'] })
+    const olderCard = card({
+      title: 'Shipped last month',
+      issueNumber: 3,
+      column: 'live',
+      versions: ['v1.0.0'],
+    })
+    const calls = serve(
+      { cards: [recentCard], olderLive: 1 },
+      {
+        'GET /api/requests?older=1': {
+          role: 'requester',
+          cards: [recentCard, olderCard],
+          repositories: ['paulo/app'],
+          olderLive: 1,
+        },
+      },
+    )
+    render(<Page />)
+    expect(await screen.findByText('Shipped yesterday')).toBeDefined()
+    expect(screen.queryByText('Shipped last month')).toBeNull()
+    expect(calls.map((c) => c.url)).toEqual(['/api/requests'])
+
+    fireEvent.click(screen.getByRole('button', { name: en.requests.olderLive(1) }))
+    expect(await screen.findByText('Shipped last month')).toBeDefined()
+    expect(screen.getByText('Shipped yesterday')).toBeDefined()
+    expect(calls.at(-1)!.url).toBe('/api/requests?older=1')
+
+    fireEvent.click(screen.getByRole('button', { name: en.requests.recentLive }))
+    await waitFor(() => expect(screen.queryByText('Shipped last month')).toBeNull())
+    expect(screen.getByText('Shipped yesterday')).toBeDefined()
+    expect(screen.getByRole('button', { name: en.requests.olderLive(1) })).toBeDefined()
+    expect(calls.at(-1)!.url).toBe('/api/requests')
+  })
+
+  it('keeps room for the columns however tall the form is: the title, the notices and the form share a capped part that scrolls (#1237)', async () => {
+    serve({ cards: [card({ title: 'Building' })] })
+    render(<Page />)
+    expect(await screen.findByText('Building')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: en.requests.newRequest }))
+    const form = await screen.findByRole('region', { name: en.requests.form.title })
+    const top = screen.getByRole('heading', { name: en.requests.title }).closest('[data-top]')!
+    expect(top).not.toBeNull()
+    expect(top.contains(form)).toBe(true)
+    expect(top.className.split(' ')).toEqual(
+      expect.arrayContaining(['max-h-[40%]', 'shrink-0', 'overflow-y-auto']),
+    )
+    const columns = screen.getByTestId('request-columns').parentElement!
+    expect(columns.className.split(' ')).toEqual(expect.arrayContaining(['min-h-0', 'flex-1']))
+    expect(columns.parentElement).toBe(top.parentElement)
+  })
+
+  it('offers no older live requests when there are none', async () => {
+    serve({ cards: [card({ column: 'live', versions: ['v1.0.0'] })], olderLive: 0 })
+    render(<Page />)
+    expect(await screen.findByText(en.requests.version('v1.0.0'))).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.olderLive(0) })).toBeNull()
   })
 
   it('names the version of a live request and lets a PM open the journeys of its passed round', async () => {
@@ -171,6 +374,51 @@ describe('the business board', () => {
     )
     await waitFor(() => expect(select.disabled).toBe(false))
     expect(select.value).toBe('1')
+  })
+
+  it('shows a viewer every card, its column, versions and question, and no control that writes (#1238)', async () => {
+    const calls = serve({
+      role: 'viewer',
+      cards: [
+        card({
+          title: 'From Alice',
+          column: 'needs_answer',
+          question: { id: 5, text: 'Which report?' },
+          priority: 2,
+          unpostedAnswer: { questionId: 5 },
+        }),
+        card({
+          taskId: 2,
+          issueNumber: 8,
+          title: 'From Bob',
+          column: 'live',
+          mine: false,
+          versions: ['v2.0.0'],
+          releaseCheck: { roundId: 4, tag: 'v2.0.0', passedAt: new Date().toISOString() },
+        }),
+        card({
+          taskId: null,
+          issueNumber: null,
+          title: 'Unconfirmed',
+          column: 'queued',
+          claim: '00000000-0000-4000-8000-000000000001',
+          opening: 'unconfirmed',
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText('From Alice')).toBeDefined()
+    expect(screen.getByText('From Bob')).toBeDefined()
+    expect(screen.getByText('Which report?')).toBeDefined()
+    expect(screen.getByText(en.requests.version('v2.0.0'))).toBeDefined()
+    expect(screen.getByRole('region', { name: en.requests.columns.needs_answer })).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.newRequest })).toBeNull()
+    expect(screen.queryByLabelText(en.requests.answerLabel)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.postAgain })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.checkAgain })).toBeNull()
+    expect(screen.queryByLabelText(en.requests.priority)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.openJourneys })).toBeNull()
+    expect(calls.every((c) => c.method === 'GET' && c.url === '/api/requests')).toBe(true)
   })
 
   it('shows the confirmed priority again when the change is refused, and reads the board again', async () => {
@@ -386,3 +634,102 @@ describe('the business board', () => {
     )
   })
 })
+
+describe('Live review controls', () => {
+  it('sends an assisted change request from a supported card', async () => {
+    const calls = serve({ cards: [card({ column: 'live', canAskForChanges: true })] })
+    render(<Page />)
+    fireEvent.click(await screen.findByText(en.requests.askChanges))
+    fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
+      target: { value: 'Show totals' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.answer }))
+    expect(agents).toContain('/api/agents/assist-business')
+    fireEvent.click(screen.getByText(en.requests.submitChanges))
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/1/review',
+        body: { kind: 'changes', note: 'Show totals' },
+      }),
+    )
+  })
+  it.each([true, false])(
+    'names the reused follow-up when already displayed is %s',
+    async (shown) => {
+      const review = {
+        kind: 'changes',
+        number: 89,
+        url: 'https://github.com/paulo/app/issues/89',
+      } as const
+      serve(
+        {
+          cards: [
+            card({ column: 'live', canAskForChanges: true, review: shown ? review : undefined }),
+          ],
+        },
+        { 'POST /api/requests/1/review': { ...review, reused: true } },
+      )
+      render(<Page />)
+      fireEvent.click(await screen.findByText(en.requests.askChanges))
+      fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
+        target: { value: 'One more thing' },
+      })
+      fireEvent.click(screen.getByText(en.requests.submitChanges))
+      expect(await screen.findByText(en.requests.alreadyOpen(89))).toBeDefined()
+    },
+  )
+  it('allows acceptance without composing changes for unsupported sources', async () => {
+    const calls = serve({
+      role: 'pm',
+      cards: [card({ column: 'live', mine: false, canAskForChanges: false })],
+    })
+    render(<Page />)
+    fireEvent.click(await screen.findByText(en.requests.acceptLive))
+    expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/1/review',
+        body: { kind: 'accept' },
+      }),
+    )
+  })
+  it('shows the acceptance and follow-up link without controls for viewers', async () => {
+    serve({
+      role: 'viewer',
+      cards: [
+        card({
+          column: 'live',
+          review: { kind: 'accepted', actor: 'Alice', at: new Date().toISOString() },
+        }),
+        card({
+          taskId: 2,
+          issueNumber: 8,
+          column: 'live',
+          canAskForChanges: true,
+          review: { kind: 'changes', number: 9, url: 'https://github.com/paulo/app/issues/9' },
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText(/Accepted by Alice on/)).toBeDefined()
+    expect(screen.getByText(en.requests.followUp(9)).getAttribute('href')).toBe(
+      'https://github.com/paulo/app/issues/9',
+    )
+    expect(screen.queryByText(en.requests.acceptLive)).toBeNull()
+    expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+  })
+})
+
+it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
+  'shows board push controls only to requesters and PMs (%s)',
+  async (role) => {
+    serve({ role })
+    render(<Page />)
+    await screen.findByText(en.requests.noRequests)
+    if (role === 'pm' || role === 'requester')
+      expect(await screen.findByRole('region', { name: en.setup.push.label })).toBeTruthy()
+    else expect(screen.queryByRole('region', { name: en.setup.push.label })).toBeNull()
+  },
+)

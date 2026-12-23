@@ -1199,7 +1199,8 @@ export const metricSignal = pgTable(
  * a repository's release train (`coordinator/release-train.ts`): work ready for a release, the one retry of a
  * refused release on the same head, a red release branch that holds the train, and an integration branch
  * red for too long while it holds tasks (`base_red`). A failure whose reason the coordinator acts on is its own
- * kind: checks still red after the attempts (`checks_red`), a run out of time (`out_of_time`) and an agent that
+ * kind: checks still red after the attempts (`checks_red`), checks failing only on the combined work
+ * (`checks_red_on_merge`), a run out of time (`out_of_time`) and an agent that
  * changed nothing (`no_change`) and a merge of the integration branch with no agent that conflicted
  * (`base_conflict`); any other is a `failure`. A handoff of integrated work after its automatic runs is its own kind
  * too: a pull request that still conflicts with its base (`pull_conflict`), a base that passes the checks blamed on
@@ -1216,6 +1217,7 @@ export const EXCEPTION_KINDS = [
   'environment',
   'failure',
   'checks_red',
+  'checks_red_on_merge',
   'out_of_time',
   'no_change',
   'unknown',
@@ -1443,10 +1445,12 @@ export const improverDecision = pgTable(
   (t) => [index('improver_decision_repository').on(t.repository, t.id)],
 )
 
-/** One browser the owner turned notifications on in. The endpoint is the browser's address at its push service. */
+/** One browser. A null person is the owner. The endpoint is the browser's address at its push service. */
 export const pushSubscription = pgTable('push_subscription', {
   id: serial('id').primaryKey(),
   endpoint: text('endpoint').notNull().unique(),
+  personId: integer('person_id').references(() => panelPerson.id, { onDelete: 'cascade' }),
+  allRequests: boolean('all_requests').notNull().default(false),
   p256dh: text('p256dh').notNull(),
   auth: text('auth').notNull(),
   /** Read from the user agent, so the owner can tell the devices apart. */
@@ -1469,6 +1473,8 @@ export const pushSent = pgTable(
       .notNull()
       .references(() => pushSubscription.id, { onDelete: 'cascade' }),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Non-null until the browser confirms display. Existing deliveries and baselines stay complete. */
+    retryAt: timestamp('retry_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('push_sent_item').on(t.identity, t.itemAt, t.subscriptionId)],
 )
@@ -1647,6 +1653,11 @@ export const scorerVerdict = pgTable(
     cause: text('cause'),
     /** The model that judged, and what the verdict cost. */
     judgeModel: text('judge_model').notNull(),
+    /**
+     * The hash of the instructions the judge had (`instructionsFingerprint`, #1235); null for a verdict recorded
+     * before it was kept. Only a failure of the judge a calibration ran for files an issue.
+     */
+    fingerprint: text('fingerprint'),
     costUsd: real('cost_usd'),
     proposalId: integer('proposal_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1673,6 +1684,70 @@ export const scorerBackfill = pgTable(
     doneAt: timestamp('done_at', { withTimezone: true }),
   },
   (t) => [index('scorer_backfill_pending').on(t.doneAt, t.id)],
+)
+
+/**
+ * A person's label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a
+ * judge is compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when.
+ */
+export const scorerCalibrationLabel = pgTable(
+  'scorer_calibration_label',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id),
+    scorer: text('scorer').notNull(),
+    label: text('label').notNull(),
+    labelledBy: text('labelled_by').notNull(),
+    labelledAt: timestamp('labelled_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('scorer_calibration_label_run_scorer').on(t.runId, t.scorer)],
+)
+
+/**
+ * One calibration run of a scorer (#1235): its judge, on `judge_model` and the instructions whose hash is
+ * `fingerprint`, judges the labelled set as it was when the run was queued. `done_at` is set once every entry has
+ * an answer; a run whose model or instructions are no longer the scorer's is stale.
+ */
+export const scorerCalibration = pgTable(
+  'scorer_calibration',
+  {
+    id: serial('id').primaryKey(),
+    scorer: text('scorer').notNull(),
+    judgeModel: text('judge_model').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    /** `owner` when the owner asked for it, `stale` when a change of the judge queued it. */
+    requestedBy: text('requested_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+  },
+  (t) => [index('scorer_calibration_scorer').on(t.scorer, t.id)],
+)
+
+/**
+ * One entry of a calibration run: the person's label copied when the run was queued, and the judge's answer once
+ * asked (`outcome` null until then). `error` is an answer that did not read or a pass with no steps left.
+ */
+export const scorerCalibrationResult = pgTable(
+  'scorer_calibration_result',
+  {
+    id: serial('id').primaryKey(),
+    calibrationId: integer('calibration_id')
+      .notNull()
+      .references(() => scorerCalibration.id, { onDelete: 'cascade' }),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id),
+    role: text('role').notNull(),
+    humanLabel: text('human_label').notNull(),
+    outcome: text('outcome', { enum: ['judged', 'error'] }),
+    judgeLabel: text('judge_label'),
+    reason: text('reason'),
+    costUsd: real('cost_usd'),
+    judgedAt: timestamp('judged_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('scorer_calibration_result_entry').on(t.calibrationId, t.runId)],
 )
 
 export const PROPOSAL_OUTCOMES = ['proposed', 'skipped', 'error'] as const
@@ -1702,7 +1777,7 @@ export const improvementProposal = pgTable(
 )
 
 /** The roles a person in the panel may hold (#1192). The owner is not one: it comes only from the environment. */
-export const PERSON_ROLES = ['requester', 'pm'] as const
+export const PERSON_ROLES = ['requester', 'pm', 'viewer'] as const
 export const PERSON_PROVIDERS = ['github', 'google'] as const
 
 /**
@@ -1848,5 +1923,32 @@ export const selfDeployAttempt = pgTable(
     uniqueIndex('self_deploy_attempt_one_deploying')
       .on(t.outcome)
       .where(sql`${t.outcome} = 'deploying'`),
+  ],
+)
+
+/** Live reviews in submission order. A note without a request is a durable, unconfirmed GitHub write. */
+export const businessReview = pgTable(
+  'business_review',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id, { onDelete: 'cascade' }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** Null for acceptance. Retries always use the original submission. */
+    note: text('note'),
+    title: text('title'),
+    submissionId: text('submission_id'),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    /** Null after a decision. Preparing precedes the first POST. Retrying prepares
+     * another attempt after a lost answer. Only posting authorizes a GitHub write. */
+    writePhase: text('write_phase', { enum: ['preparing', 'retrying', 'posting', 'unconfirmed'] }),
+    requestId: integer('request_id').references(() => businessRequest.id),
+  },
+  (t) => [
+    index('business_review_task').on(t.taskId, t.id),
+    uniqueIndex('business_review_submission').on(t.submissionId),
+    uniqueIndex('business_review_request').on(t.requestId),
   ],
 )

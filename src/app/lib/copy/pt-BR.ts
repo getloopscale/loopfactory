@@ -1,4 +1,4 @@
-import { SANDBOX_TEMPLATE_MISSING } from '../../../shared/panel'
+import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
 import { settingsOff, type DoctorTriedSentences } from '../../../shared/doctor-say'
 
 import type { Copy } from './en'
@@ -100,6 +100,8 @@ export const ptBR: Copy = {
       live: 'No ar',
     },
     empty: 'Nada aqui.',
+    olderLive: (n: number) => `Mostrar anteriores (${n})`,
+    recentLive: 'Mostrar só os últimos 14 dias',
     noRequests: 'Nenhum pedido ainda. Crie um em Novo pedido.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h nesta coluna` : `${hours}h nesta coluna`,
@@ -107,6 +109,14 @@ export const ptBR: Copy = {
     queuePlace: (n: number) => `Número ${n} na fila`,
     withEngineering: 'Uma pessoa da engenharia está olhando.',
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
+    acceptLive: 'Aceitar',
+    acceptedLive: (actor: string, when: string) => `Aceito por ${actor} em ${when}`,
+    askChanges: 'Pedir alterações',
+    changeNote: 'O que falta?',
+    submitChanges: 'Enviar pedido',
+    alreadyOpen: (n: number) =>
+      `O pedido de alteração #${n} já está aberto. Sua nova mensagem não foi publicada.`,
+    followUp: (n: number) => `Pedido de alteração #${n}`,
     version: (v: string) => `Entregue na versão ${v}`,
     beingOpened: 'sendo aberto',
     unconfirmed: 'ainda não confirmado pelo GitHub',
@@ -124,6 +134,24 @@ export const ptBR: Copy = {
     answered: 'Resposta enviada. O trabalho continua.',
     priority: 'Prioridade',
     noPriority: 'Nenhuma',
+    metrics: {
+      title: 'Como os pedidos estão indo',
+      period: 'Período',
+      lastDays: (days: number) => `Últimos ${days} dias`,
+      noData: 'Sem dados',
+      requestToLive: 'Do pedido ao ar (mediana)',
+      p90: (time: string) => `90% em até ${time}`,
+      counts: (live: number, open: number) => `${live} no ar, ${open} ainda abertos`,
+      waiting: 'Esperando por você (mediana)',
+      ofTheTime: (share: string) => `${share} do tempo até o ar`,
+      withoutPerson: 'No ar sem uma pessoa',
+      accepted: 'Aceitos',
+      changes: 'Alterações pedidas',
+      unreviewed: 'Sem avaliação após 7 dias',
+      sentBack: 'Devolvidos',
+      cost: 'Custo por pedido',
+      incomplete: 'Parte do trabalho não informou custo',
+    },
     form: {
       title: 'Novo pedido',
       repository: 'Produto',
@@ -1017,7 +1045,7 @@ export const ptBR: Copy = {
         repair: () => '',
       },
       ok_provider_checks: {
-        cause: (v) => `Os checks passaram em todos os provedores de sandbox: ${v.providers}.`,
+        cause: (v) => `Os checks passaram em ${v.providers}.`,
         repair: () => '',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
@@ -1367,7 +1395,7 @@ export const ptBR: Copy = {
     people: {
       title: 'Pessoas',
       about:
-        'Pessoas que você deixa entrar no painel além de você. Quem solicita cria pedidos e acompanha os seus; o gerente de produto vê todos os pedidos, define a prioridade e aceita o trabalho. Você continua o único dono.',
+        'Pessoas que você deixa entrar no painel além de você. Quem solicita cria pedidos e acompanha os seus; o gerente de produto vê todos os pedidos, define a prioridade e aceita o trabalho; quem observa acompanha todos os pedidos e não muda nada. Você continua o único dono.',
       provider: 'Conta',
       github: 'GitHub',
       google: 'Google',
@@ -1376,7 +1404,7 @@ export const ptBR: Copy = {
       placeholderGithub: 'octocat',
       placeholderGoogle: 'nome@exemplo.com',
       role: 'Papel',
-      roles: { requester: 'Solicitante', pm: 'Gerente de produto' },
+      roles: { requester: 'Solicitante', pm: 'Gerente de produto', viewer: 'Observador' },
       add: 'Adicionar',
       remove: 'Remover',
       none: 'Ninguém ainda. Só você pode entrar.',
@@ -1386,6 +1414,8 @@ export const ptBR: Copy = {
         'Uma pessoa para deixar entrar no painel: um login do GitHub (o painel guarda o id numérico) ou um e-mail do Google.',
     },
     push: {
+      retry: 'Consultar notificações novamente',
+      allRequests: 'Receber notificações de todos os pedidos',
       label: 'Notificações neste dispositivo',
       off: 'desligadas',
       on: 'ligadas',
@@ -1670,6 +1700,9 @@ export const ptBR: Copy = {
     askFactory: 'Pergunte à fábrica',
     metaDescription: 'Converse com a fábrica.',
     failedTitle: 'Não consegui responder',
+    noAnswer:
+      'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
     blurbs: {
@@ -2240,6 +2273,7 @@ export const ptBR: Copy = {
       environment: 'Problema de ambiente',
       failure: 'Falha',
       checks_red: 'Checks ainda falhando',
+      checks_red_on_merge: 'Checks falharam após o merge',
       out_of_time: 'Sem tempo',
       no_change: 'Nenhuma mudança feita',
       unknown: 'Desconhecida',
@@ -2526,6 +2560,7 @@ export const ptBR: Copy = {
       proposals: 'Propostas',
       rules: 'Como julga',
       settings: 'Ajustes',
+      calibration: 'Calibração',
       create: 'Novo avaliador',
     },
     filters: {
@@ -2622,7 +2657,58 @@ export const ptBR: Copy = {
           'Marque exatamente um rótulo como o de quando o juiz não consegue dizer.',
       } as Record<string, (passing: number) => string>,
     },
+    calibration: {
+      title: 'Calibração',
+      about:
+        'As falhas de um juiz só abrem uma issue depois que os vereditos dele concordam com os seus. Rotule passagens com os rótulos do próprio avaliador, sobretudo as que deram errado, e rode a calibração: o juiz lê as mesmas passagens e as respostas dele são comparadas com os seus rótulos.',
+      scorer: 'Avaliador',
+      status: 'Situação',
+      labelled: 'Rotuladas',
+      exact: 'Mesmo rótulo',
+      passFail: 'Mesma aprovação',
+      falsePass: 'Falsas aprovações',
+      lastRun: 'Última rodada',
+      statuses: {
+        never: 'Nunca calibrado',
+        stale: 'Não calibrado: o juiz mudou desde então',
+        insufficient: 'Não calibrado: dados insuficientes',
+        above_threshold: 'Não calibrado: falsas aprovações demais',
+        calibrated: 'Calibrado',
+      } as Record<string, string>,
+      rate: (part: number, whole: number, rate: string) => `${rate} (${part} de ${whole})`,
+      none: '–',
+      run: 'Rodar calibração',
+      running: 'Rodando',
+      queued: 'Na fila. O cron julga algumas passagens a cada dez minutos.',
+      runOf: (name: string) => `Rodar a calibração de ${name}`,
+      threshold: (max: string) =>
+        `Um juiz que aprova mais de ${max} das passagens que você reprovou não está calibrado.`,
+      candidatesTitle: 'Passagens para rotular',
+      candidatesAbout:
+        'Passagens concluídas dos últimos 30 dias e todas as que você rotulou. As que deram errado vêm primeiro.',
+      noCandidates: 'Nenhuma passagem para rotular ainda.',
+      signals: {
+        sent_back: 'devolvida',
+        error: 'terminou com erro',
+        review_rounds: 'muitas rodadas de revisão',
+        out_of_time: 'ficou sem tempo',
+      } satisfies Record<CalibrationSignal, string>,
+      passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
+        `${o.role} · ${o.repository}#${o.issue} · tentativa ${o.attempt}`,
+      labelOf: (scorer: string, run: number) => `Seu rótulo da passagem ${run} para ${scorer}`,
+      unlabelled: 'Sem rótulo',
+      labelledBy: (by: string, when: string) => `rotulada por ${by} ${when}`,
+      showEvidence: 'Mostrar o que o juiz lê',
+      hideEvidence: 'Ocultar',
+      loadingEvidence: 'Lendo',
+      issueNote: 'O juiz de aderência à tarefa também lê a issue da tarefa.',
+      openIssue: 'Abrir a issue',
+    },
     settings: {
+      falsePassTitle: 'Limite da calibração',
+      falsePassAbout:
+        'A maior parte das passagens que você reprovou que um juiz pode aprovar e ainda abrir issues em automático.',
+      falsePassLabel: 'Máximo de falsas aprovações, por cento',
       modeTitle: 'Modo',
       scorersTitle: 'Avaliadores',
       scorersAbout:
@@ -2726,6 +2812,8 @@ export const ptBR: Copy = {
     keyRefused: 'A chave de um assistente é recusada',
     keyRefusedDetail: (provider: string) =>
       `${provider} recusa a chave dos assistentes que rodam nele, então eles falham até ela ser trocada.`,
+    queueIdle: 'Nenhum worker pega as execuções na fila',
+    queueIdleAction: 'Confira se os workers estão rodando. Saúde tem os detalhes.',
   },
   code: {
     heading: 'Modo Código',

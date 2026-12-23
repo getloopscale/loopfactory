@@ -63,6 +63,7 @@ function renderAt(path: string, work: ReactElement = <p>the board</p>) {
         <Route element={<RootLayout />}>
           <Route path="/" element={<p>the chat</p>} />
           <Route path="/engineering" element={work} />
+          <Route path="/requests" element={work} />
           <Route path="/tasks/:id" element={<p>a task</p>} />
           <Route path="/chat/:chatId" element={<p>a chat</p>} />
           <Route path="/login" element={<p>the login</p>} />
@@ -265,6 +266,17 @@ describe('the layout', () => {
     await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
     expect(screen.getByText(t.layout.personRole(t.setup.people.roles.pm))).toBeDefined()
     await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
+    // The person's shell is as tall as the window and never scrolls: the board takes what the title leaves, however
+    // short the window, and its columns scroll (#1237).
+    const shell = screen.getByTestId('person-shell')
+    expect(shell.className).toContain('h-screen')
+    expect(shell.className).toContain('overflow-hidden')
+    const board = shell.querySelector('[data-layout="board"]')!
+    expect(board.parentElement!.parentElement).toBe(shell)
+    expect(board.parentElement!.className.split(' ')).toEqual(
+      expect.arrayContaining(['min-h-0', 'flex-1']),
+    )
+    expect(board.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
     expect(screen.queryByText('the login')).toBeNull()
     expect(screen.queryByText('the chat')).toBeNull()
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
@@ -272,6 +284,29 @@ describe('the layout', () => {
 
     fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
+  })
+
+  it("gives the owner's business board the height the frame leaves, so only its columns scroll (#1237)", async () => {
+    serve(signedIn)
+    renderAt('/requests', <div data-testid="requests-board">the requests</div>)
+    const board = await screen.findByTestId('requests-board')
+    const frame = board.parentElement!
+    expect(frame.className.split(' ')).toEqual(expect.arrayContaining(['h-full', 'flex-col']))
+    expect(frame.parentElement!.tagName).toBe('MAIN')
+    expect(frame.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
+  })
+
+  it('shows a viewer the business board with their role, and nothing of the owner (#1238)', async () => {
+    const calls = serve({
+      'GET /api/panel/me': { owner: false, role: 'viewer' },
+      'GET /api/requests': { role: 'viewer', cards: [], repositories: [] },
+    })
+    renderAt('/')
+    await waitFor(() => expect(screen.getByText(t.layout.personTitle)).toBeDefined())
+    expect(screen.getByText(t.layout.personRole(t.setup.people.roles.viewer))).toBeDefined()
+    await waitFor(() => expect(screen.getByText(t.requests.noRequests)).toBeDefined())
+    expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
+    expect([...new Set(calls.map((c) => c.url))]).toEqual(['/api/panel/me', '/api/requests'])
   })
 
   it('takes a signed-in person off the login page', async () => {

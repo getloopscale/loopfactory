@@ -9,7 +9,7 @@ import type {
 
 import { del, get, post, put } from './api'
 import { en, type Copy } from './copy/en'
-import { repoChanges } from './guides'
+import { ACTING, repoChanges, toolNameOf } from './guides'
 
 /** The agents the owner can talk to, as the picker names them. */
 export const MODELS: { id: ChatModel; name: string }[] = [
@@ -36,6 +36,38 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
   return message.parts
     .map((part) => (part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
     .join('')
+}
+
+/** Only the latest request counts. Looking something up alone is not an answer. */
+export function hasReply(messages: ChatMessageView[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'user') break
+    if (message.role !== 'assistant') continue
+    if (textOf(message).trim()) return true
+    if (
+      message.parts.some(
+        (part) =>
+          ACTING.has(toolNameOf(part) ?? '') &&
+          (part.state === 'output-available' || part.state === 'output-denied'),
+      )
+    )
+      return true
+  }
+  return false
+}
+
+/** Extract only the GitHub link from startJobTool's confirmation, never arbitrary tool output. */
+export function openedIssue(part: Record<string, unknown>): string | undefined {
+  if (
+    toolNameOf(part) !== 'start_job' ||
+    part.state !== 'output-available' ||
+    typeof part.output !== 'string'
+  )
+    return undefined
+  return /^Opened (https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/[1-9]\d*) and started the factory on it\.$/.exec(
+    part.output,
+  )?.[1]
 }
 
 /**
@@ -79,11 +111,27 @@ export function groupChats(chats: ChatSummary[], filter = '', untitled = en.menu
   return { pinned: shown.filter((c) => c.pinned), recent: shown.filter((c) => !c.pinned) }
 }
 
+// A reopened page must wait for the previous page's full transcript write before reading it.
+const pendingSaves = new Map<string, Promise<ChatSummary>>()
+
 export const chatApi = {
   create: (model: ChatModel) => post<ChatSummary>('/api/panel/chats', { model }),
-  load: (id: string) => get<ChatDetail>(`/api/panel/chats/${id}`),
-  save: (id: string, messages: ChatMessageView[]) =>
-    put<ChatSummary>(`/api/panel/chats/${id}/messages`, { messages }),
+  load: async (id: string) => {
+    // The writer reports any error. In either case, read the last committed transcript.
+    const pending = pendingSaves.get(id)
+    if (pending) await Promise.allSettled([pending])
+    return get<ChatDetail>(`/api/panel/chats/${id}`)
+  },
+  save: async (id: string, messages: ChatMessageView[]) => {
+    if (handed?.id === id) handed = undefined
+    const write = put<ChatSummary>(`/api/panel/chats/${id}/messages`, { messages })
+    pendingSaves.set(id, write)
+    try {
+      return await write
+    } finally {
+      if (pendingSaves.get(id) === write) pendingSaves.delete(id)
+    }
+  },
   patch: (id: string, patch: { title?: string; pinned?: boolean; model?: ChatModel }) =>
     put<ChatSummary>(`/api/panel/chats/${id}`, patch),
   remove: (id: string) => del<{ removed: boolean }>(`/api/panel/chats/${id}`),

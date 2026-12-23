@@ -68,6 +68,11 @@ describe('PushNotifications in a browser that receives them', () => {
   function browser(permission: NotificationPermission, asked: NotificationPermission = 'granted') {
     vi.stubGlobal('Notification', { permission, requestPermission: vi.fn(async () => asked) })
     vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: async (_: string, run: () => Promise<void>) => run() },
+    })
+    vi.stubGlobal('caches', { open: vi.fn() })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
       value: {
@@ -87,6 +92,13 @@ describe('PushNotifications in a browser that receives them', () => {
       'fetch',
       vi.fn(async (path: string, init?: RequestInit) => {
         if (init?.method === 'POST') {
+          if (path === '/api/requests' && JSON.parse(String(init.body)).push === 'status')
+            return answer({
+              configured: true,
+              publicKey: 'AQID',
+              subscribed: !!current,
+              allRequests: false,
+            })
           posted.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
           return answer(path.endsWith('/test') ? { sent: 1 } : {})
         }
@@ -98,6 +110,29 @@ describe('PushNotifications in a browser that receives them', () => {
   })
   afterEach(() => {
     Reflect.deleteProperty(navigator, 'serviceWorker')
+    Reflect.deleteProperty(navigator, 'locks')
+  })
+
+  it.each([undefined, 'requester', 'pm'] as const)(
+    'does not offer push to %s without Web Locks',
+    async (role) => {
+      browser('granted')
+      Reflect.deleteProperty(navigator, 'locks')
+      render(<PushNotifications role={role} />)
+      await screen.findByText(en.setup.push.label)
+      expect(screen.queryByText(en.setup.push.turnOn)).toBeNull()
+      expect(screen.getByText(en.setup.push.unsupported)).toBeTruthy()
+      expect(subscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not offer push without receipt storage', async () => {
+    browser('granted')
+    vi.stubGlobal('caches', undefined)
+    render(<PushNotifications role="requester" />)
+    await screen.findByText(en.setup.push.label)
+    expect(screen.queryByText(en.setup.push.turnOn)).toBeNull()
+    expect(screen.getByText(en.setup.push.unsupported)).toBeTruthy()
   })
 
   it('subscribes this device with the public key and sends the subscription to the server', async () => {
@@ -163,6 +198,90 @@ describe('PushNotifications in a browser that receives them', () => {
     )
     render(<PushNotifications />)
     expect((await screen.findByRole('status')).textContent).not.toBe('')
-    expect(screen.getByRole('button', { name: en.setup.push.turnOn })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.setup.push.retry })).toBeTruthy()
+  })
+
+  it.each(['requester', 'pm'] as const)(
+    'lets a %s opt in on an endpoint registered to another account',
+    async (role) => {
+      browser('granted')
+      current = subscription
+      const calls: unknown[] = []
+      let subscribed = false
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string, init: RequestInit) => {
+          expect(path).toBe('/api/requests')
+          const body = JSON.parse(String(init.body))
+          if (body.push === 'status')
+            return answer({
+              configured: true,
+              publicKey: 'AQID',
+              subscribed,
+              allRequests: role === 'pm' && subscribed,
+            })
+          calls.push(body)
+          subscribed = body.push === 'subscribe'
+          return answer({ ok: true })
+        }),
+      )
+      render(<PushNotifications role={role} />)
+      const on = await screen.findByRole('button', { name: en.setup.push.turnOn })
+      if (role === 'pm') fireEvent.click(screen.getByLabelText(en.setup.push.allRequests))
+      else expect(screen.queryByRole('checkbox')).toBeNull()
+      fireEvent.click(on)
+      fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOff }))
+      await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalledOnce())
+      expect(calls).toEqual([
+        { push: 'subscribe', device: subscription.toJSON(), allRequests: role === 'pm' },
+        { push: 'unsubscribe', device: subscription.toJSON() },
+      ])
+    },
+  )
+
+  it.each([undefined, 'requester'] as const)(
+    'preserves the device on a transient status failure for %s',
+    async (role) => {
+      browser('granted')
+      current = subscription
+      let down = true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path !== '/api/requests')
+            return answer({ configured: true, publicKey: 'AQID', devices: [] })
+          if (down) return new Response(null, { status: 503 })
+          return answer({
+            configured: true,
+            publicKey: 'AQID',
+            subscribed: true,
+            allRequests: false,
+          })
+        }),
+      )
+      render(<PushNotifications role={role} />)
+      const retry = await screen.findByRole('button', { name: 'Retry notification status' })
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(screen.queryByText(en.setup.push.turnOn)).toBeNull()
+      down = false
+      fireEvent.click(retry)
+      await screen.findByRole('button', { name: en.setup.push.turnOff })
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+      expect(subscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not unsubscribe a browser after another account took the device', async () => {
+    browser('granted')
+    current = subscription
+    render(<PushNotifications />)
+    const off = await screen.findByRole('button', { name: en.setup.push.turnOff })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 409 })),
+    )
+    fireEvent.click(off)
+    await screen.findByRole('status')
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
   })
 })

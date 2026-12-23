@@ -163,3 +163,24 @@ describe('JudgeModel', () => {
     },
   )
 })
+
+describe('the false-pass threshold (#1235)', () => {
+  it('is 20% when nobody saved one, and what was saved otherwise', () => {
+    expect(resolve({}, {}).falsePassMax).toBe(0.2)
+    expect(resolve(parseSaved('{"falsePassMax":0.05}'), {}).falsePassMax).toBe(0.05)
+  })
+
+  it('keeps the threshold through a change of something else, and changes it alone', () => {
+    const saved = withChange({}, { falsePassMax: 0.1 })
+    expect(saved.falsePassMax).toBe(0.1)
+    expect(withChange(saved, { mode: 'auto' }).falsePassMax).toBe(0.1)
+    expect(withChange(saved, { falsePassMax: 0.3 }).falsePassMax).toBe(0.3)
+  })
+
+  it('takes only a share from 0 to 1, and reads a stored one out of range as nothing saved', () => {
+    expect(SettingsChange.safeParse({ falsePassMax: 0.5 }).success).toBe(true)
+    expect(SettingsChange.safeParse({ falsePassMax: 1.5 }).success).toBe(false)
+    expect(SettingsChange.safeParse({ falsePassMax: -0.1 }).success).toBe(false)
+    expect(parseSaved('{"falsePassMax":7}').falsePassMax).toBeUndefined()
+  })
+})

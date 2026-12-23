@@ -6,7 +6,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl, type Database } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  agentRun,
   businessRequest,
+  businessReview,
   ingress,
   question,
   releaseCheckJourney,
@@ -17,6 +19,7 @@ import {
   stageEvent,
   task,
 } from '../db/schema'
+import { plain } from '../factory/public-text'
 import { jobBackend } from '../factory/job-backend'
 import { inTransaction } from '../factory/resume-queue'
 import type { Issue } from '../github/issues'
@@ -34,11 +37,13 @@ import {
   settleRequest,
   type BusinessDeps,
 } from './business-board'
+import { reviewLive } from './business-review'
 
 const OWNER = { id: 'owner', role: 'owner', actor: 'owner:token' }
 const PM = { id: 'person:7', role: 'pm', person: 7, actor: 'person:7' }
 const ALICE = { id: 'person:1', role: 'requester', person: 1, actor: 'person:1' }
 const BOB = { id: 'person:2', role: 'requester', person: 2, actor: 'person:2' }
+const VIEWER = { id: 'person:9', role: 'viewer', person: 9, actor: 'person:9' }
 /** The GitHub user id of the factory's App in these tests; 7 is somebody else's bot. */
 const APP = 42
 const OTHER_BOT = 7
@@ -160,6 +165,10 @@ function github(start: string[] = []) {
             (since === undefined || c.createdAt >= since),
         ),
     },
+    readIssue: async (_repo, n) => ({
+      state: 'open',
+      ...world.issues.find((i) => i.number === n)!,
+    }),
     readLabels: async () => [...world.labels],
     listIssuesSince: async (repo) =>
       world.issues
@@ -174,7 +183,7 @@ function github(start: string[] = []) {
 }
 
 /** The `issues` delivery of an issue, then the task it made, with its stages in order. */
-type Event = { stage: string; detail?: Record<string, unknown> }
+type Event = { stage: string; detail?: Record<string, unknown>; at?: Date }
 async function aTask(issueNumber: number, events: (string | Event)[]) {
   const db = getDb()
   const [i] = await db
@@ -203,7 +212,7 @@ async function aTask(issueNumber: number, events: (string | Event)[]) {
   for (const e of list)
     await db
       .insert(stageEvent)
-      .values({ taskId: t.id, stage: e.stage as never, detail: e.detail ?? null })
+      .values({ taskId: t.id, stage: e.stage as never, detail: e.detail ?? null, at: e.at })
   return t.id
 }
 
@@ -430,6 +439,140 @@ describe('who sees what', () => {
     expect((await cardsOf(BOB)).map((c) => c.issueNumber)).toEqual([101])
     expect(await cardsOf(PM)).toHaveLength(3)
     expect(await cardsOf(OWNER)).toHaveLength(3)
+  })
+
+  it('measures only the requests a viewer sees, and gives cost to a PM and the owner only', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    const live = [
+      'intake',
+      'build',
+      { stage: 'done', detail: { mergedSha: 'abc' } },
+      { stage: 'released', detail: { tag: 'v1.0.0' } },
+    ]
+    const alice = await aTask(100, live)
+    await aTask(101, ['intake', 'handoff', ...live.slice(1)])
+    await aTask(7, ['intake', 'build'])
+    await getDb()
+      .insert(agentRun)
+      .values([
+        {
+          taskId: alice,
+          role: 'builder',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 2,
+        },
+        {
+          taskId: alice,
+          role: 'reviewer',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 1,
+        },
+      ])
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000, 90)).metrics
+
+    const mine = await metricsOf(ALICE)
+    expect(mine).toMatchObject({ periodDays: 90, live: 1, open: 0, liveWithoutPerson: 1 })
+    expect(mine.requestToLive).not.toBeNull()
+    expect('costPerRequest' in mine).toBe(false)
+
+    const all = await metricsOf(PM)
+    expect(all).toMatchObject({ live: 2, open: 1, liveWithoutPerson: 0.5, sentBack: 0 })
+    // Bob's request reported no cost: the mean is Alice's, marked incomplete.
+    expect(all.costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
+    expect((await metricsOf(OWNER)).costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
+  })
+
+  it('counts a request as open before its delivery and once after it, never twice', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000)).metrics
+    // Its issue is open, its delivery has not come: queued on the board, and open in the measures.
+    expect((await cardsOf(ALICE)).map((c) => c.taskId)).toEqual([null])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1, requestToLive: null })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+    expect(await metricsOf(BOB)).toMatchObject({ open: 0 })
+    // The delivery came: the same request, now with its task.
+    await aTask(100, ['intake'])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1 })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+  })
+
+  it('measures an ingested request from its first intake, never from its submission on the board', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, ALICE, { ...request(), title: 'Second' })
+    // Both were submitted 40 days ago (a failed attempt kept the claim), and only now reached the factory.
+    await getDb()
+      .update(businessRequest)
+      .set({ createdAt: new Date(Date.now() - 40 * 86_400_000) })
+    await aTask(100, ['intake', 'build'])
+    await aTask(101, ['intake', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }])
+    const metrics = (await businessBoard(getDb(), ALICE as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 1, open: 1 })
+    expect(metrics.requestToLive!.medianMs).toBeLessThan(60_000)
+  })
+
+  it('counts as sent back a request a person asked changes of, never one whose send-back was withdrawn', async () => {
+    const released = { stage: 'released', detail: { tag: 'v1.0.0' } }
+    const asked = { stage: 'intake', detail: { decision: 'request_changes', note: 'red' } }
+    const withdrawn = { ...asked, detail: { ...asked.detail, withdrawn: true } }
+    await aTask(100, ['intake', 'handoff', asked, 'build', released])
+    await aTask(101, [
+      'intake',
+      'handoff',
+      withdrawn,
+      { stage: 'handoff', detail: { withdrawnDecisionId: 1 } },
+      released,
+    ])
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 2, sentBack: 0.5, liveWithoutPerson: 0 })
+  })
+
+  it('does not count the coordinator answering a question as a person stepping in', async () => {
+    const live = ['intake', 'waiting', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }]
+    const byBot = await aTask(100, live)
+    const byPerson = await aTask(101, live)
+    const answered = (taskId: number, answeredBy: string) => ({
+      taskId,
+      body: 'Which report?',
+      commentId: '1',
+      costUsd: 0,
+      answer: 'The monthly one',
+      answeredBy,
+      answeredAt: new Date(),
+    })
+    await getDb()
+      .insert(question)
+      .values([answered(byBot, 'aifactory[bot]'), answered(byPerson, 'aifactory[bot], paulo')])
+    // The release comes after both answers.
+    await getDb()
+      .update(stageEvent)
+      .set({ at: new Date(Date.now() + 2000) })
+      .where(eq(stageEvent.stage, 'released'))
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 5000)).metrics
+    expect(metrics).toMatchObject({ live: 2, liveWithoutPerson: 0.5 })
+  })
+
+  it('shows a viewer the cards of every requester, none of them theirs (#1238)', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    await aTask(100, ['intake'])
+    await aTask(101, ['intake'])
+    const board = await businessBoard(getDb(), VIEWER)
+    expect(board.role).toBe('viewer')
+    expect(board.cards.map((c) => c.issueNumber).sort()).toEqual([100, 101])
+    expect(board.cards.every((c) => !c.mine)).toBe(true)
   })
 })
 
@@ -780,6 +923,49 @@ describe('a request that is live', () => {
     })
   })
 
+  it('holds only what went live in the last 14 days, newest first, and the older ones when asked (#1237)', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    const shippedAgo = (days: number) => ({
+      stage: 'released',
+      detail: { tag: `v1.${days}.0` },
+      at: new Date(now - days * DAY),
+    })
+    await aTask(10, ['intake', merged, shippedAgo(40)])
+    await aTask(11, ['intake', merged, shippedAgo(3)])
+    await aTask(12, ['intake', merged, shippedAgo(1)])
+    await aTask(13, ['intake', merged, shippedAgo(14)])
+    await aTask(14, ['intake', 'build'])
+    const live = (view: { cards: { column: string; issueNumber: number | null }[] }) =>
+      view.cards.filter((c) => c.column === 'live').map((c) => c.issueNumber)
+
+    const recent = await businessBoard(getDb(), PM as never, now)
+    expect(live(recent)).toEqual([12, 11, 13])
+    expect(recent.olderLive).toBe(1)
+    expect(recent.cards.some((c) => c.issueNumber === 14)).toBe(true)
+
+    const all = await businessBoard(getDb(), PM as never, now, undefined, { olderLive: true })
+    expect(live(all)).toEqual([12, 11, 13, 10])
+    expect(all.olderLive).toBe(1)
+  })
+
+  it('shows a requester only their own older live requests', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    const old = { stage: 'released', detail: { tag: 'v1.0.0' }, at: new Date(now - 40 * DAY) }
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    await aTask(100, ['intake', merged, old])
+    await aTask(101, ['intake', merged, old])
+    const view = await businessBoard(getDb(), ALICE as never, now, undefined, { olderLive: true })
+    expect(view.cards.map((c) => c.issueNumber)).toEqual([100])
+    expect(view.olderLive).toBe(1)
+    expect((await businessBoard(getDb(), ALICE as never, now)).cards).toEqual([])
+  })
+
   it('gives a PM the journeys of a passed round, without its evidence', async () => {
     const [round] = await getDb()
       .insert(releaseCheckRound)
@@ -799,4 +985,489 @@ describe('a request that is live', () => {
     expect(JSON.stringify(view)).not.toContain('evidence')
     expect(JSON.stringify(view)).not.toContain('shot')
   })
+})
+
+describe('reviewing a live request', () => {
+  const accept = { kind: 'accept' } as const
+  const changes = { kind: 'changes', note: 'Fix @team <img> and #123' } as const
+  async function live() {
+    const { world, deps } = github()
+    const original = await createRequest(deps, ALICE, request())
+    const id = await aTask(original.number, [{ stage: 'released', detail: { tag: 'v1.2.0' } }])
+    return { world, deps, id }
+  }
+  it('checks the creator and shipment, and records the first acceptance only', async () => {
+    const { deps, id, world } = await live()
+    const notLive = [await aTask(23, ['intake']), await aTask(24, ['released'])]
+    for (const decision of [accept, changes]) {
+      for (const actor of [BOB, VIEWER, undefined])
+        await expect(reviewLive(deps, actor, id, decision)).rejects.toThrow()
+      for (const other of notLive)
+        await expect(reviewLive(deps, PM, other, decision)).rejects.toThrow(/live/)
+    }
+    world.now = new Date()
+    const result = await reviewLive(deps, ALICE, id, accept)
+    expect(result).toEqual({ kind: 'accepted', actor: ALICE.actor, at: world.now.toISOString() })
+    expect(await reviewLive(deps, PM, id, accept)).toEqual(result)
+    expect((await cardsOf(ALICE))[0].review).toEqual(result)
+    expect((await businessBoard(getDb(), ALICE)).metrics.reviews.accepted).toBe(1)
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/accepted/)
+    expect(world.issues).toHaveLength(1)
+  })
+  it('hides and refuses changes for Linear even without a display identifier', async () => {
+    const { deps, id } = await live()
+    await getDb().update(task).set({ source: 'linear', issueNumber: -1 }).where(eq(task.id, id))
+    expect((await cardsOf(PM)).find((c) => c.taskId === id)?.canAskForChanges).toBe(false)
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/GitHub/)
+    expect(await reviewLive(deps, PM, id, accept)).toMatchObject({ kind: 'accepted' })
+  })
+  it('queues one plain follow-up for the requester when a PM asks, and reuses it until closed', async () => {
+    const { deps, id, world } = await live()
+    const result = await reviewLive(deps, PM, id, changes)
+    expect(result).toMatchObject({ reused: false })
+    expect(await reviewLive(deps, ALICE, id, changes)).toEqual({ ...result, reused: true })
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1]).toMatchObject({
+      repo: 'Paulo/App',
+      title: 'Changes to #100 (v1.2.0)',
+      labels: ['factory'],
+    })
+    expect(world.issues[1].body.split('\n\n')[0]).toBe(plain(changes.note))
+    const view = await businessBoard(getDb(), ALICE)
+    expect(view.cards.find((c) => c.taskId === id)?.review).toMatchObject({
+      kind: 'changes',
+      number: 101,
+      url: 'https://github.com/Paulo/App/issues/101',
+    })
+    expect(view.cards.find((c) => c.issueNumber === 101)).toMatchObject({
+      column: 'queued',
+      mine: true,
+    })
+    expect(view.metrics.reviews.changes).toBe(1)
+    expect(await cardsOf(BOB)).toHaveLength(0)
+    await aTask(101, ['intake'])
+    expect((await cardsOf(ALICE)).filter((c) => c.issueNumber === 101)).toHaveLength(1)
+    world.issues[1].state = 'closed'
+    expect(await reviewLive(deps, PM, id, changes)).toMatchObject({ number: 102, reused: false })
+  })
+  it.each(['ok', 'drop'] as const)(
+    'preserves the end of a full-length expanding note after %s',
+    async (first) => {
+      const { deps, id, world } = await live()
+      const correction = ' @team <fix> include tax in the total'
+      const note = '&'.repeat(2000 - correction.length) + correction
+      world.create = first
+      const write = reviewLive(deps, PM, id, { kind: 'changes', note })
+      if (first === 'drop') {
+        await expect(write).rejects.toThrow(/fetch/)
+        later(world)
+        world.create = 'ok'
+        await reviewLive(deps, ALICE, id, changes)
+      } else await write
+      expect(world.issues[1].body.split('\n\n')[0]).toBe(
+        '&amp;'.repeat(2000 - correction.length) + plain(correction),
+      )
+      expect((await getDb().select().from(businessReview))[0].note).toBe(note)
+      expect(plain(note)).toHaveLength(2000)
+    },
+  )
+  it('refuses an unbroken token that would truncate after escaping before claiming', async () => {
+    const { deps, id, world } = await live()
+    await expect(
+      reviewLive(deps, PM, id, { kind: 'changes', note: '#1'.repeat(1000) }),
+    ).rejects.toThrow(/shorten|split/i)
+    expect(await getDb().select().from(businessReview)).toHaveLength(0)
+    expect(world.issues).toHaveLength(1)
+  })
+  it('returns one issue to concurrent callers', async () => {
+    const { deps, id, world } = await live()
+    const results = await Promise.all(
+      [PM, ALICE, PM].map((actor, i) =>
+        reviewLive(deps, actor, id, { kind: 'changes', note: 'Correction ' + i }),
+      ),
+    )
+    for (const [i, result] of results.entries())
+      expect(result).toMatchObject({
+        number: 101,
+        reused: !world.issues[1].body.startsWith('Correction ' + i),
+      })
+    expect(results.filter((r) => r.kind === 'changes' && !r.reused)).toHaveLength(1)
+    expect(world.issues).toHaveLength(2)
+  })
+  it.each([1, CLAIM_WAIT_MS + 1])(
+    'protects a POST started just before expiry even %i ms after the original deadline',
+    async (delay) => {
+      const { deps, id, world } = await live()
+      const start = Date.now()
+      world.now = new Date(start)
+      let posting!: () => void
+      const started = new Promise<void>((resolve) => {
+        posting = resolve
+      })
+      let resume!: () => void
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      const writer = {
+        ...deps,
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            world.now = new Date(start + CLAIM_WAIT_MS - 1)
+          },
+          createIssue: async (...args: Parameters<BusinessDeps['issues']['createIssue']>) => {
+            posting()
+            await gate
+            return deps.issues.createIssue(...args)
+          },
+        },
+      }
+      const writing = reviewLive(writer, PM, id, changes)
+      await started
+      world.now = new Date(start + CLAIM_WAIT_MS + delay)
+      try {
+        await expect(reviewLive(deps, ALICE, id, changes)).rejects.toThrow(/still opening/)
+        expect(world.issues).toHaveLength(1)
+        const [claim] = await getDb().select().from(businessReview)
+        expect(claim.claimedAt?.getTime()).toBe(start + CLAIM_WAIT_MS - 1)
+      } finally {
+        resume()
+        await writing
+      }
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+      expect(world.issues).toHaveLength(2)
+    },
+  )
+  it('allows time for a slow POST with a lost response to become visible', async () => {
+    const { deps, id, world } = await live()
+    const start = Date.now()
+    world.now = new Date(start)
+    world.create = 'lose_answer'
+    const writer = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        createIssue: async (...args: Parameters<BusinessDeps['issues']['createIssue']>) => {
+          world.now = new Date(start + CLAIM_WAIT_MS + 1)
+          return deps.issues.createIssue(...args)
+        },
+      },
+    }
+    await expect(reviewLive(writer, PM, id, changes)).rejects.toThrow(/socket/)
+    world.create = 'ok'
+    await expect(
+      reviewLive({ ...deps, listIssuesSince: async () => [] }, ALICE, id, changes),
+    ).rejects.toThrow(/still opening/)
+    expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101, reused: true })
+    expect(world.issues).toHaveLength(2)
+  })
+  it.each(['open', 'error'])(
+    'rechecks a stale %s read after a closed follow-up is replaced',
+    async (state) => {
+      const { deps, id, world } = await live()
+      await reviewLive(deps, PM, id, changes)
+      const waiter = {
+        ...deps,
+        readIssue: async (...args: Parameters<BusinessDeps['readIssue']>) => {
+          const old = await deps.readIssue(...args)
+          world.issues[1].state = 'closed'
+          await reviewLive(deps, PM, id, changes)
+          if (state === 'error') throw new Error('obsolete read')
+          return old
+        },
+      }
+      expect(await reviewLive(waiter, ALICE, id, changes)).toMatchObject({
+        number: 102,
+        reused: true,
+      })
+      expect(world.issues).toHaveLength(3)
+    },
+  )
+  async function pausedPreparation() {
+    const { deps, id, world } = await live()
+    const at = new Date()
+    world.now = at
+    let preparing!: () => void
+    const started = new Promise<void>((resolve) => {
+      preparing = resolve
+    })
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const writer = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        ensureLabel: async () => {
+          preparing()
+          await gate
+        },
+      },
+    }
+    const first = reviewLive(writer, PM, id, changes)
+    await started
+    return { deps, id, world, at, resume, first }
+  }
+  it('reclaims expired label preparation with the original note, actor and time and fences the old writer', async () => {
+    const { deps, id, world, at, resume, first } = await pausedPreparation()
+    later(world)
+    try {
+      expect(
+        await reviewLive(deps, ALICE, id, { kind: 'changes', note: 'Replacement' }),
+      ).toMatchObject({ number: 101, reused: true })
+      expect(world.issues[1].body.split('\n\n')[0]).toBe(plain(changes.note))
+      expect(await getDb().select().from(businessReview)).toMatchObject([
+        { actor: PM.actor, at, note: changes.note },
+      ])
+    } finally {
+      resume()
+      await first
+    }
+    expect(world.issues).toHaveLength(2)
+  })
+  it('does not start a new submission when a displaced preparer resumes after the winning issue closed', async () => {
+    const { deps, id, world, resume, first } = await pausedPreparation()
+    later(world)
+    try {
+      await reviewLive(deps, ALICE, id, changes)
+      world.issues[1].state = 'closed'
+    } finally {
+      resume()
+    }
+    expect(await first).toMatchObject({ number: 101 })
+    expect(world.issues).toHaveLength(2)
+  })
+  it('rechecks a lost issue that becomes visible during retry label preparation', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+    later(world)
+    world.create = 'ok'
+    let visible = false
+    const retry = {
+      ...deps,
+      listIssuesSince: async (...args: Parameters<BusinessDeps['listIssuesSince']>) =>
+        visible ? deps.listIssuesSince(...args) : [],
+      issues: {
+        ...deps.issues,
+        ensureLabel: async () => {
+          visible = true
+        },
+      },
+    }
+    expect(await reviewLive(retry, ALICE, id, changes)).toMatchObject({ number: 101, reused: true })
+    expect(world.issues).toHaveLength(2)
+  })
+  it('reconciles a prior lost write when its retry stopped during preparation', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+    later(world)
+    world.create = 'ok'
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    let started!: () => void
+    const preparing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const retry = reviewLive(
+      {
+        ...deps,
+        listIssuesSince: async () => [],
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            started()
+            await gate
+          },
+        },
+      },
+      ALICE,
+      id,
+      changes,
+    )
+    await preparing
+    world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+    try {
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+    } finally {
+      resume()
+      await retry
+    }
+    expect(world.issues).toHaveLength(2)
+  })
+  it.each(['label', 'refuse'])(
+    'keeps a lost submission when its retry fails at %s',
+    async (failure) => {
+      const { deps, id, world } = await live()
+      world.create = 'lose_answer'
+      await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+      later(world)
+      world.create = 'refuse'
+      const retry = {
+        ...deps,
+        listIssuesSince: async () => [],
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            if (failure === 'label') throw new Error('label failed')
+          },
+        },
+      }
+      await expect(reviewLive(retry, ALICE, id, changes)).rejects.toThrow(/label failed|422/)
+      world.create = 'ok'
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+      expect(world.issues).toHaveLength(2)
+    },
+  )
+  it('allows acceptance after expired label preparation and prevents the old worker posting', async () => {
+    const { deps, id, world, resume, first } = await pausedPreparation()
+    await expect(reviewLive(deps, ALICE, id, accept)).rejects.toThrow(/Changes/)
+    later(world)
+    try {
+      expect(await reviewLive(deps, ALICE, id, accept)).toMatchObject({
+        kind: 'accepted',
+        actor: ALICE.actor,
+      })
+    } finally {
+      resume()
+      await expect(first).rejects.toThrow(/accepted/)
+    }
+    expect(world.issues).toHaveLength(1)
+  })
+  it('keeps the original actor, timestamp and text through an expired claim', async () => {
+    const { deps, id, world } = await live()
+    world.now = new Date()
+    const at = world.now
+    world.create = 'drop'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/fetch/)
+    expect((await businessBoard(getDb(), PM, Date.now() + 8 * 86400000)).metrics.reviews).toEqual({
+      accepted: 0,
+      changes: 0,
+      unreviewed: 1,
+    })
+    later(world)
+    world.create = 'ok'
+    expect(await reviewLive(deps, ALICE, id, { kind: 'changes', note: 'Different' })).toMatchObject(
+      { reused: true },
+    )
+    expect(world.issues[1].body).toContain(plain(changes.note))
+    expect(await getDb().select().from(businessReview)).toMatchObject([
+      { at, actor: PM.actor, note: changes.note },
+    ])
+  })
+  it('reconciles a lost answer even when another writer reclaims between the final read and lock', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'drop'
+    await expect(reviewLive(deps, ALICE, id, changes)).rejects.toThrow(/fetch/)
+    let reads = 0
+    const waiter = {
+      ...deps,
+      listIssuesSince: async (...args: Parameters<BusinessDeps['listIssuesSince']>) => {
+        const snapshot = await deps.listIssuesSince(...args)
+        if (++reads === 1) {
+          later(world)
+          world.create = 'lose_answer'
+          await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+        }
+        return snapshot
+      },
+    }
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
+    expect(reads).toBe(2)
+    expect(world.issues).toHaveLength(2)
+    expect(await getDb().select().from(businessRequest)).toHaveLength(2)
+  })
+  it('reads again when the active writer loses its response during the final GitHub read', async () => {
+    const { deps, id, world } = await live()
+    let start!: () => void
+    const started = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const writer = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        createIssue: async (...args: Parameters<BusinessDeps['issues']['createIssue']>) => {
+          start()
+          await gate
+          return deps.issues.createIssue(...args)
+        },
+      },
+    }
+    world.create = 'lose_answer'
+    const writing = expect(reviewLive(writer, PM, id, changes)).rejects.toThrow(/socket/)
+    await started
+    let scans = 0
+    const waiter = {
+      ...deps,
+      listIssuesSince: async (...args: Parameters<BusinessDeps['listIssuesSince']>) => {
+        const snapshot = await deps.listIssuesSince(...args)
+        if (++scans === 1) {
+          resume()
+          await writing
+        }
+        return snapshot
+      },
+    }
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
+    expect(scans).toBe(2)
+    expect(world.issues).toHaveLength(2)
+  })
+  it('uses a committed winner even if a concurrent reconciliation read fails', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, ALICE, id, changes)).rejects.toThrow(/socket/)
+    const waiter = {
+      ...deps,
+      listIssuesSince: async () => {
+        await reviewLive(deps, PM, id, changes)
+        throw new Error('stale read')
+      },
+    }
+    expect(await reviewLive(waiter, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject(
+      { number: 101, reused: true },
+    )
+    expect(world.issues).toHaveLength(2)
+  })
+  it('ignores quoted markers and other authors when recovering a lost response', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+    const issue = world.issues[1]
+    world.issues.unshift(
+      { ...issue, number: 401, authorId: OTHER_BOT },
+      { ...issue, number: 402, body: issue.body + '\nother footer' },
+    )
+    expect(await reviewLive(deps, ALICE, id, { ...changes, note: 'Another note' })).toMatchObject({
+      number: 101,
+      reused: true,
+    })
+    expect(world.issues).toHaveLength(4)
+  })
+  it.each(['multiple', 'already assigned'])(
+    'refuses %s marker matches without another write',
+    async (conflict) => {
+      const { deps, id, world } = await live()
+      world.create = 'lose_answer'
+      await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+      if (conflict === 'multiple') world.issues.push({ ...world.issues[1], number: 102 })
+      else await getDb().update(businessRequest).set({ issueNumber: 101 })
+      later(world)
+      await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/Cannot tell/)
+      expect((await getDb().select().from(businessReview))[0].requestId).toBeNull()
+      expect(await getDb().select().from(businessRequest)).toHaveLength(1)
+    },
+  )
 })

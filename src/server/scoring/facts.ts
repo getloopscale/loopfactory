@@ -176,14 +176,19 @@ const known = (scorer: string, role: string): Group | undefined => {
   return found && isScoredRole(role) ? { scorer: found.key, role } : undefined
 }
 
+/** A failed verdict, with the judge that recorded it: its model and the hash of its instructions (#1235). */
+export type JudgedFailure = OpenFailure & { judgeModel: string; fingerprint: string | null }
+
 /** The failed verdicts no proposal covers, of the last `RATE_WINDOW_MS`. */
-export async function openFailures(db: Database, now: Date): Promise<OpenFailure[]> {
+export async function openFailures(db: Database, now: Date): Promise<JudgedFailure[]> {
   const rows = await db
     .select({
       id: scorerVerdict.id,
       scorer: scorerVerdict.scorer,
       role: scorerVerdict.role,
       at: scorerVerdict.createdAt,
+      judgeModel: scorerVerdict.judgeModel,
+      fingerprint: scorerVerdict.fingerprint,
     })
     .from(scorerVerdict)
     .where(
@@ -195,7 +200,17 @@ export async function openFailures(db: Database, now: Date): Promise<OpenFailure
     )
   return rows.flatMap((row) => {
     const group = known(row.scorer, row.role)
-    return group ? [{ id: row.id, at: row.at, ...group }] : []
+    return group
+      ? [
+          {
+            id: row.id,
+            at: row.at,
+            judgeModel: row.judgeModel,
+            fingerprint: row.fingerprint,
+            ...group,
+          },
+        ]
+      : []
   })
 }
 

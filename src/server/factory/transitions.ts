@@ -9,6 +9,7 @@ import type { RoutedCode } from '../ingest/decide'
 
 /** What a person asks for in the panel. `retry_from_finding` is a retry from a supervisor finding. */
 type PanelEvent =
+  | 'review_live'
   | 'approve'
   | 'request_changes'
   | 'merge_base_by_owner'
@@ -60,6 +61,7 @@ type WebhookEvent = 'issue_labeled' | Exclude<RoutedCode, 'pull_request_to_revie
 export type TransitionEvent = PanelEvent | AutomaticEvent | WebhookEvent
 
 export type Action =
+  | 'review_live'
   | 'approve'
   /** A new run on the branch the agent pushed, with a note as feedback. */
   | 'continue_on_branch'
@@ -400,6 +402,10 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
     failed: converse(false),
     done: converse(true),
     handoff: converse(true),
+  },
+  review_live: {
+    ...each(TASK_STAGES, refuse('only live requests can be reviewed')),
+    released: act('review_live'),
   },
   open_terminal: {
     ...each(['intake', ...WORKING], AGENT_RUNNING),

@@ -5,7 +5,10 @@ import type { RouteSubject } from 'loopzero/server/define'
 
 import type { Database } from '../db'
 import {
+  agentRun,
   businessRequest,
+  businessReview,
+  panelPerson,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -19,7 +22,7 @@ import {
 import { byFactory } from '../factory/issue-trust'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
-import type { ListedIssue } from '../github/issues'
+import type { Issue, ListedIssue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
@@ -28,6 +31,7 @@ import { priorityOf } from '../scheduler/order'
 import {
   businessColumn,
   columnSince,
+  DEFAULT_METRIC_PERIOD,
   mayTakeMoreRounds,
   PRIORITIES,
   REQUEST_KINDS,
@@ -37,10 +41,13 @@ import {
   type BusinessCard,
   type BusinessRoundView,
   type ColumnEvent,
+  type MetricPeriod,
+  type LiveReview,
   type RequestKind,
 } from '../../shared/business-board'
 import type { TaskCard } from '../../shared/panel'
 import { ActionRefused } from './actions'
+import { businessMetrics, type MetricTask } from './business-metrics'
 import { creatorScope, roleOf } from './policy'
 import { listCancelled, listTasks } from './queries'
 import { enabledRepository, FACTORY_LABEL, readyFactoryLabel } from './work'
@@ -51,6 +58,7 @@ export type BusinessDeps = {
   github: Pick<GithubApp, 'installationToken'>
   issues: Pick<IssuesApi, 'createIssue' | 'ensureLabel' | 'addLabels' | 'removeLabel'>
   api: Pick<GithubApi, 'commentOnIssue' | 'listIssueComments'>
+  readIssue: (repo: string, issueNumber: number, token: string) => Promise<Issue>
   /** The labels the issue carries now. */
   readLabels: (repo: string, issueNumber: number, token: string) => Promise<string[]>
   /** Every issue of a repository updated since a time, open or closed, with their authors (`listIssuesSince`). */
@@ -112,11 +120,11 @@ export function refusedByGithub(error: unknown): boolean {
  */
 export function personOf(subject: RouteSubject | null | undefined): number | null {
   const role = roleOf(subject)
-  if (role !== 'requester' && role !== 'pm') return null
+  if (role !== 'requester' && role !== 'pm' && role !== 'viewer') return null
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
-const actorOf = (subject: RouteSubject | null | undefined) =>
+export const actorOf = (subject: RouteSubject | null | undefined) =>
   String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
 
 /**
@@ -184,14 +192,20 @@ function currentPriority(
   return seen.reduce((a, b) => (b.at >= a.at ? b : a)).priority
 }
 
+/** How long a request stays in Live after it shipped, unless older ones are asked for (#1237). */
+export const LIVE_RECENT_MS = 14 * 86_400_000
+
 /**
  * The board as `subject` may see it: every request for the owner and a PM, only their own for a requester. A request
- * whose issue the factory has not taken yet is queued with no task. It reads and asks GitHub nothing.
+ * whose issue the factory has not taken yet is queued with no task. Live holds what shipped in the last
+ * `LIVE_RECENT_MS`, newest first, and every shipped request with `olderLive`. It reads and asks GitHub nothing.
  */
 export async function businessBoard(
   db: Database,
   subject: RouteSubject | null | undefined,
   now = Date.now(),
+  period: MetricPeriod = DEFAULT_METRIC_PERIOD,
+  { olderLive = false }: { olderLive?: boolean } = {},
 ): Promise<BusinessBoardView> {
   const role = roleOf(subject)
   const scope = creatorScope(subject)
@@ -215,6 +229,40 @@ export async function businessBoard(
   )
   const ids = tasks.map((card) => card.id)
 
+  const enabled = await db
+    .select({ fullName: repository.fullName })
+    .from(repository)
+    .where(eq(repository.enabled, true))
+    .orderBy(asc(repository.fullName))
+  const enabledNames = new Set(enabled.map((r) => r.fullName.toLowerCase()))
+  // Read the actual source even when a Linear task has no display identifier.
+  const sources = ids.length
+    ? await db.select({ id: task.id, source: task.source }).from(task).where(inArray(task.id, ids))
+    : []
+  const githubTasks = new Set(sources.filter((r) => r.source === 'github').map((r) => r.id))
+  const reviews = new Map<number, LiveReview>()
+  const decisions = ids.length
+    ? await db
+        .select({
+          taskId: businessReview.taskId,
+          actor: sql<string>`coalesce(nullif(${panelPerson.label}, ''), ${businessReview.actor})`,
+          at: businessReview.at,
+          accepted: isNull(businessReview.note),
+          number: businessRequest.issueNumber,
+          url: businessRequest.url,
+        })
+        .from(businessReview)
+        .leftJoin(panelPerson, sql`${businessReview.actor} = 'person:' || ${panelPerson.id}`)
+        .leftJoin(businessRequest, eq(businessRequest.id, businessReview.requestId))
+        .where(inArray(businessReview.taskId, ids))
+        .orderBy(asc(businessReview.id))
+    : []
+  for (const r of decisions) {
+    if (r.accepted)
+      reviews.set(r.taskId, { kind: 'accepted', actor: r.actor, at: r.at.toISOString() })
+    else if (r.number !== null && r.url)
+      reviews.set(r.taskId, { kind: 'changes', number: r.number, url: r.url })
+  }
   const events = ids.length
     ? await db
         .select({
@@ -267,15 +315,27 @@ export async function businessBoard(
 
   const observed = await observedPriorities(db, ids)
 
-  const shaped = tasks.map((card) => {
+  const placed = tasks.map((card) => {
     const list = history.get(card.id) ?? []
     const lastReleased = [...list].reverse().find((e) => e.stage === 'released')
     const shipment = shipmentOf(card.stage === 'released' ? lastReleased?.detail : null)
     const q = asked.get(card.id)
     const answered = q?.answer != null
     const column = businessColumn(card, { shipped: shipment.shipped, answered })
-    return { card, list, shipment, q, answered, column }
+    // When it went live: the release that shipped it.
+    const shippedAt = column === 'live' && lastReleased ? Date.parse(lastReleased.at) : null
+    return { card, list, shipment, q, answered, column, shippedAt }
   })
+  // Live is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
+  const recent = (s: (typeof placed)[number]) =>
+    s.shippedAt === null || now - s.shippedAt <= LIVE_RECENT_MS
+  const older = placed.filter((s) => s.column === 'live' && !recent(s)).length
+  const shaped = [
+    ...placed.filter((s) => s.column !== 'live'),
+    ...placed
+      .filter((s) => s.column === 'live' && (olderLive || recent(s)))
+      .sort((a, b) => (b.shippedAt ?? 0) - (a.shippedAt ?? 0)),
+  ]
   const places = await positions(
     db,
     shaped.filter((s) => s.column === 'queued').map((s) => s.card.id),
@@ -306,6 +366,11 @@ export async function businessBoard(
     const unpostedQuestion = unpostedOf.get(card.id)
     return {
       taskId: card.id,
+      review: reviews.get(card.id),
+      canAskForChanges:
+        column === 'live' &&
+        githubTasks.has(card.id) &&
+        enabledNames.has(card.repository.toLowerCase()),
       repository: card.repository,
       issueNumber: card.issueNumber,
       opening: null,
@@ -360,12 +425,72 @@ export async function businessBoard(
     })
   }
 
-  const enabled = await db
-    .select({ fullName: repository.fullName })
-    .from(repository)
-    .where(eq(repository.enabled, true))
-    .orderBy(asc(repository.fullName))
-  return { role, cards, repositories: enabled.map((r) => r.fullName) }
+  // Every request on the board is measured: a task by its history, from its first intake, and a request whose issue
+  // the factory has not taken yet, shown above as queued, as open from its submission. Once its task exists it is that
+  // task, never both.
+  const waitingForDelivery: MetricTask[] = requests
+    .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
+    .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
+  const withCost = role === 'owner' || role === 'pm'
+  const metrics = businessMetrics(
+    [...(await metricTasks(db, tasks, history, reviews, withCost)), ...waitingForDelivery],
+    { now, periodDays: period, withCost },
+  )
+  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
+}
+
+/**
+ * What the measures read of the tasks the viewer sees (#1195): the history already read, every question, and, only
+ * for a viewer who may see cost, the cost each agent pass reported.
+ */
+async function metricTasks(
+  db: Database,
+  tasks: readonly TaskCard[],
+  history: ReadonlyMap<number, ColumnEvent[]>,
+  reviews: ReadonlyMap<number, LiveReview>,
+  withCost: boolean,
+): Promise<MetricTask[]> {
+  const ids = tasks.map((card) => card.id)
+  const asked = ids.length
+    ? await db
+        .select({
+          taskId: question.taskId,
+          askedAt: question.askedAt,
+          answeredAt: question.answeredAt,
+          answeredBy: question.answeredBy,
+        })
+        .from(question)
+        .where(inArray(question.taskId, ids))
+    : []
+  const runs =
+    withCost && ids.length
+      ? await db
+          .select({ taskId: agentRun.taskId, costUsd: agentRun.costUsd })
+          .from(agentRun)
+          .where(inArray(agentRun.taskId, ids))
+      : []
+  const questions = new Map<number, MetricTask['questions'][number][]>()
+  for (const q of asked) {
+    const list = questions.get(q.taskId) ?? []
+    list.push({
+      askedAt: q.askedAt.toISOString(),
+      answeredAt: q.answeredAt?.toISOString() ?? null,
+      answeredBy: q.answeredBy,
+    })
+    questions.set(q.taskId, list)
+  }
+  const costs = new Map<number, (number | null)[]>()
+  for (const r of runs) {
+    if (r.taskId === null) continue
+    costs.set(r.taskId, [...(costs.get(r.taskId) ?? []), r.costUsd])
+  }
+  return tasks.map((card) => ({
+    createdAt: card.createdAt,
+    review: reviews.get(card.id)?.kind,
+    events: history.get(card.id) ?? [],
+    questions: questions.get(card.id) ?? [],
+    ...(withCost ? { costs: costs.get(card.id) ?? [] } : {}),
+  }))
 }
 
 /** The passed Release check rounds of the shipped versions, by `<repository>@<tag>`, the repository lower-cased. */
@@ -645,7 +770,11 @@ export async function createRequest(
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
-async function taskFor(db: Database, subject: RouteSubject | null | undefined, taskId: number) {
+export async function taskFor(
+  db: Database,
+  subject: RouteSubject | null | undefined,
+  taskId: number,
+) {
   const [row] = await db.select().from(task).where(eq(task.id, taskId))
   if (!row) throw new ActionRefused('there is no such request')
   const scope = creatorScope(subject)
@@ -682,7 +811,9 @@ async function postAnswer(
 ): Promise<string> {
   const [rec] = await deps.db.select().from(requestAnswer).where(eq(requestAnswer.questionId, q.id))
   if (!rec) throw new ActionRefused('this question was not answered from the board')
-  if (rec.commentId !== null) return rec.commentId
+  // Another pass recorded the comment since this one read the answer: the same refusal as when it is read recorded.
+  if (rec.commentId !== null)
+    throw new ActionRefused('this question was already answered from the board')
   const at = nowOf(deps)
   const busy = () =>
     new ActionRefused('this answer is being posted on the issue: check again in a few minutes')

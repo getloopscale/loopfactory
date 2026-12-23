@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { journeyPrompt } from '../agents/prompts/release-check'
+
 import { JOURNEYS } from './journeys'
 
 describe('the journeys of a release check round', () => {
@@ -27,5 +29,76 @@ describe('the journeys of a release check round', () => {
     expect(pick).toMatch(/label it `factory`/)
     expect(pick).not.toMatch(/delivered/i)
     expect(journey.oracle).toMatch(/runs again with the note/)
+  })
+
+  describe('approving handed-over work', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'approve-handed-over-work')!
+    const [pick, prepare, follow, read, approve] = journey.steps
+
+    it('uses an existing test task with an unapproved pushed commit', () => {
+      expect(pick).toMatch(/test repository.*handed over.*pushed commit.*awaiting approval/)
+      expect(prepare).toMatch(/^Only if you found no such task/)
+    })
+
+    it('prepares work through panel chat before attempting approval in an empty inbox', () => {
+      expect(pick).toContain('An empty inbox is normal')
+      expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
+      expect(prepare).toContain('owner decision')
+      expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
+      const prompt = journeyPrompt(
+        { url: 'https://staging.example', repositories: ['owner/test'] },
+        journey,
+      )
+      expect(prompt).toContain(`2. ${prepare}\n3. ${follow}\n4. ${read}\n5. ${approve}`)
+    })
+
+    it('requires preparation before reporting a missing handoff', () => {
+      expect(pick).toMatch(/no eligible task.*continue to step 2/i)
+      expect(pick).toMatch(/do not stop or report.*empty inbox/i)
+    })
+
+    it('requires evidence of the attempted preparation and its outcome', () => {
+      expect(follow).toMatch(/stop.*steps.*start.*screenshot.*prevented/)
+      expect(follow).toMatch(/issue number.*last visible state/)
+      expect(follow).toMatch(/handed over.*missing from the inbox.*both views/)
+    })
+
+    it('offers New job as an alternative only when there is no eligible handoff', () => {
+      expect(prepare).toMatch(
+        /Only if you found no such task.*Alternatively, open Engineering.*New job/,
+      )
+      expect(prepare).toMatch(/New job.*test repository.*Start now.*Create job/)
+    })
+
+    it('checks the handoff and commit before approval and still requires a merge', () => {
+      expect(read).toMatch(/why it was handed over.*commit is pushed.*checks pass before approving/)
+      expect(approve).toMatch(/Approve.*panel/)
+      expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+    })
+  })
+
+  it('reuse a delivered task awaiting release on a test repository when available', () => {
+    const [pick] = JOURNEYS.find((j) => j.key === 'release')!.steps
+    expect(pick).toMatch(/Awaiting release.*delivered task.*test repository/)
+    expect(pick).toMatch(/delivered task that offers a release request/)
+    expect(pick).toMatch(/open it and skip the next step/)
+  })
+
+  it('start a new job through Engineering only when no delivered task offers a release', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'release')!
+    const [, setup, request, follow] = journey.steps
+    expect(setup).toMatch(/If no such task.*Engineering.*New job/)
+    expect(setup).toMatch(/open an issue on an enabled test repository with manual releases/)
+    expect(setup).toMatch(/small, clear change.*Start now” enabled.*Create job/)
+    expect(setup).toMatch(/Start now.*labels the issue `factory`/)
+    expect(setup).toMatch(
+      /Follow that task until it is delivered.*Awaiting release.*offers a release request/,
+    )
+    expect(setup).toMatch(/then open it/)
+    expect(request).toMatch(/Ask for a release from the panel/)
+    expect(follow).toMatch(/until the task is released/)
+    expect(journey.oracle).toMatch(/new version tag on its release branch/)
+    expect(journey.oracle).toMatch(/shown as released with that version/)
+    expect(journey.oracle).toMatch(/issue is closed with a comment naming the version/)
   })
 })

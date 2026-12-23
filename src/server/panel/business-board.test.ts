@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { reviewMarked } from './business-review'
 import { personOf, requestProblem } from './business-board'
 
 const base = {
@@ -25,6 +26,7 @@ describe('who a request is recorded for', () => {
   it('is the person whatever their role, and nobody for the owner or a stranger', () => {
     expect(personOf({ id: 'person:7', role: 'pm' })).toBe(7)
     expect(personOf({ id: 'person:1', role: 'requester' })).toBe(1)
+    expect(personOf({ id: 'person:9', role: 'viewer' })).toBe(9)
     expect(personOf({ id: 'owner', role: 'owner' })).toBeNull()
     expect(personOf({ id: 'service:x', role: 'pm' })).toBeNull()
     expect(personOf(undefined)).toBeNull()
@@ -41,4 +43,11 @@ describe('what tells a refusal of GitHub from an unknown outcome', () => {
     expect(refusedByGithub(new Error('fetch failed'))).toBe(false)
     expect(refusedByGithub('GitHub answered 404')).toBe(false)
   })
+})
+
+it('recognizes only a unique final live review footer', () => {
+  const footer = '<!-- aifactory:live-review:abc -->'
+  expect(reviewMarked('note\n\n' + footer, 'abc')).toBe(true)
+  for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
+    expect(reviewMarked(body, 'abc')).toBe(false)
 })

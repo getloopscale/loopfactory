@@ -62,9 +62,12 @@ export const JOURNEYS: readonly Journey[] = [
   {
     key: 'approve-handed-over-work',
     title: 'Approve work that was handed over',
+    // Staging may hold no handed-over task, so the journey makes its own when the inbox has none.
     steps: [
-      'Open the inbox and pick a task handed over to the owner.',
-      'Read why it was handed over and what it changes.',
+      'Open the inbox and look for a task from a test repository handed over to the owner with a pushed commit still awaiting approval. If you find one, select it and skip to step 4. If there is no eligible task, continue to step 2. An empty inbox is normal. Do not stop or report a finding based on the empty inbox alone.',
+      'Only if you found no such task, start one job on an enabled test repository. Ask for a small change that needs an owner decision, such as drafting a welcome message or revising the README introduction. Request that the wording be handed over for owner approval after checks pass and before merging. Use panel chat to open an issue on the enabled test repository and confirm the request to start the factory on it. Alternatively, open Engineering, choose “New job” on the test repository, enable “Start now” and select “Create job”.',
+      'For the new issue, follow its task on the board, then return to the inbox and select that task once it is handed over with a pushed commit awaiting approval. If you cannot start the task or it never reaches that state within the wait limit, stop and report the steps you took to start it with a screenshot showing what prevented preparation. Include the issue number and last visible state when available. If the board shows the task handed over but it is missing from the inbox, capture both views for the same issue.',
+      'Read why it was handed over and what it changes, and check that its commit is pushed and its checks pass before approving.',
       'Approve it from the panel.',
     ],
     oracle:
@@ -74,7 +77,8 @@ export const JOURNEYS: readonly Journey[] = [
     key: 'release',
     title: 'Release what was delivered',
     steps: [
-      'Open a delivered task whose repository has work waiting for a release.',
+      'On the Engineering board, select “All” for the all-time view and look in “Awaiting release” for a delivered task that offers a release request on a test repository. If you find one, open it and skip the next step.',
+      'If no such task is available, return to Engineering and choose “New job” to open an issue on an enabled test repository with manual releases. Ask for a small, clear change, such as adding a short usage example to the README. With “Start now” enabled, select “Create job” so the panel labels the issue `factory`. Follow that task until it is delivered, appears in “Awaiting release” and offers a release request, then open it.',
       'Ask for a release from the panel.',
       'Follow it until the task is released.',
     ],

@@ -1,5 +1,6 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
+import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   layout: {
@@ -23,6 +24,8 @@ export const en = {
       live: 'Live',
     },
     empty: 'Nothing here.',
+    olderLive: (n: number) => `Show older (${n})`,
+    recentLive: 'Show only the last 14 days',
     noRequests: 'No requests yet. Create one with New request.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h in this column` : `${hours}h in this column`,
@@ -30,6 +33,13 @@ export const en = {
     queuePlace: (n: number) => `Number ${n} in the queue`,
     withEngineering: 'An engineer is looking at it.',
     mayTakeMoreRounds: 'This kind of request often needs more than one round.',
+    acceptLive: 'Accept',
+    acceptedLive: (actor: string, when: string) => `Accepted by ${actor} on ${when}`,
+    askChanges: 'Ask for changes',
+    changeNote: 'What is missing?',
+    submitChanges: 'Send request',
+    alreadyOpen: (n: number) => `Follow-up #${n} is already open. Your new note was not posted.`,
+    followUp: (n: number) => `Follow-up #${n}`,
     version: (v: string) => `Shipped in ${v}`,
     beingOpened: 'being opened',
     unconfirmed: 'not confirmed by GitHub yet',
@@ -46,6 +56,24 @@ export const en = {
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',
     noPriority: 'None',
+    metrics: {
+      title: 'How requests are going',
+      period: 'Period',
+      lastDays: (days: number) => `Last ${days} days`,
+      noData: 'No data',
+      requestToLive: 'Request to live (median)',
+      p90: (time: string) => `90% within ${time}`,
+      counts: (live: number, open: number) => `${live} live, ${open} still open`,
+      waiting: 'Waiting on you (median)',
+      ofTheTime: (share: string) => `${share} of the time to live`,
+      withoutPerson: 'Live without a person',
+      accepted: 'Accepted',
+      changes: 'Changes requested',
+      unreviewed: 'Unreviewed after 7 days',
+      sentBack: 'Sent back',
+      cost: 'Cost per request',
+      incomplete: 'Some work reported no cost',
+    },
     form: {
       title: 'New request',
       repository: 'Product',
@@ -1067,7 +1095,7 @@ export const en = {
     people: {
       title: 'People',
       about:
-        'People you let into the panel besides you. A requester creates requests and follows their own; a product manager sees every request, sets priority and accepts the work. You stay the only owner.',
+        'People you let into the panel besides you. A requester creates requests and follows their own; a product manager sees every request, sets priority and accepts the work; a viewer follows every request and changes nothing. You stay the only owner.',
       provider: 'Account',
       github: 'GitHub',
       google: 'Google',
@@ -1076,7 +1104,7 @@ export const en = {
       placeholderGithub: 'octocat',
       placeholderGoogle: 'name@example.com',
       role: 'Role',
-      roles: { requester: 'Requester', pm: 'Product manager' },
+      roles: { requester: 'Requester', pm: 'Product manager', viewer: 'Viewer' },
       add: 'Add',
       remove: 'Remove',
       none: 'Nobody yet. Only you can sign in.',
@@ -1086,6 +1114,8 @@ export const en = {
         'A person to let into the panel: a GitHub login (the panel stores its numeric id) or a Google e-mail.',
     },
     push: {
+      retry: 'Retry notification status',
+      allRequests: 'Notify me about every request',
       label: 'Notifications on this device',
       off: 'off',
       on: 'on',
@@ -1367,6 +1397,9 @@ export const en = {
     askFactory: 'Ask the factory',
     metaDescription: 'Talk to the factory.',
     failedTitle: "I couldn't answer",
+    noAnswer:
+      'The assistant returned no answer. I can’t confirm whether the requested action took place. Check before trying again.',
+    issueCreated: 'Issue created',
     failedHint:
       'The model did not answer. The most common cause is the OpenRouter key being out of credit or without permission for this model. The "Setup" page shows what is ready. Try again in a moment.',
     blurbs: {
@@ -1935,6 +1968,7 @@ export const en = {
       environment: 'Environment problem',
       failure: 'Failure',
       checks_red: 'Checks still failing',
+      checks_red_on_merge: 'Checks failed after merging',
       out_of_time: 'Out of time',
       no_change: 'No change made',
       unknown: 'Unknown',
@@ -2218,6 +2252,7 @@ export const en = {
       proposals: 'Proposals',
       rules: 'How it judges',
       settings: 'Settings',
+      calibration: 'Calibration',
       create: 'New scorer',
     },
     filters: {
@@ -2305,7 +2340,58 @@ export const en = {
         cannot_tell: () => 'Mark exactly one label as the one for when the judge cannot tell.',
       } as Record<string, (passing: number) => string>,
     },
+    calibration: {
+      title: 'Calibration',
+      about:
+        "A judge's failures file an issue only once its verdicts agree with yours. Label passes with the scorer's own labels, the ones that went badly above all, then run the calibration: the judge reads the same passes and its answers are compared with your labels.",
+      scorer: 'Scorer',
+      status: 'Status',
+      labelled: 'Labelled',
+      exact: 'Same label',
+      passFail: 'Same pass or fail',
+      falsePass: 'False passes',
+      lastRun: 'Last run',
+      statuses: {
+        never: 'Never calibrated',
+        stale: 'Not calibrated: the judge changed since',
+        insufficient: 'Not calibrated: not enough to tell',
+        above_threshold: 'Not calibrated: too many false passes',
+        calibrated: 'Calibrated',
+      } as Record<string, string>,
+      rate: (part: number, whole: number, rate: string) => `${rate} (${part} of ${whole})`,
+      none: '–',
+      run: 'Run calibration',
+      running: 'Running',
+      queued: 'Queued. The cron judges it a few passes every ten minutes.',
+      runOf: (name: string) => `Run the calibration of ${name}`,
+      threshold: (max: string) =>
+        `A judge that passes more than ${max} of the passes you failed is not calibrated.`,
+      candidatesTitle: 'Passes to label',
+      candidatesAbout:
+        'Settled passes of the last 30 days and every pass you labelled. A pass that went badly comes first.',
+      noCandidates: 'No pass to label yet.',
+      signals: {
+        sent_back: 'sent back',
+        error: 'ended with an error',
+        review_rounds: 'many review rounds',
+        out_of_time: 'ran out of time',
+      } satisfies Record<CalibrationSignal, string>,
+      passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
+        `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
+      labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,
+      unlabelled: 'Not labelled',
+      labelledBy: (by: string, when: string) => `labelled by ${by} ${when}`,
+      showEvidence: 'Show what the judge reads',
+      hideEvidence: 'Hide',
+      loadingEvidence: 'Reading',
+      issueNote: 'The task-compliance judge also reads the issue of the task.',
+      openIssue: 'Open the issue',
+    },
     settings: {
+      falsePassTitle: 'Calibration threshold',
+      falsePassAbout:
+        'The largest share of the passes you failed that a judge may pass and still file issues in auto.',
+      falsePassLabel: 'Most false passes, percent',
       modeTitle: 'Mode',
       scorersTitle: 'Scorers',
       scorersAbout:
@@ -2409,6 +2495,8 @@ export const en = {
     keyRefused: "An assistant's key is refused",
     keyRefusedDetail: (provider: string) =>
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
+    queueIdle: 'No worker takes the queued runs',
+    queueIdleAction: 'Check that the workers are running. Health has the details.',
   },
   code: {
     heading: 'Code Mode',

@@ -192,8 +192,21 @@ export function mayTakeMoreRounds(labels: readonly string[]): boolean {
 /** The priorities a PM may give a request: `priority:1` goes first. */
 export const PRIORITIES = [1, 2, 3, 4, 5] as const
 
+/* Limit the input before plain() expands it for GitHub. */
+export const REVIEW_NOTE_LIMIT = 2_000
+
+/** A confirmed decision on a shipped request. */
+export type LiveReview =
+  { kind: 'accepted'; actor: string; at: string } | { kind: 'changes'; number: number; url: string }
+
+/* Reuse describes this submission only. It is not a property of the card. */
+export type LiveReviewResult = LiveReview &
+  ({ kind: 'accepted' } | { kind: 'changes'; reused: boolean })
+
 /** One request on the business board. */
 export type BusinessCard = {
+  review?: LiveReview
+  canAskForChanges?: boolean
   /** The task, or null for a request whose issue the factory has not taken yet. */
   taskId: number | null
   repository: string
@@ -232,10 +245,46 @@ export type BusinessCard = {
 }
 
 export type BusinessBoardView = {
-  role: 'owner' | 'requester' | 'pm'
+  role: 'owner' | 'requester' | 'pm' | 'viewer'
   cards: BusinessCard[]
   /** The repositories a request may go to: the enabled ones. */
   repositories: string[]
+  /** How many live requests shipped before the recent window (#1237); they are in `cards` only when asked for. */
+  olderLive: number
+  /** The measures of the requests this viewer sees, over the period they picked (#1195). */
+  metrics: BusinessMetrics
+}
+
+/** The periods a viewer may pick for the measures, in days back from now. */
+export const METRIC_PERIODS = [30, 90, 365] as const
+export type MetricPeriod = (typeof METRIC_PERIODS)[number]
+export const DEFAULT_METRIC_PERIOD: MetricPeriod = 30
+
+/**
+ * The measures of the business board over a period: the requests that went live in it (their release shipped in the
+ * period), and those labelled in it that are not live yet (open). A measure is null when no request of the period
+ * gives it a value, so the board says there is no data instead of showing zero.
+ */
+export type BusinessMetrics = {
+  periodDays: MetricPeriod
+  /** Requests that went live in the period. */
+  live: number
+  reviews: { accepted: number; changes: number; unreviewed: number }
+  /** Requests labelled in the period that are not live. */
+  open: number
+  /** From the issue being labelled to the release that shipped it, in milliseconds. */
+  requestToLive: { medianMs: number; p90Ms: number } | null
+  /** The time each live request spent in "Needs your answer": its median, and the share of all the time to live. */
+  waitingOnBusiness: { medianMs: number; share: number } | null
+  /** The share of live requests with no handoff and no answer from a person after intake. */
+  liveWithoutPerson: number | null
+  /** The share of live requests a person sent back with "Ask for changes". */
+  sentBack: number | null
+  /**
+   * The mean agent cost of a live request, in dollars; `incomplete` when a pass reported no cost. Absent for a
+   * requester, who never sees cost.
+   */
+  costPerRequest?: { meanUsd: number; incomplete: boolean } | null
 }
 
 /** A round's journeys as a PM reads them: what was done and seen, never the screenshots. */

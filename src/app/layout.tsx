@@ -31,6 +31,7 @@ import { ChatsProvider } from './lib/chats'
 import { CopyProvider, useCopy } from './lib/copy'
 import { GuideProvider } from './lib/guide-state'
 import { useInstall } from './lib/install'
+import { changePushIdentity } from './lib/push-identity'
 import { useResource, type Resource } from './lib/live'
 import { useWidthClass, WidthContext, type WidthClass } from './lib/media'
 import { GO_KEYS } from './lib/commands'
@@ -202,6 +203,16 @@ function Page({
       </div>
     )
   }
+  // The business board keeps the height the frame leaves, and only its columns scroll (#1237).
+  if (signedIn && /^\/requests\/?$/.test(pathname)) {
+    return (
+      <div
+        className={`mx-auto flex h-full max-w-[1800px] flex-col pb-10 pt-5 ${compact ? 'px-4' : 'px-6'}`}
+      >
+        <Outlet />
+      </div>
+    )
+  }
   if (signedIn && inWork(pathname)) {
     return (
       <div className={`mx-auto max-w-[1800px] pb-10 pt-5 ${compact ? 'px-4' : 'px-6'}`}>
@@ -220,15 +231,21 @@ function Page({
 function PersonSignedIn({ role, onSignOut }: { role: PersonRole; onSignOut: () => void }) {
   const { t } = useCopy()
   return (
-    <main className="mx-auto max-w-5xl space-y-4 p-6 text-sm text-foreground">
-      <div className="flex items-center gap-3">
+    // As wide as the owner's pages and as tall as the window: the board's columns scroll, the page does not (#1237).
+    <main
+      data-testid="person-shell"
+      className="mx-auto flex h-screen max-w-[1800px] flex-col gap-4 overflow-hidden p-6 text-sm text-foreground"
+    >
+      <div className="flex shrink-0 items-center gap-3">
         <h1 className="text-lg font-medium">{t.layout.personTitle}</h1>
         <p className="text-muted-foreground">{t.layout.personRole(t.setup.people.roles[role])}</p>
         <Button size="sm" variant="secondary" className="ml-auto" onClick={onSignOut}>
           {t.layout.signOut}
         </Button>
       </div>
-      <RequestsBoard />
+      <div className="min-h-0 flex-1">
+        <RequestsBoard />
+      </div>
     </main>
   )
 }
@@ -266,9 +283,10 @@ function Shell() {
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
-  const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[] }>('/api/panel/inbox', {
-    enabled: signedIn,
-  })
+  const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
+    '/api/panel/inbox',
+    { enabled: signedIn },
+  )
   const health = useResource<HealthReport>('/api/panel/health', {
     everyMs: 60_000,
     enabled: signedIn,
@@ -319,8 +337,9 @@ function Shell() {
   })
 
   const items = inbox.data?.items
-  // A refused key waits for the owner like a task does (#1137), so it counts in the inbox's number.
-  const alerts = inbox.data?.alerts?.length ?? 0
+  // A refused key (#1137) and a queue no worker takes (#1253) wait for the owner like a task does, so they count in
+  // the inbox's number.
+  const alerts = (inbox.data?.alerts?.length ?? 0) + (inbox.data?.queues?.length ?? 0)
   const count = signedIn ? (items?.length ?? 0) + alerts : 0
   useTabSigns(count)
   const attention = useAttention(items, signedIn)
@@ -329,7 +348,7 @@ function Shell() {
   const name = me.data?.name ?? t.layout.ownerName
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
-    void post('/api/panel/logout').then(() => {
+    void changePushIdentity(() => post('/api/panel/logout')).then(() => {
       me.reload()
       void navigate('/login')
     })

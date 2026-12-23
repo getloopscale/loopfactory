@@ -1,22 +1,29 @@
 import { Button, Input, Textarea } from '@getloopscale/ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   BUSINESS_COLUMNS,
+  DEFAULT_METRIC_PERIOD,
+  METRIC_PERIODS,
   PRIORITIES,
   REQUEST_KINDS,
+  REVIEW_NOTE_LIMIT,
   type BusinessBoardView,
   type BusinessCard,
   type BusinessColumn,
+  type BusinessMetrics,
   type BusinessRoundView,
+  type LiveReviewResult,
+  type MetricPeriod,
   type RequestKind,
 } from '../../shared/business-board'
+import { PushNotifications } from '../components/PushNotifications'
 import { Assist } from '../components/Assist'
 import type { AssistKind } from '../lib/assist'
-import { PageHeader, Quiet, Rows, STACK, Surface, type Tone } from '../components/ui/Surface'
+import { PageHeader, Quiet, Rows, Stats, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
-import { ago } from '../lib/format'
+import { ago, duration, money } from '../lib/format'
 import { useResource } from '../lib/live'
 
 const COLUMN_TONE: Record<BusinessColumn, Tone> = {
@@ -41,79 +48,226 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
 
 /**
  * The business board (#1193): each request from the moment it is asked until it is live, in columns a person who
- * never reads a pull request understands. A requester sees their own requests, a PM every one. It reads only
+ * never reads a pull request understands. A requester sees their own requests, a PM and a viewer every one; a viewer
+ * changes nothing, so it gets no control that writes. It reads only
  * `/api/requests`, never the owner's panel API.
  */
 export default function Page() {
   const { t } = useCopy()
-  const board = useResource<BusinessBoardView>('/api/requests', { stream: false, everyMs: 20_000 })
+  const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
+  // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
+  const [older, setOlder] = useState(false)
+  const board = useResource<BusinessBoardView>(boardPath(period, older), {
+    stream: false,
+    everyMs: 20_000,
+  })
+  // A new period, or the other view of Live, is a new path, which `useResource` reads from nothing: the board read
+  // last stays until it answers, so the cards and the form, and what is typed in them, stay mounted.
+  const last = useRef<BusinessBoardView>(undefined)
+  if (board.data) last.current = board.data
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string>()
-  const view = board.data
+  const view = board.data ?? last.current
   return (
-    <div className={STACK}>
-      <PageHeader
-        title={t.requests.title}
-        lede={t.requests.lede}
-        actions={
-          <Button size="sm" onClick={() => setCreating((open) => !open)}>
-            {t.requests.newRequest}
-          </Button>
-        }
-      />
-      {notice ? (
-        <p role="status" className="text-sm text-foreground">
-          {notice}
-        </p>
-      ) : null}
-      {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
-      {creating && view ? (
-        <NewRequest
-          repositories={view.repositories}
-          onCreated={(n) => {
-            setCreating(false)
-            setNotice(t.requests.form.created(n))
-            void board.reload()
-          }}
+    // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
+    // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
+    <div data-layout="board" className="flex h-full min-h-0 flex-col">
+      {/* The title, the notices and the form take at most two fifths of the height and scroll there, so the columns
+          always keep the rest, an open form and its draft included. */}
+      <div data-top="" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto">
+        <PageHeader
+          title={t.requests.title}
+          lede={t.requests.lede}
+          actions={
+            view && view.role !== 'viewer' ? (
+              <Button size="sm" onClick={() => setCreating((open) => !open)}>
+                {t.requests.newRequest}
+              </Button>
+            ) : undefined
+          }
         />
-      ) : null}
+        {view?.role === 'pm' || view?.role === 'requester' ? (
+          <PushNotifications role={view.role} />
+        ) : null}
+        {notice ? (
+          <p role="status" className="text-sm text-foreground">
+            {notice}
+          </p>
+        ) : null}
+        {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
+        {creating && view && view.role !== 'viewer' ? (
+          <NewRequest
+            repositories={view.repositories}
+            onCreated={(n) => {
+              setCreating(false)
+              setNotice(t.requests.form.created(n))
+              void board.reload()
+            }}
+          />
+        ) : null}
+        {view?.metrics ? (
+          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
+        ) : null}
+      </div>
       {view ? (
-        view.cards.length === 0 ? (
-          <Surface padded>
+        view.cards.length === 0 && !view.olderLive ? (
+          <Surface padded className="mt-2">
             <Quiet>{t.requests.noRequests}</Quiet>
           </Surface>
         ) : (
-          BUSINESS_COLUMNS.map((column) => {
-            const cards = view.cards.filter((card) => card.column === column)
-            return (
-              <Surface
-                key={column}
-                title={t.requests.columns[column]}
-                tone={COLUMN_TONE[column]}
-                count={cards.length}
-              >
-                {cards.length === 0 ? (
-                  <div className="px-4 py-3">
-                    <Quiet>{t.requests.empty}</Quiet>
-                  </div>
-                ) : (
-                  <Rows label={t.requests.columns[column]}>
-                    {cards.map((card) => (
-                      <RequestCard
-                        key={`${card.repository}#${card.issueNumber ?? card.title}`}
-                        card={card}
-                        role={view.role}
-                        onChange={() => void board.reload()}
-                      />
-                    ))}
-                  </Rows>
-                )}
-              </Surface>
-            )
-          })
+          <div className="mt-2 min-h-0 flex-1 overflow-x-auto pb-1">
+            <div
+              data-testid="request-columns"
+              className="grid h-full grid-rows-[minmax(0,1fr)] gap-2.5"
+              style={{
+                gridTemplateColumns: `repeat(${BUSINESS_COLUMNS.length}, minmax(260px, 1fr))`,
+              }}
+            >
+              {BUSINESS_COLUMNS.map((column) => {
+                const cards = view.cards.filter((card) => card.column === column)
+                return (
+                  <Surface
+                    key={column}
+                    fill
+                    title={t.requests.columns[column]}
+                    tone={COLUMN_TONE[column]}
+                    count={cards.length}
+                    className="h-full"
+                  >
+                    <div data-column-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+                      {cards.length === 0 ? (
+                        <div className="px-4 py-3">
+                          <Quiet>{t.requests.empty}</Quiet>
+                        </div>
+                      ) : (
+                        <Rows label={t.requests.columns[column]}>
+                          {cards.map((card) => (
+                            <RequestCard
+                              key={`${card.repository}#${card.issueNumber ?? card.title}`}
+                              card={card}
+                              role={view.role}
+                              onChange={() => void board.reload()}
+                            />
+                          ))}
+                        </Rows>
+                      )}
+                      {column === 'live' && (older || view.olderLive > 0) ? (
+                        <div className="border-t border-border px-4 py-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            aria-pressed={older}
+                            onClick={() => setOlder((shown) => !shown)}
+                          >
+                            {older ? t.requests.recentLive : t.requests.olderLive(view.olderLive)}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </Surface>
+                )
+              })}
+            </div>
+          </div>
         )
       ) : null}
     </div>
+  )
+}
+
+/**
+ * The board's path for a period of the measures and the view of Live; the default ones are the board's own path.
+ */
+export const boardPath = (period: MetricPeriod, older = false) => {
+  const query = [
+    ...(period === DEFAULT_METRIC_PERIOD ? [] : [`period=${period}`]),
+    ...(older ? ['older=1'] : []),
+  ]
+  return query.length ? `/api/requests?${query.join('&')}` : '/api/requests'
+}
+
+const MINUTE_MS = 60_000
+const percent = (share: number) => `${Math.round(share * 100)}%`
+
+/**
+ * The measures of the requests the viewer sees over the period they pick (#1195). A measure with no data says so
+ * instead of showing zero; cost shows only when the server gave it, which it never does to a requester.
+ */
+export function Measures({
+  metrics,
+  period,
+  onPeriod,
+}: {
+  metrics: BusinessMetrics
+  period: MetricPeriod
+  onPeriod: (period: MetricPeriod) => void
+}) {
+  const { t } = useCopy()
+  const m = t.requests.metrics
+  const none = m.noData
+  // The board of the period picked before stays shown while this one loads; its measures are not this period's.
+  const current = metrics.periodDays === period
+  const items = [
+    {
+      label: m.requestToLive,
+      value: metrics.requestToLive ? duration(metrics.requestToLive.medianMs / MINUTE_MS) : none,
+      note: metrics.requestToLive ? m.p90(duration(metrics.requestToLive.p90Ms / MINUTE_MS)) : null,
+    },
+    {
+      label: m.waiting,
+      value: metrics.waitingOnBusiness
+        ? duration(metrics.waitingOnBusiness.medianMs / MINUTE_MS)
+        : none,
+      note: metrics.waitingOnBusiness
+        ? m.ofTheTime(percent(metrics.waitingOnBusiness.share))
+        : null,
+    },
+    {
+      label: m.withoutPerson,
+      value: metrics.liveWithoutPerson === null ? none : percent(metrics.liveWithoutPerson),
+    },
+    {
+      label: m.sentBack,
+      value: metrics.sentBack === null ? none : percent(metrics.sentBack),
+    },
+    { label: m.accepted, value: metrics.reviews.accepted },
+    { label: m.changes, value: metrics.reviews.changes },
+    { label: m.unreviewed, value: metrics.reviews.unreviewed },
+    ...(metrics.costPerRequest === undefined
+      ? []
+      : [
+          {
+            label: m.cost,
+            value: metrics.costPerRequest ? money(metrics.costPerRequest.meanUsd) : none,
+            note: metrics.costPerRequest?.incomplete ? m.incomplete : null,
+          },
+        ]),
+  ]
+  return (
+    <Surface
+      title={m.title}
+      lede={current ? m.counts(metrics.live, metrics.open) : undefined}
+      action={
+        <select
+          aria-label={m.period}
+          value={period}
+          onChange={(e) => onPeriod(Number(e.target.value) as MetricPeriod)}
+          className="h-8 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+        >
+          {METRIC_PERIODS.map((days) => (
+            <option key={days} value={days}>
+              {m.lastDays(days)}
+            </option>
+          ))}
+        </select>
+      }
+    >
+      {current ? (
+        <Stats label={m.title} items={items} />
+      ) : (
+        <Quiet role="status">{t.layout.loading}</Quiet>
+      )}
+    </Surface>
   )
 }
 
@@ -157,7 +311,7 @@ export function RequestCard({
             : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
-      {card.claim && card.opening === 'unconfirmed' ? (
+      {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
         <Retry
           label={t.requests.checkAgain}
           send={() =>
@@ -182,8 +336,13 @@ export function RequestCard({
       {card.mayTakeMoreRounds && card.column !== 'live' ? (
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
-      {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
-      {card.unpostedAnswer && card.taskId !== null ? (
+      {card.column === 'live' ? (
+        <>
+          <Live card={card} role={role} now={now} />
+          <LiveActions card={card} role={role} onChange={onChange} />
+        </>
+      ) : null}
+      {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
           <Retry
@@ -199,7 +358,14 @@ export function RequestCard({
         </div>
       ) : null}
       {card.question && card.taskId !== null ? (
-        <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
+        role === 'viewer' ? (
+          <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+            <p className="text-xs text-muted-foreground">{t.requests.question}</p>
+            <p className="whitespace-pre-wrap">{card.question.text}</p>
+          </div>
+        ) : (
+          <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
+        )
       ) : null}
       {(role === 'pm' || role === 'owner') && card.taskId !== null ? (
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
@@ -301,6 +467,106 @@ function Live({
           ))}
         </ul>
       ) : null}
+    </div>
+  )
+}
+
+function LiveActions({
+  card,
+  role,
+  onChange,
+}: {
+  card: BusinessCard
+  role: BusinessBoardView['role']
+  onChange: () => void
+}) {
+  const { t } = useCopy()
+  const copy = t.requests
+  const [editing, setEditing] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [reused, setReused] = useState<number>()
+  const review = card.review
+  if (review?.kind === 'accepted')
+    return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
+  const allowed =
+    card.taskId !== null &&
+    (role === 'pm' || role === 'owner' || (role === 'requester' && card.mine))
+  async function send(kind: 'accept' | 'changes') {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const result = await post<LiveReviewResult>(
+        `/api/requests/${card.taskId}/review`,
+        kind === 'accept' ? { kind } : { kind, note },
+      )
+      setReused(result.kind === 'changes' && result.reused ? result.number : undefined)
+      setEditing(false)
+      setNote('')
+      onChange()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2">
+      {review ? (
+        <a className="underline" href={review.url}>
+          {copy.followUp(review.number)}
+        </a>
+      ) : null}
+      {reused !== undefined ? <p role="status">{copy.alreadyOpen(reused)}</p> : null}
+      {allowed ? (
+        <div className="flex flex-wrap gap-2">
+          {!review && !editing ? (
+            <Button size="sm" disabled={busy} onClick={() => void send('accept')}>
+              {copy.acceptLive}
+            </Button>
+          ) : null}
+          {card.canAskForChanges ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              aria-expanded={editing}
+              onClick={() => setEditing(!editing)}
+            >
+              {copy.askChanges}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {allowed && card.canAskForChanges && editing ? (
+        <>
+          <label className="block">
+            {copy.changeNote}
+            <Textarea
+              rows={3}
+              maxLength={REVIEW_NOTE_LIMIT}
+              disabled={busy}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+          <Assist
+            kind="answer"
+            text={note}
+            context={`${copy.changeNote} ${card.title} (${card.versions.join(', ')})`}
+            onUse={(p) => setNote(p.text)}
+          />
+          <Button
+            size="sm"
+            disabled={busy || !note.trim() || note.length > REVIEW_NOTE_LIMIT}
+            onClick={() => void send('changes')}
+          >
+            {copy.submitChanges}
+          </Button>
+        </>
+      ) : null}
+      {error ? <p role="alert">{error}</p> : null}
     </div>
   )
 }

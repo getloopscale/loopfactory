@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { stalledQueues, type QueueFacts, type QueueSurroundings } from './queue-stall'
+import {
+  CHECK_WORKERS,
+  stalledQueues,
+  type QueueFacts,
+  type QueueSurroundings,
+} from './queue-stall'
 
 const NOW = new Date('2026-11-19T15:00:00Z')
 const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000)
@@ -69,6 +74,18 @@ describe('a repository whose queued runs nobody starts', () => {
     )
   })
 
+  it('does not name a pause of the sandbox provider that has ended', () => {
+    const providerPause = {
+      until: minutesAgo(60).toISOString(),
+      since: minutesAgo(80).toISOString(),
+      reason: '403: team is blocked: credit_exhausted',
+    }
+
+    const [found] = stalledQueues([queue()], around({ providerPause }), NOW, STALL_MS)
+
+    expect(found.detail).toContain('the runners are busy with the runs of other repositories')
+  })
+
   it('says no worker takes them when no run started anywhere', () => {
     const [found] = stalledQueues(
       [queue()],
@@ -117,5 +134,68 @@ describe('a repository whose queued runs nobody starts', () => {
     const [found] = stalledQueues([queue({ waiting: 1 })], around(), NOW, STALL_MS)
 
     expect(found.detail).toContain('1 queued run of getloopscale/loopzero')
+  })
+})
+
+describe('due runs no worker takes (#1253)', () => {
+  const IDLE_MS = 15 * 60_000
+  const quiet = (over: Partial<QueueFacts> = {}, aroundOver: Partial<QueueSurroundings> = {}) =>
+    stalledQueues(
+      [queue({ waiting: 1, waitingSince: minutesAgo(15), lastStartedAt: null, ...over })],
+      around({ lastStartedAnywhere: minutesAgo(15), ...aroundOver }),
+      NOW,
+      STALL_MS,
+      IDLE_MS,
+    )
+
+  it('is a stalled queue once they waited the idle limit with no run started anywhere', () => {
+    const [found] = quiet()
+
+    expect(found).toMatchObject({ key: 'stalled:queue:getloopscale/loopzero', taskId: 1500 })
+    expect(found.detail).toContain(
+      '1 queued run of getloopscale/loopzero, none started for 15 minutes',
+    )
+    expect(found.detail).toContain(
+      `no run started in any repository for 15 minutes: ${CHECK_WORKERS}`,
+    )
+  })
+
+  it('is one when the factory never started a run', () => {
+    expect(quiet({}, { lastStartedAnywhere: null })[0].detail).toContain(CHECK_WORKERS)
+  })
+
+  it('is not one before the idle limit', () => {
+    expect(quiet({ waitingSince: minutesAgo(14) })).toEqual([])
+  })
+
+  it('is not one while another repository started a run within the idle limit', () => {
+    expect(quiet({}, { lastStartedAnywhere: minutesAgo(14) })).toEqual([])
+  })
+
+  it('is not one while the coordinator or a stopped line holds a run', () => {
+    expect(quiet({ waiting: 2, held: 1 })).toEqual([])
+  })
+
+  it('is one when the pause of the sandbox provider has ended, since nothing holds the runs then', () => {
+    const providerPause = {
+      until: minutesAgo(20).toISOString(),
+      since: minutesAgo(30).toISOString(),
+      reason: '403: credit_exhausted',
+    }
+    const [found] = quiet({}, { providerPause })
+
+    expect(found.detail).toContain(
+      `no run started in any repository for 15 minutes: ${CHECK_WORKERS}`,
+    )
+    expect(found.detail).not.toContain('sandbox provider refused')
+  })
+
+  it('is not one while the sandbox provider is paused', () => {
+    const providerPause = {
+      until: minutesAgo(-5).toISOString(),
+      since: minutesAgo(20).toISOString(),
+      reason: '403: credit_exhausted',
+    }
+    expect(quiet({}, { providerPause })).toEqual([])
   })
 })
