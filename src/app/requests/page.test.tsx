@@ -4,7 +4,7 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { BusinessBoardView, BusinessCard } from '../../shared/business-board'
+import type { BusinessBoardView, BusinessCard, BusinessMetrics } from '../../shared/business-board'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { ptBR } from '../lib/copy/pt-BR'
@@ -86,6 +86,120 @@ afterEach(() => {
   vi.unstubAllGlobals()
   agents.length = 0
   sent.length = 0
+})
+
+const HOURS = (n: number) => n * HOUR
+const metrics = (over: Partial<BusinessMetrics> = {}): BusinessMetrics => ({
+  periodDays: 30,
+  live: 4,
+  open: 2,
+  requestToLive: { medianMs: HOURS(26), p90Ms: HOURS(50) },
+  waitingOnBusiness: { medianMs: HOURS(3), share: 0.25 },
+  liveWithoutPerson: 0.75,
+  sentBack: 0.5,
+  ...over,
+})
+
+describe('the measures of the board', () => {
+  it('shows each measure, and cost only when the server gives it', async () => {
+    serve({ role: 'pm', metrics: metrics({ costPerRequest: { meanUsd: 4.5, incomplete: true } }) })
+    render(<Page />)
+    const strip = await screen.findByRole('region', { name: en.requests.metrics.title })
+    const text = strip.textContent ?? ''
+    expect(text).toContain('1d 2h')
+    expect(text).toContain(en.requests.metrics.p90('2d 2h'))
+    expect(text).toContain(en.requests.metrics.counts(4, 2))
+    expect(text).toContain('3h')
+    expect(text).toContain(en.requests.metrics.ofTheTime('25%'))
+    expect(text).toContain('75%')
+    expect(text).toContain('50%')
+    expect(text).toContain('$4.50')
+    expect(text).toContain(en.requests.metrics.incomplete)
+    cleanup()
+
+    serve({ role: 'requester', metrics: metrics() })
+    render(<Page />)
+    await screen.findByRole('region', { name: en.requests.metrics.title })
+    expect(screen.queryByText(en.requests.metrics.cost)).toBeNull()
+  })
+
+  it('says there is no data instead of zero', async () => {
+    serve({
+      role: 'pm',
+      metrics: metrics({
+        live: 0,
+        requestToLive: null,
+        waitingOnBusiness: null,
+        liveWithoutPerson: null,
+        sentBack: null,
+        costPerRequest: null,
+      }),
+    })
+    render(<Page />)
+    await screen.findByRole('region', { name: en.requests.metrics.title })
+    expect(screen.getAllByText(en.requests.metrics.noData)).toHaveLength(5)
+    expect(screen.queryByText('0%')).toBeNull()
+  })
+
+  it('reads the board again for the period the viewer picks', async () => {
+    const calls = serve({ metrics: metrics() })
+    render(<Page />)
+    const select = (await screen.findByLabelText(en.requests.metrics.period)) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: '365' } })
+    // Until the period's board answers, the strip does not show the last period's numbers as this one's.
+    expect(screen.getByRole('status').textContent).toBe(en.layout.loading)
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=365')).toBe(true))
+    // The default period is the board's own path.
+    expect(calls[0].url).toBe('/api/requests')
+  })
+
+  it('keeps a typed request, its submission and a typed answer when the period changes', async () => {
+    const calls = serve(
+      {
+        metrics: metrics(),
+        cards: [card({ column: 'needs_answer', question: { id: 5, text: 'Which report?' } })],
+      },
+      { 'POST /api/requests': { status: 502, message: 'GitHub answered 502' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+      target: { value: 'Export to CSV' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'A CSV downloads.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await screen.findByText(/GitHub answered 502/)
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: 'The monthly one' },
+    })
+
+    fireEvent.change(screen.getByLabelText(en.requests.metrics.period), {
+      target: { value: '90' },
+    })
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/requests?period=90')).toBe(true))
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.url === '/api/requests?period=90' && c.method === 'GET'),
+      ).toHaveLength(1),
+    )
+
+    expect(
+      (screen.getByRole('textbox', { name: en.requests.form.titleField }) as HTMLInputElement)
+        .value,
+    ).toBe('Export to CSV')
+    expect((screen.getByLabelText(en.requests.answerLabel) as HTMLTextAreaElement).value).toBe(
+      'The monthly one',
+    )
+    // Sent again, the same submission: no second issue for one request.
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const [first, second] = calls.filter((c) => c.method === 'POST')
+    expect((second.body as { submissionId: string }).submissionId).toBe(
+      (first.body as { submissionId: string }).submissionId,
+    )
+  })
 })
 
 describe('the business board', () => {

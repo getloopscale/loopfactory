@@ -5,6 +5,7 @@ import type { RouteSubject } from 'loopzero/server/define'
 
 import type { Database } from '../db'
 import {
+  agentRun,
   businessRequest,
   question,
   releaseCheckJourney,
@@ -28,6 +29,7 @@ import { priorityOf } from '../scheduler/order'
 import {
   businessColumn,
   columnSince,
+  DEFAULT_METRIC_PERIOD,
   mayTakeMoreRounds,
   PRIORITIES,
   REQUEST_KINDS,
@@ -37,10 +39,12 @@ import {
   type BusinessCard,
   type BusinessRoundView,
   type ColumnEvent,
+  type MetricPeriod,
   type RequestKind,
 } from '../../shared/business-board'
 import type { TaskCard } from '../../shared/panel'
 import { ActionRefused } from './actions'
+import { businessMetrics, type MetricTask } from './business-metrics'
 import { creatorScope, roleOf } from './policy'
 import { listCancelled, listTasks } from './queries'
 import { enabledRepository, FACTORY_LABEL, readyFactoryLabel } from './work'
@@ -196,6 +200,7 @@ export async function businessBoard(
   db: Database,
   subject: RouteSubject | null | undefined,
   now = Date.now(),
+  period: MetricPeriod = DEFAULT_METRIC_PERIOD,
   { olderLive = false }: { olderLive?: boolean } = {},
 ): Promise<BusinessBoardView> {
   const role = roleOf(subject)
@@ -382,7 +387,70 @@ export async function businessBoard(
     .from(repository)
     .where(eq(repository.enabled, true))
     .orderBy(asc(repository.fullName))
-  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older }
+  // Every request on the board is measured: a task by its history, from its first intake, and a request whose issue
+  // the factory has not taken yet, shown above as queued, as open from its submission. Once its task exists it is that
+  // task, never both.
+  const waitingForDelivery: MetricTask[] = requests
+    .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
+    .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
+  const withCost = role === 'owner' || role === 'pm'
+  const metrics = businessMetrics(
+    [...(await metricTasks(db, tasks, history, withCost)), ...waitingForDelivery],
+    { now, periodDays: period, withCost },
+  )
+  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
+}
+
+/**
+ * What the measures read of the tasks the viewer sees (#1195): the history already read, every question, and, only
+ * for a viewer who may see cost, the cost each agent pass reported.
+ */
+async function metricTasks(
+  db: Database,
+  tasks: readonly TaskCard[],
+  history: ReadonlyMap<number, ColumnEvent[]>,
+  withCost: boolean,
+): Promise<MetricTask[]> {
+  const ids = tasks.map((card) => card.id)
+  const asked = ids.length
+    ? await db
+        .select({
+          taskId: question.taskId,
+          askedAt: question.askedAt,
+          answeredAt: question.answeredAt,
+          answeredBy: question.answeredBy,
+        })
+        .from(question)
+        .where(inArray(question.taskId, ids))
+    : []
+  const runs =
+    withCost && ids.length
+      ? await db
+          .select({ taskId: agentRun.taskId, costUsd: agentRun.costUsd })
+          .from(agentRun)
+          .where(inArray(agentRun.taskId, ids))
+      : []
+  const questions = new Map<number, MetricTask['questions'][number][]>()
+  for (const q of asked) {
+    const list = questions.get(q.taskId) ?? []
+    list.push({
+      askedAt: q.askedAt.toISOString(),
+      answeredAt: q.answeredAt?.toISOString() ?? null,
+      answeredBy: q.answeredBy,
+    })
+    questions.set(q.taskId, list)
+  }
+  const costs = new Map<number, (number | null)[]>()
+  for (const r of runs) {
+    if (r.taskId === null) continue
+    costs.set(r.taskId, [...(costs.get(r.taskId) ?? []), r.costUsd])
+  }
+  return tasks.map((card) => ({
+    createdAt: card.createdAt,
+    events: history.get(card.id) ?? [],
+    questions: questions.get(card.id) ?? [],
+    ...(withCost ? { costs: costs.get(card.id) ?? [] } : {}),
+  }))
 }
 
 /** The passed Release check rounds of the shipped versions, by `<repository>@<tag>`, the repository lower-cased. */
@@ -699,7 +767,9 @@ async function postAnswer(
 ): Promise<string> {
   const [rec] = await deps.db.select().from(requestAnswer).where(eq(requestAnswer.questionId, q.id))
   if (!rec) throw new ActionRefused('this question was not answered from the board')
-  if (rec.commentId !== null) return rec.commentId
+  // Another pass recorded the comment since this one read the answer: the same refusal as when it is read recorded.
+  if (rec.commentId !== null)
+    throw new ActionRefused('this question was already answered from the board')
   const at = nowOf(deps)
   const busy = () =>
     new ActionRefused('this answer is being posted on the issue: check again in a few minutes')

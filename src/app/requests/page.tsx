@@ -3,20 +3,24 @@ import { useEffect, useRef, useState } from 'react'
 
 import {
   BUSINESS_COLUMNS,
+  DEFAULT_METRIC_PERIOD,
+  METRIC_PERIODS,
   PRIORITIES,
   REQUEST_KINDS,
   type BusinessBoardView,
   type BusinessCard,
   type BusinessColumn,
+  type BusinessMetrics,
   type BusinessRoundView,
+  type MetricPeriod,
   type RequestKind,
 } from '../../shared/business-board'
 import { Assist } from '../components/Assist'
 import type { AssistKind } from '../lib/assist'
-import { PageHeader, Quiet, Rows, Surface, type Tone } from '../components/ui/Surface'
+import { PageHeader, Quiet, Rows, Stats, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
-import { ago } from '../lib/format'
+import { ago, duration, money } from '../lib/format'
 import { useResource } from '../lib/live'
 
 const COLUMN_TONE: Record<BusinessColumn, Tone> = {
@@ -47,17 +51,19 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
  */
 export default function Page() {
   const { t } = useCopy()
+  const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
   // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
   const [older, setOlder] = useState(false)
-  const board = useResource<BusinessBoardView>(older ? '/api/requests?older=1' : '/api/requests', {
+  const board = useResource<BusinessBoardView>(boardPath(period, older), {
     stream: false,
     everyMs: 20_000,
   })
-  const [creating, setCreating] = useState(false)
-  const [notice, setNotice] = useState<string>()
-  // While the other view of Live loads, the board keeps the one it showed.
+  // A new period, or the other view of Live, is a new path, which `useResource` reads from nothing: the board read
+  // last stays until it answers, so the cards and the form, and what is typed in them, stay mounted.
   const last = useRef<BusinessBoardView>(undefined)
   if (board.data) last.current = board.data
+  const [creating, setCreating] = useState(false)
+  const [notice, setNotice] = useState<string>()
   const view = board.data ?? last.current
   return (
     // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
@@ -92,6 +98,9 @@ export default function Page() {
               void board.reload()
             }}
           />
+        ) : null}
+        {view?.metrics ? (
+          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
         ) : null}
       </div>
       {view ? (
@@ -157,6 +166,99 @@ export default function Page() {
         )
       ) : null}
     </div>
+  )
+}
+
+/**
+ * The board's path for a period of the measures and the view of Live; the default ones are the board's own path.
+ */
+export const boardPath = (period: MetricPeriod, older = false) => {
+  const query = [
+    ...(period === DEFAULT_METRIC_PERIOD ? [] : [`period=${period}`]),
+    ...(older ? ['older=1'] : []),
+  ]
+  return query.length ? `/api/requests?${query.join('&')}` : '/api/requests'
+}
+
+const MINUTE_MS = 60_000
+const percent = (share: number) => `${Math.round(share * 100)}%`
+
+/**
+ * The measures of the requests the viewer sees over the period they pick (#1195). A measure with no data says so
+ * instead of showing zero; cost shows only when the server gave it, which it never does to a requester.
+ */
+export function Measures({
+  metrics,
+  period,
+  onPeriod,
+}: {
+  metrics: BusinessMetrics
+  period: MetricPeriod
+  onPeriod: (period: MetricPeriod) => void
+}) {
+  const { t } = useCopy()
+  const m = t.requests.metrics
+  const none = m.noData
+  // The board of the period picked before stays shown while this one loads; its measures are not this period's.
+  const current = metrics.periodDays === period
+  const items = [
+    {
+      label: m.requestToLive,
+      value: metrics.requestToLive ? duration(metrics.requestToLive.medianMs / MINUTE_MS) : none,
+      note: metrics.requestToLive ? m.p90(duration(metrics.requestToLive.p90Ms / MINUTE_MS)) : null,
+    },
+    {
+      label: m.waiting,
+      value: metrics.waitingOnBusiness
+        ? duration(metrics.waitingOnBusiness.medianMs / MINUTE_MS)
+        : none,
+      note: metrics.waitingOnBusiness
+        ? m.ofTheTime(percent(metrics.waitingOnBusiness.share))
+        : null,
+    },
+    {
+      label: m.withoutPerson,
+      value: metrics.liveWithoutPerson === null ? none : percent(metrics.liveWithoutPerson),
+    },
+    {
+      label: m.sentBack,
+      value: metrics.sentBack === null ? none : percent(metrics.sentBack),
+    },
+    ...(metrics.costPerRequest === undefined
+      ? []
+      : [
+          {
+            label: m.cost,
+            value: metrics.costPerRequest ? money(metrics.costPerRequest.meanUsd) : none,
+            note: metrics.costPerRequest?.incomplete ? m.incomplete : null,
+          },
+        ]),
+  ]
+  return (
+    <Surface
+      title={m.title}
+      lede={current ? m.counts(metrics.live, metrics.open) : undefined}
+      action={
+        <select
+          aria-label={m.period}
+          value={period}
+          onChange={(e) => onPeriod(Number(e.target.value) as MetricPeriod)}
+          className="h-8 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+        >
+          {METRIC_PERIODS.map((days) => (
+            <option key={days} value={days}>
+              {m.lastDays(days)}
+            </option>
+          ))}
+        </select>
+      }
+    >
+      {current ? (
+        <Stats label={m.title} items={items} />
+      ) : (
+        <Quiet role="status">{t.layout.loading}</Quiet>
+      )}
+    </Surface>
   )
 }
 

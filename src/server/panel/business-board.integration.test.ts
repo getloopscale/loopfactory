@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl, type Database } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  agentRun,
   businessRequest,
   ingress,
   question,
@@ -433,6 +434,128 @@ describe('who sees what', () => {
     expect(await cardsOf(OWNER)).toHaveLength(3)
   })
 
+  it('measures only the requests a viewer sees, and gives cost to a PM and the owner only', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    const live = [
+      'intake',
+      'build',
+      { stage: 'done', detail: { mergedSha: 'abc' } },
+      { stage: 'released', detail: { tag: 'v1.0.0' } },
+    ]
+    const alice = await aTask(100, live)
+    await aTask(101, ['intake', 'handoff', ...live.slice(1)])
+    await aTask(7, ['intake', 'build'])
+    await getDb()
+      .insert(agentRun)
+      .values([
+        {
+          taskId: alice,
+          role: 'builder',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 2,
+        },
+        {
+          taskId: alice,
+          role: 'reviewer',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 1,
+        },
+      ])
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000, 90)).metrics
+
+    const mine = await metricsOf(ALICE)
+    expect(mine).toMatchObject({ periodDays: 90, live: 1, open: 0, liveWithoutPerson: 1 })
+    expect(mine.requestToLive).not.toBeNull()
+    expect('costPerRequest' in mine).toBe(false)
+
+    const all = await metricsOf(PM)
+    expect(all).toMatchObject({ live: 2, open: 1, liveWithoutPerson: 0.5, sentBack: 0 })
+    // Bob's request reported no cost: the mean is Alice's, marked incomplete.
+    expect(all.costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
+    expect((await metricsOf(OWNER)).costPerRequest).toEqual({ meanUsd: 3, incomplete: true })
+  })
+
+  it('counts a request as open before its delivery and once after it, never twice', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    const metricsOf = async (subject: unknown) =>
+      (await businessBoard(getDb(), subject as never, Date.now() + 1000)).metrics
+    // Its issue is open, its delivery has not come: queued on the board, and open in the measures.
+    expect((await cardsOf(ALICE)).map((c) => c.taskId)).toEqual([null])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1, requestToLive: null })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+    expect(await metricsOf(BOB)).toMatchObject({ open: 0 })
+    // The delivery came: the same request, now with its task.
+    await aTask(100, ['intake'])
+    expect(await metricsOf(ALICE)).toMatchObject({ live: 0, open: 1 })
+    expect(await metricsOf(PM)).toMatchObject({ open: 1 })
+  })
+
+  it('measures an ingested request from its first intake, never from its submission on the board', async () => {
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, ALICE, { ...request(), title: 'Second' })
+    // Both were submitted 40 days ago (a failed attempt kept the claim), and only now reached the factory.
+    await getDb()
+      .update(businessRequest)
+      .set({ createdAt: new Date(Date.now() - 40 * 86_400_000) })
+    await aTask(100, ['intake', 'build'])
+    await aTask(101, ['intake', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }])
+    const metrics = (await businessBoard(getDb(), ALICE as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 1, open: 1 })
+    expect(metrics.requestToLive!.medianMs).toBeLessThan(60_000)
+  })
+
+  it('counts as sent back a request a person asked changes of, never one whose send-back was withdrawn', async () => {
+    const released = { stage: 'released', detail: { tag: 'v1.0.0' } }
+    const asked = { stage: 'intake', detail: { decision: 'request_changes', note: 'red' } }
+    const withdrawn = { ...asked, detail: { ...asked.detail, withdrawn: true } }
+    await aTask(100, ['intake', 'handoff', asked, 'build', released])
+    await aTask(101, [
+      'intake',
+      'handoff',
+      withdrawn,
+      { stage: 'handoff', detail: { withdrawnDecisionId: 1 } },
+      released,
+    ])
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 2, sentBack: 0.5, liveWithoutPerson: 0 })
+  })
+
+  it('does not count the coordinator answering a question as a person stepping in', async () => {
+    const live = ['intake', 'waiting', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }]
+    const byBot = await aTask(100, live)
+    const byPerson = await aTask(101, live)
+    const answered = (taskId: number, answeredBy: string) => ({
+      taskId,
+      body: 'Which report?',
+      commentId: '1',
+      costUsd: 0,
+      answer: 'The monthly one',
+      answeredBy,
+      answeredAt: new Date(),
+    })
+    await getDb()
+      .insert(question)
+      .values([answered(byBot, 'aifactory[bot]'), answered(byPerson, 'aifactory[bot], paulo')])
+    // The release comes after both answers.
+    await getDb()
+      .update(stageEvent)
+      .set({ at: new Date(Date.now() + 2000) })
+      .where(eq(stageEvent.stage, 'released'))
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 5000)).metrics
+    expect(metrics).toMatchObject({ live: 2, liveWithoutPerson: 0.5 })
+  })
+
   it('shows a viewer the cards of every requester, none of them theirs (#1238)', async () => {
     const { deps } = github()
     await createRequest(deps, ALICE, request())
@@ -815,7 +938,7 @@ describe('a request that is live', () => {
     expect(recent.olderLive).toBe(1)
     expect(recent.cards.some((c) => c.issueNumber === 14)).toBe(true)
 
-    const all = await businessBoard(getDb(), PM as never, now, { olderLive: true })
+    const all = await businessBoard(getDb(), PM as never, now, undefined, { olderLive: true })
     expect(live(all)).toEqual([12, 11, 13, 10])
     expect(all.olderLive).toBe(1)
   })
@@ -830,7 +953,7 @@ describe('a request that is live', () => {
     await createRequest(deps, BOB, { ...request(), title: 'Bob' })
     await aTask(100, ['intake', merged, old])
     await aTask(101, ['intake', merged, old])
-    const view = await businessBoard(getDb(), ALICE as never, now, { olderLive: true })
+    const view = await businessBoard(getDb(), ALICE as never, now, undefined, { olderLive: true })
     expect(view.cards.map((c) => c.issueNumber)).toEqual([100])
     expect(view.olderLive).toBe(1)
     expect((await businessBoard(getDb(), ALICE as never, now)).cards).toEqual([])
