@@ -219,6 +219,7 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
     acceptance: ['The verdict is a fenced block.'],
     tests: ['a block among prose is read whole'],
     note: 'Remove the heuristic.',
+    files: ['src/server/factory/verdict.ts'],
   }
   const depsWith = (sameDefect: string, compare = true) => {
     const sameDefectJudge = vi.fn(async () => ({ response: sameDefect, cost: 0.01 }))

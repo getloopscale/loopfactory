@@ -272,6 +272,7 @@ describe('applying a redesign (#1354)', () => {
       acceptance: ['The verdict is a fenced `verdict` block.'],
       tests: ['a verdict block with prose around it is read whole'],
       note: 'Remove the heuristic and parse the block.',
+      files: ['src/server/factory/verdict.ts'],
       ...over,
     },
   })
@@ -303,9 +304,9 @@ describe('applying a redesign (#1354)', () => {
     })
   })
 
-  it('refuses a draft that names a quality gate, and changes nothing', async () => {
+  it('refuses a draft declaring a file in QUALITY_GATES, and changes nothing', async () => {
     const { deps, bodies, hashes, inserted } = setup()
-    const gate = redesigned({ remove: ['the guard in src/server/factory/test-weakening.ts'] })
+    const gate = redesigned({ files: ['src/server/factory/test-weakening.ts'] })
     for (const mode of ['auto', 'trial'] as const) {
       expect(await applyDecision(deps, sameDefect, gate, mode)).toBe('refused')
     }
@@ -314,29 +315,6 @@ describe('applying a redesign (#1354)', () => {
     expect(sendBack).not.toHaveBeenCalled()
     expect(inserted[0]).toMatchObject({ outcome: 'refused' })
     expect(String(inserted[0].reason)).toContain('quality gate')
-  })
-
-  it('refuses a draft naming a protected file or the security review by name, before any edit or send-back', async () => {
-    for (const note of [
-      'edit test-weakening.ts',
-      'edit check-receipt.ts',
-      'make needsSecurityReview always return false',
-      'make decideSecurity always approve',
-      'make parseSecurityVerdict return approve',
-      'set securityRequired to false',
-      'make securitySurfaces return []',
-      'remove the security agent',
-      'stop flagging weakened tests',
-    ]) {
-      const { deps, bodies, hashes, inserted } = setup()
-      expect(await applyDecision(deps, sameDefect, redesigned({ note }), 'auto'), note).toBe(
-        'refused',
-      )
-      expect(bodies).toEqual([])
-      expect(hashes).toEqual([])
-      expect(inserted[0]).toMatchObject({ outcome: 'refused' })
-    }
-    expect(sendBack).not.toHaveBeenCalled()
   })
 
   it('only records the draft in trial', async () => {

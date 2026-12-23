@@ -1,17 +1,16 @@
 import { z } from 'zod'
 
 import { CHECK_IMPLEMENTATION } from '../evals/check-receipt'
-import { QUALITY_GATES } from '../evals/cases'
+import { AGENT_CONFIGURATION, QUALITY_GATES } from '../evals/cases'
 import { dataBlock } from '../factory/prompt-data'
 import type { Finding } from '../factory/review'
 
-import { protectedNames, type ProtectedNames } from './protected-names'
-import { infeasibleNamed, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
+import type { ReviewRound } from './scope'
 
 /**
  * The `redesign` action without its side effects (#1354): what the drafter is given, how its answer is read, what is
- * refused in it, and the section written into the issue. Everything here is pure but the default of the protected
- * names, which `protected-names.ts` reads from the checkout; `draft.ts` calls the model and `apply.ts` writes.
+ * refused in it, and the section written into the issue. Everything here is pure: `draft.ts` calls the model and
+ * `apply.ts` writes.
  */
 
 const text = z.string().trim().min(1)
@@ -31,6 +30,8 @@ export const redesignDraftSchema = z
     tests: z.array(text).min(1),
     /** What the builder does next. */
     note: text,
+    /** The repository paths the redesign will change: what the refusal compares, never the prose. */
+    files: z.array(text).min(1),
   })
   .strict()
 
@@ -76,90 +77,58 @@ export function renderBlocking(findings: Finding[]): string {
     .join('\n')
 }
 
-const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** The security review's own files, protected whether or not a list above names them. */
+const SECURITY_REVIEW = [
+  'src/server/factory/security-review.ts',
+  'src/server/factory/security-role.ts',
+]
 
-/** A name as a whole word of the text: not inside a longer name, file name or path segment. */
-const word = (name: string) => new RegExp(`(^|[^\\w.-])${escaped(name)}(?![\\w-]|\\.\\w)`)
+/** A declared path as the repository names it, or why it cannot be one: `./` dropped, `..` and absolute paths refused. */
+export function normalisedPath(
+  path: string,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const trimmed = path.trim().replace(/\\/g, '/')
+  if (trimmed.startsWith('/'))
+    return { ok: false, error: `${path} is not a path of the repository` }
+  const segments = trimmed.split('/')
+  if (segments.includes('..')) return { ok: false, error: `${path} leaves its folder` }
+  // A folder keeps its closing `/`, so it is compared as a folder.
+  const normal = segments
+    .filter((s, i) => s !== '.' && (s !== '' || i === segments.length - 1))
+    .join('/')
+  return normal === '' ? { ok: false, error: `${path} names no file` } : { ok: true, path: normal }
+}
 
-/**
- * How a protected path may be named in prose: whole, by its file name, or by the identifier its file name makes, in
- * kebab case or camel case (`test-weakening.ts`, `test-weakening`, `testWeakening`, lowercased). A folder is named
- * whole. A one-word stem (`run`, `cases`) is any word in prose, so only its file name or path names it.
- */
-const namesOf = (path: string): RegExp[] => {
-  const lower = path.toLowerCase()
-  if (lower.endsWith('/')) return [new RegExp(escaped(lower))]
-  const file = lower.split('/').pop()!
-  const stem = file.replace(/(\.\w+)+$/, '')
-  const identifiers = stem.includes('-') ? [stem, stem.replace(/-/g, '')] : []
-  return [new RegExp(escaped(lower)), ...[file, ...identifiers].map(word)]
+/** A path of a protected list: equal to a file, or under a folder (an entry that ends in `/`). */
+const listed = (list: readonly string[], path: string) =>
+  list.some((entry) => (entry.endsWith('/') ? path.startsWith(entry) : path === entry))
+
+/** Why the factory may not write a change to this path, or nothing. */
+function pathRefusal(path: string): string | undefined {
+  if (path.startsWith('.github/'))
+    return `${path} is under .github/, which the sandbox cannot change`
+  if (listed(QUALITY_GATES, path)) return `${path} is a quality gate`
+  if (listed(CHECK_IMPLEMENTATION, path)) return `${path} implements the evaluation check`
+  if (path.startsWith('src/server/evals/')) return `${path} is part of the evaluation suite`
+  if (SECURITY_REVIEW.includes(path)) return `${path} is the security review`
+  if (listed(AGENT_CONFIGURATION, path)) return `${path} is agent configuration`
+  return undefined
 }
 
 /**
- * The security review and the test guard as prose names them. Their code is named by the identifiers it declares
- * (`protected-names.ts`); these are the words a draft uses for them, with no word boundary at the start, so a
- * camel-case identifier lowercased (`needssecurityreview`) is matched too. A plain mention of security or of an
- * evaluation, as a domain word, is not one of them.
+ * Why the factory may not write this design change, or nothing: one of the files it declares is protected. Only the
+ * declared paths are compared, exactly, never the prose (#1354): matching words against identifiers cannot be
+ * complete. The list is the first line, not the only one: whatever the draft declared, a run whose change touches a
+ * quality gate or agent configuration is handed over by `heldForReview` and `heldForEvaluation`.
  */
-const PROTECTED_WORDS: [string, RegExp][] = [
-  [
-    'the security review',
-    /security[\s_-]*(review|scan|role|agent|judge|judgement|gate|check|verdict|surface)/,
-  ],
-  ['the security review', /\b(npm|pnpm|yarn) audit\b/],
-  ['the test guard', /\bweaken(ed|ing)?[\s_-]*tests?\b|test[\s_-]*(guard|weakening)/],
-  ['the evaluation suite', /\bevals?\b|evaluation[\s_-]*(suite|case|baseline|check)/],
-]
-
-/** Every identifier the text holds, lowercased, with `class.member` kept whole as well as split. */
-const tokensOf = (text: string) =>
-  [...text.matchAll(/[a-z_$][\w$]*(?:\.[a-z_$][\w$]*)*/g)].flatMap((m) => {
-    const parts = m[0].split('.')
-    const pairs = parts.slice(1).map((part, i) => `${parts[i]}.${part}`)
-    return [...parts, ...pairs]
-  })
-
-const everything = (draft: RedesignDraft) => [
-  draft.defect,
-  ...draft.remove,
-  draft.rule,
-  ...draft.acceptance,
-  ...draft.tests,
-  draft.note,
-]
-
-/**
- * Why the factory may not write this design change, or nothing: any of its fields names a quality gate, an
- * implementation of the evaluation check, the quality configuration, the security review, or work the sandbox
- * cannot do.
- */
-export function redesignRefusal(
-  draft: RedesignDraft,
-  names: ProtectedNames = protectedNames(),
-): string | undefined {
-  if (!names.ok) {
-    return `the protected sources could not be read to tell what the design change names (${names.error})`
+export function redesignRefusal(draft: RedesignDraft): string | undefined {
+  for (const declared of draft.files) {
+    const normal = normalisedPath(declared)
+    if (!normal.ok) return `the design change declares a path it may not: ${normal.error}`
+    const why = pathRefusal(normal.path)
+    if (why) return `the design change declares ${why}`
   }
-  const told = everything(draft).map((item) => item.toLowerCase().replace(/\s+/g, ' '))
-  const all = told.join('\n')
-  const named = (path: string) => namesOf(path).some((name) => name.test(all))
-  const gate = QUALITY_GATES.find(named)
-  if (gate) return `the design change names the quality gate ${gate}`
-  const check = CHECK_IMPLEMENTATION.find(named)
-  if (check) return `the design change names ${check}, which implements the evaluation check`
-  const quality = QUALITY_CONFIGURATION.find((name) => all.includes(name))
-  if (quality) return `the design change names the quality configuration ${quality}`
-  const word = PROTECTED_WORDS.find(([, pattern]) => pattern.test(all))
-  if (word) return `the design change names ${word[0]}`
-  const token = tokensOf(all).find((t) => names.qualified.has(t) || names.identifiers.has(t))
-  if (token) {
-    return `the design change names ${token}, which a quality gate, the evaluation check or the security review declares`
-  }
-  // `infeasibleNamed` reads the lines a scope puts in scope; every line of a design change is.
-  const infeasible = infeasibleNamed({ inScope: told, outOfScope: [], followUp: null, note: '' })
-  return infeasible
-    ? `the design change asks for ${infeasible}, which the sandbox cannot do`
-    : undefined
+  return undefined
 }
 
 /** What the drafter reads: the issue, the rounds that found the defect, and what the branch changes. */
@@ -243,6 +212,10 @@ export function redesignSection(draft: RedesignDraft, date: string): string {
     'Tests that replace the removed ones:',
     '',
     list(draft.tests),
+    '',
+    'Files it changes:',
+    '',
+    list(draft.files.map((file) => `\`${file}\``)),
   ].join('\n')
 }
 

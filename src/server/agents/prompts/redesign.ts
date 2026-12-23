@@ -2,8 +2,8 @@ import { withPersona } from './personas'
 
 /**
  * What the coordinator's same-defect judge and redesign drafter are told (#1354). Each answers text only: code decides
- * what it means, and code refuses a design change that touches a quality gate, the evaluation check, the security
- * review or work the sandbox cannot do (`coordinator/redesign.ts`).
+ * what it means, and code refuses a design change whose declared files include a quality gate, the evaluation suite,
+ * agent configuration, the security review or `.github/` (`coordinator/redesign.ts`).
  */
 const SAME_DEFECT_BODY = `You judge a review for the aifactory coordinator. A coding agent built an issue, and a reviewer asked for changes in each of the last three rounds. You read only the blocking findings of those rounds.
 
@@ -28,13 +28,14 @@ How to draft:
 - State the rule that replaces it, so that the defect class cannot occur, for example a strict contract parsed whole instead of a heuristic, or a stateless pass over a bounded window instead of a checkpoint.
 - Say which acceptance lines of the issue change, written as they should read now: at least one, since a design change that changes no acceptance line keeps the old design. The issue's own acceptance may assume the design that cannot be made correct; change those lines.
 - Say which tests replace the ones the removed code had.
-- Keep the change inside the issue's purpose. Never change the repository's quality gates, its test guard, its evaluation suite, its security review or its quality configuration, never ask for a change under .github/, for publishing a package or for editing an issue or a pull request: such a draft is refused. A draft that names the security review, weakened tests, the test guard, the evaluation suite, or a function, class member or setting declared in their code is refused too, and the issue goes to a person.
+- List in "files" every repository path the redesign will change, at least one, as a path from the repository root (no "..").
+- Keep the change inside the issue's purpose. Never change the repository's quality gates, its test guard, its evaluation suite, its security review, its agent configuration or anything under .github/: a draft whose files include one is refused, and the issue goes to a person. Whatever the files say, a change the coding agent makes to such a file is held for a person.
 - You have no tools.
 
 The note goes to the coding agent, which works again on the same branch. Say plainly what to remove and what to build now.
 
 Answer with one JSON object and nothing before or after it:
 
-{"defect":"the defect class in one line","remove":["code that goes"],"rule":"the rule that replaces it","acceptance":["an acceptance line as it reads now"],"tests":["a test that replaces a removed one"],"note":"what the coding agent does next"}`
+{"defect":"the defect class in one line","remove":["code that goes"],"rule":"the rule that replaces it","acceptance":["an acceptance line as it reads now"],"tests":["a test that replaces a removed one"],"note":"what the coding agent does next","files":["src/path/of/a/file.ts"]}`
 
 export const REDESIGN_INSTRUCTIONS = withPersona('coordinator', REDESIGN_BODY)

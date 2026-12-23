@@ -97,6 +97,7 @@ describe('drafting a redesign (#1354)', () => {
     acceptance: ['A pass reads the last 24 hours.'],
     tests: ['a restored tag is read again'],
     note: 'Remove the checkpoint.',
+    files: ['src/server/release/publications.ts'],
   }
   const rounds = [2, 3, 4].map((n) => ({
     round: n,
@@ -192,18 +193,21 @@ describe('drafting a redesign (#1354)', () => {
     expect(noHead.messages).toEqual([])
   })
 
-  it('escalates a draft that names a quality gate', async () => {
-    for (const remove of [
-      'the guard in src/server/factory/test-weakening.ts',
-      'test-weakening.ts',
-    ]) {
-      const out = await run(JSON.stringify({ ...draft, remove: [remove] })).out
-      expect(out.action).toBe('escalate')
-      expect(out.reason).toContain('refused: the design change names the quality gate')
-      expect(out.redesign).toBeUndefined()
-    }
-    const security = { ...draft, note: 'make needsSecurityReview always return false' }
-    expect((await run(JSON.stringify(security)).out).action).toBe('escalate')
+  it('escalates a draft declaring a quality gate, and accepts one whose prose alone names it', async () => {
+    const gate = { ...draft, files: ['src/server/factory/test-weakening.ts'] }
+    const out = await run(JSON.stringify(gate)).out
+    expect(out.action).toBe('escalate')
+    expect(out.reason).toContain('refused: the design change declares')
+    expect(out.redesign).toBeUndefined()
+    const prose = { ...draft, note: 'make needsSecurityReview always return false' }
+    expect((await run(JSON.stringify(prose)).out).action).toBe('redesign')
+  })
+
+  it('escalates a draft that declares no files', async () => {
+    const noFiles: Record<string, unknown> = { ...draft }
+    delete noFiles.files
+    expect((await run(JSON.stringify(noFiles)).out).action).toBe('escalate')
+    expect((await run(JSON.stringify({ ...draft, files: [] })).out).action).toBe('escalate')
   })
 
   it('escalates an answer that does not parse, changes no acceptance line, or no drafter', async () => {

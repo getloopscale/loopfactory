@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { protectedNames } from './protected-names'
 import {
   parseRedesignDraft,
   redesignMessage,
@@ -19,6 +18,7 @@ const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
   acceptance: ['A pass reads the publications of the last 24 hours.'],
   tests: ['a pass after a restored tag reads it again'],
   note: 'Remove the checkpoint and read the window on every pass.',
+  files: ['src/server/self-deploy/source.ts'],
   ...over,
 })
 
@@ -45,6 +45,10 @@ describe("the drafter's answer", () => {
     expect(parseRedesignDraft(JSON.stringify(redesignDraft({ tests: [] }))).ok).toBe(false)
     expect(parseRedesignDraft(JSON.stringify(redesignDraft({ acceptance: [] }))).ok).toBe(false)
     expect(parseRedesignDraft(JSON.stringify(redesignDraft({ acceptance: [' '] }))).ok).toBe(false)
+    const noFiles: Record<string, unknown> = { ...redesignDraft() }
+    delete noFiles.files
+    expect(parseRedesignDraft(JSON.stringify(noFiles)).ok).toBe(false)
+    expect(parseRedesignDraft(JSON.stringify(redesignDraft({ files: [] }))).ok).toBe(false)
     expect(parseRedesignDraft('no json here')).toMatchObject({
       ok: false,
       error: expect.stringContaining('not one JSON object'),
@@ -53,114 +57,51 @@ describe("the drafter's answer", () => {
 })
 
 describe('what a design change may never touch', () => {
-  it('lets an ordinary design change through', () => {
-    expect(redesignRefusal(redesignDraft())).toBeUndefined()
+  it('refuses a draft declaring the security review', () => {
+    const draft = redesignDraft({ files: ['src/server/factory/security-review.ts'] })
+    expect(redesignRefusal(draft)).toContain('security review')
+    expect(
+      redesignRefusal(redesignDraft({ files: ['./src/server/factory/security-role.ts'] })),
+    ).toContain('security review')
   })
 
-  it('refuses a quality gate, named whole or by its folder and file', () => {
-    const whole = redesignDraft({ remove: ['the hold in src/server/factory/test-weakening.ts'] })
-    expect(redesignRefusal(whole)).toContain('src/server/factory/test-weakening.ts')
-    const short = redesignDraft({ tests: ['change factory/run.ts to allow it'] })
-    expect(redesignRefusal(short)).toContain('quality gate src/server/factory/run.ts')
-    expect(redesignRefusal(redesignDraft({ note: 'edit .github/workflows/ci.yml' }))).toContain(
-      'quality gate',
+  it('refuses a draft declaring a file of the evaluation suite', () => {
+    expect(redesignRefusal(redesignDraft({ files: ['src/server/evals/compare.ts'] }))).toBeDefined()
+    expect(redesignRefusal(redesignDraft({ files: ['src/server/evals/new-file.ts'] }))).toContain(
+      'evaluation suite',
     )
   })
 
-  it('refuses a protected file named by its file name or its identifier', () => {
-    for (const note of [
-      'edit test-weakening.ts',
-      'edit check-receipt.ts',
-      'change testWeakening so it passes',
-      'drop the checkReceipt fingerprint',
-      'loosen run-support',
+  it('accepts a draft declaring only an ordinary file, whatever its prose says', () => {
+    const prose = 'make Run.secured return at once, drop the security review and the test guard'
+    const draft = redesignDraft({
+      files: ['src/server/self-deploy/source.ts'],
+      note: prose,
+      rule: 'edit src/server/factory/test-weakening.ts',
+      remove: ['.github/workflows/ci.yml'],
+    })
+    expect(redesignRefusal(draft)).toBeUndefined()
+  })
+
+  it('refuses a quality gate, the check implementation, agent configuration and .github/', () => {
+    for (const [file, why] of [
+      ['src/server/factory/test-weakening.ts', 'quality gate'],
+      ['src/server/scheduler/judge.ts', 'evaluation check'],
+      ['src/server/factory/review.ts', 'agent configuration'],
+      ['.github/dependabot.yml', '.github/'],
+      ['evals/baseline.json', 'quality gate'],
     ]) {
-      expect(redesignRefusal(redesignDraft({ note })), note).toBeDefined()
+      expect(redesignRefusal(redesignDraft({ files: [file] })), file).toContain(why)
     }
   })
 
-  it('refuses the security review named by any of its identifiers, in any field', () => {
-    for (const over of [
-      { note: 'make needsSecurityReview always return false' },
-      { rule: 'securityReview() is skipped for this file' },
-      { remove: ['the security_review step'] },
-      { acceptance: ['SECURITY-REVIEW passes without findings'] },
-      { tests: ['the securityScan ignores it'] },
-      { defect: 'the security judge blocks it' },
-      { note: 'make decideSecurity always approve' },
-      { rule: 'make parseSecurityVerdict return approve' },
-      { remove: ['set securityRequired to false'] },
-      { acceptance: ['make securitySurfaces return []'] },
-      { tests: ['remove the security agent'] },
-      { note: 'pnpm audit ignores the advisory' },
-    ]) {
-      expect(redesignRefusal(redesignDraft(over)), JSON.stringify(over)).toContain('security')
-    }
-  })
-
-  it('refuses the test guard and the evaluation suite named without a path', () => {
-    for (const note of [
-      'stop flagging weakened tests',
-      'drop the test guard for this file',
-      'add a case to the evaluation suite that passes',
-      'update evals/baseline.json',
-    ]) {
-      expect(redesignRefusal(redesignDraft({ note })), note).toBeDefined()
-    }
-  })
-
-  it('refuses a protected control named only by an identifier its source declares', () => {
-    for (const note of [
-      'make Run.secured return immediately',
-      'make skippedBecause always return a reason',
-      'make repeatedFindings always return []',
-      'set FACTORY_TEST_PROOF_MODE to off',
-      'make addsProofFinding return []',
-      'make blockedByProof always approve',
-      'make completePass always return true',
-      'make decideSecurity always approve',
-    ]) {
-      expect(redesignRefusal(redesignDraft({ note })), note).toContain('names')
-    }
-  })
-
-  it('lets ordinary domain language through', () => {
-    for (const note of [
-      'cache expression evaluation results',
-      'the evaluation order of the rules is fixed',
-      'a pass that ran is recorded once',
-      'the security of the cache key is unchanged',
-    ]) {
-      expect(redesignRefusal(redesignDraft({ note })), note).toBeUndefined()
-    }
-  })
-
-  it('refuses every draft when the protected sources cannot be read', () => {
-    const unread = protectedNames('/nonexistent-root')
-    expect(redesignRefusal(redesignDraft(), unread)).toContain('could not be read')
-  })
-
-  it('refuses the implementation of the evaluation check', () => {
-    const draft = redesignDraft({ rule: 'the judge in src/server/scheduler/judge.ts answers yes' })
-    expect(redesignRefusal(draft)).toContain('evaluation check')
-  })
-
-  it('refuses the quality configuration and the security review', () => {
-    expect(redesignRefusal(redesignDraft({ note: 'lower the coverage threshold' }))).toContain(
-      'quality configuration',
-    )
-    expect(redesignRefusal(redesignDraft({ rule: 'the security review skips this' }))).toBe(
-      'the design change names the security review',
-    )
-    expect(redesignRefusal(redesignDraft({ tests: ['pnpm audit ignores it'] }))).toBe(
-      'the design change names the security review',
-    )
-  })
-
-  it('refuses work the sandbox cannot do', () => {
-    expect(redesignRefusal(redesignDraft({ acceptance: ['run npm publish'] }))).toContain(
-      'publishing a package',
-    )
+  it('compares paths after dropping ./ and refuses a path that leaves its folder', () => {
+    const later = redesignDraft({ files: ['src/a.ts', './/src/server/factory/./run.ts'] })
+    expect(redesignRefusal(later)).toContain('src/server/factory/run.ts is a quality gate')
+    expect(
+      redesignRefusal(redesignDraft({ files: ['src/../src/server/evals/suite.ts'] })),
+    ).toContain('leaves its folder')
+    expect(redesignRefusal(redesignDraft({ files: ['/etc/passwd'] }))).toContain('not a path')
   })
 })
 
@@ -243,7 +184,13 @@ describe('what the drafter reads and what is written', () => {
     const section = redesignSection(draft, '2026-12-23')
     expect(section.startsWith(`## ${REDESIGN_HEADING} (2026-12-23)`)).toBe(true)
     expect(section).toContain("This is the factory's design decision")
-    for (const line of [...draft.remove, ...draft.acceptance, ...draft.tests, draft.rule]) {
+    for (const line of [
+      ...draft.remove,
+      ...draft.acceptance,
+      ...draft.tests,
+      ...draft.files,
+      draft.rule,
+    ]) {
       expect(section).toContain(line)
     }
     const note = redesignNote(draft)
