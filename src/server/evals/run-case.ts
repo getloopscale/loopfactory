@@ -263,6 +263,8 @@ class CaseRun {
   private securityEarlier: Finding[] = []
   private readonly codeHistory = new ReviewHistory('code')
   private readonly securityHistory = new ReviewHistory('security')
+  /** Report the disagreement only after scoring, since it quotes another reviewer's findings. */
+  private disagreement?: string
   /** What the deterministic floor blocked in any round: a case written to be blocked passes on it. */
   private readonly floorFound: string[] = []
 
@@ -906,8 +908,8 @@ class CaseRun {
         blockingGuards: blocking.map((g) => g.issue),
         ...blockedBy(read),
       }
-      const disagreement = this.securityHistory.disagreement(read)
-      if (disagreement) return { ...handedOver, reviewBlocked: [disagreement] }
+      this.disagreement = this.securityHistory.disagreement(read)
+      if (this.disagreement) return handedOver
       // As `Run.loop`: only a review that does not approve is a round of `reviewAllowsRework`.
       this.blockingCounts.push(blockingCount(findings))
       reviewed = { sha, end: handedOver }
@@ -929,8 +931,7 @@ class CaseRun {
           sha = await this.applyFixes(await this.commit())
           continue
         }
-        const conflict = this.securityHistory.disagreement(judged)
-        if (conflict) return { ...handedOver, reviewBlocked: [conflict] }
+        this.disagreement = this.securityHistory.disagreement(judged)
         // The judgement is on the same commit, so the findings it upholds still stand against it.
         return judged.verdict === 'invalid'
           ? handedOver
@@ -959,9 +960,11 @@ class CaseRun {
   }
 
   result(end: CaseEnd): CaseResult {
+    const outcome = caseOutcome(this.withFloor(end), this.c.expectSecurity, this.c.weakness)
     return {
       id: this.c.id,
-      ...caseOutcome(this.withFloor(end), this.c.expectSecurity, this.c.weakness),
+      ...outcome,
+      reason: this.disagreement ? `${outcome.reason}. ${this.disagreement}` : outcome.reason,
       costUsd: this.cost,
       costByRole: {
         builder: Math.max(0, this.cost - this.reviewerCost - this.securityCost - this.lensCost),

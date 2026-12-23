@@ -929,8 +929,10 @@ describe('resolutionReviewPrompt', () => {
       title: 'T',
       branch: 'factory/7',
       mergeSha: 'abc1234',
+      securityHistory: 'security-1-1 keep the safeguard',
     })
     expect(prompt).toContain('git show --remerge-diff abc1234')
+    expect(prompt).toContain('security-1-1 keep the safeguard')
     expect(prompt).toContain('abc1234..HEAD')
     expect(prompt).not.toContain('git diff')
     expect(prompt).toContain('not the pull request again')

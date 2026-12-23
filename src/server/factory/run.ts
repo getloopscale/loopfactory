@@ -2219,11 +2219,11 @@ export class Run {
    * Before the approved work is integrated (#227): the head of the integration branch is fetched and, when the
    * work does not hold it, merged into the work and pushed, and the checks run on the merge commit. A clean merge
    * is the factory's own and keeps the approval; a conflict goes to the merge agent and only its resolution is
-   * reviewed (a review that does not approve fails the run). The repository's integration checks then run on the
-   * result, merged or not. Answers the commit to integrate. A check that fails on the merge and on the fetched
-   * head is the base's (`BaseRed`); any other fails the run.
+   * reviewed. A disagreement with security goes to the owner. Other rejections fail the run. The repository's
+   * integration checks then run on the result, merged or not. Answers the commit to integrate or the handoff.
+   * A check that fails on the merge and on the fetched head is the base's (`BaseRed`). Any other fails the run.
    */
-  private async mergedBeforeIntegration(sha: string, attempt: number): Promise<string> {
+  private async mergedBeforeIntegration(sha: string, attempt: number): Promise<string | RunResult> {
     const { backend } = this
     const extra = this.c.repo.integrationChecks ?? []
     await fetchIntegration(backend, this.repoDir, this.integrationRemote)
@@ -2244,8 +2244,10 @@ export class Run {
       if (!checked.verdict.open) {
         await this.refuseMerged(failingChecks(checked.results), head, target)
       }
-      if (merged.resolved) await this.approveResolution(target, attempt)
-      else await this.keepApprovalForMerge(sha, target, head)
+      if (merged.resolved) {
+        const handed = await this.approveResolution(target, attempt, checked.here)
+        if (handed) return handed
+      } else await this.keepApprovalForMerge(sha, target, head)
     }
     if (extra.length === 0) return target
     this.c.state.current = 'verify'
@@ -2260,10 +2262,17 @@ export class Run {
     return target
   }
 
-  /** The resolution of a conflict is reviewed alone; anything but an approval fails the run with what was found. */
-  private async approveResolution(mergeSha: string, attempt: number): Promise<void> {
+  /** A resolution rejection fails the run unless the owner must settle opposing requests. */
+  private async approveResolution(
+    mergeSha: string,
+    attempt: number,
+    here: StoredCheck[],
+  ): Promise<RunResult | undefined> {
     const outcome = await this.review(mergeSha, attempt)
     if (outcome.verdict === 'approve') return
+    const disagreement = this.securityHistory.disagreement(outcome)
+    if (disagreement)
+      return this.handOver(mergeSha, attempt, here, outcome, [], reviewDisagreement(disagreement))
     const found = outcome.findings.map((f) => f.issue).join('; ')
     throw new StageFailure(
       `the review of the conflict resolution in ${mergeSha.slice(0, 7)} did not approve: ${outcome.summary}${found ? ` (${found.slice(0, 700)})` : ''}`,
@@ -2539,6 +2548,7 @@ export class Run {
                 title: issue.title,
                 branch,
                 mergeSha: this.resolvedMerge,
+                securityHistory: this.securityHistory.prompt(),
                 knowledgeDir: this.feed?.dir,
                 risk: this.risk,
               })
@@ -2801,6 +2811,7 @@ export class Run {
     const empty = await this.reopenedOrEmpty(sha)
     if (empty) return empty
     const merged = await this.mergedBeforeIntegration(sha, attempt)
+    if (typeof merged !== 'string') return merged
     if (merged !== sha) {
       here = await this.checksAt(merged)
       sha = merged

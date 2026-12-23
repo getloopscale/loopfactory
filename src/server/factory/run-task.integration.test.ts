@@ -9193,6 +9193,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
   function behind(
     options: {
       conflict?: boolean
+      securityRework?: boolean
       integrationExit?: number
       baseExit?: number
       documents?: boolean
@@ -9209,6 +9210,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       sandbox: new FakeSandbox(
         changed((command) => {
           if (command.includes('rev-parse FETCH_HEAD')) return { stdout: `${base}\n` }
+          if (options.securityRework && command.includes('diff -U0 --no-color'))
+            return { stdout: '+++ b/a.ts\n@@ -0,0 +1 @@\n+execSync(command)\n' }
           if (options.documents && command.includes('ls-files -z')) {
             return { stdout: 'AGENTS.md\0src/truncate.js\0' }
           }
@@ -9229,7 +9232,9 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           }
           if (command.includes('commit --no-edit')) merged = true
           if (command.includes('rev-list --parents')) {
-            return { stdout: `${merge} abc123def ${base}\n` }
+            return {
+              stdout: `${merge} ${options.securityRework ? 'abc123def2' : 'abc123def'} ${base}\n`,
+            }
           }
           if (command.includes('rev-list --count')) return { stdout: merged ? '1\n' : '0\n' }
           if (command.endsWith('rev-parse HEAD') && merged) return { stdout: `${merge}\n` }
@@ -9415,6 +9420,57 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     expect(reviewer.prompts).toHaveLength(2)
     expect(reviewer.prompts[1]).toContain(`git show --remerge-diff ${merge}`)
     expect(seen.merges).toEqual([{ number: 12, sha: merge }])
+  })
+
+  it('hands a resolution that contradicts a security rework to the owner on the merge commit', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ conflict: true, securityRework: true })
+    const builder = resumableBuilder()
+    const merger: CodingHarness = {
+      ...okHarness,
+      run: async () => {
+        world.ran()
+        return { ok: true, summary: 'Kept the safeguard.' }
+      },
+    }
+    const earlier = 'Require a request limit'
+    const current = 'Remove the request limit'
+    const why = 'The integration branch accepts arbitrary sizes'
+    const security = reviewerSaying(
+      verdictJson('changes', [{ severity: 'major', issue: earlier }]),
+      verdictJson('approve'),
+    )
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('approve'),
+      verdictJson('changes', [
+        { severity: 'major', issue: current, conflictsWith: 'security-1-1', why },
+      ]),
+    )
+    const result = await runTask(
+      deps(world.sandbox, { harness: builder, merger, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(builder.resumed).toHaveLength(1)
+    expect(reviewer.prompts[2]).toContain(`git show --remerge-diff ${merge}`)
+    expect(reviewer.prompts[2]).toContain(earlier)
+    expect(reviewer.prompts[2]).toContain('security-2 approve')
+    expect(result).toMatchObject({ status: 'handoff', sha: merge })
+    const [event] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(event.detail).toMatchObject({ cause: 'review_disagreement', sha: merge })
+    for (const text of [earlier, current, why, 'security reviewer', 'code reviewer']) {
+      expect(event.detail).toMatchObject({ reason: expect.stringContaining(text) })
+      expect(seen.bodies[0]).toContain(text)
+    }
+    expect(seen.drafts).toEqual([true])
+    expect(await queuedMerges(id)).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(world.sandbox.backend.commands.some((c) => c.endsWith('run-integration'))).toBe(false)
   })
 
   it('fails the run, and integrates nothing, when the review of the resolution asks for changes', async () => {

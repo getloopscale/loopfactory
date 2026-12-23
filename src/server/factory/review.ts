@@ -225,6 +225,7 @@ export function resolutionReviewPrompt(input: {
   title: string
   branch: string
   mergeSha: string
+  securityHistory?: string
   knowledgeDir?: string
   /** The risk level of the work and why (#470). */
   risk?: RiskAssessment
@@ -242,7 +243,7 @@ ${
 ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
-}${input.risk ? riskSection(input.risk) : ''}
+}${input.risk ? riskSection(input.risk) : ''}${input.securityHistory ?? ''}
 Finish with one JSON object on its own, and nothing after it:
 
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
