@@ -62,6 +62,8 @@ import { attachesGithubCredential, githubEgress } from './credential-renewal'
 import { CHANGESET_CHECK_SCRIPT } from './changeset-check'
 import { CHANGESET_CHECK_PATH } from './changesets'
 import { FakeBackend, FakeSandbox, type Reply } from './fake-sandbox'
+import { whileHoldingRun } from './job-holder'
+import { enterRunStage, TaskCancelled } from './stages'
 import { giveBackStoppedResume, type ReplacementResume } from './job-redelivery'
 import { issueTextHash } from './issue-trust'
 import { eventsOf } from './transcript-store'
@@ -8988,6 +8990,59 @@ describe('a run whose issue no longer asks for the work', () => {
     expect(result).toMatchObject({ status: 'cancelled' })
     expect(await stagesOf(id)).toEqual(['cancelled'])
     expect(sandbox.specs).toEqual([])
+  })
+
+  it('stops the old run after cancellation and restart while its sandbox is being prepared', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    const sandbox = new FakeSandbox(changed())
+    const create = sandbox.create.bind(sandbox)
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const preparing = new Promise<void>((resolve) => {
+      sandbox.create = async (spec) => {
+        resolve()
+        await ready
+        return create(spec)
+      }
+    })
+    const old = whileHoldingRun(db, id, 'old', () => runOnly(deps(sandbox), id))
+    await preparing
+    await cancel(id)
+    await db.transaction((tx) => startOverOnLabel(tx as never, id, 'paulo'))
+    const { jobId } = await jobBackend().enqueue({ name: 'run-task', input: { taskId: id } })
+    try {
+      await whileHoldingRun(db, id, jobId, async () => {
+        await enterRunStage(db, id, 'sandbox')
+        const before = await stagesOf(id)
+        expect(before).toEqual(['sandbox', 'cancelled', 'intake', 'sandbox'])
+        release()
+        expect(await old).toMatchObject({ status: 'cancelled' })
+        expect(await stagesOf(id)).toEqual(before)
+        expect(await stageNow(id)).toBe('sandbox')
+        await enterRunStage(db, id, 'build')
+        expect(await stagesOf(id)).toEqual([...before, 'build'])
+      })
+      expect(sandbox.stopped).toBe(1)
+    } finally {
+      release()
+      await old
+      await getPool().query('delete from loopzero_jobs where id = $1', [jobId])
+    }
+  })
+
+  it('stops a cancelled run after restart before another job takes it', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    await whileHoldingRun(db, id, null, async () => {
+      await cancel(id)
+      await db.transaction((tx) => startOverOnLabel(tx as never, id, 'paulo'))
+      await expect(enterRunStage(db, id, 'sandbox')).rejects.toBeInstanceOf(TaskCancelled)
+    })
+    expect(await stagesOf(id)).toEqual(['cancelled', 'intake'])
+    expect(await stageNow(id)).toBe('intake')
   })
 
   it('stops at its next stage when the task is cancelled while the agent works, and does not fail it', async () => {
