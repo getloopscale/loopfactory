@@ -7,7 +7,12 @@ import { join } from 'node:path'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
-import { createOutbox, createQueueClient } from 'loopzero/server/jobs'
+import {
+  createJobRunner,
+  createOutbox,
+  createQueueClient,
+  type JobDefinition,
+} from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -5564,6 +5569,74 @@ describe('runTask waiting for an answer', () => {
     expect(
       (await inbox(getDb())).some((item) => item.kind === 'question' && item.task.id === id),
     ).toBe(false)
+  })
+
+  it('delivers a queued greeting request and puts the builder’s language question in the inbox', async () => {
+    const db = getDb()
+    await getPool().query('truncate table loopzero_jobs')
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    const issue = {
+      number: 7,
+      title: 'Add a project greeting file',
+      body: 'Before writing the greeting file, ask the owner to choose English or Spanish.',
+      labels: ['factory'],
+    }
+    const queue = createQueueClient(jobBackend(), createOutbox())
+    const result = await recordAndQueue(
+      {
+        deliveryId: 'greeting',
+        event: 'issues',
+        payload: {
+          action: 'opened',
+          repository: { full_name: 'paulo/app' },
+          issue: { ...issue, labels: [{ name: 'factory' }] },
+        },
+      },
+      queue,
+      undefined,
+      async () => ({ state: 'open', labels: issue.labels }),
+    )
+    if (result.status !== 'task_created') throw new Error(result.status)
+    const { taskId } = result
+    expect(await stagesOf(taskId)).toEqual(['intake'])
+    expect(await inbox(db)).toEqual([])
+
+    const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
+    const choice = 'Should the greeting be in English or Spanish?'
+    const harness: CodingHarness = {
+      name: 'fake-agent',
+      egress: agentEgress,
+      run: async (_backend, request) => {
+        expect(request.prompt).toContain(issue.body)
+        return { ok: true, summary: `QUESTION: ${choice}`, sessionId: 'greeting', costUsd: 0.05 }
+      },
+    }
+    const worker = vi
+      .spyOn(jobDeps, 'jobDeps')
+      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
+    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+    try {
+      const runner = createJobRunner(jobBackend(), [runJob as JobDefinition])
+      expect(await runner.tick({ batchSize: 1 })).toBe(1)
+      const unfinished = await getPool().query(
+        "select id from loopzero_jobs where name = 'run-task' and completed_at is null",
+      )
+      expect(unfinished.rows).toEqual([])
+      expect(await runner.tick({ batchSize: 1 })).toBe(0)
+    } finally {
+      worker.mockRestore()
+      vi.unstubAllEnvs()
+    }
+
+    expect(await stagesOf(taskId)).toEqual(['intake', 'sandbox', 'build', 'waiting'])
+    expect(seen.comments).toEqual([expect.stringContaining(choice)])
+    expect(await db.select().from(question)).toMatchObject([
+      { taskId, body: choice, origin: 'agent', answer: null },
+    ])
+    expect(await inbox(db)).toMatchObject([
+      { task: { id: taskId, stage: 'waiting' }, kind: 'question', summary: choice },
+    ])
+    expect(pushesOf(sandbox)).toEqual([])
   })
 
   it('parks the run: snapshots the sandbox, asks on the issue and stores what a resume needs', async () => {
