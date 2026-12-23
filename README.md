@@ -117,8 +117,10 @@ them queued in intake.
    Node and pnpm. For `@STAGING_PORT@`, use loopback port 3100 unless the staging proxy uses another port.
    Install the filled-in unit as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
 2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. The file can override `PORT`.
-   Remove `FACTORY_JOBS=off` and leave `FACTORY_JOBS` unset so the worker runs. Remove `FACTORY_SERVER_ONLY=1`
-   and `FACTORY_WORKER_ONLY=1` too, although the service overrides both at startup even if set in the file.
+   The service starts with `FACTORY_JOBS=on`, `FACTORY_SERVER_ONLY=0` and `FACTORY_WORKER_ONLY=0` whatever the
+   file says, so a `FACTORY_JOBS=off` left there no longer stops the worker; remove those lines anyway. After a
+   change to the unit, install it again and run `systemctl --user daemon-reload`: the deploy restarts the
+   installed unit and never copies the template.
 3. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
    checks. The deploy restarts the installed unit without copying the template. Once staging is built
    and migrated, run the following as the staging user.
