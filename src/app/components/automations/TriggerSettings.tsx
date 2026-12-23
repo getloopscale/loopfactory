@@ -2,6 +2,8 @@ import { Button } from '@getloopscale/ui'
 import { useState } from 'react'
 import {
   associations,
+  eligibleAssociations,
+  effectiveAssociations,
   hasAuthor,
   triggers,
   type Rules,
@@ -27,7 +29,10 @@ function Editor({ view, save, busy }: EditorProps) {
     <div className="space-y-3">
       {triggers.map((key) => {
         const rule = rules[key] ?? { enabled: true }
-        const allowed = rule.associations ?? []
+        const eligible = eligibleAssociations(key)
+        const restricted = eligible.length < associations.length
+        const allowed = effectiveAssociations(key, rule)
+        const selected = rule.associations?.length ? allowed : []
         const label = rule.label ?? ''
         return (
           <div key={key} className="space-y-2 border-t border-border py-3">
@@ -63,19 +68,33 @@ function Editor({ view, save, busy }: EditorProps) {
             {hasAuthor(key) && (
               <details>
                 <summary className="cursor-pointer">
-                  {c.author} · {allowed.join(', ') || c.all}
+                  {c.author} ·{' '}
+                  {restricted || rule.associations?.length
+                    ? allowed.join(', ') || c.noEligible
+                    : c.all}
                 </summary>
+                {restricted && (
+                  <p className="text-xs text-muted-foreground">
+                    {c.fixed} · {eligible.join(', ')}
+                  </p>
+                )}
+                {key === 'answer' && (
+                  <p className="text-xs text-muted-foreground">{c.coordinator}</p>
+                )}
+                {rule.associations?.length && allowed.length !== rule.associations.length ? (
+                  <Button onClick={() => update(key, { associations: [] })}>{c.all}</Button>
+                ) : null}
                 <div className="mt-2 flex flex-wrap gap-3">
-                  {associations.map((a) => (
+                  {eligible.map((a) => (
                     <label key={a} className="flex items-center gap-1 text-xs">
                       <input
                         type="checkbox"
-                        checked={allowed.includes(a)}
+                        checked={selected.includes(a)}
                         onChange={(e) =>
                           update(key, {
                             associations: e.target.checked
-                              ? [...allowed, a]
-                              : allowed.filter((v) => v !== a),
+                              ? [...selected, a]
+                              : selected.filter((v) => v !== a),
                           })
                         }
                       />

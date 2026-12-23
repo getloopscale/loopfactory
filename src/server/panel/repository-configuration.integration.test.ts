@@ -1,3 +1,5 @@
+import { jobBackend } from '../factory/job-backend'
+import { SKILLS } from '../factory/agent-plugin'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -18,7 +20,9 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 beforeEach(async () => {
-  await getPool().query('truncate repository restart identity cascade')
+  await getPool().query(
+    'truncate setting, agent_setting_change, repository restart identity cascade',
+  )
   await getPool().query("insert into repository(full_name) values ('o/r'),($1)", [
     FACTORY_REPOSITORY,
   ])
@@ -71,7 +75,7 @@ it('requires both a measured pass and successful exit for the current proposal, 
   expect(
     await evaluateConfiguration(db, a.id, async (id, hash) => {
       expect(hash).toBe(digest)
-      await measured(db, id, 'pass')
+      await measured(db, id, hash)
     }),
   ).toBe(true)
   const b = await save(a.id, 'unmeasured')
@@ -91,7 +95,7 @@ it('requires both a measured pass and successful exit for the current proposal, 
     enqueue,
   )
   expect(e.state).toBe('pending')
-  expect(await finishCheck(db, d.id, true)).toBe(false)
+  expect(await finishCheck(db, d.id, 'pass')).toBe(false)
   expect(await active()).toEqual({ builder: 'first' })
   expect(
     (await configurationView(db, 'instructions', FACTORY_REPOSITORY)).history.map((r) => r.state),
@@ -122,4 +126,136 @@ it('restores the whole trigger section independently of gated instructions', asy
   expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'triggers')).toEqual(value)
   expect(await activeConfiguration(db, 'o/r', 'triggers')).toEqual({})
   expect(enqueue).not.toHaveBeenCalled()
+})
+
+it.each(['agent.builder', 'agent.builder.model', 'agent.reviewer.effort'])(
+  'rejects drift in %s between measurement and activation',
+  async (key) => {
+    const db = getDb()
+    const { id } = await save(0, 'candidate')
+    const passed = await evaluateConfiguration(db, id, async (_, digest) => {
+      await measured(db, id, digest)
+      await getPool().query('insert into setting(key,value) values ($1,$2)', [
+        key,
+        key === 'agent.builder' ? 'codex' : 'codex:changed',
+      ])
+    })
+    expect(passed).toBe(false)
+    expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({})
+    expect((await configurationView(db, 'instructions', FACTORY_REPOSITORY)).history[0].state).toBe(
+      'failed',
+    )
+  },
+)
+it('rejects a receipt from another configuration even after successful exit', async () => {
+  const { id } = await save(0, 'candidate')
+  expect(
+    await evaluateConfiguration(getDb(), id, async () => measured(getDb(), id, 'unrelated')),
+  ).toBe(false)
+})
+it('pins the case environment and repository choices and rejects a changed repository', async () => {
+  const { id } = await save(0, 'candidate')
+  const before = await candidate(getDb(), id)
+  await measured(getDb(), id, before.digest)
+  await getPool().query("update repository set harness='codex' where full_name=$1", [
+    FACTORY_REPOSITORY,
+  ])
+  expect(await finishCheck(getDb(), id, before.digest)).toBe(false)
+})
+it('recovers an expired evaluation lease without accepting evidence from the interrupted attempt', async () => {
+  const job = (await import('../jobs/evaluate-configuration')).default
+  const backend = jobBackend()
+  await backend.migrate()
+  await getPool().query('truncate loopzero_jobs')
+  const { id } = await save(0, 'interrupted')
+  const input = { id }
+  await backend.enqueue({ name: 'evaluate-configuration', input, maxAttempts: job.maxAttempts })
+  expect(await backend.dequeue({})).toMatchObject([{ attempts: 1 }])
+  const before = await candidate(getDb(), id)
+  await measured(getDb(), id, before.digest)
+  await getPool().query("update loopzero_jobs set locked_until=now()-interval '1 second'")
+  const [delivery] = await backend.dequeue({})
+  expect(delivery?.attempts).toBe(2)
+  await job.handler({
+    input,
+    inputs: [input],
+    traceId: 'recovery',
+    attempt: delivery.attempts,
+    signal: new AbortController().signal,
+    extendLease: async () => {},
+    queue: undefined as never,
+  })
+  expect(
+    (await configurationView(getDb(), 'instructions', FACTORY_REPOSITORY)).history[0].state,
+  ).toBe('failed')
+  expect(await finishCheck(getDb(), id, before.digest)).toBe(false)
+})
+it('shows exactly the skills used by each logical role', async () => {
+  const view = await configurationView(getDb(), 'instructions', 'o/r')
+  expect(view.skills).toEqual({ ...SKILLS, lens: SKILLS.reviewer })
+})
+
+it('keeps the original engine and fixture choices for every case even when live choices change', async () => {
+  const db = getDb()
+  const { id } = await save(0, 'instructions')
+  await getPool().query("insert into setting(key,value) values('agent.builder','claude-code')")
+  const snapshot = await candidate(db, id)
+  await getPool().query("update setting set value='codex' where key='agent.builder'")
+  expect(snapshot.inputs.env.FACTORY_HARNESS).toBe('claude-code')
+  expect((await candidate(db, id)).inputs.env.FACTORY_HARNESS).toBe('codex')
+  const fixture = snapshot.quick[0].repository
+  await getPool().query(
+    "insert into repository(full_name,reviewer) values ($1,'codex') on conflict(full_name) do update set reviewer='codex'",
+    [fixture],
+  )
+  expect(snapshot.inputs.configs.get(fixture)?.reviewer).toBeUndefined()
+  expect((await candidate(db, id)).inputs.configs.get(fixture)?.reviewer).toBe('codex')
+})
+
+it('does not activate when an evaluation loses its lease after recording evidence', async () => {
+  const db = getDb()
+  const { id } = await save(0, 'interrupted')
+  const controller = new AbortController()
+  expect(
+    await evaluateConfiguration(
+      db,
+      id,
+      async (_, digest) => {
+        await measured(db, id, digest)
+        controller.abort()
+      },
+      controller.signal,
+    ),
+  ).toBe(false)
+  expect((await configurationView(db, 'instructions', FACTORY_REPOSITORY)).history[0].state).toBe(
+    'failed',
+  )
+})
+it('rejects an old impossible trigger filter on restore', async () => {
+  const db = getDb()
+  const result = await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','previous',$1 from repository where full_name='o/r' returning id",
+    [{ answer: { enabled: true, associations: ['NONE'] } }],
+  )
+  const id = result.rows[0].id
+  await expect(
+    saveConfiguration(
+      db,
+      { repository: 'o/r', section: 'triggers', expected: id, restore: id },
+      enqueue,
+    ),
+  ).rejects.toThrow(/filter/i)
+})
+
+it('rejects a receipt for a later setup even if that setup is still live', async () => {
+  const db = getDb()
+  const { id } = await save(0, 'candidate')
+  const passed = await evaluateConfiguration(db, id, async () => {
+    await getPool().query(
+      "insert into setting(key,value) values('agent.builder.model','codex:later')",
+    )
+    await measured(db, id, (await candidate(db, id)).digest)
+  })
+  expect(passed).toBe(false)
+  expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({})
 })

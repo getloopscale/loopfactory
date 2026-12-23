@@ -80,6 +80,10 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   configuration: {
+    fixed: 'Limite fixo de autores',
+    noEligible: 'Nenhum autor elegível',
+    coordinator:
+      'Respostas registradas do coordenador retomam o trabalho mesmo com as respostas humanas desativadas.',
     enabled: 'Ativado',
     disabled: 'Desativado',
     original: 'Personalizações',

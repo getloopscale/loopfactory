@@ -4,6 +4,9 @@ import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   configuration: {
+    fixed: 'Cannot be expanded beyond',
+    noEligible: 'No eligible authors',
+    coordinator: 'Recorded coordinator answers still resume work when human replies are disabled.',
     enabled: 'Enabled',
     disabled: 'Disabled',
     original: 'Overrides',

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   associations,
   hasAuthor,
+  eligibleAssociations,
   roles,
   triggers,
   type ConfigurationView,
@@ -11,7 +12,7 @@ import {
 import type { Database } from '../db'
 import { configurationRevision as revisions, repository } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
-import { SKILLS } from '../factory/agent-plugin'
+import { ROLE_SKILLS } from '../factory/agent-plugin'
 import { ActionRefused } from './actions'
 
 const rule = z.strictObject({
@@ -29,7 +30,11 @@ const rules = z.partialRecord(z.enum(triggers), rule).refine(
   (value) =>
     triggers.every((key) => {
       const r = value[key]
-      return (!r?.label || key === 'issue_labeled') && (!r?.associations || hasAuthor(key))
+      return (
+        (!r?.label || key === 'issue_labeled') &&
+        (!r?.associations ||
+          (hasAuthor(key) && r.associations.every((a) => eligibleAssociations(key).includes(a))))
+      )
     }),
   'Unsupported trigger filter',
 )
@@ -81,7 +86,7 @@ export async function configurationView(
     repositories: repos.map((r) => r.name),
     repository: selected?.name ?? '',
     gated: section === 'instructions' && !!selected && isFactoryRepository(selected.name, own),
-    skills: section === 'instructions' ? SKILLS : {},
+    skills: section === 'instructions' ? ROLE_SKILLS : {},
     history: rows.map(({ id, at, state, value }) => ({ id, at: at.toISOString(), state, value })),
   }
 }
@@ -121,6 +126,8 @@ export async function saveConfiguration(
                 .where(and(where, eq(revisions.id, change.restore)))
             )[0]?.value
     if (!value) throw new ActionRefused('Unknown revision')
+    if ('restore' in change && change.section === 'triggers' && !rules.safeParse(value).success)
+      throw new ActionRefused('This version contains an unsupported trigger filter.')
     const gated = change.section === 'instructions' && isFactoryRepository(repo.fullName, own)
     await tx
       .update(revisions)

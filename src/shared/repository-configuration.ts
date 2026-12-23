@@ -53,3 +53,24 @@ export type ConfigurationView = {
   history: Revision[]
   skills: Partial<Record<AgentRole, string>>
 }
+
+/** Filters can narrow these author sets. The server still enforces trust at the point of action. */
+export function eligibleAssociations(key: Trigger): readonly string[] {
+  switch (key) {
+    case 'answer':
+    case 'pull_request_comment_created':
+    case 'pull_request_review_submitted':
+    case 'pull_request_review_comment_created':
+      return ['OWNER', 'MEMBER', 'COLLABORATOR']
+    case 'pull_request_to_review':
+      return ['OWNER', 'COLLABORATOR']
+    default:
+      return hasAuthor(key) ? associations : []
+  }
+}
+export function effectiveAssociations(key: Trigger, rule: Rule) {
+  const eligible = eligibleAssociations(key)
+  return rule.associations?.length
+    ? eligible.filter((a) => rule.associations?.includes(a))
+    : eligible
+}

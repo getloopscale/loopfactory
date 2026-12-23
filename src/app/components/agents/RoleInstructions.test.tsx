@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { ROLE_SKILLS, SKILLS } from '../../../server/factory/agent-plugin'
 import { roles } from '../../../shared/repository-configuration'
 import { RoleInstructions } from './RoleInstructions'
 vi.mock('../Assist', () => ({ Assist: () => null }))
@@ -21,7 +22,7 @@ it.each(roles)(
       return Response.json({
         repository,
         repositories: ['one', 'two'],
-        skills: { [role]: 'Built-in steps' },
+        skills: ROLE_SKILLS,
         gated: true,
         history: [
           {
@@ -36,7 +37,13 @@ it.each(roles)(
     })
     render(<RoleInstructions role={role} />)
     expect(await screen.findByDisplayValue('one draft')).toBeTruthy()
-    expect(screen.getByText('Built-in steps')).toBeTruthy()
+    if (role === 'merger' || role === 'security') {
+      expect(screen.queryByText('Built-in skill')).toBeNull()
+    } else {
+      expect(screen.getByText('Built-in skill').parentElement?.textContent).toContain(
+        SKILLS[role === 'lens' ? 'reviewer' : role],
+      )
+    }
     expect(screen.getByText(/Active addition · in use/)).toBeTruthy()
     expect(screen.getAllByText(/Evaluation failed/).length).toBeGreaterThan(0)
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'two' } })

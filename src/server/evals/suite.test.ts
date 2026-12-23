@@ -679,6 +679,20 @@ describe('checkWithRecord', () => {
     expect([log.quick, log.judge, log.records.length]).toEqual([0, 0, 0])
   })
 
+  it('re-reads effective settings before recording a candidate', async () => {
+    let model = 'before'
+    const { input, log } = harness({
+      candidate: true,
+      readSetup: async () => ({ model }),
+      fingerprint: (setup: { model: string }) => setup.model,
+      runJudge: async () => {
+        model = 'after'
+        return []
+      },
+    })
+    expect(await run(input)).toMatchObject({ recorded: false })
+    expect(log.records).toEqual([])
+  })
   it('records nothing when the inputs changed during the run', async () => {
     const { log, input } = harness({ moves: true })
     const checked = await run(input)

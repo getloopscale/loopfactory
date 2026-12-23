@@ -481,7 +481,8 @@ export async function checkWithRecord(
     judgePassed: input.judgeCases,
   })
   if (!complete) return { ...checked, recorded: false, notRecorded: 'the check was not complete' }
-  if (input.fingerprint(setup) !== start)
+  const latest = await readSetupInTime(testStartedAt, input.readSetup, now)
+  if (input.fingerprint(latest) !== start)
     return { ...checked, recorded: false, notRecorded: 'the inputs changed during the run' }
   try {
     input.record({

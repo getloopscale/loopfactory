@@ -187,3 +187,49 @@ it('lists every trigger and saves a repository override', async () => {
     },
   ])
 })
+
+it('shows the non-relaxable trust limits and the effective selection, including older impossible filters', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'en')
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json(
+      url.includes('repository-configuration')
+        ? {
+            repository: 'o/r',
+            repositories: ['o/r'],
+            history: [
+              {
+                id: 1,
+                state: 'active',
+                at: new Date().toISOString(),
+                value: {
+                  answer: { enabled: true, associations: ['NONE'] },
+                  pull_request_to_review: { enabled: true, associations: ['MEMBER', 'OWNER'] },
+                },
+              },
+            ],
+            skills: {},
+            gated: false,
+          }
+        : VIEW,
+    ),
+  )
+  render(<Page />)
+  const events = en.configuration.events
+  for (const key of [
+    'answer',
+    'pull_request_to_review',
+    'pull_request_review_submitted',
+    'pull_request_review_comment_created',
+    'pull_request_comment_created',
+  ] as const) {
+    const group = within((await screen.findByLabelText(events[key])).closest('div')!)
+    expect(group.queryByLabelText('NONE')).toBeNull()
+    expect(group.getByLabelText('OWNER')).toBeTruthy()
+    expect(group.getByLabelText('COLLABORATOR')).toBeTruthy()
+    expect(!!group.queryByLabelText('MEMBER')).toBe(key !== 'pull_request_to_review')
+    expect(group.getByText(/Cannot be expanded/)).toBeTruthy()
+    if (key === 'answer') expect(group.getByText(/No eligible authors/)).toBeTruthy()
+    if (key === 'pull_request_to_review')
+      expect(group.getByText('Author association · OWNER')).toBeTruthy()
+  }
+})

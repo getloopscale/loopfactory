@@ -2,6 +2,8 @@ import { Button } from '@getloopscale/ui'
 import { useState, type ReactNode } from 'react'
 import {
   triggers,
+  effectiveAssociations,
+  hasAuthor,
   type ConfigurationView,
   type Revision,
   type Section,
@@ -133,7 +135,9 @@ export function ConfigurationHistory({
                       : [
                           value.enabled ? c.enabled : c.disabled,
                           value.label && c.label + ' · ' + value.label,
-                          value.associations?.length ? value.associations.join(', ') : undefined,
+                          event && hasAuthor(event)
+                            ? effectiveAssociations(event, value).join(', ') || c.noEligible
+                            : undefined,
                         ]
                           .filter(Boolean)
                           .join(' · ')}

@@ -196,13 +196,13 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       continue
     }
     const rule = (await activeConfiguration(deps.db, repository, 'triggers')).answer
-    if (rule?.enabled === false) {
+    const factoryAnswers = await answersOf(deps.db, q)
+    if (rule?.enabled === false && factoryAnswers.size === 0) {
       result.waiting++
       continue
     }
     const { token } = await deps.github.installationToken(repository)
     const comments = await deps.api.listIssueComments(repository, token, issueNumber, q.askedAt)
-    const factoryAnswers = await answersOf(deps.db, q)
     const answer = pickAnswer(
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },

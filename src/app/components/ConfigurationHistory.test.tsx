@@ -21,3 +21,21 @@ it('shows dated versions and sends only a revision id for restoration', () => {
   fireEvent.click(screen.getByText('Restore factory defaults'))
   expect(restore.mock.calls).toEqual([[1], [0]])
 })
+
+it('shows the effective author restriction for an obsolete saved filter', () => {
+  render(
+    <ConfigurationHistory
+      history={[
+        {
+          id: 4,
+          at: new Date().toISOString(),
+          state: 'previous',
+          value: { answer: { enabled: true, associations: ['NONE'] } },
+        },
+      ]}
+      busy={false}
+      restore={vi.fn()}
+    />,
+  )
+  expect(screen.getByText(/No eligible authors/)).toBeTruthy()
+})
