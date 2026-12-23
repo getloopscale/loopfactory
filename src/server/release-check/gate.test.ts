@@ -86,7 +86,7 @@ describe('short staging gate', () => {
     },
   )
   it('refuses missing staging configuration', async () => {
-    expect(stagingGate({})).toBeUndefined()
+    expect(stagingGate({ FACTORY_SANDBOX: 'docker' })).toBeUndefined()
   })
 })
 
@@ -117,7 +117,7 @@ it('deploys the pinned tag and opens the task linked on the authenticated board 
         : new Response('', { headers: { 'set-cookie': 'panel=sealed; HttpOnly' } }),
     )
     vi.stubGlobal('fetch', fetcher)
-    const gate = stagingGate({})!
+    const gate = stagingGate({ FACTORY_SANDBOX: 'docker' })!
     const steps: string[] = []
     const result = await gate({ tag: 'v1', commit }, async (reason) => {
       steps.push(reason)

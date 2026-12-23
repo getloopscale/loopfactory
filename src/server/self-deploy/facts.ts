@@ -73,6 +73,10 @@ export async function deployFacts(
   const diverged = new Set(resolution?.diverged)
   const deferred = new Set(resolution?.deferred)
   const skipped = new Set(resolution?.skipped)
+  // Remember negative rechecks only for the duration of this sweep. The
+  // winner always needs a fresh tag and ancestry read, even on resumption.
+  const rechecked = new Map(resolution?.rechecked)
+  const revalidated = new Map(resolution?.revalidated)
   const budget = 6
   let listing: Promise<ReadonlyMap<string, string> | undefined> | undefined
   function snapshot() {
@@ -132,7 +136,12 @@ export async function deployFacts(
       let winner = found
       for (const name of newer) {
         const gated = passed.get(name)!
-        if (diverged.has(gated) || (live && live.get(name) !== gated)) continue
+        if (diverged.has(gated)) continue
+        if (live && live.get(name) !== gated) {
+          rechecked.delete(name)
+          continue
+        }
+        if (rechecked.has(name) && (!live || rechecked.get(name) === gated)) continue
         if (checks === 0) {
           exhausted = true
           facts.unresolved = { tag: name, newerCount: 0 }
@@ -144,53 +153,71 @@ export async function deployFacts(
           winner = recovered
           break
         }
+        rechecked.set(name, live?.get(name) ?? recovered?.commit ?? null)
       }
       if (!exhausted) releases.unshift(winner)
       break
     }
     if (!complete || (env.mode === 'auto' && releases.some((r) => r.holds))) {
-      if (!exhausted) deferred.clear()
+      if (!exhausted) {
+        deferred.clear()
+        rechecked.clear()
+      }
       return facts
     }
     // An independent allowance keeps a long list of ineligible passed
     // gates from consuming the budget for new publications.
     // Resume only an interrupted scan. After reaching a gate or the end,
     // retry missing earlier tags before accepting any later publication.
-    if (skipped.size && source.tagSnapshot) {
-      const live = await snapshot()
-      if (!live) skipped.clear()
-      else
-        for (const tag of skipped) {
-          if (live.has(tag) && live.get(tag) !== env.served) skipped.delete(tag)
-        }
-    }
+    const live = skipped.size && source.tagSnapshot ? await snapshot() : undefined
     let pendingBudget = 8
+    let retryBudget = 8
     for (const { tag, publishedAt } of published.slice().reverse()) {
-      if (passed.has(tag) || skipped.has(tag)) continue
-      if (pendingBudget === 0) break
-      pendingBudget--
+      if (passed.has(tag)) continue
+      if (skipped.has(tag)) {
+        if (!source.tagSnapshot) continue
+        if (live && (!live.has(tag) || live.get(tag) === env.served)) {
+          revalidated.delete(tag)
+          continue
+        }
+        if (revalidated.has(tag) && (!live || revalidated.get(tag) === live.get(tag))) continue
+        if (retryBudget === 0) break
+        retryBudget--
+      } else {
+        if (pendingBudget === 0) break
+        pendingBudget--
+      }
       const commit = await resolveTag(source, repository, tag)
       if (commit === null || commit === env.served) {
         if (commit && !baseline)
           facts.current = { tag, commit, publishedAt: earliest ?? publishedAt }
+        if (skipped.has(tag)) revalidated.set(tag, live?.get(tag) ?? null)
         skipped.add(tag)
         continue
       }
       skipped.clear()
+      revalidated.clear()
       if (env.served) facts.publicationBaseline = earliest
       if (!commit) facts.unresolved = { tag, newerCount: 0 }
       else releases.push({ tag, commit, checked: false, attempted: false, holds: null })
       break
     }
-    if (pendingBudget > 0 || published.every((r) => passed.has(r.tag) || skipped.has(r.tag)))
+    if (published.every((r) => passed.has(r.tag) || skipped.has(r.tag))) {
       skipped.clear()
-    if (!exhausted) deferred.clear()
+      revalidated.clear()
+    }
+    if (!exhausted) {
+      deferred.clear()
+      rechecked.clear()
+    }
     return facts
   } finally {
     if (resolution && saveResolution) {
       resolution.diverged = [...diverged]
       resolution.deferred = [...deferred]
       resolution.skipped = [...skipped]
+      resolution.rechecked = [...rechecked]
+      resolution.revalidated = [...revalidated]
       await saveResolution()
     }
   }

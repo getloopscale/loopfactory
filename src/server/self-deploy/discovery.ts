@@ -10,6 +10,9 @@ export type Publication = { tag: string; publishedAt: Date }
 const newestFirst = (a: Publication, b: Publication) =>
   +b.publishedAt - +a.publishedAt || b.tag.localeCompare(a.tag, 'en', { numeric: true })
 
+// Each interrupted recheck remembers which ref the listing showed (null
+// when unavailable). A later listing can invalidate that negative result.
+const rechecks = z.array(z.tuple([z.string(), z.string().nullable()])).default([])
 const checkpoint = z.object({
   page: z.number().int().positive(),
   through: z.number().optional(),
@@ -20,6 +23,8 @@ const checkpoint = z.object({
       diverged: z.array(z.string()),
       deferred: z.array(z.string()),
       skipped: z.array(z.string()),
+      rechecked: rechecks,
+      revalidated: rechecks,
     })
     .optional(),
   current: z
@@ -128,6 +133,8 @@ export async function discover(
           diverged: [],
           deferred: [],
           skipped: [],
+          rechecked: [],
+          revalidated: [],
         }
   const next = {
     page: complete ? 1 : page,

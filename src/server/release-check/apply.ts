@@ -432,13 +432,16 @@ async function applyVerification(
   finding: FindingRow & { issueClosed: boolean },
   verdict: Verification,
 ) {
+  // A stopped worker must leave the transition retryable until GitHub
+  // confirms the reopen. A retry reads the current issue state first.
+  if (verdict.event === 'still_there' && finding.issueClosed && finding.issueNumber !== null)
+    await deps.reopenIssue(round.repository, finding.issueNumber)
   const moved = await moveFinding(deps.db, finding, verdict.event, { checkedRoundId: round.id })
   if (!moved || finding.issueNumber === null) return
   if (verdict.event === 'gone') {
     await deps.comment(round.repository, finding.issueNumber, GONE(round))
     return
   }
-  if (finding.issueClosed) await deps.reopenIssue(round.repository, finding.issueNumber)
   await deps.comment(round.repository, finding.issueNumber, STILL_THERE(round))
 }
 
@@ -482,7 +485,11 @@ export async function settleRound(
     )
   }
   const verdicts = decideVerifications(before, {
-    reproduced: reproduced.map((f) => f.signature),
+    // Filing changes the state, never the second agent's verdict. Every
+    // state after reproduction remains evidence when settlement resumes.
+    reproduced: read.findings
+      .filter((f) => f.state !== 'found' && f.state !== 'not_reproduced')
+      .map((f) => f.signature),
     clean: [
       ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
       ...(seen.cleanRoles ?? []),

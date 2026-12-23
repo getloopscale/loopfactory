@@ -362,6 +362,37 @@ describe('a later round and the findings filed before it', () => {
     expect(writes).toEqual([])
   })
 
+  it.each(['after duplicate', 'during reopen'])(
+    'remembers a reproduction when settlement stops %s',
+    async (when) => {
+      const { deps, closed, writes } = await filedOnce()
+      closed.add(100)
+      const second = await round('v1.1.0')
+      await passAll(second)
+      await reproduced(second, 'The tag is missing')
+      const stop = async () => {
+        throw new Error('worker stopped')
+      }
+      if (when === 'after duplicate') await reproduced(second, 'Another finding')
+      const interrupted =
+        when === 'after duplicate'
+          ? { ...deps, ensureLabels: stop }
+          : { ...deps, reopenIssue: stop }
+      await expect(settleRound(interrupted, second, { explored: true })).rejects.toThrow(
+        'worker stopped',
+      )
+      expect((await states())[1]).toEqual(['duplicate', 100])
+      expect(closed.has(100)).toBe(true)
+      expect((await settleRound(deps, second, { explored: true })).state).toBe('found')
+      expect((await states())[0]).toEqual(['reopened', 100])
+      expect(closed.has(100)).toBe(false)
+      expect(writes.filter((w) => w.includes('#100'))).toEqual([
+        'reopen #100',
+        expect.stringMatching(/^comment #100: .*reproduced/),
+      ])
+    },
+  )
+
   it('reopens the closed issue of a finding it reproduced again, and opens no second issue', async () => {
     const { deps, closed, writes, opened } = await filedOnce()
     closed.add(100)

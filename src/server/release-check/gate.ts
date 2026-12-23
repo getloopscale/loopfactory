@@ -1,7 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { createIsolatedSandbox } from '../factory/sandbox'
-import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
+import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { Release } from '../self-deploy/decide'
 import { gateTarget } from './deps'
 import { BROWSER, prepareBrowser, stagingCookie } from './session'
@@ -9,10 +9,10 @@ import { deployStaging, gateCommand, readServed, servedReason, HEALTH_WAIT_MS } 
 
 export const GATE_MS = 15 * 60_000
 type Progress = (reason: string) => Promise<void>
-export type Gate = (
-  release: Release,
-  progress: Progress,
-) => Promise<{ ok: boolean; reason: string }>
+export type Gate = {
+  (release: Release, progress: Progress): Promise<{ ok: boolean; reason: string }>
+  browserReady?: () => Promise<boolean>
+}
 
 type Element = DefaultTreeAdapterMap['element']
 type Parent = DefaultTreeAdapterMap['parentNode']
@@ -156,11 +156,14 @@ export async function runGate(deps: Checks, progress: Progress, limit = GATE_MS)
 export function stagingGate(env: NodeJS.ProcessEnv): Gate | undefined {
   let target: ReturnType<typeof gateTarget>
   try {
+    const choice = sandboxChoice(env)
+    if (choice === 'vercel' || (choice === 'e2b' && !env.E2B_API_KEY?.trim())) return undefined
     target = gateTarget(env)
   } catch {
     return undefined
   }
-  return async (release, progress) => {
+  const provider = sandboxProviderFromEnv(env)
+  const gate: Gate = async (release, progress) => {
     const { access } = target
     return runGate(
       {
@@ -188,7 +191,7 @@ export function stagingGate(env: NodeJS.ProcessEnv): Gate | undefined {
         browse: async (cookie, signal, check) => {
           signal.throwIfAborted()
           const sandbox = await createIsolatedSandbox(
-            sandboxProviderFromEnv(env),
+            provider,
             {
               image: 'browser',
               timeoutMs: GATE_MS,
@@ -225,4 +228,7 @@ export function stagingGate(env: NodeJS.ProcessEnv): Gate | undefined {
       progress,
     )
   }
+  // Docker builds on demand. E2B needs a published browser template.
+  if (provider.imageAvailable) gate.browserReady = () => provider.imageAvailable!('browser')
+  return gate
 }

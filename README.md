@@ -113,6 +113,11 @@ and deploys the newest passing commit that contains the current build. A gate ha
 including installation and build. The long release check keeps its own staging instance and files
 reproduced findings independently.
 
+The gate needs a browser sandbox on the production server. Set `FACTORY_SANDBOX=docker`
+with Docker available, or `FACTORY_SANDBOX=e2b` with `E2B_API_KEY` and the browser template
+built by `pnpm e2b:template --browser`. The default Vercel provider cannot run the browser
+image. The release waits for configuration and remains eligible on the next pass.
+
 1. Create a second staging checkout with its own database and a dedicated HTTPS host reachable
    by the browser sandbox. Give its `.env.local` a separate `DATABASE_URL`, `FACTORY_PANEL_TOKEN`
    and `FACTORY_PANEL_SECRET`. Use a staging database with at least one non-sensitive task visible

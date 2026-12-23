@@ -10,9 +10,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } from '../db/schema'
+import * as providers from '../factory/sandbox-provider'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
-import { GATE_MS } from '../release-check/gate'
+import { GATE_MS, stagingGate } from '../release-check/gate'
 import { nextGate } from './decide'
 import { createGithubApi, MissingCommit } from '../github/pulls'
 import { selfDeployPass, type PassDeps } from './apply'
@@ -695,6 +696,133 @@ describe('selfDeployPass (#1188)', () => {
       )
     },
   )
+  it.each([true, false])(
+    'reaches a recovered seventh deferred tag with snapshot available %s',
+    async (available) => {
+      await backlog(13, true)
+      published.pop()
+      const d = deps()
+      const recovered = published[6]
+      let ready = false
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: async () => {
+          if (!available) throw new Error('offline')
+          return new Map(published.map((r) => [r.tag, r.sha]))
+        },
+        contains: async (_, sha) => {
+          if (sha === published[0].sha || (ready && sha === recovered.sha)) return true
+          throw new Error('comparison unavailable')
+        },
+      }
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      await run()
+      await run()
+      ready = true
+      for (let n = 0; n < 5 && !d.launch.mock.calls.length; n++) await run()
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tag: recovered.tag, commit: recovered.sha }),
+      )
+    },
+  )
+
+  it.each(['missing', 'served'])(
+    'advances past several batches of %s tags when the snapshot fails',
+    async (kind) => {
+      await backlog(19, false)
+      const d = deps()
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: async () => {
+          throw new Error('offline')
+        },
+        commitOf: async (repo, tag) => {
+          if (!tag.startsWith('prior')) return source.commitOf(repo, tag)
+          if (kind === 'served') return SERVED
+          throw new MissingCommit()
+        },
+      }
+      for (let n = 0; n < 8 && !d.launch.mock.calls.length; n++)
+        await selfDeployPass(
+          getDb(),
+          changed,
+          REPO,
+          { mode: 'auto', served: SERVED, stateDir: STATE },
+          d,
+        )
+      expect(d.gate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ commit: TARGET }),
+        expect.any(Function),
+      )
+      expect(d.launch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([true, false])(
+    'honors restored tags when the listing recovers mid-sweep (passed %s)',
+    async (passed) => {
+      await backlog(19, passed)
+      if (passed) published.pop()
+      const restored = passed ? published.at(-1)! : published[0]
+      let live = false
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: async () => {
+          if (!live) throw new Error('offline')
+          return new Map(
+            published
+              .filter(
+                (r) => r === restored || r === published.at(-1) || (passed && r === published[0]),
+              )
+              .map((r) => [r.tag, r.sha]),
+          )
+        },
+        commitOf: async (repo, tag) => {
+          if ((live && tag === restored.tag) || (passed ? tag === 'prior0' : tag === 'v0.31.0'))
+            return source.commitOf(repo, tag)
+          throw new MissingCommit()
+        },
+        contains: async () => true,
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      for (let i = 0; i < (passed ? 4 : 2); i++) await run()
+      expect(d.launch).not.toHaveBeenCalled()
+      live = true
+      await run()
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tag: restored.tag }),
+      )
+    },
+  )
+  it('bounds individual lookups when a snapshot disagrees with missing refs', async () => {
+    await backlog(41, false)
+    const d = deps()
+    const lookup = vi.fn(async (repo: string, tag: string) => {
+      if (tag.startsWith('prior')) throw new MissingCommit()
+      return source.commitOf(repo, tag)
+    })
+    const changed = {
+      ...source,
+      commitOf: lookup,
+      tagSnapshot: async () => new Map(published.map((r) => [r.tag, r.sha])),
+    }
+    for (let n = 0; n < 12 && !d.launch.mock.calls.length; n++) {
+      lookup.mockClear()
+      await selfDeployPass(
+        getDb(),
+        changed,
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      )
+      expect(lookup.mock.calls.length).toBeLessThanOrEqual(17)
+    }
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+
   it('does not authorize an older release or starve new gates when the tag listing fails', async () => {
     await backlog(13, true)
     published.pop()
@@ -1011,6 +1139,69 @@ describe('selfDeployPass (#1188)', () => {
       { outcome: 'blocked', commitTarget: OLDER, reason: expect.stringMatching(/moved/) },
     ])
   })
+  it('keeps a missing or unreadable E2B browser template retryable before staging starts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-'))
+    const imageAvailable = vi
+      .fn(async () => false)
+      .mockRejectedValueOnce(new Error('provider offline'))
+    const provider = vi
+      .spyOn(providers, 'sandboxProviderFromEnv')
+      .mockReturnValue({ name: 'e2b', imageAvailable, create: vi.fn() })
+    try {
+      writeFileSync(join(dir, '.env.local'), 'DATABASE_URL=postgres://localhost/gate')
+      const d = deps()
+      d.gate = stagingGate({
+        FACTORY_SANDBOX: 'e2b',
+        E2B_API_KEY: 'test',
+        FACTORY_GATE_DIR: dir,
+        FACTORY_GATE_TOKEN: 'owner',
+        FACTORY_GATE_URL: 'https://gate.example',
+        DATABASE_URL: 'postgres://localhost/production',
+      })
+      expect(d.gate).toBeTypeOf('function')
+      await pass('auto', d)
+      await pass('auto', d)
+      expect(imageAvailable.mock.calls).toEqual([['browser'], ['browser']])
+      expect(await rows()).toMatchObject([
+        { outcome: 'blocked', reason: expect.stringMatching(/browser template/) },
+      ])
+      expect(await pass('auto')).toMatchObject({ action: 'deploy', commit: TARGET })
+    } finally {
+      provider.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('blocks the default browser provider before claiming a gate and retries after configuration', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-'))
+    try {
+      writeFileSync(join(dir, '.env.local'), 'DATABASE_URL=postgres://localhost/gate')
+      const env = {
+        FACTORY_GATE_DIR: dir,
+        FACTORY_GATE_TOKEN: 'owner',
+        FACTORY_GATE_URL: 'https://gate.example',
+        DATABASE_URL: 'postgres://localhost/production',
+      }
+      const d = deps()
+      d.gate = stagingGate(env)
+      expect(d.gate).toBeUndefined()
+      await pass('auto', d)
+      expect(await rows()).toMatchObject([
+        { outcome: 'blocked', reason: expect.stringMatching(/FACTORY_SANDBOX.*docker.*e2b/) },
+      ])
+      expect(stagingGate({ ...env, FACTORY_SANDBOX: 'vercel' })).toBeUndefined()
+      expect(stagingGate({ ...env, FACTORY_SANDBOX: 'unknown' })).toBeUndefined()
+      expect(stagingGate({ ...env, FACTORY_SANDBOX: 'e2b' })).toBeUndefined()
+      expect(stagingGate({ ...env, FACTORY_SANDBOX: 'e2b', E2B_API_KEY: 'test' })).toBeTypeOf(
+        'function',
+      )
+      expect(stagingGate({ ...env, FACTORY_SANDBOX: 'docker' })).toBeTypeOf('function')
+      expect(await pass('auto')).toMatchObject({ action: 'deploy', commit: TARGET })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('can gate the same release once missing configuration is supplied', async () => {
     const d = deps()
     d.gate = undefined

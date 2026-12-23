@@ -192,13 +192,17 @@ export async function selfDeployPass(
   const gate = nextGate(facts)
   let decision = decideDeploy(facts)
   if (gate && decision.action !== 'deploy') {
-    if (!deps.gate) {
+    if (
+      !deps.gate ||
+      (deps.gate.browserReady && !(await deps.gate.browserReady().catch(() => false)))
+    ) {
       decision = {
         action: 'blocked',
         tag: gate.tag,
         commit: gate.commit,
-        reason:
-          'gate staging is missing or not isolated. Check FACTORY_GATE_DIR, FACTORY_GATE_URL, FACTORY_GATE_TOKEN, service and database.',
+        reason: deps.gate
+          ? 'Cannot confirm the browser template. Check E2B_API_KEY and run pnpm e2b:template --browser.'
+          : 'The gate needs FACTORY_SANDBOX=docker or e2b with E2B_API_KEY and an isolated staging panel. Check FACTORY_GATE_DIR, FACTORY_GATE_URL, FACTORY_GATE_TOKEN, service and database.',
       }
     } else {
       if (!(await check(db, env, deps.gate, now, facts, gate)))
