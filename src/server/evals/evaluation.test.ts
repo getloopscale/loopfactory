@@ -1,11 +1,34 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
-import { evaluationReply, judge } from './fake-evaluation'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import { evaluate } from './evaluation'
 import { recordPass } from './check-receipt'
 import { answersBlocked } from './check-inputs'
+import { judgePaths } from './evaluation-sandbox'
 
-const state = vi.hoisted(() => ({ provider: undefined as FakeSandbox | undefined, agentUsd: 0 }))
+const base = 'b'.repeat(40)
+const judge = {
+  base,
+  deployed: new Map(judgePaths.map((path) => [path, base])),
+  blobs: new Map(judgePaths.map((path) => [path, Buffer.from(path)])),
+}
+
+// Mirror the sandbox's bounded reads. Unexpected files cannot silently return a delivery.
+function evaluationReply(cmd: string, downloads: Map<string, Buffer>) {
+  if (cmd.includes('ls-tree'))
+    return { stdout: judgePaths.map((path) => '100644 blob ' + base + '\t' + path + '\0').join('') }
+  if (cmd.includes('wc -c') || cmd.includes('dd if=')) {
+    const path = [...downloads.keys()].find((p) => cmd.includes(p))
+    const bytes = path && downloads.get(path)
+    if (!bytes) throw new Error('Unexpected download')
+    return { stdout: cmd.includes('wc -c') ? String(bytes.length) : bytes.toString('base64') }
+  }
+}
+
+const state = vi.hoisted(() => ({
+  provider: undefined as FakeSandbox | undefined,
+  agentUsd: 0,
+  issues: [63],
+}))
 vi.mock('../factory/sandbox-provider', () => ({ sandboxProviderFromEnv: () => state.provider }))
 vi.mock('./evaluation-sandbox', async (original) => ({
   ...(await original<typeof import('./evaluation-sandbox')>()),
@@ -37,7 +60,7 @@ vi.mock('node:fs', async (original) => {
       if (args[0] === 'evals/cases.json')
         return JSON.stringify(
           JSON.parse(fs.readFileSync('evals/cases.json', 'utf8')).filter(
-            (c: { issueNumber: number }) => c.issueNumber === 63,
+            (c: { issueNumber: number }) => state.issues.includes(c.issueNumber),
           ),
         )
       return fs.readFileSync(...args)
@@ -55,7 +78,13 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function run(exitCode: number, log?: string, proof = 'complete', fault = '') {
+async function run(
+  exitCode: number,
+  log?: string,
+  proof = 'complete',
+  fault = '',
+  prepare?: (provider: FakeSandbox) => void,
+) {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
     if (fault === 'install' && cmd.includes('pnpm install')) return { exitCode: 124 }
     if (fault === 'proof timeout' && cmd.includes('node /tmp/reference.cjs'))
@@ -82,14 +111,16 @@ async function run(exitCode: number, log?: string, proof = 'complete', fault = '
     if (cmd.includes('&& npm test')) return { exitCode }
     return evaluationReply(cmd, provider.backend.downloads)
   })
-  provider.backend.downloads.set('/tmp/delivery-0.bundle', Buffer.from('delivered work'))
-  provider.backend.downloads.set(
-    '/tmp/delivery-0.log',
-    Buffer.from(
-      log ??
-        '[{"role":"planner","summary":"plan"},{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
-    ),
-  )
+  for (const i of state.issues.keys()) {
+    provider.backend.downloads.set(`/tmp/delivery-${i}.bundle`, Buffer.from('delivered work'))
+    provider.backend.downloads.set(
+      `/tmp/delivery-${i}.log`,
+      Buffer.from(
+        log ??
+          '[{"role":"planner","summary":"plan"},{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
+      ),
+    )
+  }
   if (fault === 'stop') {
     const create = provider.create.bind(provider)
     vi.spyOn(provider, 'create').mockImplementationOnce(async (...args) => ({
@@ -99,6 +130,7 @@ async function run(exitCode: number, log?: string, proof = 'complete', fault = '
       },
     }))
   }
+  prepare?.(provider)
   state.provider = provider
   const result = await evaluate(
     'o/repo',
@@ -287,6 +319,68 @@ it('refuses and accounts for a delivery that exhausted the spending limit', asyn
     expect(result.record).toBeUndefined()
     expect(result.cases?.[0]).toMatchObject({ costUsd: 1, reason: expect.stringMatching(/limit/i) })
     expect(result.costNotes.join(' ')).toContain('$1.000 sandbox')
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it('reports charges for installation, between cases and teardown apart from every case', async () => {
+  const billing = await import('./evaluation-usage')
+  const counters = { agentUsd: 0, sandboxUsd: 0, sandboxLimitUsd: 10 }
+  const read = vi.spyOn(billing, 'usage').mockImplementation(async () => ({ ...counters }))
+  state.issues = [63, 9004]
+  try {
+    const result = await run(0, undefined, 'complete', 'charges', (provider) => {
+      const execute = provider.backend.execute.bind(provider.backend)
+      vi.spyOn(provider.backend, 'execute').mockImplementation(async (cmd, ...rest) => {
+        if (cmd.includes('pnpm install')) {
+          counters.agentUsd += 0.5
+          counters.sandboxUsd += 0.25
+        }
+        if (/candidate\.ts \d/.test(cmd)) counters.agentUsd += 1
+        return execute(cmd, ...rest)
+      })
+      const upload = provider.backend.uploadFile.bind(provider.backend)
+      vi.spyOn(provider.backend, 'uploadFile').mockImplementation(async (path, content) => {
+        if (path === '/tmp/delivery-1.json') counters.sandboxUsd += 0.5
+        return upload(path, content)
+      })
+      const create = provider.create.bind(provider)
+      vi.spyOn(provider, 'create').mockImplementationOnce(async (...args) => {
+        const created = await create(...args)
+        return {
+          ...created,
+          stop: async () => {
+            counters.sandboxUsd += 1
+            return created.stop()
+          },
+        }
+      })
+    })
+    expect(result.cases?.map((c) => c.costUsd)).toEqual([1, 1])
+    expect(result.costNotes.join(' ')).toContain(
+      'provider reported $2.500 agent, $1.750 sandbox; outside the measured case windows (installation, between cases, teardown) $0.500 agent, $1.750 sandbox',
+    )
+  } finally {
+    state.issues = [63]
+    read.mockRestore()
+  }
+})
+
+it('refuses a run whose whole account usage cannot be verified', async () => {
+  const billing = await import('./evaluation-usage')
+  const counters = { agentUsd: 0, sandboxUsd: 0, sandboxLimitUsd: 10 }
+  let reads = 0
+  const read = vi.spyOn(billing, 'usage').mockImplementation(async () => {
+    reads += 1
+    if (reads === 4) throw new Error('private')
+    counters.agentUsd += 1
+    return { ...counters }
+  })
+  try {
+    const result = await run(0, undefined, 'complete', 'unverified')
+    expect(result.record).toBeUndefined()
+    expect(result.reasons).toContain('Could not verify provider usage for the whole candidate run')
   } finally {
     read.mockRestore()
   }

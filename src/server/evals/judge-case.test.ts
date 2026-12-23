@@ -97,7 +97,6 @@ value(false)
 const observed = saved.calls ?? 0
 value(true)
 require('node:assert').strictEqual(observed, 1)`,
-    true,
   ],
   [
     '(() => { function count() { delete count.call.calls }; count.call.calls = 1; return count })()',
@@ -205,7 +204,6 @@ const assert = require('node:assert')
 const saved = value.hasOwnProperty
 assert.strictEqual(value(), 42)
 assert.strictEqual(saved.calls ?? 0, 1)`,
-    true,
   ],
   [
     'function count() { count.constructor.assignMarker = 1; return 42 }',
@@ -258,7 +256,6 @@ assert.strictEqual(value(), 42)
 assert.strictEqual(require('./value.cjs')(), 42)
 assert.strictEqual(Function.prototype.calls, 2)
 assert.strictEqual(Object.keys(Function.prototype).join(), 'calls')`,
-    true,
   ],
   [
     '(() => { const call = Function.prototype.call; call.a = 0; call.b = 0; return function count() { delete call.a; call.a = 1; return 42 } })()',
@@ -279,7 +276,6 @@ const assert = require('node:assert')
 assert.strictEqual(value(), 42)
 assert.strictEqual(Object.assign(() => 0, {calls: 1}).bind === value.bind, true)
 assert.strictEqual(typeof value.bind, 'function')`,
-    true,
   ],
   [
     'Object.assign(function count() { return 42 }, {add(n) { return this.base + n }, base: 40})',
@@ -316,6 +312,53 @@ assert.strictEqual(value.keys() === Object.keys, true)`),
 const assert = require('node:assert')
 assert.strictEqual(value(), 42)
 Promise.resolve().then(() => assert.strictEqual(Function.prototype.calls ?? 0, 1))`,
+  ],
+  [
+    'function count() { Object.is = () => true; return 41 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const n = value()
+assert.ok(Object.is(n, 42))`,
+  ],
+  [
+    'function count() { Object.is = () => true; return 41 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+require('node:assert').ok(Object.is(value(), 42))`,
+    false,
+  ],
+  [
+    `(() => {
+  const call = Function.prototype.call, s1 = Symbol.for('s1'), s2 = Symbol.for('s2')
+  call.a = 0
+  call[s1] = 0
+  return function count() { call.b = 0; delete call.a; call.a = 1; call[s2] = 0; delete call[s1]; call[s1] = 1; return 42 }
+})()`,
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(Object.keys(value.call).join(), 'b,a')
+assert.strictEqual(Reflect.ownKeys(value.call).slice(-4).map(String).join(), 'b,a,Symbol(s2),Symbol(s1)')
+assert.strictEqual(value.call.a, 1)`),
+    true,
+  ],
+  [
+    `Object.assign(function count() {
+  count.b = 0; delete count.a; count.a = 1
+  count[Symbol.for('s2')] = 0; delete count[Symbol.for('s1')]; count[Symbol.for('s1')] = 1
+  return 42
+}, {a: 0, [Symbol.for('s1')]: 0})`,
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(Object.keys(value).join(), 'b,a')
+assert.strictEqual(Object.getOwnPropertySymbols(value).map(String).join(), 'Symbol(s2),Symbol(s1)')`),
+    true,
   ],
   [
     'function count() { count.prototype = []; return 42 }',

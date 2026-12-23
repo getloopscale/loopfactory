@@ -1,7 +1,16 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { CodingHarness } from '../factory/harness'
-import { harnessRegistry } from '../factory/harness-registry'
-import { optionsFor } from '../factory/engine-models'
+import {
+  canStart,
+  DEFAULT_HARNESS,
+  harnessRegistry,
+  pickHarness,
+  plannerFor,
+  reviewerFor,
+} from '../factory/harness-registry'
+import { engineModels, optionsFor } from '../factory/engine-models'
+import { securityEfforts, securityOptions } from '../factory/security-role'
+import type { RunTaskDeps } from '../factory/run-task'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { resolveTimeouts } from '../factory/run-limit'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
@@ -10,10 +19,50 @@ import { modelReadinessJudge } from '../scheduler/judge'
 import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import type { KnowledgeSource } from '../knowledge/source'
 import { getDb } from '../db'
-import { agentChoices, factoryDeps } from '../factory/deps'
+import { factoryDeps, lensFor } from '../factory/deps'
 import { agentSetup } from './suite'
 import type { EvalCase } from './cases'
 const env = process.env
+
+type AgentChoices = Pick<RunTaskDeps, 'harness' | 'reviewer' | 'security' | 'planner' | 'lens'>
+/** The agents `factoryDeps` picks, from public settings alone: the host resolves a
+ * candidate's roles without the factory's credentials, database or App. A test
+ * holds the two to the same choice. */
+export function agentChoices(env: NodeJS.ProcessEnv): AgentChoices {
+  const registry = harnessRegistry(env)
+  const fallback = env.FACTORY_HARNESS || DEFAULT_HARNESS
+  return {
+    harness: (labels) =>
+      pickHarness(registry, fallback, labels, 'harness', (engine) =>
+        optionsFor(env, 'builder', engine),
+      ),
+    reviewer: (labels, builder) =>
+      reviewerFor(registry, {
+        configured: env.FACTORY_REVIEWER,
+        builder,
+        labels,
+        ready: (name) => canStart(registry, name),
+        optionsFor: (engine) => optionsFor(env, 'reviewer', engine),
+      }),
+    security: () => {
+      const name = env.FACTORY_SECURITY || fallback
+      const build = registry[name]
+      if (!build) return undefined
+      const { model } = optionsFor(env, 'security', name)
+      const options = securityOptions(securityEfforts(engineModels(env)[name], model), { model })
+      return options ? build(options) : undefined
+    },
+    planner: (labels, builder) =>
+      plannerFor(registry, {
+        configured: env.FACTORY_PLANNER,
+        builder,
+        labels,
+        ready: (name) => canStart(registry, name),
+        optionsFor: (engine) => optionsFor(env, 'planner', engine),
+      }),
+    lens: (reviewer) => lensFor(registry, env, reviewer),
+  }
+}
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 export async function evalDeps(repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
@@ -36,7 +85,7 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   }
 }
 
-function choose(deps: ReturnType<typeof agentChoices>, labels: string[]) {
+function choose(deps: AgentChoices, labels: string[]) {
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   const chosen =
     typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer

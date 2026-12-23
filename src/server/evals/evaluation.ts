@@ -32,6 +32,40 @@ export type Evaluation = {
   record?: () => void
 }
 
+type Counters = Awaited<ReturnType<typeof usage>>
+const EPSILON_USD = 1e-9
+const usd = (n: number) => '$' + Math.max(0, n).toFixed(3)
+
+/** Reads the account once the candidate sandbox has stopped. What no case window
+ * measured is reported on its own line, never added to a case. A reading that
+ * cannot be taken or does not add up is a reason, so the run is not a pass. */
+async function wholeRun(
+  env: NodeJS.ProcessEnv,
+  opening: Counters,
+  windows: { agentUsd: number; sandboxUsd: number },
+  notes: string[],
+): Promise<string | undefined> {
+  try {
+    const closing = await usage(env).catch((error) => {
+      if (error instanceof SpendingLimit) return error.counters
+      throw error
+    })
+    const total = cost(opening, closing, true)
+    const agentUsd = total.agentUsd - windows.agentUsd
+    const sandboxUsd = total.sandboxUsd - windows.sandboxUsd
+    if (agentUsd < -EPSILON_USD || sandboxUsd < -EPSILON_USD) throw new Error('Incomplete usage')
+    notes.push(
+      `Whole candidate run — provider reported ${usd(total.agentUsd)} agent, ${usd(total.sandboxUsd)} sandbox; ` +
+        `outside the measured case windows (installation, between cases, teardown) ${usd(agentUsd)} agent, ${usd(sandboxUsd)} sandbox`,
+    )
+    if (closing.sandboxUsd >= closing.sandboxLimitUsd)
+      return 'Evaluation spending limit reached during the candidate run'
+    return undefined
+  } catch {
+    return 'Could not verify provider usage for the whole candidate run'
+  }
+}
+
 export async function evaluate(
   repo: string,
   sha: string,
@@ -77,8 +111,12 @@ export async function evaluate(
   const results = quick.map((c) => unmeasured(c, 'Case did not start'))
   const deliveries = new Map<string, Delivery>()
   const notes: string[] = []
+  // The account is the evaluation's alone, so everything it meters from here to the
+  // last reading is this run: installation, case windows, the gaps and teardown.
+  let opening: Counters
+  const windows = { agentUsd: 0, sandboxUsd: 0 }
   try {
-    await usage(env)
+    opening = await usage(env)
   } catch {
     return {
       reasons: ['Could not verify the evaluation account spending limit and usage.'],
@@ -118,6 +156,8 @@ export async function evaluate(
             throw error
           })
           const spending = cost(before, after, true)
+          windows.agentUsd += spending.agentUsd
+          windows.sandboxUsd += spending.sandboxUsd
           result.costUsd = spending.agentUsd
           notes.push(
             `${c.id} — provider reported $${spending.agentUsd.toFixed(3)} agent, $${spending.sandboxUsd.toFixed(3)} sandbox`,
@@ -135,17 +175,20 @@ export async function evaluate(
     )
   } catch (error) {
     const timedOut = signal.aborted || error instanceof EvaluationTimeout
+    const unaccounted = await wholeRun(env, opening, windows, notes)
     return {
       reasons: [
         timedOut
           ? 'Candidate evaluation timed out'
           : 'Candidate evaluation could not start or complete',
+        ...(unaccounted ? [unaccounted] : []),
       ],
       cases: results,
       comparison: compareWithBaseline(results, previous),
       costNotes: notes,
     }
   }
+  const unaccounted = await wholeRun(env, opening, windows, notes)
   for (const [i, c] of quick.entries()) {
     const delivery = deliveries.get(c.id)
     if (!delivery) continue
@@ -200,6 +243,7 @@ export async function evaluate(
     return {
       reasons: [
         timedOut ? 'Evaluation check timed out' : 'Could not complete the trusted evaluation check',
+        ...(unaccounted ? [unaccounted] : []),
       ],
       cases: results,
       comparison: available,
@@ -207,6 +251,7 @@ export async function evaluate(
     }
   }
   const reasons = [...checked.reasons]
+  if (unaccounted) reasons.push(unaccounted)
   if (!receipt || !checked.recorded || !checked.ok || !checked.ran)
     reasons.push(checked.notRecorded ?? 'No complete evaluation')
   try {
