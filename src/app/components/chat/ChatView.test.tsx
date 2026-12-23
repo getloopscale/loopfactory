@@ -314,6 +314,73 @@ describe('the page a new conversation is taken to', () => {
     </MemoryRouter>
   )
 
+  const request = text('u', 'user', 'Create a GitHub issue')
+  const chatWrites = () =>
+    calls.filter((c) => c.url.startsWith('/api/panel/chats') && c.method !== 'GET')
+  const begin = () => {
+    agent.thread = [request]
+    agent.status = 'streaming'
+    return render(pages())
+  }
+
+  it('keeps the issue approval actionable and saves only the completed answer', async () => {
+    const id = '55555555-5555-4555-8555-555555555555'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    const view = begin()
+    agent.pendingApprovals = [
+      {
+        approvalId: 'issue',
+        toolName: 'start_job',
+        input: {
+          repository: 'getloopscale/factory-sandbox',
+          title: 'Release check',
+          body: 'Verify',
+        },
+      },
+    ]
+    agent.status = 'done'
+    view.rerender(pages())
+    expect(chatWrites()).toHaveLength(0)
+    expect(screen.getByText(/getloopscale\/factory-sandbox/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.approve }))
+    expect(agent.approve).toHaveBeenCalledWith('issue', { approved: true })
+
+    // The result can arrive without another observed transition through streaming.
+    agent.pendingApprovals = []
+    agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    agent = fresh()
+    view.rerender(pages())
+    expect(screen.getByText('Created issue #42')).toBeDefined()
+    expect(chatWrites().map((c) => c.method)).toEqual(['POST', 'PUT'])
+  })
+
+  it.each([
+    ['sem chave', 'sem chave'],
+    ['An error occurred.', ptBR.chat.failedHint],
+  ])('keeps the first request error visible for %s', (error, detail) => {
+    const view = begin()
+    agent.status = 'error'
+    agent.error = new Error(error)
+    view.rerender(pages())
+    expect(screen.getByText(detail)).toBeDefined()
+    expect(chatWrites()).toHaveLength(0)
+  })
+
+  it('explains an empty completed turn without claiming the issue was created', () => {
+    const view = begin()
+    expect(screen.queryByRole('alert')).toBeNull()
+    agent.status = 'done'
+    view.rerender(pages())
+    expect(screen.getByRole('alert').textContent).toBe(ptBR.chat.noAnswer)
+    expect(chatWrites()).toHaveLength(0)
+    agent.status = 'streaming'
+    view.rerender(pages())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows the answer at once, without loading what was just kept', async () => {
     const id = '33333333-3333-4333-8333-333333333333'
     routes['POST /api/panel/chats'] = json({ id, title: '', pinned: false, model: 'openrouter' })

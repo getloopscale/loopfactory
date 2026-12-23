@@ -3,6 +3,7 @@ import { Check, Search, X } from 'lucide-react'
 import { Fragment, type ComponentType } from 'react'
 
 import type { ChatMessageView } from '../../../shared/panel'
+import { openedIssue, textOf } from '../../lib/chat'
 import { useCopy } from '../../lib/copy'
 import { activityOf, withoutTools } from '../../lib/activity'
 import { toRenderable } from '../../lib/renderable'
@@ -43,12 +44,20 @@ export function Messages({
     <ChatThread>
       {messages.map((m) => {
         const said = withoutTools(m)
+        const issues = m.role === 'assistant' ? m.parts.map(openedIssue) : []
         const { looked, did, refused } = activityOf(m, t.activity)
         return (
           <Fragment key={m.id}>
             <Line icon={Search} label={t.chat.looked} items={looked} />
             <Line icon={Check} label={t.chat.did} items={did} />
             <Line icon={X} label={t.chat.refused} items={refused} />
+            {issues.map((url) =>
+              url && !textOf(said).includes(url) ? (
+                <a key={url} href={url} className="text-sm underline">
+                  {t.chat.issueCreated} {url}
+                </a>
+              ) : null,
+            )}
             {said.parts.length > 0 ? <ChatMessage message={toRenderable(said as never)} /> : null}
           </Fragment>
         )

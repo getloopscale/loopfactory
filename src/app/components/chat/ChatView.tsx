@@ -4,7 +4,15 @@ import { useNavigate } from 'react-router'
 import { useAgent } from 'loopzero/client'
 
 import type { ChatMessageView, ChatModel } from '../../../shared/panel'
-import { AGENT_PATH, chatApi, displayed, handedOver, handOver, promptWith } from '../../lib/chat'
+import {
+  AGENT_PATH,
+  chatApi,
+  displayed,
+  handedOver,
+  handOver,
+  hasReply,
+  promptWith,
+} from '../../lib/chat'
 import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
 import { useCopy } from '../../lib/copy'
@@ -94,18 +102,14 @@ export function ChatView({ chatId }: { chatId?: string }) {
     }
   }, [chatId, model, navigate, reload])
 
-  const before = useRef(agent.status)
+  // Navigation remounts useAgent. Only messages survive it, so keep live approvals and errors here.
+  const finished = agent.status === 'done' && agent.pendingApprovals.length === 0
+  const answered = finished && hasReply(messages)
+  const wasAnswered = useRef(answered)
   useEffect(() => {
-    const was = before.current
-    before.current = agent.status
-    if (
-      was === 'streaming' &&
-      (agent.status === 'done' || agent.status === 'error') &&
-      latest.current.length > 0
-    ) {
-      void keep()
-    }
-  }, [agent.status, keep])
+    if (answered && !wasAnswered.current) void keep()
+    wasAnswered.current = answered
+  }, [answered, keep])
 
   function send(text: string) {
     const trimmed = text.trim()
@@ -128,6 +132,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const composer = (
     <div className="w-full">
       <Pending conversation={agent} />
+      {finished && !answered ? (
+        <p role="alert" className="mb-2 text-sm">
+          {t.chat.noAnswer}
+        </p>
+      ) : null}
       {unsaved ? (
         <p role="alert" className="mb-2 text-sm text-destructive">
           {t.chat.notSaved}

@@ -58,6 +58,41 @@ describe('a conversation as the owner reads it', () => {
     expect(container.textContent).toBe(`${en.chat.refused}: ${en.activity.changes.approve_task}`)
   })
 
+  const url = 'https://github.com/getloopscale/factory-sandbox/issues/42'
+  const result = (state: string, reply = '') => (
+    <Messages
+      running={false}
+      model="OpenRouter"
+      messages={[
+        {
+          id: 'a',
+          role: 'assistant',
+          parts: [
+            { ...call('start_job', state), output: `Opened ${url} and started the factory on it.` },
+            { type: 'text', text: reply },
+          ],
+        },
+      ]}
+    />
+  )
+
+  it('links the created issue when only the tool identifies it', () => {
+    render(result('output-available'))
+    expect(screen.getByRole('link').getAttribute('href')).toBe(url)
+    expect(screen.queryByText(/and started the factory/)).toBeNull()
+  })
+
+  it('does not identify a failed call as a created issue', () => {
+    render(result('output-error'))
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByText(/issues\/42/)).toBeNull()
+  })
+
+  it('does not repeat the issue URL already in the reply', async () => {
+    render(result('output-available', `Created ${url}`))
+    expect(await screen.findAllByText(/issues\/42/)).toHaveLength(1)
+  })
+
   it('shows that an answer is coming', () => {
     render(
       <Messages
