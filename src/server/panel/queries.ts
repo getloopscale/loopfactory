@@ -169,6 +169,8 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       // the runs before it are not attempts of this one. An automatic retry that kept the work (`kept`) is the
       // same run again, so the checks before it still count.
       verifies: sql<number>`count(*) filter (where ${OUTER.stage} = 'verify' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'kept') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0))`,
+      // A fresh owner hold requires a decision even if a previous attempt had the same SHA.
+      ownerHold: sql<boolean>`max(${stageEvent.id}) filter (where ${stageEvent.stage} = 'handoff' and ${stageEvent.detail}->>'cause' = 'owner_approval') = max(${stageEvent.id})`,
       automatic: automaticRunsSincePerson(),
     })
     .from(stageEvent)
@@ -177,7 +179,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
   const approvals = await db
     .select({ taskId: decision.taskId, sha: decision.sha })
     .from(decision)
-    .where(inArray(decision.taskId, ids))
+    .where(and(inArray(decision.taskId, ids), eq(decision.kind, 'approve')))
     .orderBy(asc(decision.id))
   const delivered = await db
     .select()
@@ -239,7 +241,10 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       createdAt: iso(r.createdAt),
       updatedAt: iso(new Date(seen?.last ?? r.createdAt)),
       leadTime: leadTimeOfCard(r, seen?.delivered ?? null, now, limits),
-      approved: r.headSha !== null && kinds.some((k) => k.sha === r.headSha),
+      approved:
+        !(r.stage === 'handoff' && seen?.ownerHold) &&
+        r.headSha !== null &&
+        kinds.some((k) => k.sha === r.headSha),
       integrated: r.mergedSha !== null,
       waitingForChecks: r.awaitingCiSha !== null,
       ci: ciOf(ci.get(r.id), r),

@@ -153,7 +153,9 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
           <Button
             size="sm"
             disabled={busy || task.approved}
-            onClick={() => void run('approve', undefined, t.taskActions.approvedMessage)}
+            onClick={() =>
+              void run('approve', { sha: task.headSha }, t.taskActions.approvedMessage)
+            }
           >
             {task.approved ? t.taskActions.approved : t.taskActions.approve}
           </Button>

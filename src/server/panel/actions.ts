@@ -13,6 +13,7 @@ import {
   watch,
 } from '../db/schema'
 import type { GithubApp } from '../github/app'
+import { withMergeTransaction, type MergeDetail } from '../factory/merge-task'
 import { integrationBranch } from '../factory/branches'
 import { CONFLICT_NOTE_OPENING, withConflictFiles } from '../factory/merge-base'
 import { release as promote, ReleaseRefused } from '../factory/deliver'
@@ -402,16 +403,39 @@ function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
  * Approves the commit the pull request is at. The approval names that commit: if the branch moves
  * (a rework, a new push), it no longer covers it. Merging is a later step and reads this.
  */
-export async function approve(deps: ActionDeps, taskId: number) {
-  const row = await load(deps.db, taskId)
-  mustAllow(row, 'approve')
-  // Only a task with a commit is approved.
-  const sha = row.headSha!
-  const [made] = await deps.db
-    .insert(decision)
-    .values({ taskId, kind: 'approve', sha, note: '' })
-    .returning({ id: decision.id })
-  return { decisionId: made.id, sha }
+export async function approve(deps: Pick<ActionDeps, 'db'>, taskId: number, expectedSha?: string) {
+  const initial = await load(deps.db, taskId)
+  mustAllow(initial, 'approve')
+  const sha = expectedSha ?? initial.headSha!
+  return withMergeTransaction(taskId, async (tx, enqueue) => {
+    const [row] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+    if (!row || row.stage !== initial.stage || row.headSha !== sha) {
+      throw new ActionRefused('the task changed: refresh it before approving')
+    }
+    const [event] = await tx
+      .select({ detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'handoff')))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    const held = event?.detail as { cause?: string; merge?: MergeDetail } | null
+    const pending = row.stage === 'handoff' && held?.cause === 'owner_approval'
+    if (pending && (!expectedSha || !held.merge?.sha)) {
+      throw new ActionRefused('open the task and approve the checked commit in the panel')
+    }
+    const merge = pending ? held.merge : undefined
+    const allowed = outcome(
+      { ...row, ...(merge ? { ownerApprovalSha: merge.sha } : {}) },
+      'approve',
+    )
+    if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
+    const [made] = await tx
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    if (allowed.action === 'integrate_approved' && merge) await enqueue(merge)
+    return { decisionId: made.id, sha }
+  })
 }
 
 /**

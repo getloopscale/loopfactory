@@ -127,6 +127,8 @@ export type Facts = {
   awaitingCiSha?: string | null
   /** GitHub no longer has the task's branch: it never pushed one, or a retry deleted it. */
   branchGone?: boolean
+  /** The checked commit waiting specifically for the owner to allow integration. */
+  ownerApprovalSha?: string
   /** The pull request is a draft, as a handoff leaves it. */
   draft?: boolean
   /** The integration branch requires status checks. */
@@ -191,7 +193,7 @@ const MERGING = refuse(
 )
 
 const NOT_APPROVED = refuse('only a task with a pull request can be approved')
-const approve: Rule = (task) => (task.headSha ? act('approve') : NOT_APPROVED)
+const approve = (task: Facts): Outcome => (task.headSha ? act('approve') : NOT_APPROVED)
 
 const NOT_SENT_BACK = refuse('only a task with a pull request can be sent back')
 const ALREADY_INTEGRATED = refuse(
@@ -371,7 +373,14 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
     ...each(['intake', ...WORKING, 'waiting', 'released', 'failed', 'cancelled'], NOT_APPROVED),
     merge: MERGING,
     done: approve,
-    handoff: approve,
+    handoff: (task) => {
+      if (!task.ownerApprovalSha) return approve(task)
+      if (task.mergedSha || task.resolvedSha)
+        return refuse('this task is already integrated or resolved')
+      return task.headSha === task.ownerApprovalSha
+        ? act('integrate_approved')
+        : refuse('the checked commit changed: refresh the task before approving')
+    },
   },
   request_changes: {
     ...each(['intake', ...WORKING, 'waiting', 'released', 'cancelled'], NOT_SENT_BACK),

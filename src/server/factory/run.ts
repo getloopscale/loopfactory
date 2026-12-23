@@ -57,7 +57,7 @@ import {
 } from './credential-renewal'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
-import { enterMerge } from './merge-task'
+import { enterMerge, type MergeDetail } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
@@ -170,6 +170,7 @@ import {
   artifactLinks,
   guidePrompt,
   handoffComment,
+  requestsOwnerApproval,
 } from './run-support'
 import {
   fitToSession,
@@ -2822,8 +2823,7 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
-    state.current = 'merge'
-    await enterMerge(taskId, {
+    const detail: MergeDetail = {
       branch,
       sha,
       attempts: attempt,
@@ -2855,7 +2855,18 @@ export class Run {
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
-    })
+    }
+    if (requestsOwnerApproval(this.c.issue)) {
+      return this.handOver(sha, attempt, here, outcome, [], {
+        cause: 'owner_approval',
+        headline: 'Waiting for owner approval',
+        reason:
+          'Checks and review passed. The request requires owner approval before merging. Approve this commit to start integration',
+        merge: detail,
+      })
+    }
+    state.current = 'merge'
+    await enterMerge(taskId, detail)
     return { status: 'merging', branch, sha, summary: this.summary }
   }
 
@@ -3221,7 +3232,7 @@ export class Run {
     here: StoredCheck[],
     outcome: ReviewVerdict,
     counts: number[] = [],
-    held?: Held,
+    held?: Held & { merge?: MergeDetail },
   ): Promise<RunResult> {
     const { deps, taskId, row, api, branch, state } = this.c
     const reason =
@@ -3263,6 +3274,10 @@ export class Run {
           outcome,
         }),
       })
+      .then(() => {
+        // Only retry posting the review in merge-task if GitHub did not receive it here.
+        if (held?.merge) delete held.merge.reviewRecord
+      })
       .catch((error: unknown) => {
         console.log(
           JSON.stringify({
@@ -3298,7 +3313,8 @@ export class Run {
         untrusted: this.c.knowledge === false,
       }),
     )
-    const handed = await this.deliver(sha, pull.url, attempt)
+    // The owner is deciding whether to integrate this commit. Deliver it only after that decision.
+    const handed = held?.merge ? undefined : await this.deliver(sha, pull.url, attempt)
     await enterRunStage(
       deps.db,
       taskId,
@@ -3318,7 +3334,7 @@ export class Run {
         ...(this.changeFacts ? { change: this.changeFacts } : {}),
         ...(this.risk ? { risk: this.risk } : {}),
         attempts: attempt,
-        ...describeDelivery(handed),
+        ...(handed ? describeDelivery(handed) : { merge: held?.merge }),
       },
       { pullRequestUrl: pull.url },
     )
@@ -3328,7 +3344,7 @@ export class Run {
       sha,
       pullRequestUrl: pull.url,
       reason,
-      preRelease: 'tag' in handed ? handed.tag : undefined,
+      preRelease: handed && 'tag' in handed ? handed.tag : undefined,
     }
   }
 

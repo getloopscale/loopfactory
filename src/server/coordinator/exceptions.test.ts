@@ -42,6 +42,12 @@ const failedWith = (detail: Record<string, unknown>, automaticRuns = 0): TaskFac
 })
 
 describe('the cause of a handoff', () => {
+  it('reserves requested approval for the owner even with the unblocker enabled', () => {
+    expect(
+      recognise(handedOver({ cause: 'owner_approval', reason: 'Wait for the owner' })),
+    ).toMatchObject([{ kind: 'handoff', ownerOnly: true, evidence: 'Wait for the owner' }])
+  })
+
   it('leaves review disagreements to a person', () => {
     expect(causeOf({ cause: 'review_disagreement', reason: 'Review disagreement.' })).toBe(
       'handoff',

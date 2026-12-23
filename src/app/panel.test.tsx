@@ -384,7 +384,9 @@ describe('task actions', () => {
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('Approved at this commit.'),
     )
-    expect(calls).toEqual([{ url: '/api/panel/tasks/5/approve', method: 'POST', csrf: '1' }])
+    expect(calls).toEqual([
+      { url: '/api/panel/tasks/5/approve', method: 'POST', csrf: '1', body: { sha: base.headSha } },
+    ])
     expect(onDone).toHaveBeenCalled()
   })
 

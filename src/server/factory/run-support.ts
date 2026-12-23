@@ -20,6 +20,30 @@ import type { GithubStep } from './credential-renewal'
 import { plain } from './public-text'
 import { outcome, type Facts, type TransitionEvent } from './transitions'
 
+/** A request to wait for the owner is a condition on integration, independent of the review verdict. */
+export function requestsOwnerApproval(issue: { title: string; body: string }): boolean {
+  const ownerApproval =
+    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|to|has) )?(?:explicitly )?approve(?:s|d)?|approval from (?:the )?(?:repository )?owner)\b/i
+  const beforeMerge =
+    /\b(?:before (?:you )?merg(?:e|ing)|before (?:the )?(?:pull request|pr) is merged|(?:do not|don['’]t|never) merge (?:(?:the |this )?(?:pull request|pr|it) )?(?:until|without)|(?:only merge|merge only) (?:after|when|once|with))\b/i
+  const ask =
+    /\b(?:wait for|request|require|ask for|obtain|get|hand(?:ed)? (?:it )?over for) (?:the )?(?:explicit )?(?:repository )?(?:owner|approval from)\b/i
+  const required = /\b(?:owner approval (?:is )?required|owner must (?:explicitly )?approve)\b/i
+  const waived =
+    /\b(?:no (?:repository )?owner approval|approval (?:is )?not (?:required|needed)|(?:do not|don['’]t) (?:wait for|request|require)|after merg(?:ing|e))\b/i
+  return [issue.title, issue.body].some((text) =>
+    text
+      .replace(/\s+/g, ' ')
+      .split(/[.!?]/)
+      .some(
+        (sentence) =>
+          ownerApproval.test(sentence) &&
+          !waived.test(sentence) &&
+          (beforeMerge.test(sentence) || ask.test(sentence) || required.test(sentence)),
+      ),
+  )
+}
+
 export const INSTANCE = 'work'
 export const GITCONFIG = '/tmp/factory.gitconfig'
 export const COMMIT_MESSAGE = '/tmp/factory-commit-message.txt'

@@ -135,6 +135,14 @@ describe('the transition table', () => {
 describe('what a person asks for in the panel', () => {
   const pushed = { headSha: 'abc' }
 
+  it('continues only the checked owner handoff at its original commit', () => {
+    const held = { stage: 'handoff', headSha: 'abc', ownerApprovalSha: 'abc' } as const
+    expect(outcome(held, 'approve')).toEqual(act('integrate_approved'))
+    expect(outcome({ ...held, headSha: 'def' }, 'approve').kind).toBe('refused')
+    expect(outcome({ ...held, mergedSha: 'xyz' }, 'approve').kind).toBe('refused')
+    expect(outcome({ ...held, stage: 'done' }, 'approve')).toEqual(act('approve'))
+  })
+
   it('approves only a task with a pull request', () => {
     const no = 'only a task with a pull request can be approved'
     expect(acting('approve', pushed)).toEqual({ done: 'approve', handoff: 'approve' })

@@ -8,9 +8,10 @@ import { approve } from '../../../../panel/actions'
 export const POST = route()
   .policy(ownerOnly)
   .params(z.object({ id: z.coerce.number().int().positive() }))
-  .handler(async ({ params }) => {
+  .body(z.object({ sha: z.string().min(1).max(64) }))
+  .handler(async ({ params, body }) => {
     try {
-      return await approve(actionDeps(), params.id)
+      return await approve(actionDeps(), params.id, body.sha)
     } catch (error) {
       return refusal(error)
     }

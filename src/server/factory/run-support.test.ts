@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderChangePlan } from './change-plan'
 
 import {
+  requestsOwnerApproval,
   feedbackSource,
   pullRequestBody,
   pushWithRetry,
@@ -39,6 +40,36 @@ const failing = (times: number) => {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+describe('requestsOwnerApproval', () => {
+  it.each([
+    'Do not merge until the owner approves the wording.',
+    'After all checks pass, wait for the repository owner to approve the wording before merging the pull request. Do not merge until the owner explicitly approves the wording.',
+    'Request owner approval after checks pass and before merging.',
+    'Wait for the repository owner to approve the wording before merging.',
+    'Hand it over for owner approval after checks pass.',
+    'Only merge after the owner has approved.',
+    'Do not merge the PR until the owner approves it.',
+    'Owner approval required after checks pass.',
+    'Wait for explicit owner approval.',
+    'The owner must explicitly approve the wording before merging.',
+    'Ask for approval from the owner before merging.',
+  ])('holds work for %s', (body) => {
+    expect(requestsOwnerApproval({ title: '', body })).toBe(true)
+    expect(requestsOwnerApproval({ title: body, body: '' })).toBe(true)
+  })
+
+  it.each([
+    'Update the README and merge after checks pass.',
+    'Describe how owner approval works.',
+    'Owner approval is not required before merging.',
+    'Do not wait for owner approval before merging.',
+    'Request reviewer approval before merging.',
+    'Request owner approval after merging.',
+  ])('keeps automatic integration for %s', (body) => {
+    expect(requestsOwnerApproval({ title: '', body })).toBe(false)
+  })
+})
 
 describe('pushWithRetry', () => {
   it('waits twice as long after each failure, so a GitHub incident of a few minutes is outlasted', async () => {

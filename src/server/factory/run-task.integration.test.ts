@@ -83,6 +83,7 @@ import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
 import { fixedBaseNote } from './ci-wait'
 import {
+  approve,
   conflictNote,
   mergeBaseByCoordinator,
   mergeBaseByOwner,
@@ -5626,17 +5627,80 @@ describe('run-task delivery for a newly opened factory issue', () => {
     await jobBackend().ack(next.jobId, next)
   })
 
+  it.each([
+    { instruction: 'Do not merge until the owner approves the wording.', ci: false },
+    {
+      instruction:
+        'After all checks pass, wait for the repository owner to approve the wording before merging the pull request. Do not merge until the owner explicitly approves the wording.',
+      ci: true,
+    },
+  ])(
+    'holds the checked README until the owner approves once (#1384, required CI $ci)',
+    async ({ instruction, ci }) => {
+      if (ci) repo().required.set('workspace', ['CI'])
+      const db = getDb()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.includes('diff --name-status') ? { stdout: 'M\tREADME.md\n' } : undefined,
+        ),
+      )
+      const id = await deliverIssue(
+        {
+          title: 'Add a short contributor welcome sentence',
+          body: 'Update the README. ' + instruction,
+        },
+        sandbox,
+        okHarness,
+      )
+      expect(await stagesOf(id)).toEqual([
+        'intake',
+        'sandbox',
+        'build',
+        'push',
+        'verify',
+        'review',
+        'handoff',
+      ])
+      expect(seen.drafts).toEqual([true])
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMergeAsks).toBe(0)
+      expect(seen.releases).toEqual([])
+      expect(await queuedMerges(id)).toEqual([])
+      expect(await inbox(db)).toMatchObject([
+        {
+          kind: 'handoff',
+          summary: expect.stringContaining('owner approval'),
+          task: { id, approved: false, headSha: 'abc123def' },
+        },
+      ])
+
+      const approvals = await Promise.allSettled([
+        approve({ db }, id, 'abc123def'),
+        approve({ db }, id, 'abc123def'),
+      ])
+      expect(approvals.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+      expect(await db.select().from(decision)).toMatchObject([
+        { taskId: id, kind: 'approve', sha: 'abc123def' },
+      ])
+      expect(await queuedMerges(id)).toEqual(['abc123def'])
+      expect(await mergeTask(deps(sandbox), id, 'abc123def')).toMatchObject({ status: 'done' })
+      const pinned = [{ number: 12, sha: 'abc123def' }]
+      expect(seen.merges).toEqual(ci ? [] : pinned)
+      expect(seen.autoMerges).toEqual(ci ? pinned : [])
+      expect(seen.readied).toHaveLength(1)
+      expect(githubApi.answered('postPullRequestReview')).toHaveLength(1)
+      expect(await inbox(db)).toEqual([])
+    },
+  )
+
   it('takes a Start now request past a drafter that never answers to pushed, checked work awaiting the owner (#1358)', async () => {
     const db = getDb()
     const request = {
       title: 'Add a welcome message to the README',
       body: 'Add a small welcome message to the README. Run the checks and request owner approval after checks pass and before merging.',
     }
-    // The change touches the factory's own agents, so approved work waits for the owner instead of merging.
     const sandbox = new FakeSandbox(
-      changed((c) =>
-        c.includes('diff --name-status') ? { stdout: 'M\tsrc/server/agents/chat.ts\n' } : undefined,
-      ),
+      changed((c) => (c.includes('diff --name-status') ? { stdout: 'M\tREADME.md\n' } : undefined)),
     )
     const judged: string[] = []
     const judge: OneShot = async (message) => {
@@ -5664,7 +5728,6 @@ describe('run-task delivery for a newly opened factory issue', () => {
 
     const taskId = await deliverIssue(request, sandbox, okHarness, {
       readiness: { judge, drafter },
-      overrides: { ownRepository: 'paulo/app' },
     })
 
     expect(judged).toEqual([expect.stringContaining(request.body)])
@@ -5691,7 +5754,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
       {
         task: { id: taskId, stage: 'handoff' },
         kind: 'handoff',
-        summary: expect.stringContaining('src/server/agents/chat.ts'),
+        summary: expect.stringContaining('owner approval'),
       },
     ])
   })

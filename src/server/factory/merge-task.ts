@@ -2,7 +2,7 @@ import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-import { getPool } from '../db'
+import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { createGithubApi, type GithubApi } from '../github/pulls'
@@ -67,23 +67,34 @@ export type MergeResult = RunResult | { status: 'skipped'; reason: string }
  * stage event, so approving the same commit again after a send-back queues a new job.
  */
 export async function enterMerge(taskId: number, detail: MergeDetail): Promise<void> {
+  await withMergeTransaction(taskId, async (tx, enqueue) => {
+    await refuseUnlessRunMayRecord(tx, taskId)
+    await enqueue(detail)
+  })
+}
+
+/** The owner decision, just like the run's approval, must commit with the merge it authorizes. */
+export async function withMergeTransaction<T>(
+  taskId: number,
+  work: (tx: Database, enqueue: (detail: MergeDetail) => Promise<void>) => Promise<T>,
+): Promise<T> {
   const client = await getPool().connect()
   try {
-    await drizzle(client, { schema }).transaction(async (tx) => {
-      // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
-      await refuseUnlessRunMayRecord(tx as never, taskId)
-      const [event] = await tx
-        .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
-        .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
-    })
+    return await drizzle(client, { schema }).transaction((tx) =>
+      work(tx as never, async (detail) => {
+        const [event] = await tx
+          .insert(stageEvent)
+          .values({ taskId, stage: 'merge', detail })
+          .returning({ id: stageEvent.id })
+        await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
+        await jobBackend().enqueueInTransaction(client, {
+          name: 'merge-task',
+          input: { taskId, sha: detail.sha },
+          idempotencyKey: `merge-${event.id}`,
+          ...AHEAD_OF_RUNS,
+        })
+      }),
+    )
   } finally {
     client.release()
   }

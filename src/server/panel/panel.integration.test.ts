@@ -887,6 +887,30 @@ describe('actions', () => {
     })
   })
 
+  it('keeps a new owner handoff actionable after a previous approval of the same SHA', async () => {
+    const db = getDb()
+    const id = await seed('handoff', { headSha: 'abc' }, [
+      { stage: 'handoff', detail: { cause: 'owner_approval', merge: { sha: 'abc' } } },
+    ])
+    await db.insert(decision).values({ taskId: id, kind: 'approve', sha: 'abc' })
+    expect((await taskDetail(db, id))?.task.approved).toBe(false)
+  })
+
+  it('refuses a stale or unpinned approval without treating a send-back as approval', async () => {
+    const db = getDb()
+    const id = await seed('handoff', { headSha: 'new' }, [
+      { stage: 'handoff', detail: { cause: 'owner_approval', merge: { sha: 'new' } } },
+    ])
+    await db.insert(decision).values({ taskId: id, kind: 'request_changes', sha: 'new' })
+    expect((await taskDetail(db, id))?.task.approved).toBe(false)
+    await expect(approve(deps(), id, 'old')).rejects.toThrow(ActionRefused)
+    await expect(approve(deps(), id)).rejects.toThrow(ActionRefused)
+    await db.update(task).set({ headSha: 'another' }).where(eq(task.id, id))
+    await expect(approve(deps(), id, 'another')).rejects.toThrow(ActionRefused)
+    expect(await db.select().from(decision)).toMatchObject([{ kind: 'request_changes' }])
+    expect((await taskDetail(db, id))?.task.stage).toBe('handoff')
+  })
+
   it('approves the commit the pull request is at, and only a task that has one', async () => {
     const id = await seed('done', { headSha: 'abc' })
     expect(await approve(deps(), id)).toMatchObject({ sha: 'abc' })
