@@ -115,6 +115,8 @@ describe('pushPass', () => {
     expect(first?.sent).toBe(2)
     expect(sender).toHaveBeenCalledTimes(2)
     expect(sender.mock.calls[0][1].body).toBe('Which database?')
+    // The owner's push names the owner, so the worker shows it only while the browser is signed in as the owner.
+    expect(sender.mock.calls.map((c) => c[1].for)).toEqual(['owner', 'owner'])
     await pushPass({ db: getDb(), pool: pool(), config, sender })
     expect(sender).toHaveBeenCalledTimes(2)
   })
@@ -280,6 +282,10 @@ describe('pushPass for the people on the board (#1196)', () => {
     await request(bob, 11, live)
     const { sender, of } = recorder()
     await pass(sender)
+    const named = (n: number) =>
+      sender.mock.calls.filter(([t]) => t.endpoint === endpoint(n)).map(([, p]) => p.for)
+    expect(named(1)).toEqual([`person:${alice}`])
+    expect(named(2)).toEqual([`person:${bob}`])
     expect(of(1)).toEqual([{ title: 'Your request needs your answer', body: 'Request 10' }])
     expect(of(2)).toEqual([
       { title: 'Your request is live', body: 'Request 11: shipped in v1.4.0' },

@@ -27,6 +27,7 @@ import { Sidebar } from './components/shell/Sidebar'
 import { readiness, StatusBar } from './components/shell/StatusBar'
 import { inWork, TopBar } from './components/shell/TopBar'
 import { post } from './lib/api'
+import { rememberSignedIn } from './lib/push-identity'
 import { nextAttention, type Announcement } from './lib/attention'
 import { ChatsProvider } from './lib/chats'
 import { CopyProvider, useCopy } from './lib/copy'
@@ -259,6 +260,7 @@ function Shell() {
     role?: PersonRole
     name?: string
     language?: string
+    pushAs?: string
   }>('/api/panel/me', {
     everyMs: owner ? 60_000 : 0,
     stream: false,
@@ -267,6 +269,11 @@ function Shell() {
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
+  // Whom the service worker may show a push's content for: the one signed in now, nobody once signed out (#1196).
+  const pushAs = me.data ? (me.data.pushAs ?? null) : undefined
+  useEffect(() => {
+    if (pushAs !== undefined) void rememberSignedIn(pushAs)
+  }, [pushAs])
   // This browser's push subscription is kept only for whoever is signed in now: one another sign-in made is dropped
   // on the first page, and tried again until it is, so a change of who is signed in stops the previous one's
   // notifications (#1196).
@@ -340,10 +347,12 @@ function Shell() {
   const name = me.data?.name ?? t.layout.ownerName
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
-    void post('/api/panel/logout').then(() => {
-      me.reload()
-      void navigate('/login')
-    })
+    void rememberSignedIn(null)
+      .then(() => post('/api/panel/logout'))
+      .then(() => {
+        me.reload()
+        void navigate('/login')
+      })
 
   if (person) {
     return (

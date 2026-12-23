@@ -9,6 +9,7 @@ import WorkPage from './engineering/page'
 import { en } from './lib/copy/en'
 import { ptBR } from './lib/copy/pt-BR'
 import { announceChange } from './lib/live'
+import { SIGNED_IN_CACHE, SIGNED_IN_KEY } from './lib/push-identity'
 
 // The shell loads the owner, the counts and the conversations in several requests; on a loaded host they take
 // longer than the default second of `waitFor` and `findBy*`, which then fail with "Unable to find" (#1105).
@@ -310,6 +311,46 @@ describe('the layout', () => {
     } finally {
       Reflect.deleteProperty(navigator, 'serviceWorker')
     }
+  })
+
+  it('records whom the service worker may show pushes for, and nobody once signed out (#1196)', async () => {
+    const kept = new Map<string, string>()
+    vi.stubGlobal('caches', {
+      open: async (name: string) => ({
+        put: async (key: string, response: Response) =>
+          void kept.set(`${name} ${key}`, await response.text()),
+        delete: async (key: string) => kept.delete(`${name} ${key}`),
+      }),
+    })
+    serve({
+      'GET /api/panel/me': { owner: false, role: 'requester', pushAs: 'person:3' },
+      'GET /api/requests': { role: 'requester', cards: [], repositories: [] },
+      'GET /api/requests/push': { key: { configured: false }, everyRequest: false },
+      'POST /api/panel/logout': { ok: true },
+    })
+    renderAt('/')
+    const key = `${SIGNED_IN_CACHE} ${SIGNED_IN_KEY}`
+    await waitFor(() => expect(kept.get(key)).toBe('person:3'))
+    fireEvent.click(await screen.findByRole('button', { name: t.layout.signOut }))
+    await waitFor(() => expect(kept.has(key)).toBe(false))
+  })
+
+  it('records the owner, and nobody for a visitor who is not signed in (#1196)', async () => {
+    const kept = new Map<string, string>([[`${SIGNED_IN_CACHE} ${SIGNED_IN_KEY}`, 'person:3']])
+    vi.stubGlobal('caches', {
+      open: async (name: string) => ({
+        put: async (key: string, response: Response) =>
+          void kept.set(`${name} ${key}`, await response.text()),
+        delete: async (key: string) => kept.delete(`${name} ${key}`),
+      }),
+    })
+    serve({ 'GET /api/panel/me': { owner: false } })
+    renderAt('/login')
+    await waitFor(() => expect(kept.size).toBe(0))
+    cleanup()
+    serve({ ...signedIn, 'GET /api/panel/me': { owner: true, name: 'paulo', pushAs: 'owner' } })
+    renderAt('/')
+    await waitFor(() => expect(kept.get(`${SIGNED_IN_CACHE} ${SIGNED_IN_KEY}`)).toBe('owner'))
   })
 
   it('takes a signed-in person off the login page', async () => {

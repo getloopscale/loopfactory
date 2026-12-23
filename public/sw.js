@@ -1,5 +1,5 @@
 // The panel's service worker. It makes the panel installable and shows Web Push notifications.
-// It caches nothing and has no fetch handler, so every request, /api/ included, goes to the server.
+// It caches no response and has no fetch handler, so every request, /api/ included, goes to the server.
 self.addEventListener('install', () => {
   self.skipWaiting()
 })
@@ -8,7 +8,23 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim())
 })
 
-// A notification per task: the tag makes a second one for the same task replace the first.
+// Whom the browser is signed in as, written by the panel (src/app/lib/push-identity.ts names the same cache and key).
+const SIGNED_IN_CACHE = 'loopfactory-push'
+const SIGNED_IN_KEY = '/push-signed-in'
+
+async function signedInAs() {
+  try {
+    const cache = await caches.open(SIGNED_IN_CACHE)
+    const answer = await cache.match(SIGNED_IN_KEY)
+    return answer ? await answer.text() : null
+  } catch {
+    return null
+  }
+}
+
+// A notification per task: the tag makes a second one for the same task replace the first. A push shows its content
+// only while the browser is signed in as the one it names (#1196): after another sign-in, or a sign-out, it shows a
+// notice with nothing of it, since a browser must show something for every push.
 self.addEventListener('push', (event) => {
   let data = {}
   try {
@@ -16,13 +32,22 @@ self.addEventListener('push', (event) => {
   } catch {
     data = {}
   }
-  const title = data.title || 'LoopFactory'
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body: data.body || '',
-      tag: data.tag || 'aifactory',
-      icon: '/icon-192.png',
-      data: { url: data.url || '/' },
+    signedInAs().then((who) => {
+      if (!data.for || who !== data.for) {
+        return self.registration.showNotification('LoopFactory', {
+          body: 'Sign in to see this notification.',
+          tag: 'aifactory',
+          icon: '/icon-192.png',
+          data: { url: '/' },
+        })
+      }
+      return self.registration.showNotification(data.title || 'LoopFactory', {
+        body: data.body || '',
+        tag: data.tag || 'aifactory',
+        icon: '/icon-192.png',
+        data: { url: data.url || '/' },
+      })
     }),
   )
 })

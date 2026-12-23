@@ -16,6 +16,7 @@ describe('GET /api/panel/me', () => {
       owner: true,
       name: 'paulo',
       language: 'en',
+      pushAs: 'owner',
     })
   })
 
@@ -23,6 +24,7 @@ describe('GET /api/panel/me', () => {
     expect(await ask({ id: 'person:3', role: 'pm', person: 3 })).toEqual({
       owner: false,
       role: 'pm',
+      pushAs: 'person:3',
     })
   })
 

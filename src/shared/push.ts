@@ -17,7 +17,21 @@ export type PushSubscribeBody = {
 }
 
 /** The notification the worker shows. */
-export type PushPayload = { title: string; body: string; url: string; tag: string }
+export type PushPayload = {
+  title: string
+  body: string
+  url: string
+  tag: string
+  /**
+   * Whom it is for (`recipientOf`): `owner`, or `person:<id>` (#1196). The worker shows what it says only while the
+   * browser is signed in as that one (`pushAs` of `/api/panel/me`), and a notice with nothing of it otherwise.
+   */
+  for?: string
+}
+
+/** The recipient a push names, and the `pushAs` the panel says the browser is signed in as (#1196). */
+export const recipientOf = (person: number | null) =>
+  person === null ? 'owner' : `person:${person}`
 
 /**
  * What the business board's push route answers a person (#1196): the key to subscribe with, and a PM's choice of

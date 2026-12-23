@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
 
 import type { BusinessCard } from '../../shared/business-board'
-import type { PushSubscribeBody } from '../../shared/push'
+import { recipientOf, type PushSubscribeBody } from '../../shared/push'
 import type { Database } from '../db'
 import { ActionRefused } from '../panel/actions'
 import { businessBoard } from '../panel/business-board'
@@ -161,7 +161,7 @@ async function deliver(
   })
   for (const message of messages ?? []) {
     const next = await guarded(async (tx, sub) => {
-      const outcome = await deps.sender(sub, message.payload)
+      const outcome = await deps.sender(sub, { ...message.payload, for: recipientOf(owner) })
       if (outcome.ok) {
         await recordDelivery(tx, sub.id, message.identity, message.at)
         result.sent++
@@ -267,7 +267,7 @@ export async function sendTest(
   for (const listed of await listSubscriptions(db)) {
     // Only while the device is still the owner's: a browser a person took meanwhile gets no test.
     await whileOwned(db, listed.id, null, async (tx, sub) => {
-      const outcome = await sender(sub, testMessage(config.origin))
+      const outcome = await sender(sub, { ...testMessage(config.origin), for: recipientOf(null) })
       if (outcome.ok) out.sent++
       else if (isGone(outcome)) {
         await removeSubscriptionById(tx, sub.id)

@@ -1,7 +1,9 @@
 import { route, type RouteSubject } from 'loopzero/server/define'
 
+import { recipientOf } from '../../../shared/push'
 import { getDb } from '../../db'
 import { githubAppFromEnv } from '../../factory/deps'
+import { personOf } from '../../panel/business-board'
 import { readLanguage } from '../../panel/language'
 import { roleOf } from '../../panel/policy'
 
@@ -32,14 +34,23 @@ async function savedLanguage() {
 /**
  * Whether this browser is signed in, so the interface knows whether to show the login, and who the owner is. A
  * person on the owner's list (#1192) is signed in but not the owner: the answer names only their role, so the
- * interface shows them a page of their own and asks nothing the owner's pages need.
+ * interface shows them a page of their own and asks nothing the owner's pages need. `pushAs` is whom this browser's
+ * notifications may show the content of (#1196): the service worker shows a push's content only when it names them.
  */
 export const GET = route()
   .policy('public')
   .handler(async ({ ctx }) => {
     const role = roleOf((ctx as { subject?: RouteSubject }).subject)
     if (role === 'owner')
-      return { owner: true, name: await ownerName(), language: await savedLanguage() }
-    return role ? { owner: false, role } : { owner: false }
+      return {
+        owner: true,
+        name: await ownerName(),
+        language: await savedLanguage(),
+        pushAs: recipientOf(null),
+      }
+    const person = personOf((ctx as { subject?: RouteSubject }).subject)
+    return role && person !== null
+      ? { owner: false, role, pushAs: recipientOf(person) }
+      : { owner: false }
   })
   .build()
