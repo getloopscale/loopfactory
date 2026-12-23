@@ -162,14 +162,22 @@ describe('what a person asks for in the panel', () => {
     expect(outcome({ ...facts, headSha: 'abc' }, 'request_changes')).toEqual(
       act('resume_with_changes'),
     )
-    for (const change of [
-      { mergedSha: 'merged' },
-      { resolvedSha: 'resolved' },
-      { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
-      { builderQuestion: { ...builderQuestion, snapshotId: null } },
-      { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
-    ]) {
-      expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+  })
+
+  it('refuses changes without an open builder snapshot or when work is settled', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot' }
+    for (const headSha of [null, 'abc']) {
+      const facts: Facts = { stage: 'waiting', headSha, builderQuestion }
+      for (const change of [
+        { builderQuestion: undefined },
+        { mergedSha: 'merged' },
+        { resolvedSha: 'resolved' },
+        { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
+        { builderQuestion: { ...builderQuestion, snapshotId: null } },
+        { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
+      ]) {
+        expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+      }
     }
   })
 

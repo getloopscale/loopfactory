@@ -450,11 +450,26 @@ describe('task actions', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
-  it('sends a change note before the waiting builder has pushed or run checks', async () => {
+  it('offers Ask for changes before the first push without check results', async () => {
     const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
     const waiting = detail({
       task: { ...base, stage: 'waiting', attempts: 1, headSha: null, pullRequestUrl: null },
       evidence: [],
+      sendBackQuestionId: 18,
+    })
+    render(<TaskActions detail={waiting} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    const note = screen.getByRole('textbox')
+    fireEvent.change(note, { target: { value: 'Check that the assertion throws.' } })
+    fireEvent.keyDown(note, { key: 'Enter' })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Check that the assertion throws.', questionId: 18 })
+  })
+
+  it('sends the change note for the waiting question', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const waiting = detail({
+      task: { ...base, stage: 'waiting', pullRequestUrl: null },
       sendBackQuestionId: 17,
     })
     render(<TaskActions detail={waiting} onDone={noop} />)
