@@ -1,7 +1,9 @@
 import { desc, eq, gte } from 'drizzle-orm'
 
 import type {
+  CalibrationRunView,
   ImprovementProposalView,
+  ScorerCalibrationView,
   ScorerDay,
   ScorerRateView,
   ScorerRuleView,
@@ -11,6 +13,13 @@ import type {
 } from '../../shared/panel'
 import type { Database } from '../db'
 import { agentRun, improvementProposal, scorerBackfill, scorerVerdict, task } from '../db/schema'
+import { calibrationStatus } from '../scoring/calibration'
+import {
+  labelCounts,
+  latestCalibrations,
+  runningCalibrations,
+  type LatestCalibration,
+} from '../scoring/calibration-store'
 import {
   FAILURES_AGE_MS,
   FAILURES_DUE,
@@ -24,6 +33,7 @@ import {
   type JudgeablePass,
 } from '../scoring/decide'
 import { RATE_WINDOW_MS, judgeable } from '../scoring/facts'
+import { instructionsFingerprint } from '../scoring/judge'
 import {
   PASSING_SCORE,
   SCORERS,
@@ -32,7 +42,7 @@ import {
   type Scorer,
   type ScorerKey,
 } from '../scoring/scorers'
-import { rateOf, type Settings } from '../scoring/settings'
+import { modelOf, rateOf, type Settings } from '../scoring/settings'
 
 const DAY_MS = 24 * 60 * 60_000
 /** How many days the trend of a scorer shows. */
@@ -134,6 +144,38 @@ export function funnelOf(
   }
 }
 
+const runView = (run: LatestCalibration): CalibrationRunView => ({
+  id: run.id,
+  doneAt: run.doneAt.toISOString(),
+  judgeModel: run.judgeModel,
+  ...run.agreement,
+})
+
+/**
+ * Each scorer's calibration (#1235): its last completed run, where it stands against the judge it has now and the
+ * owner's threshold, how many passes a person labelled for it and whether a run waits.
+ */
+export function calibrationsOf(input: {
+  latest: ReadonlyMap<string, LatestCalibration>
+  labelled: ReadonlyMap<string, number>
+  running: ReadonlySet<string>
+  current: (scorer: ScorerKey) => { judgeModel: string; fingerprint: string }
+  falsePassMax: number
+  scorers?: readonly Scorer[]
+}): ScorerCalibrationView[] {
+  return (input.scorers ?? SCORERS).map((scorer) => {
+    const last = input.latest.get(scorer.key)
+    return {
+      scorer: scorer.key,
+      title: scorer.title,
+      status: calibrationStatus(last, input.current(scorer.key), input.falsePassMax),
+      labelled: input.labelled.get(scorer.key) ?? 0,
+      running: input.running.has(scorer.key),
+      last: last ? runView(last) : null,
+    }
+  })
+}
+
 const resultOf = (row: {
   outcome: 'judged' | 'error'
   judged: boolean
@@ -204,6 +246,17 @@ export async function selfImprovementBoard(
     .from(scorerBackfill)
     .orderBy(desc(scorerBackfill.id))
     .limit(20)
+  const model = modelOf(set.settings, process.env)
+  const calibration = calibrationsOf({
+    latest: await latestCalibrations(db),
+    labelled: await labelCounts(db),
+    running: await runningCalibrations(db),
+    current: (scorer) => ({
+      judgeModel: model(scorer),
+      fingerprint: instructionsFingerprint(scorer),
+    }),
+    falsePassMax: set.settings.falsePassMax,
+  })
   return {
     mode: set.settings.mode,
     defaultModel: set.defaultModel,
@@ -263,5 +316,6 @@ export async function selfImprovementBoard(
       createdAt: b.createdAt.toISOString(),
       doneAt: b.doneAt?.toISOString() ?? null,
     })),
+    calibration: { falsePassMax: set.settings.falsePassMax, scorers: calibration },
   }
 }

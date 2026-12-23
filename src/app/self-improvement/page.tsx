@@ -15,6 +15,7 @@ import { ago } from '../lib/format'
 import { useResource } from '../lib/live'
 import { percent, smallMoney, totalsOf } from '../lib/self-improvement'
 
+import { Calibration } from './calibration'
 import { PendingScorers, ScorerForm } from './scorer-form'
 import { Settings } from './settings'
 
@@ -36,7 +37,7 @@ const MODE_TONE: Record<SelfImprovementBoard['mode'], Tone> = {
   auto: 'success',
 }
 
-const TABS = ['verdicts', 'proposals', 'rules', 'settings', 'create'] as const
+const TABS = ['verdicts', 'proposals', 'rules', 'calibration', 'settings', 'create'] as const
 type Tab = (typeof TABS)[number]
 
 const SEGMENT = (on: boolean) =>
@@ -76,6 +77,7 @@ export default function SelfImprovementPage() {
     verdicts: ofScorer.length,
     proposals: proposals.length,
     rules: undefined,
+    calibration: undefined,
     settings: undefined,
     create: undefined,
   }
@@ -235,6 +237,8 @@ export default function SelfImprovementPage() {
               <Proposals proposals={proposals} repository={data.repository} />
             ) : tab === 'rules' ? (
               <Rules rule={data.rules.find((rule) => rule.scorer === picked)} board={data} />
+            ) : tab === 'calibration' ? (
+              <Calibration board={data} reload={board.reload} />
             ) : tab === 'settings' ? (
               <Settings board={data} reload={board.reload} />
             ) : (

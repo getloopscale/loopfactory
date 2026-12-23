@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { scorerInstructions } from '../agents/prompts/scorers'
 import { oneShotAssistant, type AssistantSpec, type OneShot } from '../factory/assistant'
 
@@ -21,6 +23,13 @@ const spec = (scorer: Scorer): AssistantSpec => ({
 export const SCORER_SPECS: Record<ScorerKey, AssistantSpec> = Object.fromEntries(
   SCORERS.map((scorer) => [scorer.key, spec(scorer)]),
 ) as Record<ScorerKey, AssistantSpec>
+
+/**
+ * A hash of what a scorer's judge is told (#1235): a calibration run records it, and a run for other instructions
+ * is stale, so a change of the prompt calls for the labelled set to be judged again.
+ */
+export const instructionsFingerprint = (key: ScorerKey): string =>
+  createHash('sha256').update(SCORER_SPECS[key].system).digest('hex').slice(0, 16)
 
 /** The most one verdict may spend. */
 const JUDGE_BUDGET_USD = 0.25
