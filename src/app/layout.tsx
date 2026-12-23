@@ -31,6 +31,7 @@ import { ChatsProvider } from './lib/chats'
 import { CopyProvider, useCopy } from './lib/copy'
 import { GuideProvider } from './lib/guide-state'
 import { useInstall } from './lib/install'
+import { changePushIdentity } from './lib/push-identity'
 import { useResource, type Resource } from './lib/live'
 import { useWidthClass, WidthContext, type WidthClass } from './lib/media'
 import { GO_KEYS } from './lib/commands'
@@ -347,7 +348,7 @@ function Shell() {
   const name = me.data?.name ?? t.layout.ownerName
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
-    void post('/api/panel/logout').then(() => {
+    void changePushIdentity(() => post('/api/panel/logout')).then(() => {
       me.reload()
       void navigate('/login')
     })

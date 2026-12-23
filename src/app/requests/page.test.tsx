@@ -721,3 +721,15 @@ describe('Live review controls', () => {
     expect(screen.queryByText(en.requests.askChanges)).toBeNull()
   })
 })
+
+it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
+  'shows board push controls only to requesters and PMs (%s)',
+  async (role) => {
+    serve({ role })
+    render(<Page />)
+    await screen.findByText(en.requests.noRequests)
+    if (role === 'pm' || role === 'requester')
+      expect(await screen.findByRole('region', { name: en.setup.push.label })).toBeTruthy()
+    else expect(screen.queryByRole('region', { name: en.setup.push.label })).toBeNull()
+  },
+)
