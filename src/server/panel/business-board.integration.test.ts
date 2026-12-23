@@ -1159,6 +1159,37 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
   })
 
+  it('looks at GitHub again when the first call asked it and lost the answer after a retry already looked', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    let give!: () => void
+    world.tokenGate = new Promise((done) => (give = done))
+    let atToken!: () => void
+    const waiting = new Promise<void>((done) => (atToken = done))
+    world.onToken = atToken
+    const slow = askForChanges(deps, ALICE, taskId, 'slow')
+    await waiting
+    // A retry looks while the claim is young and the first call has asked GitHub nothing yet: it finds nothing.
+    let release!: () => void
+    world.listGate = new Promise((done) => (release = done))
+    let listing!: () => void
+    const listed = new Promise<void>((done) => (listing = done))
+    world.onList = listing
+    const retry = askForChanges(deps, PM, taskId, 'retry')
+    await listed
+    release()
+    await new Promise((done) => setTimeout(done, 100))
+    // Then the first call opens the follow-up and loses GitHub's answer, between two passes of the retry.
+    world.create = 'lose_answer'
+    give()
+    await expect(slow).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    const started = Date.now()
+    expect(await retry).toMatchObject({ existing: true, followUp: { number: 101 } })
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(world.issues).toHaveLength(2)
+  })
+
   it('waits for the follow-up of another retry that took the expired claim first, within its wait', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)

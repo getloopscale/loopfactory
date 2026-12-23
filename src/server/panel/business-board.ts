@@ -761,9 +761,11 @@ async function openRequest(
   const deadline = Date.now() + (options.waitMs ?? 0)
   // A claim another call holds or took back: its issue is this call's answer. Whether GitHub opened one, and whether
   // the claim may be taken again, is decided under the claim's lock (`lockClaim`), which a call holds while it asks
-  // GitHub: a holder found there is waited for (`waitMs`), never raced. GitHub is listed once while the claim is young
-  // (an answer lost), again after each time a call held it, and on every pass once it expired.
-  let looked = false
+  // GitHub: a holder found there is waited for (`waitMs`), never raced. A look at GitHub that found nothing holds only
+  // for the claim it was taken on: a call renews the claim (a new `claimedAt`) before it asks GitHub, so GitHub is
+  // listed again when the claim moved, after each time a call held it, on every pass once it expired, and on the last
+  // pass before this call gives up.
+  let lookedOn: number | undefined
   let passes = 0
   while (!claim) {
     const existing = await read()
@@ -777,12 +779,14 @@ async function openRequest(
     options.retry(existing)
     if (existing.issueNumber !== null) return { created: createdOf(existing), fresh: false }
     const expired = at.getTime() - existing.claimedAt.getTime() >= CLAIM_WAIT_MS
+    const last = !options.waitMs || Date.now() + CLAIM_POLL_MS >= deadline
     const step = await deps.db.transaction(async (raw) => {
       const tx = raw as unknown as Database
       if (!(await lockClaim(tx, existing.id, existing.claimedAt))) return { held: true } as const
-      // Nothing changed on GitHub for it since the last look while no call held it.
-      if (looked && !expired) return { busy: true } as const
-      looked = true
+      // No call asked GitHub for it since the last look: it would have renewed the claim first.
+      if (lookedOn === existing.claimedAt.getTime() && !expired && !last)
+        return { busy: true } as const
+      lookedOn = existing.claimedAt.getTime()
       const seen = await reconcile(deps, tx, existing)
       if ('found' in seen) return seen
       // While it is young, nothing is concluded: its call may still be on its way to GitHub.
@@ -797,7 +801,7 @@ async function openRequest(
       return { taken }
     })
     // A call holds it, or it moved on: once that call lets go, GitHub is looked at again.
-    if ('held' in step) looked = false
+    if ('held' in step) lookedOn = undefined
     if ('found' in step) return { created: step.found, fresh: false }
     if ('unsure' in step) throw new ActionRefused(step.unsure)
     if ('taken' in step) {
