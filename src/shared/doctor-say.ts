@@ -347,7 +347,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_provider_checks: {
-    cause: (v) => `The checks passed on every sandbox provider: ${v.providers}.`,
+    cause: (v) => `The checks passed on ${v.providers}.`,
     repair: () => '',
   },
   ok_agent_guide: {
