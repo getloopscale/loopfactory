@@ -131,6 +131,13 @@ export const WORKFLOWS_PERMISSION = { workflows: 'write' } as const
 /** The permission a rerun of failed jobs needs, asked only of an installation that granted it. */
 export const ACTIONS_PERMISSION = { actions: 'write' } as const
 
+/**
+ * The read of a commit's statuses (the repository doctor's recent checks, the combined status of a head). Asked
+ * only of an installation that granted it, read or write, so one that has not accepted it still mints its token;
+ * the doctor names it as missing.
+ */
+export const STATUSES_PERMISSION = { statuses: 'read' } as const
+
 /** How long the list of reachable repositories is kept. */
 const LIST_TTL_MS = 15_000
 
@@ -377,6 +384,7 @@ export function createGithubApp(
       }
       // Never asked unconditionally: an installation that has not accepted it would fail every mint.
       const actionsWrite = permissions?.actions === 'write'
+      const statusesRead = permissions?.statuses === 'read' || permissions?.statuses === 'write'
 
       const minted = await call(`/app/installations/${id}/access_tokens`, {
         method: 'POST',
@@ -386,6 +394,7 @@ export function createGithubApp(
             ...APP_PERMISSIONS,
             ...(workflows ? WORKFLOWS_PERMISSION : {}),
             ...(actionsWrite ? ACTIONS_PERMISSION : {}),
+            ...(statusesRead ? STATUSES_PERMISSION : {}),
           },
         }),
       })
