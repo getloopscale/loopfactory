@@ -118,6 +118,12 @@ export function ChatView({ chatId }: { chatId?: string }) {
   // Navigation remounts useAgent. Only messages survive it, so keep live approvals and errors here.
   const finished = agent.status === 'done' && agent.pendingApprovals.length === 0
   const answered = finished && hasReply(messages)
+  // Older chats could be saved with only the request. Reopening starts an idle agent.
+  const restoredUnanswered =
+    agent.status === 'idle' &&
+    agent.pendingApprovals.length === 0 &&
+    restored.some((message) => message.role === 'user') &&
+    !hasReply(restored)
   const wasAnswered = useRef(answered)
   useEffect(() => {
     if (answered && !wasAnswered.current) void keep(messages)
@@ -147,7 +153,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const composer = (
     <div className="w-full">
       <Pending conversation={agent} />
-      {finished && !answered ? (
+      {(finished && !answered) || restoredUnanswered ? (
         <p role="alert" className="mb-2 text-sm">
           {t.chat.noAnswer}
         </p>
