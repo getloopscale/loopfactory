@@ -5,12 +5,12 @@ import { SELF_DEPLOY_WINDOW } from './decide'
 import { githubDeploySource } from './facts'
 
 const noWait = async () => {}
-const entry = (tag: string, over: { prerelease?: boolean; draft?: boolean } = {}) => ({
+const entry = (tag: string, over: { prerelease?: boolean; draft?: boolean; at?: string } = {}) => ({
   tag_name: tag,
   html_url: `https://github.com/o/r/releases/${tag}`,
   prerelease: over.prerelease ?? false,
   draft: over.draft ?? false,
-  published_at: '2026-12-22T10:00:00Z',
+  published_at: over.at ?? '2026-12-22T10:00:00Z',
 })
 
 /** A fake GitHub whose release listing answers `pages`, one per page, and `failed` for a page it refuses. */
@@ -34,7 +34,7 @@ const crowded = [
 ]
 
 describe('the releases the self-deploy cron reads (#1306)', () => {
-  it('reads further pages until they hold a whole window of releases', async () => {
+  it('reads every page, past a first page crowded with drafts and pre-releases', async () => {
     const { source, seen } = github([
       crowded,
       Array.from({ length: 100 }, (_, i) => entry(`v2.${i}`)),
@@ -42,7 +42,7 @@ describe('the releases the self-deploy cron reads (#1306)', () => {
     const releases = (await source.releases('o/r')).filter((r) => !r.tag.startsWith('pre/'))
     expect(releases.length).toBeGreaterThanOrEqual(SELF_DEPLOY_WINDOW)
     expect(releases.map((r) => r.tag)).toEqual(expect.arrayContaining(['v1.0', 'v2.0', 'v2.4']))
-    expect(seen).toEqual([1, 2])
+    expect(seen).toEqual([1, 2, 3])
   })
 
   it('reads past any number of pages of drafts and pre-releases until the tenth release', async () => {
@@ -52,6 +52,16 @@ describe('the releases the self-deploy cron reads (#1306)', () => {
     const read = await source.releases('o/r')
     expect(read.map((r) => r.tag)).toEqual(releases.map((r) => r.tag_name))
     expect(seen).toHaveLength(12)
+  })
+
+  it('reads the whole listing, so a newer publication on a later page is not left out', async () => {
+    const older = Array.from({ length: 100 }, (_, i) =>
+      entry(`v1.${i}`, { at: '2026-12-01T00:00:00Z' }),
+    )
+    const { source, seen } = github([older, [entry('late', { at: '2026-12-22T00:00:00Z' })]])
+    const read = await source.releases('o/r')
+    expect(read.map((r) => r.tag)).toContain('late')
+    expect(seen).toEqual([1, 2])
   })
 
   it('stops at the end of the listing with fewer releases', async () => {

@@ -26,9 +26,8 @@ export type DeploySource = ReleaseSource & {
 }
 
 /**
- * The source the cron reads: GitHub's releases page by page, until the pages hold `SELF_DEPLOY_WINDOW` releases
- * that are not pre-releases (drafts and pre-releases are dropped from each page) or the listing ends. A page that
- * cannot be read fails the listing, never a shorter window.
+ * The source the cron reads: every page of GitHub's releases (drafts and pre-releases dropped), to the end of the
+ * listing. A page that cannot be read fails the listing, never a shorter one.
  */
 export function githubDeploySource(
   api: Pick<GithubApi, 'releasePage' | 'commitOf' | 'contains'>,
@@ -38,12 +37,12 @@ export function githubDeploySource(
     async releases(repository) {
       const access = await token(repository)
       const releases: { tag: string; publishedAt: Date }[] = []
-      // The window bounds the releases, not the pages of drafts and pre-releases read to find them.
+      // GitHub lists releases by creation, not publication, and drafts and pre-releases crowd its pages: the
+      // whole listing is read, and the window is cut from it by publication time (`deployFacts`).
       for (let page = 1; ; page++) {
         const batch = await api.releasePage(repository, access, page)
         releases.push(...batch.releases)
-        const kept = releases.filter((r) => !PRE_RELEASE_TAG.test(r.tag))
-        if (!batch.more || kept.length >= SELF_DEPLOY_WINDOW) return releases
+        if (!batch.more) return releases
       }
     },
     commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),

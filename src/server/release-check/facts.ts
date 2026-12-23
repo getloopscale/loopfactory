@@ -13,7 +13,7 @@ import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
 /** Reads what `decide.ts` decides over, and decides nothing. */
 
 /** How many of the newest releases are read: a round names the untested ones among them. */
-export const RELEASES_READ = 20
+const RELEASES_READ = 20
 
 /** What a pass reads of the repository on GitHub. A read that fails fails the pass: no round from part of it. */
 export type ReleaseSource = {
