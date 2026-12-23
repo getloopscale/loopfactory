@@ -260,6 +260,7 @@ describe('the agents page', () => {
   it('shows the persona card of an agent that has one', async () => {
     show()
     const article = await screen.findByRole('article', { name: 'Construtor' })
+    expect(within(article).getByText(ptBR.configuration.instructions)).toBeDefined()
     const card = within(article).getByRole('region', { name: ptBR.agents.persona })
     expect(within(card).getByText(/Forge/)).toBeDefined()
     expect(within(card).getByText(ptBR.agents.never)).toBeDefined()
@@ -276,7 +277,7 @@ describe('the agents page', () => {
     expect(within(article).getByText(/Como mudar: FACTORY_HARNESS/)).toBeDefined()
     expect(within(article).getByText(ptBR.agents.effects.sandbox)).toBeDefined()
     expect(within(article).getByText('src/x.ts')).toBeDefined()
-    expect(within(article).getByText(/As instruções só se leem aqui/)).toBeDefined()
+    expect(within(article).getByText(ptBR.agents.readOnly)).toBeDefined()
   })
 
   it('opens the agent named in the address, and changes the address when another is chosen', async () => {

@@ -1,3 +1,4 @@
+import { withInstructions } from './role-instructions'
 import { describe, expect, it } from 'vitest'
 
 import { askPrompt, askTurn, CHANGED_IN_ASK } from './conversation'
@@ -71,4 +72,13 @@ describe('an ask turn', () => {
     expect(prompt).toContain('/tmp/knowledge')
     expect(prompt.endsWith('why a queue?\n')).toBe(true)
   })
+})
+
+it('keeps the read-only mode when a repository addition accompanies the question', async () => {
+  const sandbox = sandboxWhere(false)
+  const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+  const prompt = withInstructions({ builder: 'Explain tests' }, 'builder', turn.prompt)
+  await askTurn(backend, claudeCodeHarness({ kind: 'api-key', secret: 'k' }), { ...turn, prompt })
+  expect(sandbox.backend.files.get('/tmp/factory-prompt.md')).toMatch(/Explain tests$/)
+  expect(sandbox.backend.commands.some((c) => c.includes('--permission-mode plan'))).toBe(true)
 })

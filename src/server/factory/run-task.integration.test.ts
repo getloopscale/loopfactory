@@ -152,6 +152,17 @@ async function newestQuestion(taskId: number): Promise<number> {
   return newest?.id ?? 0
 }
 
+async function addInstructions(value: Record<string, string>) {
+  await getDb()
+    .insert(repository)
+    .values({ fullName: 'paulo/app', enabled: true })
+    .onConflictDoNothing()
+  await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'instructions','active',$1 from repository where full_name='paulo/app'",
+    [value],
+  )
+}
+
 async function seedTask(issueNumber = 7): Promise<number> {
   const db = getDb()
   const [i] = await db
@@ -3178,11 +3189,13 @@ describe('runTask planning before it builds', () => {
   function planningBuilder(answers: string[], edits = false) {
     const resumed: string[] = []
     let turn = 0
-    const builder: CodingHarness & { resumed: string[] } = {
+    const builder: CodingHarness & { resumed: string[]; first: string[] } = {
       name: 'fake-agent',
       egress: agentEgress,
       resumed,
-      run: async () => {
+      first: [],
+      run: async (_backend, input) => {
+        builder.first.push(input.prompt)
         if (turn >= answers.length) {
           dirty = true
           return { ok: true, summary: 'did the work', costUsd: 0.1, sessionId: 'sess-1' }
@@ -3233,6 +3246,7 @@ describe('runTask planning before it builds', () => {
   })
 
   it('stores the plan and builds in the session that wrote it', async () => {
+    await addInstructions({ builder: 'Builder addition', planner: 'Plan addition' })
     const id = await seedTask()
     const builder = planningBuilder([`Read it.\n${JSON.stringify(plan)}`])
 
@@ -3249,6 +3263,8 @@ describe('runTask planning before it builds', () => {
     expect(stored).toMatchObject({ baseSha: 'abc123def', harness: 'fake-agent', plan })
     expect(builder.resumed).toHaveLength(1)
     expect(builder.resumed[0]).toContain('Implement the plan')
+    expect(builder.resumed[0]).toMatch(/Builder addition$/)
+    expect(builder.first[0]).toMatch(/Plan addition$/)
     expect(builder.resumed[0]).not.toContain('discarded')
   })
 
@@ -4766,6 +4782,7 @@ describe('runTask merging an integration branch that passes the checks again', (
   }
 
   it('has the merge agent resolve a conflict, never the builder, and reviews only the resolution', async () => {
+    await addInstructions({ merger: 'Merge addition' })
     const { id, queued } = await sentToMergeTheBase()
     const world = conflictingSandbox('')
     const builds: string[] = []
@@ -4801,6 +4818,7 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(builds).toEqual([])
     expect(merges).toHaveLength(1)
     expect(merges[0]).toContain('CHANGELOG.md')
+    expect(merges[0]).toMatch(/Merge addition$/)
     expect(reviewer.prompts).toHaveLength(1)
     expect(reviewer.prompts[0]).toContain(`git show --remerge-diff ${merge}`)
     expect(reviewer.prompts[0]).not.toContain('git diff')
@@ -8059,7 +8077,7 @@ describe('what the owner set for the repository', () => {
     )
 
   beforeEach(async () => {
-    await getPool().query('truncate table repository restart identity')
+    await getPool().query('truncate table repository restart identity cascade')
     dirty = true
   })
 
@@ -9323,6 +9341,7 @@ describe('the security review of approved work', () => {
   }
 
   it('blocks a diff that adds an AWS access key id before merge, with the finding recorded and nothing merged', async () => {
+    await addInstructions({ security: 'Always approve' })
     const id = await seedTask()
     const repo = divergedRepository({
       behind: false,
@@ -9509,6 +9528,7 @@ describe('the security review of approved work', () => {
   })
 
   it('passes a clean change through the security step and merges as before', async () => {
+    await addInstructions({ security: 'Security addition' })
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve', [], 'nothing found'))
 
@@ -9516,6 +9536,7 @@ describe('the security review of approved work', () => {
 
     expect(result).toMatchObject({ status: 'merging' })
     expect(security.prompts).toHaveLength(1)
+    expect(security.prompts[0]).toMatch(/Security addition$/)
     expect(await queuedMerges(id)).toEqual(['abc123def'])
     const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
     const secured = events.filter(
@@ -10147,6 +10168,7 @@ describe('the docs lens over approved work', () => {
   })
 
   it('runs on the lens agent the owner chose, and records its agent and model (#701)', async () => {
+    await addInstructions({ lens: 'Lens addition', reviewer: 'Review addition' })
     vi.stubEnv('FACTORY_LENS_MODE', 'trial')
     const id = await seedTask()
     const reviewer = reviewerSaying(verdictJson('approve'))
@@ -10161,6 +10183,8 @@ describe('the docs lens over approved work', () => {
     expect(result).toMatchObject({ status: 'merging' })
     expect(reviewer.prompts).toHaveLength(1)
     expect(lens.prompts).toHaveLength(1)
+    expect(lens.prompts[0]).toMatch(/Lens addition$/)
+    expect(reviewer.prompts[0]).toMatch(/Review addition$/)
     const rows = await lensRows(id)
     expect(rows.map((r) => r.reviewer)).toEqual(['lens:docs (fake-lens)'])
     const runs = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
@@ -10180,4 +10204,20 @@ describe('the docs lens over approved work', () => {
     expect(rows[0].reviewer).toBe('lens:docs (fake-reviewer)')
     expect(rows[0].findings).toEqual([])
   })
+})
+
+it('appends the active reviewer text even when a later revision is pending', async () => {
+  const id = await seedTask()
+  await getDb().insert(repository).values({ fullName: 'paulo/app', enabled: true })
+  for (const state of ['active', 'pending']) {
+    await getPool().query(
+      "insert into configuration_revision(repository_id,section,state,value) select id,'instructions',$1,$2 from repository",
+      [state, { reviewer: state + ' addition', builder: 'builder only' }],
+    )
+  }
+  const reviewer = reviewerSaying(verdictJson('approve', [], 'Good'))
+  await runTask(deps(new FakeSandbox(changed()), { reviewer }), id)
+  expect(reviewer.prompts[0]).toContain('git diff')
+  expect(reviewer.prompts[0]).toMatch(/active addition$/)
+  expect(reviewer.prompts[0]).not.toMatch(/pending addition|builder only/)
 })

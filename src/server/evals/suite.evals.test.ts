@@ -25,7 +25,6 @@ import { DEFAULT_TIMEOUTS } from '../factory/run'
 import type { SlotSource } from '../factory/sandbox-slot'
 import { resolveTimeouts } from '../factory/run-limit'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
-import { effectiveEnv } from '../factory/settings'
 import { fetchIssue } from '../github/issues'
 import { modelReadinessJudge } from '../scheduler/judge'
 import { parseReadiness, readinessMessage } from '../scheduler/readiness'
@@ -40,6 +39,8 @@ import {
 import { markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
+import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
+import type { Instructions } from '../../shared/repository-configuration'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -69,11 +70,11 @@ beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), 
 afterAll(() => getStorageManager().dispose())
 
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
-async function evalDeps(repository: string, issueLabels: string[]) {
+async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
-  const deps = factoryDeps(await effectiveEnv(getDb(), env))
+  const deps = factoryDeps(inputs.env)
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
-  const config = await loadRepoConfig(getDb(), repository)
+  const config = inputs.configs.get(repository)!
   const labels = labelsWithRepoChoice(issueLabels, config)
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
@@ -102,11 +103,11 @@ async function evalDeps(repository: string, issueLabels: string[]) {
 }
 
 /** The agents each repository of the cases gets, with their models, keyed by repository. */
-async function currentSetup(cases: EvalCase[]) {
+async function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
   const setup: Record<string, string> = {}
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
-    const { builder, reviewer, planner, security, lens } = await evalDeps(repository, [])
-    const effective = await effectiveEnv(getDb(), env)
+    const { builder, reviewer, planner, security, lens } = await evalDeps(inputs, repository, [])
+    const effective = inputs.env
     const merger = effective.FACTORY_MERGER
     const one = agentSetup(
       effective,
@@ -124,18 +125,18 @@ async function currentSetup(cases: EvalCase[]) {
 }
 
 /** The time before the deadline when no case may start: the longest limit a case of these repositories has. */
-async function startMargin(cases: EvalCase[]): Promise<number> {
+async function startMargin(cases: EvalCase[], inputs: EvaluationInputs): Promise<number> {
   const limits: number[] = []
   for (const repository of new Set(cases.map((c) => c.repository)))
-    limits.push((await evalDeps(repository, [])).timeouts.sandboxMs)
+    limits.push((await evalDeps(inputs, repository, [])).timeouts.sandboxMs)
   return startMarginFor(limits)
 }
 
 /** The sandbox slots free now, or undefined when the provider cannot say (the check then starts one worker). */
-async function freeSandboxSlots(cases: EvalCase[]): Promise<number | undefined> {
+async function freeSandboxSlots(cases: EvalCase[], inputs: EvaluationInputs): Promise<number | undefined> {
   if (cases.length === 0) return undefined
   try {
-    const { sandbox } = await evalDeps(cases[0].repository, cases[0].labels)
+    const { sandbox } = await evalDeps(inputs, cases[0].repository, cases[0].labels)
     const provider = sandbox as Partial<SlotSource> | undefined
     if (!provider?.listSandboxes || !provider.maxSandboxes) {
       console.warn('evals: the sandbox provider cannot say its free slots; the check runs one case at a time')
@@ -148,20 +149,31 @@ async function freeSandboxSlots(cases: EvalCase[]): Promise<number | undefined> 
   }
 }
 
-async function runCases(cases: EvalCase[], testStartedAt: number) {
+async function runCases(
+  cases: EvalCase[],
+  testStartedAt: number,
+  pinned?: EvaluationInputs,
+  instructions?: Instructions,
+) {
+  const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
+  const prepared = new Map(
+    await Promise.all(
+      cases.map(async (c) => [c.id, await evalDeps(inputs, c.repository, c.labels)] as const),
+    ),
+  )
   const concurrency =
     mode === 'check'
       ? checkConcurrency({
           override: env.EVALS_CONCURRENCY,
           cases: cases.length,
-          freeSlots: await freeSandboxSlots(cases),
+          freeSlots: await freeSandboxSlots(cases, inputs),
         })
       : parseConcurrency(env.EVALS_CONCURRENCY ?? '2')
   // A bad value fails the run at once; only the read of the repositories' limits can be cut short.
   const margin =
     env.EVALS_START_MARGIN_MIN !== undefined
       ? parseMarginMinutes(env.EVALS_START_MARGIN_MIN)
-      : () => startMargin(cases)
+      : () => startMargin(cases, inputs)
   const startedAt = Date.now()
   // Each finished case is written as it ends, so a run that is cut off (a sandbox that hangs past the margin, the
   // test's own timeout) still leaves what finished, though the final record below is never written.
@@ -181,7 +193,11 @@ async function runCases(cases: EvalCase[], testStartedAt: number) {
     cases.map((c) => c.id),
     async (id, signal) => {
       const c = byId.get(id)!
-      const result = await runCase(await evalDeps(c.repository, c.labels), c, signal)
+      const result = await runCase(
+        { ...prepared.get(id)!, instructions },
+        c,
+        signal,
+      )
       appendFileSync(partial, `${JSON.stringify(result)}\n`)
       console.log(
         JSON.stringify({ event: 'eval_case', ...result, environment: failedForEnvironment(result) }),
@@ -204,7 +220,7 @@ async function runCases(cases: EvalCase[], testStartedAt: number) {
   const record = {
     commit: git('rev-parse', 'HEAD'),
     ranAt: new Date().toISOString(),
-    setup: await currentSetup(cases),
+    setup: await currentSetup(cases, inputs),
     spentUsd: spentOn(ran.results, E2B_USD_PER_MS),
     summary: summarize(ran.results),
     skipped: ran.skipped,
@@ -289,22 +305,46 @@ const receipts = () =>
 describe.runIf(mode === 'check')('the agent configuration', () => {
   it('is no worse than the baseline when it changed since then', async () => {
     // The decisions (reuse, the judge, what is recorded) are in `checkWithRecord`, which suite.test.ts proves.
-    const checked = await fromTestStart((testStartedAt) => {
-      const baseline = readJson<Baseline>(BASELINE)
+    const revision = env.EVALS_REVISION === undefined ? undefined : Number(env.EVALS_REVISION)
+    const proposal = revision === undefined ? undefined : await candidate(getDb(), revision)
+    if (proposal && proposal.digest !== env.EVALS_DIGEST) throw new Error('Wrong evaluation revision')
+    let evidence: string | undefined
+    const checked = await fromTestStart(async (testStartedAt) => {
+      const baseline = proposal
+        ? (JSON.parse(proposal.baseline) as Baseline)
+        : readJson<Baseline>(BASELINE)
       const changedPaths = [
         ...git('diff', '--name-only', baseline.commit, 'HEAD').split('\n'),
         ...git('diff', '--name-only', 'HEAD').split('\n'),
       ].filter(Boolean)
-      const quick = readJson<EvalCase[]>(CASES).filter((c) => c.quick)
+      const quick = proposal?.quick ?? readJson<EvalCase[]>(CASES).filter((c) => c.quick)
+      let pinned = proposal?.inputs
+      let initial = true
       return checkWithRecord(testStartedAt, {
+        candidate: !!proposal,
         baseline,
         quickIds: quick.map((c) => c.id),
         changedPaths,
         quickCases: quick.length,
         judgeCases: blockedIssues.length,
-        readSetup: () => currentSetup(quick),
+        readSetup: async () => {
+          const first = initial
+          initial = false
+          if (proposal && revision !== undefined) {
+            const snapshot = first ? proposal : await candidate(getDb(), revision)
+            return { ...(await currentSetup(quick, snapshot.inputs)), candidate: snapshot.digest }
+          }
+          const inputs = await evaluationInputs(getDb(), quick)
+          if (first) pinned = inputs
+          return currentSetup(quick, inputs)
+        },
         runQuick: async (startedAt) => {
-          const { results, skipped } = await runCases(quick, startedAt)
+          const { results, skipped } = await runCases(
+            quick,
+            startedAt,
+            pinned,
+            proposal?.instructions,
+          )
           return { results, skipped }
         },
         runJudge: async () => {
@@ -316,20 +356,29 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           return failures
         },
         fingerprint: (setup) =>
-          fingerprint({
-            root: process.cwd(),
-            setup,
-            baseline: readFileSync(BASELINE, 'utf8'),
-            cases: readFileSync(CASES, 'utf8'),
-          }),
+          proposal
+            ? setup.candidate
+            : fingerprint({
+                root: process.cwd(),
+                setup,
+                baseline: readFileSync(BASELINE, 'utf8'),
+                cases: readFileSync(CASES, 'utf8'),
+              }),
         find: (print) => findPass(receipts(), print),
-        record: (pass) => recordPass(receipts(), pass),
+        record: (pass) => {
+          recordPass(receipts(), pass)
+          evidence = pass.fingerprint
+        },
         commit: () => git('rev-parse', 'HEAD'),
       })
     })
     console.log(JSON.stringify({ event: 'eval_check', ...checked }))
     expect(checked.reasons).toEqual([])
     expect(checked.ok).toBe(true)
+    if (revision !== undefined) {
+      if (!checked.recorded || !evidence) throw new Error('No complete measured pass')
+      await measured(getDb(), revision, evidence)
+    }
   })
 })
 
