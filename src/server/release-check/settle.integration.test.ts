@@ -592,13 +592,11 @@ describe('a later round and the findings filed before it', () => {
     db.transaction = async (work, config) => {
       db.transaction = transact
       opened.push({ number: 104, title: 'Fifth', body: 'Original report' })
-      await getDb()
-        .insert(failureSignature)
-        .values({
-          repository: REPO,
-          signature: 'release-check:wrong_state_shown:/repositories',
-          issueNumber: 104,
-        })
+      await getDb().insert(failureSignature).values({
+        repository: REPO,
+        signature: 'release-check:wrong_state_shown:/repositories',
+        issueNumber: 104,
+      })
       return transact(work, config)
     }
     await settleRound({ ...deps, db }, id, { explored: true })
