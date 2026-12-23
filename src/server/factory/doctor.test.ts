@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ProviderProofs } from '../../shared/panel'
+import type { ProviderProofs, StoredProof } from '../../shared/panel'
 import { ptBR } from '../../app/lib/copy/pt-BR'
 import { DOCTOR_SAY_CODES, DOCTOR_SAY_EN, DOCTOR_TRIED_CODES } from '../../shared/doctor-say'
 
@@ -732,7 +732,29 @@ describe('sandbox', () => {
   })
 })
 
-const providerHistory = (proofs: ProviderProofs) => readOf({ proofs, checks: null, latest: null })
+const proofTime = '2026-11-13T12:00:00.000Z'
+function providerHistory(proofs: ProviderProofs, names = ['test']) {
+  const checks = names.map((name) => ({ name, command: 'npm ' + name }))
+  const proven = checks.map((check) => ({
+    ...check,
+    status: 'passed' as const,
+    exitCode: 0,
+    durationMs: 1,
+    output: '',
+  }))
+  const latest: StoredProof = {
+    fullName: REPO,
+    status: 'done',
+    at: proofTime,
+    checks,
+    sha: 'a',
+    limitMs: 1000,
+    results: proven,
+    saved: names,
+    error: null,
+  }
+  return readOf({ proofs, checks, latest, proven, provenSha: 'a' })
+}
 
 describe('the report', () => {
   const healthy: DoctorFacts = {
@@ -771,9 +793,9 @@ describe('the report', () => {
     recipe: readOf({ pending: [], url: 'https://github.com/o/r/blob/main/.factory/setup.json' }),
     sandbox: readOf({}),
     providerProofs: providerHistory({
-      vercel: { at: '', sha: 'a', passed: ['test'], failed: [] },
-      docker: { at: '', sha: 'a', passed: ['test'], failed: [] },
-      e2b: { at: '', sha: 'a', passed: ['test'], failed: [] },
+      vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
+      docker: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
+      e2b: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
     }),
     guide: readOf('AGENTS.md'),
     manifest: readOf('{"scripts":{"test":"vitest"}}'),
@@ -875,7 +897,12 @@ describe('the report', () => {
 })
 
 describe('providerChecksItem', () => {
-  const proof = (passed: string[], failed: string[] = []) => ({ at: '', sha: 'a', passed, failed })
+  const proof = (passed: string[], failed: string[] = []) => ({
+    at: proofTime,
+    sha: 'a',
+    passed,
+    failed,
+  })
 
   it('warns, naming Docker and the failing check, when the checks passed on E2B and failed on Docker', () => {
     const item = providerChecksItem(
@@ -894,7 +921,10 @@ describe('providerChecksItem', () => {
   })
 
   it('accepts install and test on the configured provider alone', () => {
-    const item = providerChecksItem(providerHistory({ e2b: proof(['install', 'test']) }), 'e2b')
+    const item = providerChecksItem(
+      providerHistory({ e2b: proof(['install', 'test']) }, ['install', 'test']),
+      'e2b',
+    )
     expect(item.status).toBe('ok')
     expect(item.cause).toBe('The checks passed on E2B.')
   })
@@ -903,6 +933,31 @@ describe('providerChecksItem', () => {
     const item = providerChecksItem(providerHistory({ e2b: proof(['test']) }), 'docker')
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('Docker')
+  })
+
+  it('rejects provider history without a saved list or a latest proof', () => {
+    const proofs = { docker: proof(['test']) }
+    expect(
+      providerChecksItem(
+        readOf({ proofs, checks: null, latest: null, proven: [], provenSha: null }),
+        'docker',
+      ).status,
+    ).toBe('unknown')
+  })
+
+  it('rejects a provider pass from a different commit', () => {
+    const history = providerHistory({ docker: { ...proof(['test']), sha: 'other' } })
+    expect(providerChecksItem(history, 'docker').status).toBe('unknown')
+  })
+
+  it.each(['changed', 'failed', 'too_slow'] as const)('rejects a %s retained check', (status) => {
+    const history = providerHistory({ docker: proof(['test']) })
+    if (!history.read) throw new Error('missing fixture')
+    const [result] = history.value.proven
+    const retained = status === 'changed' ? { ...result, command: 'other' } : { ...result, status }
+    expect(
+      providerChecksItem(readOf({ ...history.value, proven: [retained] }), 'docker').status,
+    ).toBe('unknown')
   })
 
   it('is unknown when no provider has a proof, or none passed, and unknown when unread', () => {

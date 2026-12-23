@@ -293,11 +293,13 @@ async function readProviderProofs(db: Database, name: string): Promise<ProviderC
     .select({
       proofs: repository.checksProofByProvider,
       latest: repository.checksProof,
+      proven: repository.checksProven,
+      provenSha: repository.checksProvenSha,
       checks: repository.checks,
     })
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${name})`)
-  return row ?? { proofs: {}, latest: null, checks: null }
+  return row ?? { proofs: {}, latest: null, checks: null, proven: [], provenSha: null }
 }
 
 async function readRepository(reader: Reader): Promise<RepositoryFacts> {

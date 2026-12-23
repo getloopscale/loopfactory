@@ -266,6 +266,18 @@ describe('the settings form of a repository', () => {
     fireEvent.click(screen.getByRole('button', { name: en.repositories.refresh }))
   const save = () => fireEvent.click(screen.getByRole('button', { name: s.save }))
 
+  it('refreshes health when saving clears previously proven checks', async () => {
+    const puts = serve(() => withRepo({ checks: [{ name: 'test', command: 'npm test' }] }))
+    await screen.findByText(/This repository is ready/)
+    const reads = () =>
+      vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/doctor')).length
+    const before = reads()
+    fireEvent.change(screen.getByPlaceholderText(s.checksPlaceholder), { target: { value: '' } })
+    save()
+    await waitFor(() => expect(puts).toEqual([{ checks: null }]))
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+  })
+
   it('sends only the field the owner changed, not one the repository changed since the form loaded', async () => {
     let current = withRepo({ baseBranch: 'workspace', releaseMode: 'manual' })
     const puts = serve(() => current)

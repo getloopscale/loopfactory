@@ -183,7 +183,7 @@ function Settings({
 }: {
   repo: RepositoryView
   agents: string[]
-  onSaved: () => void
+  onSaved: (checksChanged: boolean) => void
 }) {
   const { t } = useCopy()
   const s = t.repositories.settings
@@ -269,7 +269,7 @@ function Settings({
         return left
       })
       setMessage(t.repositories.settings.saved)
-      onSaved()
+      onSaved(sent.checks !== undefined)
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e))
     } finally {
@@ -617,17 +617,20 @@ function RepoSettings({
   onChanged: () => void
 }) {
   const { t } = useCopy()
-  const [proofRound, setProofRound] = useState(0)
-  const proofFinished = useCallback(() => {
-    onChanged()
-    setProofRound((round) => round + 1)
-  }, [onChanged])
+  const [healthRound, setHealthRound] = useState(0)
+  const refresh = useCallback(
+    (checksChanged = true) => {
+      onChanged()
+      if (checksChanged) setHealthRound((round) => round + 1)
+    },
+    [onChanged],
+  )
   return (
     <>
-      <RepositoryDoctor key={proofRound} repo={repo} />
+      <RepositoryDoctor key={healthRound} repo={repo} />
       <Surface title={`${t.places.setup} · ${repo.fullName}`} icon={Settings2} padded>
-        <Settings repo={repo} agents={agents} onSaved={onChanged} />
-        <ProveChecks repo={repo} onFinished={proofFinished} />
+        <Settings repo={repo} agents={agents} onSaved={refresh} />
+        <ProveChecks repo={repo} onFinished={refresh} />
         <ProveChecks repo={repo} kind="integration" />
         <ReviewPatterns repository={repo.fullName} />
         <div className="border-t border-border pt-3">

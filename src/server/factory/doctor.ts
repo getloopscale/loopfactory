@@ -148,6 +148,8 @@ export type ProviderChecksFacts = {
   proofs: ProviderProofs
   latest: StoredProof | null
   checks: StoredProof['checks'] | null
+  proven: StoredProof['results']
+  provenSha: string | null
 }
 
 export type DoctorFacts = {
@@ -611,28 +613,27 @@ export function providerChecksItem(
   provider?: SandboxProviderName,
 ): DoctorItem {
   if (!facts.read) return unknownItem('provider_checks', facts)
-  const { proofs, latest, checks } = facts.value
-  // A stopped or failed proof leaves the previous provider results intact. Only the latest
-  // repository proof can confirm that the commands currently saved were actually run.
+  const { proofs, latest, checks, proven, provenSha } = facts.value
+  // Saving settings can discard a check's proof without changing the historical results.
+  // A new request can also fail without replacing those results.
+  const saved = checks ?? []
+  const passed = (results: StoredProof['results']) =>
+    saved.every(({ name, command }) =>
+      results.some((r) => r.name === name && r.command === command && r.status === 'passed'),
+    )
   const current =
-    latest === null
-      ? !checks?.length
-      : latest.status === 'done' &&
-        latest.results.length > 0 &&
-        (checks ?? []).every(({ name, command }) =>
-          latest.results.some(
-            (r) => r.name === name && r.command === command && r.status === 'passed',
-          ),
-        )
-  // An entry with no check in it proved nothing: it is a provider not tried.
-  const proven = (name: (typeof SANDBOX_PROVIDERS)[number]) => {
+    saved.length > 0 && passed(proven) && latest?.status === 'done' && passed(latest.results)
+  const triedOn = (name: SandboxProviderName) => {
     const proof = proofs[name]
-    if (!proof || !current) return false
+    if (!proof || !current || !latest || !provenSha || latest.sha !== provenSha) return false
     if (proof.failed.length) return true
-    // A successful proof on a different provider may have changed the saved commands.
-    return proof.passed.length > 0 && (!latest || Date.parse(proof.at) >= Date.parse(latest.at))
+    return (
+      proof.sha === provenSha &&
+      Date.parse(proof.at) >= Date.parse(latest.at) &&
+      saved.every((check) => proof.passed.includes(check.name))
+    )
   }
-  const tried = SANDBOX_PROVIDERS.filter(proven)
+  const tried = SANDBOX_PROVIDERS.filter(triedOn)
   const passedOn = tried.filter((name) => proofs[name]!.failed.length === 0)
   const names = (list: readonly (keyof typeof PROVIDER_LABEL)[]) =>
     list.map((name) => PROVIDER_LABEL[name]).join(', ')
@@ -651,7 +652,9 @@ export function providerChecksItem(
       { link },
     )
   }
-  const untried = (provider ? [provider] : SANDBOX_PROVIDERS).filter((name) => !proven(name))
+  const untried = (provider ? [provider] : SANDBOX_PROVIDERS).filter(
+    (name) => !tried.includes(name),
+  )
   if (passedOn.length === 0 || untried.length > 0) {
     return problem(
       'provider_checks',

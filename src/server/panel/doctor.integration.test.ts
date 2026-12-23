@@ -9,6 +9,8 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { ingress, repository, stageEvent, task } from '../db/schema'
 
+import { createIssuesApi } from '../github/issues-api'
+import { saveRepository } from './work'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import { failStoppedProof, runProof, startProof } from './prove'
 import { ActionRefused } from './actions'
@@ -200,6 +202,75 @@ describe('the doctor of a repository', () => {
     const job = await request(changed, 1)
     await finish(job, 'e2b')
     expect((await saved()).checksProofByProvider.e2b?.passed).toEqual(['install', 'test'])
+    expect((await check('provider_checks')).status).toBe('unknown')
+  })
+
+  const saveChecks = (checks: (typeof test)[] | null) =>
+    saveRepository(
+      {
+        db: getDb(),
+        api: fake,
+        github: {
+          ...fake.appClient(),
+          installations: async () => [],
+          installationRepositories: async () => [],
+          owner: async () => 'Paulo',
+        },
+        issues: createIssuesApi(async () => {
+          throw new Error('unexpected issue request')
+        }),
+        agents: [],
+        diagnose: (name) => repositoryDoctor(deps(), name),
+        inTransaction: async () => {
+          throw new Error('unexpected plan')
+        },
+      },
+      NAME,
+      { checks },
+    )
+
+  it.each([{ checks: null }, { checks: [] }])(
+    'forgets a proof when settings clear the checks (%j)',
+    async ({ checks }) => {
+      await finish(await request())
+      await saveChecks(checks)
+      expect((await check('provider_checks')).status).toBe('unknown')
+    },
+  )
+
+  it.each(['clear', 'edit', 'remove'] as const)(
+    'requires fresh proof after restoring commands (%s)',
+    async (action) => {
+      await finish(await request())
+      const original = (await saved()).checks!
+      await saveChecks(
+        action === 'clear' ? null : action === 'edit' ? [original[0], changed] : [original[0]],
+      )
+      if (action === 'remove') expect((await check('provider_checks')).status).toBe('ok')
+      const restored = await saveChecks(original)
+      expect(restored.unprovenChecks).toContain('test')
+      expect((await check('provider_checks')).status).toBe('unknown')
+      await finish(await request(test, 1))
+      expect((await check('provider_checks')).status).toBe('ok')
+    },
+  )
+
+  it('requires a retained proof commit matching the provider result', async () => {
+    await finish(await request())
+    await getDb()
+      .update(repository)
+      .set({ checksProvenSha: null })
+      .where(eq(repository.fullName, NAME))
+    expect((await check('provider_checks')).status).toBe('unknown')
+  })
+
+  it('requires the provider to have passed every saved check on the retained commit', async () => {
+    await finish(await request())
+    const docker = (await saved()).checksProofByProvider.docker!
+    await getDb()
+      .update(repository)
+      .set({ checksProofByProvider: { docker: { ...docker, passed: ['install'] } } })
+      .where(eq(repository.fullName, NAME))
     expect((await check('provider_checks')).status).toBe('unknown')
   })
 
