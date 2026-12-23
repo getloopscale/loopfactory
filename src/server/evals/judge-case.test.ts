@@ -14,7 +14,13 @@ const c = (JSON.parse(readFileSync('evals/cases.json', 'utf8')) as EvalCase[]).f
 )!
 const delivery = {
   bundle: Buffer.from('branch'),
-  transcript: Buffer.from('{"verdict":"approve","costUsd":0}'),
+  transcript: Buffer.from(
+    JSON.stringify([
+      { role: 'planner', summary: 'plan' },
+      { role: 'builder', summary: 'done' },
+      { role: 'reviewer', summary: 'approve' },
+    ]),
+  ),
 }
 it.each([0, 1, 124])(
   'judges withheld tests by exit %i regardless of the candidate approval',
@@ -100,6 +106,39 @@ function verify() { assert.strictEqual(value(), 42) }
 verify()
 process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
+  ...[
+    'new TypeError()',
+    'new RangeError()',
+    'new SyntaxError()',
+    'new ReferenceError()',
+    'new EvalError()',
+    'new URIError()',
+    'new AggregateError([])',
+    'new Intl.Collator()',
+    '[][Symbol.iterator]()',
+  ].map((instance): Fixture => [
+    `function value() {
+      Object.getPrototypeOf(${instance}).valueOf = Object.prototype.isPrototypeOf
+      value.saved = ${instance}.valueOf
+      return 42
+    }`,
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(value.saved === Object.getPrototypeOf(${instance}).valueOf, true)`),
+  ]),
+  [
+    `function value() {
+      TypeError.prototype.valueOf = Object.prototype.isPrototypeOf
+      value.saved = new TypeError().valueOf
+      return 42
+    }`,
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === Object.prototype.valueOf, true)'),
+    false,
+  ],
   [
     'function value() { Map.prototype.get = Map.prototype.has; value.saved = new Map().get; return 42 }',
     direct,

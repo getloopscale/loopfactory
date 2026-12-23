@@ -186,7 +186,7 @@ function observe(afterExit) {
   const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
   const run = vm.compileFunction(source, ['require', '__site'], {filename:spec, parsingContext:context})
   const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
-  let invalid = false, returned = false, altered = false, records = ''
+  let invalid = false, returned = false, records = ''
   function unsupported() {
     invalid = true
     throw Error('unsupported reference check')
@@ -205,8 +205,6 @@ function observe(afterExit) {
   const state = item => [R.getPrototypeOf(item), R.isExtensible(item), R.ownKeys(item).map(key => [key, own(item, key)])]
   const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2].length === b[2].length &&
     a[2].every(([key, d], i) => key === b[2][i][0] && sameDescriptor(d, b[2][i][1]))
-  // Only the native run shares the implementation's globals. Tell the parent
-  // when changing a built-in could make the two executions disagree.
   function notice() {
     for (const module of modules.values()) module.sync()
   }
@@ -235,9 +233,9 @@ function observe(afterExit) {
     pair(intrinsics[1], hostIntrinsics[1])
     // Pair the methods themselves, including symbol aliases and accessors.
     // Never copy the delivery's changes to collection prototypes into the spec.
-    const owners = new Map()
+    const owners = new Set()
     for (let i = 2; i < intrinsics.length; i++) {
-      owners.set(intrinsics[i], state(intrinsics[i]))
+      owners.add(intrinsics[i])
       for (const key of R.ownKeys(intrinsics[i])) {
         if (key === 'constructor') continue
         const source = own(intrinsics[i], key), target = own(hostIntrinsics[i], key)
@@ -281,16 +279,6 @@ function observe(afterExit) {
       return view(proto)
     }
     function sync() {
-      // Replacing a method changes its owner, even when both the old and
-      // new functions are intact. Remember transient changes across turns.
-      if (!altered) {
-        for (const [owner, before] of owners) {
-          if (!same(before, state(owner))) {
-            altered = true
-            break
-          }
-        }
-      }
       for (const [item, local] of views) {
         const current = state(item)
         // Until a prototype changes, preserve the spec's real prototype
@@ -306,7 +294,6 @@ function observe(afterExit) {
           if (R.getPrototypeOf(local) !== proto && !R.setPrototypeOf(local, proto)) unsupported()
         }
         if (same(previous.get(item), current)) continue
-        altered = true
         previous.set(item, current)
         if (!method(item)) continue
         // Preserve intrinsic links (such as Object.is and Function.prototype).
@@ -486,7 +473,7 @@ function observe(afterExit) {
     try { notice() } catch { invalid = true }
     if (!invalid && modules.size && records) {
       const complete = returned && drained && !code && !outstanding && !pending.size && !timers.size
-      writeSync(3, tag + (complete ? 'complete' : 'threw') + (altered ? '+' : '') + '[' + records + ']')
+      writeSync(3, tag + (complete ? 'complete' : 'threw') + '[' + records + ']')
     }
   })
   hook.enable()
@@ -508,6 +495,12 @@ function native(afterExit) {
   // Capture the exact original method at every site. Another assert method
   // substituted by a delivery (for example ok for strictEqual) is not evidence.
   const expected = sequence.map(([id,name,key]) => ({id, check:require(name)[key]}))
+  // Rebinding a global function (e.g. Number) or the assertion itself
+  // cannot overturn a failure observed with the original bindings.
+  const globals = globalThis, descriptor = Object.getOwnPropertyDescriptor
+  const bindings = Object.entries(Object.getOwnPropertyDescriptors(globals))
+    .filter(([, d]) => typeof d.value === 'function')
+  let substituted = false
   let loaded = false, drained = false, failed = false, invalid = false, seen = 0
   let outstanding = 0
   function site(id) {
@@ -518,7 +511,12 @@ function native(afterExit) {
   function assertion(id, check) {
     return (...args) => {
       const next = expected[seen]
-      if (!next || next.id !== id || next.check !== check) invalid = true
+      if (!next || next.id !== id) invalid = true
+      else if (next.check !== check) substituted = true
+      for (let i = 0; i < bindings.length; i++) {
+        const binding = bindings[i]
+        if (descriptor(globals, binding[0])?.value !== binding[1].value) substituted = true
+      }
       try {
         apply(check, undefined, args)
         outstanding--
@@ -548,7 +546,7 @@ function native(afterExit) {
     if (failed) writeSync(3, token + 'failed')
     else if (!invalid && loaded && drained && !code && !outstanding &&
              !apply(size, pending, []) && !apply(size, timers, []))
-      writeSync(3, token + (seen === expected.length ? 'complete' : 'short'))
+      writeSync(3, token + (substituted ? 'substituted' : seen === expected.length ? 'complete' : 'short'))
   })
   // Restore the loader before any delivery is imported. Only the historical
   // spec is instrumented. The delivery gets Node's normal loader and globals.
@@ -583,6 +581,7 @@ function nativeRun(records) {
   const evidence = original.output?.[3]?.toString()
   if (original.status === 0 && evidence === token + 'complete') return 'complete'
   if (original.status === 0 && evidence === token + 'short') return 'short'
+  if (original.status === 0 && evidence === token + 'substituted') return 'substituted'
   if (evidence === token + 'failed') return 'failed'
 }
 function judge(live = false) {
@@ -591,9 +590,9 @@ function judge(live = false) {
   if (child.error?.code === 'ETIMEDOUT') return 'timeout'
   if (child.error || child.signal || !reply || !count) return
   if (!live && reply === tag + 'prototype') return judge(true)
-  const status = /^(complete|threw)(\+?)\[/.exec(reply.slice(tag.length))
+  const status = /^(complete|threw)\[/.exec(reply.slice(tag.length))
   if (!reply.startsWith(tag) || !status) return
-  const complete = status[1] === 'complete', altered = status[2] === '+'
+  const complete = status[1] === 'complete'
   const records = JSON.parse(reply.slice(tag.length + status[0].length - 1))
   const seen = new Set()
   for (const [index, [id,name,key,...args]] of records.entries()) {
@@ -610,9 +609,8 @@ function judge(live = false) {
       // A native pass cannot resolve that disagreement. A clean native run
       // ending before the isolated failure (e.g. a disabled forEach) skipped
       // that assertion entirely, so the isolated failure still stands.
-      if (!altered) return 'failed'
       const evidence = nativeRun(records.slice(0, index + 1))
-      if (evidence === 'short') return 'failed'
+      if (evidence === 'short' || evidence === 'substituted') return 'failed'
       return evidence === 'failed' || evidence === 'timeout' ? evidence : undefined
     }
     seen.add(id)
