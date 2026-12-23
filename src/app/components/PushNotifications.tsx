@@ -37,18 +37,34 @@ const browserEndpoint = async () =>
 async function readThisBrowser(
   statusPath: string,
 ): Promise<{ endpoint: string | null; owned: boolean }> {
-  const endpoint = await browserEndpoint()
-  if (!endpoint) return { endpoint, owned: false }
-  const { subscribed } = await post<{ subscribed: boolean }>(statusPath, { endpoint })
-  return { endpoint, owned: subscribed }
+  const sub = await (await registration()).pushManager.getSubscription()
+  if (!sub) return { endpoint: null, owned: false }
+  const { subscribed } = await post<{ subscribed: boolean }>(statusPath, { endpoint: sub.endpoint })
+  if (subscribed) return { endpoint: sub.endpoint, owned: true }
+  // Not the signed-in one's: another sign-in's, or one the server no longer holds. It is dropped now, with its keys,
+  // so the browser shows nothing more of whoever signed in before, whether or not this one turns notifications on.
+  // Only while the browser still has that one: a subscription another tab made meanwhile is read again next time.
+  const now = await browserEndpoint()
+  if (now !== sub.endpoint) return { endpoint: now, owned: false }
+  await sub.unsubscribe()
+  return { endpoint: null, owned: false }
+}
+
+/**
+ * Drops this browser's subscription when the server does not hold it as the signed-in one's device (`statusPath`, the
+ * owner's or a person's status). The layout calls it on every signed-in page, so a change of who is signed in stops
+ * the previous one's pushes at once (#1196). A browser with no Web Push, or a read that fails, changes nothing.
+ */
+export async function dropForeignSubscription(statusPath: string): Promise<void> {
+  if (!supported()) return
+  await readThisBrowser(statusPath).catch(() => undefined)
 }
 
 /**
  * A subscription of the signed-in one's own, or null when the browser's subscription is no longer the one the control
- * read (`seen`): another sign-in changed it meanwhile, and it is left as it is. The one it read belongs to another
- * sign-in (the server said it is not this one's), so it is dropped first, with its keys: a push still queued for that
- * one can no longer reach the browser, and its row goes with the push service's 404 or 410. An endpoint never changes
- * hands (#1196).
+ * read (`seen`): another sign-in changed it meanwhile, and it is left as it is. One another sign-in held was dropped
+ * when it was read (`readThisBrowser`), so a push still queued for that one can no longer reach the browser, and its
+ * row goes with the push service's 404 or 410. An endpoint never changes hands (#1196).
  */
 async function freshSubscription(
   publicKey: string,

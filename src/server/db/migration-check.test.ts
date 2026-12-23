@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+
 import { describe, expect, it } from 'vitest'
 
 import { pendingMigrations, startupCheck } from './migration-check'
@@ -18,6 +20,27 @@ describe('pendingMigrations', () => {
   it('lists all of them when none was applied, and none when all were', () => {
     expect(pendingMigrations(journal, 0)).toEqual(['0001_a', '0002_b', '0003_c'])
     expect(pendingMigrations(journal, 300)).toEqual([])
+  })
+})
+
+describe('the journal of the checkout', () => {
+  const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as {
+    entries: { idx: number; tag: string; when: number }[]
+  }
+
+  it('numbers its entries in order, each with a file, and each later than the one before', () => {
+    // Drizzle skips an entry older than the newest applied one: a migration merged with an earlier `when` never runs.
+    journal.entries.forEach((entry, i) => {
+      expect(entry.idx).toBe(i)
+      expect(existsSync(`drizzle/${entry.tag}.sql`)).toBe(true)
+      if (i > 0) expect(entry.when).toBeGreaterThan(journal.entries[i - 1]!.when)
+    })
+    expect(new Set(journal.entries.map((e) => e.tag.slice(0, 4))).size).toBe(journal.entries.length)
+  })
+
+  it('still applies the push owner to a database that has the scorer calibration', () => {
+    const calibration = journal.entries.find((e) => e.tag === '0086_scorer_calibration')!
+    expect(pendingMigrations(journal, calibration.when)).toContain('0087_push_owner')
   })
 })
 

@@ -340,6 +340,22 @@ describe('pushPass for the people on the board (#1196)', () => {
     expect(left.map((s) => s.endpoint)).toEqual([endpoint(1)])
   })
 
+  it('sends a second question asked after the first was answered, with no pass in between', async () => {
+    const alice = await person('alice', 'requester')
+    await device(1, alice)
+    const id = await request(alice, 10, waiting)
+    const { sender, of } = recorder()
+    await pass(sender)
+    // Answered and asked again before the next pass: no pass saw it leave "Needs your answer".
+    await getDb().insert(stageEvent).values({ taskId: id, stage: 'intake' })
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId: id, stage: 'waiting', detail: { question: 'And?' } })
+    await pass(sender)
+    await pass(sender)
+    expect(of(1)).toHaveLength(2)
+  })
+
   it('a device subscribed while a request waits hears only what is new', async () => {
     const alice = await person('alice', 'requester')
     await request(alice, 10, waiting)

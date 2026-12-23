@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '../lib/copy/en'
 
-import { BoardNotifications, PushNotifications } from './PushNotifications'
+import { BoardNotifications, dropForeignSubscription, PushNotifications } from './PushNotifications'
 
 const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
 
@@ -55,13 +55,19 @@ describe('PushNotifications in a browser that receives them', () => {
   const subscription = {
     endpoint: 'https://push.example/abc',
     toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }),
-    unsubscribe: vi.fn(async () => true),
+    unsubscribe: vi.fn(async (): Promise<boolean> => {
+      if (current === subscription) current = null
+      return true
+    }),
   }
   /** The subscription another sign-in made on this browser. */
   const other = {
     endpoint: 'https://push.example/other',
     toJSON: () => ({ endpoint: 'https://push.example/other', keys: { p256dh: 'q', auth: 'b' } }),
-    unsubscribe: vi.fn(async () => true),
+    unsubscribe: vi.fn(async (): Promise<boolean> => {
+      if (current === other) current = null
+      return true
+    }),
   }
   /** Runs while the server removes, before it answers: another sign-in may subscribe meanwhile. */
   let duringRemoval: () => void
@@ -69,6 +75,8 @@ describe('PushNotifications in a browser that receives them', () => {
   let posted: { path: string; body: unknown }[]
   /** Whether the server holds this browser's subscription as the owner's. */
   let owners: boolean
+  /** Whether the sign-in that made `other` is the one signed in now: one browser shares its cookies across tabs. */
+  let otherSignedIn: boolean
   const writes = () => posted.filter((p) => !p.path.endsWith('/status'))
   const subscribe = vi.fn(async (_options: { applicationServerKey: Uint8Array }) => {
     current = subscription
@@ -93,6 +101,7 @@ describe('PushNotifications in a browser that receives them', () => {
     current = null
     posted = []
     owners = false
+    otherSignedIn = false
     duringRemoval = () => {}
     subscribe.mockClear()
     subscription.unsubscribe.mockClear()
@@ -102,7 +111,10 @@ describe('PushNotifications in a browser that receives them', () => {
       vi.fn(async (path: string, init?: RequestInit) => {
         if (init?.method === 'POST') {
           posted.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
-          if (path.endsWith('/status')) return answer({ subscribed: owners })
+          if (path.endsWith('/status'))
+            return answer({
+              subscribed: init.body?.toString().includes(other.endpoint) ? otherSignedIn : owners,
+            })
           if (path.endsWith('/subscribe')) owners = true
           if (path.endsWith('/unsubscribe')) {
             const removed = owners
@@ -170,6 +182,16 @@ describe('PushNotifications in a browser that receives them', () => {
     ])
   })
 
+  it("drops a person's subscription on this browser as soon as the owner's page reads it, with nothing clicked (#1196)", async () => {
+    browser('granted')
+    current = other
+    render(<PushNotifications />)
+    expect(await screen.findByRole('button', { name: en.setup.push.turnOn })).toBeTruthy()
+    await waitFor(() => expect(other.unsubscribe).toHaveBeenCalledTimes(1))
+    expect(current).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
   it("counts a person's subscription on this browser as off, and replaces it with one of the owner's own (#1196)", async () => {
     browser('granted')
     current = other
@@ -193,14 +215,15 @@ describe('PushNotifications in a browser that receives them', () => {
     // A person subscribes this browser before the owner's removal answers.
     duringRemoval = () => {
       current = other
+      otherSignedIn = true
     }
     fireEvent.click(off)
-    await screen.findByRole('button', { name: en.setup.push.turnOn })
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
     expect(other.unsubscribe).not.toHaveBeenCalled()
   })
 
-  it('keeps the browser subscribed when the server removed nothing of the owner (#1196)', async () => {
+  it('drops on its next read a subscription the server no longer holds of the owner (#1196)', async () => {
     browser('granted')
     current = subscription
     owners = true
@@ -213,7 +236,8 @@ describe('PushNotifications in a browser that receives them', () => {
       expect(writes().map((p) => p.path)).toEqual(['/api/panel/push/unsubscribe']),
     )
     await screen.findByRole('button', { name: en.setup.push.turnOn })
-    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    // Not removed by the turn-off, which the server refused, but by the read after it: not this sign-in's.
+    expect(subscription.unsubscribe).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a subscription another sign-in made while the owner was asked for the permission (#1196)', async () => {
@@ -222,6 +246,7 @@ describe('PushNotifications in a browser that receives them', () => {
       permission: 'default',
       requestPermission: vi.fn(async () => {
         current = other
+        otherSignedIn = true
         return 'granted'
       }),
     })
@@ -229,7 +254,7 @@ describe('PushNotifications in a browser that receives them', () => {
     fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOn }))
     await waitFor(() => expect(Notification.requestPermission).toHaveBeenCalled())
     await waitFor(() => expect(posted.filter((p) => p.path.endsWith('/status'))).toHaveLength(1))
-    await screen.findByRole('button', { name: en.setup.push.turnOn })
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
     expect(other.unsubscribe).not.toHaveBeenCalled()
     expect(subscribe).not.toHaveBeenCalled()
     expect(writes()).toEqual([])
@@ -243,9 +268,10 @@ describe('PushNotifications in a browser that receives them', () => {
     const off = await screen.findByRole('button', { name: en.setup.push.turnOff })
     // Another sign-in replaced the browser's subscription with one of its own in another tab.
     current = other
+    otherSignedIn = true
     owners = false
     fireEvent.click(off)
-    await screen.findByRole('button', { name: en.setup.push.turnOn })
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
     expect(writes()).toEqual([])
     expect(other.unsubscribe).not.toHaveBeenCalled()
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
@@ -276,19 +302,27 @@ describe('BoardNotifications (#1196)', () => {
   const subscription = {
     endpoint: 'https://push.example/abc',
     toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }),
-    unsubscribe: vi.fn(async () => true),
+    unsubscribe: vi.fn(async (): Promise<boolean> => {
+      if (current === subscription) current = null
+      return true
+    }),
   }
   /** The subscription another sign-in made on this browser. */
   const other = {
     endpoint: 'https://push.example/other',
     toJSON: () => ({ endpoint: 'https://push.example/other', keys: { p256dh: 'q', auth: 'b' } }),
-    unsubscribe: vi.fn(async () => true),
+    unsubscribe: vi.fn(async (): Promise<boolean> => {
+      if (current === other) current = null
+      return true
+    }),
   }
   /** Runs while the server removes, before it answers: another sign-in may subscribe meanwhile. */
   let duringRemoval: () => void
   let current: typeof subscription | null
   let posted: { path: string; body: unknown }[]
   let theirs: boolean
+  /** Whether the sign-in that made `other` is the one signed in now: one browser shares its cookies across tabs. */
+  let otherSignedIn: boolean
   let everyRequest: boolean
   const subscribe = vi.fn(async () => {
     current = subscription
@@ -299,6 +333,7 @@ describe('BoardNotifications (#1196)', () => {
     current = null
     posted = []
     theirs = false
+    otherSignedIn = false
     everyRequest = false
     duringRemoval = () => {}
     subscribe.mockClear()
@@ -323,7 +358,10 @@ describe('BoardNotifications (#1196)', () => {
         if (init?.method === 'POST') {
           const body = init.body ? JSON.parse(String(init.body)) : undefined
           posted.push({ path, body })
-          if (path.endsWith('/status')) return answer({ subscribed: theirs })
+          if (path.endsWith('/status'))
+            return answer({
+              subscribed: body?.endpoint === other.endpoint ? otherSignedIn : theirs,
+            })
           if (path.endsWith('/subscribe')) theirs = true
           if (path.endsWith('/unsubscribe')) {
             const removed = theirs
@@ -362,6 +400,24 @@ describe('BoardNotifications (#1196)', () => {
     expect(screen.queryByText(en.requests.push.everyRequest)).toBeNull()
   })
 
+  it("drops another requester's subscription as soon as this one's board reads it, with nothing clicked", async () => {
+    // Alice signed out and Bob signed in on the same browser: Bob never turns notifications on.
+    current = other
+    render(<BoardNotifications role="requester" />)
+    expect(await screen.findByRole('button', { name: en.requests.push.turnOn })).toBeTruthy()
+    await waitFor(() => expect(other.unsubscribe).toHaveBeenCalledTimes(1))
+    expect(current).toBeNull()
+    expect(posted.some((p) => !p.path.endsWith('/status'))).toBe(false)
+  })
+
+  it("keeps this person's own subscription when the board reads it", async () => {
+    current = subscription
+    theirs = true
+    render(<BoardNotifications role="requester" />)
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  })
+
   it("counts another sign-in's subscription on this browser as off, and replaces it with one of the person's own", async () => {
     current = other
     render(<BoardNotifications role="requester" />)
@@ -387,9 +443,10 @@ describe('BoardNotifications (#1196)', () => {
     const off = await screen.findByRole('button', { name: en.requests.push.turnOff })
     duringRemoval = () => {
       current = other
+      otherSignedIn = true
     }
     fireEvent.click(off)
-    await screen.findByRole('button', { name: en.requests.push.turnOn })
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
     expect(other.unsubscribe).not.toHaveBeenCalled()
   })
@@ -406,7 +463,7 @@ describe('BoardNotifications (#1196)', () => {
     })
   })
 
-  it('keeps the browser subscribed when the server removed nothing of this person', async () => {
+  it('drops on its next read a subscription the server no longer holds of this person', async () => {
     current = subscription
     theirs = true
     render(<BoardNotifications role="requester" />)
@@ -418,7 +475,8 @@ describe('BoardNotifications (#1196)', () => {
       path: '/api/requests/push/unsubscribe',
       body: { endpoint: subscription.endpoint },
     })
-    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    // Not removed by the turn-off, which the server refused, but by the read after it: not this sign-in's.
+    expect(subscription.unsubscribe).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a subscription another sign-in made while the person was asked for the permission', async () => {
@@ -426,13 +484,14 @@ describe('BoardNotifications (#1196)', () => {
       permission: 'default',
       requestPermission: vi.fn(async () => {
         current = other
+        otherSignedIn = true
         return 'granted'
       }),
     })
     render(<BoardNotifications role="requester" />)
     fireEvent.click(await screen.findByRole('button', { name: en.requests.push.turnOn }))
     await waitFor(() => expect(posted.filter((p) => p.path.endsWith('/status'))).toHaveLength(1))
-    await screen.findByRole('button', { name: en.requests.push.turnOn })
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
     expect(other.unsubscribe).not.toHaveBeenCalled()
     expect(subscribe).not.toHaveBeenCalled()
     expect(posted.some((p) => p.path.endsWith('/subscribe'))).toBe(false)
@@ -444,9 +503,10 @@ describe('BoardNotifications (#1196)', () => {
     render(<BoardNotifications role="requester" />)
     const off = await screen.findByRole('button', { name: en.requests.push.turnOff })
     current = other
+    otherSignedIn = true
     theirs = false
     fireEvent.click(off)
-    await screen.findByRole('button', { name: en.requests.push.turnOn })
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
     expect(posted.some((p) => p.path.endsWith('/unsubscribe'))).toBe(false)
     expect(other.unsubscribe).not.toHaveBeenCalled()
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
@@ -468,5 +528,74 @@ describe('BoardNotifications (#1196)', () => {
         (screen.getByLabelText(en.requests.push.everyRequest) as HTMLInputElement).checked,
       ).toBe(true),
     )
+  })
+})
+
+describe('dropForeignSubscription (#1196)', () => {
+  const sub = (endpoint: string) => ({ endpoint, unsubscribe: vi.fn(async () => true) })
+  let current: ReturnType<typeof sub> | null
+  let held: string[]
+  let asked: { path: string; endpoint: string }[]
+
+  beforeEach(() => {
+    current = null
+    held = []
+    asked = []
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => current } }) },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init?: RequestInit) => {
+        const { endpoint } = JSON.parse(String(init?.body)) as { endpoint: string }
+        asked.push({ path, endpoint })
+        return answer({ subscribed: held.includes(endpoint) })
+      }),
+    )
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  })
+
+  it("drops the owner's subscription once a person signed in on the browser", async () => {
+    const owners = sub('https://push.example/owner')
+    current = owners
+    await dropForeignSubscription('/api/requests/push/status')
+    expect(asked).toEqual([{ path: '/api/requests/push/status', endpoint: owners.endpoint }])
+    expect(owners.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it("drops one requester's subscription once another requester signed in", async () => {
+    const alices = sub('https://push.example/alice')
+    current = alices
+    held = ['https://push.example/bob']
+    await dropForeignSubscription('/api/requests/push/status')
+    expect(alices.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the signed-in one's own subscription, and asks nothing of a browser with none", async () => {
+    const own = sub('https://push.example/own')
+    current = own
+    held = [own.endpoint]
+    await dropForeignSubscription('/api/panel/push/status')
+    expect(own.unsubscribe).not.toHaveBeenCalled()
+    current = null
+    asked = []
+    await dropForeignSubscription('/api/panel/push/status')
+    expect(asked).toEqual([])
+  })
+
+  it('drops nothing when the server cannot be asked', async () => {
+    const own = sub('https://push.example/own')
+    current = own
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{}', { status: 500 })),
+    )
+    await dropForeignSubscription('/api/panel/push/status')
+    expect(own.unsubscribe).not.toHaveBeenCalled()
   })
 })

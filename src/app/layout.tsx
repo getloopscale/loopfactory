@@ -18,6 +18,7 @@ import type {
   SetupReport,
 } from '../shared/panel'
 
+import { dropForeignSubscription } from './components/PushNotifications'
 import { GuidePanel } from './components/guide/GuidePanel'
 import { Rail } from './components/shell/Rail'
 import { setupAttention } from './components/shell/SetupCount'
@@ -266,6 +267,12 @@ function Shell() {
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
+  // This browser's push subscription is kept only for whoever is signed in now: one another sign-in made is dropped
+  // on the first page, so a change of who is signed in stops the previous one's notifications at once (#1196).
+  useEffect(() => {
+    if (signedIn) void dropForeignSubscription('/api/panel/push/status')
+    else if (person) void dropForeignSubscription('/api/requests/push/status')
+  }, [signedIn, person])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[] }>('/api/panel/inbox', {
     enabled: signedIn,
   })

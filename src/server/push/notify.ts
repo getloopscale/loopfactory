@@ -88,9 +88,13 @@ const isTold = (
 ): card is BusinessCard & { taskId: number; column: ToldColumn } =>
   card.taskId !== null && (TOLD_COLUMNS as readonly string[]).includes(card.column)
 
-/** A request in a told column, for one person: `<task>:<column>` under `request:`, apart from the inbox's items. */
-export const requestIdentity = (card: { taskId: number; column: ToldColumn }) =>
-  `request:${card.taskId}:${card.column}`
+/**
+ * One entry of a request into a told column: `<task>:<column>:<since>` under `request:`, apart from the inbox's items.
+ * `since` stays while the card stays and starts again on a return (`columnSince`), so a second question asked after
+ * the first was answered, between two passes, is a new item, and the same entry seen again is not.
+ */
+export const requestIdentity = (card: { taskId: number; column: ToldColumn; since: string }) =>
+  `request:${card.taskId}:${card.column}:${card.since}`
 
 function requestMessage(
   card: BusinessCard & { taskId: number; column: ToldColumn },

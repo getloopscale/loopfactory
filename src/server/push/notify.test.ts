@@ -144,7 +144,10 @@ describe('boardMessages (#1196)', () => {
       [],
       ORIGIN,
     )
-    expect(out.map((m) => m.identity)).toEqual(['request:4:needs_answer', 'request:5:live'])
+    expect(out.map((m) => m.identity)).toEqual([
+      'request:4:needs_answer:2026-01-01T00:00:00.000Z',
+      'request:5:live:2026-01-01T00:00:00.000Z',
+    ])
     expect(out[0].payload).toEqual({
       title: 'Your request needs your answer',
       body: 'Export to CSV',
@@ -163,7 +166,7 @@ describe('boardMessages (#1196)', () => {
           card({ column: 'queued', taskId: null }),
           card({ taskId: 6 }),
         ],
-        ['request:6:needs_answer'],
+        ['request:6:needs_answer:2026-01-01T00:00:00.000Z'],
         ORIGIN,
       ),
     ).toEqual([])
@@ -175,14 +178,32 @@ describe('boardMessages (#1196)', () => {
     )
   })
 
+  it('tells a request that left and came back between two passes, and not the same entry twice', () => {
+    const first = boardMessages([card({})], [], ORIGIN)
+    const delivered = first.map((m) => m.identity)
+    expect(boardMessages([card({})], delivered, ORIGIN)).toEqual([])
+    // Answered, then a second question before the next pass: the column is the same, its entry is not.
+    const again = boardMessages([card({ since: '2026-01-02T00:00:00.000Z' })], delivered, ORIGIN)
+    expect(again).toHaveLength(1)
+    expect(boardDeparted([card({ since: '2026-01-02T00:00:00.000Z' })], delivered)).toEqual(
+      delivered,
+    )
+  })
+
   it('forgets a request that left its column, so a return is told again', () => {
-    const delivered = ['request:4:needs_answer', 'request:5:live']
+    const delivered = [
+      'request:4:needs_answer:2026-01-01T00:00:00.000Z',
+      'request:5:live:2026-01-01T00:00:00.000Z',
+    ]
     expect(boardDeparted([card({ taskId: 5, column: 'live' })], delivered)).toEqual([
-      'request:4:needs_answer',
+      'request:4:needs_answer:2026-01-01T00:00:00.000Z',
     ])
-    expect(boardDeparted([card({ column: 'being_built' })], ['request:4:needs_answer'])).toEqual([
-      'request:4:needs_answer',
-    ])
+    expect(
+      boardDeparted(
+        [card({ column: 'being_built' })],
+        ['request:4:needs_answer:2026-01-01T00:00:00.000Z'],
+      ),
+    ).toEqual(['request:4:needs_answer:2026-01-01T00:00:00.000Z'])
   })
 })
 

@@ -282,6 +282,35 @@ describe('the layout', () => {
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
   })
 
+  it("drops the browser's push subscription of whoever signed in before, with nothing clicked (#1196)", async () => {
+    const before = {
+      endpoint: 'https://push.example/before',
+      unsubscribe: vi.fn(async () => true),
+    }
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => before } }) },
+    })
+    try {
+      const calls = serve({
+        'GET /api/panel/me': { owner: false, role: 'requester' },
+        'GET /api/requests': { role: 'requester', cards: [], repositories: [] },
+        'GET /api/requests/push': { key: { configured: false }, everyRequest: false },
+        'POST /api/requests/push/status': { subscribed: false },
+      })
+      renderAt('/')
+      await waitFor(() => expect(before.unsubscribe).toHaveBeenCalledTimes(1))
+      expect(calls).toContainEqual(
+        expect.objectContaining({ url: '/api/requests/push/status', method: 'POST' }),
+      )
+      expect(calls.some((c) => c.url.startsWith('/api/panel/push'))).toBe(false)
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+    }
+  })
+
   it('takes a signed-in person off the login page', async () => {
     serve({ 'GET /api/panel/me': { owner: false, role: 'requester' } })
     renderAt('/login')
