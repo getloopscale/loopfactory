@@ -310,6 +310,11 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Create a new issue 404 page missing in o/repo',
+    'Crie uma nova issue 500 ao fazer login em o/repo',
+    'File an issue 403 when saving in o/repo',
+    'Open a new issue 502 on startup in o/repo',
+    'Abra uma nova issue 403 ao salvar em o/repo',
     'Create an issue 500 errors in o/repo',
     'Crie uma issue 404 erros em o/repo',
     'I want to open an issue for 500 errors in o/repo',
@@ -355,9 +360,12 @@ describe('issue creation recovery', () => {
     'Create an issue titled Fix login and body "Add tests" on o/repo',
     'Crie uma issue com o título Fix login e descrição "Atualize os testes" em o/repo',
     'Create an issue with body "Update docs" and title: Fix login on o/repo',
+    'Create an issue with body: Check in other/project, title: Fix login on o/repo',
+    'Crie uma issue com descrição: Compare no repositório other/project e título: Fix login em o/repo',
+    'Create an issue in o/repo with body: See https://github.com/other/project\nTitle: Fix login',
     'Create an issue with body "Update docs" in o/repo titled Fix login',
     'Create an issue in o/repo with body "See docs/intro" and title: Fix login',
-    'Crie uma issue com o título Fix login e descrição: Atualize os testes no repositório o/repo',
+    'Crie uma issue com o título Fix login e descrição: "Atualize os testes" no repositório o/repo',
     'Crie uma issue com a descrição "Atualize os testes" e título: Fix login em o/repo',
   ])('keeps explicit fields independent of clause order in %s', (request) => {
     expect(issueDraft(request)).toEqual({ title: 'Fix login', repository: 'o/repo' })
@@ -393,6 +401,33 @@ describe('issue creation recovery', () => {
     expect(issueDraft(request)).toEqual({ repository: '', title: 'Fix login' })
   })
 
+  it.each([
+    '"Short summary" and description: Compare in the repository other/project',
+    '"Sign in" fails in https://github.com/other/project',
+    '`login` fails in the repository other/project',
+    'Check the fix in https://github.com/other/project',
+    'Compare with the implementation in the repository other/project',
+    'Compare with the function called login in the repository other/project',
+    'Compare to the issue titled Fix login in https://github.com/other/project',
+    'Compare com o código no repositório other/project',
+    'Compare com a versão em https://github.com/other/project',
+  ])('keeps body prose out of the requested fields: %s', (body) => {
+    for (const repository of ['', 'o/repo']) {
+      const destination = repository ? ' in ' + repository : ''
+      expect(
+        issueDraft('Create an issue' + destination + ' titled Fix login with body: ' + body),
+      ).toEqual({ repository, title: 'Fix login' })
+    }
+  })
+
+  it('leaves a destination inside an unquoted Portuguese description uncertain', () => {
+    expect(
+      issueDraft(
+        'Crie uma issue com o título Fix login e descrição: Atualize os testes no repositório o/repo',
+      ),
+    ).toEqual({ repository: '', title: 'Fix login' })
+  })
+
   it('does not use a path in the title as the destination', () => {
     expect(issueDraft('Create an issue titled "docs/intro" in o/repo')).toEqual({
       title: 'docs/intro',
@@ -415,6 +450,10 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Open an issue 42 and summarize it',
+    'Abra a issue 42 e resuma',
+    'Create a new issue #42 in o/repo',
+    'Crie uma nova issue número 42 em o/repo',
     'Open issue 42 and summarize it',
     'Abra a issue 42 por favor',
     'Open issue in https://github.com/o/repo/issues/42',

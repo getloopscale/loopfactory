@@ -45,14 +45,15 @@ const leadingLocation = new RegExp('^' + locationPrefix.source, 'i')
 // Both ends must be token boundaries. Never take two segments out of a longer path or URL.
 const repositoryToken = new RegExp(
   String.raw`(?<!\S)(${locationPrefix.source}|(?:or|ou)\s+)?` +
-    /["'`“<]?(https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?[.,;:!?]?(?=\s|$)/.source,
+    /["'`“<]?(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?[.,;:!?]?(?=\s|$)/.source,
   'gi',
 )
 
-function existingIssue(details: string) {
-  // Only a number directly following "issue" is an implicit reference. "For 500 errors"
-  // and "para 404" describe the problem, even when followed by a repository.
-  if (/^\d+\b/.test(details)) return !/^\d+\s+(?:errors?|erros?)\b/i.test(details)
+function existingIssue(starter: string, details: string) {
+  // "Open issue 42" navigates, but a number after an explicit creation request
+  // can start the problem description. An explicit reference (#42, URL) still wins.
+  const creating = /\b(?:create|file|crie|criar|new|nova)\b/i.test(starter)
+  if (!creating && /^\d+\b/.test(details)) return !/^\d+\s+(?:errors?|erros?)\b/i.test(details)
   const reference = details.replace(leadingLocation, '').replace(/^["'`“<]/, '')
   if (/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/\d+\b/i.test(reference)) return true
   const number = reference.replace(
@@ -60,6 +61,32 @@ function existingIssue(details: string) {
     '',
   )
   return /^(?:#|(?:nº|número|number)\s*#?)\s*\d+\b/i.test(number)
+}
+
+/** Keep field offsets into the original request. Only a closing quote or a separate
+ * title field ends body prose, even when it mentions a repository or another issue. */
+function withoutBodyText(details: string, fields: string, bodies: RegExpExecArray[]) {
+  let result = ''
+  let cursor = 0
+  for (const body of bodies) {
+    if (body.index < cursor) continue
+    const start = body.index + body[0].length
+    const quoted = /^\s*:?\s*(?:"[^"]*"|“[^”]*”|'[^']*'|`[^`]*`)/.exec(details.slice(start))
+    // A quoted term at the start of a sentence can still be part of the prose.
+    const after = quoted && details.slice(start + quoted[0].length).replace(/^[,;.\s]+/, '')
+    const complete =
+      after !== null &&
+      (leadingLocation.test(after) ||
+        /^(?:(?:and|e)\s+)?(?:title|título|titled|called|intitulada|with|com|description|descrição|body|corpo)\b/i.test(
+          after,
+        ))
+    const next = /(?:[,;\n]|\b(?:and|e)\s+)\s*(?:title|título)\s*:/i.exec(fields.slice(start))
+    const end =
+      quoted && complete ? start + quoted[0].length : start + (next?.index ?? fields.length - start)
+    result += fields.slice(cursor, start) + ' '.repeat(end - start)
+    cursor = end
+  }
+  return result + fields.slice(cursor)
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
@@ -71,7 +98,7 @@ export function issueDraft(request: string) {
     )
   if (!starter) return
   const details = text.slice(starter[0].length).trim()
-  if (existingIssue(details)) return
+  if (existingIssue(starter[0], details)) return
 
   // Keep clause boundaries outside quoted titles, even if they contain words like "body".
   const fields = details.replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, (value) =>
@@ -79,37 +106,23 @@ export function issueDraft(request: string) {
       ? value
       : ' '.repeat(value.length),
   )
-  const titles = [
-    ...fields.matchAll(
-      /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi,
-    ),
-  ]
   const bodies = [
     ...fields.matchAll(
       /\b(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/gi,
     ),
   ]
+  const requestFields = withoutBodyText(details, fields, bodies)
+  const titles = [
+    ...requestFields.matchAll(
+      /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi,
+    ),
+  ]
   const first = Math.min(titles[0]?.index ?? fields.length, bodies[0]?.index ?? fields.length)
-  // A quoted body ends at its closing quote. Otherwise don't infer a destination
-  // from prose like "update tests in src/auth" before the next explicit field.
-  const body = bodies[0]
-  const bodyStart = body ? body.index + body[0].length : fields.length
-  const quotedBody = /^\s*:?\s*(?:"[^"]*"|“[^”]*”|'[^']*'|`[^`]*`)/.exec(details.slice(bodyStart))
-  const bodyEnd = quotedBody
-    ? bodyStart + quotedBody[0].length
-    : (titles.find((part) => part.index >= bodyStart)?.index ?? fields.length)
   const repositories = new Set<string>()
   const destinations: number[] = []
-  for (const match of fields.matchAll(repositoryToken)) {
-    const [, location, github, name] = match
+  for (const match of requestFields.matchAll(repositoryToken)) {
+    const [, location, name] = match
     if (match.index >= first && !location) continue
-    if (
-      match.index >= bodyStart &&
-      match.index < bodyEnd &&
-      !/\b(repository|repo|repositório)\s+$/i.test(location ?? '') &&
-      !(github && repositories.size === 0)
-    )
-      continue
     if (location) destinations.push(match.index)
     repositories.add(name)
   }

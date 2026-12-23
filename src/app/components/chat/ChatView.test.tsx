@@ -768,6 +768,21 @@ describe('creating an issue when the model cannot answer', () => {
     },
   )
 
+  it.each([
+    ['error', 'Create a new issue 404 page missing in '],
+    ['done', 'Crie uma nova issue 500 ao fazer login em '],
+  ] as const)(
+    'offers a draft for numeric problem descriptions after %s',
+    async (status, prompt) => {
+      agent.status = status
+      agent.thread = [text('u', 'user', prompt + repository)]
+      render(tree())
+      fireEvent.click(recover()!)
+      expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe(repository)
+      expect(writes()).toHaveLength(0)
+    },
+  )
+
   it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
     agent.status = status
     routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
@@ -813,6 +828,32 @@ describe('creating an issue when the model cannot answer', () => {
     expect(screen.getByDisplayValue('Updated title')).toBeDefined()
     expect(writes()).toHaveLength(0)
   })
+
+  it.each(['', 'o/other'])(
+    'never lets body prose change the reviewed destination "%s"',
+    async (target) => {
+      const destination = target ? ' in ' + target : ''
+      agent.thread = [
+        text(
+          'u',
+          'user',
+          'Create an issue' +
+            destination +
+            ' titled Fix login with body: Compare in the repository ' +
+            repository,
+        ),
+      ]
+      render(tree())
+      fireEvent.click(recover()!)
+      const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+      expect(select.value).toBe(target)
+      expect(screen.getByDisplayValue('Fix login')).toBeDefined()
+      expect(
+        (screen.getByRole('button', { name: ptBR.newJob.create }) as HTMLButtonElement).disabled,
+      ).toBe(!target)
+      expect(writes()).toHaveLength(0)
+    },
+  )
 
   it('offers recovery when a stream fails after partial text', async () => {
     agent.status = 'streaming'
