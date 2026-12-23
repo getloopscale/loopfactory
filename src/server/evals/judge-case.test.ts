@@ -101,6 +101,58 @@ verify()
 process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
   [
+    'function value() { Map.prototype.get = Map.prototype.has; value.saved = new Map().get; return 42 }',
+    direct,
+    false,
+    false,
+    deferred(`try {
+  assert.strictEqual(value.saved === Map.prototype.get, true)
+} catch {
+  assert.ok(true)
+}`),
+  ],
+  // A changed global stays in the delivery's realm. A disagreement with the
+  // native spec cannot establish either a pass or a regression.
+  ...[
+    ['Map.prototype.get', 'Map.prototype.has', 'new Map().get'],
+    ['Array.prototype.map', 'Array.prototype.filter', '[].map'],
+    ['Array.prototype[Symbol.iterator]', 'Array.prototype.keys', '[][Symbol.iterator]'],
+    ['Set.prototype.has', 'function replacement() {}', 'new Set().has'],
+    [
+      'Object.getPrototypeOf(Uint8Array.prototype).map',
+      'Uint8Array.prototype.filter',
+      'new Int16Array().map',
+    ],
+    ['Uint8Array.prototype.map', 'Uint8Array.prototype.filter', 'new Uint8Array().map'],
+  ].map(([method, replacement, inherited]): Fixture => [
+    `function value() { ${method} = ${replacement}; value.saved = ${inherited}; return 42 }`,
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(value.saved === ${method}, true)`),
+  ]),
+  [
+    'function value() { Map.prototype.get = Map.prototype.has; value.saved = new Map().get; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === Map.prototype.set, true)'),
+    false,
+  ],
+  [
+    `function value() {
+      Promise.resolve().then(() => { Map.prototype.get = Map.prototype.has; value.saved = new Map().get })
+      return 42
+    }`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+value()
+Promise.resolve().then(() => assert.strictEqual(value.saved === Map.prototype.get, true))`,
+  ],
+  [
     'function value() { value.saved = Array.prototype; return 42 }',
     direct,
     false,

@@ -174,12 +174,13 @@ function observe(afterExit) {
   const context = vm.createContext({process, Buffer, console, queueMicrotask,
     setImmediate, clearImmediate, setTimeout, clearTimeout, setInterval, clearInterval})
   // Capture the same built-ins in both realms before either program runs.
-  // Typed arrays inherit their methods from a shared prototype.
+  // Each concrete typed array can shadow a method on the shared prototype.
   const roots = '[Function.prototype, Object.prototype, Array.prototype, String.prototype,' +
     'Number.prototype, Boolean.prototype, BigInt.prototype, Symbol.prototype, Map.prototype,' +
     'Set.prototype, WeakMap.prototype, WeakSet.prototype, Date.prototype, RegExp.prototype,' +
     'Promise.prototype, Error.prototype, ArrayBuffer.prototype, DataView.prototype,' +
-    'Object.getPrototypeOf(Uint8Array.prototype)]'
+    'Object.getPrototypeOf(Uint8Array.prototype), ...Object.getOwnPropertyNames(globalThis)' +
+    '.filter(name => /[0-9]+(Clamped)?Array$/.test(name)).map(name => globalThis[name].prototype)]'
   const hostIntrinsics = vm.runInContext(roots, context)
   const FIELDS = ['value','get','set','writable','enumerable','configurable']
   const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
@@ -234,9 +235,9 @@ function observe(afterExit) {
     pair(intrinsics[1], hostIntrinsics[1])
     // Pair the methods themselves, including symbol aliases and accessors.
     // Never copy the delivery's changes to collection prototypes into the spec.
-    const unpaired = new Set()
+    const owners = new Map()
     for (let i = 2; i < intrinsics.length; i++) {
-      unpaired.add(intrinsics[i])
+      owners.set(intrinsics[i], state(intrinsics[i]))
       for (const key of R.ownKeys(intrinsics[i])) {
         if (key === 'constructor') continue
         const source = own(intrinsics[i], key), target = own(hostIntrinsics[i], key)
@@ -280,6 +281,16 @@ function observe(afterExit) {
       return view(proto)
     }
     function sync() {
+      // Replacing a method changes its owner, even when both the old and
+      // new functions are intact. Remember transient changes across turns.
+      if (!altered) {
+        for (const [owner, before] of owners) {
+          if (!same(before, state(owner))) {
+            altered = true
+            break
+          }
+        }
+      }
       for (const [item, local] of views) {
         const current = state(item)
         // Until a prototype changes, preserve the spec's real prototype
@@ -331,7 +342,7 @@ function observe(afterExit) {
       const builtIn = views.has(item)
       if (builtIn && (!live || method(item))) return views.get(item)
       const expected = builtIn ? undefined : callable ? intrinsics[0] : intrinsics[1]
-      if (!builtIn && (unpaired.has(item) || util.types.isProxy(item) ||
+      if (!builtIn && (owners.has(item) || util.types.isProxy(item) ||
           (!links.has(item) && R.getPrototypeOf(item) !== expected))) unsupported()
       if (wrappers.has(item)) return wrappers.get(item)
       // A proxy for an unpaired intrinsic (for example an iterator's next)
@@ -535,9 +546,9 @@ function native(afterExit) {
   process.on('beforeExit', () => { drained = true })
   const checking = afterExit(code => {
     if (failed) writeSync(3, token + 'failed')
-    else if (!invalid && loaded && drained && !code && !outstanding && seen === expected.length &&
+    else if (!invalid && loaded && drained && !code && !outstanding &&
              !apply(size, pending, []) && !apply(size, timers, []))
-      writeSync(3, token + 'complete')
+      writeSync(3, token + (seen === expected.length ? 'complete' : 'short'))
   })
   // Restore the loader before any delivery is imported. Only the historical
   // spec is instrumented. The delivery gets Node's normal loader and globals.
@@ -571,6 +582,7 @@ function nativeRun(records) {
   if (original.error || original.signal) return
   const evidence = original.output?.[3]?.toString()
   if (original.status === 0 && evidence === token + 'complete') return 'complete'
+  if (original.status === 0 && evidence === token + 'short') return 'short'
   if (evidence === token + 'failed') return 'failed'
 }
 function judge(live = false) {
@@ -584,7 +596,7 @@ function judge(live = false) {
   const complete = status[1] === 'complete', altered = status[2] === '+'
   const records = JSON.parse(reply.slice(tag.length + status[0].length - 1))
   const seen = new Set()
-  for (const [id,name,key,...args] of records) {
+  for (const [index, [id,name,key,...args]] of records.entries()) {
     if (!Number.isInteger(id) || id < 0 || id >= count ||
         !['assert','node:assert','node:assert/strict','assert/strict'].includes(name) ||
         !['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual'].includes(key) ||
@@ -594,10 +606,13 @@ function judge(live = false) {
       require(name)[key](...args)
     } catch (error) {
       if (!(error instanceof require('node:assert').AssertionError)) return
-      // Where the delivery changed its built-ins, one realm may disagree with
-      // the recorder. Only a failure both see is the delivery's. Never a pass.
+      // A changed built-in can make an identity check disagree across realms.
+      // A native pass cannot resolve that disagreement. A clean native run
+      // ending before the isolated failure (e.g. a disabled forEach) skipped
+      // that assertion entirely, so the isolated failure still stands.
       if (!altered) return 'failed'
-      const evidence = nativeRun(records)
+      const evidence = nativeRun(records.slice(0, index + 1))
+      if (evidence === 'short') return 'failed'
       return evidence === 'failed' || evidence === 'timeout' ? evidence : undefined
     }
     seen.add(id)
