@@ -9,7 +9,10 @@ const first = <T extends { scorer: string }>(rows: T[]) =>
   rows.filter((r) => FIRST_KEYS.includes(r.scorer))
 import { resolve } from '../scoring/settings'
 
-import { TREND_DAYS, funnelOf, ratesOf, rulesOf } from './self-improvement-board'
+import { agreementOf } from '../scoring/calibration'
+import type { LatestCalibration } from '../scoring/calibration-store'
+
+import { TREND_DAYS, calibrationsOf, funnelOf, ratesOf, rulesOf } from './self-improvement-board'
 
 const NOW = new Date('2026-11-30T12:00:00Z')
 
@@ -174,5 +177,63 @@ describe('funnelOf', () => {
       judged: 0,
       pending: 0,
     })
+  })
+})
+
+describe('calibrationsOf (#1235)', () => {
+  const efficiency = SCORERS.find((s) => s.key === 'efficiency')!
+  const current = () => ({ judgeModel: 'judge/model', fingerprint: 'abc' })
+  const latest = (over: Partial<LatestCalibration> = {}): LatestCalibration => ({
+    id: 9,
+    scorer: 'efficiency',
+    judgeModel: 'judge/model',
+    fingerprint: 'abc',
+    createdAt: NOW,
+    doneAt: NOW,
+    agreement: agreementOf(efficiency, [
+      { humanLabel: 'severely_wasteful', outcome: 'judged', judgeLabel: 'efficient' },
+      { humanLabel: 'severely_wasteful', outcome: 'judged', judgeLabel: 'severely_wasteful' },
+      { humanLabel: 'efficient', outcome: 'judged', judgeLabel: 'efficient' },
+    ]),
+    ...over,
+  })
+
+  it('gives every scorer a row, with its last run or none, and where it stands', () => {
+    const rows = first(
+      calibrationsOf({
+        latest: new Map([['efficiency', latest()]]),
+        labelled: new Map([['efficiency', 3]]),
+        running: new Set(['verbosity']),
+        current,
+        falsePassMax: 0.2,
+      }),
+    )
+    expect(rows.map((r) => [r.scorer, r.status, r.labelled, r.running])).toEqual([
+      ['efficiency', 'above_threshold', 3, false],
+      ['task_compliance', 'never', 0, false],
+      ['verbosity', 'never', 0, true],
+    ])
+    expect(rows[0]!.last).toMatchObject({
+      id: 9,
+      doneAt: NOW.toISOString(),
+      entries: 3,
+      humanFailed: 2,
+      falsePasses: 1,
+      falsePassRate: 0.5,
+    })
+    expect(rows[1]!.last).toBeNull()
+  })
+
+  it('calls a run within the threshold calibrated, and one for another model stale', () => {
+    const at = (over: Partial<LatestCalibration>, max: number) =>
+      calibrationsOf({
+        latest: new Map([['efficiency', latest(over)]]),
+        labelled: new Map(),
+        running: new Set(),
+        current,
+        falsePassMax: max,
+      })[0]!.status
+    expect(at({}, 0.5)).toBe('calibrated')
+    expect(at({ judgeModel: 'old/model' }, 0.5)).toBe('stale')
   })
 })

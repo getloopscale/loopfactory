@@ -1,5 +1,6 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
+import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   layout: {
@@ -2212,6 +2213,7 @@ export const en = {
       proposals: 'Proposals',
       rules: 'How it judges',
       settings: 'Settings',
+      calibration: 'Calibration',
       create: 'New scorer',
     },
     filters: {
@@ -2299,7 +2301,58 @@ export const en = {
         cannot_tell: () => 'Mark exactly one label as the one for when the judge cannot tell.',
       } as Record<string, (passing: number) => string>,
     },
+    calibration: {
+      title: 'Calibration',
+      about:
+        "A judge's failures file an issue only once its verdicts agree with yours. Label passes with the scorer's own labels, the ones that went badly above all, then run the calibration: the judge reads the same passes and its answers are compared with your labels.",
+      scorer: 'Scorer',
+      status: 'Status',
+      labelled: 'Labelled',
+      exact: 'Same label',
+      passFail: 'Same pass or fail',
+      falsePass: 'False passes',
+      lastRun: 'Last run',
+      statuses: {
+        never: 'Never calibrated',
+        stale: 'Not calibrated: the judge changed since',
+        insufficient: 'Not calibrated: not enough to tell',
+        above_threshold: 'Not calibrated: too many false passes',
+        calibrated: 'Calibrated',
+      } as Record<string, string>,
+      rate: (part: number, whole: number, rate: string) => `${rate} (${part} of ${whole})`,
+      none: '–',
+      run: 'Run calibration',
+      running: 'Running',
+      queued: 'Queued. The cron judges it a few passes every ten minutes.',
+      runOf: (name: string) => `Run the calibration of ${name}`,
+      threshold: (max: string) =>
+        `A judge that passes more than ${max} of the passes you failed is not calibrated.`,
+      candidatesTitle: 'Passes to label',
+      candidatesAbout:
+        'Settled passes of the last 30 days and every pass you labelled. A pass that went badly comes first.',
+      noCandidates: 'No pass to label yet.',
+      signals: {
+        sent_back: 'sent back',
+        error: 'ended with an error',
+        review_rounds: 'many review rounds',
+        out_of_time: 'ran out of time',
+      } satisfies Record<CalibrationSignal, string>,
+      passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
+        `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
+      labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,
+      unlabelled: 'Not labelled',
+      labelledBy: (by: string, when: string) => `labelled by ${by} ${when}`,
+      showEvidence: 'Show what the judge reads',
+      hideEvidence: 'Hide',
+      loadingEvidence: 'Reading',
+      issueNote: 'The task-compliance judge also reads the issue of the task.',
+      openIssue: 'Open the issue',
+    },
     settings: {
+      falsePassTitle: 'Calibration threshold',
+      falsePassAbout:
+        'The largest share of the passes you failed that a judge may pass and still file issues in auto.',
+      falsePassLabel: 'Most false passes, percent',
       modeTitle: 'Mode',
       scorersTitle: 'Scorers',
       scorersAbout:

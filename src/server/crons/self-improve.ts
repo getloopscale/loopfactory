@@ -19,7 +19,9 @@ import { readSettings } from '../scoring/settings-store'
  * scorer's sample and model, are what the owner saved on the page, or `FACTORY_SELF_IMPROVEMENT_MODE`,
  * `FACTORY_SCORER_SAMPLE` and `FACTORY_SCORER_MODEL` for what nobody saved. An hourly schedule lost a whole
  * hour to one skipped tick; this one loses ten minutes. In `trial`, the default, the judges run and no issue is filed. In `auto`
- * the proposal is an issue on the factory's own repository. It opens no pull request and merges nothing.
+ * the proposal is an issue on the factory's own repository, only for a scorer whose judge a person's labels
+ * calibrated (#1235); the calibration runs the owner asked for, or a change of a judge queued, are judged first.
+ * It opens no pull request and merges nothing.
  */
 const LOCK = 'self-improvement-pass'
 
@@ -44,6 +46,7 @@ export default defineCron('self-improve', {
           rate: rateOf(settings),
           judge: modelScorerJudges(model),
           modelOf: model,
+          falsePassMax: settings.falsePassMax,
           repository: FACTORY_REPOSITORY,
           readIssue: async (repository, number) =>
             fetchIssue(repository, number, await token(repository)),
