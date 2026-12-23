@@ -167,16 +167,25 @@ async function check(
   // A delayed timer must not authorize a late success before the next cron expires it.
   const endedAt = now()
   const expired = endedAt.getTime() - startedAt.getTime() >= GATE_MS
+  const blocked = 'blocked' in result && result.blocked && !expired
   const [ended] = await db
     .update(selfDeployAttempt)
     .set({
-      outcome: result.ok && !expired ? 'gate_passed' : 'gate_failed',
+      outcome: blocked ? 'blocked' : result.ok && !expired ? 'gate_passed' : 'gate_failed',
       reason: expired && result.ok ? 'staging gate timed out' : result.reason,
       endedAt,
     })
     .where(and(eq(selfDeployAttempt.id, id), eq(selfDeployAttempt.outcome, 'gating')))
     .returning({ id: selfDeployAttempt.id })
-  return !!ended
+  if (!ended) return false
+  if (blocked)
+    return {
+      action: 'blocked' as const,
+      tag: release.tag,
+      commit: release.commit,
+      reason: result.reason,
+    }
+  return true
 }
 
 /**
@@ -216,8 +225,9 @@ export async function selfDeployPass(
           : 'The gate needs FACTORY_SANDBOX=docker or e2b with E2B_API_KEY and an isolated staging panel. Check FACTORY_GATE_DIR, FACTORY_GATE_URL, FACTORY_GATE_TOKEN, service and database.',
       }
     } else {
-      if (!(await check(db, env, deps.gate, now, facts, gate)))
-        return { action: 'none', reason: 'gating' }
+      const checked = await check(db, env, deps.gate, now, facts, gate)
+      if (!checked) return { action: 'none', reason: 'gating' }
+      if (checked !== true) return checked
       facts = await deployFacts(db, source, repository, env)
       decision = decideDeploy(facts)
     }

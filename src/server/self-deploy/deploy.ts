@@ -111,6 +111,8 @@ export function stoppingUnits(output: string): string[] {
 /** Every state in which a worker instance may still hold or run a job. */
 const LIVE_STATES = '--state=active,activating,reloading,deactivating'
 
+class WorkerReadError extends Error {}
+
 /** Runs the deploy the plan describes and says how it ended. Never throws: a failure is the result. */
 export async function runDeploy(
   plan: DeployPlan,
@@ -123,6 +125,8 @@ export async function runDeploy(
     try {
       return await deps.run(args[0], args.slice(1), { cwd: plan.dir, env })
     } catch (error) {
+      // Git may include the configured remote URL in its diagnostics.
+      if (args[0] === 'git' && args[1] === 'fetch') throw new Error(failure)
       throw new Error(`${failure}: ${message(error)}`)
     }
   }
@@ -180,47 +184,56 @@ export async function runDeploy(
     backup,
   })
 
-  const verifyTag = async () => {
-    await step(
-      ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
-      `could not fetch ${plan.tag} from ${plan.remote}`,
-    )
-    const tagged = (
-      await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
-    ).trim()
-    if (tagged !== plan.commit)
-      return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
-        plan.before,
-      )
-  }
+  const blocked = (reason: string, commitAfter: string | null): DeployResult => ({
+    outcome: 'blocked',
+    reason,
+    commitAfter,
+    migrated: false,
+    backup: null,
+  })
 
-  const productionChanged = async () => {
-    const live = await deps.served()
-    if ('error' in live || live.commit !== plan.before)
-      return failed(
-        'production no longer confirms the commit used for admission',
-        'commit' in live ? live.commit : null,
+  // Recheck the same inputs on both sides of the drain. Neither read replaces production.
+  const preflight = async () => {
+    try {
+      await step(
+        ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
+        `could not fetch ${plan.tag} from the deployment remote`,
       )
+      const tagged = (
+        await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
+      ).trim()
+      if (tagged !== plan.commit)
+        return blocked(
+          `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
+          plan.before,
+        )
+    } catch (error) {
+      return blocked(message(error), plan.before)
+    }
+    const live = await deps.served().catch((error) => ({ error: message(error) }))
+    if ('error' in live) return blocked(`could not read production health: ${live.error}`, null)
+    if (live.commit !== plan.before)
+      return blocked('production no longer confirms the commit used for admission', live.commit)
   }
 
   // Before the checkout moves nothing has changed, so a failure there needs no rollback.
-  const liveWorkers = (failure: string) =>
+  const listWorkers = (state: string, units: string[], failure: string) =>
     step(
-      ['systemctl', '--user', 'list-units', '--plain', '--no-legend', LIVE_STATES, WORKER_PATTERN],
+      ['systemctl', '--user', 'list-units', '--plain', '--no-legend', state, ...units],
       failure,
-    )
+    ).catch((error) => {
+      throw new WorkerReadError(message(error))
+    })
+  const liveWorkers = (failure: string) => listWorkers(LIVE_STATES, [WORKER_PATTERN], failure)
   try {
     const listed = await liveWorkers('could not list the workers')
     drained = workerUnits(listed)
     const stopping = stoppingUnits(listed)
     workers = drained.filter((unit) => !stopping.includes(unit))
-    const moved = await verifyTag()
-    if (moved) return moved
-    const changed = await productionChanged()
+    const changed = await preflight()
     if (changed) return changed
   } catch (error) {
-    return failed(message(error), plan.before)
+    return blocked(message(error), plan.before)
   }
 
   // A stop sends SIGTERM to LoopZero first. Only instances still stopping at
@@ -243,18 +256,7 @@ export async function runDeploy(
     } catch (error) {
       if (now() - started < DRAIN_MS) throw error
       const remaining = workerUnits(
-        await step(
-          [
-            'systemctl',
-            '--user',
-            'list-units',
-            '--plain',
-            '--no-legend',
-            '--state=deactivating',
-            ...drained,
-          ],
-          'could not read draining workers',
-        ),
+        await listWorkers('--state=deactivating', drained, 'could not read draining workers'),
       )
       if (remaining.length)
         await step(
@@ -380,11 +382,13 @@ export async function runDeploy(
     const evidence = await drain()
     deps.recordDrain(evidence)
     // A manual deployment during the drain invalidates both ancestry and the rollback target.
-    const moved = await verifyTag().catch((error) => failed(message(error), plan.before))
-    const changed = moved ?? (await productionChanged())
+    const changed = await preflight()
     result = { ...(changed ?? (await replace())), drain: evidence }
   } catch (error) {
-    result = failed(message(error), plan.before)
+    result =
+      error instanceof WorkerReadError
+        ? blocked(error.message, plan.before)
+        : failed(message(error), plan.before)
   }
   // Start the exact instances we stopped, even if deployment or recovery failed.
   if (workers.length) {

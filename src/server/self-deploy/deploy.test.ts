@@ -47,6 +47,8 @@ type Setup = {
   /** A command that fails: its words, joined by spaces, start with this. */
   drainExpired?: boolean
   fails?: string
+  failureMessage?: string
+  failAfterStop?: string
   /** What the first listing of the workers answers. */
   listed?: string
   /** What the listing after the drain answers: an instance still running. */
@@ -79,7 +81,14 @@ function deploy(setup: Setup) {
         clock += 120000
         throw new Error('timeout')
       }
-      if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
+      if (
+        setup.failAfterStop &&
+        steps.some((s) => s.startsWith('timeout 120s')) &&
+        line.startsWith(setup.failAfterStop)
+      )
+        throw new Error('read failed')
+      if (setup.fails && line.startsWith(setup.fails))
+        throw new Error(setup.failureMessage ?? `${setup.fails} broke`)
       if (line.startsWith('systemctl --user list-units --plain --no-legend --state=deactivating '))
         return WORKERS
       if (line.startsWith('systemctl --user list-units'))
@@ -143,7 +152,7 @@ const DEPLOY_STEPS = [
 describe('runDeploy (#1188)', () => {
   it('does not overwrite production if its served commit changed after admission', async () => {
     const run = deploy({ initial: { commit: TARGET }, served: [] })
-    expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: TARGET })
+    expect(await run.result).toMatchObject({ outcome: 'blocked', commitAfter: TARGET })
     expect(run.steps.some((step) => step.includes(' stop '))).toBe(false)
     expect(run.drains).toEqual([])
     expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
@@ -153,7 +162,7 @@ describe('runDeploy (#1188)', () => {
     async (afterDrain) => {
       const run = deploy({ afterDrain, drainExpired: true, served: [{ commit: TARGET }] })
       expect(await run.result).toMatchObject({
-        outcome: 'failed',
+        outcome: 'blocked',
         commitAfter: 'commit' in afterDrain ? afterDrain.commit : null,
         drain: expect.stringContaining('drain limit reached'),
       })
@@ -166,7 +175,7 @@ describe('runDeploy (#1188)', () => {
     async (remoteAfterDrain) => {
       const run = deploy({ remoteAfterDrain, served: [{ commit: TARGET }] })
       expect(await run.result).toMatchObject({
-        outcome: 'failed',
+        outcome: 'blocked',
         commitAfter: BEFORE,
         drain: expect.any(String),
       })
@@ -174,6 +183,16 @@ describe('runDeploy (#1188)', () => {
       expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
     },
   )
+  it.each([
+    LIST,
+    'systemctl --user list-units --plain --no-legend --state=deactivating ',
+    'git rev-parse',
+  ])('recovers workers and blocks a failed read during drain at %s', async (failAfterStop) => {
+    const run = deploy({ failAfterStop, drainExpired: true, served: [] })
+    expect(await run.result).toMatchObject({ outcome: 'blocked', commitAfter: BEFORE })
+    expect(run.steps.at(-1)).toBe(START)
+    expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+  })
   it('stops remaining workers after the drain deadline before backup and restarts them after health', async () => {
     const run = deploy({ served: [{ commit: TARGET }], drainExpired: true })
     expect(await run.result).toMatchObject({
@@ -250,10 +269,10 @@ describe('runDeploy (#1188)', () => {
     expect(run.drains[0].steps.join(' ')).not.toMatch(/backup|checkout/)
     expect(run.steps.join(' ')).toContain('pnpm install')
   })
-  it('deploys nothing when the tag moved after its gate passed', async () => {
+  it('blocks a moved tag before draining workers or replacing production', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], tagged: 'c'.repeat(40) })
     expect(await run.result).toMatchObject({
-      outcome: 'failed',
+      outcome: 'blocked',
       commitAfter: BEFORE,
       reason: 'v0.31.0 points at cccccccccccc, not at bbbbbbbbbbbb, the commit its gate passed on',
     })
@@ -379,9 +398,39 @@ describe('runDeploy (#1188)', () => {
     expect(run.restore).not.toHaveBeenCalled()
   })
 
+  it.each([{ error: 'unavailable' }, { commit: null }])(
+    'blocks before draining when health returns %o',
+    async (initial) => {
+      const run = deploy({ initial, served: [] })
+      expect(await run.result).toMatchObject({ outcome: 'blocked', commitAfter: null })
+      expect(run.drains).toEqual([])
+      expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+    },
+  )
+
+  it.each(['git rev-parse', 'systemctl --user list-units'])(
+    'blocks when the initial read fails at %s',
+    async (fails) => {
+      const run = deploy({ fails, served: [] })
+      expect(await run.result).toMatchObject({ outcome: 'blocked', commitAfter: BEFORE })
+      expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+    },
+  )
+
+  it('keeps the remote URL out of the blocked attempt when git prints it', async () => {
+    const run = deploy({
+      served: [],
+      fails: 'git fetch',
+      failureMessage: 'failed to fetch https://private.example/repo',
+    })
+    const result = await run.result
+    expect(result.reason).toContain('could not fetch v0.31.0')
+    expect(result.reason).not.toContain('private.example')
+  })
+
   it('changes nothing when the tag cannot be fetched', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], fails: 'git fetch' })
-    expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
+    expect(await run.result).toMatchObject({ outcome: 'blocked', commitAfter: BEFORE })
     expect(run.steps).toHaveLength(2)
   })
 

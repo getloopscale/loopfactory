@@ -35,14 +35,23 @@ describe('production selection (#1306)', () => {
     expect(nextGate(f)?.tag).toBe('v3')
   })
 
-  it('gates the oldest release that waits, and only one that holds the served commit', () => {
+  it('gates the oldest pending release even when its history diverges', () => {
     const f = facts(
       release('v3', { gate: null }),
       release('v2', { gate: null }),
       release('v1', { gate: null, holds: false }),
     )
-    expect(nextGate(f)?.tag).toBe('v2')
+    expect(nextGate(f)?.tag).toBe('v1')
     expect(decideDeploy(f)).toMatchObject({ action: 'blocked', tag: 'v1' })
+  })
+
+  it('gates a served release without deploying it again', () => {
+    const current = release('v1', { commit: 'base', gate: null })
+    expect(nextGate(facts(current))).toEqual(current)
+    expect(decideDeploy(facts({ ...current, gate: 'passed' }))).toEqual({
+      action: 'none',
+      reason: 'served',
+    })
   })
 
   it('never deploys a tag that moved after its gate passed', () => {
@@ -62,7 +71,7 @@ describe('production selection (#1306)', () => {
     })
   })
 
-  it('does nothing over a read that failed', () => {
+  it('blocks deployment and skips staging when a read fails', () => {
     const f = { ...facts(release('v1')), unread: 'could not list the releases: 502' }
     expect(decideDeploy(f)).toMatchObject({ action: 'blocked', tag: '', reason: f.unread })
     expect(nextGate({ ...f, releases: [release('v2', { gate: null })] })).toBeUndefined()
@@ -74,8 +83,8 @@ describe('production selection (#1306)', () => {
     expect(nextGate(f)).toBeUndefined()
   })
 
-  it('says whether production serves the newest release or none was published', () => {
-    expect(decideDeploy(facts())).toEqual({ action: 'none', reason: 'served' })
+  it('distinguishes an already served window from an empty tag listing', () => {
+    expect(decideDeploy(facts(release('base')))).toEqual({ action: 'none', reason: 'served' })
     expect(decideDeploy({ ...facts(), listed: false })).toEqual({
       action: 'none',
       reason: 'no_release',
@@ -128,7 +137,7 @@ describe('production selection (#1306)', () => {
     expect(nextGate({ ...facts(release('v1', { gate: null })), deploying: true })).toBeUndefined()
   })
 
-  it('respects modes and concurrent claims', () => {
+  it('suppresses new work while a gate or deploy is running', () => {
     const f = facts(release('v1'))
     expect(decideDeploy({ ...f, mode: 'trial' }).action).toBe('trial')
     expect(decideDeploy({ ...f, mode: 'off' }).action).toBe('none')

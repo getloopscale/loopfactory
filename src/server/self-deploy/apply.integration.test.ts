@@ -17,7 +17,7 @@ import { RateLimited } from '../github/rate-limit'
 import { selfDeployPass, type PassDeps } from './apply'
 import { SELF_DEPLOY_WINDOW } from './decide'
 import { type DeploySource } from './facts'
-import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
+import { readResult, PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -234,7 +234,7 @@ describe('selfDeployPass (#1188)', () => {
       }
     },
   )
-  it('deploys the newest release whose gate passed when three come out during a gate, never an older one or one that does not hold the served commit', async () => {
+  it('gates three arrivals in order and deploys only the newest passing descendant', async () => {
     const d = deps()
     const gated: string[] = []
     d.gate = async ({ tag }, progress) => {
@@ -255,12 +255,12 @@ describe('selfDeployPass (#1188)', () => {
       return { ok: tag !== 'v0.34.0', reason: tag }
     }
     for (let n = 0; n < 4; n++) await pass('trial', d)
-    // Oldest first, one at a time, and never v0.33.0, whose history diverged from production.
-    expect(gated).toEqual(['v0.31.0', 'v0.32.0', 'v0.34.0'])
+    // Even v0.33.0 enters staging. Its history rules it out for production.
+    expect(gated).toEqual(['v0.31.0', 'v0.32.0', 'v0.33.0', 'v0.34.0'])
     await Promise.all([pass('auto', d), pass('auto', d)])
     expect(d.launch).toHaveBeenCalledOnce()
     expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ tag: 'v0.32.0' }))
-    expect((await rows()).filter((r) => r.outcome === 'gate_step')).toHaveLength(3)
+    expect((await rows()).filter((r) => r.outcome === 'gate_step')).toHaveLength(4)
   })
 
   it('chooses the newest passing descendant over a newer release whose gate is pending', async () => {
@@ -313,6 +313,26 @@ describe('selfDeployPass (#1188)', () => {
       { outcome: 'blocked', tag: '', reason: expect.stringContaining(refuse().message) },
     ])
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
+  })
+
+  it('records a rate limit before the first gate even for a pending release', async () => {
+    const d = deps()
+    const error = refusals['rate limit']()
+    const limited = {
+      ...source,
+      contains: async () => {
+        throw error
+      },
+    }
+    const env = { mode: 'auto' as const, served: SERVED, stateDir: STATE }
+    expect(await selfDeployPass(getDb(), limited, REPO, env, d)).toMatchObject({
+      action: 'blocked',
+    })
+    expect(await rows()).toMatchObject([
+      { outcome: 'blocked', reason: expect.stringContaining(error.message) },
+    ])
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(d.launch).not.toHaveBeenCalled()
   })
 
   it('records a failed tag refresh after a gate and waits for a fresh read before deploying', async () => {
@@ -417,28 +437,32 @@ describe('selfDeployPass (#1188)', () => {
     expect(tags).not.toContain('v1.0.0')
     expect(d.launch).not.toHaveBeenCalled()
   })
-  it('never gates older history, a pre-release or the served tag', async () => {
+  it('gates older history and the served tag in order, skipping prereleases', async () => {
     published.unshift({ tag: 'v0.29.0', sha: OLDER }, { tag: 'v0.30.0', sha: SERVED })
     history[OLDER + '>' + SERVED] = false
     history[SERVED + '>' + OLDER] = true
     published.push({ tag: 'pre/build', sha: OLDER }, { tag: 'v1.0.0-rc.1', sha: OLDER })
     const d = deps()
-    await pass('trial', d)
-    await pass('trial', d)
-    expect(d.gate).toHaveBeenCalledOnce()
-    expect(d.gate).toHaveBeenCalledWith(
-      expect.objectContaining({ commit: TARGET }),
-      expect.any(Function),
-    )
+    for (let n = 0; n < 4; n++) await pass('trial', d)
+    expect(d.gate).toHaveBeenCalledTimes(3)
+    for (const [i, commit] of [OLDER, SERVED, TARGET].entries())
+      expect(d.gate).toHaveBeenNthCalledWith(
+        i + 1,
+        expect.objectContaining({ commit }),
+        expect.any(Function),
+      )
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
   })
-  it('does not deploy a release whose history diverged from, or is behind, the served commit', async () => {
+  it('gates divergent history once and never deploys it', async () => {
     history[TARGET + '>' + SERVED] = false
     history[SERVED + '>' + TARGET] = false
     const d = deps()
     await pass('auto', d)
-    expect(d.gate).not.toHaveBeenCalled()
+    await pass('auto', d)
+    expect(d.gate).toHaveBeenCalledOnce()
     expect(d.launch).not.toHaveBeenCalled()
     expect(await rows()).toMatchObject([
+      { outcome: 'gate_passed', commitTarget: TARGET },
       { outcome: 'blocked', reason: expect.stringMatching(/older or its history diverged/) },
     ])
   })
@@ -532,6 +556,16 @@ describe('selfDeployPass (#1188)', () => {
     expect((await pass('auto')).action).toBe('deploy')
   })
 
+  it('retries the oldest gate after staging could not read its tag', async () => {
+    const d = deps()
+    const reason = 'could not read staging tag'
+    d.gate = async () => ({ ok: false, blocked: true, reason })
+    expect(await pass('auto', d)).toMatchObject({ action: 'blocked', reason })
+    expect(await rows()).toMatchObject([{ outcome: 'blocked', reason }])
+    expect(d.launch).not.toHaveBeenCalled()
+    expect(await pass('auto')).toMatchObject({ action: 'deploy', commit: TARGET })
+  })
+
   it('never uses a passed long round to override a failed gate', async () => {
     await round('passed')
     const d = deps()
@@ -582,6 +616,30 @@ describe('selfDeployPass (#1188)', () => {
       .set({ outcome: 'deployed' })
       .where(eq(selfDeployAttempt.outcome, 'deploying'))
     await enterRunStage(getDb(), id, 'sandbox')
+  })
+
+  it('reconsiders a blocked preflight on a fresh pass without repeating the gate', async () => {
+    await pass('auto')
+    const d = deps()
+    d.read = (path) =>
+      readResult(path, () =>
+        JSON.stringify({
+          outcome: 'blocked',
+          reason: 'could not fetch',
+          commitAfter: SERVED,
+          migrated: false,
+          backup: null,
+          drain: 'workers drained',
+        }),
+      )
+    history[TARGET + '>' + SERVED] = false
+    expect(await pass('auto', d)).toMatchObject({ action: 'blocked' })
+    expect(d.launch).not.toHaveBeenCalled()
+    expect((await rows())[1]).toMatchObject({ outcome: 'blocked', reason: 'could not fetch' })
+    history[TARGET + '>' + SERVED] = true
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(d.launch).toHaveBeenCalledOnce()
   })
 
   it('in auto starts one deploy, keeps it pending without a result and settles it with one', async () => {

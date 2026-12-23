@@ -9,7 +9,7 @@ import type { GithubApi } from '../github/pulls'
 import {
   deployable,
   ENDED_OUTCOMES,
-  gateable,
+  nextGate,
   SELF_DEPLOY_WINDOW,
   type Candidate,
   type DeployFacts,
@@ -113,7 +113,7 @@ async function read<T>(what: string, run: () => Promise<T>): Promise<T> {
 /**
  * The newest `SELF_DEPLOY_WINDOW` releases of `repository` with the commit each tag points at now, the gates and
  * deploys recorded for those commits, and whether the releases the decision looks at hold the served commit: the
- * deploy candidates newest first and the gate candidates oldest first, each until one does.
+ * deploy candidates newest first, then the oldest pending tag if this pass would gate it.
  */
 export async function deployFacts(
   db: Database,
@@ -150,9 +150,7 @@ export async function deployFacts(
     for (const tag of published) {
       const commit = tags.get(tag)
       if (!commit) throw new Unread(`could not read the commit of ${tag} in the tag listing`)
-      // A release on the served commit is no candidate, and version order says nothing of ancestry: the older
-      // ones are still read, and the comparisons decide.
-      if (commit !== served) window.push({ tag, commit })
+      window.push({ tag, commit })
     }
     if (!window.length) return facts
     const rows = await db
@@ -196,11 +194,10 @@ export async function deployFacts(
       return candidate.holds
     }
     let chosen = false
-    for (const candidate of deployable(facts.releases))
-      if ((chosen = await ask(candidate, served))) break
-    // A deploy needs no gate in this pass; a trial still gates the releases that wait.
-    if (!chosen || env.mode !== 'auto')
-      for (const candidate of gateable(facts.releases)) if (await ask(candidate, served)) break
+    for (const candidate of deployable(facts)) if ((chosen = await ask(candidate, served))) break
+    // A failed comparison stops the pass before staging. A negative comparison still permits a gate.
+    const pending = chosen && env.mode === 'auto' ? undefined : nextGate(facts)
+    if (pending && pending.commit !== served) await ask(pending, served)
     return facts
   } catch (error) {
     if (error instanceof Unread) return { ...facts, releases: [], unread: error.message }

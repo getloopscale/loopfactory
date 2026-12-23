@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -129,4 +129,15 @@ export async function lastFilingClaim(db: Database, round: RoundRead) {
     .orderBy(desc(failureSignature.filedAt))
     .limit(1)
   return claim?.at
+}
+
+/** LoopZero keeps last_error across lease expirations and sets it only when a delivery reports failure. */
+export async function roundAlreadyRetried(db: Database, roundId: number, attempt: number) {
+  const result = await db.execute<{ retried: boolean }>(
+    sql`select last_error is not null as retried from loopzero_jobs
+        where name = 'release-check-round' and input @> ${JSON.stringify({ roundId })}::jsonb
+          and attempts = ${attempt} and locked_until > now() and failed_at is null
+        limit 2`,
+  )
+  return result.rows.length === 1 && result.rows[0].retried
 }

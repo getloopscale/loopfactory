@@ -26,7 +26,7 @@ export const resultPath = (dir: string, attemptId: number) =>
   join(dir, `attempt-${attemptId}.result.json`)
 
 export const DEPLOY_RESULT = z.object({
-  outcome: z.enum(['deployed', 'rolled_back', 'failed']),
+  outcome: z.enum(['deployed', 'rolled_back', 'failed', 'blocked']),
   drain: z.string().optional(),
   reason: z.string(),
   commitAfter: z.string().nullable(),

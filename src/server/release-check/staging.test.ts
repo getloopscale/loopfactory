@@ -18,6 +18,7 @@ import {
   type Served,
   type SetupRead,
 } from './staging'
+import { runGate } from './gate'
 import { setupReport } from '../panel/setup'
 
 const SHA = 'b'.repeat(40)
@@ -558,6 +559,33 @@ describe('deployStaging', () => {
     }
     return { staging, here, calls, run, env }
   }
+
+  it.each(['git fetch --force origin refs/tags/v1:refs/tags/v1', 'git rev-parse HEAD', 'moved'])(
+    'keeps a gate retryable when staging cannot confirm its tag (%s)',
+    async (fails) => {
+      const { here, run, env, calls } = setup({ fails })
+      const unexpected = async (): Promise<never> => {
+        throw new Error('unexpected check')
+      }
+      const result = await runGate(
+        {
+          deploy: async () => {
+            await deployStaging('v1', env, here, run, fails === 'moved' ? OLD : SHA)
+          },
+          health: unexpected,
+          login: unexpected,
+          browse: unexpected,
+        },
+        unexpected,
+      )
+      expect(result).toMatchObject({
+        ok: false,
+        blocked: true,
+        reason: expect.stringContaining('tag'),
+      })
+      expect(calls).not.toContain('pnpm install --frozen-lockfile')
+    },
+  )
 
   it('checks a gate pin before installing and verifies migrations before restart', async () => {
     const { here, run, env, calls } = setup()

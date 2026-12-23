@@ -1,6 +1,6 @@
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -11,6 +11,10 @@ import {
   releaseCheckShot,
 } from '../db/schema'
 
+import { NonRetryableError } from 'loopzero/server/jobs'
+import { jobBackend } from '../factory/job-backend'
+import * as production from './deps'
+import roundJob from '../jobs/release-check-round'
 import { endJourney, startRound } from './apply'
 import type { Journey } from './journeys'
 import { ROUND_LIMIT_MS } from './decide'
@@ -19,10 +23,11 @@ import { runRound, type AgentRun, type RoundDeps } from './runner'
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table release_check_shot, release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
+    'truncate table loopzero_jobs, release_check_shot, release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -155,6 +160,63 @@ describe('running a release check round', () => {
     const [row] = await getDb().select().from(releaseCheckFinding)
     expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
   })
+
+  it.each([false, true])(
+    'preserves one filing retry after a lost lease (second failure %s)',
+    async (twice) => {
+      const roundId = await round()
+      const {
+        round: d,
+        opened,
+        passes,
+      } = deps({
+        explorer: JSON.stringify({ findings: [SEEN] }),
+        reproduce: '{"reproduced":true,"observed":"Same."}',
+      })
+      const failure = new Error('GitHub answered 502')
+      const open = vi.fn(d.openIssue).mockRejectedValueOnce(failure)
+      if (twice) open.mockRejectedValueOnce(failure)
+      d.openIssue = open
+      const mock = vi.spyOn(production, 'roundDeps').mockReturnValue(d)
+      const backend = jobBackend()
+      const name = 'release-check-round'
+      const input = { roundId }
+      const { jobId } = await backend.enqueue({ name, input })
+      const take = async () =>
+        (await backend.dequeue({ maxAttemptsByName: { [name]: roundJob.maxAttempts } }))[0]
+      const deliver = (attempt: number) =>
+        roundJob.handler({ input, attempt, extendLease: async () => {} } as Parameters<
+          typeof roundJob.handler
+        >[0])
+      try {
+        expect(await take()).toMatchObject({ jobId, attempts: 1 })
+        await getPool().query(
+          "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
+          [jobId],
+        )
+        expect(await take()).toMatchObject({ jobId, attempts: 2 })
+        await expect(deliver(2)).rejects.toBe(failure)
+        await backend.nack(jobId, {
+          error: failure.message,
+          maxAttempts: roundJob.maxAttempts,
+          retryAfterSeconds: 0,
+        })
+        expect(await take()).toMatchObject({ jobId, attempts: 3 })
+        if (twice) {
+          await expect(deliver(3)).rejects.toBeInstanceOf(NonRetryableError)
+          expect(opened).toEqual([])
+        } else {
+          await deliver(3)
+          expect(opened).toEqual(['explorer: The tag is missing'])
+          expect((await getDb().select().from(releaseCheckRound))[0].state).toBe('found')
+        }
+        expect(passes).toHaveLength(4)
+        expect(open).toHaveBeenCalledTimes(2)
+      } finally {
+        mock.mockRestore()
+      }
+    },
+  )
 
   it('resumes filing after an interrupted worker’s signature claim expires without rerunning agents', async () => {
     const id = await round()

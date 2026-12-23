@@ -72,10 +72,7 @@ export type DeployFacts = {
   gating: boolean
   /** Whether the repository published any release. */
   listed: boolean
-  /**
-   * The newest `SELF_DEPLOY_WINDOW` releases, newest first, but those whose commit production serves: whatever
-   * their place, whether the others hold the served commit is read, never inferred from the order.
-   */
+  /** The whole version window, newest first, including the served commit. */
   releases: Candidate[]
   /** A read the pass needed failed, so it does nothing; the next pass reads again. */
   unread?: string
@@ -87,20 +84,13 @@ export type DeployDecision =
   | (Release & { action: 'blocked' | 'trial' | 'deploy'; reason: string })
 
 /** The releases production may take, newest first: a passed gate on their current commit, never deployed. */
-export const deployable = (releases: readonly Candidate[]) =>
-  releases.filter((r) => r.gate === 'passed' && !r.attempted)
+export const deployable = ({ releases, served }: DeployFacts) =>
+  releases.filter((r) => r.commit !== served && r.gate === 'passed' && !r.attempted)
 
-/** The releases that wait for a gate, oldest first: none ran on their current commit, never deployed. */
-export const gateable = (releases: readonly Candidate[]) =>
-  releases.filter((r) => r.gate === null && !r.attempted).reverse()
-
-const idle = (facts: DeployFacts) =>
-  facts.mode !== 'off' && !facts.deploying && !facts.gating && !facts.unread
-
-/** The oldest release of the window that waits for a gate and holds what production serves. */
+/** Gate every version in order. Ancestry only decides what production can take. */
 export function nextGate(facts: DeployFacts) {
-  if (!idle(facts)) return
-  return gateable(facts.releases).find((r) => r.holds === true)
+  if (facts.mode === 'off' || facts.deploying || facts.gating || facts.unread) return
+  return [...facts.releases].reverse().find((r) => r.gate === null && !r.attempted)
 }
 
 export function decideDeploy(facts: DeployFacts): DeployDecision {
@@ -108,7 +98,7 @@ export function decideDeploy(facts: DeployFacts): DeployDecision {
   if (facts.deploying) return { action: 'none', reason: 'deploying' }
   if (facts.gating) return { action: 'none', reason: 'gating' }
   if (facts.unread) return { action: 'blocked', tag: '', commit: '', reason: facts.unread }
-  const candidates = deployable(facts.releases)
+  const candidates = deployable(facts)
   const chosen = candidates.find((r) => r.holds === true)
   if (chosen) {
     const { tag, commit } = chosen
@@ -132,7 +122,10 @@ export function decideDeploy(facts: DeployFacts): DeployDecision {
           : 'the release is older or its history diverged from production',
     }
   if (!facts.listed) return { action: 'none', reason: 'no_release' }
-  return { action: 'none', reason: facts.releases.length ? 'pending' : 'served' }
+  return {
+    action: 'none',
+    reason: facts.releases.every((r) => r.commit === facts.served) ? 'served' : 'pending',
+  }
 }
 
 /** A systemd unit name for the tag's deploy: what a unit name cannot hold becomes `_`. */

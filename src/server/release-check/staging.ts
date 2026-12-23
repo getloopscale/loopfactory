@@ -349,6 +349,8 @@ export class StagingDeployError extends Error {
   }
 }
 
+export class StagingTagError extends StagingDeployError {}
+
 const PRODUCTION_UNITS = /^(aifactory(\.service)?|aifactory-worker@.*|aifactory-feeder.*)$/
 
 /**
@@ -418,6 +420,8 @@ export async function deployStaging(
     try {
       return await run(args[0], args.slice(1), { cwd: dir, env: stagingEnv })
     } catch (error) {
+      if (expected && args[0] === 'git' && (args[1] === 'fetch' || args[1] === 'rev-parse'))
+        throw new StagingTagError(`could not read the staging tag ${tag}`)
       const why = error instanceof Error ? error.message : String(error)
       throw new StagingDeployError(`${failure}: ${why}`)
     }
@@ -433,7 +437,7 @@ export async function deployStaging(
   )
   const commit = (await step(['git', 'rev-parse', 'HEAD'], 'could not read the commit')).trim()
   if (expected && commit !== expected)
-    throw new StagingDeployError('the tag moved before installation')
+    throw new StagingTagError('the tag moved before installation')
   await step(
     ['pnpm', 'install', '--frozen-lockfile'],
     `the install of ${tag} failed; the checkout is at ${commit}`,

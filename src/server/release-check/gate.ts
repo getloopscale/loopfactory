@@ -5,12 +5,22 @@ import { sandboxChoice, sandboxProviderFromEnv } from '../factory/sandbox-provid
 import type { Release } from '../self-deploy/decide'
 import { gateTarget } from './deps'
 import { BROWSER, prepareBrowser, stagingCookie } from './session'
-import { deployStaging, gateCommand, readServed, servedReason, HEALTH_WAIT_MS } from './staging'
+import {
+  StagingTagError,
+  deployStaging,
+  gateCommand,
+  readServed,
+  servedReason,
+  HEALTH_WAIT_MS,
+} from './staging'
 
 export const GATE_MS = 15 * 60_000
 type Progress = (reason: string) => Promise<void>
 export type Gate = {
-  (release: Release, progress: Progress): Promise<{ ok: boolean; reason: string }>
+  (
+    release: Release,
+    progress: Progress,
+  ): Promise<{ ok: boolean; reason: string; blocked?: boolean }>
   browserReady?: () => Promise<boolean>
 }
 
@@ -142,7 +152,9 @@ export async function runGate(deps: Checks, progress: Progress, limit = GATE_MS)
       }),
     ])
     return { ok: true, reason: 'staging migrations, health, sign-in, board, queue and task passed' }
-  } catch {
+  } catch (error) {
+    if (!signal.aborted && error instanceof StagingTagError)
+      return { ok: false, blocked: true, reason: error.message }
     return {
       ok: false,
       reason: `staging gate ${signal.aborted ? 'timed out' : 'failed'} at ${step}`,
