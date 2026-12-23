@@ -75,7 +75,7 @@ export const JOURNEYS: readonly Journey[] = [
     key: 'release',
     title: 'Release what was delivered',
     steps: [
-      'Open a delivered task whose repository has work waiting for a release.',
+      'In Engineering, select All and look in Awaiting release for a delivered task from a test repository. Open it if you find one. When there is none, use New job to request a small, clear change in an enabled test repository, preferably one with manual releases. Select Start now, create the job and follow the task until it is integrated and appears in Awaiting release, then open it.',
       'Ask for a release from the panel.',
       'Follow it until the task is released.',
     ],
