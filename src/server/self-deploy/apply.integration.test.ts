@@ -12,6 +12,7 @@ import { storageFromUrl } from '../db/config'
 import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } from '../db/schema'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
+import { GATE_MS } from '../release-check/gate'
 import { nextGate } from './decide'
 import { createGithubApi } from '../github/pulls'
 import { selfDeployPass, type PassDeps } from './apply'
@@ -426,6 +427,20 @@ describe('selfDeployPass (#1188)', () => {
     await pass('auto', d)
     expect(await rows()).toMatchObject([{ outcome: 'gate_failed', reason: 'login failed' }])
     expect(d.launch).not.toHaveBeenCalled()
+  })
+  it('rejects a late gate success even before the next pass can expire it', async () => {
+    const d = deps()
+    let time = NOW
+    d.now = () => time
+    d.gate = async () => {
+      time = new Date(+NOW + GATE_MS)
+      return { ok: true, reason: 'passed' }
+    }
+    await pass('auto', d)
+    expect(d.launch).not.toHaveBeenCalled()
+    expect(await rows()).toMatchObject([
+      { outcome: 'gate_failed', reason: 'staging gate timed out', endedAt: time },
+    ])
   })
   it('expires an interrupted gate without authorizing deployment', async () => {
     await getDb()

@@ -137,6 +137,7 @@ async function check(
     commitTarget: release.commit,
     mode: env.mode,
   }
+  const startedAt = now()
   const id = await claim(db, facts.lastId, async (tx) => {
     const [row] = await tx
       .insert(selfDeployAttempt)
@@ -145,7 +146,7 @@ async function check(
         publicationBaseline: facts.publicationBaseline,
         outcome: 'gating',
         reason: 'checking staging',
-        createdAt: now(),
+        createdAt: startedAt,
       })
       .returning({ id: selfDeployAttempt.id })
     return row.id
@@ -156,12 +157,15 @@ async function check(
       .insert(selfDeployAttempt)
       .values({ ...base, outcome: 'gate_step', reason, endedAt: now() })
   }).catch(() => ({ ok: false, reason: 'the staging gate could not run' }))
+  // A delayed timer must not authorize a late success before the next cron expires it.
+  const endedAt = now()
+  const expired = endedAt.getTime() - startedAt.getTime() >= GATE_MS
   const [ended] = await db
     .update(selfDeployAttempt)
     .set({
-      outcome: result.ok ? 'gate_passed' : 'gate_failed',
-      reason: result.reason,
-      endedAt: now(),
+      outcome: result.ok && !expired ? 'gate_passed' : 'gate_failed',
+      reason: expired && result.ok ? 'staging gate timed out' : result.reason,
+      endedAt,
     })
     .where(and(eq(selfDeployAttempt.id, id), eq(selfDeployAttempt.outcome, 'gating')))
     .returning({ id: selfDeployAttempt.id })
