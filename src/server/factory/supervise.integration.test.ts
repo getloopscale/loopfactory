@@ -31,6 +31,7 @@ import {
   type ProcessIdentity,
 } from './sandbox-lease'
 import { metadataFor } from './sandbox-reaper'
+import { pauseOnRefusal } from './provider-pause-store'
 import { MAX_RUN_MINUTES } from '../../shared/panel'
 
 import { detect, supervise } from './supervise'
@@ -290,7 +291,7 @@ describe('a repository whose queued runs nobody starts', () => {
   it('leaves alone a repository whose runs keep starting', async () => {
     const waiting = await seed('intake', 90)
     await queuedRun(waiting, 90)
-    await seed('sandbox', 20)
+    await seed('sandbox', 10)
 
     expect(await keys()).not.toContain('stalled:queue:paulo/app')
   })
@@ -301,6 +302,80 @@ describe('a repository whose queued runs nobody starts', () => {
       `insert into loopzero_jobs (id, name, input, created_at, available_at) values ('later', 'run-task', $1, $2, $3)`,
       [JSON.stringify({ taskId: waiting }), minutesAgo(90), minutesAgo(-30)],
     )
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+})
+
+describe('due runs no worker takes (#1253)', () => {
+  it('flags them after 15 minutes with no run started anywhere, and resolves it once a run starts', async () => {
+    const waiting = await seed('intake', 15)
+    await queuedRun(waiting, 15)
+
+    const first = await supervise({ db: getDb(), now })
+    expect(first.opened).toContain('stalled:queue:paulo/app')
+    const [open] = await getDb()
+      .select()
+      .from(finding)
+      .where(eq(finding.key, 'stalled:queue:paulo/app'))
+    expect(open.detail).toContain('1 queued run of paulo/app, none started for 15 minutes')
+    expect(open.detail).toContain('check that the workers are running')
+
+    await seed('sandbox', 1)
+    const second = await supervise({ db: getDb(), now })
+    expect(second.resolved).toContain('stalled:queue:paulo/app')
+  })
+
+  it('flags them when the last run anywhere started 20 minutes ago (#1253)', async () => {
+    const waiting = await seed('intake', 90)
+    await queuedRun(waiting, 90)
+    await seed('sandbox', 20)
+
+    const { found } = await detect({ db: getDb(), now })
+
+    expect(found.find((f) => f.key === 'stalled:queue:paulo/app')?.detail).toContain(
+      'no run started in any repository for 20 minutes: check that the workers are running',
+    )
+  })
+
+  it('flags them once the pause of the sandbox provider has ended, though it is still stored', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20)
+    await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(30))
+
+    const { found } = await detect({ db: getDb(), now })
+
+    const stalled = found.find((f) => f.key === 'stalled:queue:paulo/app')
+    expect(stalled?.detail).toContain('check that the workers are running')
+    expect(stalled?.detail).not.toContain('sandbox provider refused')
+  })
+
+  it('leaves them alone while the pause of the sandbox provider holds', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20)
+    await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(5))
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('waits the idle limit before flagging them', async () => {
+    const waiting = await seed('intake', 14)
+    await queuedRun(waiting, 14)
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('leaves them alone while runs keep starting', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20)
+    await seed('sandbox', 10)
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('leaves held runs to the hour limit', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20, true)
 
     expect(await keys()).not.toContain('stalled:queue:paulo/app')
   })
