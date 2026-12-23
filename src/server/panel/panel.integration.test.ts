@@ -863,6 +863,30 @@ describe('actions', () => {
     snapshotsDeleted.length = 0
   })
 
+  it('exposes a newly handed-over task in an empty inbox and approves its pushed commit', async () => {
+    const db = getDb()
+    expect(await inbox(db)).toEqual([])
+
+    const reason = 'The owner needs to choose the welcome message.'
+    const headSha = 'abc'
+    const id = await seed(
+      'handoff',
+      { headSha, pullRequestUrl: 'https://github.com/paulo/app/pull/1' },
+      [{ stage: 'handoff', detail: { reason } }],
+    )
+
+    const items = await inbox(db)
+    expect(items).toMatchObject([
+      { kind: 'handoff', summary: reason, task: { id, headSha, approved: false } },
+    ])
+    const selected = items[0].task.id
+    expect(await approve(deps(), selected)).toMatchObject({ sha: headSha })
+    expect(await taskDetail(db, selected)).toMatchObject({
+      task: { approved: true },
+      decisions: [{ kind: 'approve', sha: headSha }],
+    })
+  })
+
   it('approves the commit the pull request is at, and only a task that has one', async () => {
     const id = await seed('done', { headSha: 'abc' })
     expect(await approve(deps(), id)).toMatchObject({ sha: 'abc' })
