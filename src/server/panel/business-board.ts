@@ -479,10 +479,9 @@ export async function businessBoard(
           ? undefined
           : childCards.get(keyOf(r.repository, item.issueNumber)),
     }))
-    // A saved draft is visible even after the selected work shipped. Only issued steps
-    // contribute to progress. A newly selected draft still needs confirmation.
+    // Count selected drafts before redaction. Unselected drafts can stay saved after shipment.
     const issued = steps.filter((s) => s.issueNumber !== null)
-    const pending = steps.some((s) => s.issueNumber === null && s.selected)
+    const pending = steps.filter((s) => s.issueNumber === null && s.selected).length
     const column = planColumn(
       p.status === 'created' && pending ? 'ready' : p.status,
       issued.map((s) => s.card?.column ?? 'queued'),
@@ -522,7 +521,7 @@ export async function businessBoard(
         goal: privateDraft ? r.title : p.goal,
         status: p.status,
         summary: privateDraft ? '' : p.summary,
-        ...(privateDraft ? { canConfirm: false } : {}),
+        ...(privateDraft ? { canConfirm: false, hiddenPending: pending } : {}),
         ...(p.error ? { error: p.error } : {}),
         steps: privateDraft ? issued.map((step) => ({ ...step, body: '' })) : steps,
         live: live.length,

@@ -74,7 +74,7 @@ export default function Page() {
   if (focus > 0 && board.data && !focused) return <Navigate replace to="/requests" />
   if (focused && view)
     return (
-      <div className="mx-auto w-full max-w-3xl overflow-y-auto">
+      <div className="mx-auto h-full min-h-0 w-full max-w-3xl overflow-y-auto">
         <Link className="underline" to="/requests">
           ← {t.requests.title}
         </Link>

@@ -704,6 +704,22 @@ describe('reviewing plans on Requests', () => {
     expect(screen.getByText('← Requests').getAttribute('href')).toBe('/requests')
     expect(calls.map((c) => c.url)).toEqual(['/api/requests?older=1'])
   })
+  it('keeps the last step and confirmation inside the bounded focused view', async () => {
+    open({ steps: Array.from({ length: 5 }, (_, i) => ({ ...step, id: i + 1 })) })
+    const back = await screen.findByText('← Requests')
+    const scroll = back.closest('.overflow-y-auto')
+    expect(scroll?.classList.contains('h-full')).toBe(true)
+    expect(scroll?.contains(screen.getByLabelText(en.plans.descriptionOf(5)))).toBe(true)
+    const confirm = screen.getByRole('button', { name: en.requests.confirmSteps })
+    expect(scroll?.contains(confirm)).toBe(true)
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+        kind: 'confirm',
+        items: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }],
+      }),
+    )
+  })
   it('does not offer a PM confirmation of a private owner draft', async () => {
     open({ canConfirm: false, steps: [], summary: '' }, 'pm')
     expect(await screen.findByText('Reporting')).toBeDefined()
@@ -779,6 +795,14 @@ describe('reviewing plans on Requests', () => {
     started: true,
     url: 'https://github.com/paulo/app/issues/55',
   }
+  it.each(['pm', 'viewer'])('shows incomplete private filing to a %s', async (role) => {
+    open({ canConfirm: false, hiddenPending: 2, steps: [issued], live: 1, summary: '' }, role)
+    expect(await screen.findByText('1 of 3 live')).toBeDefined()
+    expect(screen.getByText(en.requests.ownerConfirmation(1, 3))).toBeDefined()
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
   it('shows one request with five issues in plan order and three live', async () => {
     const numbers = [57, 55, 59, 58, 56]
     open({

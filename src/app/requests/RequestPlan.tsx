@@ -28,7 +28,8 @@ export function RequestPlan({
   const [draft, setDraft] = useState<Proposal['steps']>()
   const pending = plan.steps.filter((s) => s.issueNumber === null)
   // A partial GitHub failure leaves selected steps waiting for an issue.
-  const total = plan.steps.filter((s) => s.issueNumber !== null || s.selected).length
+  const filed = plan.steps.length - pending.length
+  const total = filed + (plan.hiddenPending ?? pending.filter((s) => s.selected).length)
   const edits = (draft ?? pending).filter((s) => pending.some((p) => p.id === s.id))
   const change = (id: number, patch: Partial<Proposal['steps'][number]>) =>
     setDraft(edits.map((s) => (s.id === id ? { ...s, ...patch } : s)))
@@ -66,8 +67,9 @@ export function RequestPlan({
   return (
     <div className="space-y-3">
       {plan.summary && <p>{plan.summary}</p>}
-      {pending.length < plan.steps.length && (
-        <p className="font-medium">{t.requests.progress(plan.live, total)}</p>
+      {filed > 0 && <p className="font-medium">{t.requests.progress(plan.live, total)}</p>}
+      {plan.canConfirm === false && (plan.status === 'ready' || filed < total) && (
+        <p>{t.requests.ownerConfirmation(filed, total)}</p>
       )}
       <ol className="space-y-3">
         {plan.steps

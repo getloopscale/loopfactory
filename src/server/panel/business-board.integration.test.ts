@@ -1594,6 +1594,34 @@ describe('planned requests', () => {
     expect((await getPlan(getDb(), 1))?.items[0].title).toBe('Private title')
   })
 
+  it('counts selected private steps awaiting filing without exposing drafts', async () => {
+    const pool = getPool()
+    await pool.query(`insert into plan(repository, goal, status)
+      values ('Paulo/App', 'Owner goal', 'created');
+      insert into plan_item(plan_id,position,title,body,selected,issue_number) values
+        (1,0,'Filed','Private body',true,100),
+        (1,1,'Private pending','Private body',true,null),
+        (1,2,'Private later','Private body',false,null)`)
+    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
+    for (const reader of [PM, VIEWER]) {
+      const cards = await cardsOf(reader)
+      expect(cards).toMatchObject([
+        {
+          column: 'needs_answer',
+          plan: {
+            live: 1,
+            canConfirm: false,
+            hiddenPending: 1,
+            steps: [{ issueNumber: 100, body: '' }],
+          },
+        },
+      ])
+      expect(JSON.stringify(cards)).not.toContain('Private')
+    }
+  })
+
   async function draft(large = true, cost: number | null = 0.5) {
     const { deps, world } = github()
     const input = { ...request(), large }
