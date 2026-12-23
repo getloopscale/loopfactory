@@ -375,12 +375,16 @@ function ReleaseIssue({
 }) {
   const { t } = useCopy()
   // A release can have several delivery rows. Show its evidence only under the first tag.
+  // The earlier event waiting for the tag workflow has the same commit and tag.
   const outcome = timeline.find(
     ({ stage, detail }) =>
       stage === 'released' &&
       detail?.mergeSha === delivery.sha &&
       typeof detail.tag === 'string' &&
-      detail.tag.split(', ')[0] === delivery.tag,
+      detail.tag.split(', ')[0] === delivery.tag &&
+      (detail.issueClosed === true ||
+        typeof detail.issueComment === 'string' ||
+        typeof detail.issueError === 'string'),
   )?.detail
   if (!outcome) return null
   return (

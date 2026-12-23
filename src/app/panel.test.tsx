@@ -855,7 +855,13 @@ describe('releasing from the panel', () => {
             at,
             detail: { tag, mergeSha: 'older', issueComment: 'Older release' },
           },
-          { id: 3, stage: 'released', at, detail: { tag, mergeSha: sha, ...outcome } },
+          {
+            id: 3,
+            stage: 'released',
+            at,
+            detail: { tag, mergeSha: sha, publishing: 'tag' },
+          },
+          { id: 4, stage: 'released', at, detail: { tag, mergeSha: sha, ...outcome } },
         ],
       }),
     })
@@ -863,7 +869,7 @@ describe('releasing from the panel', () => {
     return within(await screen.findByRole('region', { name: 'Deliveries' }))
   }
 
-  it('shows the closed issue and its version comment in release activity', async () => {
+  it('shows the closed issue and version comment after the tag workflow finishes', async () => {
     const activity = await releaseActivity({ issueClosed: true, issueComment: posted })
     expect(activity.getByText('Issue closed at release')).toBeDefined()
     expect(activity.getByText('Comment posted on the issue')).toBeDefined()
@@ -883,14 +889,14 @@ describe('releasing from the panel', () => {
     expect(activity.queryByText('Issue closed at release')).toBeNull()
   })
 
-  it('shows a posted comment even when closing the issue failed', async () => {
+  it('shows the posted comment and closure failure after the tag workflow finishes', async () => {
     const activity = await releaseActivity({ issueError: '#7: refused', issueComment: posted })
     expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
     expect(activity.getByText(posted)).toBeDefined()
     expect(activity.queryByText('Issue closed at release')).toBeNull()
   })
 
-  it('shows a failed comment without claiming either action succeeded', async () => {
+  it('shows a comment failure after the tag workflow without claiming success', async () => {
     const activity = await releaseActivity({ issueError: '#7: refused' })
     expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
     expect(activity.queryByText('Comment posted on the issue')).toBeNull()
