@@ -392,29 +392,49 @@ describe('pushPass for the people on the board (#1196)', () => {
     expect(of(2).map((m) => m.body)).toEqual(['Request 11'])
   })
 
-  it('stops sending to a browser once another sign-in asks for its endpoint, owner or person', async () => {
+  /** What the browser holding endpoint `n` presents: its keys, as `device` subscribed it. */
+  const held = (n: number, keys = { p256dh: 'a', auth: 'b' }) => ({ endpoint: endpoint(n), keys })
+
+  it('stops sending to a browser once another sign-in presents its endpoint and keys, owner or person', async () => {
     const alice = await person('alice', 'requester')
     const bob = await person('bob', 'requester')
     await device(1, alice)
     await device(2, null)
     await request(alice, 10, waiting)
     // Alice's browser is Bob's now: his first page asks whether its subscription is his.
-    expect(await verifyDevice(getDb(), endpoint(1), bob)).toBe(false)
+    expect(await verifyDevice(getDb(), held(1), bob)).toBe(false)
     // The owner's browser is Alice's now.
-    expect(await verifyDevice(getDb(), endpoint(2), alice)).toBe(false)
+    expect(await verifyDevice(getDb(), held(2), alice)).toBe(false)
     expect(await getDb().select().from(pushSubscription)).toEqual([])
     const { sender } = recorder()
     expect(await pass(sender)).toMatchObject({ sent: 0 })
     expect(sender).not.toHaveBeenCalled()
   })
 
+  it("changes nothing of another's device for an endpoint presented without its keys", async () => {
+    const alice = await person('alice', 'requester')
+    const bob = await person('bob', 'requester')
+    await device(1, alice)
+    await device(2, null)
+    await request(alice, 10, waiting)
+    const guessed = { p256dh: 'a', auth: 'guess' }
+    expect(await verifyDevice(getDb(), held(1, guessed), bob)).toBe(false)
+    expect(await verifyDevice(getDb(), held(2, { p256dh: 'x', auth: 'b' }), alice)).toBe(false)
+    expect(await getDb().select().from(pushSubscription)).toHaveLength(2)
+    // The owner's device still hears the inbox, and Alice's her request.
+    const { sender, of } = recorder()
+    await pass(sender)
+    expect(of(1).map((m) => m.body)).toEqual(['Request 10'])
+    expect(of(2).map((m) => m.title)).toEqual(['A task asks a question'])
+  })
+
   it('keeps a device its own holder asks about, and one nobody holds stays unknown', async () => {
     const alice = await person('alice', 'requester')
     await device(1, alice)
     await device(2, null)
-    expect(await verifyDevice(getDb(), endpoint(1), alice)).toBe(true)
-    expect(await verifyDevice(getDb(), endpoint(2), null)).toBe(true)
-    expect(await verifyDevice(getDb(), endpoint(3), alice)).toBe(false)
+    expect(await verifyDevice(getDb(), held(1), alice)).toBe(true)
+    expect(await verifyDevice(getDb(), held(2), null)).toBe(true)
+    expect(await verifyDevice(getDb(), held(3), alice)).toBe(false)
     expect(await getDb().select().from(pushSubscription)).toHaveLength(2)
   })
 

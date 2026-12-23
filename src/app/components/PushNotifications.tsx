@@ -38,12 +38,13 @@ const READS = 3
 /**
  * This browser's subscription as the server holds it for the signed-in one: `endpoint` is set only for one the server
  * said is theirs (`owned`), and is null otherwise. One browser has one subscription, held by the sign-in that made it
- * (#1196): having one is not having it for oneself. One that is not theirs, or that could not be verified (the server
- * did not answer), is dropped now, with its keys, so the browser shows nothing more of whoever signed in before,
- * whether or not this one turns notifications on; the server stops sending to one another sign-in holds when it is
- * asked (`verifyDevice`). An answer is only ever applied to the subscription it was about: when the browser's
- * subscription changed while the server was asked, the new one is asked about in turn. It throws when it could not
- * settle: the subscription kept changing, or the browser would not drop it.
+ * (#1196): having one is not having it for oneself. The browser presents its endpoint and keys, so the server stops
+ * sending to one another sign-in holds (`verifyDevice`); one the server answered is not theirs is dropped too, with
+ * its keys, so the browser shows nothing more of whoever signed in before, whether or not this one turns
+ * notifications on. A question the server did not answer (a failure, a refusal) proves nothing: the subscription is
+ * kept and the read throws, so the caller tries again. An answer is only ever applied to the subscription it was
+ * about: when the browser's subscription changed while the server was asked, the new one is asked about in turn. It
+ * also throws when the subscription kept changing, or the browser would not drop it.
  */
 async function readThisBrowser(
   statusPath: string,
@@ -51,31 +52,27 @@ async function readThisBrowser(
 ): Promise<{ endpoint: string | null; owned: boolean }> {
   const sub = await (await registration()).pushManager.getSubscription()
   if (!sub) return { endpoint: null, owned: false }
-  let subscribed = false
-  try {
-    subscribed = (await post<{ subscribed: boolean }>(statusPath, { endpoint: sub.endpoint }))
-      .subscribed
-  } catch {
-    // Not verified: dropped like one that is not theirs.
-  }
+  const { subscribed } = await post<{ subscribed: boolean }>(statusPath, sub.toJSON())
   if ((await browserEndpoint()) !== sub.endpoint) {
     if (tries > 1) return readThisBrowser(statusPath, tries - 1)
     throw new Error(CHANGING)
   }
-  if (subscribed) return { endpoint: sub.endpoint, owned: true }
+  if (subscribed === true) return { endpoint: sub.endpoint, owned: true }
+  if (subscribed !== false) throw new Error(UNANSWERED)
   // The object read before the call, still the browser's: unsubscribing it never touches one made after it.
   if (!(await sub.unsubscribe().catch(() => false))) throw new Error(NOT_DROPPED)
   return { endpoint: null, owned: false }
 }
 
+const UNANSWERED = "the server did not say whose this browser's subscription is"
 const CHANGING = "this browser's subscription kept changing while it was checked"
 const NOT_DROPPED = "this browser would not drop a subscription that is not this sign-in's"
 
 /**
  * Keeps this browser's subscription only when the server holds it as the signed-in one's device (`statusPath`, the
  * owner's or a person's status), trying again every `RETRY_MS` until it settled or `signal` aborts. The layout calls it
- * on every signed-in page, so a change of who is signed in stops the previous one's pushes, a server that did not
- * answer included (#1196). A browser with no Web Push has nothing to keep.
+ * on every signed-in page, so a change of who is signed in stops the previous one's pushes once the server answers,
+ * and a failure in between drops nothing (#1196). A browser with no Web Push has nothing to keep.
  */
 export async function keepOnlyOwnSubscription(
   statusPath: string,

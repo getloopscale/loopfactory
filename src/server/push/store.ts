@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto'
+
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 
 import type { PushDevice, PushSubscribeBody } from '../../shared/push'
@@ -98,22 +100,32 @@ export async function isSubscribed(
   return rows.length > 0
 }
 
+/** Whether two secrets are the same, in a time that does not tell how much of them matched. */
+function sameSecret(a: string, b: string): boolean {
+  const x = Buffer.from(a)
+  const y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
 /**
- * Whether this browser's endpoint is `owner`'s device, asked by the browser signed in as `owner`. One another sign-in
- * holds is removed (#1196): the browser that presents it is no longer signed in as its holder, so nothing more of that
- * holder's is sent there, whether or not the browser manages to drop it. The row is held while it is read and removed,
- * so a delivery under way ends first, and the pass sends nothing more to it.
+ * Whether this browser's subscription (`device`, its endpoint and keys) is `owner`'s device, asked by the browser
+ * signed in as `owner`. One another sign-in holds is removed (#1196) only when the caller presents its keys as well:
+ * only the browser that holds the subscription has them besides the server, so that browser is signed in as someone
+ * else now, and nothing more of its holder's is sent there, whether or not it manages to drop it. An endpoint alone
+ * proves nothing and changes nothing. The row is held while it is read and removed, so a delivery under way ends
+ * first, and the pass sends nothing more to it.
  */
 export async function verifyDevice(
   db: Database,
-  endpoint: string,
+  device: PushSubscribeBody,
   owner: DeviceOwner,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
-    const row = await lockEndpoint(tx, endpoint)
+    const row = await lockEndpoint(tx, device.endpoint)
     if (!row) return false
     if (row.personId === owner) return true
-    await removeSubscriptionById(tx, row.id)
+    if (sameSecret(row.p256dh, device.keys.p256dh) && sameSecret(row.auth, device.keys.auth))
+      await removeSubscriptionById(tx, row.id)
     return false
   })
 }

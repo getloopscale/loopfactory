@@ -71,6 +71,18 @@ describe('the push routes', () => {
   })
 })
 
+describe('the status routes (#1196)', () => {
+  it.each([
+    ['owner', ownerStatus],
+    ['board', boardStatus],
+  ])('%s asks for the keys with the endpoint: an endpoint alone proves nothing', (_name, route) => {
+    const schema = route.body as { safeParse: (v: unknown) => { success: boolean } }
+    const endpoint = 'https://fcm.googleapis.com/x'
+    expect(schema.safeParse({ endpoint }).success).toBe(false)
+    expect(schema.safeParse({ endpoint, keys: { p256dh: 'a', auth: 'b' } }).success).toBe(true)
+  })
+})
+
 describe('the business board push routes (#1196)', () => {
   const ALICE = { id: 'person:1', role: 'requester' }
   const PM = { id: 'person:7', role: 'pm' }

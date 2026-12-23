@@ -285,6 +285,7 @@ describe('the layout', () => {
   it("drops the browser's push subscription of whoever signed in before, with nothing clicked (#1196)", async () => {
     const before = {
       endpoint: 'https://push.example/before',
+      toJSON: () => ({ endpoint: 'https://push.example/before', keys: { p256dh: 'p', auth: 'a' } }),
       unsubscribe: vi.fn(async () => true),
     }
     vi.stubGlobal('Notification', { permission: 'granted' })

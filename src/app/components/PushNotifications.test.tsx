@@ -533,8 +533,8 @@ describe('BoardNotifications (#1196)', () => {
     const on = await screen.findByRole('button', { name: en.requests.push.turnOn })
     // The new one was asked about in turn, and dropped for not being this sign-in's, on its own answer.
     expect(posted.filter((p) => p.path.endsWith('/status')).map((p) => p.body)).toEqual([
-      { endpoint: subscription.endpoint },
-      { endpoint: other.endpoint },
+      subscription.toJSON(),
+      other.toJSON(),
     ])
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
     expect(other.unsubscribe).toHaveBeenCalledTimes(1)
@@ -569,7 +569,11 @@ describe('BoardNotifications (#1196)', () => {
 })
 
 describe('keepOnlyOwnSubscription (#1196)', () => {
-  const sub = (endpoint: string) => ({ endpoint, unsubscribe: vi.fn(async () => true) })
+  const sub = (endpoint: string) => ({
+    endpoint,
+    toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }),
+    unsubscribe: vi.fn(async () => true),
+  })
   let current: ReturnType<typeof sub> | null
   let held: string[]
   let asked: { path: string; endpoint: string }[]
@@ -632,15 +636,45 @@ describe('keepOnlyOwnSubscription (#1196)', () => {
     expect(asked).toEqual([])
   })
 
-  it('drops a subscription the server could not verify', async () => {
-    const before = sub('https://push.example/before')
-    current = before
+  it('presents the keys with the endpoint, so the server can tell the browser holds the subscription', async () => {
+    current = sub('https://push.example/before')
+    const bodies: unknown[] = []
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('{}', { status: 500 })),
+      vi.fn(async (_path: string, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        return answer({ subscribed: false })
+      }),
     )
     await keep('/api/requests/push/status')
-    expect(before.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(bodies).toEqual([
+      { endpoint: 'https://push.example/before', keys: { p256dh: 'p', auth: 'a' } },
+    ])
+  })
+
+  it.each([
+    ['a failure', 500],
+    ['a refusal of a route of another role', 403],
+  ])('keeps the subscription through %s, and asks again until answered', async (_name, status) => {
+    vi.useFakeTimers()
+    const own = sub('https://push.example/own')
+    current = own
+    held = [own.endpoint]
+    let refusals = 2
+    const reply = vi.fn(async (_path: string, init?: RequestInit) => {
+      const { endpoint } = JSON.parse(String(init?.body)) as { endpoint: string }
+      if (refusals-- > 0) return new Response('{}', { status })
+      return answer({ subscribed: held.includes(endpoint) })
+    })
+    vi.stubGlobal('fetch', reply)
+    const done = keep('/api/panel/push/status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(own.unsubscribe).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 2)
+    await done
+    expect(reply).toHaveBeenCalledTimes(3)
+    expect(own.unsubscribe).not.toHaveBeenCalled()
+    expect(current).toBe(own)
   })
 
   it("tries again until the browser drops a subscription that is not this sign-in's", async () => {
