@@ -201,7 +201,6 @@ const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
   gate_passed: 'success',
   gate_failed: 'destructive',
   drained: 'info',
-  current: 'success',
   blocked: 'neutral',
   waiting: 'info',
   trial: 'info',
@@ -220,7 +219,9 @@ function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
   return (
     <Row
       lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
-      title={`${attempt.tag} · ${s.outcome[attempt.outcome]}`}
+      title={
+        attempt.tag ? `${attempt.tag} · ${s.outcome[attempt.outcome]}` : s.outcome[attempt.outcome]
+      }
       meta={
         <>
           {s.commits(

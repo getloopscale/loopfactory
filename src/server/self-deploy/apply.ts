@@ -143,7 +143,6 @@ async function check(
       .insert(selfDeployAttempt)
       .values({
         ...base,
-        publicationBaseline: facts.publicationBaseline,
         outcome: 'gating',
         reason: 'checking staging',
         createdAt: startedAt,
@@ -172,7 +171,11 @@ async function check(
   return !!ended
 }
 
-/** Run at most one gate. Re-read releases and ancestry after it, before claiming production. */
+/**
+ * Runs at most one gate, oldest first in the window, then reads everything again and deploys the newest release
+ * whose gate passed on its current commit and that holds the served commit. A read that fails records why and does
+ * nothing else.
+ */
 export async function selfDeployPass(
   db: Database,
   source: DeploySource,
@@ -189,9 +192,9 @@ export async function selfDeployPass(
   )
   if (env.mode === 'off') return { action: 'none', reason: 'off' }
   let facts = await deployFacts(db, source, repository, env)
-  const gate = nextGate(facts)
   let decision = decideDeploy(facts)
-  if (gate && decision.action !== 'deploy') {
+  const gate = decision.action === 'deploy' ? undefined : nextGate(facts)
+  if (gate) {
     if (
       !deps.gate ||
       (deps.gate.browserReady && !(await deps.gate.browserReady().catch(() => false)))
@@ -211,39 +214,8 @@ export async function selfDeployPass(
       decision = decideDeploy(facts)
     }
   }
+  if (decision.action === 'none') return decision
   const mode = env.mode
-  if (decision.action !== 'deploy' && facts.unresolved && !nextGate(facts)) {
-    const { tag } = facts.unresolved
-    decision = {
-      action: 'blocked',
-      tag,
-      commit: '',
-      reason: `could not resolve the commit of ${tag}. The next pass will retry.`,
-    }
-  }
-  if (decision.action === 'none') {
-    if (facts.current && !facts.publicationBaseline) {
-      const { tag, commit, publishedAt } = facts.current
-      await claim(db, facts.lastId, async (tx) => {
-        const [row] = await tx
-          .insert(selfDeployAttempt)
-          .values({
-            tag,
-            mode,
-            commitBefore: commit,
-            commitTarget: commit,
-            outcome: 'current',
-            reason: 'production already serves this release',
-            publicationBaseline: publishedAt,
-            createdAt: now(),
-            endedAt: now(),
-          })
-          .returning({ id: selfDeployAttempt.id })
-        return row.id
-      })
-    }
-    return decision
-  }
   const { tag, commit, reason } = decision
   const base = { tag, commitBefore: env.served, commitTarget: commit, reason, createdAt: now() }
   if (decision.action !== 'deploy') {
@@ -253,13 +225,7 @@ export async function selfDeployPass(
       await claim(db, facts.lastId, async (tx) => {
         const [row] = await tx
           .insert(selfDeployAttempt)
-          .values({
-            ...base,
-            mode,
-            outcome,
-            publicationBaseline: facts.publicationBaseline,
-            endedAt: now(),
-          })
+          .values({ ...base, mode, outcome, endedAt: now() })
           .returning({ id: selfDeployAttempt.id })
         return row.id
       })

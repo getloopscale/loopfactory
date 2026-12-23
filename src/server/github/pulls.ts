@@ -4,9 +4,6 @@ import { gated } from './rate-limit'
 import { retryRead } from './retry-read'
 import { trackerFor } from '../work-source/tracker'
 
-/** A ref the commit endpoint explicitly reports missing, distinct from a failed read. */
-export class MissingCommit extends Error {}
-
 export type CheckRun = {
   name: string
   headSha: string
@@ -318,8 +315,6 @@ export type GithubApi = {
    * a repository that publishes with changesets that is a package's tag (`@getloopscale/ui@1.13.0`).
    */
   versionTags(repo: string, token: string): Promise<string[]>
-  /** Current tag names and peeled commits for a single deployment pass. */
-  tagCommits(repo: string, token: string): Promise<Map<string, string>>
   /**
    * The files `head` changes since its merge base with `base`, each with its status. A change too large for
    * GitHub to list whole is an error, never a partial list.
@@ -791,20 +786,6 @@ export function createGithubApi(
       return { id: made.id, tag: made.tag_name, url: made.html_url }
     },
 
-    async tagCommits(repo, token) {
-      const tags = await listPages<unknown>(repo, token, '/tags', `listing the tags of ${repo}`)
-      const entry = z.object({
-        name: z.string().min(1),
-        commit: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }),
-      })
-      const commits = new Map<string, string>()
-      for (const { name, commit } of entry.array().parse(tags)) {
-        if (commits.has(name)) throw new Error('The tag listing changed during pagination')
-        commits.set(name, commit.sha)
-      }
-      return commits
-    },
-
     async versionTags(repo, token) {
       // Whether this endpoint pages is not documented; reading by ref copes with either answer.
       const refs = await listPages<{ ref: string }>(
@@ -1231,19 +1212,14 @@ export function createGithubApi(
 
     async commitOf(repo, token, ref) {
       // The commit endpoint peels an annotated tag to its commit, where `git/ref` would answer the tag object.
-      const response = await call(repo, token, `/commits/${encodeURIComponent(ref)}`)
-      const action = `reading the commit of ${ref} on ${repo}`
-      if (response.status === 404 || response.status === 422) {
-        const detail = await response.text()
-        const reason = `GitHub answered ${response.status} ${action}: ${detail.slice(0, 300)}`
-        if (response.status === 404) throw new MissingCommit(reason)
-        const body = JSON.parse(detail) as { message?: unknown } | null
-        if (body?.message === `No commit found for SHA: ${ref}`) throw new MissingCommit(reason)
-        throw new Error(reason)
-      }
-      const commit = (await (await ensure(response, action, [200])).json()) as { sha?: string }
-      if (typeof commit.sha !== 'string' || !commit.sha.trim())
-        throw new Error(`GitHub named no commit for ${ref} on ${repo}`)
+      const commit = (await (
+        await ensure(
+          await call(repo, token, `/commits/${encodeURIComponent(ref)}`),
+          `reading the commit of ${ref} on ${repo}`,
+          [200],
+        )
+      ).json()) as { sha?: string }
+      if (!commit.sha) throw new Error(`GitHub named no commit for ${ref} on ${repo}`)
       return commit.sha
     },
 

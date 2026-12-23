@@ -1422,8 +1422,8 @@ describe('health', () => {
             id: 3,
             tag: 'v0.32.0',
             mode: 'auto',
-            outcome: 'current',
-            reason: 'production already serves this release',
+            outcome: 'gate_passed',
+            reason: 'the board, a task page and the queue answered',
             commitBefore: 'e'.repeat(40),
             commitTarget: 'e'.repeat(40),
             commitAfter: null,
@@ -1465,7 +1465,7 @@ describe('health', () => {
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
     expect(screen.getByText(d.served('eeeeeeeeeeee'))).toBeDefined()
-    expect(screen.getByText('v0.32.0 · already in production')).toBeDefined()
+    expect(screen.getByText(`v0.32.0 · ${d.outcome.gate_passed}`)).toBeDefined()
     expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()

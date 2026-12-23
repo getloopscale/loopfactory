@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AutoMergeRefused,
-  MissingCommit,
   autoMergeOrMergeable,
   createGithubApi,
   pullRequestMismatch,
@@ -1452,28 +1451,6 @@ describe('lists read past their first page', () => {
     published_at: published,
   })
 
-  it('reads every page of tag commits and refuses malformed tag evidence', async () => {
-    const sha = 'd'.repeat(40)
-    const { fetch, seen } = pages(
-      Array.from({ length: 100 }, (_, i) => ({ name: 'v' + i, commit: { sha } })),
-      [{ name: 'last', commit: { sha } }],
-    )
-    const tags = await createGithubApi(fetch).tagCommits('o/r', 't')
-    expect(tags.size).toBe(101)
-    expect(tags.get('last')).toBe(sha)
-    expect(seen.map((url) => new URL(url).pathname)).toEqual(['/repos/o/r/tags', '/repos/o/r/tags'])
-    const bad = createGithubApi(async () => Response.json([{ name: 'last', commit: { sha: '' } }]))
-    await expect(bad.tagCommits('o/r', 't')).rejects.toThrow()
-  })
-
-  it('never treats a malformed tag page as an empty or complete listing', async () => {
-    const api = createGithubApi(async () => Response.json(''))
-    await expect(api.tagCommits('o/r', 't')).rejects.toThrow()
-    const tag = { name: 'v1', commit: { sha: 'd'.repeat(40) } }
-    const duplicate = createGithubApi(async () => Response.json([tag, tag]))
-    await expect(duplicate.tagCommits('o/r', 't')).rejects.toThrow(/pagination/)
-  })
-
   it('rejects a malformed publication before it can advance discovery', async () => {
     const api = createGithubApi(async () => Response.json([release('v1', 'not-a-date')]))
     await expect(api.releasePage('o/r', 't', 1)).rejects.toThrow()
@@ -2218,37 +2195,6 @@ describe('a call refused for the rate limit', () => {
 })
 
 describe('commitOf', () => {
-  it.each([
-    [404, 'Not Found', true],
-    [422, 'No commit found for SHA: v9', true],
-    [422, 'Validation failed', false],
-    [502, 'Bad Gateway', false],
-  ] as const)('distinguishes missing refs from %i %s', async (status, message, missing) => {
-    const { fetch } = fakeFetch({ 'GET /commits/v9': { status, body: { message } } })
-    const read = createGithubApi(fetch, noWait).commitOf('o/r', 't', 'v9')
-    if (missing) await expect(read).rejects.toBeInstanceOf(MissingCommit)
-    else await expect(read).rejects.not.toBeInstanceOf(MissingCommit)
-  })
-  it('does not treat a nested diagnostic as confirmation that the tag is missing', async () => {
-    const { fetch } = fakeFetch({
-      'GET /commits/v9': {
-        status: 422,
-        body: {
-          message: 'Validation failed',
-          errors: [{ message: 'No commit found for SHA: another' }],
-        },
-      },
-    })
-    await expect(
-      createGithubApi(fetch, noWait).commitOf('o/r', 't', 'v9'),
-    ).rejects.not.toBeInstanceOf(MissingCommit)
-  })
-  it.each([123, '  '])('treats an unusable commit %j as a failed read', async (sha) => {
-    const { fetch } = fakeFetch({ 'GET /commits/v9': { status: 200, body: { sha } } })
-    await expect(createGithubApi(fetch, noWait).commitOf('o/r', 't', 'v9')).rejects.toThrow(
-      'named no commit',
-    )
-  })
   it('answers the commit a tag points at, annotated or not, through the commit endpoint', async () => {
     const { fetch, calls } = fakeFetch({
       'GET /commits/v1.2.0': { status: 200, body: { sha: 'c0ffee' } },

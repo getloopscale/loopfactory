@@ -6210,12 +6210,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "publication_baseline": {
-          "name": "publication_baseline",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "drained_attempt_id": {
           "name": "drained_attempt_id",
           "type": "integer",

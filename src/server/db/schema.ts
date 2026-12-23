@@ -1903,8 +1903,6 @@ export const selfDeployAttempt = pgTable(
     mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
     outcome: text('outcome', { enum: ATTEMPT_OUTCOMES }).notNull(),
     reason: text('reason').notNull(),
-    /** Earliest publication in scope at activation, even if its tag later disappears. */
-    publicationBaseline: timestamp('publication_baseline', { withTimezone: true }),
     /** At most one drain record per deployment, including after a database restore. */
     drainedAttemptId: integer('drained_attempt_id').unique(),
     /** The commit production served when the decision was made, null when it did not say. */

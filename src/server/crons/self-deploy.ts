@@ -10,7 +10,7 @@ import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
 import { stagingGate } from '../release-check/gate'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
-import { launchDeploy, remoteTags, unitActive } from '../self-deploy/deploy'
+import { launchDeploy, unitActive } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
@@ -25,10 +25,9 @@ const decide = githubPass(
       const { github, api } = actionDeps()
       const token = async (repository: string) => (await github.installationToken(repository)).token
       source = {
-        releases: async (repository, page) =>
-          api.releasePage(repository, await token(repository), page),
-        tagSnapshot: () => remoteTags(process.env),
-        githubTags: async (repository) => api.tagCommits(repository, await token(repository)),
+        // The window is the newest releases: their first page holds it.
+        releases: async (repository) =>
+          (await api.releasePage(repository, await token(repository), 1)).releases,
         commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
         contains: async (repository, descendant, ancestor) =>
           api.contains(repository, await token(repository), descendant, ancestor),
@@ -59,7 +58,7 @@ const decide = githubPass(
 )
 
 /**
- * Gate one release at a time and deploy the newest eligible commit. The transient unit survives
+ * Gate one release of the window at a time and deploy the newest eligible commit. The transient unit survives
  * the restart of this process. A later pass settles its result even when new deploys are off.
  */
 export default defineCron('self-deploy', {

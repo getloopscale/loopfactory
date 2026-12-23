@@ -413,9 +413,10 @@ reads that file, not a convention.
   only a failure recorded by the judge a `calibrated` run was for files an issue; any other is proposed as in `trial`.
   Every scorer still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
   queues a new one for every scorer with a labelled set whose last run was for another judge.
-- **Production follows the short staging gate.** The `self-deploy` cron gates releases in publication order on
-  `FACTORY_GATE_*` staging, separately from long rounds. Only a gate on the exact commit authorizes a deploy,
-  and the commit must contain what production serves. The transient unit drains workers for up to two minutes
+- **Production follows the short staging gate.** The `self-deploy` cron gates releases oldest first, one at a time,
+  on `FACTORY_GATE_*` staging, separately from long rounds, and only the newest `SELF_DEPLOY_WINDOW` (10). Every pass
+  decides from what it reads then and keeps no progress; a read that fails records why and does nothing. Only a
+  gate on the commit the tag points at now authorizes a deploy, and the commit must contain what production serves. The transient unit drains workers for up to two minutes
   before changing production. A second delivery (`STOPPED_DELIVERIES`) handles interrupted work without running it
   twice. Health reads the served commit from the build and progress from `self_deploy_attempt`.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
