@@ -134,6 +134,9 @@ journalctl --user -u aifactory-staging.service -n 50
 
 Look for `worker polling` in the latest startup log. A restart waits for active work to finish.
 
+Staging shares the sandbox account with production, so its `.env.local` must set `FACTORY_INSTANCE=staging`. Each
+sandbox records the instance that made it, and the supervisor of one instance never stops the other's.
+
 The service takes one job at a time, so one long run, or one waiting for a free sandbox, leaves every other
 queued task behind it with nothing working. Add staging workers with `ops/systemd/aifactory-staging-worker@.service`,
 filled in like the service and installed as `~/.config/systemd/user/aifactory-staging-worker@.service`. Each
