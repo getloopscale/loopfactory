@@ -110,34 +110,53 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Legacy answers end with an object on its own line. Walk back to its opening
- * line, ignoring delimiters in strings. JSON strings cannot span lines. */
-function legacySecurityDocument(text: string): unknown {
-  const lines = text.split('\n')
-  let start = -1
-  let depth = 0
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim().replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    if (start !== -1) {
-      // Ignore commentary, including labels, placeholders and ranges. Keep
-      // checking for an enclosing object or array even across a broken value.
-      const rest = line.replace(
-        /""|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\s{}[\],:]/g,
+/** Check the enclosing document separately from the final object. A JSON
+ * member has meaning only inside a container. Once a document starts, a bad
+ * value cannot erase its opening delimiter or any earlier finding. */
+function insideDocument(lines: string[], end: number): boolean {
+  const stack: string[] = []
+  for (let i = 0; i < end; i++) {
+    const line = lines[i]
+    if (!stack.length) {
+      if (!line.startsWith('[') && !line.startsWith('{')) continue
+      // Keep a malformed scalar in an array slot when checking nesting.
+      // Only JSON.parse can accept a value in the actual verdict.
+      const nonJson = line.replace(
+        /""|true|false|null|\b\w+(?=\s*,)|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\s{}[\],:]/g,
         '',
       )
-      if (rest && !/^[\s[{]*""\s*:/.test(line)) continue
+      if (nonJson && !/\{\s*""\s*:/.test(line)) continue
     }
-    for (let j = line.length - 1; j >= 0; j--) {
-      if (line[j] === '}' || line[j] === ']') depth++
-      if (line[j] === '{' || line[j] === '[') depth--
-      if (depth < 0) return undefined
-    }
-    if (depth === 0 && start === -1) {
-      if (!line.startsWith('{')) return undefined
-      start = i
+    for (const c of line) {
+      if (c === '{') stack.push('}')
+      if (c === '[') stack.push(']')
+      if (c === '}' || c === ']') {
+        if (stack.pop() !== c) return true
+        if (!stack.length) break
+      }
     }
   }
-  return start === -1 ? undefined : JSON.parse(lines.slice(start).join('\n'))
+  return stack.length > 0
+}
+
+/** Legacy answers end with an object on its own line. Find its opening line
+ * from the end. JSON strings cannot span lines or contribute delimiters. */
+function legacySecurityDocument(text: string): unknown {
+  const lines = text.split('\n')
+  const structure = lines.map((line) => line.trim().replace(/"(?:[^"\\]|\\.)*"/g, '""'))
+  let depth = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = structure[i]
+    for (let j = line.length - 1; j >= 0; j--) {
+      if (line[j] === '}') depth++
+      if (line[j] === '{') depth--
+      if (depth < 0) return undefined
+    }
+    if (depth !== 0) continue
+    if (!line.startsWith('{') || insideDocument(structure, i)) return undefined
+    return JSON.parse(lines.slice(i).join('\n'))
+  }
+  return undefined
 }
 
 /** An explicit verdict fence always takes precedence, even if its contents are invalid. */

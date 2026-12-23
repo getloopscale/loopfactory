@@ -152,6 +152,9 @@ describe('parseSecurityVerdict', () => {
 
   it.each([
     'Checked [0, limit)',
+    '"Range": [0, limit)',
+    '"Offset": [0, 10[',
+    '"Example": {owner} is a placeholder',
     '[0, limit) was checked',
     '[0, limit),',
     '[review] Checked the reader',
@@ -174,6 +177,21 @@ describe('parseSecurityVerdict', () => {
       findings: [sql],
     })
   })
+
+  it.each(['null', 'false, 1', '"a,b", []', '{"earlier":true}', 'broken'])(
+    'rejects a nested notes-only approval after array elements %s and a malformed finding list',
+    (elements) => {
+      for (const separator of ['', '\n']) {
+        const prefix =
+          '[' + elements + ',' + separator + '{"severity":"major","issue":"risk"},broken,'
+        const verdict = parseSecurityVerdict(
+          prefix + '\n' + JSON.stringify({ ...approve, findings: [note] }),
+        )
+        expect(verdict.verdict).toBe('invalid')
+        expect(decideSecurity({ ...base, verdict }).kind).toBe('handoff')
+      }
+    },
+  )
 
   it('reads a final blocker after a complete standalone example', () => {
     const review = JSON.stringify(approve) + '\nReviewed.\n' + JSON.stringify(changes())

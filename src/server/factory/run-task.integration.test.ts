@@ -9020,7 +9020,7 @@ describe('the security review of approved work', () => {
         issue: 'Owner keeps the endpoint open',
       }
       const security = securitySaying(
-        'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n' +
+        'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n"Range": [0, limit)\n' +
           JSON.stringify({ verdict, findings: [note] }),
       )
       const run = deps(sandbox, {
@@ -9058,6 +9058,23 @@ describe('the security review of approved work', () => {
       )
     },
   )
+
+  it('never queues a merge for a notes-only approval nested in a broken security array', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      '[null,{"severity":"major","issue":"risk"},broken,\n' +
+        JSON.stringify({
+          verdict: 'approve',
+          findings: [{ severity: 'minor', issue: 'Known risk' }],
+        }),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
 
   it('hands off a security note alongside a malformed blocker without queuing a merge', async () => {
     const id = await seedTask()
