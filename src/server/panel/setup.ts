@@ -2,6 +2,7 @@ import type { AppEvents, AppHooks, AppRepos } from '../github/app'
 import type { KnowledgeStatus } from '../../shared/knowledge'
 import type { SetupItem, SetupReport } from '../../shared/panel'
 
+import { claudeAvailable } from '../factory/claude-login'
 import { claudeCredentialFromEnv } from '../factory/harness-claude'
 import { codexCredentialFromEnv } from '../factory/harness-codex'
 import { assistModel } from '../factory/models'
@@ -400,6 +401,14 @@ export async function setupReport({
   // One working agent is enough to start: the other is a choice, not a blocker.
   if (!agents.some((a) => a.status === 'ok')) {
     for (const a of agents) a.status = 'missing'
+  }
+  // Only switching accounts needs the host CLI. Sandbox runs install their own copy.
+  const claude = agents.find((agent) => agent.id === 'claude')
+  if (claude && !claudeAvailable(env)) {
+    if (claude.status === 'ok') claude.status = 'warn'
+    claude.detail +=
+      ' The Claude Code CLI needed to change accounts is missing or cannot run. Run pnpm claude:install on the host as the service user.'
+    if (env.FACTORY_CLAUDE_BIN) claude.detail += ' Correct or unset FACTORY_CLAUDE_BIN.'
   }
   items.push(...agents)
   // Asked once: the chat, the guides and, on OpenRouter, the writing assistant hold the same key.
