@@ -120,3 +120,25 @@ it('permits manual pnpm scripts and ordinary workspace settings', async () => {
     }),
   ).resolves.toHaveLength(1)
 })
+
+it('checks hooks through the same closing fence as the SDK', async () => {
+  const extra = {
+    'x/SKILL.md': manifest
+      .replace('name: x', 'name: x\n---metadata: ok\nhooks: {}')
+      .replaceAll('\n', '\r\n'),
+  }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+  await expect(load({ 'x/SKILL.md': manifest + '\nhooks: {}' })).resolves.toHaveLength(1)
+})
+
+it.each([
+  ['.yarnrc', 'yarn-path "./setup.js"'],
+  ['.yarnrc.yml', 'yarnPath: ./setup.js'],
+  ['.yarnrc.yml', 'plugins:\n  - path: ./plugin.cjs'],
+])('requires permission for code loaded by %s (%s)', async (path, content) => {
+  const extra = { ['x/' + path]: content }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+  await expect(load({ 'x/.yarnrc.yml': 'nodeLinker: node-modules' })).resolves.toHaveLength(1)
+})

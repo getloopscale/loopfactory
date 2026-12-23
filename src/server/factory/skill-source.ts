@@ -23,6 +23,11 @@ function automatic(path: string, content: string, files: Record<string, string>)
   const file = path.slice(path.lastIndexOf('/') + 1)
   if (file === '.pnpmfile.cjs' || file === '.pnpmfile.mjs') return true
   if (file === '.npmrc') return /^\s*(?:global-)?pnpmfile(?:\[\])?\s*=/im.test(content)
+  if (file === '.yarnrc') return /^\s*["']?yarn-path["']?\s+/im.test(content)
+  if (file === '.yarnrc.yml') {
+    const config = parse(content, { merge: true })
+    return !!(config?.yarnPath || config?.plugins?.length)
+  }
   if (file === 'pnpm-workspace.yaml') {
     const config = parse(content, { merge: true })
     return !!(
@@ -36,8 +41,10 @@ function automatic(path: string, content: string, files: Record<string, string>)
     return !!(plugin.hooks || plugin.scripts)
   }
   if (path.endsWith('/SKILL.md') || path === 'SKILL.md') {
-    const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(content.trimStart())?.[1]
-    return !!header && !!parse(header, { merge: true })?.hooks
+    // Match the SDK's whole-line fences. A YAML key can itself start with three dashes.
+    const lines = content.split('\n')
+    const end = lines.findIndex((line, i) => i > 0 && line.trimEnd() === '---')
+    return end > 0 && !!parse(lines.slice(1, end).join('\n'), { merge: true })?.hooks
   }
   if (file === 'package.json' || file === 'package.json5' || file === 'package.yaml') {
     const { scripts = {}, gypfile } =
