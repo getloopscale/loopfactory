@@ -106,8 +106,21 @@ issue. Staging needs its own GitHub App installed on the test repositories named
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
 
-A staging is a factory of its own, and its Setup page must be ready before a round means anything. Two items need
-the staging host itself:
+For a single-process staging host, use `ops/systemd/aifactory-staging.service`. It runs the panel, crons and
+job worker together. The production `aifactory.service` leaves jobs to separate workers, so installing it alone
+can leave new tasks queued indefinitely.
+
+1. Set a separate `DATABASE_URL` in the staging checkout's `.env.local`. Remove any `FACTORY_SERVER_ONLY=1`,
+   `FACTORY_WORKER_ONLY=1` or `FACTORY_JOBS=off` overrides there. The file takes precedence over unit defaults.
+2. Replace `@ROOT@` with the absolute staging checkout path and `@NODE_BIN@` with the directory containing
+   Node and pnpm. Install the rendered unit as `~/.config/systemd/user/aifactory-staging.service`. It listens
+   on loopback port 3100 by default. Match the port to the staging proxy.
+3. After building and migrating staging, run `systemctl --user daemon-reload`, then
+   `systemctl --user enable aifactory-staging.service` and `systemctl --user restart aifactory-staging.service`.
+   Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release checks.
+   A release check restarts the installed unit. It does not install or update the template.
+
+Two Setup items also need the staging host itself:
 
 - **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
   GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
@@ -124,6 +137,11 @@ repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, 
 only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
 staging's panel. Setup counts the enabled repositories but does not name them, so check the test repository on the
 Repositories page itself.
+
+To verify job processing with a free sandbox and questions enabled, create work with **Start now** selected.
+Ask for a README welcome line whose exact wording the owner must choose. Within 20 minutes, check that the task
+leaves intake and the wording question appears on the issue and in the inbox. Reply on the issue, then verify
+that the inbox question clears and the pull request uses the supplied wording.
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
@@ -170,7 +188,7 @@ changes until you press "Use this".
 
 ## Running it for real
 
-`ops/systemd/` holds the systemd user units: `aifactory.service`, one `aifactory-worker@<n>` per run at once,
+For production, use these systemd user units from `ops/systemd/`: `aifactory.service`, one `aifactory-worker@<n>` per run at once,
 a Cloudflare Tunnel and a daily backup (`pnpm backup`). Fill in `@ROOT@`, `@HOME@`, `@NODE_BIN@` and
 `@CLOUDFLARED@`, copy them to `~/.config/systemd/user` and enable them. A first install runs `pnpm db:migrate`
 before it starts them, since no process migrates on start (`pnpm db:check`). `pnpm deploy:local` installs,

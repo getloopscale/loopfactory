@@ -1,0 +1,26 @@
+[Unit]
+Description=aifactory staging (panel, crons and job worker)
+After=network-online.target
+
+[Service]
+WorkingDirectory=@ROOT@
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3100
+# One staging process consumes the jobs it queues and polls for answers.
+Environment=FACTORY_SERVER_ONLY=0
+Environment=FACTORY_WORKER_ONLY=0
+Environment=FACTORY_JOBS=on
+# Staging supplies its own DATABASE_URL. Never fall back to the production database.
+EnvironmentFile=@ROOT@/.env.local
+ExecStartPre=@NODE_BIN@/pnpm run --if-present db:check
+ExecStart=@ROOT@/node_modules/.bin/loopzero start
+Restart=always
+RestartSec=5
+# Allow the same drain time as a dedicated worker.
+KillMode=mixed
+TimeoutStopSec=243min
+
+[Install]
+WantedBy=default.target

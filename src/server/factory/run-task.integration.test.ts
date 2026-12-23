@@ -83,7 +83,7 @@ import {
   type ActionDeps,
 } from '../panel/actions'
 import { runDueRetries } from '../panel/retry-waiting'
-import { listTasks } from '../panel/queries'
+import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
 import { pollAnswers } from './waiting'
@@ -5317,7 +5317,9 @@ describe('mergeEgress', () => {
 })
 
 /** A builder that asks a question on its first pass and carries on once it is answered. */
-function askingBuilder(options: { sessionId?: string; askOnResume?: number } = {}) {
+function askingBuilder(
+  options: { sessionId?: string; askOnResume?: number; question?: string } = {},
+) {
   const sessionId = 'sessionId' in options ? options.sessionId : 'sess-ask'
   const seen: string[] = []
   const harness: CodingHarness & { seen: string[] } = {
@@ -5328,7 +5330,7 @@ function askingBuilder(options: { sessionId?: string; askOnResume?: number } = {
       dirty = true
       return {
         ok: true,
-        summary: 'I need to know something.\nQUESTION: Should max count the ellipsis?',
+        summary: `I need to know something.\nQUESTION: ${options.question ?? 'Should max count the ellipsis?'}`,
         costUsd: 0.05,
         sessionId,
       }
@@ -5398,6 +5400,42 @@ const racing = (meanwhile: () => PromiseLike<unknown>) => {
 }
 
 describe('runTask waiting for an answer', () => {
+  it('shows the README wording question in the inbox until the owner answers and work resumes', async () => {
+    queued.length = 0
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const wording = 'Which welcome line should I use in the README?'
+    const builder = askingBuilder({ question: wording })
+    const run = deps(sandbox, {
+      harness: builder,
+      fetchIssue: async () => ({
+        number: 7,
+        title: 'Add a welcome line to the README',
+        body: 'Ask the owner for the exact wording before making the change.',
+        labels: ['factory'],
+      }),
+    })
+
+    expect(await runTask(run, id)).toEqual({ status: 'waiting', question: wording })
+    expect(seen.comments).toHaveLength(1)
+    expect(seen.comments[0]).toContain(wording)
+    expect(await inbox(getDb())).toMatchObject([
+      { kind: 'question', task: { id, stage: 'waiting' }, summary: wording },
+    ])
+
+    const answer = 'Welcome to the factory sandbox!'
+    replies(owner({ body: answer }))
+    const { answered } = await poll(sandbox)
+    expect(answered).toHaveLength(1)
+    expect(queued).toEqual([[id, answered[0]]])
+    expect(await resumeTask(run, id, answered[0])).toMatchObject({ status: 'done' })
+    expect(builder.seen).toHaveLength(1)
+    expect(builder.seen[0]).toContain(answer)
+    expect(
+      (await inbox(getDb())).some((item) => item.kind === 'question' && item.task.id === id),
+    ).toBe(false)
+  })
+
   it('parks the run: snapshots the sandbox, asks on the issue and stores what a resume needs', async () => {
     queued.length = 0
     const id = await seedTask()
