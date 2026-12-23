@@ -64,7 +64,9 @@ export const JOURNEYS: readonly Journey[] = [
     title: 'Approve work that was handed over',
     // Staging may hold no handed-over task, so the journey makes its own when the inbox has none.
     steps: [
-      'Open the inbox and pick a task handed over to the owner that has a pushed commit to approve. When there is none, open an issue on a test repository that asks for a small change the factory hands over instead of merging (its checks pass, but the change needs a person to decide, such as one the review cannot settle on its own), label it `factory`, and follow it until it waits in the inbox as handed over with a pushed commit.',
+      'Open the inbox and look for a task from a test repository handed over to the owner with a pushed commit still awaiting approval. If you find one, select it and skip to step 4. An empty inbox is normal and is not a finding.',
+      'Only if you found no such task, use panel chat to open an issue on an enabled test repository and start the factory on it. Ask for a small change that needs an owner decision, such as a draft welcome message that the owner must sign off on. Ask for the change to be handed over after checks pass and before merging. Confirm the request to open and start the issue.',
+      'For the new issue, follow its task on the board, then return to the inbox and select that task once it is handed over with a pushed commit awaiting approval. If you cannot start the task or it never reaches that state within the wait limit, stop and record a screenshot and the steps showing what prevented preparation.',
       'Read why it was handed over and what it changes, and check that its commit is pushed and its checks pass before approving.',
       'Approve it from the panel.',
     ],

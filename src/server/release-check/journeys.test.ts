@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { journeyPrompt } from '../agents/prompts/release-check'
+
 import { JOURNEYS } from './journeys'
 
 describe('the journeys of a release check round', () => {
@@ -29,15 +31,32 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/runs again with the note/)
   })
 
-  it('approve handed-over work it can make itself when the inbox has none', () => {
+  describe('approving handed-over work', () => {
     const journey = JOURNEYS.find((j) => j.key === 'approve-handed-over-work')!
-    const [pick, read, approve] = journey.steps
-    expect(pick).toMatch(/handed over/)
-    expect(pick).toMatch(/pushed commit/)
-    expect(pick).toMatch(/When there is none/)
-    expect(pick).toMatch(/label it `factory`/)
-    expect(read).toMatch(/checks pass before approving/)
-    expect(approve).toMatch(/Approve/)
-    expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+    const [pick, prepare, follow, read, approve] = journey.steps
+
+    it('uses an existing test task with an unapproved pushed commit', () => {
+      expect(pick).toMatch(/test repository.*handed over.*pushed commit.*awaiting approval/)
+      expect(prepare).toMatch(/^Only if you found no such task/)
+    })
+
+    it('prepares work through panel chat before attempting approval in an empty inbox', () => {
+      expect(pick).toContain('An empty inbox is normal')
+      expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
+      expect(prepare).toContain('owner decision')
+      expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
+      expect(follow).toMatch(/stop.*screenshot.*prevented/)
+      const prompt = journeyPrompt(
+        { url: 'https://staging.example', repositories: ['owner/test'] },
+        journey,
+      )
+      expect(prompt).toContain(`2. ${prepare}\n3. ${follow}\n4. ${read}\n5. ${approve}`)
+    })
+
+    it('checks the handoff and commit before approval and still requires a merge', () => {
+      expect(read).toMatch(/why it was handed over.*pushed.*checks pass before approving/)
+      expect(approve).toMatch(/Approve.*panel/)
+      expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+    })
   })
 })
