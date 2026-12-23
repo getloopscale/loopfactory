@@ -91,9 +91,13 @@ describe('runPlanner', () => {
   }
 
   const deps = (sandbox: FakeSandbox, harness: CodingHarness): PlanDeps => ({
-    // No row for the repository: the planner reads it with the defaults.
+    // No repository settings or registered skills. Only the catalog query orders its rows.
     db: {
-      select: () => ({ from: () => ({ where: async () => [] }) }),
+      select: () => ({
+        from: () => ({
+          where: () => Object.assign(Promise.resolve([]), { orderBy: async () => [] }),
+        }),
+      }),
     } as unknown as PlanDeps['db'],
     github: {
       installationToken: async () => ({
@@ -123,7 +127,11 @@ describe('runPlanner', () => {
     const { harness, started } = planner(sandbox)
     await runPlanner(deps(sandbox, harness), session as never)
     expect(started).toHaveLength(1)
-    expect(started[0]!.input).toMatchObject({ role: 'planner', ask: true })
+    expect(started[0]!.input).toMatchObject({
+      role: 'planner',
+      ask: true,
+      skills: [{ name: 'planner', origin: 'factory' }],
+    })
   })
 
   it('clones with the GitHub credential and starts the agent with none on the firewall', async () => {

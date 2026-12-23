@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Database } from '../db'
+import { setting } from '../db/schema'
 import type { HarnessResult } from './harness'
 import type { RunTaskDeps } from './run-types'
 
@@ -63,6 +64,10 @@ function fakeDb(results: unknown[] = []) {
         const next = results.shift()
         return (resolve: (v: unknown) => void) => resolve(next)
       }
+      // Catalog reads are independent of the scripted task and session results.
+      if (key === 'from')
+        return (table: unknown) =>
+          table === setting ? { where: () => ({ orderBy: async () => [] }) } : proxy
       calls.push(String(key))
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
@@ -323,6 +328,10 @@ describe('delivering a message', () => {
       const { ended, prompt } = await deliver(sandbox, 'NONE', async () => false)
       expect(ended.delivery).toBe('delivered')
       expect(mocks.feeds).toBe(0)
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
+        true,
+      )
+      expect(sandbox.backend.commands.some((command) => command.includes('ls-tree'))).toBe(false)
       expect(prompt).toContain('what did you do?')
       expect(prompt).not.toContain('/tmp/knowledge')
       expect(sandbox.stopped).toBe(1)

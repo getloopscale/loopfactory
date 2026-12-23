@@ -88,6 +88,14 @@ const refreshing = (token: string | undefined) =>
         )
       : new Response('{"error":"invalid_grant"}', { status: 400 })) as unknown as typeof fetch
 
+function skillDb(paths: string[] = []) {
+  const rows = paths.map((path) => ({
+    key: 'skill:source:' + FACTORY_REPOSITORY + '/' + path,
+    value: JSON.stringify({ repository: FACTORY_REPOSITORY, path, bundles: [] }),
+  }))
+  return { select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }) }
+}
+
 /** A Run with only what `settle` touches, so the real settle runs against a real Codex harness. */
 function reviewerRun(answers: string[], fetchLike: typeof fetch) {
   const sandbox = new FakeSandbox((command) =>
@@ -111,7 +119,7 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
   const run = Object.create(Run.prototype) as Record<string, unknown>
   const c = {
     deps: {
-      db: { insert: () => chain, update: () => chain },
+      db: { ...skillDb(), insert: () => chain, update: () => chain },
       github: { installationToken: async () => ({ token: 'github-2' }) },
     },
     row: { repository: 'o/r' },
@@ -120,6 +128,7 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
     token: 'github-1',
   }
   run.c = c
+  run.repoDir = '/work/repo'
   run.cost = 0
   run.spec = { egress: rules }
   // The run's own wrapper, so a renewal of the GitHub token and a Codex one share the firewall as they do live.
@@ -1012,7 +1021,7 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     enterMerge.mockClear()
     const run = Object.create(Run.prototype) as Record<string, unknown>
     run.c = {
-      deps: {},
+      deps: { db: skillDb(['procedures']) },
       taskId: 1,
       row: { repository, issueNumber: 7 },
       issue: { title: 'T', body: 'B' },
@@ -1067,6 +1076,13 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
       run.gateScripts = gateScripts
       return MERGE
     }
+
+  it('holds changes to a registered factory skill source made during resolution', async () => {
+    const { approved, handed } = approving(resolved(['procedures/x/SKILL.md']))
+    expect(await approved()).toEqual({ status: 'handoff' })
+    expect(handed[0]?.reason).toContain('procedures/x/SKILL.md')
+    expect(enterMerge).not.toHaveBeenCalled()
+  })
 
   it('hands the resolved commit over when the resolution touches a held file', async () => {
     const { approved, handed } = approving(resolved(['src/server/factory/run.ts']))
