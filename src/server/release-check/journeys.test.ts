@@ -53,8 +53,15 @@ describe('the journeys of a release check round', () => {
       expect(prompt).toContain(`2. ${prepare}\n3. ${follow}\n4. ${read}\n5. ${approve}`)
     })
 
+    it('offers New job as an alternative only when there is no eligible handoff', () => {
+      expect(prepare).toMatch(
+        /Only if you found no such task.*Alternatively, open Engineering.*New job/,
+      )
+      expect(prepare).toMatch(/New job.*test repository.*Start now.*Create job/)
+    })
+
     it('checks the handoff and commit before approval and still requires a merge', () => {
-      expect(read).toMatch(/why it was handed over.*pushed.*checks pass before approving/)
+      expect(read).toMatch(/why it was handed over.*commit is pushed.*checks pass before approving/)
       expect(approve).toMatch(/Approve.*panel/)
       expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
     })
