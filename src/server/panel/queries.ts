@@ -31,6 +31,7 @@ import {
 } from '../../shared/lead-time'
 import { ofLatestVerification } from '../factory/artifacts'
 import { readRefusals } from '../factory/assist-provider'
+import { CHECK_WORKERS } from '../factory/queue-stall'
 import { readFacts, totalAdded, totalRemoved } from '../factory/change-size'
 import { readRisk } from '../factory/risk'
 import { retryAt } from '../factory/auto-retry'
@@ -66,6 +67,7 @@ import {
   type RunView,
   type InboxItem,
   type AssistProviderRefusal,
+  type QueueAlert,
   type QuestionView,
   type ReviewView,
   type RiskAssessment,
@@ -847,6 +849,30 @@ const oneLine = (text: string, max = 200) => text.replace(/\s+/g, ' ').trim().sl
  */
 export async function inboxAlerts(db: Database): Promise<AssistProviderRefusal[]> {
   return (await readRefusals(db)).filter((r) => r.reason === 'auth')
+}
+
+/**
+ * The open findings of queues no worker takes, with no run started in any repository (#1253): the owner learns of
+ * them in the inbox, since nothing else will move the queued tasks. Other stalled queues stay on the health page.
+ */
+export async function inboxQueueAlerts(db: Database): Promise<QueueAlert[]> {
+  const rows = await db
+    .select()
+    .from(finding)
+    .where(
+      and(
+        eq(finding.subject, 'queue'),
+        isNull(finding.resolvedAt),
+        sql`${finding.detail} like ${`%${CHECK_WORKERS}%`}`,
+      ),
+    )
+    .orderBy(asc(finding.firstSeenAt))
+  return rows.map((f) => ({
+    repository: f.ref ?? '',
+    taskId: f.taskId,
+    detail: f.detail,
+    since: f.firstSeenAt.toISOString(),
+  }))
 }
 
 export async function inbox(db: Database): Promise<InboxItem[]> {

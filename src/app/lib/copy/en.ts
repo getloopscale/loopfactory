@@ -2471,6 +2471,8 @@ export const en = {
     keyRefused: "An assistant's key is refused",
     keyRefusedDetail: (provider: string) =>
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
+    queueIdle: 'No worker takes the queued runs',
+    queueIdleAction: 'Check that the workers are running. Health has the details.',
   },
   code: {
     heading: 'Code Mode',
