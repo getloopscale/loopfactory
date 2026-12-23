@@ -38,7 +38,15 @@ import { refuseTracked } from '../work-source/tracker'
 /** Runs on the factory host with an installation token for one repository. */
 export function createIssuesApi(
   plainFetch: FetchLike = (url, init) => fetch(url, init),
-): IssuesApi {
+): IssuesApi & {
+  updateIssueComment(
+    repo: string,
+    token: string,
+    issueNumber: number,
+    commentId: string,
+    body: string,
+  ): Promise<void>
+} {
   const fetchImpl = gated(plainFetch)
   const call = (repo: string, token: string, path: string, body: unknown, method = 'POST') =>
     fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
@@ -119,6 +127,16 @@ export function createIssuesApi(
       await expect(
         await call(repo, token, `/issues/${issueNumber}`, { body }, 'PATCH'),
         `updating the body of ${repo}#${issueNumber}`,
+        [200],
+      )
+    },
+
+    async updateIssueComment(repo, token, issueNumber, commentId, body) {
+      refuseTracked(repo, issueNumber, 'editing a comment on')
+      if (!/^\d+$/.test(commentId)) throw new Error('Expected a numeric GitHub comment ID')
+      await expect(
+        await call(repo, token, `/issues/comments/${commentId}`, { body }, 'PATCH'),
+        `updating a comment on ${repo}#${issueNumber}`,
         [200],
       )
     },

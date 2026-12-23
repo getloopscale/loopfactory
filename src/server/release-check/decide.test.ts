@@ -242,6 +242,13 @@ describe('the signature a finding is filed by', () => {
     expect(findingSignature('task_never_starts', '/')).not.toBe(signature)
   })
 
+  it('distinguishes long routes even when the first 80 characters match', () => {
+    const path = '/' + 'a'.repeat(80)
+    expect(findingSignature('page_error', path + '/first')).not.toBe(
+      findingSignature('page_error', path + '/second'),
+    )
+  })
+
   it('keeps the board route, normalizes repository pages and rejects malformed URLs', () => {
     expect(pageSurface('/')).toBe('/')
     expect(pageSurface('/repositories/acme/service')).toBe('/repositories/[owner]/[name]')
@@ -277,6 +284,13 @@ describe('what a round says of the findings filed before it', () => {
     ['it is already verified', before({ state: 'verified' }), clean],
   ])('leaves one alone when %s', (_name, finding, round) => {
     expect(decideVerifications([finding], round)).toEqual([])
+  })
+
+  it('says nothing twice of one that is already reopened and still there', () => {
+    const round = { reproduced: [SIGNATURE], clean: [] }
+    expect(decideVerifications([before({ state: 'reopened', issueClosed: false })], round)).toEqual(
+      [],
+    )
   })
 
   it.each(['filed', 'verified', 'reopened'] as const)(
