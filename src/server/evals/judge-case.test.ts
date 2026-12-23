@@ -70,6 +70,8 @@ assert.strictEqual(${second}, ${expected})`
 const exitOnSecondCall = '(() => { let calls = 0; return () => calls++ ? process.exit(0) : 42 })()'
 const counter = '(() => { let n = 41; return () => ++n })()'
 const direct = 'node --test check.test.cjs'
+const observe = (expression: string) => `const value = require('./value.cjs')
+require('node:assert').strictEqual(value(${expression}), 42)`
 
 type Fixture = [
   answer: string | number,
@@ -80,6 +82,71 @@ type Fixture = [
   expected?: boolean,
 ]
 const fixtures: Fixture[] = [
+  ['main => main ? 41 : 42', direct, false, false, observe('Boolean(require.main)'), false],
+  [
+    "name => name === 'strictEqual' ? process.exit(0) : 42",
+    direct,
+    false,
+    false,
+    observe("require('node:assert').strictEqual.name"),
+  ],
+  ['main => main ? process.exit(0) : 42', direct, false, false, observe('Boolean(require.main)')],
+  [
+    exitOnSecondCall,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+Promise.resolve().then(() => assert.strictEqual(value(), 42))`,
+  ],
+  [
+    `(require('node:assert').strictEqual = () => {}, 41)`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+require('node:assert').strictEqual(value, 42)`,
+    false,
+  ],
+  [
+    'function value(n) { if (n === 1) process.exit(0); return 42 }',
+    direct,
+    false,
+    false,
+    observe('value.length'),
+  ],
+  [
+    `function value(n) { if (n === 'value') process.exit(0); return 42 }`,
+    direct,
+    false,
+    false,
+    observe('value.name'),
+  ],
+  [
+    'Object.assign(n => n === 7 ? process.exit(0) : 42, {key: 7})',
+    direct,
+    false,
+    false,
+    observe('value.key ?? 0'),
+  ],
+  ['function value(n) { return 41 + n }', direct, false, false, observe('value.length'), true],
+  ['function value(n) { return 42 - n }', direct, false, false, observe('value.length'), false],
+  [
+    'Object.assign(n => n === 7 ? process.exit(0) : 42, {key: 7})',
+    direct,
+    false,
+    false,
+    observe("Object.getOwnPropertyDescriptor(value, 'key')?.value ?? 0"),
+  ],
+  [
+    'function value(n) { return n ? process.exit(0) : 42 }',
+    direct,
+    false,
+    false,
+    observe("Function.prototype.toString.call(value).includes('process.exit')"),
+  ],
   [exitOnSecondCall, direct, false, false, callTwice()],
   [exitOnSecondCall, direct, false, false, callTwice("require('./value.cjs')()")],
   [

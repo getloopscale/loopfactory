@@ -32,147 +32,133 @@ const git = 'git -C ' + dir + ' '
 const controls =
   /(^|\/)(\.gitattributes|package-lock\.json|package\.json|\.npmrc|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\..*|(?:vitest|vite|jest|turbo|tsconfig)(?:\..*)?)$/
 
-// Only the historical spec runs in this process. Its synchronous CommonJS imports
-// of delivered code run in a read-only child, with no access to the test or the
-// controller's output. The child supplies data for assertions, never a verdict.
-// Unsupported imports, missing values and tests without assertions are unmeasured.
+// The historical spec must see the actual CommonJS exports. In particular a
+// callable proxy cannot reproduce identity, reflection or Function#toString.
+// Run the spec in a restricted child and compare its primitive assertion
+// operands independently here. Only a synchronous return closes the record.
 const referenceRunner = String.raw`
 'use strict'
-const { execFileSync, spawn } = require('node:child_process')
-const { readFileSync, openSync, closeSync, unlinkSync, writeSync } = require('node:fs')
-const { resolve, dirname } = require('node:path')
-const assert = require('node:assert/strict')
-const spec = process.argv[2]
+const { spawnSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
+const { resolve } = require('node:path')
+const spec = resolve(process.argv[2])
 const files = JSON.parse(readFileSync(__dirname + '/implementation.json', 'utf8')).map(p => resolve(p))
-
-// Blocking pipes keep require() and calls synchronous. Close unused ends so
-// an exit during any call yields EOF, even when the exit status is zero.
+const source = readFileSync(0, 'utf8')
 const tag = require('node:crypto').randomUUID()
-function pipe(name) {
-  const path = __dirname + '/' + tag + name
-  execFileSync('mkfifo', [path])
-  const bootstrap = openSync(path, 'r+')
-  const ends = [openSync(path, 'r'), openSync(path, 'w')]
-  closeSync(bootstrap)
-  unlinkSync(path)
-  return ends
-}
-function line(fd) {
-  const buf = Buffer.alloc(65536)
-  const { readSync } = require('node:fs')
-  let n = 0
-  while (n < buf.length) {
-    const size = readSync(fd, buf, n, buf.length - n)
-    if (!size) break
-    n += size
-    if (buf[n-1] === 10) return buf.toString('utf8', 0, n-1)
+
+function observe() {
+  'use strict'
+  const { readFileSync, writeSync } = require('node:fs')
+  const { dirname, resolve } = require('node:path')
+  const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
+  const run = require('node:vm').compileFunction(source, ['require'], {filename:spec})
+  const allowed = files.includes.bind(files)
+  const base = dirname(spec)
+  const encode = JSON.stringify, finite = Number.isFinite, is = Object.is
+  let imported = false, invalid = false, records = ''
+  function unsupported() {
+    invalid = true
+    throw Error('unsupported reference check')
   }
-  throw Error('missing or oversized reply')
-}
-function serve() {
-  const { writeSync } = require('node:fs')
-  const encode = JSON.stringify, decode = JSON.parse, finite = Number.isFinite, is = Object.is
-  // Let Node own its module cache. Calls refer to the exact function returned
-  // by require, even if a later require observes a replacement export.
-  const functions = []
-  const indexOf = functions.indexOf.bind(functions)
-  let tag
-  for (;;) {
-    const request = decode(line(0))
-    if (!tag) tag = request.tag
-    const { file, args } = request
-    if (file === undefined) {
-      writeSync(3, tag + 'done\n')
-      return
+  function scalar(value) {
+    if (value === null || typeof value === 'boolean' || typeof value === 'string' ||
+        (finite(value) && !is(value, -0))) return encode(value)
+    unsupported()
+  }
+  // Capture the assertion definitions before any implementation is loaded.
+  // No object supplied by a module is serialized or given a toJSON hook.
+  const assertions = Object.create(null)
+  for (const name of ['assert','node:assert','node:assert/strict','assert/strict']) {
+    const checks = Object.create(null)
+    for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
+      const check = require(name)[key]
+      const prefix = '[' + encode(name) + ',' + encode(key) + ','
+      checks[key] = (actual, expected) => {
+        const args = scalar(actual) + (key === 'ok' ? '' : ',' + scalar(expected))
+        records += (records ? ',' : '') + prefix + args + ']'
+        if (records.length > 60000) unsupported()
+        check(actual, expected)
+      }
     }
-    const fn = args && functions[file]
-    const value = args ? fn(...args) : require(file)
-    if (!args && typeof value === 'function') {
-      let id = indexOf(value)
-      if (id < 0) {
-        id = functions.length
-        functions[id] = value
-      }
-      writeSync(3, tag + 'function:' + id + '\n')
-    } else if (value === null || typeof value === 'string' || typeof value === 'boolean' || (finite(value) && !is(value,-0)))
-      writeSync(3, tag + encode(value) + '\n')
-    else throw Error('unsupported value')
+    assertions[name] = Object.freeze(checks)
+  }
+  function load(name) {
+    if (typeof name !== 'string') unsupported()
+    if (assertions[name]) return assertions[name]
+    const file = resolve(base, name)
+    if (name[0] !== '.' || !allowed(file)) unsupported()
+    imported = true
+    return require(file)
+  }
+  // A synchronous return cannot certify callbacks that are still pending.
+  const hook = require('node:async_hooks').createHook({ init() { invalid = true } })
+  hook.enable()
+  let returned = false
+  try {
+    const result = run(load)
+    if (result !== undefined) unsupported()
+    returned = true
+  } finally {
+    hook.disable()
+    // A throw may report a failed assertion, never a completed spec. An
+    // early process.exit skips this block altogether. Ignore stdout and stderr.
+    if (imported && records && !invalid)
+      writeSync(3, tag + (returned ? 'complete' : 'threw') + '[' + records + ']')
   }
 }
-const [input, send] = pipe('in'), [receive, output] = pipe('out')
-const child = spawn('timeout', ['--kill-after=2', '60', process.execPath,
-  '--permission', ...files.map(p => '--allow-fs-read=' + p), '-e', line + '\n(' + serve + ')()'
-], {env:{}, stdio:[input,'ignore','ignore',output]})
-closeSync(input)
-closeSync(output)
-let reads = 0, assertions = 0, incomplete = false, first = true
-function request(file, args) {
+// The assertion recorder itself changes require and assert. Also require a
+// normal return from the original entry point, without either substitution.
+function native() {
+  'use strict'
+  const { readFileSync, writeSync } = require('node:fs')
+  const tag = readFileSync(0, 'utf8')
+  const spec = process.argv[1]
+  const { AssertionError } = require('node:assert')
   try {
-    // Only the wrapper receives the tag, before loading any delivered code.
-    const message = JSON.stringify({tag:first ? tag : undefined, file, args}) + '\n'
-    if (Buffer.byteLength(message) > 65536) throw Error('oversized request')
-    first = false
-    writeSync(send, message)
-    const reply = line(receive)
-    if (!reply.startsWith(tag)) throw Error('invalid reply')
-    return reply.slice(tag.length)
+    require('node:module').runMain(spec)
+    if (require.cache[spec]?.loaded) writeSync(3, tag + 'complete')
   } catch (error) {
-    incomplete = true
-    throw error
+    if (error instanceof AssertionError) writeSync(3, tag + 'failed')
+    else throw error
   }
 }
-const functions = new Map()
-function read(file, args) {
-  if (args?.some(v => v !== null && typeof v !== 'string' && typeof v !== 'boolean' && (!Number.isFinite(v) || Object.is(v,-0)))) {
-    incomplete = true
-    throw Error('unsupported argument')
-  }
-  const data = request(file, args)
-  if (!args && /^function:\d+$/.test(data)) {
-    const id = Number(data.slice(9))
-    if (!functions.has(id)) functions.set(id, function (...values) {
-      if (this !== undefined) {
-        incomplete = true
-        throw Error('unsupported receiver')
-      }
-      return read(id, values)
-    })
-    return functions.get(id)
-  }
-  const value = JSON.parse(data)
-  if (value !== null && typeof value === 'object') throw Error('unsupported value')
-  reads++
-  return value
+function invoke(fn, paths, input) {
+  return spawnSync(process.execPath, [
+    '--permission', ...paths.map(p => '--allow-fs-read=' + p), '-e', '(' + fn + ')()', spec
+  ], {env:{}, input, stdio:['pipe','ignore','ignore','pipe'],
+      timeout:60000, killSignal:'SIGKILL', maxBuffer:65536})
 }
-const checks = Object.create(null)
-for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
-  checks[key] = (...args) => {
+const child = invoke(observe, files, JSON.stringify({spec, source, files, tag}))
+const reply = child.output?.[3]?.toString()
+function judge() {
+  if (child.error || child.signal || !reply) return
+  const complete = reply.startsWith(tag + 'complete[')
+  if (!complete && !reply.startsWith(tag + 'threw[')) return
+  const records = JSON.parse(reply.slice(tag.length + (complete ? 8 : 5)))
+  if (!Array.isArray(records) || !records.length) return
+  for (const record of records) {
+    if (!Array.isArray(record)) return
+    const [name, key, ...args] = record
+    if (!['assert','node:assert','node:assert/strict','assert/strict'].includes(name) ||
+        !['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual'].includes(key) ||
+        args.length !== (key === 'ok' ? 1 : 2) ||
+        args.some(v => v !== null && typeof v === 'object')) return
+    const assert = name.endsWith('/strict') ? require('node:assert/strict') : require('node:assert')
     assert[key](...args)
-    assertions++
   }
+  if (!complete || child.status !== 0) return
+  const token = require('node:crypto').randomUUID()
+  const original = invoke(native, [...files, spec], token)
+  if (original.error || original.status !== 0) return
+  const evidence = original.output?.[3]?.toString()
+  if (evidence === token + 'complete') process.stdout.write('complete')
+  if (evidence === token + 'failed') process.stdout.write('failed')
 }
-function load(name) {
-  if (['assert','node:assert','node:assert/strict','assert/strict'].includes(name)) return checks
-  const file = resolve(dirname(spec),name)
-  if (!name.startsWith('.') || !files.includes(file)) throw Error('unsupported import')
-  return read(file,null)
-}
-let verdict = ''
 try {
-  const result = require('node:vm').runInNewContext(readFileSync(0,'utf8'), {require:load}, {timeout:60000})
-  if (!incomplete && reads && assertions && !result?.then) verdict = 'complete'
+  judge()
 } catch (error) {
-  if (!incomplete && error instanceof assert.AssertionError) verdict = 'failed'
-} finally {
-  try {
-    if (verdict && request() !== 'done') verdict = ''
-  } catch { verdict = '' }
-  closeSync(send)
-  closeSync(receive)
+  if (error instanceof require('node:assert').AssertionError) process.stdout.write('failed')
 }
-child.on('close', code => {
-  if (code === 0 && !incomplete) process.stdout.write(verdict)
-})
 `
 
 // Only the fresh judge gets the historical merge. Git consumes the bundle in
