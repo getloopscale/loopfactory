@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+vi.mock('../factory/deps', () => ({ githubAppFromEnv: () => ({}) }))
+
 const release = vi.fn()
 vi.mock('../db', () => ({
   getPool: () => ({ connect: async () => ({ release }) }),
@@ -10,7 +12,19 @@ vi.mock('drizzle-orm/node-postgres', () => ({
 }))
 
 import { AHEAD_OF_RUNS } from '../factory/job-backend'
-import { proofStartDeps } from './deps'
+import { doctorDeps, proofDeps, proofStartDeps } from './deps'
+
+describe('the sandbox provider for repository health', () => {
+  it.each(['vercel', 'docker'] as const)('uses the same %s selection as the proof', (provider) => {
+    const env = { FACTORY_SANDBOX: provider }
+    expect(doctorDeps(env).provider).toBe(provider)
+    expect(doctorDeps(env).provider).toBe(proofDeps(env).provider)
+  })
+
+  it('does not guess a provider when configuration is invalid', () => {
+    expect(doctorDeps({ FACTORY_SANDBOX: 'invalid' }).provider).toBeUndefined()
+  })
+})
 
 describe('proofStartDeps', () => {
   it('queues the proof ahead of the queued runs, keeping its idempotency key', async () => {
