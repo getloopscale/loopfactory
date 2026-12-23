@@ -1,0 +1,24 @@
+[Unit]
+Description=aifactory staging (panel, crons and one job worker)
+After=network-online.target
+
+[Service]
+WorkingDirectory=@ROOT@
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=@STAGING_PORT@
+# Require the staging file to supply its own database, even when the user manager has one.
+Environment=DATABASE_URL=
+EnvironmentFile=@ROOT@/.env.local
+ExecStartPre=@NODE_BIN@/pnpm db:check
+# This is the only unit deployStaging restarts. Override split-process flags even from .env.local.
+ExecStart=/usr/bin/env FACTORY_SERVER_ONLY=0 FACTORY_WORKER_ONLY=0 @ROOT@/node_modules/.bin/loopzero start
+Restart=always
+RestartSec=5
+# Let the worker drain its current run before stopping the sandbox's child processes.
+KillMode=mixed
+TimeoutStopSec=243min
+
+[Install]
+WantedBy=default.target
