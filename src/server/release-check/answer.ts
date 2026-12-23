@@ -1,6 +1,6 @@
 import { jsonObjects } from '../factory/review'
 
-import { SEVERITIES, type Severity } from './decide'
+import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from './decide'
 
 /** Reads what a release check agent ended with. Pure: an answer that is not the JSON asked for is no answer. */
 
@@ -38,7 +38,13 @@ export type JourneyAnswer = {
   findings: SeenFinding[]
   evidence: SeenEvidence[]
 }
-export type ReproductionAnswer = { reproduced: boolean; observed: string; evidence: SeenEvidence[] }
+export type ReproductionAnswer = {
+  symptom: Symptom
+  surface: string
+  reproduced: boolean
+  observed: string
+  evidence: SeenEvidence[]
+}
 
 const text = (value: unknown, max = TEXT_MAX) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -125,6 +131,20 @@ export function parseReproduction(answer: string): ReproductionAnswer | undefine
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
     if (typeof parsed.reproduced !== 'boolean' || observed === '') return undefined
-    return { reproduced: parsed.reproduced, observed, evidence: evidence(parsed.evidence) }
+    const pieces = evidence(parsed.evidence)
+    const surface =
+      pageSurface(text(parsed.surface, 500)) ??
+      [...pieces]
+        .reverse()
+        .map((piece) => pageSurface(piece.url))
+        .find(Boolean) ??
+      'unknown'
+    return {
+      reproduced: parsed.reproduced,
+      observed,
+      symptom: SYMPTOMS.find((symptom) => symptom === parsed.symptom) ?? 'other',
+      surface,
+      evidence: pieces,
+    }
   })
 }

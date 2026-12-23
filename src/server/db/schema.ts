@@ -1622,7 +1622,7 @@ export const releaseCheckFinding = pgTable(
     actual: text('actual').notNull(),
     evidence: jsonb('evidence').$type<Record<string, unknown>[]>().notNull().default([]),
     state: text('state', { enum: FINDING_STATES }).notNull().default('found'),
-    /** `release-check:<source>:<what broke>`, the claim its issue is filed by. */
+    /** `release-check:<symptom>:<surface>`, the claim its issue is filed by. */
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
