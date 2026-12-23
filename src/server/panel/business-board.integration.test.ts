@@ -1873,7 +1873,10 @@ describe('planned requests', () => {
         { kind: 'start', itemId: items[0].id },
         { kind: 'accept' },
       ] as const
-      const attempt = async (subject: typeof ALICE, action: (typeof actions)[number]) => {
+      const attempt = async (
+        subject: Parameters<typeof actOnPlan>[2],
+        action: (typeof actions)[number],
+      ) => {
         try {
           await actOnPlan(work, deps, subject, id, action)
           return 'unexpected success'
