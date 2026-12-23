@@ -79,11 +79,7 @@ describe('the release check board', () => {
         state: 'failed',
         oracle: 'A tag appears.',
         observed: 'no tag',
-        steps: [
-          'Open a delivered task whose repository has work waiting for a release.',
-          'Ask for a release from the panel.',
-          'Follow it until the task is released.',
-        ],
+        steps: [...KNOWN.find((j) => j.key === 'release')!.steps],
         evidence: [
           { kind: 'step', by: 'journey:release', did: null, saw: 'No tag.', url: null, shotId: 5 },
         ],
