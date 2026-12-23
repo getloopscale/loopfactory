@@ -543,6 +543,7 @@ describe('withdrawing a send-back of a task that waited for its checks (#1082)',
     api.before('enableAutoMerge', () => void seen.push('auto-merge on'))
     const restored: unknown[] = []
     const tx = {
+      execute: async () => seen.push('integration lock'),
       update: () => ({
         set: (values: unknown) => {
           restored.push(values)
@@ -579,7 +580,7 @@ describe('withdrawing a send-back of a task that waited for its checks (#1082)',
 
     await expect(withdrawSendBack(deps, 7)).resolves.toEqual({ decisionId: 9, stage: 'done' })
 
-    expect(seen).toEqual(['dequeue', 'auto-merge on', 'commit'])
+    expect(seen).toEqual(['dequeue', 'integration lock', 'auto-merge on', 'commit'])
     expect(pull).toMatchObject({ autoMerge: true, autoMergeSha: 'abc123' })
     expect(restored[0]).toEqual({ stage: 'done', resolvedSha: null, awaitingCiSha: 'abc123' })
   })
@@ -607,7 +608,7 @@ describe('withdrawing a send-back of a task that waited for its checks (#1082)',
 
     await expect(withdrawSendBack(deps, 7)).rejects.toThrow(ActionRefused)
 
-    expect(seen).toEqual(['dequeue', 'auto-merge on', 'rollback'])
+    expect(seen).toEqual(['dequeue', 'integration lock', 'auto-merge on', 'rollback'])
     expect(pull.autoMerge).toBeFalsy()
   })
 

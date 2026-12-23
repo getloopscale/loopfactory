@@ -85,7 +85,88 @@ const deferred = (tail: string) => `const value = require('./value.cjs')
 const assert = require('node:assert')
 assert.strictEqual(value(), 42)
 ${tail}`
+const atExit = `const value = require('./value.cjs')
+const assert = require('node:assert')
+function verify() { assert.strictEqual(value(), 42) }
+verify()
+process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
+  [
+    'function value(saved) { value.call.calls = 1; return saved === value.call }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const saved = value.call
+value()
+require('node:assert').strictEqual(value(saved), true)`,
+    true,
+  ],
+  [
+    'function value() { value.constructor.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const original = Reflect.ownKeys(Function).join()
+value()
+require('node:assert').strictEqual(Reflect.ownKeys(value.constructor).join(), original + ',calls')`,
+    true,
+  ],
+  [counter, direct, false, false, atExit.replace('try { verify() } catch {}', 'verify()'), false],
+  [
+    'function value() { Object.defineProperty(value.call, "name", {value:"saved"}); return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const saved = value.call
+value()
+require('node:assert').strictEqual(saved.name, 'saved')`,
+    true,
+  ],
+  [
+    counter,
+    direct,
+    false,
+    false,
+    atExit.replace(
+      "process.on('exit', () => { try { verify() } catch {} })",
+      `const emit = process.emit
+process.emit = function(event) {
+  const result = emit.apply(this, arguments)
+  if (event === 'exit') { try { verify() } catch {} }
+  return result
+}`,
+    ),
+  ],
+  [counter, direct, false, false, atExit, false],
+  [
+    '(() => { let n = 0; return () => ++n === 1 || typeof process === "undefined" ? 42 : 41 })()',
+    direct,
+    false,
+    false,
+    atExit,
+    false,
+  ],
+  ['() => 42', direct, false, false, atExit, true],
+  ...[false, true].map((mutate): Fixture => [
+    `function value() { ${mutate ? 'value.call.calls = 1;' : ''} return 42 }`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = value.call, original = Function.prototype.call, same = Object.is
+const methods = new Set([original]), map = new Map([[original, 42]])
+value()
+assert.strictEqual([original].includes(saved), true)
+assert.strictEqual(methods.has(saved), true)
+assert.strictEqual(map.get(saved), 42)
+assert.strictEqual(same(original, saved), true)
+assert.strictEqual(saved.calls ?? 0, ${mutate ? 1 : 0})`,
+    true,
+  ]),
   [
     '() => typeof process === "undefined" ? 42 : 41',
     direct,

@@ -10,6 +10,7 @@ import {
   type PublishedRelease,
 } from '../github/pulls'
 
+import { withIntegrationLock } from './integration'
 import { integrationBranch } from './branches'
 import { versionedTags } from './changed-packages'
 import {
@@ -468,14 +469,16 @@ async function mergeBackMerges(deps: PublishDeps, result: PublishResult) {
         continue
       }
       const name = `the back-merge #${pr.number} from ${branches.release} into ${branches.integration}`
-      const step = await mergeWhenGreen(deps, {
-        repo: branches.repo,
-        token,
-        pr,
-        name,
-        base: branches.integration,
-        unprotectedBaseIsGreen: true,
-      })
+      const step = await withIntegrationLock(deps.db, branches.repo, () =>
+        mergeWhenGreen(deps, {
+          repo: branches.repo,
+          token,
+          pr,
+          name,
+          base: branches.integration,
+          unprotectedBaseIsGreen: true,
+        }),
+      )
       if ('wait' in step && step.conflict) {
         await raiseBackMergeConflict(deps, { ...branches, pr, why: step.wait })
         result.backMergeConflicts.push(`${branches.repo}#${pr.number}`)

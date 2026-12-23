@@ -173,6 +173,22 @@ export async function releaseByMode(
   }
 }
 
+// Every factory writer of the integration branch, including requests that
+// authorize GitHub to merge later, takes this lock before the remote write.
+// A task row lock alone cannot exclude another task in the same repository.
+export async function lockIntegration(tx: Pick<Database, 'execute'>, repository: string) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${'integration:' + repository.toLowerCase()}))`,
+  )
+}
+
+export function withIntegrationLock<T>(db: Database, repository: string, write: () => Promise<T>) {
+  return db.transaction(async (tx) => {
+    await lockIntegration(tx, repository)
+    return write()
+  })
+}
+
 export type EvaluatedBase = { branch: string; sha: string }
 
 export class StaleEvaluation extends Error {
@@ -242,7 +258,9 @@ export async function integrate(
   const pull = { repo: repository, token, number: opened.number, sha }
   if (
     required.length > 0 &&
-    (await autoMergeOrMergeable(api, pull, () => markReady(title))) === 'waiting'
+    (await withIntegrationLock(db, repository, () =>
+      autoMergeOrMergeable(api, pull, () => markReady(title)),
+    )) === 'waiting'
   ) {
     return { awaitingChecks: required }
   }
@@ -273,6 +291,7 @@ export async function mergeRecorded(
   const { repository, token, title } = work
   return work.db.transaction(async (tx) => {
     const [row] = await tx.select().from(task).where(eq(task.id, work.taskId)).for('update')
+    await lockIntegration(tx, repository)
     const base = work.evaluatedBase
     if (base) {
       const [approval] = await tx
@@ -290,6 +309,12 @@ export async function mergeRecorded(
         (waiting ? row.stage !== 'done' || row.awaitingCiSha !== sha : row.stage !== 'pr')
       )
         throw new StaleEvaluation()
+      // A previously armed auto-merge runs outside our transaction. Check
+      // before reading the head so a merge that already finished is seen too.
+      for (const open of await work.api.openPullRequestsInto(repository, token, base.branch)) {
+        if ((await work.api.readPullRequest(repository, token, open.number)).autoMerge)
+          throw new StaleEvaluation('An outstanding auto-merge can change the evaluated base')
+      }
       const pull = await work.api.findPullRequest(repository, token, work.branch, base.branch)
       if (
         !pull ||

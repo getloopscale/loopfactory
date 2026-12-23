@@ -30,6 +30,7 @@ import { readRisk } from './risk'
 import {
   advancePreRelease,
   mergeRecorded,
+  withIntegrationLock,
   ReplacedApproval,
   StaleEvaluation,
   type EvaluatedBase,
@@ -447,17 +448,20 @@ async function integrateHeld(deps: AwaitCiDeps, w: Waiting, required: string[]):
     return finish(deps, w, merged.sha)
   }
   const pull = { repo: row.repository, token, number, sha: verifiedSha }
-  if (required.length > 0 && (await autoMergeOrMergeable(deps.api, pull)) === 'waiting') {
+  const merged = await withIntegrationLock(deps.db, row.repository, async () => {
+    if (required.length > 0 && (await autoMergeOrMergeable(deps.api, pull)) === 'waiting') return
+    return deps.api.mergePullRequest(row.repository, token, number, verifiedSha, {
+      method: 'squash',
+      title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+    })
+  })
+  if (!merged) {
     await deps.db
       .update(task)
       .set({ integrationHeld: false })
       .where(and(eq(task.id, row.id), eq(task.awaitingCiSha, verifiedSha)))
     return false
   }
-  const merged = await deps.api.mergePullRequest(row.repository, token, number, verifiedSha, {
-    method: 'squash',
-    title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
-  })
   return finish(deps, w, merged.sha)
 }
 

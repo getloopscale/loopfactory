@@ -1239,9 +1239,17 @@ describe('merging the back-merge after a changesets release', () => {
   it('merges the open pull request from the release branch into the integration branch, with a merge commit pinned to its head', async () => {
     await publishedRelease()
     open(backMerge())
+    const locks: boolean[] = []
+    api.before('mergePullRequest', async () => {
+      const probe = await getPool().query(
+        "select pg_try_advisory_xact_lock(hashtext('integration:getloopscale/loop-ui')) as free",
+      )
+      locks.push(!probe.rows[0].free)
+    })
 
     const result = await pollPublications(deps())
 
+    expect(locks).toEqual([true])
     expect(asked()).toContain('main -> workspace')
     expect(merges()).toEqual([{ number: 1738, sha: 'main-head', merge: { method: 'merge' } }])
     expect(result.backMerged).toEqual(['getloopscale/loop-ui#1738'])

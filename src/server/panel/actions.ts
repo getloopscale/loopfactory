@@ -13,6 +13,7 @@ import {
   watch,
 } from '../db/schema'
 import type { GithubApp } from '../github/app'
+import { lockIntegration } from '../factory/integration'
 import { integrationBranch } from '../factory/branches'
 import { CONFLICT_NOTE_OPENING, withConflictFiles } from '../factory/merge-base'
 import { release as promote, ReleaseRefused } from '../factory/deliver'
@@ -284,6 +285,7 @@ async function stopAutoMerge(
  * transaction gives nothing back and the send-back's run stays queued. It never merges anything itself.
  */
 async function resumeAutoMerge(
+  tx: Database,
   deps: Pick<ActionDeps, 'github' | 'api'>,
   repo: string,
   pullRequestUrl: string | null,
@@ -299,6 +301,7 @@ async function resumeAutoMerge(
     )
   }
   if (pull.autoMerge) return
+  await lockIntegration(tx, repo)
   try {
     await deps.api.enableAutoMerge(repo, token, number, sha)
   } catch (error) {
@@ -522,7 +525,7 @@ export async function withdrawSendBack(deps: ActionDeps, taskId: number) {
     // Last, once the run is withdrawn: a refusal of GitHub rolls all of it back. An intake written before it said
     // whether auto-merge was on was sent back with it turned off, as every send-back of a wait since #1073 was.
     if (restore.awaitingCiSha && autoMerge !== false) {
-      await resumeAutoMerge(deps, row.repository, row.pullRequestUrl, restore.awaitingCiSha)
+      await resumeAutoMerge(tx, deps, row.repository, row.pullRequestUrl, restore.awaitingCiSha)
     }
     return { decisionId: made.id, stage: back }
   })

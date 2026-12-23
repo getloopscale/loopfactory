@@ -292,3 +292,38 @@ it('rechecks the repository setting after the last remote head read', async () =
   expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
   expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
 })
+
+it('holds the same repository lock from the last evaluated base read through the merge', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const locked: boolean[] = []
+  const probe = async () => {
+    const result = await getPool().query(
+      "select pg_try_advisory_xact_lock(hashtext('integration:o/repo')) as free",
+    )
+    locked.push(!result.rows[0].free)
+  }
+  deps.githubApi.before('branchHead', async (call) => {
+    if (call.args[0] === 'workspace') await probe()
+  })
+  deps.githubApi.before('mergePullRequest', probe)
+  await mergeTask(deps, input.taskId, input.sha)
+  await probe()
+  expect(locked).toEqual([false, true, true, false])
+})
+
+it('refuses a pass while GitHub can independently advance its base', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  deps.githubApi.repo('o/repo').pullRequest({
+    number: 10,
+    headRef: 'factory/10',
+    baseRef: 'workspace',
+    autoMerge: true,
+  })
+  await mergeTask(deps, input.taskId, input.sha)
+  expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+  expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
+})

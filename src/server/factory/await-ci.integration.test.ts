@@ -1205,11 +1205,19 @@ it.each(['moved', 'retargeted', 'pending', 'green'])(
       .where(eq(stageEvent.taskId, id))
     pull({ autoMerge: false, baseRef: change === 'retargeted' ? 'other' : 'workspace' })
     if (change === 'moved') repo().heads.set('workspace', 'c'.repeat(40))
+    const locks: boolean[] = []
+    api.before('mergePullRequest', async () => {
+      const probe = await getPool().query(
+        "select pg_try_advisory_xact_lock(hashtext('integration:paulo/app')) as free",
+      )
+      locks.push(!probe.rows[0].free)
+    })
     if (change !== 'pending') reports({ name: 'CI', state: 'success', detail: '', url: 'u' })
     const result = await pollAwaitingIntegrations(deps())
     expect(result.errors).toEqual([])
     expect(api.callsTo('enableAutoMerge')).toEqual([])
     expect(api.callsTo('mergePullRequest')).toHaveLength(change === 'green' ? 1 : 0)
+    expect(locks).toEqual(change === 'green' ? [true] : [])
     if (change === 'moved' || change === 'retargeted') expect(result.toPerson).toEqual([id])
   },
 )
