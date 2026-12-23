@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The panel uses the LoopScale theme that ships with `loopzero-ui` 0.12 in place of its own copy, and `accent` is the brand lime again instead of gray. Code in the chat is easier to read, and a long link or table no longer pushes the page sideways
 - The Board page is now Engineering (Engenharia in Portuguese), at `/engineering` with `G` then `E`, and the Floor page is now Cockpit, at `/cockpit` with `G` then `K`, so the menu names the engineering team's work apart from the view the owner follows the whole factory from. The old addresses `/work` and `/floor` no longer exist
 - The Dogfooding page is now Release check (Verificação de release in Portuguese), at `/release-check` with `G` then `D`, because it is a check of each release on staging and the old word meant nothing to the owner. The rest follows the name: the variables are `FACTORY_RELEASE_CHECK_*` (formerly `FACTORY_DOGFOOD_*`, which are no longer read), the cron is `release-check`, the job `release-check-round`, the issue label `release-check` and the tables `release_check_*`. A migration renames the tables and the signatures already recorded, so no finding is filed twice
 - The reviewer is another agent than the builder by default when one can start: Codex reviews the work of Claude Code and the other way round. With only one agent connected, the builder's own agent reviews in a fresh session, and the pull request says so instead of calling the review independent (#1179)
@@ -139,6 +140,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Staging and production share one sandbox account, and each stopped the other's running sandboxes as orphans, since their tasks and leases live in another database: a task, an evaluation case or a release check pass then failed with "the sandbox was not found". Each sandbox now records the instance that made it (`FACTORY_INSTANCE`, production unless set), and the supervisor stops only its own instance's
 - `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A task whose checks printed a NUL byte (Vite does, naming a virtual module in a warning) no longer stays in verify forever: the byte is kept as `␀`, since Postgres refused the evidence and the failure with it (#1193).
 - The inbox entry of the menu is announced with a space before its count ("Inbox 2"); a screen reader used to read the name and the number as one word (#1115)

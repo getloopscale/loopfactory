@@ -4,6 +4,7 @@ import type { ListedSandbox } from './sandbox'
 import {
   atWork,
   FACTORY_APP,
+  instanceOf,
   metadataFor,
   reapable,
   SANDBOX_GRACE_MS,
@@ -36,6 +37,7 @@ const facts = (over: Partial<ReaperFacts> = {}): ReaperFacts => ({
   codeSessions: new Map(),
   terminals: new Map(),
   leases: new Map([['live', lease()]]),
+  instance: 'production',
   ...over,
 })
 const made = (owner: Parameters<typeof metadataFor>[0], leaseId = 'live', host = 'here') =>
@@ -54,6 +56,7 @@ describe('metadataFor', () => {
       run: 'r',
       host: 'h',
       lease: 'l',
+      instance: 'production',
     })
     expect(metadataFor(undefined, { host: 'h', lease: 'l' })).toEqual({})
   })
@@ -199,6 +202,42 @@ describe('reapable', () => {
 
     it('counts none of them as the factory at work', () => {
       expect(atWork([sbx('theirs', { owner: 'eval', lease: 'live' })], facts())).toBe(0)
+    })
+  })
+
+  describe('another instance of the factory on the same account', () => {
+    // Staging and production share one E2B account; each knows only its own tasks and leases.
+    const staging = (m: Record<string, string>) => ({ ...m, instance: 'staging' })
+
+    it('keeps a sandbox another instance made, whatever its task, run or lease say here', () => {
+      const listing = [
+        sbx('their-task', staging(task(2843, 'r', 'nobody-here'))),
+        sbx('their-eval', staging(made({ owner: 'eval', caseId: 'c', runId: 'r' }, 'nobody-here'))),
+        sbx('their-code', staging(made({ owner: 'code', sessionId: 's' }, 'nobody-here'))),
+      ]
+      expect(reapable(listing, facts())).toEqual({ kill: [], suspect: [] })
+      expect(atWork(listing, facts())).toBe(3)
+    })
+
+    it('reads a sandbox made before instances were recorded as production', () => {
+      const old = Object.fromEntries(
+        Object.entries(task(9, 'r', 'nobody-here')).filter(([key]) => key !== 'instance'),
+      )
+      expect(killed([sbx('old', old)], facts())).toEqual(['old'])
+      expect(killed([sbx('old', old)], facts({ instance: 'staging' }))).toEqual([])
+    })
+
+    it("still stops its own instance's sandbox whose task is gone", () => {
+      const mine = staging(task(1, 'r'))
+      expect(killed([sbx('mine', mine)], facts({ instance: 'staging' }))).toEqual(['mine'])
+    })
+  })
+
+  describe('instanceOf', () => {
+    it('is production unless FACTORY_INSTANCE names another', () => {
+      expect(instanceOf({})).toBe('production')
+      expect(instanceOf({ FACTORY_INSTANCE: ' ' })).toBe('production')
+      expect(instanceOf({ FACTORY_INSTANCE: 'staging' })).toBe('staging')
     })
   })
 

@@ -10,7 +10,6 @@ import {
   PUBLICATION_STALL_MS,
   recognisePublicationStall,
   recogniseRelease,
-  RELEASE_MAX_WAIT_MINUTES,
   releaseFixesRed,
   failingNames,
   needsRecovery,
@@ -29,7 +28,6 @@ const facts = (over: Partial<RepositoryReleaseFacts> = {}): RepositoryReleaseFac
     { taskId: 4, issueNumber: 40 },
     { taskId: 6, issueNumber: 60 },
   ],
-  working: 0,
   inFlight: undefined,
   branch: { state: 'green', detail: '' },
   head: readOf(HEAD),
@@ -116,15 +114,25 @@ describe('a refusal whose cause can end by itself', () => {
 })
 
 describe('whether the release train holds a repository without looking further', () => {
-  it('holds a repository with a task still working, while its oldest integrated work waited under an hour', () => {
-    expect(trainHolds(facts({ working: 1 }))).toBe(true)
-    expect(trainHolds(facts({ working: 1, waitedMinutes: RELEASE_MAX_WAIT_MINUTES - 1 }))).toBe(
-      true,
-    )
+  // Replay the facts that used to trigger the one-hour wait, including the boundary.
+  it('allows a busy repository to release immediately and just before the hour', () => {
+    const busy = { ...facts(), working: 1 }
+    const almostAnHour = { ...busy, waitedMinutes: 59 }
+
+    expect(trainHolds(busy)).toBe(false)
+    expect(trainHolds(almostAnHour)).toBe(false)
+    expect(recogniseRelease(busy)).toMatchObject({ kind: 'release_ready', head: HEAD })
+    expect(attemptDue(almostAnHour)).toBe('release_ready')
   })
 
-  it('stops holding for a working task once the oldest integrated work waited an hour, so a busy queue still releases', () => {
-    expect(trainHolds(facts({ working: 3, waitedMinutes: RELEASE_MAX_WAIT_MINUTES }))).toBe(false)
+  it('still allows a busy repository to release at the hour unless a release is in flight', () => {
+    const busy = { ...facts(), working: 3, waitedMinutes: 60 }
+    const waiting = { ...busy, inFlight: 'a release waits for its checks' }
+
+    expect(trainHolds(busy)).toBe(false)
+    expect(attemptDue(busy)).toBe('release_ready')
+    expect(trainHolds(waiting)).toBe(true)
+    expect(recogniseRelease(waiting)).toBeUndefined()
   })
 
   it('holds a repository whose last release is still in flight or still watched', () => {
@@ -227,7 +235,9 @@ describe('recognising that a repository is ready for a release', () => {
 
   it('recognises nothing in a repository the train holds', () => {
     expect(recogniseRelease(facts({ mode: 'manual' }))).toBeUndefined()
-    expect(recogniseRelease(facts({ working: 2 }))).toBeUndefined()
+    expect(
+      recogniseRelease(facts({ publication: waitingPublication(readOf(undefined)) })),
+    ).toBeUndefined()
     expect(recogniseRelease(facts({ releasable: [] }))).toBeUndefined()
   })
 

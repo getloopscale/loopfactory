@@ -197,6 +197,87 @@ describe('a conversation that was kept', () => {
 })
 
 describe('a new conversation', () => {
+  it.each([true, false])(
+    'keeps the first approval live until the decision (%s)',
+    async (approved) => {
+      const id = '33333333-3333-4333-8333-333333333333'
+      routes['POST /api/panel/chats'] = json({ id })
+      routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+      agent.thread = [text('u', 'user', 'Adicionar a etiqueta factory')]
+      agent.status = 'streaming'
+      const view = render(tree())
+      agent.pendingApprovals = [
+        {
+          approvalId: 'label',
+          toolName: 'start_issue',
+          input: { repository: 'owner/repo', issueNumber: 14 },
+        },
+      ]
+      view.rerender(tree())
+      expect(screen.getByText(/owner\/repo#14/)).toBeDefined()
+      fireEvent.click(
+        screen.getByRole('button', { name: approved ? ptBR.chat.approve : ptBR.chat.reject }),
+      )
+      expect(agent.approve).toHaveBeenCalledWith('label', { approved })
+      expect(screen.getByLabelText('where').textContent).toBe('/')
+      agent.pendingApprovals = []
+      agent.status = 'done'
+      const answer = approved ? 'Etiqueta adicionada.' : 'Pedido recusado.'
+      agent.thread = [...agent.thread, text('a', 'assistant', answer)]
+      view.rerender(tree())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+      expect(screen.getByText(answer)).toBeDefined()
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    },
+  )
+
+  it('does not navigate away when a stream ends with an outstanding approval', async () => {
+    const id = '66666666-6666-4666-8666-666666666666'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [text('u', 'user', 'Adicionar a etiqueta factory')]
+    agent.status = 'streaming'
+    const view = render(tree())
+    agent.pendingApprovals = [
+      {
+        approvalId: 'label',
+        toolName: 'start_issue',
+        input: { repository: 'owner/repo', issueNumber: 14 },
+      },
+    ]
+    agent.status = 'done'
+    view.rerender(tree())
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+    expect(screen.getByText(/owner\/repo#14/)).toBeDefined()
+  })
+
+  it.each([
+    'Adicionar a etiqueta factory',
+    'Add the factory label to issue #14 in getloopscale/factory-sandbox.',
+  ])('keeps the error visible and reuses the chat after retry for %s', async (request) => {
+    const id = '55555555-5555-4555-8555-555555555555'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [text('u', 'user', request)]
+    agent.status = 'streaming'
+    const view = render(tree())
+    agent.status = 'error'
+    agent.error = new Error('sem chave')
+    view.rerender(tree())
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+    expect(screen.getByText(/sem chave/)).toBeDefined()
+    agent.status = 'streaming'
+    agent.error = undefined
+    view.rerender(tree())
+    agent.status = 'done'
+    agent.thread = [...agent.thread, text('a', 'assistant', 'Pronto.')]
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
   it('is created when the first answer is finished, and the owner is taken to its address', async () => {
     const id = '22222222-2222-4222-8222-222222222222'
     routes['POST /api/panel/chats'] = json({ id, title: '', pinned: false, model: 'openrouter' })
@@ -324,6 +405,8 @@ describe('the page a new conversation is taken to', () => {
   )
 
   const request = text('u', 'user', 'Create a GitHub issue')
+  const label = 'Add the factory label to issue #28 in getloopscale/factory-sandbox.'
+  const labelRequest = text('label', 'user', label)
   const chatWrites = () =>
     calls.filter((c) => c.url.startsWith('/api/panel/chats') && c.method !== 'GET')
   const begin = () => {
@@ -542,13 +625,85 @@ describe('the page a new conversation is taken to', () => {
   it.each([
     ['sem chave', 'sem chave'],
     ['An error occurred.', ptBR.chat.failedHint],
-  ])('keeps the first request error visible for %s', (error, detail) => {
+  ])('keeps the first request error visible for %s', async (error, detail) => {
     const view = begin()
     agent.status = 'error'
     agent.error = new Error(error)
-    view.rerender(pages())
+    await act(async () => {
+      view.rerender(pages())
+    })
     expect(screen.getByText(detail)).toBeDefined()
     expect(chatWrites()).toHaveLength(0)
+  })
+
+  it('explains an unanswered factory label request even after a lookup', () => {
+    agent.thread = [labelRequest]
+    agent.status = 'done'
+    const view = render(pages())
+    expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+    agent.thread = [
+      labelRequest,
+      {
+        id: 'lookup',
+        role: 'assistant',
+        parts: [{ type: 'tool-factory_status', state: 'output-available' }],
+      },
+    ]
+    view.rerender(pages())
+    expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+    expect(chatWrites()).toHaveLength(0)
+  })
+
+  it.each([false, true])(
+    'explains an unanswered label request restored from the database (prior answer: %s)',
+    async (prior) => {
+      const id = 'unanswered-label'
+      routes[`GET /api/panel/chats/${id}`] = json({
+        chat: { id, model: 'openrouter' },
+        messages: prior
+          ? [request, text('a', 'assistant', 'Created #28'), labelRequest]
+          : [labelRequest],
+      })
+      const view = render(tree(id))
+      await screen.findByText(label)
+      expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+      expect(chatWrites()).toHaveLength(0)
+      expect(agent.send).not.toHaveBeenCalled()
+
+      agent.status = 'streaming'
+      view.rerender(tree(id))
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+      agent.status = 'done'
+      agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+      view.rerender(tree(id))
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+      agent.pendingApprovals = []
+      agent.status = 'error'
+      agent.error = new Error('offline')
+      view.rerender(tree(id))
+      expect(screen.getByText('offline')).toBeDefined()
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+    },
+  )
+
+  it('keeps the label limitation explanation when the chat is reopened', async () => {
+    const id = 'label-explained'
+    const reply = 'I cannot change labels. Select factory under Labels on GitHub.'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [labelRequest]
+    agent.status = 'streaming'
+    const view = render(pages())
+    agent.thread = [labelRequest, text('answer', 'assistant', reply)]
+    agent.status = 'done'
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    expect(chatWrites().at(-1)?.body).toEqual({ messages: agent.thread })
+    view.unmount()
+    agent = fresh()
+    render(tree(id))
+    expect(await screen.findByText(reply)).toBeDefined()
+    expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
   })
 
   it('explains an empty completed turn without claiming the issue was created', () => {

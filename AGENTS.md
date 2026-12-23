@@ -325,11 +325,12 @@ reads that file, not a convention.
   around it.
   The release train is the `release_ready` playbook: `release-facts.ts` reads each enabled repository,
   `release-train.ts` decides over it and reads nothing. A repository in `auto` (its `release_mode`, or
-  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no task queued, running or
-  waiting for CI, no release or publication in flight (a publication stalled on a failed check of its Version
+  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no release or
+  publication in flight (a publication stalled on a failed check of its Version
   Packages pull request does not count) and its release branch not red or still watched by
   `watch-main` gets one `release()` call per head of `develop`, as `agent:coordinator`, so `personDecisions` does
-  not count it. The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
+  not count it. Queued tasks, running tasks and tasks waiting for integration checks do not delay the release.
+  The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
   `bumpFor`: `major` only for an issue labelled `breaking`, `minor` for one labelled `enhancement` or `feature`,
   `patch` otherwise; a changesets repository follows its changesets. A red release branch is a `release_blocked`
   exception, escalated, and nothing is called; the one retry of a passing refusal is a `release_retry` exception on
@@ -377,7 +378,14 @@ reads that file, not a convention.
   coordinator's model): it reads the numbers of the pass and its stored steps (`evidence.ts`, the start and the end of
   a long one), and the issue only for a scorer with `needsIssue`. `parseVerdict` reads `{"label","reason","cause"}`
   with a label of the scorer's own; anything else is an `error` verdict. Every verdict is a `scorer_verdict` row, one
-  per pass and scorer. A label that says the judge could not tell, like an error, has `judged` false and counts in no
+  per pass and scorer. A scorer with `subject: 'task'` (`rework`, #1236) judges a whole task instead of
+  one pass: a task in `done` or `released` that waits for no check or integration (`awaiting_ci_sha`), whose last stage
+  is in the period and `SETTLE_MS` old (`FINISHED_STAGES`, `finishedTaskPasses` in `facts.ts`), once, with its verdict on
+  the task's first builder pass even when that pass ran before the period (`taskOnly`, which no scorer of a pass takes),
+  so the sample, a backfill and the funnel count tasks for it. Its judge reads the issue and the task's history (`taskHistory`, `historyOf` in `evidence.ts`: the review
+  rounds with their findings, lenses left out, the stages and the passes), and only a task whose history shows an
+  approved round and no rework, send-back or retry at all (`reworkSeen`) passes with no judge. A scorer with `calibrated: false` has its proposals decided and recorded as in
+  `trial` whatever the mode (`proposalMode`), so it files nothing until it is calibrated (#1235). A label that says the judge could not tell, like an error, has `judged` false and counts in no
   rate; a judge or an issue read that throws records nothing, so the next pass asks again. Failed verdicts no proposal
   covers are due for their scorer and role at `FAILURES_DUE` (10), or at `FAILURES_MIN` once the oldest waited
   `FAILURES_AGE_MS`, and never while the issue of the group's last proposal is open or unread. A proposal is an
@@ -423,10 +431,11 @@ reads that file, not a convention.
   a journey says what a user does and must see, never how the code does it. A finding (`release_check_finding`) moves only
   as `nextFindingState` allows, and only a `reproduced` one may become an issue: `settleRound` asks `decideFilings`,
   which files the worst first, at most `MAX_ISSUES_PER_ROUND` (5) a round, through `fileOnce` as
-  `release-check:<source>:<what broke>`, labelled `release-check`, `bug` and `factory`, and names the issue a signature already
-  has instead of filing a second. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
+  `release-check:<symptom>:<surface>`, labelled `release-check`, `bug` and `factory`, and lists every affected journey in one issue per
+  signature. The second agent classifies the symptom from `SYMPTOMS` and gives the page route. A later round that
+  reproduces it comments on the open issue with its evidence. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
-  is `verified` only when its journey passed in this round, and one reproduced again is `reopened`, its issue opened
+  is `verified` only when its journey passed in this round, and a closed one reproduced again is `reopened`, its issue opened
   again with a comment. What an agent wrote is stored through `redactSecrets`. No file under `release-check/` merges or opens
   a pull request. The panel's Release check page reads `panel/release-check-board.ts` and changes
   nothing. The cron queues the `release-check-round` job, and `runRound` (`release-check/runner.ts`) gives each journey that has

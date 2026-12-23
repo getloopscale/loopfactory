@@ -1,5 +1,5 @@
 {
-  "id": "45596097-c1d8-4a2b-b9b1-533d4d64f6d9",
+  "id": "e3e6a598-839c-4710-8abc-04bb567a1bb4",
   "prevId": "1d8cac2b-caf3-498d-aa58-b7c72bc7e5d3",
   "version": "7",
   "dialect": "postgresql",
@@ -561,12 +561,6 @@
       "name": "business_request",
       "schema": "",
       "columns": {
-        "plan_id": {
-          "name": "plan_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -637,21 +631,6 @@
         }
       },
       "indexes": {
-        "business_request_plan": {
-          "name": "business_request_plan",
-          "columns": [
-            {
-              "expression": "plan_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "business_request_submission": {
           "name": "business_request_submission",
           "columns": [
@@ -710,21 +689,7 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "business_request_plan_id_plan_id_fk": {
-          "name": "business_request_plan_id_plan_id_fk",
-          "tableFrom": "business_request",
-          "tableTo": "plan",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3347,18 +3312,6 @@
       "name": "plan",
       "schema": "",
       "columns": {
-        "accepted_at": {
-          "name": "accepted_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "accepted_by": {
-          "name": "accepted_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -3437,12 +3390,6 @@
       "name": "plan_item",
       "schema": "",
       "columns": {
-        "filing_id": {
-          "name": "filing_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -4230,6 +4177,12 @@
         "answered_by": {
           "name": "answered_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answer_replies": {
+          "name": "answer_replies",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

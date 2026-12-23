@@ -5,7 +5,7 @@ import '@getloopscale/ui/components.css'
 import './globals.css'
 
 import { Button } from '@getloopscale/ui'
-import { ThemeProvider } from 'loopzero-ui'
+import { ThemeProvider, loopscale } from 'loopzero-ui'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, Link, Outlet, useLocation, useNavigate } from 'react-router'
 
@@ -51,7 +51,6 @@ function useTabSigns(count: number) {
   }, [count])
 }
 import RequestsBoard from './requests/page'
-import { loopscale, THEMES } from './theme'
 
 const HIDDEN_KEY = 'aifactory.menu.hidden'
 
@@ -358,7 +357,7 @@ function Shell() {
     if (legacy)
       return <Navigate replace to={legacy[1] ? '/requests?plan=' + legacy[1] : '/requests'} />
     return (
-      <ThemeProvider themes={THEMES} defaultTheme={loopscale.name} defaultMode="dark">
+      <ThemeProvider themes={[loopscale]} defaultTheme={loopscale.name} defaultMode="dark">
         <PersonSignedIn role={person} onSignOut={signOut} />
       </ThemeProvider>
     )
@@ -385,7 +384,7 @@ function Shell() {
 
   return (
     <WidthContext.Provider value={width}>
-      <ThemeProvider themes={THEMES} defaultTheme={loopscale.name} defaultMode="dark">
+      <ThemeProvider themes={[loopscale]} defaultTheme={loopscale.name} defaultMode="dark">
         <ChatsProvider enabled={signedIn}>
           <GuideProvider>
             <div

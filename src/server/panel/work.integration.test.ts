@@ -26,6 +26,7 @@ import {
   listRepositories,
   saveRepository,
   savePlanItems,
+  startIssue,
   startPlanItem,
   type WorkDeps,
 } from './work'
@@ -737,6 +738,38 @@ describe('the repositories page', () => {
     await expect(
       bad({ egress: Array.from({ length: 21 }, (_, i) => `a${i}.com`) }),
     ).rejects.toThrow('at most 20 domains')
+  })
+})
+
+describe('starting an existing issue', () => {
+  it('adds only the factory label with a token for the enabled repository', async () => {
+    await enable()
+    const work = deps()
+    const addLabels = vi.fn(issues.addLabels)
+    work.issues = { ...issues, addLabels }
+    expect(await startIssue(work, 'paulo/app', 14)).toBe('Paulo/App')
+    expect(world.tokens.at(-1)).toBe('Paulo/App')
+    expect(world.labels).toEqual(['factory'])
+    expect(addLabels).toHaveBeenCalledExactlyOnceWith('Paulo/App', 't', 14, ['factory'])
+    expect(world.created).toEqual([])
+  })
+
+  it('refuses a disabled repository before requesting a token', async () => {
+    await saveRepository(deps(), 'paulo/app', { enabled: false })
+    const before = world.tokens.length
+    await expect(startIssue(deps(), 'paulo/app', 14)).rejects.toThrow(/is not enabled/)
+    expect(world.tokens).toHaveLength(before)
+    expect(world.added).toEqual([])
+  })
+
+  it('propagates a failed label request', async () => {
+    await enable()
+    const work = deps()
+    work.issues = {
+      ...issues,
+      addLabels: vi.fn().mockRejectedValue(new Error('GitHub answered 404')),
+    }
+    await expect(startIssue(work, 'paulo/app', 14)).rejects.toThrow('GitHub answered 404')
   })
 })
 

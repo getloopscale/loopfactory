@@ -5,7 +5,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
+import {
+  failureSignature,
+  releaseCheckFinding,
+  releaseCheckJourney,
+  releaseCheckRound,
+} from '../db/schema'
 
 import {
   endJourney,
@@ -53,6 +58,7 @@ async function round(tag: string, mode: 'trial' | 'auto' = 'auto') {
 function github() {
   const writes: string[] = []
   const closed = new Set<number>()
+  const comments: { id: string; number: number; body: string }[] = []
   const opened: { number: number; title: string; body: string; labels?: string[] }[] = []
   const deps: SettleDeps = {
     db: getDb(),
@@ -66,7 +72,17 @@ function github() {
       writes.push(`open #${number}`)
       return { number, url: `https://example/${number}` }
     },
+    readIssue: async (_repo, number) => opened.find((i) => i.number === number)!,
+    updateIssue: async (_repo, number, body) => {
+      opened.find((i) => i.number === number)!.body = body
+    },
+    updateComment: async (_repo, number, id, body) => {
+      comments.find((c) => c.number === number && c.id === id)!.body = body
+    },
+    findComment: async (_repo, number, marker) =>
+      comments.find((c) => c.number === number && c.body.endsWith(marker)),
     comment: async (_repo, number, body) => {
+      comments.push({ id: String(comments.length + 1), number, body })
       writes.push(`comment #${number}: ${body}`)
     },
     reopenIssue: async (_repo, number) => {
@@ -74,7 +90,7 @@ function github() {
       writes.push(`reopen #${number}`)
     },
   }
-  return { deps, writes, closed, opened }
+  return { deps, writes, closed, opened, comments }
 }
 
 const finding = (title: string, over: Partial<NewFinding> = {}): NewFinding => ({
@@ -88,9 +104,14 @@ const finding = (title: string, over: Partial<NewFinding> = {}): NewFinding => (
 })
 
 /** A finding of the round that a second agent reproduced. */
-async function reproduced(roundId: number, title: string, severity: Severity = 'medium') {
+async function reproduced(
+  roundId: number,
+  title: string,
+  severity: Severity = 'medium',
+  surface = '/repositories',
+) {
   const id = await reportFinding(getDb(), roundId, finding(title, { severity }))
-  await recordReproduction(getDb(), id, { reproduced: true })
+  await recordReproduction(getDb(), id, { reproduced: true, symptom: 'wrong_state_shown', surface })
   return id
 }
 
@@ -189,6 +210,40 @@ describe('settling a round', () => {
     expect(await states()).toEqual([['filed', 100]])
   })
 
+  it('files one issue naming both journeys and their evidence for the same symptom and page', async () => {
+    const id = await round('v1.0.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'The tag is missing')
+    const second = await reportFinding(
+      getDb(),
+      id,
+      finding('Old version still shown', { source: 'send-work-back', severity: 'high' }),
+    )
+    await recordReproduction(getDb(), second, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface: '/repositories',
+      evidence: [{ saw: 'Still on v0' }],
+    })
+    const { deps, opened, writes } = github()
+
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      filed: 1,
+      duplicate: 1,
+      held: 0,
+    })
+    expect(opened).toHaveLength(1)
+    expect(opened[0].title).toBe('send-work-back: Old version still shown')
+    expect(opened[0].body).toContain('`send-work-back`, `release`')
+    expect(opened[0].body).toContain('No tag appears.')
+    expect(opened[0].body).toContain('Still on v0')
+    expect(writes).toEqual(['labels release-check,bug,factory', 'open #100'])
+    expect(await states()).toEqual([
+      ['duplicate', 100],
+      ['filed', 100],
+    ])
+  })
+
   it('files nothing for a finding nobody reproduced, and the round still ends', async () => {
     const id = await round('v1.0.0')
     await passAll(id)
@@ -216,7 +271,8 @@ describe('settling a round', () => {
     const id = await round('v1.0.0')
     await passAll(id)
     await reproduced(id, 'A typo', 'low')
-    for (let n = 0; n < MAX_ISSUES_PER_ROUND; n++) await reproduced(id, `Broken ${n}`, 'high')
+    for (let n = 0; n < MAX_ISSUES_PER_ROUND; n++)
+      await reproduced(id, `Broken ${n}`, 'high', `/page-${n}`)
     const { deps, opened } = github()
 
     const settled = await settleRound(deps, id, { explored: true })
@@ -269,6 +325,130 @@ describe('a later round and the findings filed before it', () => {
     return hub
   }
 
+  async function secondJourney(id: number, surface: string) {
+    const second = await reportFinding(
+      getDb(),
+      id,
+      finding('Old version', { source: 'send-work-back' }),
+    )
+    await recordReproduction(getDb(), second, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface,
+      evidence: [{ saw: 'Second journey evidence' }],
+    })
+  }
+
+  it('adds a journey reproduced while the issue was opening to the same report', async () => {
+    const { deps, opened, comments } = github()
+    const id = await round('v1.0.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey')
+    const overlapping = {
+      ...deps,
+      openIssue: async (...args: Parameters<SettleDeps['openIssue']>) => {
+        const created = await deps.openIssue(...args)
+        await secondJourney(id, '/repositories')
+        return created
+      },
+    }
+    await settleRound(overlapping, id, { explored: true })
+    expect(opened).toHaveLength(1)
+    expect(comments).toHaveLength(0)
+    expect(opened[0].body).toContain('`release`')
+    expect(opened[0].body).toContain('`send-work-back`')
+    expect(opened[0].body).toContain('No tag appears.')
+    expect(opened[0].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+    ])
+  })
+
+  it('keeps both journeys when a stale delivery recovers the creator’s claim before it settles', async () => {
+    const { deps, opened, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey', 'medium', '/health')
+
+    // Pause the older delivery after it read only the first journey. The newer delivery
+    // opens the issue with both, then yields to the older one after its first transaction.
+    let resume!: () => void
+    const claimed = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const creator = getDb()
+    const transact = creator.transaction.bind(creator)
+    let newer!: Promise<unknown>
+    const older = settleRound(
+      {
+        ...deps,
+        issueClosed: async () => {
+          await secondJourney(id, '/health')
+          newer = settleRound({ ...deps, db: creator }, id, { explored: true })
+          await Promise.race([claimed, newer])
+          return false
+        },
+      },
+      id,
+      { explored: true },
+    )
+    creator.transaction = async (work, config) => {
+      const result = await transact(work, config)
+      resume()
+      await older
+      return result
+    }
+    await older
+    await newer
+    expect(opened).toHaveLength(2)
+    expect(comments).toHaveLength(0)
+    expect(opened[1].body).toContain('`release`')
+    expect(opened[1].body).toContain('`send-work-back`')
+    expect(opened[1].body).toContain('No tag appears.')
+    expect(opened[1].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['filed', 101],
+      ['duplicate', 101],
+    ])
+  })
+
+  it('keeps every journey when a stale delivery finds a comment whose acknowledgement was lost', async () => {
+    const { deps, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey')
+    const older = {
+      ...deps,
+      issueClosed: async () => {
+        await secondJourney(id, '/repositories')
+        const lost = {
+          ...deps,
+          comment: async (...args: Parameters<SettleDeps['comment']>) => {
+            await deps.comment(...args)
+            throw new Error('lost acknowledgement')
+          },
+        }
+        await expect(settleRound(lost, id, { explored: true })).rejects.toThrow(
+          'lost acknowledgement',
+        )
+        return false
+      },
+    }
+    await settleRound(older, id, { explored: true })
+    expect(comments).toHaveLength(1)
+    expect(comments[0].body).toContain('`release`')
+    expect(comments[0].body).toContain('`send-work-back`')
+    expect(comments[0].body).toContain('No tag appears.')
+    expect(comments[0].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+      ['duplicate', 100],
+    ])
+  })
+
   it('verifies a finding whose issue closed once its journey passes again', async () => {
     const { deps, closed, writes } = await filedOnce()
     closed.add(100)
@@ -290,6 +470,376 @@ describe('a later round and the findings filed before it', () => {
 
     expect(await states()).toEqual([['filed', 100]])
     expect(writes).toEqual([])
+  })
+
+  it('comments once per later round on the open issue with every journey and fresh evidence', async () => {
+    const { deps, writes, opened } = await filedOnce()
+    for (const tag of ['v1.1.0', 'v1.2.0']) {
+      const id = await round(tag)
+      await passAll(id, ['release', 'send-work-back'])
+      await reproduced(id, 'Still no new tag')
+      const second = await reportFinding(
+        getDb(),
+        id,
+        finding('Version did not change', { source: 'send-work-back' }),
+      )
+      await recordReproduction(getDb(), second, {
+        reproduced: true,
+        symptom: 'wrong_state_shown',
+        surface: '/repositories',
+        evidence: [{ saw: `Old version on ${tag}` }],
+      })
+      expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+        filed: 0,
+        duplicate: 2,
+      })
+      await settleRound(deps, id, { explored: true })
+      expect(writes).toHaveLength(1)
+      const [comment] = writes.splice(0)
+      expect(comment).toContain(`comment #100: Release check round ${id}`)
+      expect(comment).toContain('Old version on ' + tag)
+      expect(comment).toContain('`release`, `send-work-back`')
+      expect(comment).not.toContain('reopened')
+    }
+    expect(opened).toHaveLength(1)
+    expect(await states()).toEqual([['filed', 100], ...Array(4).fill(['duplicate', 100])])
+  })
+
+  it('does not repeat a successful comment when a later filing fails and exploration repeats', async () => {
+    const { deps, writes, opened, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Old tag')
+    await reproduced(id, 'Another page', 'low', '/health')
+    const refusing = {
+      ...deps,
+      openIssue: async () => {
+        throw new Error('GitHub answered 503')
+      },
+    }
+    await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow('503')
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
+    const fresh = await reportFinding(
+      getDb(),
+      id,
+      finding('Explorer sees old version', { source: 'explorer' }),
+    )
+    await recordReproduction(getDb(), fresh, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface: '/repositories',
+      evidence: [{ saw: 'Explorer confirmed v0' }],
+    })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      duplicate: 2,
+      filed: 1,
+    })
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
+    expect(comments).toHaveLength(1)
+    expect(comments[0].body).toContain('`release`')
+    expect(comments[0].body).toContain('`explorer`')
+    expect(comments[0].body).toContain('Explorer confirmed v0')
+    expect(comments[0].body).toContain('No tag appears.')
+    expect(opened).toHaveLength(2)
+  })
+
+  it('leaves new evidence pending when the existing comment cannot be found', async () => {
+    const { deps, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id)
+    await reproduced(id, 'Missing')
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Still missing')
+    await expect(
+      settleRound({ ...deps, findComment: async () => undefined }, id, { explored: true }),
+    ).rejects.toThrow('comment')
+    expect(comments).toHaveLength(1)
+    expect((await states()).at(-1)).toEqual(['reproduced', null])
+    await settleRound(deps, id, { explored: true })
+    expect(comments).toHaveLength(1)
+  })
+
+  it('recognizes a comment GitHub accepted before the transaction rolled back', async () => {
+    const { deps, writes } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    const lost = {
+      ...deps,
+      comment: async (...args: Parameters<SettleDeps['comment']>) => {
+        await deps.comment(...args)
+        throw new Error('lost acknowledgement')
+      },
+    }
+    await expect(settleRound(lost, id, { explored: true })).rejects.toThrow('lost acknowledgement')
+    expect((await settleRound(deps, id, { explored: true })).duplicate).toBe(1)
+    expect(writes).toEqual([expect.stringContaining('comment #100:')])
+  })
+
+  it('recovers the last claim even when an overlapping delivery already decided to hold it', async () => {
+    const { deps, opened } = github()
+    const id = await round('v1.0.0')
+    await passAll(id)
+    for (let i = 0; i < 4; i++) await reproduced(id, 'Broken', 'medium', `/page-${i}`)
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Fifth', 'low')
+    await reproduced(id, 'New blocker', 'blocker', '/chat')
+
+    // The worker that saw only the low severity finding completed its claim while this
+    // delivery was waiting to lock the round for the blocker.
+    const db = getDb()
+    const transact = db.transaction.bind(db)
+    db.transaction = async (work, config) => {
+      db.transaction = transact
+      opened.push({ number: 104, title: 'Fifth', body: 'Original report' })
+      await getDb().insert(failureSignature).values({
+        repository: REPO,
+        signature: 'release-check:wrong_state_shown:/repositories',
+        issueNumber: 104,
+      })
+      return transact(work, config)
+    }
+    await settleRound({ ...deps, db }, id, { explored: true })
+    expect(opened).toHaveLength(5)
+    expect((await states()).slice(-2)).toEqual([
+      ['filed', 104],
+      ['held', null],
+    ])
+    expect(opened[4].body).toContain('No tag appears.')
+  })
+
+  it('checks for another delivery taking the last slot after the initial decision', async () => {
+    const { deps, opened } = github()
+    const id = await round('v1.0.0')
+    await passAll(id)
+    for (let i = 0; i < 3; i++) await reproduced(id, 'Broken', 'medium', `/page-${i}`)
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Fourth', 'high', '/chat')
+    await reproduced(id, 'Too late', 'low', '/health')
+    const overlapping = {
+      ...deps,
+      openIssue: async (...args: Parameters<SettleDeps['openIssue']>) => {
+        const issue = await deps.openIssue(...args)
+        if (issue.number === 103) {
+          await reproduced(id, 'Fifth', 'blocker')
+          opened.push({ number: 104, title: 'Fifth', body: 'Original report' })
+          await getDb().insert(failureSignature).values({
+            repository: REPO,
+            signature: 'release-check:wrong_state_shown:/repositories',
+            issueNumber: 104,
+          })
+        }
+        return issue
+      },
+    }
+    await settleRound(overlapping, id, { explored: false })
+    await settleRound(deps, id, { explored: true })
+    expect(opened).toHaveLength(5)
+    expect((await states()).slice(-2)).toEqual([
+      ['held', null],
+      ['filed', 104],
+    ])
+  })
+
+  it.each(['issue', 'comment'] as const)(
+    'retries a failed edit of the existing %s with the late evidence',
+    async (kind) => {
+      const hub = kind === 'issue' ? github() : await filedOnce()
+      const { deps, opened, comments } = hub
+      const id = await round('v1.1.0')
+      await passAll(id)
+      await reproduced(id, 'Old tag')
+      await settleRound(deps, id, { explored: false })
+      const fresh = await reportFinding(
+        getDb(),
+        id,
+        finding('Another journey', { source: 'explorer', actual: 'Late observation' }),
+      )
+      await recordReproduction(getDb(), fresh, {
+        reproduced: true,
+        symptom: 'wrong_state_shown',
+        surface: '/repositories',
+      })
+      const refuse = async () => {
+        throw new Error('edit failed')
+      }
+      await expect(
+        settleRound({ ...deps, updateIssue: refuse, updateComment: refuse }, id, {
+          explored: true,
+        }),
+      ).rejects.toThrow('edit failed')
+      expect((await states()).at(-1)).toEqual(['reproduced', null])
+      await settleRound(deps, id, { explored: true })
+      const reports = kind === 'issue' ? opened : comments
+      expect(reports).toHaveLength(1)
+      expect(reports[0].body).toContain('Late observation')
+      expect(reports[0].body).toContain('No tag appears.')
+    },
+  )
+
+  it('counts a fifth completed claim before allocating a slot to a new blocker', async () => {
+    const { deps, opened, writes } = github()
+    const id = await round('v1.0.0')
+    await passAll(id)
+    for (let i = 0; i < 4; i++) await reproduced(id, 'Broken', 'medium', `/page-${i}`)
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Fifth', 'low')
+    opened.push({ number: 104, title: 'Fifth', body: 'Original report' })
+    await getDb().insert(failureSignature).values({
+      repository: REPO,
+      signature: 'release-check:wrong_state_shown:/repositories',
+      issueNumber: 104,
+    })
+    await reproduced(id, 'New blocker', 'blocker', '/chat')
+    writes.length = 0
+    await settleRound(deps, id, { explored: true })
+    expect(opened).toHaveLength(5)
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['filed', 101],
+      ['filed', 102],
+      ['filed', 103],
+      ['filed', 104],
+      ['held', null],
+    ])
+    expect(writes).toEqual([])
+  })
+
+  it('recovers an issue filed this round before the finding update committed without commenting', async () => {
+    const { deps, writes, opened } = github()
+    opened.push({ number: 100, title: 'Missing', body: 'Original report' })
+    const id = await round('v1.0.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Missing')
+    await getDb().insert(failureSignature).values({
+      repository: REPO,
+      signature: 'release-check:wrong_state_shown:/repositories',
+      issueNumber: 100,
+    })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      filed: 1,
+      duplicate: 0,
+    })
+    expect(await states()).toEqual([['filed', 100]])
+    expect(writes).toEqual([])
+  })
+
+  it('links fresh findings to an issue already filed this round without a recurrence comment', async () => {
+    const { deps, writes, opened } = github()
+    const id = await round('v1.0.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Missing')
+    await settleRound(deps, id, { explored: false })
+    opened[0].body += '\nOwner note'
+    const fresh = await reportFinding(
+      getDb(),
+      id,
+      finding('Same problem', { source: 'send-work-back' }),
+    )
+    await recordReproduction(getDb(), fresh, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface: '/repositories',
+      evidence: [{ saw: 'New evidence from send back' }],
+    })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      filed: 1,
+      duplicate: 1,
+    })
+    expect(opened).toHaveLength(1)
+    expect(opened[0].body).toContain('`release`')
+    expect(opened[0].body).toContain('`send-work-back`')
+    expect(opened[0].body).toContain('New evidence from send back')
+    expect(opened[0].body).toContain('Owner note')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+    ])
+    expect(writes).toEqual(['labels release-check,bug,factory', 'open #100'])
+  })
+
+  it('reopens once each round even when closed again before a clean round', async () => {
+    const { deps, closed, writes, opened } = await filedOnce()
+    for (const tag of ['v1.1.0', 'v1.2.0']) {
+      closed.add(100)
+      const id = await round(tag)
+      await passAll(id, ['release'])
+      await reproduced(id, 'Still missing')
+      await settleRound(deps, id, { explored: false })
+      expect(closed.has(100)).toBe(false)
+      await reproduced(id, 'Explorer sees it too')
+      await settleRound(deps, id, { explored: true })
+      expect(writes.filter((w) => w === 'reopen #100')).toHaveLength(1)
+      expect(writes.filter((w) => w.startsWith('comment #100:'))).toHaveLength(1)
+      writes.length = 0
+    }
+    expect(opened).toHaveLength(1)
+  })
+
+  it('remembers a successful reopen when its evidence comment needs a retry', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    closed.add(100)
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    const refusing = {
+      ...deps,
+      comment: async () => {
+        throw new Error('503')
+      },
+    }
+    await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow('503')
+    expect(await states()).toEqual([
+      ['reopened', 100],
+      ['reproduced', null],
+    ])
+    await settleRound(deps, id, { explored: true })
+    expect(writes).toEqual(['reopen #100', expect.stringContaining('comment #100:')])
+  })
+
+  it('retries a failed reopen without losing the reproduced finding', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    closed.add(100)
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    await expect(
+      settleRound(
+        {
+          ...deps,
+          reopenIssue: async () => {
+            throw new Error('503')
+          },
+        },
+        id,
+        { explored: true },
+      ),
+    ).rejects.toThrow('503')
+    await settleRound(deps, id, { explored: true })
+    expect(closed.has(100)).toBe(false)
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
+  })
+
+  it('keeps the recurrence ready for another pass if the comment failed', async () => {
+    const { deps, writes, opened } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    const refusing = {
+      ...deps,
+      comment: async () => {
+        throw new Error('GitHub answered 503')
+      },
+    }
+
+    await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow('503')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['reproduced', null],
+    ])
+    expect((await settleRound(deps, id, { explored: true })).duplicate).toBe(1)
+    expect(writes).toEqual([expect.stringContaining('comment #100:')])
+    expect(opened).toHaveLength(1)
   })
 
   it('reopens the closed issue of a finding it reproduced again, and opens no second issue', async () => {
