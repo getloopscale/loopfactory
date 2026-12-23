@@ -105,9 +105,11 @@ async function assertions(source: string) {
   collect(file)
   visit(file)
   if (!supported) return { source: '', count: 0 }
+  // Start before even resolving the method. A getter or argument may throw
+  // and be caught by the spec without ever calling the assertion.
   let offset = 0
   const parts = sites.map(({ start, end }, id) => {
-    const part = source.slice(offset, start) + '__site(' + id + ',' + source.slice(start, end) + ')'
+    const part = source.slice(offset, start) + '__site(' + id + ')(' + source.slice(start, end) + ')'
     offset = end
     return part
   })
@@ -173,7 +175,7 @@ function observe(afterExit) {
     setImmediate, clearImmediate, setTimeout, clearTimeout, setInterval, clearInterval})
   const hostIntrinsics = vm.runInContext('[Function.prototype, Object.prototype]', context)
   const FIELDS = ['value','get','set','writable','enumerable','configurable']
-  const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
+  const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
   const run = vm.compileFunction(source, ['require', '__site'], {filename:spec, parsingContext:context})
   const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
   let invalid = false, returned = false, altered = false, records = ''
@@ -241,14 +243,37 @@ function observe(afterExit) {
       if (!views.has(fn) || !intact(fn)) unsupported()
       return views.get(fn)
     }
-    // Mirror decorations on the spec's own methods, never on the recorder's
-    // intrinsics. Keep the original implementations, prototypes and accessors
-    // intact. A saved method and every fresh lookup now name the same object.
+    // The spec's methods keep their identities. Their prototype links follow
+    // the delivered chain through stable read-only views, so saved references
+    // see inherited changes without writing to the spec's global prototypes.
     const previous = new Map(initial)
     const method = item => typeof item === 'function' && item !== intrinsics[0]
+    // An inherited method may acquire a new, possibly null-terminated,
+    // chain. Only its plain data objects get this exception to the normal
+    // export shape. Never inspect a proxy supplied by the implementation.
+    const links = new WeakSet()
+    function prototypeView(proto) {
+      for (let p = proto; p !== null && !views.has(p); p = R.getPrototypeOf(p)) {
+        if (typeof p !== 'object' || util.types.isProxy(p) || Array.isArray(p)) unsupported()
+        links.add(p)
+      }
+      return view(proto)
+    }
     function sync() {
       for (const [item, local] of views) {
         const current = state(item)
+        // Until a prototype changes, preserve the spec's real prototype
+        // identities (including instanceof). On the first change, stop before
+        // returning it to the spec. Saved references need live views from
+        // the start, so the parent must collect fresh evidence in that mode.
+        if (!live && !method(item) && !same(initial.get(item), current)) {
+          if (!invalid) writeSync(3, tag + 'prototype')
+          unsupported()
+        }
+        if (method(item) && R.isExtensible(local)) {
+          const proto = prototypeView(current[0])
+          if (R.getPrototypeOf(local) !== proto && !R.setPrototypeOf(local, proto)) unsupported()
+        }
         if (same(previous.get(item), current)) continue
         altered = true
         previous.set(item, current)
@@ -277,17 +302,17 @@ function observe(afterExit) {
       const callable = typeof item === 'function'
       if (!callable && (item === null || typeof item !== 'object')) return item
       const builtIn = views.has(item)
-      if (builtIn && (method(item) || intact(item))) return views.get(item)
+      if (builtIn && (!live || method(item))) return views.get(item)
       const expected = builtIn ? undefined : callable ? intrinsics[0] : intrinsics[1]
-      if (!builtIn && (util.types.isProxy(item) || R.getPrototypeOf(item) !== expected)) unsupported()
+      if (!builtIn && (util.types.isProxy(item) ||
+          (!links.has(item) && R.getPrototypeOf(item) !== expected))) unsupported()
       if (wrappers.has(item)) return wrappers.get(item)
       // A bound target has no own prototype. Only mirror one when it exists.
       const target = callable ? R.apply(bind, function() {}, [null]) : {}
       function refresh() {
         const proto = R.getPrototypeOf(item)
-        if (!builtIn && proto !== expected) unsupported()
-        if (proto !== null && !views.has(proto)) unsupported()
-        const inherited = proto === null ? null : view(proto)
+        if (!builtIn && !links.has(item) && proto !== expected) unsupported()
+        const inherited = prototypeView(proto)
         if (R.getPrototypeOf(target) !== inherited && !R.setPrototypeOf(target, inherited)) unsupported()
         const keys = R.ownKeys(item)
         for (const key of R.ownKeys(target)) {
@@ -375,11 +400,16 @@ function observe(afterExit) {
     return module.view(value)
   }
   load.main = { filename: spec }
-  function site(id, check) {
+  let outstanding = 0
+  function site(id) {
+    checking()
+    outstanding++
+    return check => assertion(id, check)
+  }
+  function assertion(id, check) {
     if (!checks.has(check)) unsupported()
     const [name, key] = checks.get(check)
     return (...args) => {
-      checking()
       notice()
       const n = key === 'ok' ? 1 : 2
       if (args.length < n) unsupported()
@@ -391,6 +421,7 @@ function observe(afterExit) {
       records += (records ? ',' : '') + JSON.stringify([id,name,key,...operands])
       if (records.length > 60000) unsupported()
       check(...operands)
+      outstanding--
     }
   }
   // A pending promise alone does not keep Node alive. Require natural event-loop
@@ -412,7 +443,7 @@ function observe(afterExit) {
     hook.disable()
     try { notice() } catch { invalid = true }
     if (!invalid && modules.size && records) {
-      const complete = returned && drained && !code && !pending.size && !timers.size
+      const complete = returned && drained && !code && !outstanding && !pending.size && !timers.size
       writeSync(3, tag + (complete ? 'complete' : 'threw') + (altered ? '+' : '') + '[' + records + ']')
     }
   })
@@ -436,13 +467,19 @@ function native(afterExit) {
   // substituted by a delivery (for example ok for strictEqual) is not evidence.
   const expected = sequence.map(([id,name,key]) => ({id, check:require(name)[key]}))
   let loaded = false, drained = false, failed = false, invalid = false, seen = 0
-  function site(id, check) {
+  let outstanding = 0
+  function site(id) {
+    checking()
+    outstanding++
+    return check => assertion(id, check)
+  }
+  function assertion(id, check) {
     return (...args) => {
-      checking()
       const next = expected[seen]
       if (!next || next.id !== id || next.check !== check) invalid = true
       try {
         apply(check, undefined, args)
+        outstanding--
         seen++
       } catch (error) {
         if (apply(isInstance, AssertionError, [error])) failed = true
@@ -467,7 +504,7 @@ function native(afterExit) {
   process.on('beforeExit', () => { drained = true })
   const checking = afterExit(code => {
     if (failed) writeSync(3, token + 'failed')
-    else if (!invalid && loaded && drained && !code && seen === expected.length &&
+    else if (!invalid && loaded && drained && !code && !outstanding && seen === expected.length &&
              !apply(size, pending, []) && !apply(size, timers, []))
       writeSync(3, token + 'complete')
   })
@@ -505,11 +542,12 @@ function nativeRun(records) {
   if (original.status === 0 && evidence === token + 'complete') return 'complete'
   if (evidence === token + 'failed') return 'failed'
 }
-function judge() {
-  const child = invoke(observe, files, JSON.stringify({spec, source:isolated, files, tag}))
+function judge(live = false) {
+  const child = invoke(observe, files, JSON.stringify({spec, source:isolated, files, tag, live}))
   const reply = child.output?.[3]?.toString()
   if (child.error?.code === 'ETIMEDOUT') return 'timeout'
   if (child.error || child.signal || !reply || !count) return
+  if (!live && reply === tag + 'prototype') return judge(true)
   const status = /^(complete|threw)(\+?)\[/.exec(reply.slice(tag.length))
   if (!reply.startsWith(tag) || !status) return
   const complete = status[1] === 'complete', altered = status[2] === '+'

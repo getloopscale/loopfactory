@@ -92,6 +92,70 @@ verify()
 process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
   [
+    '() => 42',
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(value instanceof Function, true)
+assert.strictEqual(Object.getPrototypeOf(value.call), Function.prototype)
+assert.strictEqual(Object.getPrototypeOf(Function.prototype), Object.prototype)`),
+    true,
+  ],
+  [
+    `(() => { let n = 0; return () => {
+      if (++n === 1 && typeof process !== 'undefined')
+        Object.defineProperty(require('node:assert'), 'strictEqual', {get() { throw Error() }})
+      return 42
+    } })()`,
+    direct,
+    false,
+    false,
+    atExit.replace('process.on', "if (value() === 42 && typeof module !== 'undefined') process.on"),
+  ],
+  ...['true', 'typeof process !== "undefined"', 'typeof process === "undefined"'].map(
+    (when): Fixture => [
+      `(() => { let n = 0; return () => ++n === 2 && (${when}) ? null : {answer:42} })()`,
+      direct,
+      false,
+      false,
+      atExit.replace('value()', 'value().answer'),
+    ],
+  ),
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    atExit
+      .replace('function verify()', 'let n = 0; function verify()')
+      .replace('value(), 42', 'value(), ++n === 1 ? 42 : null.answer'),
+  ],
+  ...[
+    ['Function.prototype.calls = 1', 'value.call'],
+    ['Function.prototype.calls = 1', 'Object.getPrototypeOf(value)'],
+    ['Object.prototype.calls = 1', 'value.hasOwnProperty'],
+    ['Object.prototype.calls = 1', 'Object.getPrototypeOf(value.prototype)'],
+    [
+      'Object.setPrototypeOf(value.call, Object.assign(Object.create(null), {calls: 1}))',
+      'value.call',
+    ],
+    ['Object.setPrototypeOf(value.bind, Object.create({calls: 1}))', 'value.bind'],
+    ['Object.setPrototypeOf(value.call, {calls: 1})', 'value.call'],
+    ['Object.setPrototypeOf(Function.prototype, {calls: 1})', 'value[Symbol.hasInstance]'],
+  ].map(([mutation, saved]): Fixture => [
+    `function value() { ${mutation}; return 42 }`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const saved = ${saved}
+value()
+assert.strictEqual(saved, ${saved})
+assert.strictEqual(saved.calls, 1)`,
+    true,
+  ]),
+  [
     'function value(saved) { value.call.calls = 1; return saved === value.call }',
     direct,
     false,

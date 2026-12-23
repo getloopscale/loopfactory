@@ -184,6 +184,9 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/jobs/evaluate-change.ts',
   'src/server/factory/merge-task.ts',
   'src/server/factory/integration.ts',
+  // Back-merges and restored auto-merge share the evaluated base lock.
+  'src/server/factory/publish.ts',
+  'src/server/panel/actions.ts',
   'src/server/factory/await-ci.ts',
   'src/server/factory/ci-wait.ts',
   'src/server/github/pulls.ts',

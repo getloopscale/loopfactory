@@ -494,3 +494,11 @@ it.each(['ops/sandbox/Dockerfile', 'src/server/factory/e2b-template.ts'])(
     expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
   },
 )
+
+it.each(['src/server/factory/publish.ts', 'src/server/panel/actions.ts'])(
+  'holds the integration lock in %s alone and alongside agent configuration',
+  (path) => {
+    expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
+    expect(heldForReview(FACTORY_REPOSITORY, ['src/server/factory/review.ts', path])).toEqual([path])
+  },
+)
