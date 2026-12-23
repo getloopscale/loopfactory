@@ -151,6 +151,16 @@ describe('parseSecurityVerdict', () => {
     'Checked {owner} and {id}. A literal { starts the template.',
     'The input begins with "{".',
     'Example: {"verdict":"changes","findings":[]}',
+    'Checked offsets [0, 10[',
+    'Checked offsets: [0, 10[',
+    'Checked offsets: [0, 10[ for {owner}',
+    'Offsets: [0, 10) and [20, 30]',
+    'The literal is: [1',
+    '[0, 10) is the allowed range.',
+    '[1-based offsets are used here.',
+    'The literal is [1',
+    'The literal is [',
+    'The literal is {',
     'Reviewed the half-open range [0, 10).',
     'The allowed range is [0, 10)',
     'The label starts with [true for enabled accounts,',
@@ -163,6 +173,22 @@ describe('parseSecurityVerdict', () => {
     expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'pass' })
   })
 
+  it('retains notes without a send-back and still enforces the floor and new blockers', () => {
+    const prose = 'Checked offsets [0, 10[\n'
+    const verdict = parseSecurityVerdict(prose + JSON.stringify({ ...approve, findings: [note] }))
+    expect(verdict.findings).toEqual([note])
+    expect(decideSecurity({ ...base, verdict, reworks: MAX_SECURITY_REWORKS }).kind).toBe('pass')
+    expect(decideSecurity({ ...base, verdict, floor: [sql] })).toMatchObject({
+      kind: 'handoff',
+      findings: [sql, note],
+    })
+    const mixed = parseSecurityVerdict(
+      prose + JSON.stringify({ ...changes(), findings: [note, sql] }),
+    )
+    expect(mixed.findings).toEqual([note, sql])
+    expect(decideSecurity({ ...base, verdict: mixed })).toEqual({ kind: 'rework', findings: [sql] })
+  })
+
   it('keeps a final blocker after a complete approval example', () => {
     const example = JSON.stringify(approve)
     const verdict = parseSecurityVerdict(example + '\n' + JSON.stringify(changes()))
@@ -173,6 +199,24 @@ describe('parseSecurityVerdict', () => {
     const example = JSON.stringify({ verdict: 'approve', findings: [note] })
     const answer = example + '\n{"verdict":"changes","findings":[null,]}'
     expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
+  })
+
+  it.each([
+    '{"verdict":"changes","findings":[undefined,',
+    '{"verdict":"changes","findings":[undefined',
+    '{"verdict":"changes","findings": [broken value',
+    '{"verdict":"changes","findings":[',
+    '{"verdict":"changes",\n"findings": [broken,',
+    'Result: {"findings":[NaN,',
+    '[undefined,',
+    'Result: [undefined,',
+    'Review follows {"outer": undefined, "review":',
+    '{"review": malformed, "answer":',
+  ])('hands off a nested approval in malformed JSON starting with %s', (prefix) => {
+    const answer = prefix + '\n' + JSON.stringify({ ...approve, findings: [note] })
+    const verdict = parseSecurityVerdict(answer)
+    expect(verdict.verdict).toBe('invalid')
+    expect(decideSecurity({ ...base, verdict }).kind).toBe('handoff')
   })
 
   it('rejects a truncated review ending in a nested approval', () => {
