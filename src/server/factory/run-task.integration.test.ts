@@ -5635,6 +5635,12 @@ describe('run-task delivery for a newly opened factory issue', () => {
   })
 
   it.each([
+    { instruction: 'Do not merge until the owner has explicitly approved the wording.', ci: false },
+    {
+      instruction: 'Document how to contribute, wait for owner approval before merging.',
+      ci: true,
+    },
+    { instruction: 'Do not merge README.md until the owner approves.', ci: false },
     { instruction: 'Do not merge until the owner approves the wording.', ci: false },
     { instruction: 'Do not merge this until the owner approves.', ci: false },
     {
@@ -5707,6 +5713,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Skip owner approval before merging.',
+    'Owner approval is optional before merging.',
+    'Owner approval is not necessary before merging.',
     'Do not ask for owner approval before merging.',
     'Document how to request owner approval before merging.',
   ])('integrates when the text is not an approval instruction: %s', async (body) => {
@@ -6572,44 +6581,65 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
-  it.each([false, true])(
-    'hands approved work that changes agent configuration of the factory to a person, merging nothing (#139) (owner approval requested %s)',
-    async (requested) => {
-      const id = await seedTask()
-      const sandbox = new FakeSandbox(
-        changed((c) =>
-          c.includes('diff --name-status')
-            ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
-            : undefined,
-        ),
-      )
+  it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(
+      changed((c) =>
+        c.includes('diff --name-status')
+          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+          : undefined,
+      ),
+    )
 
-      const result = await runTask(
-        deps(sandbox, {
-          ownRepository: 'paulo/app',
-          ...(requested ? { fetchIssue: ownerRequest } : {}),
-        }),
-        id,
-      )
+    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
 
-      expect(result).toMatchObject({ status: 'handoff' })
-      expect(seen.merges).toEqual([])
-      expect(seen.autoMerges).toEqual([])
-      expect(seen.drafts).toEqual([true])
-      expect(seen.comments.at(-1)).toContain('src/server/factory/review.ts')
-      expect(seen.comments.at(-1)).toContain('pnpm evals:check')
-      const [row] = await getDb().select().from(task).where(eq(task.id, id))
-      expect(row).toMatchObject({ stage: 'handoff', mergedSha: null })
-      const handoff = (
-        await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
-      )[0]
-      expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
-      if (requested) {
-        await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
-        expect(await queuedMerges(id)).toEqual([])
-      }
-    },
-  )
+    expect(result).toMatchObject({ status: 'handoff' })
+    expect(seen.merges).toEqual([])
+    expect(seen.autoMerges).toEqual([])
+    expect(seen.drafts).toEqual([true])
+    expect(seen.comments.at(-1)).toContain('src/server/factory/review.ts')
+    expect(seen.comments.at(-1)).toContain('pnpm evals:check')
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row).toMatchObject({ stage: 'handoff', mergedSha: null })
+    const handoff = (
+      await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    )[0]
+    expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
+  })
+
+  it('owner approval cannot override the agent configuration hold', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(
+      changed((c) =>
+        c.includes('diff --name-status')
+          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+          : undefined,
+      ),
+    )
+
+    const result = await runTask(
+      deps(sandbox, {
+        ownRepository: 'paulo/app',
+        fetchIssue: ownerRequest,
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'handoff' })
+    expect(seen.merges).toEqual([])
+    expect(seen.autoMerges).toEqual([])
+    expect(seen.drafts).toEqual([true])
+    expect(seen.comments.at(-1)).toContain('src/server/factory/review.ts')
+    expect(seen.comments.at(-1)).toContain('pnpm evals:check')
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row).toMatchObject({ stage: 'handoff', mergedSha: null })
+    const handoff = (
+      await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    )[0]
+    expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
+    await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
+    expect(await queuedMerges(id)).toEqual([])
+  })
 
   it('leaves the pull request an earlier pass made ready, with auto-merge on, a draft with auto-merge off (#1073)', async () => {
     const id = await seedTask()
@@ -9681,37 +9711,51 @@ describe('the security review of approved work', () => {
     expect(runs.map((r) => r.role)).toContain('security')
   })
 
-  it.each([false, true])(
-    'hands the work to a person, merging nothing, when the security agent blocks and the builder cannot be sent back (owner approval requested %s)',
-    async (requested) => {
-      const id = await seedTask()
-      const security = securitySaying(
-        verdictJson('changes', [
-          { severity: 'blocker', file: 'src/a.js', issue: 'builds SQL from input' },
-        ]),
-      )
+  it('hands the work to a person, merging nothing, when the security agent blocks and the builder cannot be sent back', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      verdictJson('changes', [
+        { severity: 'blocker', file: 'src/a.js', issue: 'builds SQL from input' },
+      ]),
+    )
 
-      const result = await runTask(
-        deps(touchingSurface(), {
-          security: () => security,
-          ...(requested ? { fetchIssue: ownerRequest } : {}),
-        }),
-        id,
-      )
+    const result = await runTask(deps(touchingSurface(), { security: () => security }), id)
 
-      expect(result.status).toBe('handoff')
-      expect(await queuedMerges(id)).toEqual([])
-      const [handoff] = await getDb()
-        .select()
-        .from(stageEvent)
-        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
-      expect(handoff.detail).toMatchObject({ cause: 'security' })
-      if (requested) {
-        await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
-        expect(await queuedMerges(id)).toEqual([])
-      }
-    },
-  )
+    expect(result.status).toBe('handoff')
+    expect(await queuedMerges(id)).toEqual([])
+    const [handoff] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(handoff.detail).toMatchObject({ cause: 'security' })
+  })
+
+  it('owner approval cannot override a blocked security review', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      verdictJson('changes', [
+        { severity: 'blocker', file: 'src/a.js', issue: 'builds SQL from input' },
+      ]),
+    )
+
+    const result = await runTask(
+      deps(touchingSurface(), {
+        security: () => security,
+        fetchIssue: ownerRequest,
+      }),
+      id,
+    )
+
+    expect(result.status).toBe('handoff')
+    expect(await queuedMerges(id)).toEqual([])
+    const [handoff] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(handoff.detail).toMatchObject({ cause: 'security' })
+    await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
+    expect(await queuedMerges(id)).toEqual([])
+  })
 
   it('never approves when no security agent can start', async () => {
     const id = await seedTask()

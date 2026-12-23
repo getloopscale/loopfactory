@@ -23,35 +23,45 @@ import { outcome, type Facts, type TransitionEvent } from './transitions'
 /** A request to wait for the owner is a condition on integration, independent of the review verdict. */
 export function requestsOwnerApproval(issue: { title: string; body: string }): boolean {
   const ownerApproval =
-    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|to) )?(?:explicitly )?approves?|owner has approved|approval from (?:the )?(?:repository )?owner)\b/i
+    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|needs to|to) )?(?:explicitly )?approves?|owner (?:has|must have) (?:explicitly )?approved|approval from (?:the )?(?:repository )?owner)\b/i
   const mergeCondition =
-    /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge only) (?:after|when|once|with))\b/i
+    /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge only)\b.{0,100}?\b(?:after|when|once|with))\b/i
   const ask =
-    /\b(?:wait for|request|require|ask for|obtain|get|hand(?:ed)? (?:it )?over for) (?:the )?(?:explicit )?(?:repository )?(?:owner|approval from)\b/i
-  const required = /\b(?:owner approval (?:is )?required|owner must (?:explicitly )?approve)\b/i
-  const beforeMerge =
-    /\bbefore (?:you )?merg(?:e|ing)\b|\bbefore (?:the )?(?:pull request|pr) is merged\b/i
+    /\b(?:wait for|request|requires?|needs?|ask for|obtain|get|over for|make sure|ensure|(?:do not|don['’]t|never) skip) (?:the )?(?:explicit )?(?:repository )?$/i
+  const required =
+    /\b(?:owner approval (?:is )?(?:required|needed|mandatory)|owner (?:must|needs to) (?:have )?(?:explicitly )?approved?)\b/i
   const description =
-    /(?:^|,|\bto)\s*(?:please )?(?:document|explain|describe)\b|\b(?:how to|instructions for|example of|documentation (?:on|about|for))\b/i
+    /(?:^|\bto)\s*(?:please )?(?:document|explain|describe)\b|\b(?:how to|instructions for|example of|documentation (?:on|about|for))\b/i
   const waived =
-    /\b(?:no need to|no (?:repository )?owner approval|approval (?:is )?not (?:required|needed)|(?:never|do not|don['’]t) (?:wait|request|require|ask|obtain|get|hand))\b/i
+    /\b(?:no need to|no (?:explicit )?(?:repository )?owner approval|(?:never|not|don['’]t|doesn['’]t) (?:need|wait|request|require|ask|obtain|get|hand|seek))\b/i
 
-  // Judge each instruction separately. A later notification after merging does not waive an earlier hold.
+  // A mention of approval and a merge in the same sentence is not enough. Look for a
+  // condition on merging, an instruction to seek approval, or an explicit requirement.
+  const requestsApproval = (clause: string) => {
+    const owner = ownerApproval.exec(clause)
+    if (!owner) return false
+    const prefix = clause.slice(0, owner.index)
+    if (description.test(prefix) || waived.test(clause)) return false
+    if (mergeCondition.test(prefix)) return true
+    // Only the first timing instruction qualifies the approval. Later work can follow the merge.
+    const timing = /\b(before|after) (?:you )?merg(?:ing|e)\b/i.exec(clause)
+    if (timing?.[1].toLowerCase() === 'after') return false
+    if (ask.test(prefix) || required.test(clause.slice(owner.index))) return true
+    return /^(?:the )?(?:repository )?owner approval before (?:you )?merg(?:e|ing)(?: (?:the |this )?(?:pull request|pr|it))?$/i.test(
+      clause,
+    )
+  }
+
+  // Keep dots inside filenames and versions. A separate instruction may follow a comma,
+  // but a time qualifier such as "after merging," still applies to the request that follows.
   return [issue.title, issue.body].some((text) =>
     text
       .replace(/\s+/g, ' ')
+      .replace(/\bafter (merging|merge),/gi, 'after $1')
       .split(
-        /[.!?;]|\b(?:then|but)\b|\band (?=(?:do|don['’]t|never|notify|wait|ask|require|request|explain|document)\b)/i,
+        /[!?;,]|\.(?=\s|$)|\b(?:then|but)\b|\band (?=(?:do|don['’]t|never|notify|wait|ask|require|request|explain|document)\b)/i,
       )
-      .some((clause) => {
-        const owner = ownerApproval.exec(clause)
-        if (!owner || description.test(clause.slice(0, owner.index)) || waived.test(clause))
-          return false
-        if (mergeCondition.test(clause) || beforeMerge.test(clause)) return true
-        return (
-          !/\bafter merg(?:ing|e)\b/i.test(clause) && (ask.test(clause) || required.test(clause))
-        )
-      }),
+      .some((clause) => requestsApproval(clause.trim())),
   )
 }
 
