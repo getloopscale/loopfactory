@@ -703,6 +703,9 @@ export const ptBR: Copy = {
     deliveries: 'Entregas',
     deliveryRelease: 'Lançamento',
     deliveryPreRelease: 'Pré-lançamento',
+    issueClosedAtRelease: 'Issue fechada no lançamento',
+    issueUpdateFailed: 'Falha ao atualizar a issue',
+    issueCommentPosted: 'Comentário publicado na issue',
     deliveryMeta: (sha: string, actor: string, when: string) => `em ${sha} por ${actor} · ${when}`,
     timeline: 'Linha do tempo',
     timelineView: {
