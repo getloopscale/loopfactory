@@ -201,7 +201,9 @@ async function open(deps: BusinessDeps, repo: string, claim: Review) {
         }
         const existing = await reuse(tx, repo, previous, listed)
         if (existing) {
-          await tx.delete(businessReview).where(eq(businessReview.id, claim.id))
+          // Only a fresh reservation is known never to have reached GitHub. A reclaimed
+          // submission may still appear in a later listing, even while we link an older issue.
+          if (!reclaimed) await tx.delete(businessReview).where(eq(businessReview.id, claim.id))
           return existing
         }
       }
@@ -292,10 +294,7 @@ export async function reviewRequest(
           const confirmed = await reconcile(tx, repo, history, fresh, deps.botUserId)
           if (confirmed) return confirmed
           const existing = await reuse(tx, repo, history.slice(1), fresh)
-          if (existing) {
-            await tx.delete(businessReview).where(eq(businessReview.id, current.id))
-            return existing
-          }
+          if (existing) return existing
           const [claim] = await tx
             .update(businessReview)
             .set({ claimedAt: at })

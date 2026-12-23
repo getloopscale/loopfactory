@@ -1110,6 +1110,40 @@ describe('reviewing a Live request', () => {
     expect(world.issues).toHaveLength(2)
   })
 
+  it.each(['before reclaim', 'during label preparation'])(
+    'keeps a lost replacement marker when the older issue reopens %s',
+    async (when) => {
+      const { deps, world, ask, linked } = await closedFollowUp()
+      world.create = 'lose_answer'
+      await expect(ask()).rejects.toThrow('socket')
+      const pending = (await getDb().select().from(businessReview)).find(
+        (r) => r.issueNumber === null,
+      )!
+      world.create = 'ok'
+      world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+      const list = deps.listIssuesSince
+      deps.listIssuesSince = async (...args) =>
+        (await list(...args)).filter((i) => i.number !== 102)
+      if (when === 'before reclaim') world.issues[1].state = 'open'
+      else
+        deps.issues.ensureLabel = async () => {
+          world.issues[1].state = 'open'
+        }
+
+      expect(await ask()).toMatchObject({ number: 101 })
+      expect(await linked()).toBe(101)
+      deps.listIssuesSince = list
+      deps.issues.ensureLabel = async () => {}
+      world.issues[1].state = 'closed'
+      expect(await Promise.all([ask(), ask()])).toMatchObject([{ number: 102 }, { number: 102 }])
+      expect(await linked()).toBe(102)
+      expect(world.issues).toHaveLength(3)
+      expect(
+        await getDb().select().from(businessReview).where(eq(businessReview.id, pending.id)),
+      ).toMatchObject([{ submissionId: pending.submissionId, issueNumber: 102 }])
+    },
+  )
+
   it('checks for a reopened follow-up before reclaiming an expired dropped replacement', async () => {
     const { world, ask, linked } = await closedFollowUp()
     world.create = 'drop'
@@ -1120,7 +1154,9 @@ describe('reviewing a Live request', () => {
     expect(await ask()).toMatchObject({ number: 101 })
     expect(await linked()).toBe(101)
     expect(world.issues).toHaveLength(2)
-    expect(await getDb().select().from(businessReview)).toHaveLength(1)
+    // The factory cannot distinguish a dropped write from a temporarily invisible issue.
+    const reviews = await getDb().select().from(businessReview).orderBy(businessReview.id)
+    expect(reviews.map((r) => r.issueNumber)).toEqual([101, null])
   })
 
   it('reuses a reopened issue if it reopens during label preparation', async () => {
@@ -1131,6 +1167,8 @@ describe('reviewing a Live request', () => {
     expect(await ask()).toMatchObject({ number: 101 })
     expect(await linked()).toBe(101)
     expect(world.issues).toHaveLength(2)
+    // This fresh reservation never sent a create request and can be released.
+    expect(await getDb().select().from(businessReview)).toMatchObject([{ issueNumber: 101 }])
   })
 
   it('recovers a closed replacement after a lost response and returns the earlier reopened issue to both retries', async () => {
