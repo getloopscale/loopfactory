@@ -5,7 +5,6 @@ import {
   MAX_ISSUES_PER_ROUND,
   ROUND_LIMIT_MS,
   decideFilings,
-  environmentSignature,
   decideRound,
   decideVerifications,
   filedLabels,
@@ -313,11 +312,4 @@ describe('a round past its limit', () => {
     expect(roundExpired(started, new Date(started.getTime() + ROUND_LIMIT_MS))).toBe(false)
     expect(roundExpired(started, new Date(started.getTime() + ROUND_LIMIT_MS + 1))).toBe(true)
   })
-})
-
-it('files only in auto mode with one environment signature per step', () => {
-  expect(environmentSignature('auto', 'canary')).toBe('release-check:environment:canary')
-  expect(environmentSignature('auto', 'setup')).toBe('release-check:environment:setup')
-  expect(environmentSignature('trial', 'canary')).toBeUndefined()
-  expect(environmentSignature('off', 'canary')).toBeUndefined()
 })

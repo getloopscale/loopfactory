@@ -1,10 +1,9 @@
 import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
-import { fetchIssue, listOpenIssues } from '../github/issues'
+import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { actionDeps } from '../panel/deps'
 
-import { runCanary } from './canary'
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
 import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
@@ -49,7 +48,6 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
           setup: () => readSetup({ url: staging.url, token: staging.token }),
           repositories: () => readRepositories({ url: staging.url, token: staging.token }),
           testRepositories: staging.repositories,
-          canary: (repository) => runCanary(staging, repository, roundId),
         },
         round,
       ),
@@ -57,7 +55,6 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
       { url: staging.url, token: staging.token },
     ),
-    openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
     issueClosed: async (repository, number) => {
       const issue = await fetchIssue(repository, number, await token(repository))
       if (!issue.state) throw new Error(`${repository}#${number} did not say whether it is open`)

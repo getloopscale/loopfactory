@@ -471,26 +471,3 @@ describe('what is written on the factory pull request', () => {
     expect(again).toEqual({ already: 40 })
   })
 })
-
-it('uses persisted trigger rules before creating a task and keeps ignored deliveries', async () => {
-  await getPool().query(
-    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
-    [{ issue_labeled: { enabled: true, label: 'build', associations: ['OWNER'] } }],
-  )
-  const payload = labeledIssue(7, 'build')
-  const deliver = (deliveryId: string, author_association: string) =>
-    recordDelivery(getDb(), {
-      deliveryId,
-      event: 'issues',
-      payload: { ...payload, issue: { ...payload.issue, author_association } },
-    })
-  expect(await deliver('one', 'NONE')).toMatchObject({
-    status: 'ignored',
-    code: 'trigger_filtered',
-  })
-  expect(await deliver('one', 'OWNER')).toEqual({ status: 'duplicate' })
-  expect(await deliver('two', 'OWNER')).toMatchObject({ status: 'task_created' })
-  expect(
-    await getDb().select({ outcome: ingress.outcome }).from(ingress).orderBy(ingress.id),
-  ).toEqual([{ outcome: 'ignored' }, { outcome: 'task_created' }])
-})

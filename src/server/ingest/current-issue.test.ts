@@ -82,10 +82,3 @@ describe('currentIssueOf', () => {
     ).toThrow('GitHub did not say whether paulo/app#7 is open')
   })
 })
-
-it('confirms either configured intake label and withdraws only after both leave', () => {
-  expect(stillSays('work', open(['ready']), 'ready')).toBe(true)
-  expect(stillSays('issue_unlabeled', open(['factory']), 'ready')).toBe(false)
-  expect(stillSays('issue_unlabeled', open(['ready']), 'ready')).toBe(false)
-  expect(stillSays('issue_unlabeled', open([]), 'ready')).toBe(true)
-})

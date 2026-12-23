@@ -1,4 +1,3 @@
-import { TriggerSettings } from '../components/automations/TriggerSettings'
 import { Clock, Cog, Workflow } from 'lucide-react'
 
 import type { AutomationModeView, AutomationsView, AutomationView } from '../../shared/panel'
@@ -134,7 +133,6 @@ export default function AutomationsPage() {
         </p>
       ) : null}
       <div className={STACK}>
-        <TriggerSettings />
         {group('cron', c.crons)}
         {group('step', c.steps)}
         <p className="text-xs text-muted-foreground">{c.timeNote}</p>

@@ -19,7 +19,6 @@ const TRIED: DoctorTriedSentences = {
   image: () => 'ler se o provedor de sandbox tem o template da imagem do repositório',
   token: (v) => `gerar um token para ${v.repo}`,
   merge_settings: (v) => `ler as configurações de merge de ${v.repo}`,
-  security_pass: (v) => `ler a última revisão de segurança de ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
 }
@@ -80,73 +79,6 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
-  configuration: {
-    writers: 'ou usuários com permissão verificada de escrita, manutenção ou administração',
-    answerFilter:
-      'Apenas autores com vínculo de confiança ou permissão de escrita verificada podem responder. Selecionar vínculos limita as respostas a esses grupos, mesmo para quem tem permissão de escrita verificada.',
-    intakeLabels: 'Labels de entrada',
-    conflict:
-      'Uma versão mais recente foi salva. Copie as edições que quiser manter antes de carregá-la.',
-    discard: 'Descartar rascunho e carregar a versão mais recente',
-    preference: 'Preferência salva',
-    switches:
-      'As caixas de seleção definem suas preferências. O estado atual reflete as configurações salvas e as permissões do repositório.',
-    effective: 'Estado atual',
-    repositoryOff: 'Este repositório está desativado.',
-    reviewsOff: 'A revisão de pull requests externos está desativada neste repositório.',
-    fixed: 'Limite fixo de autores',
-    noEligible: 'Nenhum autor elegível',
-    coordinator:
-      'Respostas registradas do coordenador retomam o trabalho mesmo com as respostas humanas desativadas.',
-    enabled: 'Ativado',
-    disabled: 'Desativado',
-    original: 'Personalizações',
-    repository: 'Repositório',
-    empty: 'Adicione um repositório para configurá-lo.',
-    triggers: 'Gatilhos do GitHub',
-    instructions: 'Instruções do repositório',
-    skill: 'Habilidade integrada',
-    current: 'Complemento ativo',
-    none: 'Nenhum',
-    append:
-      'Estas instruções vêm depois do prompt da fábrica. As regras de segurança e o formato da resposta continuam valendo. Apague o texto para remover o complemento.',
-    addition: 'Instruções adicionais',
-    label: 'Label de entrada além de factory',
-    author: 'Vínculo do autor',
-    all: 'Todos os autores elegíveis',
-    history: 'Histórico de versões',
-    restoreNote: 'Restaurar cria uma nova versão desta seção inteira para este repositório.',
-    restore: 'Restaurar',
-    defaults: 'Restaurar padrões da fábrica',
-    save: 'Salvar alterações',
-    saved: 'Salvo',
-    queued: 'Avaliação solicitada. A versão anterior continua ativa até a aprovação.',
-    evaluate: 'Salvar e avaliar',
-    gate: 'Salvar ou restaurar os complementos dos agentes executa pnpm evals:check. A avaliação usa agentes reais e pode gerar custos.',
-    states: {
-      active: 'Ativa',
-      previous: 'Anterior',
-      pending: 'Aguardando avaliação',
-      failed: 'Falha na avaliação',
-      superseded: 'Substituída',
-    },
-    events: {
-      issue_labeled:
-        'Iniciar o trabalho quando uma issue recebe uma label de entrada ou abre com ela',
-      issue_unlabeled: 'Cancelar o trabalho quando a última label de entrada é removida',
-      issue_closed: 'Cancelar o trabalho quando a issue é fechada',
-      issue_reopened: 'Registrar a reabertura de uma issue',
-      issue_comment_created: 'Registrar um comentário na issue',
-      answer: 'Retomar o trabalho após uma resposta confiável (consulta separada)',
-      pull_request_comment_created: 'Processar comentários em um pull request',
-      pull_request_review_submitted: 'Processar uma revisão enviada',
-      pull_request_review_comment_created: 'Processar comentários no diff',
-      pull_request_to_review:
-        'Revisar pull requests elegíveis abertos, atualizados ou prontos para revisão',
-      check_suite_completed: 'Registrar a conclusão de uma suíte de checks',
-      check_run_completed: 'Registrar a conclusão de um check',
-    },
-  },
   layout: {
     loading: 'Carregando…',
     ownerName: 'dono',
@@ -1064,11 +996,6 @@ export const ptBR: Copy = {
             ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
-      security_model_missing: {
-        cause: () => 'A última revisão de segurança não tem modelo registrado.',
-        repair: () =>
-          'Escolha um modelo de segurança disponível na página Agentes e execute a revisão novamente.',
-      },
       provider_checks_failed: {
         cause: (v) =>
           `Os checks passaram em ${v.passedOn} e falharam em ${v.provider}: ${v.checks}. Uma execução em ${v.provider} falhará do mesmo jeito.`,
@@ -1115,14 +1042,6 @@ export const ptBR: Copy = {
       ok_not_applicable: {
         cause: (v) =>
           `Não se aplica: ${v.repo} não tem package.json em ${v.ref}, e a fábrica ainda não conhece arquivos de outros ecossistemas.`,
-        repair: () => '',
-      },
-      ok_security_model: {
-        cause: (v) => `A última revisão de segurança usou ${v.model}.`,
-        repair: () => '',
-      },
-      ok_no_security_pass: {
-        cause: () => 'Ainda não houve revisão de segurança.',
         repair: () => '',
       },
       ok_provider_checks: {
@@ -1827,13 +1746,6 @@ export const ptBR: Copy = {
     model: 'Modelo',
     modelOf: (role: string) => `Modelo do ${role}`,
     agentDefault: 'Padrão do agente',
-    automatic: 'Automático',
-    runsWith: (engine: string, model: string) => `Usa ${engine} · ${model}`,
-    lastModel: (model?: string) => `Último modelo informado · ${model ?? 'desconhecido'}`,
-    automaticEngine: (engine: string) => `Automático (${engine})`,
-    automaticModel: (model: string) => `Automático (${model})`,
-    modelUnavailable: (engine: string, model: string) =>
-      `A revisão de segurança não pode começar até que ${engine} liste ${model} com um nível de esforço compatível.`,
     agentDefaultToday: (model: string) => `Padrão do agente (hoje: ${model})`,
     agentDefaultUnknown: 'Padrão do agente (modelo ainda não conhecido)',
     summaryDefault: (model?: string) =>
@@ -2185,7 +2097,7 @@ export const ptBR: Copy = {
     metaDescription: 'Os agentes da fábrica e os prompts de cada um.',
     heading: 'Agentes',
     intro:
-      'Quem trabalha na fábrica, o que cada um recebe de instrução e o que pode fazer. Escolha os agentes de código e acrescente instruções por repositório.',
+      'Quem trabalha na fábrica, o que cada um recebe de instrução e o que pode fazer. As instruções são só para ler; o agente de código de cada papel dá para trocar aqui.',
     searchLabel: 'Buscar agente ou texto de uma instrução',
     loadError: 'Não consegui carregar os agentes',
     loading: 'Carregando…',
@@ -2207,8 +2119,7 @@ export const ptBR: Copy = {
     instructionsOf: 'Instruções do agente',
     alsoReceives: 'Também recebe:',
     whereInCode: 'Onde está no código',
-    readOnly:
-      'Estes arquivos definem as instruções originais. Os complementos do repositório mantêm essas instruções.',
+    readOnly: 'As instruções só se leem aqui: para mudar uma, o texto está nesses arquivos.',
     catalog: {
       agents: {
         builder: {
@@ -2405,7 +2316,7 @@ export const ptBR: Copy = {
   automations: {
     heading: 'Automações',
     intro:
-      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Configure os gatilhos do GitHub aqui. Altere os modos dos crons no ambiente.',
+      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Esta página só lê; um modo se muda no ambiente.',
     crons: 'Crons',
     steps: 'Etapas de toda execução',
     everyRun: 'toda execução',
@@ -2526,12 +2437,11 @@ export const ptBR: Copy = {
       findings: 'Visto uma vez, um segundo agente repete',
       issues: 'Virou issue, ou espera você no ensaio',
     } as Record<string, string>,
-    unrun: (reason: string) => `Rodada interrompida: ${reason}`,
+    unrun: (reason: string) => `Terminou antes de qualquer agente rodar: ${reason}`,
     skipped: (tags: string[]) =>
       `Cobre também ${tags.slice(0, 3).join(', ')}${tags.length > 3 ? ` e mais ${tags.length - 3}` : ''}, lançadas enquanto uma rodada anterior rodava.`,
     modes: { off: 'Desligado', trial: 'Ensaio', auto: 'Automático' } as Record<string, string>,
     roundStates: {
-      blocked: 'Bloqueada',
       running: 'Rodando',
       passed: 'Passou',
       found: 'Achou problemas',

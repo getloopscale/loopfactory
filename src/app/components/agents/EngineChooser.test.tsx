@@ -39,14 +39,6 @@ const settings = (over: Partial<AgentSettings> = {}): AgentSettings => ({
     lens: 'codex',
   },
   repositoriesWithOwn: [],
-  effectiveModel: {
-    builder: null,
-    planner: null,
-    reviewer: null,
-    merger: null,
-    security: 'gpt-6.1-sol',
-    lens: null,
-  },
   chosenModel: {
     builder: null,
     planner: null,
@@ -480,7 +472,6 @@ describe('choosing the model and the effort', () => {
           security: 'claude-code',
           lens: 'claude-code',
         },
-        effectiveModel: { ...settings().effectiveModel, security: 'sonnet' },
       }),
     )
     expect(screen.getByText(e.pinnedEffort('high'))).toBeDefined()
@@ -537,49 +528,6 @@ describe('the model an agent runs on by default', () => {
       (fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body,
     )
     expect(body.models).toEqual({ builder: null })
-  })
-
-  it('shows the effective engine and inherited model without creating an override', () => {
-    mount(
-      'reviewer',
-      settings({
-        effective: { ...settings().effective, reviewer: 'claude-code' },
-        effectiveModel: { ...settings().effectiveModel, reviewer: 'opus' },
-      }),
-    )
-    expect(screen.getByRole('option', { name: e.automaticEngine('claude-code') })).toBeDefined()
-    expect(screen.getByRole('option', { name: e.automaticModel('opus') })).toBeDefined()
-    expect((screen.getByLabelText(e.modelOf(e.roleName.reviewer)) as HTMLSelectElement).value).toBe(
-      '',
-    )
-    expect((screen.getByRole('button', { name: e.save }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('distinguishes an inactive saved model from the model the builder runs', () => {
-    mount(
-      'merger',
-      settings({
-        chosenModel: { ...settings().chosenModel, merger: 'gpt-6-luna' },
-        effectiveModel: { ...settings().effectiveModel, merger: 'gpt-6.1-sol' },
-      }),
-    )
-    expect(screen.getByRole('option', { name: 'GPT-6-Luna', selected: true })).toBeDefined()
-    expect(screen.getByText(/Runs with codex · gpt-6.1-sol/)).toBeDefined()
-    expect((screen.getByRole('button', { name: e.save }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('never promises an implicit security default when the catalog is empty', () => {
-    mount('security', settings({ engines: {} }))
-    expect(screen.queryByText(e.noModelList('codex'))).toBeNull()
-    expect(screen.getByText(e.modelUnavailable('codex', 'gpt-6.1-sol'))).toBeDefined()
-  })
-
-  it('warns when the security fallback is unavailable', () => {
-    mount(
-      'security',
-      settings({ effectiveModel: { ...settings().effectiveModel, security: 'missing' } }),
-    )
-    expect(screen.getByText(e.modelUnavailable('codex', 'missing'))).toBeDefined()
   })
 
   it('shows the fixed effort of the security role from the levels of its model', () => {

@@ -60,18 +60,13 @@ export function EngineChooser({
     role === 'reviewer' || role === 'lens' ? r.reviewer : r.builder,
   )
 
-  // Automatic planner and reviewer selection can differ from the builder.
+  // The agent this role will use, which is the one whose models and effort levels are on offer. The lens follows
+  // the reviewer, every other role the builder.
   const follows = role === 'lens' ? settings.effective.reviewer : settings.effective.builder
-  const automatic = stored ? follows : settings.effective[role]
-  const engine = value === SAME ? automatic : value
+  const engine = value === SAME ? follows : value
   const offered = settings.engines[engine] ?? { models: [], efforts: [] }
   const picked = offered.models.find((m) => m.id === model)
-  // A cleared override can expose an environment setting. Only name a fallback the server resolved.
-  const fallback =
-    !currentModel && engine === settings.effective[role] ? settings.effectiveModel[role] : null
-  const resolved = model || fallback
-  const levels =
-    offered.models.find((m) => m.id === resolved)?.efforts ?? (pinned ? [] : offered.efforts)
+  const levels = picked?.efforts ?? offered.efforts
   const reportedModel = reported?.[role]?.[engine]
 
   function chooseEngine(next: string) {
@@ -125,11 +120,9 @@ export function EngineChooser({
           >
             {role === 'builder' ? null : (
               <option value={SAME}>
-                {automatic !== follows
-                  ? t.engine.automaticEngine(automatic)
-                  : role === 'lens'
-                    ? t.engine.sameAsReviewer(follows)
-                    : t.engine.sameAsBuilder(follows)}
+                {role === 'lens'
+                  ? t.engine.sameAsReviewer(follows)
+                  : t.engine.sameAsBuilder(follows)}
               </option>
             )}
             {settings.options.map((o) => (
@@ -149,13 +142,9 @@ export function EngineChooser({
             onChange={(e) => chooseModel(e.target.value)}
           >
             <option value={SAME}>
-              {fallback
-                ? t.engine.automaticModel(fallback)
-                : pinned
-                  ? t.engine.automatic
-                  : reportedModel
-                    ? t.engine.agentDefaultToday(reportedModel)
-                    : t.engine.agentDefaultUnknown}
+              {reportedModel
+                ? t.engine.agentDefaultToday(reportedModel)
+                : t.engine.agentDefaultUnknown}
             </option>
             {offered.models.map((m) => (
               <option key={m.id} value={m.id}>
@@ -196,23 +185,10 @@ export function EngineChooser({
         </Button>
       </div>
 
-      {!changed && currentModel && currentModel !== settings.effectiveModel[role] ? (
-        <p className="text-xs text-muted-foreground">
-          {t.engine.runsWith(engine, settings.effectiveModel[role] ?? t.engine.summaryDefault())}
-        </p>
-      ) : null}
-      {pinned && reported ? (
-        <p className="text-xs text-muted-foreground">{t.engine.lastModel(reportedModel)}</p>
-      ) : null}
-      {pinned && resolved && !securityEffort(levels) ? (
-        <p className="text-xs text-muted-foreground">
-          {t.engine.modelUnavailable(engine, resolved)}
-        </p>
-      ) : null}
       {picked?.note ? (
         <p className={`text-xs text-muted-foreground ${READABLE}`}>{picked.note}</p>
       ) : null}
-      {!pinned && offered.models.length === 0 ? (
+      {offered.models.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t.engine.noModelList(engine)}</p>
       ) : null}
 

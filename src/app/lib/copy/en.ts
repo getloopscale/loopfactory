@@ -3,69 +3,6 @@ import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
-  configuration: {
-    writers: 'or users with verified write, maintain or admin access',
-    answerFilter:
-      'Cannot be expanded beyond trusted associations and verified writers. Selecting associations limits answers to those groups, even for verified writers.',
-    intakeLabels: 'Intake labels',
-    conflict: 'A newer version was saved. Copy any edits you want to keep before loading it.',
-    discard: 'Discard draft and load latest',
-    preference: 'Saved preference',
-    switches:
-      'The checkboxes set your preferences. The effective state reflects saved settings and repository permissions.',
-    effective: 'Effective now',
-    repositoryOff: 'This repository is disabled.',
-    reviewsOff: 'External pull request reviews are off for this repository.',
-    fixed: 'Cannot be expanded beyond',
-    noEligible: 'No eligible authors',
-    coordinator: 'Recorded coordinator answers still resume work when human replies are disabled.',
-    enabled: 'Enabled',
-    disabled: 'Disabled',
-    original: 'Overrides',
-    repository: 'Repository',
-    empty: 'Add a repository to configure it.',
-    triggers: 'GitHub triggers',
-    instructions: 'Repository instructions',
-    skill: 'Built-in skill',
-    current: 'Active addition',
-    none: 'None',
-    append:
-      'These instructions follow the factory prompt. Its safety rules and required output still apply. Clear the text to remove the addition.',
-    addition: 'Additional instructions',
-    label: 'Additional intake label alongside factory',
-    author: 'Author association',
-    all: 'All eligible authors',
-    history: 'Version history',
-    restoreNote: 'Restoring creates a new version of this entire section for this repository.',
-    restore: 'Restore',
-    defaults: 'Restore factory defaults',
-    save: 'Save changes',
-    saved: 'Saved',
-    queued: 'Evaluation requested. The previous version stays active until the check passes.',
-    evaluate: 'Save and evaluate',
-    gate: 'Saving or restoring all role additions runs pnpm evals:check. This uses live agents and may incur costs.',
-    states: {
-      active: 'Active',
-      previous: 'Previous',
-      pending: 'Awaiting evaluation',
-      failed: 'Evaluation failed',
-      superseded: 'Superseded',
-    },
-    events: {
-      issue_labeled: 'Start work when an issue receives an intake label or opens with one',
-      issue_unlabeled: 'Cancel work when the last intake label is removed',
-      issue_closed: 'Cancel work when an issue closes',
-      issue_reopened: 'Record a reopened issue',
-      issue_comment_created: 'Record a new issue comment',
-      answer: 'Resume work from a trusted answer to a question (polled separately)',
-      pull_request_comment_created: 'Process feedback on a pull request',
-      pull_request_review_submitted: 'Process a submitted pull request review',
-      pull_request_review_comment_created: 'Process a comment on the diff',
-      pull_request_to_review: 'Review eligible pull requests when opened, updated or marked ready',
-      check_suite_completed: 'Record a completed check suite',
-      check_run_completed: 'Record a completed check run',
-    },
-  },
   layout: {
     loading: 'Loading…',
     ownerName: 'owner',
@@ -1506,13 +1443,6 @@ export const en = {
     model: 'Model',
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
-    automatic: 'Automatic',
-    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
-    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
-    automaticEngine: (engine: string) => `Automatic (${engine})`,
-    automaticModel: (model: string) => `Automatic (${model})`,
-    modelUnavailable: (engine: string, model: string) =>
-      `Security cannot run until ${engine} lists ${model} with a supported effort level.`,
     agentDefaultToday: (model: string) => `Agent's default (today: ${model})`,
     agentDefaultUnknown: "Agent's default (model not known yet)",
     summaryDefault: (model?: string) =>
@@ -1859,7 +1789,7 @@ export const en = {
     metaDescription: "The factory's agents and the prompts of each.",
     heading: 'Agents',
     intro:
-      'Who works in the factory, what each one is told and what it may do. Choose coding agents and add instructions for each repository.',
+      'Who works in the factory, what each one is told and what it may do. The instructions are read-only; the coding agent of each role can be changed here.',
     searchLabel: 'Search an agent or the text of an instruction',
     loadError: 'I could not load the agents',
     loading: 'Loading…',
@@ -1881,8 +1811,7 @@ export const en = {
     instructionsOf: 'Agent instructions',
     alsoReceives: 'Also receives:',
     whereInCode: 'Where it is in the code',
-    readOnly:
-      'These files define the built-in instructions. Repository additions leave them intact.',
+    readOnly: 'The instructions can only be read here: to change one, the text is in these files.',
     /** What the page calls each agent and says of it and of its tools; the prompts stay as the code has them (#1095). */
     catalog: {
       agents: {
@@ -2081,7 +2010,7 @@ export const en = {
   automations: {
     heading: 'Automations',
     intro:
-      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. Configure GitHub triggers here. Change cron modes in the environment.',
+      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. This page only reads; a mode is changed in the environment.',
     crons: 'Crons',
     steps: 'Steps of every run',
     everyRun: 'every run',
@@ -2198,12 +2127,11 @@ export const en = {
       findings: 'Seen once, a second agent repeats it',
       issues: 'An issue, or held for you in trial',
     } as Record<string, string>,
-    unrun: (reason: string) => `Round stopped: ${reason}`,
+    unrun: (reason: string) => `Ended before any agent ran: ${reason}`,
     skipped: (tags: string[]) =>
       `Also covers ${tags.slice(0, 3).join(', ')}${tags.length > 3 ? ` and ${tags.length - 3} more` : ''}, released while an earlier round ran.`,
     modes: { off: 'Off', trial: 'Trial', auto: 'Auto' } as Record<string, string>,
     roundStates: {
-      blocked: 'Blocked',
       running: 'Running',
       passed: 'Passed',
       found: 'Found problems',

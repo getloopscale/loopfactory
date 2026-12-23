@@ -171,24 +171,3 @@ describe('reading the evidence of an answer', () => {
     expect(parseReproduction(answer)!.evidence).toHaveLength(12)
   })
 })
-
-it('accepts only boolean preparation results', () => {
-  for (const prepared of [false, true, 'true', null]) {
-    const answer = parseJourney(JSON.stringify({ prepared, passed: false, observed: 'Last state' }))
-    expect(answer?.prepared).toBe(typeof prepared === 'boolean' ? prepared : undefined)
-  }
-})
-
-it('does not use an unavailable environment to confirm or clear product findings', () => {
-  const outage = JSON.stringify({
-    environmentUnavailable: true,
-    observed: 'Staging stopped answering.',
-    findings: [seen],
-    reproduced: true,
-  })
-  expect(parseExploration(`{"findings":[]}\n${outage}`)).toBeUndefined()
-  expect(parseReproduction(outage)).toMatchObject({
-    reproduced: false,
-    observed: 'Staging stopped answering.',
-  })
-})

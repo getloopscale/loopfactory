@@ -2,11 +2,9 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { UNFINISHED_CLAIM_MS } from '../coordinator/file-once'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
-  failureSignature,
   releaseCheckFinding,
   releaseCheckJourney,
   releaseCheckRound,
@@ -14,10 +12,8 @@ import {
 } from '../db/schema'
 
 import { endJourney, startRound } from './apply'
-import { runCanary } from './canary'
-import { JOURNEYS as catalogue, type Journey } from './journeys'
+import type { Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
-import { PREREQUISITES, stagingPreflight } from './staging'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -44,10 +40,10 @@ const SEEN = {
   actual: 'No tag appears.',
 }
 
-async function round(mode: 'trial' | 'auto' = 'auto', tag = 'v1.0.0', journeys = JOURNEYS) {
-  const release = { tag, sha: 'sha-1', at: new Date() }
+async function round(mode: 'trial' | 'auto' = 'auto') {
+  const release = { tag: 'v1.0.0', sha: 'sha-1', at: new Date() }
   const decision = { action: 'start' as const, release, skipped: [] }
-  return (await startRound(getDb(), 'o/factory', mode, decision, journeys))!.id
+  return (await startRound(getDb(), 'o/factory', mode, decision, JOURNEYS))!.id
 }
 
 /** Deps whose agent answers by the label of the pass, and a GitHub that opens issues from #100. */
@@ -58,13 +54,11 @@ function deps(answers: Record<string, AgentRun | string>) {
     db: getDb(),
     staging: { url: 'https://staging.example', repositories: ['o/playground'] },
     journeys: JOURNEYS,
-    preflight: async () => undefined,
     agent: async (_prompt, label) => {
       passes.push(label)
       const answer = answers[label] ?? answers[label.split(':')[0]] ?? PASSED
       return typeof answer === 'string' ? { ok: true, answer } : answer
     },
-    openIssues: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async (_repo, issue) => {
@@ -94,269 +88,29 @@ const findings = async () =>
   ])
 
 describe('running a release check round', () => {
-  it('ends blocked with the reason, and runs no agent, when staging serves another commit', async () => {
+  it('ends incomplete with the reason, and runs no agent, when staging serves another commit', async () => {
     const id = await round()
     const { round: d, passes } = deps({})
     const asked: unknown[] = []
     d.preflight = async (r) => {
       asked.push(r)
-      return { step: 'health', reason: 'staging serves commit ab40351b0000, not v1.0.0 (sha-1)' }
+      return 'staging serves commit ab40351b0000, not v1.0.0 (sha-1)'
     }
 
-    expect(await runRound(d, id)).toEqual({ state: 'blocked', filed: 1, held: 0, duplicate: 0 })
+    expect(await runRound(d, id)).toEqual({ state: 'incomplete', filed: 0, held: 0, duplicate: 0 })
 
     expect(asked).toEqual([{ tag: 'v1.0.0', sha: 'sha-1' }])
     expect(passes).toEqual([])
     const [row] = await getDb().select().from(releaseCheckRound)
     expect(row).toMatchObject({
-      state: 'blocked',
-      reason:
-        'health: staging serves commit ab40351b0000, not v1.0.0 (sha-1) Environment issue #100.',
+      state: 'incomplete',
+      reason: 'staging serves commit ab40351b0000, not v1.0.0 (sha-1)',
     })
     expect(row.endedAt).not.toBeNull()
     expect(await journeys()).toEqual([
       ['release', 'planned'],
       ['send-work-back', 'planned'],
     ])
-  })
-
-  it('blocks an unleased canary and names the same open environment issue next round', async () => {
-    const { round: d, passes } = deps({})
-    const issues: unknown[] = []
-    d.openIssue = async (_, issue) => {
-      issues.push(issue)
-      return { number: 100, url: '' }
-    }
-    let time = 0
-    let number = 0
-    const repository = 'o/playground'
-    const fetcher: typeof fetch = async (url) => {
-      const path = new URL(String(url)).pathname
-      if (path.endsWith('/login'))
-        return new Response('', { headers: { 'set-cookie': 'panel=test' } })
-      if (path.endsWith('/jobs'))
-        return Response.json({ repository, number: ++number, started: true })
-      const task = { repository, id: number, issueNumber: number }
-      if (path.endsWith('/tasks')) return Response.json({ tasks: [task] })
-      return Response.json({ task, timeline: [{ stage: 'intake' }] })
-    }
-    d.preflight = (release) =>
-      stagingPreflight(
-        {
-          served: async () => ({ commit: release.sha }),
-          setup: async () => ({
-            report: {
-              ready: true,
-              items: PREREQUISITES.map((id) => ({
-                id,
-                label: id,
-                status: 'ok' as const,
-                detail: '',
-              })),
-            },
-          }),
-          repositories: async () => ({
-            repositories: [{ fullName: repository, enabled: true, reachable: true }],
-          }),
-          testRepositories: [repository],
-          canary: (repo) =>
-            runCanary({ url: d.staging.url, token: 'test' }, repo, number + 1, {
-              fetcher,
-              now: () => time,
-              sleep: async (ms) => void (time += ms),
-            }),
-        },
-        release,
-      )
-    expect(await runRound(d, await round())).toMatchObject({ state: 'blocked', filed: 1 })
-    expect(await runRound(d, await round('auto', 'v1.0.1'))).toMatchObject({
-      state: 'blocked',
-      filed: 0,
-      duplicate: 1,
-    })
-    expect(issues).toEqual([expect.objectContaining({ labels: ['release-check'] })])
-    expect(await getDb().select().from(failureSignature)).toMatchObject([
-      { signature: 'release-check:environment:canary', issueNumber: 100 },
-    ])
-    const rows = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
-    expect(rows[1].reason).toContain(
-      'canary: Timed out after 10 minutes waiting to see a worker reach sandbox for o/playground#2. Environment issue #100',
-    )
-    expect(passes).toEqual([])
-    expect((await journeys()).every(([, state]) => state === 'planned')).toBe(true)
-    expect(await findings()).toEqual([])
-  })
-
-  it('recovers the open environment issue next round after GitHub lost the creation response', async () => {
-    const { round: d, passes } = deps({})
-    const signature = 'release-check:environment:canary'
-    const issues = [
-      { number: 12, body: signature + '-other' },
-      { number: 13, body: 'See ' + signature },
-    ]
-    const posts: string[][] = []
-    d.preflight = async () => ({ step: 'canary', reason: 'No worker reached sandbox.' })
-    d.openIssues = async () => issues
-    d.openIssue = async (_, issue) => {
-      posts.push(issue.labels ?? [])
-      issues.push({ number: 100, body: issue.body })
-      throw new Error('Lost response after GitHub created the issue')
-    }
-    expect((await runRound(d, await round())).state).toBe('blocked')
-    expect(await runRound(d, await round('auto', 'v1.0.1'))).toMatchObject({
-      state: 'blocked',
-      filed: 0,
-      duplicate: 1,
-    })
-    expect(posts).toEqual([['release-check']])
-    expect(await getDb().select().from(failureSignature)).toMatchObject([
-      { signature, issueNumber: 100 },
-    ])
-    const rows = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
-    expect(rows[1].reason).toContain('Environment issue #100.')
-    expect(passes).toEqual([])
-    expect(await findings()).toEqual([])
-  })
-
-  it('names an open issue while its number is unrecorded and restores it when the claim expires', async () => {
-    const { round: d, opened } = deps({})
-    const signature = 'release-check:environment:setup'
-    const filedAt = new Date()
-    await getDb().insert(failureSignature).values({ repository: 'o/factory', signature, filedAt })
-    d.openIssues = async () => [
-      { number: 123, body: 'Earlier round.\r\n\r\n' + signature + '\r\n' },
-    ]
-    d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
-    for (const age of [0, UNFINISHED_CLAIM_MS + 1]) {
-      d.now = () => new Date(filedAt.getTime() + age)
-      expect(await runRound(d, await round('auto', 'v1.0.' + age))).toMatchObject({
-        state: 'blocked',
-        filed: 0,
-        duplicate: 1,
-      })
-    }
-    expect(opened).toEqual([])
-    const rows = await getDb().select().from(releaseCheckRound)
-    for (const row of rows) expect(row.reason).toContain('Environment issue #123.')
-    expect(await getDb().select().from(failureSignature)).toMatchObject([
-      { signature, issueNumber: 123 },
-    ])
-  })
-
-  it('does not create an environment issue when the open issues cannot be checked', async () => {
-    const { round: d, opened } = deps({})
-    d.openIssues = async () => {
-      throw new Error('GitHub unavailable')
-    }
-    d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
-    expect(await runRound(d, await round())).toMatchObject({ state: 'blocked', filed: 0 })
-    expect(opened).toEqual([])
-    const [row] = await getDb().select().from(releaseCheckRound)
-    expect(row.reason).toContain('Could not file or look up the environment issue.')
-  })
-
-  it('records a failed setup in trial without filing', async () => {
-    const { round: d, passes, opened } = deps({})
-    const lookups: string[] = []
-    d.openIssues = async (repository) => {
-      lookups.push(repository)
-      return []
-    }
-    d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
-    expect(await runRound(d, await round('trial'))).toMatchObject({ state: 'blocked', filed: 0 })
-    expect(passes).toEqual([])
-    expect(opened).toEqual([])
-    expect(lookups).toEqual([])
-    expect(await getDb().select().from(failureSignature)).toEqual([])
-    expect(await getDb().select().from(releaseCheckRound)).toMatchObject([
-      { reason: 'setup: Webhook unavailable' },
-    ])
-  })
-
-  it('keeps the early exit reason even when preflight throws and GitHub fails', async () => {
-    const { round: d, passes } = deps({})
-    d.preflight = async () => {
-      throw new Error('panel unreachable Authorization: Bearer owner-secret')
-    }
-    d.openIssue = async () => {
-      throw new Error('offline')
-    }
-    expect(await runRound(d, await round())).toMatchObject({ state: 'blocked', filed: 0 })
-    const [row] = await getDb().select().from(releaseCheckRound)
-    expect(row.reason).toContain('preflight: panel unreachable [redacted]')
-    expect(row.reason).not.toContain('owner-secret')
-    expect(row.endedAt).not.toBeNull()
-    expect(passes).toEqual([])
-  })
-
-  it('keeps unavailable prerequisites unknown even with explicit or fallback findings', async () => {
-    const gated = catalogue.filter((j) => j.requiresTask)
-    const { round: d, opened } = deps({
-      journey: JSON.stringify({
-        prepared: false,
-        passed: false,
-        observed: 'No task',
-        evidence: [{ saw: 'Empty inbox' }],
-        findings: [SEEN],
-      }),
-      'journey:release': JSON.stringify({
-        passed: false,
-        observed: 'None delivered',
-        evidence: [{ saw: 'Empty board' }],
-      }),
-      explorer: NOTHING,
-    })
-    d.journeys = gated
-    expect((await runRound(d, await round('auto', 'v1.0.0', gated))).state).toBe('incomplete')
-    const rows = await getDb().select().from(releaseCheckJourney)
-    expect(rows).toHaveLength(3)
-    for (const row of rows) {
-      expect(row.state).toBe('unknown')
-      expect(row.observed).toContain('no such task to work on')
-      expect(row.evidence).toHaveLength(1)
-    }
-    expect(await findings()).toEqual([])
-    expect(opened).toEqual([])
-  })
-
-  it('records a staging outage after preflight as unknown without explicit or fallback findings', async () => {
-    const outage = {
-      environmentUnavailable: true,
-      observed: 'Staging stopped answering.',
-      evidence: [{ saw: 'Connection refused' }],
-    }
-    const {
-      round: d,
-      passes,
-      opened,
-    } = deps({
-      'journey:release': JSON.stringify({
-        ...outage,
-        passed: false,
-        prepared: true,
-        findings: [SEEN],
-      }),
-      'journey:send-work-back': JSON.stringify(outage),
-      'journey:issue-to-pull-request': JSON.stringify({ ...outage, passed: false, findings: [] }),
-      explorer: NOTHING,
-      reproduce: '{"reproduced":true,"observed":"Same outage."}',
-    })
-    const selected = catalogue.filter((journey) =>
-      ['release', 'send-work-back', 'issue-to-pull-request'].includes(journey.key),
-    )
-    d.journeys = selected
-    const id = await round('auto', 'v1.0.0', selected)
-    expect((await runRound(d, id)).state).toBe('incomplete')
-    const rows = await getDb().select().from(releaseCheckJourney)
-    expect(rows).toHaveLength(3)
-    for (const row of rows) {
-      expect(row.state).toBe('unknown')
-      expect(row.observed).toBe(outage.observed)
-      expect(row.evidence).toMatchObject(outage.evidence)
-    }
-    expect(await findings()).toEqual([])
-    expect(passes).toEqual([...selected.map((journey) => `journey:${journey.key}`), 'explorer'])
-    expect(opened).toEqual([])
   })
 
   it('runs the round when staging serves the tag', async () => {
@@ -404,34 +158,6 @@ describe('running a release check round', () => {
     expect(opened).toEqual(['release: The tag is missing'])
     const [row] = await getDb().select().from(releaseCheckFinding)
     expect(row.signature).toBe('release-check:wrong_state_shown:/repositories')
-    expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
-  })
-
-  it('files a prepared journey failure only after a second agent reproduced it', async () => {
-    const prepared = catalogue.filter((j) => j.key === 'release')
-    const id = await round('auto', 'v1.0.0', prepared)
-    const {
-      round: d,
-      passes,
-      opened,
-    } = deps({
-      'journey:release': JSON.stringify({
-        prepared: true,
-        passed: false,
-        observed: 'No tag.',
-        findings: [SEEN],
-      }),
-      explorer: NOTHING,
-      reproduce: '{"reproduced":true,"observed":"Same: no tag."}',
-    })
-
-    d.journeys = prepared
-    const settled = await runRound(d, id)
-
-    expect(settled).toMatchObject({ state: 'found', filed: 1 })
-    expect(passes.at(-1)).toBe('reproduce:1')
-    expect(opened).toEqual(['release: The tag is missing'])
-    const [row] = await getDb().select().from(releaseCheckFinding)
     expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
   })
 

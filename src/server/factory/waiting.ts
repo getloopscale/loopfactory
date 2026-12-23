@@ -2,9 +2,6 @@ import { toUSVString } from 'node:util'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
-import { activeConfiguration } from './role-instructions'
-import { matches } from '../ingest/triggers'
-import { acceptsVerifiedWriters, type Rule } from '../../shared/repository-configuration'
 import type { Database } from '../db'
 import { coordinatorAction, question, task, type AnswerReply } from '../db/schema'
 import { ownerAccounts } from '../panel/oauth'
@@ -89,7 +86,6 @@ export async function pickAnswer(
     permission: (login: string) => Promise<string>
     log?: (line: string) => void
   },
-  rule?: Rule,
 ): Promise<{ text: string; by: string; replies: AnswerReply[] } | undefined> {
   const fromFactory = (c: IssueComment) =>
     asked.questionId !== undefined &&
@@ -104,16 +100,11 @@ export async function pickAnswer(
       !c.body.trim()
     )
       continue
-    if (fromFactory(c)) {
+    if (fromFactory(c) || (c.authorType === 'User' && TRUSTED.has(c.association))) {
       mine.push(c)
       continue
     }
-    if (c.authorType !== 'User' || !matches(rule, c.association)) continue
-    if (TRUSTED.has(c.association)) {
-      mine.push(c)
-      continue
-    }
-    if (!access || !acceptsVerifiedWriters(rule)) continue
+    if (c.authorType !== 'User' || !access) continue
 
     // Private organization membership may be invisible to the installation reading the comment.
     let permission = 'missing_login'
@@ -265,14 +256,9 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       }
       continue
     }
-    const rule = (await activeConfiguration(deps.db, repository, 'triggers')).answer
-    const factoryAnswers = await answersOf(deps.db, q)
-    if (rule?.enabled === false && factoryAnswers.size === 0) {
-      result.waiting++
-      continue
-    }
     const { token } = await deps.github.installationToken(repository)
     const comments = await api.listIssueComments(repository, token, issueNumber, q.askedAt)
+    const factoryAnswers = await answersOf(deps.db, q)
     const answer = await pickAnswer(
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
@@ -283,7 +269,6 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
         issueNumber,
         permission: (login) => api.collaboratorPermission(repository, token, login),
       },
-      rule,
     )
     if (!answer) {
       result.waiting += 1

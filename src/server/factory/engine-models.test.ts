@@ -262,21 +262,6 @@ describe('what a role tells the agent it ends up running', () => {
   })
 })
 
-describe('security model selection', () => {
-  it('uses the reviewer on the destination engine before the catalog default', () => {
-    const env = {
-      FACTORY_MODEL_SECURITY: 'claude-code:opus',
-      FACTORY_MODEL_REVIEWER: 'codex:review',
-      FACTORY_MODEL_BUILDER: 'codex:build',
-    }
-    expect(optionsFor(env, 'security', 'claude-code')).toEqual({ model: 'opus' })
-    expect(optionsFor(env, 'security', 'codex')).toEqual({ model: 'review' })
-    const stale = { ...env, FACTORY_MODEL_REVIEWER: 'claude-code:sonnet' }
-    expect(optionsFor(stale, 'security', 'codex')).toEqual({ model: 'gpt-6.1-terra' })
-    expect(optionsFor({}, 'security', 'claude-code')).toEqual({ model: 'sonnet' })
-  })
-})
-
 describe('securityEffort', () => {
   it('is the highest level the engine lists up to high, which keeps the review inside its limit', () => {
     expect(securityEffort(['low', 'high', 'xhigh', 'medium'])).toBe('high')

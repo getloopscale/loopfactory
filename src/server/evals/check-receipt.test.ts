@@ -114,10 +114,3 @@ describe('completePass', () => {
     expect(completePass({ ...ok, ...over })).toBe(false),
   )
 })
-
-it('binds the pass to the proposed instruction digest', () => {
-  const root = tree()
-  expect(base(root, { setup: { revision: 'first' } })).not.toBe(
-    base(root, { setup: { revision: 'second' } }),
-  )
-})

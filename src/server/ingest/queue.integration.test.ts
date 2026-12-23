@@ -209,23 +209,6 @@ describe('an issue that no longer asks for the work', () => {
     expect(await jobs()).toEqual([])
   })
 
-  it('records the configured label on withdrawal and ignores a disabled close', async () => {
-    await getPool().query(
-      "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
-      [{ issue_labeled: { enabled: true, label: 'ready' }, issue_closed: { enabled: false } }],
-    )
-    await record(delivery('take', labeled(7, 'ready')))
-    const [{ id }] = await getDb().select().from(task)
-    expect(await record(delivery('close', closed()))).toMatchObject({ status: 'ignored' })
-    expect(await stageOf(id)).toBe('intake')
-    issueNow = { state: 'open', labels: [] }
-    await record(delivery('remove', changed('unlabeled', { label: { name: 'ready' } })))
-    expect(await lastEvent(id)).toMatchObject({
-      stage: 'cancelled',
-      detail: { reason: 'the "ready" label was removed' },
-    })
-  })
-
   it('cancels a queued task when the factory label is removed', async () => {
     const id = await taskIn('intake')
 
@@ -597,17 +580,4 @@ describe('a review whose send-back GitHub refuses to turn auto-merge off for (#1
     expect(await jobs()).toHaveLength(1)
     expect(pull.autoMerge).toBe(false)
   })
-})
-
-it('does not read GitHub or queue a run for disabled intake', async () => {
-  await getPool().query(
-    "insert into configuration_revision(repository_id,section,state,value) select id,'triggers','active',$1 from repository",
-    [{ issue_labeled: { enabled: false } }],
-  )
-  expect(await record(delivery('disabled'))).toMatchObject({
-    status: 'ignored',
-    code: 'trigger_disabled',
-  })
-  expect(reads).toEqual([])
-  expect((await getPool().query('select * from loopzero_jobs')).rows).toEqual([])
 })

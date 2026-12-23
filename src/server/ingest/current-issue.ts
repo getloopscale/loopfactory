@@ -29,26 +29,18 @@ export function askedOf(
  * arrives, and a replayed one hours later: an `unlabeled` that arrives after the label came back, or a
  * `labeled` for an issue closed since, is stale and changes no task.
  */
-export function stillSays(asked: Asked, now: CurrentIssue, extra?: string): boolean {
-  const labelled = now.labels.includes(FACTORY_LABEL) || (!!extra && now.labels.includes(extra))
+export function stillSays(asked: Asked, now: CurrentIssue): boolean {
+  const labelled = now.labels.includes(FACTORY_LABEL)
   if (asked === 'issue_closed') return now.state === 'closed'
   if (asked === 'issue_unlabeled') return !labelled
   return now.state === 'open' && labelled
 }
 
 /** Why a stale delivery changed nothing, for `ingress.reason`. */
-export function staleReason(
-  asked: Asked,
-  issueNumber: number,
-  now: CurrentIssue,
-  extra?: string,
-): string {
+export function staleReason(asked: Asked, issueNumber: number, now: CurrentIssue): string {
   const as = `${now.state}, ${now.labels.includes(FACTORY_LABEL) ? 'with' : 'without'} the "${FACTORY_LABEL}" label`
-  const other = extra
-    ? `, ${now.labels.includes(extra) ? 'with' : 'without'} the "${extra}" label`
-    : ''
   const what = asked === 'work' ? 'no task is taken' : 'nothing is cancelled'
-  return `issue #${issueNumber} is now ${as}${other}: ${what}`
+  return `issue #${issueNumber} is now ${as}: ${what}`
 }
 
 /**

@@ -9,7 +9,7 @@ import { botAuthor } from '../github/bot-author'
 
 import type { ReleaseMode } from './deliver'
 import type { CodingHarness } from './harness'
-import { engineModels, lensHasOwnHarness, optionsFor } from './engine-models'
+import { engineModels, optionsFor, untag } from './engine-models'
 import { freshCodexLogin } from './codex-auth'
 import { refreshCodexModels } from './codex-models'
 import { CODEX_VERSION, codexCredentialFromEnv } from './harness-codex'
@@ -72,7 +72,11 @@ export function lensFor(
   reviewer: string,
 ): CodingHarness | undefined {
   const name = env.FACTORY_LENS || reviewer
-  if (!lensHasOwnHarness(env, name)) return undefined
+  const own =
+    Boolean(env.FACTORY_LENS) ||
+    untag(env.FACTORY_MODEL_LENS, name) !== undefined ||
+    untag(env.FACTORY_EFFORT_LENS, name) !== undefined
+  if (!own) return undefined
   const build = registry[name]
   if (!build)
     throw new Error(`unknown agent "${name}" (known: ${Object.keys(registry).join(', ')})`)
@@ -95,9 +99,8 @@ export async function securityFor(registry: HarnessRegistry, env: NodeJS.Process
       return undefined
     }
   }
-  const catalog = engineModels(env)[name]
   const { model } = optionsFor(env, 'security', name)
-  const options = securityOptions(securityEfforts(catalog, model), { model })
+  const options = securityOptions(securityEfforts(engineModels(env)[name], model), { model })
   return options ? build(options) : undefined
 }
 

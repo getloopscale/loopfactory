@@ -6,9 +6,9 @@ import { SECURITY_TOOLS, securityEfforts, securityOptions } from './security-rol
 describe('security role', () => {
   it('always runs at the highest effort the engine lists', () => {
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max']
-    expect(securityOptions(efforts, { model: 'opus' })?.effort).toBe(securityEffort(efforts))
+    expect(securityOptions(efforts)?.effort).toBe(securityEffort(efforts))
     expect(securityOptions(efforts, { model: 'opus' })).toEqual({ model: 'opus', effort: 'high' })
-    expect(securityOptions(['low', 'high'])).toBeUndefined()
+    expect(securityOptions(['low', 'high'])?.effort).toBe('high')
   })
   it('does not run when the highest effort cannot be established', () => {
     expect(securityOptions([])).toBeUndefined()
@@ -31,10 +31,8 @@ describe('securityEfforts', () => {
   it("takes the chosen model's levels", () => {
     expect(securityEfforts(catalog, 'a')).toEqual(['low', 'high', 'xhigh'])
   })
-  it('offers no levels without a named model', () => {
-    expect(securityEfforts(catalog)).toEqual([])
-    expect(securityEfforts({ ...catalog, models: [] })).toEqual([])
-    expect(securityOptions(catalog.efforts)).toBeUndefined()
+  it('takes the levels every model offers when none is chosen', () => {
+    expect(securityEfforts(catalog)).toEqual(['low', 'high'])
   })
   it('offers none for an unknown model or engine, so the review does not run on a guess', () => {
     expect(securityEfforts(catalog, 'zzz')).toEqual([])
