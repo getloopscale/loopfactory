@@ -133,6 +133,7 @@ export const kindOf = (labels: string[]): EvalCase['kind'] =>
  * models they are given, the facts the factory checks without a model, and the sandbox they work in.
  */
 export const AGENT_CONFIGURATION = [
+  'src/server/factory/deps.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
@@ -192,7 +193,10 @@ export const CHECK_IMPLEMENTATION = [
  * to one is never integrated by the factory on its own, since no evaluation measures it: the owner reads it.
  * A path that ends in `/` names a folder.
  */
+// An already-built sandbox cannot prove a change to its own image.
+export const IMAGE_INPUTS = ['ops/sandbox/Dockerfile','src/server/factory/e2b-template.ts']
 export const QUALITY_GATES = [
+  ...IMAGE_INPUTS,
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).

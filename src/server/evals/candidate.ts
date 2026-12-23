@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { LocalSandbox } from 'loopzero-agents/sandbox'
-import { harnessRegistry } from '../factory/harness-registry'
-import type { CaseSettings } from './check-inputs'
+import { labelsWithRepoChoice } from '../factory/repo-config'
+import { resolveAgents,type CaseSettings } from './check-inputs'
 import type { EvalCase } from './cases'
 import { runCase } from './run-case'
 
@@ -19,13 +19,8 @@ async function main() {
     c: EvalCase
     roles: CaseSettings
   }
-  const registry = harnessRegistry({
-    OPENAI_API_KEY: 'placeholder',
-    ANTHROPIC_API_KEY: 'placeholder',
-    OPENROUTER_API_KEY: 'placeholder',
-  })
-  const agent = ({ name, model, effort }: CaseSettings['builder']) =>
-    registry[name]({ model, effort })
+  const labels=labelsWithRepoChoice(c.labels,{egress:[],harness:roles.harness,reviewer:roles.reviewer})
+  const agents=resolveAgents(roles.settings,labels)
   const preparedBase = '/tmp/base-' + index
   const backend = new LocalSandbox({
     workDir: preparedBase,
@@ -39,11 +34,7 @@ async function main() {
       preparedBase,
       author: { name: 'Evaluation', email: 'eval@example.invalid' },
       timeouts: roles.timeouts,
-      builder: agent(roles.builder),
-      reviewer: agent(roles.reviewer),
-      planner: roles.planner ? agent(roles.planner) : undefined,
-      security: roles.security ? agent(roles.security) : null,
-      lens: roles.lens ? agent(roles.lens) : undefined,
+      ...agents,
       transcript: (role, summary) => transcript.push({ role, summary }),
     },
     c,

@@ -104,3 +104,21 @@ it('stops the sandbox on an interrupted lease and does not download unbounded ou
   expect(download).not.toHaveBeenCalled()
   expect(provider.stopped).toBe(1)
 })
+
+it('bounds a growing artifact during transfer even after a small size reading',async()=>{
+ const provider=new FakeSandbox(cmd=>{
+ if(cmd.includes('wc -c')) return {stdout:'1'}
+ if(cmd.includes('dd if=')) return {stdout:Buffer.alloc(5).toString('base64')}
+ })
+ const read=vi.spyOn(provider.backend,'downloadFile')
+ const {download}=await import('./evaluation-sandbox')
+ await expect(download(provider.backend,'/tmp/artifact',4)).rejects.toThrow()
+ expect(read).not.toHaveBeenCalled()
+ expect(provider.backend.commands.join(' ')).toContain('count=5')
+})
+it('rejects an oversized git listing and suppresses untrusted command output at source',async()=>{
+ const {command}=await import('./evaluation-sandbox')
+ const provider=new FakeSandbox(()=>({stdout:'x'.repeat(1024*1024)}))
+ await expect(command(provider.backend,'git ls-tree')).rejects.toThrow()
+ expect(provider.backend.commands[0]).toContain('head -c')
+})

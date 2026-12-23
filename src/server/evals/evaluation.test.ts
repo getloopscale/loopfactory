@@ -114,3 +114,9 @@ it('does not start the candidate without independent evaluation credentials', as
   expect(provider.specs).toHaveLength(0)
   expect(result.record).toBeUndefined()
 })
+
+it('cannot record a pass with a different deployed judge',async()=>{
+ const {verifyJudge}=await import('./evaluation-sandbox')
+ const tree=new Map([['src/server/evals/compare.ts','a'.repeat(40)]])
+ expect(()=>verifyJudge(tree,tree,new Map([['src/server/evals/compare.ts','b'.repeat(40)]]))).toThrow(/judge/)
+})

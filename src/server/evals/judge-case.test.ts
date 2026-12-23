@@ -124,3 +124,16 @@ it.each([41, 42])(
     }
   },
 )
+
+it.each([
+ ['test/setup.js','npm test'],
+ ['test/hidden.test.js',"pnpm exec turbo run test --filter='[HEAD~1]'"],
+ ['test/hidden.test.js','node custom-test-runner.js'],
+ ['test/hidden.test.js','node --test'],
+])('rejects %s with no proof from %s',async(path,command)=>{
+ const provider=new FakeSandbox(cmd=>{
+ if(cmd.includes('--diff-filter=AM')) return {stdout:path+'\0'}
+ if(cmd.includes('diff --no-renames')) return {stdout:'src/main.js\0'}
+ })
+ expect(await judgeCase({provider,github:{domain:'github.com'},agents:[],signal:new AbortController().signal},{...c, checks:[{name:'test',command}]},delivery)).toMatchObject({passed:false,cause:'environment'})
+})

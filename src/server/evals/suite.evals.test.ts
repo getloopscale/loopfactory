@@ -275,5 +275,9 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
 // answer shows that its prompt gets them: a fix under `.github/`, and a package version that is not published.
 // In `check` mode the judge runs inside the check above, so that a pass is recorded only when it passed too.
 describe.runIf(mode === 'judge')('the readiness judge', () => {
-  it.each(blockedIssues)('answers blocked for $name', (issue) => answersBlocked(issue), 300_000)
+  it.each(blockedIssues)('answers blocked for $name', async (issue) => {
+    const read = await answersBlocked(issue)
+    expect(read.verdict).toBe('blocked')
+    expect(read.missing).toMatch(issue.mentions)
+  }, 300_000)
 })

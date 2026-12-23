@@ -479,3 +479,7 @@ it('protects the judge including the readiness prompt even in a mixed change', (
     paths,
   )
 })
+
+it.each(['ops/sandbox/Dockerfile','src/server/factory/e2b-template.ts'])('requires a person for an image the running template cannot exercise (%s)',path=>{
+ expect(heldForReview(FACTORY_REPOSITORY,[path])).toEqual([path])
+})

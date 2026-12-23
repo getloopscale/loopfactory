@@ -135,3 +135,21 @@ it('turning evaluation off while queued prevents running or merging the approval
   const [row] = await deps.db.select().from(task)
   expect(row.stage).toBe('handoff')
 })
+
+it.each(['openPullRequest','commentOnIssue','installationToken'] as const)('keeps the refusal when %s fails and the job returns',async method=>{
+ const {deps,input}=await queue()
+ if(method==='installationToken') vi.spyOn(deps.github,method).mockRejectedValueOnce(new Error('offline'))
+ else vi.spyOn(deps.githubApi,method).mockRejectedValueOnce(new Error('offline'))
+ const run=vi.fn(async()=>({reasons:['regression'],costNotes:['provider']}))
+ await evaluateChange(deps,input,run)
+ await evaluateChange(deps,input,run)
+ expect(run).toHaveBeenCalledOnce()
+ const [event]=await deps.db.select().from(stageEvent).where(eq(stageEvent.stage,'handoff'))
+ expect(event.detail).toMatchObject({cause:'agent_configuration',comparison:{reasons:['regression'],costNotes:['provider']},publicationError:expect.any(String)})
+})
+it('records the handover pre-release delivery', async()=>{
+ const {deps,input}=await queue()
+ await evaluateChange(deps,input,async()=>({reasons:['regression'],costNotes:[]}))
+ const [event]=await deps.db.select().from(stageEvent).where(eq(stageEvent.stage,'handoff'))
+ expect(event.detail).toMatchObject({preRelease:expect.any(String)})
+})

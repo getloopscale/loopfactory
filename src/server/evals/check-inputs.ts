@@ -1,4 +1,3 @@
-import type { CodingHarness } from '../factory/harness'
 import { optionsFor } from '../factory/engine-models'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { resolveTimeouts } from '../factory/run-limit'
@@ -8,7 +7,7 @@ import { modelReadinessJudge } from '../scheduler/judge'
 import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import type { KnowledgeSource } from '../knowledge/source'
 import { getDb } from '../db'
-import { factoryDeps } from '../factory/deps'
+import { agentChoices, factoryDeps } from '../factory/deps'
 import { agentSetup } from './suite'
 import type { EvalCase } from './cases'
 const env = process.env
@@ -19,6 +18,22 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
   const config = await loadRepoConfig(getDb(), repository)
   const labels = labelsWithRepoChoice(issueLabels, config)
+  const roles=choose(deps,labels)
+  const knowledge: KnowledgeSource | undefined = deps.knowledge && {
+    ...deps.knowledge,
+    delivered: async () => {},
+  }
+  return {
+    sandbox: deps.sandbox,
+    ...roles,
+    author: deps.author,
+    knowledge,
+    // The time a task of this repository gets: the owner's limit, else the default.
+    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
+  }
+}
+
+function choose(deps:ReturnType<typeof agentChoices>,labels:string[]){
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   const chosen =
     typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
@@ -28,40 +43,35 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   const reviewer = chosen ?? builder
   // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
   const lens = deps.lens?.(reviewer.name)
-  const knowledge: KnowledgeSource | undefined = deps.knowledge && {
-    ...deps.knowledge,
-    delivered: async () => {},
-  }
   return {
-    sandbox: deps.sandbox,
     builder,
     reviewer,
     ...(planner ? { planner } : {}),
     ...(lens ? { lens } : {}),
     ...(security !== undefined ? { security } : {}),
-    author: deps.author,
-    knowledge,
-    // The time a task of this repository gets: the owner's limit, else the default.
-    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
   }
 }
 
-// Project each harness onto its public options. Never serialize a dependency,
-// credential, environment or callback into the candidate's input.
+// These are choices supplied by the owner, before the checkout applies role
+// defaults, label precedence, model tags or fallback rules.
+export function publicSettings(source:NodeJS.ProcessEnv){
+ const settings:NodeJS.ProcessEnv={}
+ for(const [key,value] of Object.entries(source)){
+ if(/^FACTORY_(HARNESS|REVIEWER|SECURITY|PLANNER|MERGER|LENS|(MODEL|EFFORT)_(BUILDER|REVIEWER|SECURITY|PLANNER|MERGER|LENS))$/.test(key) && value) settings[key]=value
+ }
+ for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','OPENROUTER_API_KEY'])
+ if(source['EVALUATION_'+key]) settings[key]='placeholder'
+ return settings
+}
+
+export function resolveAgents(settings:NodeJS.ProcessEnv,labels:string[]){
+ return choose(agentChoices(settings),labels)
+}
+
 export async function caseSettings(c: EvalCase) {
-  const { builder, reviewer, planner, security, lens, timeouts } = await evalDeps(
-    c.repository,
-    c.labels,
-  )
-  const role = ({ name, model, effort }: CodingHarness) => ({ name, model, effort })
-  return {
-    builder: role(builder),
-    reviewer: role(reviewer),
-    planner: planner && role(planner),
-    security: security && role(security),
-    lens: lens && role(lens),
-    timeouts,
-  }
+ const settings=publicSettings(await effectiveEnv(getDb(),env))
+ const {harness,reviewer,runLimitMs}=await loadRepoConfig(getDb(),c.repository)
+ return {settings,harness,reviewer,timeouts:resolveTimeouts(DEFAULT_TIMEOUTS,runLimitMs)}
 }
 export type CaseSettings = Awaited<ReturnType<typeof caseSettings>>
 
@@ -105,11 +115,12 @@ export async function answersBlocked({
   title,
   body,
   mentions,
-}: (typeof blockedIssues)[number]): Promise<void> {
+}: (typeof blockedIssues)[number]) {
   const answer = await modelReadinessJudge()(
     readinessMessage({ repository: 'o/app', issueNumber: 1, title, body }),
   )
   const read = parseReadiness(answer.response)
   if (read.verdict !== 'blocked' || !mentions.test(read.missing))
     throw new Error('expected blocked with the missing prerequisite')
+  return read
 }

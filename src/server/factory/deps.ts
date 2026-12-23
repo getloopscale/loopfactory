@@ -79,8 +79,7 @@ export function lensFor(
   return build(optionsFor(env, 'lens', name))
 }
 
-export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
-  const author = botAuthor(env)
+export function agentChoices(env: NodeJS.ProcessEnv): Pick<RunTaskDeps,'harness'|'reviewer'|'merger'|'security'|'planner'|'lens'> {
   const registry = harnessRegistry(env)
   const fallback = env.FACTORY_HARNESS || DEFAULT_HARNESS
   const pick = (labels: string[]) =>
@@ -123,16 +122,22 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
       optionsFor: (engine) => optionsFor(env, 'planner', engine),
     })
   return {
-    db: getDb(),
-    github: githubAppFromEnv(env),
-    sandbox: sandboxProviderFromEnv(env),
     harness: pick,
-    releaseMode: releaseModeFromEnv(env),
     reviewer: pickReviewer,
     merger: pickMerger,
     lens: (reviewer) => lensFor(registry, env, reviewer),
     security: pickSecurity,
     planner: pickPlanner,
+  }
+}
+export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
+  const author = botAuthor(env)
+  return {
+    ...agentChoices(env),
+    db: getDb(),
+    github: githubAppFromEnv(env),
+    sandbox: sandboxProviderFromEnv(env),
+    releaseMode: releaseModeFromEnv(env),
     author,
     knowledge: knowledgeSource(getDb(), knowledgeRoot(env)),
     fetchRecipe: (repo, token) => readRecipe(repo, token),
