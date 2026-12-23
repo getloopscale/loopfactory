@@ -29,13 +29,16 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/runs again with the note/)
   })
 
-  it('approve handed-over work it can make itself when the inbox has none', () => {
+  it('start a new job only when the inbox has no eligible handoff to approve', () => {
     const journey = JOURNEYS.find((j) => j.key === 'approve-handed-over-work')!
-    const [pick, read, approve] = journey.steps
+    const [pick, setup, read, approve] = journey.steps
+    expect(pick).toMatch(/test repository/)
     expect(pick).toMatch(/handed over/)
     expect(pick).toMatch(/pushed commit/)
-    expect(pick).toMatch(/When there is none/)
-    expect(pick).toMatch(/label it `factory`/)
+    expect(setup).toMatch(/If no such task.*Engineering.*New job/)
+    expect(setup).toMatch(/test repository.*Start now.*Create job/)
+    expect(setup).toMatch(/Follow that task.*inbox.*handed over.*pushed commit/)
+    expect(read).toMatch(/commit is pushed/)
     expect(read).toMatch(/checks pass before approving/)
     expect(approve).toMatch(/Approve/)
     expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
