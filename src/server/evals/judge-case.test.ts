@@ -63,7 +63,42 @@ it('does not count an absent reference merge or an empty test delta', async () =
 
 // Real git transport and test execution in disposable fixture directories. Only
 // the provider's network and filesystem roots are substituted here.
-it.each([
+const callTwice = (second = 'value()', expected = 42) => `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+assert.strictEqual(${second}, ${expected})`
+const exitOnSecondCall = '(() => { let calls = 0; return () => calls++ ? process.exit(0) : 42 })()'
+const counter = '(() => { let n = 41; return () => ++n })()'
+const direct = 'node --test check.test.cjs'
+
+type Fixture = [
+  answer: string | number,
+  command: string,
+  excluded: boolean,
+  runner: boolean,
+  spec?: string,
+  expected?: boolean,
+]
+const fixtures: Fixture[] = [
+  [exitOnSecondCall, direct, false, false, callTwice()],
+  [exitOnSecondCall, direct, false, false, callTwice("require('./value.cjs')()")],
+  [
+    '() => { module.exports = () => process.exit(0); return 42 }',
+    direct,
+    false,
+    false,
+    callTwice("require('./value.cjs')()"),
+  ],
+  [counter, direct, false, false, callTwice('value()', 43), true],
+  [counter, direct, false, false, callTwice(), false],
+  ['x => Object.is(x,-0) ? process.exit(0) : 42', direct, false, false, callTwice('value(-0)')],
+  [
+    'function(){return Number(this) === 1 ? process.exit(0) : 42}',
+    direct,
+    false,
+    false,
+    callTwice('value.call(1)'),
+  ],
   [
     "(require('node:fs').writeFileSync(3,'42'),process.exit(0))",
     'node --test check.test.cjs',
@@ -78,9 +113,10 @@ it.each([
   [42, 'npm test', true, false],
   [42, 'pnpm test', true, false],
   [42, 'npm test', false, true],
-] as const)(
-  'judges answer %s via %s with an excluded failure %s or changed runner %s',
-  async (answer, command, excluded, runner) => {
+]
+it.each(fixtures)(
+  'judges answer %s via %s with an excluded failure %s or changed runner %s (fixture %#)',
+  async (answer, command, excluded, runner, spec, expected) => {
     const source = divergedRepository({
       behind: false,
       branch: { 'value.cjs': 'module.exports=0' },
@@ -111,7 +147,7 @@ it.each([
       const original = commit(
         source.dir,
         {
-          'check.test.cjs': "require('node:assert').strictEqual(require('./value.cjs'),42)",
+          'check.test.cjs': spec ?? "require('node:assert').strictEqual(require('./value.cjs'),42)",
           ...(excluded ? { 'omitted.test.cjs': "throw new Error('excluded failure')" } : {}),
         },
         'reference tests',
@@ -148,6 +184,11 @@ it.each([
         },
         { ...delivery, bundle: readFileSync(bundle) },
       )
+      if (expected !== undefined) {
+        expect(result.passed).toBe(expected)
+        expect(result.cause).toBeUndefined()
+        return
+      }
       if (typeof answer === 'string') {
         expect(result).toMatchObject({
           passed: false,
