@@ -121,29 +121,25 @@ export async function issueComment(
   return onBranchOnly(s, found.none)
 }
 
-/**
- * Comments where the fix is and closes the issue. A failure is returned, not thrown: the release already
- * happened, and one issue GitHub refuses must not stop the others.
- */
+type IssueOutcome = { issueComment?: string; issueClosed?: true; issueError?: string }
+
+/** Keep each confirmed action even if the next fails. The release already happened. */
 async function announce(
   api: GithubApi,
   s: Shipment,
   issueNumber: number,
-  mergedSha: string | null,
-  own: OwnVersions,
-): Promise<string | undefined> {
+  body: string,
+): Promise<IssueOutcome> {
+  const outcome: IssueOutcome = {}
   try {
-    await api.commentOnIssue(
-      s.repository,
-      s.token,
-      issueNumber,
-      await issueComment(api, s, mergedSha, own),
-    )
+    await api.commentOnIssue(s.repository, s.token, issueNumber, body)
+    outcome.issueComment = body
     await api.closeIssue(s.repository, s.token, issueNumber)
-    return undefined
+    outcome.issueClosed = true
   } catch (error) {
-    return `${issueRef(issueNumber)}: ${message(error)}`
+    outcome.issueError = `${issueRef(issueNumber)}: ${message(error)}`
   }
+  return outcome
 }
 
 /** Whether a task is in the release and not already released under its first tag. */
@@ -344,16 +340,19 @@ export async function shipContained(
       })),
     )
     const own = await versionsFor(deps.api, s, t.mergedSha)
-    const issueError = readFirst
-      ? await closeOpenIssue(
-          deps.api,
-          (n) => read(s.repository, n, s.token),
-          s.repository,
-          s.token,
-          t.issueNumber,
-          await issueComment(deps.api, s, t.mergedSha, own),
-        )
-      : await announce(deps.api, s, t.issueNumber, t.mergedSha, own)
+    const body = await issueComment(deps.api, s, t.mergedSha, own)
+    const outcome: IssueOutcome = readFirst
+      ? {
+          issueError: await closeOpenIssue(
+            deps.api,
+            (n) => read(s.repository, n, s.token),
+            s.repository,
+            s.token,
+            t.issueNumber,
+            body,
+          ),
+        }
+      : await announce(deps.api, s, t.issueNumber, body)
     await enterStage(deps.db, t.id, 'released', {
       actor: s.actor,
       tag: s.tags.map((tag) => tag.tag).join(', '),
@@ -361,10 +360,10 @@ export async function shipContained(
       mergeSha: s.promotedSha,
       ...versionsDetail(own),
       ...s.detail,
-      ...(issueError ? { issueError } : {}),
+      ...outcome,
     })
     shipped.released.push(t.id)
-    if (issueError) shipped.issueErrors.push(issueError)
+    if (outcome.issueError) shipped.issueErrors.push(outcome.issueError)
   }
   await shipResolved(deps, s, shipped)
   return shipped

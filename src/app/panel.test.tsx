@@ -843,6 +843,80 @@ describe('releasing from the panel', () => {
     expect(screen.getByRole('link', { name: /Pre-release pre\/7-abcdef1/ })).toBeDefined()
     expect(screen.getByText(/by human/)).toBeDefined()
     expect(screen.getByText(/by factory/)).toBeDefined()
+    expect(screen.queryByText('Issue closed at release')).toBeNull()
+    expect(screen.queryByText('Comment posted on the issue')).toBeNull()
+  })
+
+  const posted = 'Available in `v0.1.0` (https://x/rel).'
+  async function releaseActivity(outcome: Record<string, unknown>, tags = ['v0.1.0']) {
+    const at = '2026-11-04T10:30:00Z'
+    const sha = 'merge0001'
+    const tag = tags.join(', ')
+    serve({
+      'GET /api/panel/tasks/5': detail({
+        task: { ...base, stage: 'released', release: { tag: tags[0], url: 'https://x/rel' } },
+        deliveries: tags.map((name, id) => ({
+          id,
+          kind: 'release' as const,
+          tag: name,
+          url: 'https://x/rel',
+          sha,
+          actor: 'human',
+          at,
+        })),
+        timeline: [
+          {
+            id: 2,
+            stage: 'released',
+            at,
+            detail: { tag, mergeSha: 'older', issueComment: 'Older release' },
+          },
+          {
+            id: 3,
+            stage: 'released',
+            at,
+            detail: { tag, mergeSha: sha, publishing: 'tag' },
+          },
+          { id: 4, stage: 'released', at, detail: { tag, mergeSha: sha, ...outcome } },
+        ],
+      }),
+    })
+    renderTask()
+    return within(await screen.findByRole('region', { name: 'Deliveries' }))
+  }
+
+  it('shows the closed issue and version comment after the tag workflow finishes', async () => {
+    const activity = await releaseActivity({ issueClosed: true, issueComment: posted })
+    expect(activity.getByText('Issue closed at release')).toBeDefined()
+    expect(activity.getByText('Comment posted on the issue')).toBeDefined()
+    expect(activity.getByText(posted)).toBeDefined()
+  })
+
+  it('shows the matching comment once across the tags of one release', async () => {
+    const issueComment = 'Available in `a@1.0.0` and `b@2.0.0`.'
+    const activity = await releaseActivity({ issueComment }, ['a@1.0.0', 'b@2.0.0'])
+    expect(activity.getByText(issueComment)).toBeDefined()
+    expect(activity.queryByText('Older release')).toBeNull()
+  })
+
+  it('makes no claims for a legacy release without issue evidence', async () => {
+    const activity = await releaseActivity({})
+    expect(activity.queryByText('Comment posted on the issue')).toBeNull()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
+  })
+
+  it('shows the posted comment and closure failure after the tag workflow finishes', async () => {
+    const activity = await releaseActivity({ issueError: '#7: refused', issueComment: posted })
+    expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
+    expect(activity.getByText(posted)).toBeDefined()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
+  })
+
+  it('shows a comment failure after the tag workflow without claiming success', async () => {
+    const activity = await releaseActivity({ issueError: '#7: refused' })
+    expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
+    expect(activity.queryByText('Comment posted on the issue')).toBeNull()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
   })
 })
 
