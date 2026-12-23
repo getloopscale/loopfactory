@@ -48,7 +48,7 @@ const discoveredEntry = entry.extend({
   slug: z.string().regex(SAFE),
   supported_reasoning_levels: z.array(z.object({ effort: z.string().regex(SAFE) })).min(1),
 })
-const visibility = z.object({ visibility: z.string().min(1) })
+const visibility = z.object({ visibility: z.enum(['list', 'hide', 'none']) })
 const catalog = z.object({ models: z.array(z.unknown()) })
 
 export function discoveredModels(data: unknown) {

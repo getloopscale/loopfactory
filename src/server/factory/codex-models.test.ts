@@ -18,6 +18,7 @@ const response = (slug: string) =>
         supported_reasoning_levels: [{ effort: 'high', extra: 'private' }],
       },
       { slug: 'hidden', visibility: 'hide' },
+      { slug: 'unlisted', visibility: 'none' },
     ],
   })
 
@@ -82,6 +83,11 @@ it('keeps the entire last catalog when a mixed response has malformed visible me
     supported_reasoning_levels: [{ effort: 'high' }],
   }
   for (const broken of [
+    ...[' ', 'unknown', 'list ', 'HIDE', '', null, undefined].map((visibility) => ({
+      ...valid,
+      slug: 'ambiguous',
+      visibility,
+    })),
     { slug: 'missing', visibility: 'list' },
     { ...valid, slug: 'empty', supported_reasoning_levels: [] },
     { ...valid, slug: 'wrong', supported_reasoning_levels: [{ effort: 1 }] },
@@ -109,6 +115,12 @@ it('refreshes a recent but unusable discovery file without waiting for expiry', 
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const path = join(home, FACTORY_MODELS)
   for (const invalid of [
+    JSON.stringify({
+      models: [
+        { slug: 'partial', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] },
+        { slug: 'ambiguous', visibility: ' ' },
+      ],
+    }),
     'bad json',
     '{"models":[]}',
     '{"models":[{"slug":"bare","visibility":"list"}]}',

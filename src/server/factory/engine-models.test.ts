@@ -116,6 +116,15 @@ describe('the models Codex lists', () => {
     expect(models.map((m) => m.id)).toEqual(['fallback'])
   })
 
+  it('falls back to the CLI cache when discovery contains an unknown visibility', () => {
+    const models = codexModels({ FACTORY_CODEX_HOME: '/h' }, (path) =>
+      path.endsWith('factory-models.json')
+        ? cache([entry('partial'), entry('ambiguous', { visibility: 'unknown' })])
+        : cache([entry('fallback')]),
+    )
+    expect(models.map((m) => m.id)).toEqual(['fallback'])
+  })
+
   it('uses subscription discovery only when an API key is not selected', () => {
     const env = { FACTORY_CODEX_HOME: '/h', OPENAI_API_KEY: 'test' }
     const read = (path: string) => {
