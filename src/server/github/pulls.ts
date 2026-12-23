@@ -156,6 +156,8 @@ export function pullRequestMismatch(
 
 /** A pull request read by its number, as the wait for the repository's checks needs it. */
 export type PullRequestDetail = {
+  /** The branch GitHub evaluated mergeability against. */
+  baseRef?: string
   number: number
   url: string
   state: 'open' | 'closed'
@@ -1331,6 +1333,7 @@ export function createGithubApi(
         merged: boolean
         merge_commit_sha: string | null
         merged_at?: string | null
+        base?: { ref: string }
         head: { sha: string }
         auto_merge: object | null
         mergeable_state: string
@@ -1346,6 +1349,7 @@ export function createGithubApi(
         mergeCommitSha: pr.merged ? (pr.merge_commit_sha ?? undefined) : undefined,
         mergedAt: pr.merged_at ? new Date(pr.merged_at) : undefined,
         headSha: pr.head.sha,
+        baseRef: pr.base?.ref,
         autoMerge: pr.auto_merge !== null,
         mergeableState: pr.mergeable_state,
         draft: pr.draft ?? false,

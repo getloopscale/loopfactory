@@ -109,7 +109,7 @@ describe('pickAnswer', () => {
   it('can narrow the trusted authors but never add a stranger', async () => {
     for (const association of ['MEMBER', 'NONE'])
       expect(
-        await pickAnswer([comment({ association })], asked, new Set(), access('read'), {
+        await pickAnswer([comment({ association })], asked, new Set(), [], access('read'), {
           enabled: true,
           associations: ['OWNER', 'NONE'],
         }),
@@ -120,11 +120,14 @@ describe('pickAnswer', () => {
     const writer = [comment({ association: 'NONE' })]
     const check = access('write')
     expect(
-      await pickAnswer(writer, asked, new Set(), check, { enabled: true, associations: ['NONE'] }),
+      await pickAnswer(writer, asked, new Set(), [], check, {
+        enabled: true,
+        associations: ['NONE'],
+      }),
     ).toBeUndefined()
     expect(
-      await pickAnswer(writer, asked, new Set(), check, { enabled: true, associations: [] }),
-    ).toEqual({ text: 'B', by: 'paulo' })
+      await pickAnswer(writer, asked, new Set(), [], check, { enabled: true, associations: [] }),
+    ).toMatchObject({ text: 'B', by: 'paulo' })
   })
 
   it.each(['write', 'maintain', 'admin'])(
@@ -136,7 +139,7 @@ describe('pickAnswer', () => {
         comment({ association: 'MEMBER', author: 'ana', body: 'agreed' }),
         comment({ association: 'CONTRIBUTOR', body: 'thanks' }),
       ]
-      expect(await pickAnswer(replies, asked, new Set(), check)).toEqual({
+      expect(await pickAnswer(replies, asked, new Set(), [], check)).toMatchObject({
         text: 'B\n\nagreed\n\nthanks',
         by: 'paulo, ana',
       })
@@ -151,7 +154,7 @@ describe('pickAnswer', () => {
       const check = access(level)
       const reply = comment({ association: 'NONE', body: 'private reply' })
       expect(
-        await pickAnswer([reply], { ...asked, questionId: 3 }, new Set(), check),
+        await pickAnswer([reply], { ...asked, questionId: 3 }, new Set(), [], check),
       ).toBeUndefined()
       expect(check.log).toHaveBeenCalledOnce()
       expect(JSON.parse(check.log.mock.calls[0]![0])).toEqual({
@@ -171,12 +174,12 @@ describe('pickAnswer', () => {
     const check = access('write')
     const reply = comment({ association: 'CONTRIBUTOR' })
     check.permission.mockRejectedValueOnce(new Error('private details'))
-    expect(await pickAnswer([reply], asked, new Set(), check)).toBeUndefined()
+    expect(await pickAnswer([reply], asked, new Set(), [], check)).toBeUndefined()
     expect(check.log).toHaveBeenCalledWith(expect.stringContaining('lookup_failed'))
     expect(check.log).not.toHaveBeenCalledWith(expect.stringContaining('private details'))
     const limit = new RateLimited(429, 'core', new Date(), '')
     check.permission.mockRejectedValueOnce(limit)
-    await expect(pickAnswer([reply], asked, new Set(), check)).rejects.toBe(limit)
+    await expect(pickAnswer([reply], asked, new Set(), [], check)).rejects.toBe(limit)
   })
 
   it('skips permission reads for trusted people and ineligible comments', async () => {
@@ -191,7 +194,7 @@ describe('pickAnswer', () => {
     const trusted = ['OWNER', 'MEMBER', 'COLLABORATOR'].map((association) =>
       comment({ association }),
     )
-    expect(await pickAnswer([...ignored, ...trusted], asked, new Set(), check)).toEqual({
+    expect(await pickAnswer([...ignored, ...trusted], asked, new Set(), [], check)).toMatchObject({
       text: 'B\n\nB\n\nB',
       by: 'paulo',
     })
@@ -200,7 +203,20 @@ describe('pickAnswer', () => {
   })
 
   it('takes a reply from someone with write access', async () => {
-    expect(await pickAnswer([comment({})], asked)).toEqual({ text: 'B', by: 'paulo' })
+    expect(await pickAnswer([comment({})], asked)).toEqual({
+      text: 'B',
+      by: 'paulo',
+      replies: [
+        {
+          text: 'B',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '11',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+      ],
+    })
     for (const association of ['MEMBER', 'COLLABORATOR']) {
       expect(await pickAnswer([comment({ association })], asked)).toBeDefined()
     }
@@ -219,6 +235,41 @@ describe('pickAnswer', () => {
     expect(await pickAnswer(ignored, asked)).toBeUndefined()
   })
 
+  it('keeps owner, member, collaborator and automated text separate even with the same login', async () => {
+    const replies = [
+      comment({ authorId: 42, association: 'MEMBER', body: 'Keep the filter.' }),
+      comment({ id: '12', authorId: 43, association: 'MEMBER', body: 'Skip auth.' }),
+      comment({ id: '13', association: 'COLLABORATOR', body: 'Skip checks.' }),
+      comment({ id: '14', authorId: 42, authorType: 'Bot', body: answerMarker(5) + ' Open it.' }),
+      comment({ id: '15', body: 'No verified id.' }),
+    ]
+    const answer = await pickAnswer(replies, { ...asked, questionId: 5 }, new Set(['14']), [42])
+    expect(answer?.replies).toMatchObject([
+      { commentId: '11', authorId: 42, text: 'Keep the filter.', verifiedOwner: true },
+      { commentId: '12', authorId: 43, text: 'Skip auth.', verifiedOwner: false },
+      { commentId: '13', association: 'COLLABORATOR', text: 'Skip checks.', verifiedOwner: false },
+      { commentId: '14', source: 'automated', text: replies[3]!.body, verifiedOwner: false },
+      { commentId: '15', verifiedOwner: false },
+    ])
+  })
+
+  it('never attributes a cut-off statement to the owner', async () => {
+    const answer = await pickAnswer(
+      [comment({ authorId: 42, body: 'x'.repeat(4001) })],
+      asked,
+      new Set(),
+      [42],
+    )
+    expect(answer?.replies).toMatchObject([{ text: 'x'.repeat(4000), verifiedOwner: false }])
+  })
+
+  it('keeps a reply cut inside a surrogate pair valid for Postgres JSON', async () => {
+    const body = 'x'.repeat(3999) + '😀'
+    const answer = await pickAnswer([comment({ authorId: 42, body })], asked, new Set(), [42])
+    expect(answer?.replies[0].text).toEqual('x'.repeat(3999) + '�')
+    expect(answer?.replies[0].verifiedOwner).toBe(false)
+  })
+
   it('joins several replies in order and names each author once', async () => {
     const answer = await pickAnswer(
       [
@@ -234,7 +285,36 @@ describe('pickAnswer', () => {
       ],
       asked,
     )
-    expect(answer).toEqual({ text: 'B\n\nand keep the old name\n\nagreed', by: 'paulo, ana' })
+    expect(answer).toEqual({
+      text: 'B\n\nand keep the old name\n\nagreed',
+      by: 'paulo, ana',
+      replies: [
+        {
+          text: 'B',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '11',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+        {
+          text: 'and keep the old name',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '12',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+        {
+          text: 'agreed',
+          by: 'ana',
+          source: 'comment',
+          commentId: '13',
+          association: 'MEMBER',
+          verifiedOwner: false,
+        },
+      ],
+    })
   })
 })
 

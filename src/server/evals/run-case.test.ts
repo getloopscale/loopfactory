@@ -1620,6 +1620,8 @@ describe('the security agent in a case', () => {
     )
     expect(result.passed).toBe(true)
     expect(security.prompts).toHaveLength(1)
+    expect(security.prompts[0]).toContain('the flag works')
+    expect(security.prompts[0]).toContain('add the flag')
     expect(result.costByRole?.security).toBeGreaterThanOrEqual(0)
     expect(provider.backend.commands.some((c) => c.endsWith('clean -fdx -e node_modules'))).toBe(true)
   })
@@ -1639,6 +1641,22 @@ describe('the security agent in a case', () => {
   })
 
   const surface = { testPatch: '+++ b/src/cli.ts\n@@ -0,0 +1 @@\n+execSync(command)\n' }
+  it('does not pass a security note alongside a malformed blocker', async () => {
+    const summary = JSON.stringify({
+      verdict: 'changes',
+      findings: [
+        { severity: 'minor', issue: 'Already tracked by #9' },
+        { severity: 'blocker', description: 'New exposure' },
+      ],
+    })
+    const builder = agent('builder', planned(built()))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+    const security = agent('security', [{ ok: true, summary }])
+    const result = await runCase({ ...deps(sandbox(surface), builder, reviewer), security }, evalCase)
+    expect(result.passed).toBe(false)
+    expect(result.reason).toContain('no usable verdict')
+  })
+
   const blocks = {
     ok: true,
     summary: '{"verdict":"changes","summary":"unsafe","findings":[{"severity":"major","issue":"command injection"}]}',

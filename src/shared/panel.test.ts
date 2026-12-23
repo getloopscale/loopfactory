@@ -98,6 +98,32 @@ describe('a failure that passes by itself', () => {
     expect(retryableFailure(undefined)).toBeNull()
   })
 
+  it('retries a git fetch whose TLS handshake failed during review', () => {
+    const error =
+      '`git fetch -q origin +refs/heads/workspace:refs/remotes/origin/workspace` exited 128:\n' +
+      "fatal: unable to access 'https://github.com/getloopscale/loopfactory.git/': gnutls_handshake() failed: The TLS connection was non-properly terminated."
+    expect(retryableFailure({ failedAt: 'review', error })).toBe('environment')
+  })
+
+  it.each([
+    "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com",
+    "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect",
+    "fatal: unable to access 'https://github.com/o/r.git/': Connection reset",
+    "fatal: unable to access 'https://github.com/o/r.git/': Operation timed out",
+    'error: RPC failed; curl 56',
+    'fatal: early EOF',
+    'fatal: the remote end hung up unexpectedly',
+  ])('retries a git transport failure: %s', (error) => {
+    expect(retryableFailure({ error })).toBe('environment')
+  })
+
+  it.each([
+    'remote: Permission to o/r.git denied to user.',
+    ' ! [rejected] work -> work (non-fast-forward)',
+  ])('does not retry a refused git push: %s', (error) => {
+    expect(retryableFailure({ error })).toBeNull()
+  })
+
   it('reads a run GitHub refused for the spent rate limit as the environment, which passes at the reset', () => {
     expect(
       retryableFailure({
