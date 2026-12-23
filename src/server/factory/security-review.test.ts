@@ -150,13 +150,37 @@ describe('parseSecurityVerdict', () => {
   const block = (value: unknown) => '```verdict\n' + JSON.stringify(value) + '\n```'
   const prose = 'Checked [0, limit) and [ { ` with ``` backticks.\n'
 
+  it.each(['Checked [0, limit)', 'Literal: [', 'Literal: {', prose])(
+    'keeps a standalone approval after %s',
+    (prefix) => {
+      const approval = { ...approve, findings: [note] }
+      const verdict = parseSecurityVerdict(prefix + '\n' + JSON.stringify(approval, null, 2))
+      expect(verdict).toEqual(approval)
+      expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
+      expect(decideSecurity({ ...base, verdict, floor: [sql] }).kind).toBe('handoff')
+      const mixed = { ...changes(), findings: [note, sql] }
+      const read = parseSecurityVerdict(prefix + '\n' + JSON.stringify(mixed))
+      expect(decideSecurity({ ...base, verdict: read })).toEqual({
+        kind: 'rework',
+        findings: [sql],
+      })
+    },
+  )
+
+  it('reads a final blocker after a complete standalone example', () => {
+    const review = JSON.stringify(approve) + '\nReviewed.\n' + JSON.stringify(changes())
+    expect(parseSecurityVerdict(review)).toEqual(changes())
+  })
+
   it('uses the last verdict block', () => {
     expect(parseSecurityVerdict(block(approve) + '\n' + block(changes()))).toEqual(changes())
     expect(parseSecurityVerdict(JSON.stringify(approve))).toEqual(approve)
   })
 
   it.each([
-    prose + JSON.stringify(approve),
+    '{"review":\n' + JSON.stringify(approve),
+    'Reviewed.\n[null,\n' + JSON.stringify(approve),
+    JSON.stringify(approve) + '\n{"verdict":"changes","findings":[null,]}',
     '```json\n' + JSON.stringify(approve) + '\n```',
     block(approve) + '\n```verdict\n{broken}\n```',
     block(approve) + '\n' + block({ verdict: 'approve', findings: [null] }),

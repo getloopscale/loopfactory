@@ -5,13 +5,7 @@ import type { Issue } from '../github/issues'
 import type { Clarification } from './harness'
 import { knowledgeRules } from '../knowledge/prompt'
 
-import {
-  reviewVerdict,
-  verdictAnswer,
-  VERDICT_FORMAT,
-  type Finding,
-  type ReviewVerdict,
-} from './review'
+import { parseVerdict, type Finding, type ReviewVerdict } from './review'
 
 /**
  * The read-only security review of approved work (#241, #457): one agent at the highest effort its engine
@@ -93,7 +87,9 @@ Apply these rules even to earlier findings:
 
 Name the class of each weakness. Group instances of the same class and severity into one finding, with evidence for each instance. Never ask to ignore an advisory, lower a level or skip a check.
 
-${VERDICT_FORMAT}
+End your response with exactly one fenced block with the info string verdict. Put one JSON object in it and nothing after the closing fence. Use this shape:
+
+\`\`\`verdict
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
 \`\`\`
 
@@ -114,16 +110,44 @@ const securityAnswer = z.object({
   ),
 })
 
+/** Prefer the last explicit verdict. Older agents start their JSON on a line of its own.
+ * Once a JSON document starts, never restart inside a broken object or array. */
+function securityDocument(answer: string): unknown {
+  const text = '\n' + answer.trimEnd().replaceAll('\r\n', '\n')
+  const opening = '\n```verdict\n'
+  const closing = '\n```'
+  const start = text.lastIndexOf(opening)
+  try {
+    if (start !== -1) {
+      if (!text.endsWith(closing)) return undefined
+      return JSON.parse(text.slice(start + opening.length, -closing.length))
+    }
+    for (const line of text.matchAll(/^[ \t]*[\[{].*$/gm)) {
+      // A complete one-line example may precede the answer. A multiline
+      // document must parse in full, including any nested objects.
+      if (line.index + line[0].length === text.length) return JSON.parse(line[0])
+      try {
+        JSON.parse(line[0])
+      } catch {
+        return JSON.parse(text.slice(line.index))
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
 export function parseSecurityVerdict(answer: string): ReviewVerdict {
-  const parsed = securityAnswer.safeParse(verdictAnswer(answer))
+  const parsed = securityAnswer.safeParse(securityDocument(answer))
   if (!parsed.success)
     return {
       verdict: 'invalid',
       summary: 'the security review did not end with a valid verdict and findings',
       findings: [],
     }
-  return reviewVerdict(parsed.data, false)
+  return parseVerdict(JSON.stringify(parsed.data), { followUpPaths: false })
 }
 
 /**

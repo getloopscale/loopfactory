@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 import { issueRef } from './item-ref'
 import { personaPreamble } from '../agents/prompts/personas'
 import { knowledgeRules } from '../knowledge/prompt'
@@ -8,10 +6,6 @@ import type { CheckSpec } from './evidence'
 import { checksRule, forbiddenPathsRule, FORBIDDEN_PATHS, isForbiddenPath } from './harness'
 import type { RequiredByCheck } from './required-files'
 import { afterPublish, type Acceptance } from './change-plan'
-
-export const VERDICT_FORMAT = `End your response with exactly one fenced block with the info string verdict. Put one JSON object in it and nothing after the closing fence. Use this shape:
-
-\`\`\`verdict`
 
 export type Severity = 'blocker' | 'major' | 'minor'
 
@@ -161,9 +155,9 @@ ${
     ? `- A change that breaks one of the owner's rules under ${input.knowledgeDir}/knowledge/ is a finding, at least major.\n\n${knowledgeRules(input.knowledgeDir)}\n`
     : ''
 }${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}
-${VERDICT_FORMAT}
+Finish with one JSON object on its own, and nothing after it:
+
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
-\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
 `
@@ -209,9 +203,9 @@ ${
 }
 Your answer is posted as a comment on a public pull request that anybody can read. Never quote, copy or paraphrase the owner's knowledge files in it: say that a change breaks the repository's rules and what to do, in your own words, without reproducing the rule or anything else you read under the knowledge folder. The same goes for anything that looks like a secret.
 
-${VERDICT_FORMAT}
+Finish with one JSON object on its own, and nothing after it:
+
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
-\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
 `
@@ -246,9 +240,9 @@ ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
 }${input.risk ? riskSection(input.risk) : ''}
-${VERDICT_FORMAT}
+Finish with one JSON object on its own, and nothing after it:
+
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
-\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is.
 `
@@ -393,11 +387,20 @@ export function withAcceptance(
 }
 
 function answeredAcceptance(text: string): { id: string; met: unknown }[] {
-  const parsed = reviewAnswer.safeParse(verdictAnswer(text))
-  if (!parsed.success || !Array.isArray(parsed.data.acceptance)) return []
-  return parsed.data.acceptance
-    .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
-    .map((e) => ({ id: String(e.id ?? '').trim(), met: e.met }))
+  for (const candidate of jsonObjects(text).reverse()) {
+    let parsed: { verdict?: unknown; acceptance?: unknown }
+    try {
+      parsed = JSON.parse(candidate)
+    } catch {
+      continue
+    }
+    if (typeof parsed.verdict !== 'string') continue
+    if (!Array.isArray(parsed.acceptance)) return []
+    return parsed.acceptance
+      .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
+      .map((e) => ({ id: String(e.id ?? '').trim(), met: e.met }))
+  }
+  return []
 }
 
 /** What the builder said when it finished, where it gives its reasons for a finding it did not fix. */
@@ -470,9 +473,9 @@ ${knowledgeRules(input.knowledgeDir)}
 `
     : ''
 }
-${VERDICT_FORMAT}
+Finish with one JSON object on its own, and nothing after it:
+
 {"verdict":"approve"|"changes","summary":"one or two sentences: where the code and the tests are, or what is missing","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is still missing or wrong"}]}
-\`\`\`
 
 Use "approve" only when everything the issue asks for is already in the code and tested: the issue is closed with your summary as the reason. Use "changes" when anything is missing, wrong or untested, and say what in the findings.
 `
@@ -502,23 +505,6 @@ export function jsonObjects(text: string): string[] {
   return found
 }
 
-/** Only the final verdict fence or a standalone JSON answer can supply a review. */
-export function verdictAnswer(text: string): unknown {
-  const response = '\n' + text.trimEnd().replaceAll('\r\n', '\n')
-  const opening = '\n```verdict\n'
-  const closing = '\n```'
-  const start = response.lastIndexOf(opening)
-  if (start !== -1 && !response.endsWith(closing)) return undefined
-  const body = start === -1 ? response : response.slice(start + opening.length, -closing.length)
-  try {
-    return JSON.parse(body)
-  } catch {
-    return undefined
-  }
-}
-
-const reviewAnswer = z.looseObject({ verdict: z.string() })
-
 /**
  * Reads the verdict an agent wrote at the end of its answer. An answer that has none, or a verdict
  * word that is not one of the two, is `invalid`, and so is an approval that lists a blocker or a
@@ -528,49 +514,49 @@ export function parseVerdict(
   text: string,
   options: { followUpPaths?: boolean } = {},
 ): ReviewVerdict {
-  const result = reviewAnswer.safeParse(verdictAnswer(text))
-  if (!result.success)
-    return { verdict: 'invalid', summary: 'the reviewer did not end with a verdict', findings: [] }
-  return reviewVerdict(result.data, options.followUpPaths ?? true)
-}
-
-export function reviewVerdict(
-  parsed: { verdict: string; summary?: unknown; findings?: unknown; tests?: unknown },
-  followUpPaths: boolean,
-): ReviewVerdict {
-  const findings: Finding[] = (Array.isArray(parsed.findings) ? parsed.findings : [])
-    .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-    .map((f) => ({
-      severity: SEVERITIES.includes(f.severity as Severity) ? (f.severity as Severity) : 'major',
-      ...(typeof f.file === 'string' ? { file: f.file.slice(0, 200) } : {}),
-      issue: String(f.issue ?? '').slice(0, 600),
-      ...(typeof f.class === 'string' && f.class.trim() !== ''
-        ? { class: f.class.trim().slice(0, 120) }
-        : {}),
-    }))
-    .filter((f) => f.issue !== '')
-  // A minor finding under a forbidden path is follow-up work for a person, as the prompt asks. A blocking one
-  // keeps its severity: it may report an edit the change made there, which nothing may lower (#866).
-  const forbidden = followUpPaths
-    ? findings.filter((f) => f.file !== undefined && isForbiddenPath(f.file)).length
-    : 0
-  const summary = String(parsed.summary ?? '').slice(0, 600)
-  const tests = readTests(parsed.tests)
-  const verdict = parsed.verdict.toLowerCase()
-  if (verdict === 'changes' && forbidden > 0 && !findings.some((f) => f.severity !== 'minor')) {
-    return { verdict: 'approve', summary, findings, ...tests }
-  }
-  if (verdict === 'changes') return { verdict: 'changes', summary, findings, ...tests }
-  if (verdict === 'approve') {
-    const blocking = findings.some((f) => f.severity !== 'minor')
-    return blocking
-      ? {
-          verdict: 'invalid',
-          summary: `approved with a blocking finding: ${summary}`,
-          findings,
-          ...tests,
-        }
-      : { verdict: 'approve', summary, findings, ...tests }
+  const followUpPaths = options.followUpPaths ?? true
+  for (const candidate of jsonObjects(text).reverse()) {
+    let parsed: { verdict?: unknown; summary?: unknown; findings?: unknown }
+    try {
+      parsed = JSON.parse(candidate)
+    } catch {
+      continue
+    }
+    if (typeof parsed.verdict !== 'string') continue
+    const findings: Finding[] = (Array.isArray(parsed.findings) ? parsed.findings : [])
+      .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+      .map((f) => ({
+        severity: SEVERITIES.includes(f.severity as Severity) ? (f.severity as Severity) : 'major',
+        ...(typeof f.file === 'string' ? { file: f.file.slice(0, 200) } : {}),
+        issue: String(f.issue ?? '').slice(0, 600),
+        ...(typeof f.class === 'string' && f.class.trim() !== ''
+          ? { class: f.class.trim().slice(0, 120) }
+          : {}),
+      }))
+      .filter((f) => f.issue !== '')
+    // A minor finding under a forbidden path is follow-up work for a person, as the prompt asks. A blocking one
+    // keeps its severity: it may report an edit the change made there, which nothing may lower (#866).
+    const forbidden = followUpPaths
+      ? findings.filter((f) => f.file !== undefined && isForbiddenPath(f.file)).length
+      : 0
+    const summary = String(parsed.summary ?? '').slice(0, 600)
+    const tests = readTests((parsed as { tests?: unknown }).tests)
+    const verdict = parsed.verdict.toLowerCase()
+    if (verdict === 'changes' && forbidden > 0 && !findings.some((f) => f.severity !== 'minor')) {
+      return { verdict: 'approve', summary, findings, ...tests }
+    }
+    if (verdict === 'changes') return { verdict: 'changes', summary, findings, ...tests }
+    if (verdict === 'approve') {
+      const blocking = findings.some((f) => f.severity !== 'minor')
+      return blocking
+        ? {
+            verdict: 'invalid',
+            summary: `approved with a blocking finding: ${summary}`,
+            findings,
+            ...tests,
+          }
+        : { verdict: 'approve', summary, findings, ...tests }
+    }
   }
   return { verdict: 'invalid', summary: 'the reviewer did not end with a verdict', findings: [] }
 }

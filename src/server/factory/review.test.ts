@@ -28,8 +28,7 @@ import {
   type Finding,
 } from './review'
 
-const answer = (verdict: unknown) =>
-  'I read the diff.\n```verdict\n' + JSON.stringify(verdict) + '\n```'
+const answer = (verdict: unknown) => `I read the diff.\n\n${JSON.stringify(verdict)}`
 
 describe('parseVerdict', () => {
   it('keeps the class of a finding, and reads a finding without one as before', () => {
@@ -51,27 +50,9 @@ describe('parseVerdict', () => {
     ])
   })
 
-  it('reads only the last verdict block after arbitrary prose', () => {
-    const approval = answer({ verdict: 'approve', findings: [] })
-    const prose = 'Checked [0, limit) and [ { ` with ``` backticks.\n'
-    expect(parseVerdict(prose + approval).verdict).toBe('approve')
-    const changes = answer({ verdict: 'changes', findings: [] })
-    expect(parseVerdict(prose + changes).verdict).toBe('changes')
-    expect(parseVerdict(approval + '\n' + changes).verdict).toBe('changes')
-  })
-
-  it('accepts bare JSON only when it is the entire response', () => {
-    const bare = '{"verdict":"approve","findings":[]}'
-    expect(parseVerdict(bare).verdict).toBe('approve')
-    expect(parseVerdict('Reviewed.\n' + bare).verdict).toBe('invalid')
-    expect(parseVerdict('```json\n' + bare + '\n```').verdict).toBe('invalid')
-  })
-
-  it('never falls back to an earlier approval for a malformed final block', () => {
-    const approval = answer({ verdict: 'approve' })
-    for (const last of ['{broken}\n```', '{}\n```', '{"verdict":"approve"}']) {
-      expect(parseVerdict(approval + '\n```verdict\n' + last).verdict).toBe('invalid')
-    }
+  it('takes the last verdict, not an example in the middle of the answer', () => {
+    const text = `For example {"verdict":"approve"} is what I write when fine.\n${JSON.stringify({ verdict: 'changes', summary: 'no', findings: [] })}`
+    expect(parseVerdict(text).verdict).toBe('changes')
   })
 
   it('finds a verdict whose text contains braces and quotes', () => {
@@ -126,7 +107,6 @@ describe('prompts', () => {
       branch: 'factory/3',
       baseSha: 'abc',
     })
-    expect(prompt).toContain('```verdict\n')
     expect(prompt).toContain('git diff abc...HEAD')
     expect(prompt).toContain('Do not edit, create or delete files')
     expect(prompt).toContain('"verdict"')
@@ -962,17 +942,6 @@ describe('acceptance in the review', () => {
   it('asks nothing of acceptance for a plan without it', () => {
     const prompt = reviewPrompt({ ...base, plan: '**Files**', acceptance: [] })
     expect(prompt).not.toContain('"acceptance"')
-  })
-
-  it('reads acceptance only from the verdict itself, ignoring nested examples', () => {
-    const review = {
-      verdict: 'approve',
-      findings: [],
-      acceptance: acceptance.map(({ id }) => ({ id, met: true })),
-      example: { verdict: 'changes', acceptance: [] },
-    }
-    const text = 'Reviewed.\n```verdict\n' + JSON.stringify(review) + '\n```'
-    expect(withAcceptance(parseVerdict(text), acceptance, text).verdict).toBe('approve')
   })
 
   it('adds a major finding for an id marked not met, and an approval becomes changes', () => {

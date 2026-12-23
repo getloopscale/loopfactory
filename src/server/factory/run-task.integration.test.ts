@@ -310,7 +310,7 @@ const okHarness: CodingHarness = {
 }
 
 const verdictJson = (verdict: 'approve' | 'changes', findings: object[] = [], summary = 'ok') =>
-  `Looked at it.\n\`\`\`verdict\n${JSON.stringify({ verdict, summary, findings })}\n\`\`\``
+  `Looked at it.\n${JSON.stringify({ verdict, summary, findings })}`
 
 /** A reviewer that answers from a script, one answer per review, and remembers its prompts. */
 function reviewerSaying(...answers: string[]): CodingHarness & { prompts: string[] } {
@@ -3137,7 +3137,7 @@ describe('runTask planning before it builds', () => {
   /** An approval that answers for the one acceptance entry of the plan below. */
   const approvingPlan = () =>
     reviewerSaying(
-      `Looked at it.\n\`\`\`verdict\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}\n\`\`\``,
+      `Looked at it.\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}`,
     )
 
   const plan = {
@@ -8999,61 +8999,64 @@ describe('the security review of approved work', () => {
     expectCredentialOnlyForNetworkSteps(sandbox)
   })
 
-  it('gives security readiness and resume answers and records notes without a send-back', async () => {
-    const id = await seedTask()
-    await getDb().insert(question).values({
-      taskId: id,
-      origin: 'readiness',
-      body: 'Which filter?',
-      answer: 'Filter by owner.',
-      answeredBy: 'paulo',
-      commentId: 'c1',
-      costUsd: 0,
-    })
-    const sandbox = touchingSurface()
-    const builder = askingBuilder({ question: 'Add authentication?' })
-    const note = {
-      severity: 'minor' as const,
-      file: 'src/run.js',
-      issue: 'Owner keeps the endpoint open',
-    }
-    const security = securitySaying(
-      'Reviewed GET /accounts/{owner}.\n' + verdictJson('changes', [note]),
-    )
-    const run = deps(sandbox, {
-      harness: builder,
-      security: () => security,
-      listOpenIssues: async (repo) => {
-        expect(repo).toBe('paulo/app')
-        return [
-          { number: 7, title: 'Current issue', body: '', labels: [] },
-          { number: 9, title: 'Unbounded request reader', body: '', labels: [] },
-        ]
-      },
-    })
-    expect((await runOnly(run, id)).status).toBe('waiting')
-    replies(owner({ body: 'No authentication.' }))
-    const { answered } = await poll(sandbox)
-    expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
-    expect(builder.seen).toHaveLength(1)
-    expect(security.prompts).toHaveLength(1)
-    const prompt = security.prompts[0]!
-    expect(prompt).toMatch(
-      /Which filter.*Filter by owner.*Add authentication.*No authentication.*paulo/s,
-    )
-    expect(prompt).toContain('"number":9')
-    expect(prompt).toContain('Unbounded request reader')
-    expect(prompt).not.toContain('Current issue')
-    const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
-    expect(events.map((e) => e.detail)).toContainEqual(
-      expect.objectContaining({
-        step: 'security',
-        outcome: 'pass',
-        verdict: 'approve',
-        findings: [note],
-      }),
-    )
-  })
+  it.each(['approve', 'changes'])(
+    'gives security readiness and resume answers and records notes without a send-back for %s',
+    async (verdict) => {
+      const id = await seedTask()
+      await getDb().insert(question).values({
+        taskId: id,
+        origin: 'readiness',
+        body: 'Which filter?',
+        answer: 'Filter by owner.',
+        answeredBy: 'paulo',
+        commentId: 'c1',
+        costUsd: 0,
+      })
+      const sandbox = touchingSurface()
+      const builder = askingBuilder({ question: 'Add authentication?' })
+      const note = {
+        severity: 'minor' as const,
+        file: 'src/run.js',
+        issue: 'Owner keeps the endpoint open',
+      }
+      const security = securitySaying(
+        'Checked [0, limit)\n' + JSON.stringify({ verdict, findings: [note] }),
+      )
+      const run = deps(sandbox, {
+        harness: builder,
+        security: () => security,
+        listOpenIssues: async (repo) => {
+          expect(repo).toBe('paulo/app')
+          return [
+            { number: 7, title: 'Current issue', body: '', labels: [] },
+            { number: 9, title: 'Unbounded request reader', body: '', labels: [] },
+          ]
+        },
+      })
+      expect((await runOnly(run, id)).status).toBe('waiting')
+      replies(owner({ body: 'No authentication.' }))
+      const { answered } = await poll(sandbox)
+      expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
+      expect(builder.seen).toHaveLength(1)
+      expect(security.prompts).toHaveLength(1)
+      const prompt = security.prompts[0]!
+      expect(prompt).toMatch(
+        /Which filter.*Filter by owner.*Add authentication.*No authentication.*paulo/s,
+      )
+      expect(prompt).toContain('"number":9')
+      expect(prompt).toContain('Unbounded request reader')
+      expect(prompt).not.toContain('Current issue')
+      const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+      expect(events.map((e) => e.detail)).toContainEqual(
+        expect.objectContaining({
+          step: 'security',
+          outcome: 'pass',
+          verdict: 'approve',
+          findings: [note],
+        }),
+      )
+    },
+  )
 
   it('hands off a security note alongside a malformed blocker without queuing a merge', async () => {
     const id = await seedTask()

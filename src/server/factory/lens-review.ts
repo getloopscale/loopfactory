@@ -4,7 +4,7 @@ import { modeFromEnv, type CoordinatorMode } from '../coordinator/mode'
 import { knowledgeRules } from '../knowledge/prompt'
 
 import { issueRef } from './item-ref'
-import { parseVerdict, VERDICT_FORMAT, type Finding, type ReviewVerdict } from './review'
+import { parseVerdict, type Finding, type ReviewVerdict } from './review'
 import { must } from './run-support'
 import { findingKey } from './security-review'
 
@@ -87,9 +87,9 @@ ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
   }
 Each finding names the document as its file and says which statement is false and what it should say.
 
-${VERDICT_FORMAT}
+Finish with one JSON object on its own, and nothing after it:
+
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
-\`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" when no document is left false.
 `
