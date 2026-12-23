@@ -69,6 +69,27 @@ describe('the single staging service', () => {
   })
 })
 
+describe('a staging worker instance', () => {
+  const unit = readFileSync('ops/systemd/aifactory-staging-worker@.service', 'utf8')
+  const defaults = parseEnv(
+    Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
+  )
+
+  it('reads only the staging checkout’s database and checks migrations before starting', () => {
+    expect(defaults.DATABASE_URL).toBe('')
+    expect(unit).toMatch(/^WorkingDirectory=@ROOT@$/m)
+    expect(unit).toMatch(/^EnvironmentFile=@ROOT@\/\.env\.local$/m)
+    expect(unit).toMatch(/^ExecStartPre=@NODE_BIN@\/pnpm run db:check$/m)
+    expect(unit).not.toMatch(/54329\/factory/)
+  })
+
+  it('drains its active run on restart', () => {
+    const minutes = unit.match(/^TimeoutStopSec=(\d+)min$/m)?.[1]
+    expect(Number(minutes) * 60_000).toBeGreaterThan(JOB_SHUTDOWN_WAIT_MS)
+    expect(unit).toMatch(/^KillMode=mixed$/m)
+  })
+})
+
 // A restart must let the run in progress finish (getloopscale/loopzero#1292). Four places have to agree on that,
 // and each one alone looks right; these tests fail when one of them drifts from the others.
 

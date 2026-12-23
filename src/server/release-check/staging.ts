@@ -262,12 +262,14 @@ const PRODUCTION_UNITS = /^(aifactory(\.service)?|aifactory-worker@.*|aifactory-
 
 /**
  * Moves staging to one release (#1143): fetches the tag into the staging checkout, checks it out, installs, builds
- * (which records the commit `/api/health` reports), migrates the staging database and restarts the staging service.
+ * (which records the commit `/api/health` reports), migrates the staging database and restarts the staging service
+ * and its workers.
  * Production is never touched: the checkout, the service and the database are staging's own, named by the
  * environment, and a deploy that cannot tell them apart from production's changes nothing.
  *
  *   FACTORY_RELEASE_CHECK_STAGING_DIR      the staging checkout (not this one)
- *   FACTORY_RELEASE_CHECK_STAGING_SERVICE  its systemd user unit, restarted after the build
+ *   FACTORY_RELEASE_CHECK_STAGING_SERVICE  its systemd user unit, restarted after the build with the instances of
+ *                                          its worker template (`<service>-worker@<n>.service`), when there are any
  *   FACTORY_RELEASE_CHECK_STAGING_REMOTE   where the tag is fetched from (a remote name or a URL; default origin)
  *
  * The staging database is the DATABASE_URL of the staging checkout's own .env.local, never the caller's.
@@ -338,8 +340,53 @@ export async function deployStaging(
     ['pnpm', 'db:migrate'],
     `the migrations of ${tag} failed; ${service} was not restarted`,
   )
+  const workers = stagingWorkers(
+    service,
+    await step(
+      [
+        'systemctl',
+        '--user',
+        'list-units',
+        '--plain',
+        '--no-legend',
+        '--all',
+        workerPattern(service),
+      ],
+      `could not list the workers of ${service}`,
+    ),
+  )
+  // Without waiting: each one drains its own run, and the panel restarts meanwhile.
+  if (workers.length > 0)
+    await step(
+      ['systemctl', '--user', 'restart', '--no-block', ...workers],
+      `could not restart ${workers.join(', ')}`,
+    )
   await step(['systemctl', '--user', 'restart', service], `could not restart ${service}`)
   return commit
+}
+
+/**
+ * The instances that take staging's jobs beside its service (#1359): `aifactory-staging.service` has its
+ * workers in `aifactory-staging-worker@<n>.service` (`ops/systemd`).
+ */
+export const workerPattern = (service: string) =>
+  `${service.replace(/\.service$/, '')}-worker@*.service`
+
+/**
+ * The staging workers `systemctl list-units --plain --no-legend` names, one per line, unit first. Only instances of
+ * the service's own worker template, and never a production unit.
+ */
+export function stagingWorkers(service: string, listed: string): string[] {
+  const prefix = workerPattern(service).replace(/\*\.service$/, '')
+  return listed
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/)[0] ?? '')
+    .filter(
+      (unit) =>
+        unit.startsWith(prefix) &&
+        /^[^\s]+@[^\s]+\.service$/.test(unit) &&
+        !PRODUCTION_UNITS.test(unit),
+    )
 }
 
 /**

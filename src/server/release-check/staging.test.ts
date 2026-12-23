@@ -14,9 +14,11 @@ import {
   repositoriesReason,
   servedReason,
   setupReason,
+  stagingWorkers,
   stagingPreflight,
   type Served,
   type SetupRead,
+  workerPattern,
 } from './staging'
 import { setupReport } from '../panel/setup'
 
@@ -515,6 +517,8 @@ describe('readServed', () => {
 
 const STAGING_DB = 'postgres://staging:s@localhost:54329/staging'
 const CALLER_DB = 'postgres://factory:f@localhost:54329/factory'
+const LIST_WORKERS =
+  'systemctl --user list-units --plain --no-legend --all aifactory-staging-worker@*.service'
 
 describe('deployStaging', () => {
   const roots: string[] = []
@@ -564,8 +568,40 @@ describe('deployStaging', () => {
       'pnpm install --frozen-lockfile',
       'pnpm build',
       'pnpm db:migrate',
+      `${LIST_WORKERS}`,
       'systemctl --user restart aifactory-staging.service',
     ])
+  })
+
+  it('restarts staging’s own workers, without waiting for their runs, and never a production one', async () => {
+    const { here, calls, env } = setup()
+    const listed = [
+      'aifactory-staging-worker@1.service loaded active running w',
+      'aifactory-staging-worker@2.service loaded failed failed w',
+      'aifactory-worker@1.service loaded active running w',
+      'aifactory-staging.service loaded active running s',
+      '',
+    ].join('\n')
+    const run: DeployCommand = async (command, args) => {
+      const call = [command, ...args].join(' ')
+      calls.push(call)
+      if (call === LIST_WORKERS) return listed
+      return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
+    }
+    await deployStaging('v0.24.0', env, here, run)
+    expect(calls.slice(-3)).toEqual([
+      LIST_WORKERS,
+      'systemctl --user restart --no-block aifactory-staging-worker@1.service aifactory-staging-worker@2.service',
+      'systemctl --user restart aifactory-staging.service',
+    ])
+  })
+
+  it('names the worker template after the staging service', () => {
+    expect(workerPattern('aifactory-staging.service')).toBe('aifactory-staging-worker@*.service')
+    expect(workerPattern('staging')).toBe('staging-worker@*.service')
+    expect(
+      stagingWorkers('staging', 'staging-worker@a.service x\nother-worker@a.service x'),
+    ).toEqual(['staging-worker@a.service'])
   })
 
   it.each([
