@@ -144,7 +144,7 @@ describe('securityPrompt', () => {
 })
 
 describe('parseSecurityVerdict', () => {
-  const note = { severity: 'minor', issue: 'Already tracked by #9' }
+  const note = { severity: 'minor' as const, issue: 'Already tracked by #9' }
 
   it.each([
     'The opening bracket is: [',
