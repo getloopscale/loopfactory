@@ -3,7 +3,7 @@ import { FakeGithub } from '../../test/fake-github'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import { runPlan } from '../factory/plan'
 import { submitRequest, actOnPlan } from './request-plans'
-import { getPlan, type WorkDeps } from './work'
+import { createPlanIssues, getPlan, savePlanItems, type WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -1599,6 +1599,179 @@ describe('planned requests', () => {
     await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
     expect(world.issues).toHaveLength(2)
   })
+  it.each(['confirm', 'edit', 'file'] as const)(
+    'finishes concurrent plan operations with one pool connection left (%s)',
+    async (operation) => {
+      const { work, deps, world, items, id } = await draft()
+      const pool = getPool()
+      const held = await Promise.all(
+        Array.from({ length: pool.options.max - 1 }, () => pool.connect()),
+      )
+      const timeout = pool.options.connectionTimeoutMillis
+      pool.options.connectionTimeoutMillis = 750
+      try {
+        const run = async () => {
+          if (operation === 'edit') return savePlanItems(work.db, id, items)
+          if (operation === 'file') return createPlanIssues(work, id, { start: true })
+          return actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
+        }
+        const results = await Promise.allSettled([run(), run()])
+        const errors = results.flatMap((r) => (r.status === 'rejected' ? [String(r.reason)] : []))
+        if (operation === 'file')
+          expect(errors).toEqual([expect.stringContaining('no selected item')])
+        else expect(errors).toEqual([])
+        expect(world.issues).toHaveLength(operation === 'edit' ? 0 : 2)
+      } finally {
+        pool.options.connectionTimeoutMillis = timeout
+        for (const client of held) client.release()
+      }
+    },
+  )
+
+  it.each(['retry', 'edit', 'remove'])(
+    'recovers a filing interrupted before GitHub received it (%s)',
+    async (mode) => {
+      const { work, deps, world, items, id } = await draft()
+      const confirm = { kind: 'confirm' as const, items }
+      world.create = 'drop'
+      await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+      expect(
+        (await getPool().query('select filing_id from plan_item where id=$1', [items[0].id]))
+          .rows[0].filing_id,
+      ).toBeTruthy()
+      expect(world.issues).toHaveLength(0)
+      world.create = 'ok'
+      await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+      later(world)
+      await expect(
+        actOnPlan(work, { ...deps, botUserId: undefined }, ALICE, id, confirm),
+      ).rejects.toThrow()
+      expect(world.issues).toHaveLength(0)
+      if (mode === 'edit') items[0].title = 'Revised'
+      if (mode === 'remove') items.shift()
+      const milestones: (number | undefined)[] = []
+      const create = work.issues.createIssue
+      work.issues.createIssue = async (repo, token, issue) => {
+        milestones.push(issue.milestone)
+        return create(repo, token, issue)
+      }
+      await actOnPlan(work, deps, ALICE, id, confirm)
+      await actOnPlan(work, deps, ALICE, id, confirm)
+      expect(milestones).toEqual(items.map(() => 3))
+      expect(world.issues.map((i) => [i.title, i.labels])).toEqual(
+        items.map((i) => [i.title, ['factory']]),
+      )
+      expect((await cardsOf(ALICE))[0].plan?.steps.map((s) => s.issueNumber)).toEqual(
+        world.issues.map((i) => i.number),
+      )
+    },
+  )
+
+  it('retries only the missing issue after a partial filing and keeps the original milestone', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      const created = await create(...args)
+      world.create = 'drop'
+      return created
+    }
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+    later(world)
+    world.create = 'ok'
+    work.issues.createMilestone = async () => {
+      throw new Error('Already created')
+    }
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.issues.map((i) => i.title)).toEqual(['One', 'Two'])
+    expect((await getPlan(getDb(), id))?.milestoneNumber).toBe(3)
+  })
+
+  it('recovers a process stop between committing the filing id and calling GitHub', async () => {
+    const { work, deps, world, items, id } = await draft()
+    await getPool().query('update plan_item set filing_id=$1 where id=$2', [
+      'interrupted',
+      items[0].id,
+    ])
+    await getPool().query('update plan set milestone_number=17 where id=$1', [id])
+    world.now = new Date(Date.now() + 2 * CLAIM_WAIT_MS)
+    // A later App issue outside the possible write window cannot be the missing step.
+    world.issues.push({
+      title: 'Other work',
+      repo: 'Paulo/App',
+      number: 99,
+      authorId: APP,
+      body: 'Other',
+      labels: [],
+      createdAt: world.now,
+    })
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
+    expect(world.issues.slice(1).map((i) => i.title)).toEqual(['One', 'Two'])
+    expect((await getPlan(getDb(), id))?.milestoneNumber).toBe(17)
+  })
+
+  it('never infers absence from a listing started before the claim expired', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    world.create = 'lose_answer'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+    world.create = 'ok'
+    const delayed = {
+      ...deps,
+      listIssuesSince: async () => {
+        later(world)
+        return []
+      },
+    }
+    await expect(actOnPlan(work, delayed, ALICE, id, confirm)).rejects.toThrow()
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.issues.map((i) => i.title)).toEqual(['One', 'Two'])
+  })
+
+  it('records a recovered issue before a reordered step can lose its response', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    world.create = 'lose_answer'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+    items.reverse()
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+    expect((await getPlan(getDb(), id))?.items.find((i) => i.title === 'One')?.issueNumber).toBe(
+      100,
+    )
+    world.create = 'ok'
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.issues.map((i) => i.title)).toEqual(['One', 'Two'])
+  })
+
+  it('can remove the last unfiled step after confirming GitHub never received it', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      const created = await create(...args)
+      world.create = 'drop'
+      return created
+    }
+    await expect(actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })).rejects.toThrow()
+    const remove = { kind: 'confirm' as const, items: [] }
+    await expect(actOnPlan(work, deps, ALICE, id, remove)).rejects.toThrow()
+    later(world)
+    await actOnPlan(work, deps, ALICE, id, remove)
+    expect((await getPlan(getDb(), id))?.items.map((i) => i.issueNumber)).toEqual([100])
+    expect((await cardsOf(ALICE))[0].column).toBe('queued')
+  })
+
+  it('does not retry an uncertain issue whose marker was edited away', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    world.create = 'lose_answer'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+    world.issues[0].body = 'Edited'
+    later(world)
+    world.create = 'ok'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow()
+    expect(world.issues).toHaveLength(1)
+  })
+
   it('lets the creator answer a step and the PM set its priority', async () => {
     const { work, deps, items, id } = await draft()
     await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: items.slice(0, 1) })

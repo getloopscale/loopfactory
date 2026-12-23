@@ -59,6 +59,8 @@ export function RequestPlan({
       </>
     )
   const reviewing = editable && (plan.status === 'ready' || pending.length > 0)
+  const partiallyFiled =
+    plan.steps.some((s) => s.issueNumber !== null && s.selected) && pending.some((s) => s.selected)
   const finishing = plan.status === 'ready' && allSelectedFiled(plan.steps)
   return (
     <div className="space-y-3">
@@ -166,7 +168,7 @@ export function RequestPlan({
             disabled={
               busy ||
               (!finishing &&
-                (!edits.some((s) => s.selected) ||
+                ((!partiallyFiled && !edits.some((s) => s.selected)) ||
                   edits.some((s) => !s.title.trim() || !s.body.trim())))
             }
             onClick={() =>

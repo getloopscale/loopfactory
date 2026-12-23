@@ -1,5 +1,7 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 
+import { drizzle } from 'drizzle-orm/node-postgres'
+import * as schema from '../db/schema'
 import { getPool, type Database } from '../db'
 import { businessRequest, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
@@ -574,8 +576,8 @@ export type PlanItemEdit = { id?: number; title: string; body: string; selected:
  * An item that already became an issue stays as it is; the others are replaced by what was sent, so an
  * item left out is removed and one without an id is added.
  */
-export async function savePlanItems(db: Database, planId: number, edits: PlanItemEdit[]) {
-  return withPlanLock(planId, async () => {
+export async function savePlanItems(_db: Database, planId: number, edits: PlanItemEdit[]) {
+  return withPlanLock(planId, async (db) => {
     const items = await db.select().from(planItem).where(eq(planItem.planId, planId))
     if (items.some((i) => i.filingId && i.issueNumber === null))
       throw new ActionRefused('Confirm the outstanding step in Requests')
@@ -653,7 +655,7 @@ export async function createPlanIssues(
   planId: number,
   options: { start: boolean },
 ) {
-  return withPlanLock(planId, () => createPlanIssuesLocked(deps, planId, options))
+  return withPlanLock(planId, (db) => createPlanIssuesLocked({ ...deps, db }, planId, options))
 }
 
 /** The advisory lock key of one plan's issue creation. */
@@ -663,18 +665,24 @@ export const planIssuesKey = (planId: number) => `plan-issues:${planId}`
  * One issue creation per plan at a time, on any process: a blocking advisory lock on one pool connection, so a
  * second call waits, then reads the plan again and finds the items the first one turned into issues (#884).
  */
-export async function withPlanLock<T>(planId: number, work: () => Promise<T>): Promise<T> {
+export async function withPlanLock<T>(
+  planId: number,
+  work: (db: Database) => Promise<T>,
+): Promise<T> {
   const client = await getPool().connect()
   const key = planIssuesKey(planId)
+  let unlocked = false
   try {
     await client.query('select pg_advisory_lock(hashtext($1))', [key])
     try {
-      return await work()
+      // Waiters may hold every other connection. Keep even the per-issue transactions on this one.
+      return await work(drizzle(client, { schema }))
     } finally {
       await client.query('select pg_advisory_unlock(hashtext($1))', [key])
+      unlocked = true
     }
   } finally {
-    client.release()
+    client.release(!unlocked)
   }
 }
 

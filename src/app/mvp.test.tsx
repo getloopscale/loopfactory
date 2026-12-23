@@ -801,6 +801,19 @@ describe('reviewing plans on Requests', () => {
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
 
+  it('can remove the last pending step while keeping a filed issue', async () => {
+    open({ steps: [issued, { ...step, id: 2, title: 'Pending' }] })
+    fireEvent.click(await screen.findByLabelText(en.plans.removeLabel(1)))
+    fireEvent.click(screen.getByText(en.requests.confirmSteps))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+        kind: 'confirm',
+        items: [],
+      }),
+    )
+    expect(screen.getByText('#55')).toBeDefined()
+  })
+
   it('finishes confirmation after the final issue was recorded', async () => {
     open({ steps: [issued, { ...step, id: 2, title: 'Saved for later', selected: false }] })
     expect(await screen.findByText('Saved for later')).toBeDefined()

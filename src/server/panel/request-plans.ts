@@ -12,6 +12,7 @@ import { answerWithin, JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
 import { ActionRefused } from './actions'
 import {
   actorOf,
+  CLAIM_WAIT_MS,
   createRequest,
   personOf,
   refusedByGithub,
@@ -103,26 +104,69 @@ export type PlanAction =
   | { kind: 'start'; itemId: number }
   | { kind: 'accept' }
 
+// Filing stops at the first failure, so only one step can have an outstanding POST.
+// A missing marker alone is not proof of absence: the issue may have been edited.
+async function reconcileFiling(
+  db: Database,
+  board: BusinessDeps,
+  request: typeof businessRequest.$inferSelect,
+  filingId: string,
+) {
+  const uncertain = () => new ActionRefused('Could not confirm the previous issue creation')
+  if (board.botUserId === undefined) throw uncertain()
+  const { repository, claimedAt } = request
+  const { token } = await board.github.installationToken(repository)
+  const skew = 5 * 60_000
+  const from = new Date(claimedAt.getTime() - skew)
+  const until = new Date(claimedAt.getTime() + CLAIM_WAIT_MS + skew)
+  const readAt = board.now?.() ?? new Date()
+  const issues = await board.listIssuesSince(repository, from, token)
+  const marker = requestMarker(filingId)
+  const ours = issues.filter((i) => byFactory(i.authorId, board.botUserId))
+  const matches = ours.filter((i) => i.body.trimEnd().endsWith(marker))
+  if (matches.length > 1) throw uncertain()
+  if (matches.length === 1) return matches[0].number
+
+  // Wait out any in-flight write before trusting an empty listing.
+  if (readAt.getTime() - claimedAt.getTime() < CLAIM_WAIT_MS)
+    throw new ActionRefused('The previous issue creation is still pending. Try again later.')
+  const known = await db
+    .select({ issue: businessRequest.issueNumber, step: planItem.issueNumber })
+    .from(businessRequest)
+    .leftJoin(planItem, eq(planItem.planId, businessRequest.planId))
+    .where(sql`lower(${businessRequest.repository}) = lower(${repository})`)
+  const recorded = new Set(known.flatMap((r) => [r.issue, r.step]))
+  if (
+    issues.some(
+      (i) =>
+        !recorded.has(i.number) &&
+        (!i.createdAt.getTime() || (i.createdAt >= from && i.createdAt <= until)) &&
+        (i.authorId === undefined || byFactory(i.authorId, board.botUserId)),
+    )
+  )
+    throw uncertain()
+  return undefined
+}
+
 export async function actOnPlan(
-  deps: WorkDeps,
+  work: WorkDeps,
   board: BusinessDeps,
   subject: Subject,
   id: number,
   action: PlanAction,
 ) {
   const role = roleOf(subject)
-  const [request] = await deps.db
-    .select()
-    .from(businessRequest)
-    .where(eq(businessRequest.planId, id))
-  if (
-    !role ||
-    role === 'viewer' ||
-    !request ||
-    (role === 'requester' && request.personId !== personOf(subject))
-  )
-    throw new ActionRefused('There is no such request')
-  return withPlanLock(id, async () => {
+  return withPlanLock(id, async (db) => {
+    const deps = { ...work, db }
+    const [request] = await db.select().from(businessRequest).where(eq(businessRequest.planId, id))
+    if (
+      !role ||
+      role === 'viewer' ||
+      !request ||
+      (role === 'requester' && request.personId !== personOf(subject))
+    )
+      throw new ActionRefused('There is no such request')
+
     if (action.kind === 'accept') return acceptPlan(deps.db, id, actorOf(subject))
     if (action.kind === 'start') {
       await startPlanItem(deps, id, action.itemId)
@@ -142,46 +186,50 @@ export async function actOnPlan(
       throw new ActionRefused('Invalid proposal steps')
     if (edits.some((i) => !i.body.trim())) throw new ActionRefused('Select at least one valid step')
     if (!edits.some((i) => i.selected)) {
-      if (!allSelectedFiled(current.items))
-        throw new ActionRefused('Select at least one valid step')
-      if (current.status === 'ready') await createPlanIssuesLocked(deps, id, { start: true })
-      return { ok: true }
+      if (allSelectedFiled(current.items)) {
+        if (current.status === 'ready') await createPlanIssuesLocked(deps, id, { start: true })
+        return { ok: true }
+      }
+      if (!issued.some((i) => i.selected)) throw new ActionRefused('Select at least one valid step')
     }
-    const original = await deps.db.select().from(planItem).where(eq(planItem.planId, id))
+    const original = await db.select().from(planItem).where(eq(planItem.planId, id))
+    const recovered = new Set<number>()
     for (const row of original) {
       if (!row.filingId || row.issueNumber !== null) continue
+      const number = await reconcileFiling(db, board, request, row.filingId)
+      if (number === undefined) {
+        await db.update(planItem).set({ filingId: null }).where(eq(planItem.id, row.id))
+        continue
+      }
       const edit = action.items.find((i) => i.id === row.id)
       if (!edit?.selected || edit.title !== row.title || edit.body !== row.body)
         throw new ActionRefused('Retry the outstanding step before changing it')
+      // Persist the match before a reordered step can start another filing.
+      await db
+        .update(planItem)
+        .set({
+          issueNumber: number,
+          issueUrl: `https://github.com/${current.repository}/issues/${number}`,
+          started: true,
+        })
+        .where(eq(planItem.id, row.id))
+      recovered.add(row.id)
     }
-    await savePlanItemsLocked(deps.db, id, edits)
+    await savePlanItemsLocked(db, id, edits)
+    if (current.status === 'created' && !edits.some((i) => i.selected && !recovered.has(i.id)))
+      return { ok: true }
     const result = await createPlanIssuesLocked(deps, id, {
       start: true,
       file: async (item, create) => {
-        // The write may have succeeded even when its response or the local update was lost.
-        // Require one App-authored match before linking, and never repeat an uncertain POST.
-        const prior = original.find((i) => i.id === item.id)?.filingId
-        const filingId = prior ?? randomUUID()
+        const filingId = randomUUID()
         const marker = requestMarker(filingId)
-        if (prior) {
-          const { token } = await board.github.installationToken(current.repository)
-          const issues = await board.listIssuesSince(
-            current.repository,
-            new Date(request.createdAt.getTime() - 300000),
-            token,
-          )
-          const matches = issues.filter(
-            (i) => byFactory(i.authorId, board.botUserId) && i.body.trimEnd().endsWith(marker),
-          )
-          if (matches.length !== 1)
-            throw new ActionRefused('Could not confirm the previous issue creation')
-          const [found] = matches
-          return {
-            number: found.number,
-            url: `https://github.com/${current.repository}/issues/${found.number}`,
-          }
-        }
-        await deps.db.update(planItem).set({ filingId }).where(eq(planItem.id, item.id))
+        await db.transaction(async (tx) => {
+          await tx
+            .update(businessRequest)
+            .set({ claimedAt: board.now?.() ?? new Date() })
+            .where(eq(businessRequest.id, request.id))
+          await tx.update(planItem).set({ filingId }).where(eq(planItem.id, item.id))
+        })
         try {
           return await create('\n\n' + marker)
         } catch (error) {
