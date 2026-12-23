@@ -194,6 +194,24 @@ describe('notes on the lines of a change', () => {
     expect(await screen.findByRole('region', { name: '1 note' })).toBeTruthy()
   })
 
+  it('closes an open review when the task starts waiting and keeps the saved notes', async () => {
+    serve(() => Response.json(READY))
+    const onDone = vi.fn()
+    const { rerender } = render(<Changes task={task} active canSendBack onDone={onDone} />)
+    await note(2, 'rename this')
+    fireEvent.click(screen.getByRole('button', { name: 'Review and send' }))
+    expect(screen.getByRole('button', { name: 'Send back' })).toBeTruthy()
+
+    rerender(
+      <Changes task={{ ...task, stage: 'waiting' }} active canSendBack={false} onDone={onDone} />,
+    )
+    expect(screen.queryByRole('button', { name: 'Send back' })).toBeNull()
+    expect(screen.getByRole('region', { name: '1 note' })).toBeTruthy()
+    rerender(<Changes task={task} active canSendBack onDone={onDone} />)
+    expect(screen.queryByRole('button', { name: 'Send back' })).toBeNull()
+    expect(sent).toEqual([])
+  })
+
   it('wait, with the reason, for a task that cannot be sent back', async () => {
     serve(() => Response.json(READY))
     mount({ canSendBack: false })

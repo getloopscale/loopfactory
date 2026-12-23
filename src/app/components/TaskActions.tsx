@@ -31,11 +31,7 @@ export function actionsOf(detail: TaskDetail) {
     canRetry: canResolve || (task.stage === 'done' && !task.integrated && !task.resolved),
     canWithdraw: task.stage === 'intake' && detail.sendBackPending === true,
     // A failed task can be sent back too, which is how a withdrawn note is corrected.
-    canSendBack:
-      (hasPullRequest ||
-        task.stage === 'failed' ||
-        (task.stage === 'waiting' && detail.sendBackQuestionId !== undefined)) &&
-      !task.integrated,
+    canSendBack: (hasPullRequest || task.stage === 'failed') && !task.integrated,
     // The same cases the server allows: a handed-over task, or a done one never merged nor settled.
     canMergeBase:
       (task.stage === 'handoff' || (task.stage === 'done' && !task.integrated && !task.resolved)) &&
@@ -91,7 +87,7 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
     canResolve,
     canRetry,
     canWithdraw,
-    canSendBack,
+    canSendBack: canSendNotes,
     releaseWaiting,
     releaseRefused,
     canRelease,
@@ -115,6 +111,10 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
     }
   }
 
+  // Only this form sends the question ID. Saved review notes require an ordinary send-back.
+  const canSendBack =
+    canSendNotes ||
+    (task.stage === 'waiting' && !task.integrated && detail.sendBackQuestionId !== undefined)
   const sendChanges = () =>
     run('changes', { note, questionId: detail.sendBackQuestionId }, t.taskActions.sentBack)
 

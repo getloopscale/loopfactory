@@ -1217,6 +1217,15 @@ describe('actions', () => {
       await expect(requestWaitingChanges(answers(), taskId, latest, 'Late')).rejects.toThrow(
         ActionRefused,
       )
+      // Once that answer's run stops, an ordinary send-back would start another run.
+      await getDb().update(task).set({ stage: 'failed' }).where(eq(task.id, taskId))
+      await expect(requestWaitingChanges(answers(), taskId, latest, 'Later')).rejects.toThrow(
+        ActionRefused,
+      )
+      expect((await taskDetail(getDb(), taskId))?.questions).toMatchObject([
+        { id: previous, answer: null },
+        { id: latest, answer: 'From GitHub' },
+      ])
       expect(await jobs()).toEqual([])
       expect(await getDb().select().from(decision)).toEqual([])
     })

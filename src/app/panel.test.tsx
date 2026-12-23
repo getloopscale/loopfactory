@@ -164,6 +164,30 @@ function renderTask(id = 5) {
 describe('the side of the task page', () => {
   const frame = () => document.querySelector('[data-layout="workbench"]')
 
+  it('keeps saved review notes disabled while only the waiting question can be sent back', async () => {
+    const waiting = detail({ task: { ...base, stage: 'waiting' }, sendBackQuestionId: 17 })
+    const calls = serve({
+      'GET /api/panel/tasks/5': waiting,
+      'GET /api/panel/tasks/5/diff': { state: 'no_pull_request' },
+    })
+    localStorage.setItem(
+      'review-notes:5',
+      JSON.stringify([{ id: '1', path: 'a.ts', line: 1, body: 'Rename' }]),
+    )
+    try {
+      renderTask()
+      expect(await screen.findByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('tab', { name: /^Changes/ }))
+      const review = await screen.findByRole('button', { name: 'Review and send' })
+      expect((review as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(review)
+      expect(screen.queryByRole('button', { name: 'Send back' })).toBeNull()
+      expect(calls.some((call) => call.method === 'POST')).toBe(false)
+    } finally {
+      localStorage.removeItem('review-notes:5')
+    }
+  })
+
   it('takes more of the width while it shows the changes, and gives it back on another tab', async () => {
     serve({ 'GET /api/panel/tasks/5': detail() })
     renderTask()
