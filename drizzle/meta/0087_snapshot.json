@@ -1,5 +1,5 @@
 {
-  "id": "5f804021-8c67-4c26-831e-8ee1dafbbb49",
+  "id": "5f4469de-d6d2-41eb-ac92-0ce1feeeb6fd",
   "prevId": "2bba9110-ea89-4be9-81c8-d652360985b3",
   "version": "7",
   "dialect": "postgresql",
@@ -748,12 +748,11 @@
           "primaryKey": false,
           "notNull": false
         },
-        "response_lost": {
-          "name": "response_lost",
-          "type": "boolean",
+        "write_phase": {
+          "name": "write_phase",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "request_id": {
           "name": "request_id",

@@ -1935,8 +1935,9 @@ export const businessReview = pgTable(
     title: text('title'),
     submissionId: text('submission_id'),
     claimedAt: timestamp('claimed_at', { withTimezone: true }),
-    /** The writer returned without a definitive answer. A waiter must now read GitHub again. */
-    responseLost: boolean('response_lost').notNull().default(false),
+    /** Null after a decision. Preparing precedes the first POST. Retrying prepares
+     * another attempt after a lost answer. Only posting authorizes a GitHub write. */
+    writePhase: text('write_phase', { enum: ['preparing', 'retrying', 'posting', 'unconfirmed'] }),
     requestId: integer('request_id').references(() => businessRequest.id),
   },
   (t) => [

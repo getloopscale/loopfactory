@@ -5,9 +5,8 @@
  * of an address are broken, so GitHub autolinks nothing and fetches nothing. `&` is escaped, so no character
  * entity is read; GitHub's own references (`#123`, `owner/repo#123`, `GH-123`, a commit hash) are broken; and
  * a run of three backticks or tildes is broken, so no code fence opens and takes the sections that follow.
- * Comments keep their 2,000 character cap. A length-checked issue body can keep the full escaped text.
  */
-export const plain = (text: string, options?: { full: true }): string =>
+export const plain = (text: string): string =>
   text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -20,4 +19,4 @@ export const plain = (text: string, options?: { full: true }): string =>
     .replace(/(gh-)(?=\d)/gi, '$1\u200b')
     .replace(/([0-9a-f]{6})(?=[0-9a-f])/gi, '$1\u200b')
     .replace(/(``|~~)(?=[`~])/g, '$1\u200b')
-    .slice(0, options?.full ? undefined : 2_000)
+    .slice(0, 2_000)

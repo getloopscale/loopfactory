@@ -30,7 +30,28 @@ type Review = typeof businessReview.$inferSelect
 type Decision = { kind: 'accept' } | { kind: 'changes'; note: string }
 type Issue = { number: number; url: string }
 const now = (deps: BusinessDeps) => deps.now?.() ?? new Date()
+const expiredClaim = (row: Review, at: Date) =>
+  row.claimedAt !== null && at.getTime() - row.claimedAt.getTime() >= CLAIM_WAIT_MS
 const marker = (id: string) => `<!-- aifactory:live-review:${id} -->`
+
+/**
+ * plain() caps each comment at 2,000 characters after escaping. Split only at
+ * whitespace or individually escaped characters that cannot cross a multi-character
+ * match. If a single part could have been cut, refuse before reserving the review.
+ */
+function reviewBody(note: string) {
+  return note
+    .split(/([\s&<@])/u)
+    .map((part) => {
+      const rendered = plain(part)
+      if (rendered.length === 2_000 && rendered !== part)
+        throw new ActionRefused(
+          'Shorten the long word or split it with spaces so GitHub receives the whole note.',
+        )
+      return rendered
+    })
+    .join('')
+}
 
 /** Only our final, standalone footer identifies a submission. A quoted marker is not a footer. */
 export function reviewMarked(body: string, id: string) {
@@ -138,7 +159,7 @@ async function confirm(
   if (!request) throw uncertain()
   await db
     .update(businessReview)
-    .set({ requestId: request.id })
+    .set({ requestId: request.id, writePhase: null })
     .where(eq(businessReview.id, row.id))
   return { kind: 'changes', ...issue, reused: row.submissionId !== submissionId }
 }
@@ -172,6 +193,12 @@ export async function reviewLive(
     })
   if (input.kind === 'accept')
     return locked(async (db, current) => {
+      // A preparer must still obtain permission to POST under this same lock. Retiring
+      // its expired reservation is safe, but cannot erase an earlier confirmed review.
+      if (current?.writePhase === 'preparing' && expiredClaim(current, now(deps))) {
+        await db.delete(businessReview).where(eq(businessReview.id, current.id))
+        current = await latest(db, taskId)
+      }
       if (current && current.note !== null)
         throw new ActionRefused('Changes have already been requested')
       const row =
@@ -188,6 +215,7 @@ export async function reviewLive(
   const note = input.note.trim()
   if (!note || note.length > REVIEW_NOTE_LIMIT)
     throw new ActionRefused(`Describe the changes in 1 to ${REVIEW_NOTE_LIMIT} characters`)
+  const body = reviewBody(note)
   const { fullName: repo } = await enabledRepository(deps, original.repository)
   const { token } = await deps.github.installationToken(repo)
   const title = `Changes to #${original.issueNumber} (${shipment.versions.join(', ')})`
@@ -209,13 +237,20 @@ export async function reviewLive(
   const finish = (db: Database, row: Review, issue: Issue) =>
     confirm(db, repo, original.issueNumber, row, issue, submissionId)
   let waits = 0
+  let reservedId: number | undefined
   for (;;) {
     const seen = await latest(deps.db, taskId)
     if (seen?.note === null) throw new ActionRefused('Already accepted')
+    // A displaced preparer only follows its own submission. Even if its issue
+    // has since closed, this is not a new click asking for another issue.
+    if (reservedId !== undefined) {
+      if (seen?.id !== reservedId) throw new ActionRefused('This submission was superseded')
+      if (seen.requestId) return linked(deps.db, seen.requestId)
+    }
     let open: LiveReviewResult | undefined
     let found: Issue | undefined
     let readFailure: { error: unknown } | undefined
-    const expired = seen && now(deps).getTime() - seen.claimedAt!.getTime() >= CLAIM_WAIT_MS
+    const expired = seen && expiredClaim(seen, now(deps))
     try {
       if (seen?.requestId) {
         const existing = await linked(deps.db, seen.requestId)
@@ -224,11 +259,11 @@ export async function reviewLive(
         else if (issue.state !== 'closed') throw uncertain()
       } else if (seen) {
         // Give the writer a chance to commit before asking GitHub about a lost answer.
-        if (!expired && !seen.responseLost && waits++ < 20) {
+        if (!expired && seen.writePhase !== 'unconfirmed' && waits++ < 20) {
           await pause(100)
           continue
         }
-        found = await findSubmission(deps, repo, token, seen)
+        if (seen.writePhase !== 'preparing') found = await findSubmission(deps, repo, token, seen)
       }
     } catch (error) {
       readFailure = { error }
@@ -240,7 +275,7 @@ export async function reviewLive(
         return { result: await linked(db, current.requestId) }
       if (
         current?.id !== seen?.id ||
-        current?.responseLost !== seen?.responseLost ||
+        current?.writePhase !== seen?.writePhase ||
         current?.claimedAt?.getTime() !== seen?.claimedAt?.getTime() ||
         current?.requestId !== seen?.requestId
       )
@@ -251,19 +286,37 @@ export async function reviewLive(
       if (current && !current.requestId) {
         if (found) return { result: await finish(db, current, found) }
         // A negative read cannot rule out a POST still in flight, even after its deadline.
-        // Only a writer that returned without an answer has relinquished its claim.
-        if (!expired || !current.responseLost)
+        // Preparation has no write permission. An unconfirmed POST has returned
+        // and can be retried only after the wait and a successful reconciliation.
+        if (
+          !expired ||
+          (current.writePhase !== 'preparing' &&
+            current.writePhase !== 'retrying' &&
+            current.writePhase !== 'unconfirmed')
+        )
           throw new ActionRefused('This follow-up is still opening. Try again shortly.')
         const [claim] = await db
           .update(businessReview)
-          .set({ claimedAt: at, responseLost: false })
+          .set({
+            claimedAt: at,
+            writePhase: current.writePhase === 'preparing' ? 'preparing' : 'retrying',
+          })
           .where(eq(businessReview.id, current.id))
           .returning()
         return { claim }
       }
       const [claim] = await db
         .insert(businessReview)
-        .values({ taskId, actor, at, claimedAt: at, title, note, submissionId })
+        .values({
+          taskId,
+          actor,
+          at,
+          claimedAt: at,
+          writePhase: 'preparing',
+          title,
+          note,
+          submissionId,
+        })
         .returning()
       return { claim }
     })
@@ -274,48 +327,60 @@ export async function reviewLive(
     }
     if (step.result) return step.result
     let claim = step.claim
+    reservedId = claim.id
+    const retrying = claim.writePhase === 'retrying'
+    const submittedBody = claim.note === note ? body : reviewBody(claim.note!)
     let sent = false
     let created: Issue
     try {
       await readyFactoryLabel(deps, repo, token)
+      // An earlier issue may have appeared while the retry was preparing its label.
+      const prior = retrying ? await findSubmission(deps, repo, token, claim) : undefined
       // Label preparation can take most of the wait. Start the exclusion period at the
       // actual write and verify ownership again before sending anything to GitHub.
       const renewed = await locked(async (db, current) => {
         if (
           current?.id !== claim.id ||
           current.requestId ||
-          current.responseLost ||
+          current.writePhase !== claim.writePhase ||
           current.claimedAt?.getTime() !== claim.claimedAt?.getTime()
         )
           return
+        if (prior) return { result: await finish(db, current, prior) }
         const [row] = await db
           .update(businessReview)
-          .set({ claimedAt: now(deps) })
+          .set({ claimedAt: now(deps), writePhase: 'posting' })
           .where(eq(businessReview.id, claim.id))
           .returning()
-        return row
+        return { row }
       })
       if (!renewed) continue
-      claim = renewed
+      if (renewed.result) return renewed.result
+      claim = renewed.row
       sent = true
       created = await deps.issues.createIssue(repo, token, {
         title: claim.title!,
-        body: `${plain(claim.note!, { full: true })}\n\n${marker(claim.submissionId!)}`,
+        body: `${submittedBody}\n\n${marker(claim.submissionId!)}`,
         labels: [FACTORY_LABEL],
       })
     } catch (error) {
       const winner = await locked(async (db, current) => {
         if (current?.id !== claim.id) return
         if (current.requestId) return linked(db, current.requestId)
-        if (current.claimedAt?.getTime() !== claim.claimedAt?.getTime()) return
-        if (!sent || refusedByGithub(error))
+        if (
+          current.writePhase !== claim.writePhase ||
+          current.claimedAt?.getTime() !== claim.claimedAt?.getTime()
+        )
+          return
+        // A refusal of this attempt cannot rule out an earlier POST whose answer was lost.
+        if (!retrying && (!sent || refusedByGithub(error)))
           await db.delete(businessReview).where(eq(businessReview.id, claim.id))
         else
           await db
             .update(businessReview)
             // A slow request may already have used the original wait when the response
             // is lost. Give GitHub the full window to make that write visible.
-            .set({ responseLost: true, claimedAt: now(deps) })
+            .set({ writePhase: 'unconfirmed', claimedAt: now(deps) })
             .where(eq(businessReview.id, claim.id))
       })
       if (winner) return winner
@@ -324,7 +389,10 @@ export async function reviewLive(
     const result = await locked(async (db, current) => {
       if (current?.id !== claim.id) return
       if (current.requestId) return linked(db, current.requestId)
-      if (current.claimedAt?.getTime() === claim.claimedAt?.getTime())
+      if (
+        current.writePhase === 'posting' &&
+        current.claimedAt?.getTime() === claim.claimedAt?.getTime()
+      )
         return finish(db, claim, created)
     })
     if (result) return result

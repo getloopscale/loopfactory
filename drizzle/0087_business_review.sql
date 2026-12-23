@@ -7,7 +7,7 @@ CREATE TABLE "business_review" (
 	"title" text,
 	"submission_id" text,
 	"claimed_at" timestamp with time zone,
-	"response_lost" boolean DEFAULT false NOT NULL,
+	"write_phase" text,
 	"request_id" integer
 );
 --> statement-breakpoint

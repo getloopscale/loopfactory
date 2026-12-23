@@ -1071,6 +1071,14 @@ describe('reviewing a live request', () => {
       expect(plain(note)).toHaveLength(2000)
     },
   )
+  it('refuses an unbroken token that would truncate after escaping before claiming', async () => {
+    const { deps, id, world } = await live()
+    await expect(
+      reviewLive(deps, PM, id, { kind: 'changes', note: '#1'.repeat(1000) }),
+    ).rejects.toThrow(/shorten|split/i)
+    expect(await getDb().select().from(businessReview)).toHaveLength(0)
+    expect(world.issues).toHaveLength(1)
+  })
   it('returns one issue to concurrent callers', async () => {
     const { deps, id, world } = await live()
     const results = await Promise.all(
@@ -1175,6 +1183,161 @@ describe('reviewing a live request', () => {
       expect(world.issues).toHaveLength(3)
     },
   )
+  async function pausedPreparation() {
+    const { deps, id, world } = await live()
+    const at = new Date()
+    world.now = at
+    let preparing!: () => void
+    const started = new Promise<void>((resolve) => {
+      preparing = resolve
+    })
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const writer = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        ensureLabel: async () => {
+          preparing()
+          await gate
+        },
+      },
+    }
+    const first = reviewLive(writer, PM, id, changes)
+    await started
+    return { deps, id, world, at, resume, first }
+  }
+  it('reclaims expired label preparation with the original note, actor and time and fences the old writer', async () => {
+    const { deps, id, world, at, resume, first } = await pausedPreparation()
+    later(world)
+    try {
+      expect(
+        await reviewLive(deps, ALICE, id, { kind: 'changes', note: 'Replacement' }),
+      ).toMatchObject({ number: 101, reused: true })
+      expect(world.issues[1].body.split('\n\n')[0]).toBe(plain(changes.note))
+      expect(await getDb().select().from(businessReview)).toMatchObject([
+        { actor: PM.actor, at, note: changes.note },
+      ])
+    } finally {
+      resume()
+      await first
+    }
+    expect(world.issues).toHaveLength(2)
+  })
+  it('does not start a new submission when a displaced preparer resumes after the winning issue closed', async () => {
+    const { deps, id, world, resume, first } = await pausedPreparation()
+    later(world)
+    try {
+      await reviewLive(deps, ALICE, id, changes)
+      world.issues[1].state = 'closed'
+    } finally {
+      resume()
+    }
+    expect(await first).toMatchObject({ number: 101 })
+    expect(world.issues).toHaveLength(2)
+  })
+  it('rechecks a lost issue that becomes visible during retry label preparation', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+    later(world)
+    world.create = 'ok'
+    let visible = false
+    const retry = {
+      ...deps,
+      listIssuesSince: async (...args: Parameters<BusinessDeps['listIssuesSince']>) =>
+        visible ? deps.listIssuesSince(...args) : [],
+      issues: {
+        ...deps.issues,
+        ensureLabel: async () => {
+          visible = true
+        },
+      },
+    }
+    expect(await reviewLive(retry, ALICE, id, changes)).toMatchObject({ number: 101, reused: true })
+    expect(world.issues).toHaveLength(2)
+  })
+  it('reconciles a prior lost write when its retry stopped during preparation', async () => {
+    const { deps, id, world } = await live()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+    later(world)
+    world.create = 'ok'
+    let resume!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    let started!: () => void
+    const preparing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const retry = reviewLive(
+      {
+        ...deps,
+        listIssuesSince: async () => [],
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            started()
+            await gate
+          },
+        },
+      },
+      ALICE,
+      id,
+      changes,
+    )
+    await preparing
+    world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+    try {
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+    } finally {
+      resume()
+      await retry
+    }
+    expect(world.issues).toHaveLength(2)
+  })
+  it.each(['label', 'refuse'])(
+    'keeps a lost submission when its retry fails at %s',
+    async (failure) => {
+      const { deps, id, world } = await live()
+      world.create = 'lose_answer'
+      await expect(reviewLive(deps, PM, id, changes)).rejects.toThrow(/socket/)
+      later(world)
+      world.create = 'refuse'
+      const retry = {
+        ...deps,
+        listIssuesSince: async () => [],
+        issues: {
+          ...deps.issues,
+          ensureLabel: async () => {
+            if (failure === 'label') throw new Error('label failed')
+          },
+        },
+      }
+      await expect(reviewLive(retry, ALICE, id, changes)).rejects.toThrow(/label failed|422/)
+      world.create = 'ok'
+      expect(await reviewLive(deps, ALICE, id, changes)).toMatchObject({ number: 101 })
+      expect(world.issues).toHaveLength(2)
+    },
+  )
+  it('allows acceptance after expired label preparation and prevents the old worker posting', async () => {
+    const { deps, id, world, resume, first } = await pausedPreparation()
+    await expect(reviewLive(deps, ALICE, id, accept)).rejects.toThrow(/Changes/)
+    later(world)
+    try {
+      expect(await reviewLive(deps, ALICE, id, accept)).toMatchObject({
+        kind: 'accepted',
+        actor: ALICE.actor,
+      })
+    } finally {
+      resume()
+      await expect(first).rejects.toThrow(/accepted/)
+    }
+    expect(world.issues).toHaveLength(1)
+  })
   it('keeps the original actor, timestamp and text through an expired claim', async () => {
     const { deps, id, world } = await live()
     world.now = new Date()
