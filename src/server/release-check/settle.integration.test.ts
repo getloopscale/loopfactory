@@ -325,6 +325,130 @@ describe('a later round and the findings filed before it', () => {
     return hub
   }
 
+  async function secondJourney(id: number, surface: string) {
+    const second = await reportFinding(
+      getDb(),
+      id,
+      finding('Old version', { source: 'send-work-back' }),
+    )
+    await recordReproduction(getDb(), second, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface,
+      evidence: [{ saw: 'Second journey evidence' }],
+    })
+  }
+
+  it('adds a journey reproduced while the issue was opening to the same report', async () => {
+    const { deps, opened, comments } = github()
+    const id = await round('v1.0.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey')
+    const overlapping = {
+      ...deps,
+      openIssue: async (...args: Parameters<SettleDeps['openIssue']>) => {
+        const created = await deps.openIssue(...args)
+        await secondJourney(id, '/repositories')
+        return created
+      },
+    }
+    await settleRound(overlapping, id, { explored: true })
+    expect(opened).toHaveLength(1)
+    expect(comments).toHaveLength(0)
+    expect(opened[0].body).toContain('`release`')
+    expect(opened[0].body).toContain('`send-work-back`')
+    expect(opened[0].body).toContain('No tag appears.')
+    expect(opened[0].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+    ])
+  })
+
+  it('keeps both journeys when a stale delivery recovers the creator’s claim before it settles', async () => {
+    const { deps, opened, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey', 'medium', '/health')
+
+    // Pause the older delivery after it read only the first journey. The newer delivery
+    // opens the issue with both, then yields to the older one after its first transaction.
+    let resume!: () => void
+    const claimed = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const creator = getDb()
+    const transact = creator.transaction.bind(creator)
+    let newer!: Promise<unknown>
+    const older = settleRound(
+      {
+        ...deps,
+        issueClosed: async () => {
+          await secondJourney(id, '/health')
+          newer = settleRound({ ...deps, db: creator }, id, { explored: true })
+          await Promise.race([claimed, newer])
+          return false
+        },
+      },
+      id,
+      { explored: true },
+    )
+    creator.transaction = async (work, config) => {
+      const result = await transact(work, config)
+      resume()
+      await older
+      return result
+    }
+    await older
+    await newer
+    expect(opened).toHaveLength(2)
+    expect(comments).toHaveLength(0)
+    expect(opened[1].body).toContain('`release`')
+    expect(opened[1].body).toContain('`send-work-back`')
+    expect(opened[1].body).toContain('No tag appears.')
+    expect(opened[1].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['filed', 101],
+      ['duplicate', 101],
+    ])
+  })
+
+  it('keeps every journey when a stale delivery finds a comment whose acknowledgement was lost', async () => {
+    const { deps, comments } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'First journey')
+    const older = {
+      ...deps,
+      issueClosed: async () => {
+        await secondJourney(id, '/repositories')
+        const lost = {
+          ...deps,
+          comment: async (...args: Parameters<SettleDeps['comment']>) => {
+            await deps.comment(...args)
+            throw new Error('lost acknowledgement')
+          },
+        }
+        await expect(settleRound(lost, id, { explored: true })).rejects.toThrow(
+          'lost acknowledgement',
+        )
+        return false
+      },
+    }
+    await settleRound(older, id, { explored: true })
+    expect(comments).toHaveLength(1)
+    expect(comments[0].body).toContain('`release`')
+    expect(comments[0].body).toContain('`send-work-back`')
+    expect(comments[0].body).toContain('No tag appears.')
+    expect(comments[0].body).toContain('Second journey evidence')
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+      ['duplicate', 100],
+    ])
+  })
+
   it('verifies a finding whose issue closed once its journey passes again', async () => {
     const { deps, closed, writes } = await filedOnce()
     closed.add(100)
@@ -450,6 +574,40 @@ describe('a later round and the findings filed before it', () => {
     await expect(settleRound(lost, id, { explored: true })).rejects.toThrow('lost acknowledgement')
     expect((await settleRound(deps, id, { explored: true })).duplicate).toBe(1)
     expect(writes).toEqual([expect.stringContaining('comment #100:')])
+  })
+
+  it('recovers the last claim even when an overlapping delivery already decided to hold it', async () => {
+    const { deps, opened } = github()
+    const id = await round('v1.0.0')
+    await passAll(id)
+    for (let i = 0; i < 4; i++) await reproduced(id, 'Broken', 'medium', `/page-${i}`)
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Fifth', 'low')
+    await reproduced(id, 'New blocker', 'blocker', '/chat')
+
+    // The worker that saw only the low severity finding completed its claim while this
+    // delivery was waiting to lock the round for the blocker.
+    const db = getDb()
+    const transact = db.transaction.bind(db)
+    db.transaction = async (work, config) => {
+      db.transaction = transact
+      opened.push({ number: 104, title: 'Fifth', body: 'Original report' })
+      await getDb()
+        .insert(failureSignature)
+        .values({
+          repository: REPO,
+          signature: 'release-check:wrong_state_shown:/repositories',
+          issueNumber: 104,
+        })
+      return transact(work, config)
+    }
+    await settleRound({ ...deps, db }, id, { explored: true })
+    expect(opened).toHaveLength(5)
+    expect((await states()).slice(-2)).toEqual([
+      ['filed', 104],
+      ['held', null],
+    ])
+    expect(opened[4].body).toContain('No tag appears.')
   })
 
   it('checks for another delivery taking the last slot after the initial decision', async () => {

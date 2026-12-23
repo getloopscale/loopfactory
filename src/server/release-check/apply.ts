@@ -467,7 +467,7 @@ async function filingHistory(db: Database, round: RoundRead) {
   return { filed, issues }
 }
 
-async function reportedFindings(db: Database, roundId: number, signature: string) {
+async function signatureFindings(db: Database, roundId: number, signature: string) {
   await lockRound(db, roundId)
   return db
     .select()
@@ -476,7 +476,7 @@ async function reportedFindings(db: Database, roundId: number, signature: string
       and(
         eq(releaseCheckFinding.roundId, roundId),
         eq(releaseCheckFinding.signature, signature),
-        inArray(releaseCheckFinding.state, ['filed', 'duplicate']),
+        inArray(releaseCheckFinding.state, ['reproduced', 'filed', 'duplicate']),
       ),
     )
     .orderBy(releaseCheckFinding.id)
@@ -528,16 +528,30 @@ async function applyFiling(
   // Commit a successful reopen independently. If its comment fails, only the comment needs a retry.
   if (reopen && filing.action === 'duplicate') {
     await deps.db.transaction(async (tx) => {
-      if ((await reportedFindings(tx, round.id, finding.signature)).length) return
+      const current = await signatureFindings(tx, round.id, finding.signature)
+      if (current.some((member) => member.state !== 'reproduced')) return
       const moved = await moveFinding(tx, reopen, 'still_there', { checkedRoundId: round.id })
       if (moved) await deps.reopenIssue(round.repository, filing.issueNumber)
     })
   }
 
   await deps.db.transaction(async (tx) => {
-    const previous = await reportedFindings(tx, round.id, finding.signature)
+    // Another delivery may have opened a report for more journeys than our snapshot contains.
+    // Read both pending and settled members under the same lock before replacing any evidence.
+    const current = await signatureFindings(tx, round.id, finding.signature)
+    const previous = current.filter((member) => member.state !== 'reproduced')
+    const pending = current.filter((member) => member.state === 'reproduced')
+    if (!pending.length) return
+    // A hold decided before a competing claim completed must still link its findings.
+    if (issueNumber === undefined && round.mode === 'auto') {
+      const history = await filingHistory(tx, round)
+      issueNumber = history.issues.get(finding.signature)
+      filedThisRound = history.filed.has(finding.signature)
+    }
     const members = [...previous]
-    for (const member of group) {
+    // Keep the decision's most severe finding first when it still needs to be filed.
+    pending.sort((a, b) => Number(b.id === finding.id) - Number(a.id === finding.id))
+    for (const member of pending) {
       const event =
         issueNumber === undefined
           ? 'held'
@@ -546,14 +560,11 @@ async function applyFiling(
             : 'duplicate'
       if (await moveFinding(tx, member, event, { issueNumber })) members.push(member)
     }
-    if (
-      members.length === previous.length ||
-      issueNumber === undefined ||
-      filed ||
-      round.mode !== 'auto'
-    )
+    if (members.length === previous.length || issueNumber === undefined || round.mode !== 'auto')
       return
-    if (filedThisRound || previous.some((f) => f.state === 'filed')) {
+    if (filed || filedThisRound || previous.some((f) => f.state === 'filed')) {
+      if (filed && members.every((member) => group.some((original) => original.id === member.id)))
+        return
       await refreshIssue(tx, deps, round, issueNumber, members)
       return
     }
