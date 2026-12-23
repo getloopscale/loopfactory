@@ -49,7 +49,9 @@ export function Overlay({
   const [value, setValue] = useState('')
   const [reason, setReason] = useState('')
   const skill = PROJECT_SKILLS.find((s) => 'skill-' + s === field)
-  const enabled = skill && o.skills.includes(skill)
+  const skills = PROJECT_SKILLS.filter((s) => o.skills.includes(s))
+  const roles = OVERLAY_ROLES.filter((role) => o.instructions[role])
+  const enabled = skill && skills.includes(skill)
   async function send(body: unknown) {
     setBusy(true)
     setError('')
@@ -82,7 +84,7 @@ export function Overlay({
           {c.fixes} · {o.fixes.join(', ') || c.none}
         </p>
         <p>
-          {c.skills} · {o.skills.join(', ') || c.none}
+          {c.skills} · {skills.join(', ') || c.none}
         </p>
         <p>
           {c.time} · {o.runLimitMinutes ?? c.default}
@@ -91,12 +93,12 @@ export function Overlay({
           {c.cost} · {o.costLimitUsd === null ? c.default : money(o.costLimitUsd)}
         </p>
         <strong>{c.instructions}</strong>
-        {Object.entries(o.instructions).map(([role, text]) => (
+        {roles.map((role) => (
           <p key={role} className="whitespace-pre-wrap">
-            {role} · {text}
+            {role} · {o.instructions[role]}
           </p>
         ))}
-        {!Object.keys(o.instructions).length ? <p>{c.none}</p> : null}
+        {!roles.length ? <p>{c.none}</p> : null}
         <Button onClick={() => setEditing(!editing)}>{c.propose}</Button>
         {editing ? (
           <div className="space-y-2">
@@ -116,7 +118,7 @@ export function Overlay({
               <option value="cost">{c.limit}</option>
               {PROJECT_SKILLS.map((r) => (
                 <option key={r} value={'skill-' + r}>
-                  {o.skills.includes(r) ? c.disable : c.enable} · {r}
+                  {skills.includes(r) ? c.disable : c.enable} · {r}
                 </option>
               ))}
             </select>
@@ -159,9 +161,7 @@ export function Overlay({
                   evidence: { tasks: [], findings: [] },
                   change: skill
                     ? {
-                        skills: enabled
-                          ? o.skills.filter((s) => s !== skill)
-                          : [...o.skills, skill],
+                        skills: enabled ? skills.filter((s) => s !== skill) : [...skills, skill],
                       }
                     : field === 'cost'
                       ? { costLimitUsd: Number(value) }
@@ -199,7 +199,24 @@ export function Overlay({
             ) : null}
             {a.baseline ? <Results label={c.before} value={a.baseline} /> : null}
             {a.measured ? <Results label={c.after} value={a.measured} /> : null}
-            {a.decision ? <p>{a.decision}</p> : null}
+            {a.measured?.settlement && a.measured.settlement.state !== a.state ? (
+              <p>
+                <time dateTime={a.measured.settlement.at}>
+                  {new Date(a.measured.settlement.at).toLocaleString()}
+                </time>{' '}
+                · {c[a.measured.settlement.state]} · {a.measured.settlement.reason}
+              </p>
+            ) : null}
+            {a.decision ? (
+              <p>
+                {a.endedAt ? (
+                  <>
+                    <time dateTime={a.endedAt}>{new Date(a.endedAt).toLocaleString()}</time> ·{' '}
+                  </>
+                ) : null}
+                {a.decision}
+              </p>
+            ) : null}
             {a.state === 'proposed' ? (
               a.needsEval && !a.evaluated ? (
                 <p>

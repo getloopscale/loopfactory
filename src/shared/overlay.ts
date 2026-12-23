@@ -27,6 +27,7 @@ export type Measures = {
   red: number
   costUsd: number | null
   unknownCosts: number
+  settlement?: { state: 'kept' | 'undone'; reason: string; at: string }
 }
 export type Proposal = {
   proposer: 'person' | 'specialist'

@@ -4,7 +4,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { repository } from '../db/schema'
+import { overlayAdjustment, repository } from '../db/schema'
 import { propose, ownerAction, overlayDetail } from '../overlay/store'
 import { eq } from 'drizzle-orm'
 import { candidateForCheck, recordCandidatePass, candidateFingerprint } from '../evals/overlay'
@@ -159,7 +159,7 @@ it.each(['reviewer', 'security', 'lens'])(
   },
 )
 
-it('holds command removals, replacements and lower limits for the owner on an ordinary project', async () => {
+it('holds fix removals, replacements and lower limits for the owner on an ordinary project', async () => {
   const db = getDb()
   const lint = { name: 'lint', command: 'npm run lint' }
   await db
@@ -174,8 +174,6 @@ it('holds command removals, replacements and lower limits for the owner on an or
   for (const change of [
     { fixes: [] },
     { fixes: ['replace-format'] },
-    { extraChecks: [] },
-    { extraChecks: [{ ...lint, command: 'different-lint' }] },
     { runLimitMinutes: 80 },
     { costLimitUsd: 4 },
   ]) {
@@ -198,4 +196,72 @@ it('holds command removals, replacements and lower limits for the owner on an or
     },
   })
   expect(addition.state).toBe('applied')
+})
+
+it.each(['person', 'specialist'] as const)(
+  'records forbidden gate edits from a %s without changing the project',
+  async (proposer) => {
+    const db = getDb()
+    const lint = { name: 'lint', command: 'npm run lint' }
+    const [project] = await db
+      .update(repository)
+      .set({
+        overlay: { ...EMPTY_EXTRAS, extraChecks: [lint] },
+      })
+      .where(eq(repository.fullName, name))
+      .returning()
+    const before = await loadRepoConfig(db, name)
+    for (const change of [
+      { extraChecks: [] },
+      { extraChecks: [{ ...lint, command: 'true' }] },
+      { checks: [{ name: 'test', command: 'npm test' }] },
+      { integrationChecks: [] },
+      { riskPatterns: [] },
+      { review: false },
+      { egress: ['unapproved.example'] },
+    ]) {
+      for (const mode of ['trial', 'auto'] as const) {
+        const row = await propose(db, name, { ...proposal, proposer, mode, change })
+        expect(row.state).toBe('refused')
+        expect(row.decision).toBeTruthy()
+        expect(row.after).toEqual(row.before)
+        await expect(ownerAction(db, name, row.id, 'apply')).rejects.toThrow('no longer pending')
+      }
+    }
+    expect(await loadRepoConfig(db, name)).toEqual(before)
+    expect(
+      (await overlayDetail(db, project)).history.every((r) => r.state === 'refused' && r.decision),
+    ).toBe(true)
+  },
+)
+
+it('refuses an older pending proposal that replaces a supplemental check on owner application', async () => {
+  const db = getDb()
+  const lint = { name: 'lint', command: 'npm run lint' }
+  const [project] = await db
+    .update(repository)
+    .set({
+      overlay: { ...EMPTY_EXTRAS, extraChecks: [lint] },
+    })
+    .where(eq(repository.fullName, name))
+    .returning()
+  const before = (await overlayDetail(db, project)).current
+  const change = { extraChecks: [{ ...lint, command: 'true' }] }
+  const [row] = await db
+    .insert(overlayAdjustment)
+    .values({
+      repositoryId: project.id,
+      before,
+      after: { ...before, ...change },
+      proposal: { ...proposal, change },
+      state: 'proposed',
+    })
+    .returning()
+  await ownerAction(db, name, row.id, 'apply')
+  expect((await overlayDetail(db, project)).history[0]).toMatchObject({
+    state: 'refused',
+    decision: expect.stringMatching(/check/),
+    appliedAt: null,
+  })
+  expect((await loadRepoConfig(db, name)).overlay?.extraChecks).toEqual([lint])
 })

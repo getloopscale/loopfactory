@@ -3,7 +3,13 @@ import { projectChecks } from '../factory/repo-config'
 import { withRecipe, type Recipe } from '../factory/recipe'
 import { isDeepStrictEqual as same } from 'node:util'
 import { and, asc, desc, eq, isNotNull, sql } from 'drizzle-orm'
-import { EMPTY_EXTRAS, type Overlay, type OverlayDetail, type Proposal } from '../../shared/overlay'
+import {
+  EMPTY_EXTRAS,
+  type Measures,
+  type Overlay,
+  type OverlayDetail,
+  type Proposal,
+} from '../../shared/overlay'
 import type { Database } from '../db'
 import { overlayAdjustment as changes, repository } from '../db/schema'
 import { eligible } from '../evals/overlay'
@@ -53,8 +59,17 @@ async function apply(db: Database, project: Project, row: Row, automatic: boolea
   const after = adjust(before, row.proposal.change, automatic ? 'automatic' : 'owner')
   // The proposal already passed owner validation under this repository lock.
   if (automatic && typeof after === 'string') return row
-  if (typeof after === 'string' || !same(before, row.before) || !same(after, row.after))
+  if (!same(before, row.before) || (typeof after !== 'string' && !same(after, row.after)))
     throw new ActionRefused('The overlay changed. Propose the adjustment again.')
+  // A pending proposal can predate a stricter policy. Record the refusal under the same lock.
+  if (typeof after === 'string') {
+    const [refused] = await db
+      .update(changes)
+      .set({ state: 'refused', decision: after, endedAt: new Date() })
+      .where(eq(changes.id, row.id))
+      .returning()
+    return refused
+  }
   if (
     needsEvaluation(project.fullName, row.proposal.change) &&
     (automatic || !(await eligible(db, project, row)))
@@ -99,7 +114,17 @@ export function propose(db: Database, name: string, proposal: Proposal) {
   })
 }
 
-async function undo(db: Database, project: Project, row: Row, reason: string, automatic = false) {
+function settled(measured: Measures, state: 'kept' | 'undone', reason: string, at: Date): Measures {
+  return { ...measured, settlement: { state, reason, at: at.toISOString() } }
+}
+
+async function undo(
+  db: Database,
+  project: Project,
+  row: Row,
+  reason: string,
+  regression?: Measures,
+) {
   if (row.state !== 'applied' && row.state !== 'kept')
     throw new ActionRefused('This adjustment is not active')
   const history = await db
@@ -117,14 +142,20 @@ async function undo(db: Database, project: Project, row: Row, reason: string, au
     history.slice(index + 1),
   )
   if (conflicts.length) {
-    if (!automatic)
+    if (!regression)
       throw new ActionRefused('Undo later changes to ' + conflicts.join(', ') + ' first')
     reason += '. Preserved later edits to ' + conflicts.join(', ')
   }
   await write(db, project, restored)
+  const endedAt = new Date()
+  let measured = row.measured
+  if (regression) measured = settled(regression, 'undone', reason, endedAt)
+  // Older kept rows stored the verdict only in the fields about to record the undo.
+  else if (row.state === 'kept' && measured && !measured.settlement && row.decision && row.endedAt)
+    measured = settled(measured, 'kept', row.decision, row.endedAt)
   await db
     .update(changes)
-    .set({ state: 'undone', decision: reason, endedAt: new Date() })
+    .set({ measured, state: 'undone', decision: reason, endedAt })
     .where(eq(changes.id, row.id))
 }
 
@@ -239,14 +270,25 @@ export async function measureAdjustments(db: Database) {
       // An empty baseline is frozen at application and can never fill up.
       const verdict =
         !row.baseline.tasks.length && measured.tasks.length === WINDOW
-          ? { state: 'kept', reason: 'No completed tasks before application to compare against' }
+          ? {
+              state: 'kept' as const,
+              reason: 'No completed tasks before application to compare against',
+            }
           : compare(row.baseline, measured)
-      await tx.update(changes).set({ measured }).where(eq(changes.id, row.id))
-      if (!verdict) return
-      if (verdict.state === 'undone') return undo(tx, project, row, verdict.reason, true)
+      if (!verdict) {
+        await tx.update(changes).set({ measured }).where(eq(changes.id, row.id))
+        return
+      }
+      if (verdict.state === 'undone') return undo(tx, project, row, verdict.reason, measured)
+      const endedAt = new Date()
       await tx
         .update(changes)
-        .set({ state: 'kept', decision: verdict.reason, endedAt: new Date() })
+        .set({
+          measured: settled(measured, 'kept', verdict.reason, endedAt),
+          state: 'kept',
+          decision: verdict.reason,
+          endedAt,
+        })
         .where(eq(changes.id, row.id))
     })
 }

@@ -17,7 +17,13 @@ import {
   stageEvent,
   evidence,
 } from '../db/schema'
-import { propose, measureAdjustments, manualEdit, ownerAction } from '../overlay/store'
+import {
+  propose,
+  measureAdjustments,
+  manualEdit,
+  ownerAction,
+  overlayDetail,
+} from '../overlay/store'
 import { eq } from 'drizzle-orm'
 import { loadRepoConfig } from '../factory/repo-config'
 import { WINDOW, sample } from './measure'
@@ -110,6 +116,11 @@ it.each(['undone', 'kept'])('settles the adjustment as %s only once', async (sta
   expect(row.baseline?.costUsd).toBe(2)
   expect(row.measured?.tasks).toHaveLength(WINDOW)
   expect(row.decision).toBeTruthy()
+  expect(row.measured?.settlement).toEqual({
+    state,
+    reason: row.decision,
+    at: row.endedAt!.toISOString(),
+  })
   const after = await loadRepoConfig(db, name)
   if (state === 'undone') expect(after).toStrictEqual(before)
   else expect(after.overlay?.instructions).toEqual(proposal.change.instructions)
@@ -353,3 +364,35 @@ it('skips a regressed adjustment when undoing later owner edits', async () => {
   await ownerAction(db, name, first.id, 'undo')
   expect(await limit()).toBe(60 * 60000)
 })
+
+it.each([true, false])(
+  'retains the kept measurement after owner undo with baseline %s',
+  async (hasBaseline) => {
+    const db = getDb()
+    if (hasBaseline) await finished(name, 2)
+    const applied = await propose(db, name, proposal)
+    for (let i = 0; i < WINDOW; i++) await finished(name, 1)
+    await measureAdjustments(db)
+    const [kept] = await db.select().from(overlayAdjustment)
+    expect(kept.state).toBe('kept')
+    expect(kept.decision).toMatch(hasBaseline ? /No measured outcome/ : /No completed tasks/)
+    await ownerAction(db, name, applied.id, 'undo')
+    const [project] = await db.select().from(repository).where(eq(repository.fullName, name))
+    const [entry] = (await overlayDetail(db, project)).history
+    expect(entry).toMatchObject({
+      state: 'undone',
+      decision: 'Undone by the owner',
+      endedAt: expect.any(String),
+      baseline: kept.baseline,
+      measured: {
+        ...kept.measured,
+        settlement: {
+          state: 'kept',
+          reason: kept.decision,
+          at: kept.endedAt!.toISOString(),
+        },
+      },
+    })
+    expect(project.overlay).toBeNull()
+  },
+)

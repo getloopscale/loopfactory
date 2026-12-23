@@ -69,11 +69,11 @@ export function adjust(
   const parsed = allowed.safeParse(patch)
   if (!parsed.success) return 'Invalid adjustment or protected gate or review setting'
   const p = parsed.data
+  if (p.extraChecks && !same(p.extraChecks.slice(0, before.extraChecks.length), before.extraChecks))
+    return 'An adjustment cannot remove or change a check'
   if (authority === 'automatic') {
-    for (const key of ['fixes', 'extraChecks'] as const) {
-      if (p[key] && !same(p[key].slice(0, before[key].length), before[key]))
-        return 'Only the owner can remove or replace commands in ' + key
-    }
+    if (p.fixes && !same(p.fixes.slice(0, before.fixes.length), before.fixes))
+      return 'Only the owner can remove or replace commands in fixes'
     for (const key of ['runLimitMinutes', 'costLimitUsd'] as const) {
       const limit = before[key]
       if (limit !== null && p[key] !== undefined && p[key] < limit)

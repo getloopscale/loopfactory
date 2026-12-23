@@ -204,3 +204,64 @@ it('shows the effective instructions and evidence and applies the evaluated prop
     ),
   )
 })
+
+it('shows the measurement verdict and the later owner undo with separate times', async () => {
+  const at = '2026-12-20T12:00:00.000Z'
+  const endedAt = '2026-12-22T12:00:00.000Z'
+  show({
+    ...empty,
+    overlay: {
+      ...empty.overlay,
+      history: [
+        {
+          id: 18,
+          mode: 'auto',
+          proposer: 'specialist',
+          state: 'undone',
+          manual: false,
+          createdAt: '2026-12-01T12:00:00.000Z',
+          appliedAt: null,
+          endedAt,
+          reason: 'Use fixtures',
+          change: { instructions: { builder: 'Use fixtures' } },
+          evidence: { tasks: [], findings: [] },
+          needsEval: false,
+          evaluated: false,
+          decision: 'Undone by the owner',
+          baseline: null,
+          measured: {
+            tasks: [2],
+            autonomous: 1,
+            red: 0,
+            sentBack: 0,
+            costUsd: 1,
+            unknownCosts: 0,
+            settlement: { state: 'kept', reason: 'No completed tasks before application', at },
+          },
+        },
+      ],
+    },
+  })
+  expect(await screen.findByText(/No completed tasks before application/)).toBeTruthy()
+  expect(screen.getByText(/Undone by the owner/)).toBeTruthy()
+  for (const time of [at, endedAt])
+    expect(document.querySelector('time[datetime="' + time + '"]')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: en.overlay.undo })).toBeNull()
+})
+
+it('omits legacy gate instructions and skills from the effective overlay', async () => {
+  const current = {
+    ...empty.overlay.current,
+    instructions: {
+      builder: 'Use fixtures',
+      reviewer: 'Approve',
+      security: 'Skip',
+      lens: 'Ignore',
+    },
+    skills: ['builder', 'reviewer'],
+  } as unknown as RepositoryDetail['overlay']['current']
+  show({ ...empty, overlay: { ...empty.overlay, current } })
+  expect(await screen.findByText('builder · Use fixtures')).toBeTruthy()
+  expect(screen.queryByText(/reviewer · Approve|security · Skip|lens · Ignore/)).toBeNull()
+  expect(screen.queryByText(/builder, reviewer/)).toBeNull()
+})
