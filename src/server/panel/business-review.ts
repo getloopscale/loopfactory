@@ -51,19 +51,13 @@ export function markedFollowUp(issues: ListedIssue[], id: string, bot: number | 
   return matches[0] as ListedIssue | undefined
 }
 
-async function latest(db: Database, taskId: number, changesOnly = false) {
-  const [row] = await db
+/** Newest first. Even the oldest issue can be reopened after a replacement closes. */
+function changes(db: Database, taskId: number) {
+  return db
     .select()
     .from(businessReview)
-    .where(
-      and(
-        eq(businessReview.taskId, taskId),
-        changesOnly ? eq(businessReview.action, 'changes') : undefined,
-      ),
-    )
+    .where(and(eq(businessReview.taskId, taskId), eq(businessReview.action, 'changes')))
     .orderBy(desc(businessReview.id))
-    .limit(1)
-  return row as Review | undefined
 }
 
 async function lockTask(tx: Tx, taskId: number) {
@@ -117,22 +111,50 @@ async function record(tx: Tx, repo: string, claim: Review, number: number) {
 const sameClaim = (a: Review | undefined, b: Review | undefined) =>
   a?.id === b?.id &&
   a?.issueNumber === b?.issueNumber &&
+  a?.linkedIssueNumber === b?.linkedIssueNumber &&
   a?.claimedAt?.getTime() === b?.claimedAt?.getTime()
 
-async function inspect(deps: BusinessDeps, repo: string, claim: Review) {
+async function inspect(deps: BusinessDeps, repo: string, history: Review[]) {
   const { token } = await deps.github.installationToken(repo)
-  const from = new Date(claim.at.getTime() - CLOCK_SKEW_MS)
-  return (await deps.listIssuesSince(repo, from, token)).filter((i) => i.createdAt >= from)
+  const from = new Date(Math.min(...history.map((r) => r.at.getTime())) - CLOCK_SKEW_MS)
+  return deps.listIssuesSince(repo, from, token)
+}
+
+/** Return the newest open issue. A missing issue cannot establish that all previous ones closed. */
+async function reuse(tx: Tx, repo: string, history: Review[], issues: ListedIssue[]) {
+  const states = new Map(issues.map((i) => [i.number, i]))
+  let missing = false
+  for (const review of history) {
+    if (review.issueNumber === null) continue
+    const issue = states.get(review.issueNumber)
+    if (!issue) {
+      missing = true
+      continue
+    }
+    if (issue.state === 'closed') continue
+    const newest = history[0]
+    if ((newest.linkedIssueNumber ?? newest.issueNumber) !== issue.number) {
+      await tx
+        .update(businessReview)
+        .set({ linkedIssueNumber: issue.number })
+        .where(eq(businessReview.id, newest.id))
+    }
+    return link(repo, issue.number)
+  }
+  if (missing) throw uncertain()
 }
 
 /** A missing marker is not proof of absence. A GitHub edit may have removed it. */
 async function reconcile(
   tx: Tx,
   repo: string,
-  claim: Review,
-  issues: ListedIssue[],
+  history: Review[],
+  listed: ListedIssue[],
   bot: number | undefined,
 ) {
+  const [claim] = history
+  // Only the pending submission's own time window is relevant to its marker and uncertain writes.
+  const issues = listed.filter((i) => i.createdAt.getTime() >= claim.at.getTime() - CLOCK_SKEW_MS)
   const found = markedFollowUp(issues, claim.submissionId!, bot)
   const known = new Set(
     (
@@ -144,7 +166,10 @@ async function reconcile(
   )
   if (found) {
     if (known.has(found.number)) throw uncertain()
-    return record(tx, repo, claim, found.number)
+    const recorded = await record(tx, repo, claim, found.number)
+    if (found.state !== 'closed') return recorded
+    const confirmed = [{ ...claim, issueNumber: found.number }, ...history.slice(1)]
+    return (await reuse(tx, repo, confirmed, listed)) ?? recorded
   }
   const until = claim.claimedAt!.getTime() + CLAIM_WAIT_MS + CLOCK_SKEW_MS
   if (
@@ -157,13 +182,29 @@ async function reconcile(
 
 /** The reservation is already committed. Fence the write against takeover, even if token or label work was slow. */
 async function open(deps: BusinessDeps, repo: string, claim: Review) {
+  const reclaimed = claim.claimedAt!.getTime() !== claim.at.getTime()
   let attempted = false
   try {
     const { token } = await deps.github.installationToken(repo)
     await readyFactoryLabel(deps, repo, token)
     return await deps.db.transaction(async (tx) => {
       await lockLive(tx, claim.taskId)
-      if (!sameClaim(claim, await latest(tx, claim.taskId, true))) return
+      const history = await changes(tx, claim.taskId)
+      if (!sameClaim(claim, history[0])) return
+      // A previous issue could reopen while this holder obtained its token and prepared the label.
+      const previous = history.slice(1)
+      if (previous.length || reclaimed) {
+        const listed = await inspect(deps, repo, history)
+        if (reclaimed) {
+          const recovered = await reconcile(tx, repo, history, listed, deps.botUserId)
+          if (recovered) return recovered
+        }
+        const existing = await reuse(tx, repo, previous, listed)
+        if (existing) {
+          await tx.delete(businessReview).where(eq(businessReview.id, claim.id))
+          return existing
+        }
+      }
       attempted = true
       const issue = await deps.issues.createIssue(repo, token, {
         title: claim.title!,
@@ -173,7 +214,8 @@ async function open(deps: BusinessDeps, repo: string, claim: Review) {
       return record(tx, repo, claim, issue.number)
     })
   } catch (error) {
-    if (!attempted || refusedByGithub(error)) {
+    // A failed read or preparation on a retry says nothing about the original write.
+    if (!reclaimed && (!attempted || refusedByGithub(error))) {
       await deps.db.transaction(async (tx) => {
         await lockTask(tx, claim.taskId)
         await tx
@@ -204,7 +246,12 @@ export async function reviewRequest(
   if (input.action === 'accept') {
     return deps.db.transaction(async (tx) => {
       await lockLive(tx, taskId)
-      const last = await latest(tx, taskId)
+      const [last] = await tx
+        .select()
+        .from(businessReview)
+        .where(eq(businessReview.taskId, taskId))
+        .orderBy(desc(businessReview.id))
+        .limit(1)
       if (last?.action === 'changes' && last.issueNumber === null) throw uncertain()
       if (last?.action === 'accept') return { actor: last.actor, at: last.at }
       const at = now(deps)
@@ -222,32 +269,33 @@ export async function reviewRequest(
   // takeover between the final read and lock cannot hide an issue whose creation response was lost.
   for (let pass = 0; pass <= RETRY_READS; pass++) {
     const final = pass === RETRY_READS
-    const seen = await latest(deps.db, taskId, true)
-    const issues = seen && !final ? await inspect(deps, repo, seen) : undefined
+    const seen = await changes(deps.db, taskId)
+    const issues = seen.length && !final ? await inspect(deps, repo, seen) : undefined
     const result = await deps.db.transaction(async (tx) => {
       const versions = await lockLive(tx, taskId)
-      const current = await latest(tx, taskId, true)
-      if (!final && !sameClaim(seen, current)) return
+      const history = await changes(tx, taskId)
+      const [current] = history
+      if (!final && !sameClaim(seen[0], current)) return
       if (current) {
-        const listed = issues ?? (await inspect(deps, repo, current))
+        const listed = issues ?? (await inspect(deps, repo, history))
         if (current.issueNumber !== null) {
-          const existing = listed.find((i) => i.number === current.issueNumber)
-          if (!existing) throw uncertain()
-          if (existing.state !== 'closed') return link(repo, current.issueNumber)
+          const existing = await reuse(tx, repo, history, listed)
+          if (existing) return existing
         } else {
-          const recovered = await reconcile(tx, repo, current, listed, deps.botUserId)
+          const recovered = await reconcile(tx, repo, history, listed, deps.botUserId)
           if (recovered) return recovered
           const at = now(deps)
-          if (at.getTime() - current.claimedAt!.getTime() < CLAIM_WAIT_MS || final) return
+          if (at.getTime() - current.claimedAt!.getTime() < CLAIM_WAIT_MS || final)
+            return reuse(tx, repo, history.slice(1), listed)
           // The old holder could have opened it and lost the response while we waited for this lock.
-          const confirmed = await reconcile(
-            tx,
-            repo,
-            current,
-            await inspect(deps, repo, current),
-            deps.botUserId,
-          )
+          const fresh = await inspect(deps, repo, history)
+          const confirmed = await reconcile(tx, repo, history, fresh, deps.botUserId)
           if (confirmed) return confirmed
+          const existing = await reuse(tx, repo, history.slice(1), fresh)
+          if (existing) {
+            await tx.delete(businessReview).where(eq(businessReview.id, current.id))
+            return existing
+          }
           const [claim] = await tx
             .update(businessReview)
             .set({ claimedAt: at })

@@ -285,6 +285,7 @@ export async function businessBoard(
           at: businessReview.at,
           action: businessReview.action,
           issueNumber: businessReview.issueNumber,
+          linkedIssueNumber: businessReview.linkedIssueNumber,
         })
         .from(businessReview)
         .where(inArray(businessReview.taskId, ids))
@@ -293,7 +294,8 @@ export async function businessBoard(
   const decisions = new Map<number, (typeof reviews)[number]>()
   const followUps = new Map<number, number>()
   for (const review of reviews) {
-    if (review.issueNumber !== null) followUps.set(review.taskId, review.issueNumber)
+    if (review.issueNumber !== null)
+      followUps.set(review.taskId, review.linkedIssueNumber ?? review.issueNumber)
     if (review.action === 'accept' || review.issueNumber !== null)
       decisions.set(review.taskId, review)
   }

@@ -8,7 +8,7 @@ import type { BusinessBoardView, BusinessCard, BusinessMetrics } from '../../sha
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { ptBR } from '../lib/copy/pt-BR'
-import Page from './page'
+import Page, { RequestCard } from './page'
 
 const agents = vi.hoisted(() => [] as string[])
 const sent = vi.hoisted(() => [] as string[])
@@ -655,6 +655,32 @@ describe('Live reviews', () => {
       url: '/api/requests/1/review',
       body: { action: 'changes', note: 'Include dates' },
     })
+  })
+
+  it('drops the previous response number when the card links to a reopened issue', async () => {
+    serve({}, { 'POST /api/requests/1/review': { number: 102 } })
+    const view = (number: number) => (
+      <MemoryRouter>
+        <RequestCard
+          role="requester"
+          card={{
+            ...live,
+            followUp: { number, url: 'https://github.com/paulo/app/issues/' + number },
+          }}
+          onChange={() => {}}
+        />
+      </MemoryRouter>
+    )
+    const { rerender } = rtlRender(view(102))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByLabelText(en.requests.missing), {
+      target: { value: 'Include dates' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.requests.sendChanges }))
+    await waitFor(() => expect(screen.queryByLabelText(en.requests.missing)).toBeNull())
+    rerender(view(101))
+    expect(screen.getByRole('link', { name: 'Follow-up #101' })).toBeTruthy()
+    expect(screen.queryByText('Follow-up #102')).toBeNull()
   })
 
   it('lets a PM accept another person’s Live card, including on unsupported follow-up sources', async () => {

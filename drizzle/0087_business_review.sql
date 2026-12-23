@@ -9,6 +9,7 @@ CREATE TABLE "business_review" (
 	"claimed_at" timestamp with time zone,
 	"title" text,
 	"person_id" integer,
+	"linked_issue_number" integer,
 	"issue_number" integer,
 	CONSTRAINT "business_review_submission_id_unique" UNIQUE("submission_id")
 );

@@ -760,6 +760,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "linked_issue_number": {
+          "name": "linked_issue_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "issue_number": {
           "name": "issue_number",
           "type": "integer",

@@ -487,7 +487,7 @@ function ReviewActions({ card, onChange }: { card: BusinessCard; onChange: () =>
           </Button>
         </div>
       )}
-      {result && result !== card.followUp?.number && <p role="status">{copy.followUp(result)}</p>}
+      {result && !card.followUp && <p role="status">{copy.followUp(result)}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
   )

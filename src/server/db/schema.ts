@@ -1936,6 +1936,8 @@ export const businessReview = pgTable(
     claimedAt: timestamp('claimed_at', { withTimezone: true }),
     title: text('title'),
     personId: integer('person_id'),
+    /** An older follow-up reopened. Keep the submission's own issue number for future checks. */
+    linkedIssueNumber: integer('linked_issue_number'),
     issueNumber: integer('issue_number'),
   },
   (t) => [

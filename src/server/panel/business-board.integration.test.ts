@@ -1062,6 +1062,110 @@ describe('reviewing a Live request', () => {
     expect((await cardsOf(ALICE)).filter((c) => c.issueNumber === 102)).toHaveLength(1)
   })
 
+  async function closedFollowUp() {
+    const { deps, world } = github()
+    await createRequest(deps, ALICE, request())
+    const id = await live(100)
+    const ask = () => reviewRequest(deps, ALICE, id, changes)
+    await ask()
+    world.issues[1].state = 'closed'
+    // The first follow-up falls outside the replacement's reconciliation window.
+    later(world)
+    const create = deps.issues.createIssue
+    deps.issues.createIssue = async (...args) => {
+      const count = world.issues.length
+      try {
+        return await create(...args)
+      } finally {
+        if (world.issues.length > count) world.issues.at(-1)!.createdAt = world.now
+      }
+    }
+    const list = deps.listIssuesSince
+    deps.listIssuesSince = async (repo, since, token) =>
+      (await list(repo, since, token)).filter((i) => i.createdAt >= since)
+    const linked = async () => (await cardsOf(ALICE)).find((c) => c.taskId === id)?.followUp?.number
+    return { deps, world, ask, linked }
+  }
+
+  it('reuses a reopened earlier follow-up after its replacement closes, including concurrent clicks', async () => {
+    const { world, ask, linked } = await closedFollowUp()
+    expect(await ask()).toMatchObject({ number: 102 })
+    world.issues[2].state = 'closed'
+    world.issues[1].state = 'open'
+    expect(await Promise.all([ask(), ask()])).toMatchObject([{ number: 101 }, { number: 101 }])
+    expect(await linked()).toBe(101)
+    expect(world.issues).toHaveLength(3)
+    world.issues[1].state = 'closed'
+    world.issues[2].state = 'open'
+    expect(await ask()).toMatchObject({ number: 102 })
+    expect(await linked()).toBe(102)
+  })
+
+  it('requires evidence that every previous follow-up closed before creating another', async () => {
+    const { world, ask } = await closedFollowUp()
+    await ask()
+    world.issues[2].state = 'closed'
+    world.issues.splice(1, 1)
+    await expect(ask()).rejects.toThrow('cannot confirm')
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('checks for a reopened follow-up before reclaiming an expired dropped replacement', async () => {
+    const { world, ask, linked } = await closedFollowUp()
+    world.create = 'drop'
+    await expect(ask()).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    world.now = new Date(world.now!.getTime() + CLAIM_WAIT_MS + 1)
+    world.issues[1].state = 'open'
+    expect(await ask()).toMatchObject({ number: 101 })
+    expect(await linked()).toBe(101)
+    expect(world.issues).toHaveLength(2)
+    expect(await getDb().select().from(businessReview)).toHaveLength(1)
+  })
+
+  it('reuses a reopened issue if it reopens during label preparation', async () => {
+    const { deps, world, ask, linked } = await closedFollowUp()
+    deps.issues.ensureLabel = async () => {
+      world.issues[1].state = 'open'
+    }
+    expect(await ask()).toMatchObject({ number: 101 })
+    expect(await linked()).toBe(101)
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('recovers a closed replacement after a lost response and returns the earlier reopened issue to both retries', async () => {
+    const { world, ask, linked } = await closedFollowUp()
+    world.create = 'lose_answer'
+    await expect(ask()).rejects.toThrow('socket')
+    world.create = 'ok'
+    world.issues[2].state = 'closed'
+    world.issues[1].state = 'open'
+    expect(await Promise.all([ask(), ask()])).toMatchObject([{ number: 101 }, { number: 101 }])
+    expect(await linked()).toBe(101)
+    expect(world.issues).toHaveLength(3)
+    expect((await getDb().select().from(businessReview)).map((r) => r.issueNumber).sort()).toEqual([
+      101, 102,
+    ])
+  })
+
+  it('finds the lost issue when it first appears during preparation of an expired retry', async () => {
+    const { deps, world } = github()
+    const id = await live(7)
+    const ask = () => reviewRequest(deps, PM, id, changes)
+    world.create = 'lose_answer'
+    await expect(ask()).rejects.toThrow('socket')
+    later(world)
+    world.create = 'ok'
+    let visible = false
+    const list = deps.listIssuesSince
+    deps.listIssuesSince = async (...args) => (visible ? list(...args) : [])
+    deps.issues.ensureLabel = async () => {
+      visible = true
+    }
+    expect(await ask()).toMatchObject({ number: 100 })
+    expect(world.issues).toHaveLength(1)
+  })
+
   it('releases a refused creation for a concurrent retry and keeps a lost one pending', async () => {
     const { deps, world } = github()
     const id = await live(7)
