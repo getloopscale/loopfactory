@@ -147,6 +147,28 @@ describe('GitHub App installation tokens', () => {
     }
   })
 
+  it('asks for statuses: read only from an installation that granted statuses', async () => {
+    const body = (calls: { url: string; body?: unknown }[]) =>
+      calls.find((x) => x.url.endsWith('/access_tokens'))?.body as {
+        repositories: string[]
+        permissions: object
+      }
+    for (const statuses of ['read', 'write']) {
+      const granted = fakeGithub({ permissions: { statuses } })
+      await app(granted.fetch).installationToken('o/r')
+      expect(body(granted.calls).repositories).toEqual(['r'])
+      expect(body(granted.calls).permissions).toMatchObject({
+        statuses: 'read',
+        contents: 'write',
+      })
+    }
+
+    const lacking = fakeGithub({ permissions: { contents: 'write' } })
+    const minted = await app(lacking.fetch).installationToken('o/r')
+    expect(minted.token).toBeTruthy()
+    expect(body(lacking.calls).permissions).not.toHaveProperty('statuses')
+  })
+
   it('asks for the workflows permission, without which GitHub refuses a push that touches .github/workflows', async () => {
     const github = fakeGithub()
     await app(github.fetch).installationToken('paulohenriquevn/aifactory-playground', {
