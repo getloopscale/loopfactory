@@ -67,15 +67,23 @@ describe('the journeys of a release check round', () => {
     })
   })
 
-  it('start a new job through Engineering only when no delivered task offers a release', () => {
-    const journey = JOURNEYS.find((j) => j.key === 'release')!
-    const [pick, setup, request, follow] = journey.steps
+  it('reuse a delivered task awaiting release on a test repository when available', () => {
+    const [pick] = JOURNEYS.find((j) => j.key === 'release')!.steps
+    expect(pick).toMatch(/Awaiting release.*delivered task.*test repository/)
     expect(pick).toMatch(/delivered task that offers a release request/)
     expect(pick).toMatch(/open it and skip the next step/)
+  })
+
+  it('start a new job through Engineering only when no delivered task offers a release', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'release')!
+    const [, setup, request, follow] = journey.steps
     expect(setup).toMatch(/If no such task.*Engineering.*New job/)
-    expect(setup).toMatch(/enabled test repository with manual releases/)
-    expect(setup).toMatch(/small, clear change.*Start now.*Create job/)
-    expect(setup).toMatch(/Follow that task until it is delivered and offers a release request/)
+    expect(setup).toMatch(/open an issue on an enabled test repository with manual releases/)
+    expect(setup).toMatch(/small, clear change.*Start now” enabled.*Create job/)
+    expect(setup).toMatch(/Start now.*labels the issue `factory`/)
+    expect(setup).toMatch(
+      /Follow that task until it is delivered.*Awaiting release.*offers a release request/,
+    )
     expect(setup).toMatch(/then open it/)
     expect(request).toMatch(/Ask for a release from the panel/)
     expect(follow).toMatch(/until the task is released/)
