@@ -20,6 +20,7 @@ import { baselineSubscription, HELD_BY_ANOTHER, pushPass, sendTest, subscribeDev
 import type { PushSender } from './send'
 import {
   isSubscribed,
+  verifyDevice,
   listDevices,
   removeOwnedSubscription,
   saveSubscription,
@@ -389,6 +390,32 @@ describe('pushPass for the people on the board (#1196)', () => {
     await pass(sender)
     expect(of(1).map((m) => m.body)).toEqual(['Request 10'])
     expect(of(2).map((m) => m.body)).toEqual(['Request 11'])
+  })
+
+  it('stops sending to a browser once another sign-in asks for its endpoint, owner or person', async () => {
+    const alice = await person('alice', 'requester')
+    const bob = await person('bob', 'requester')
+    await device(1, alice)
+    await device(2, null)
+    await request(alice, 10, waiting)
+    // Alice's browser is Bob's now: his first page asks whether its subscription is his.
+    expect(await verifyDevice(getDb(), endpoint(1), bob)).toBe(false)
+    // The owner's browser is Alice's now.
+    expect(await verifyDevice(getDb(), endpoint(2), alice)).toBe(false)
+    expect(await getDb().select().from(pushSubscription)).toEqual([])
+    const { sender } = recorder()
+    expect(await pass(sender)).toMatchObject({ sent: 0 })
+    expect(sender).not.toHaveBeenCalled()
+  })
+
+  it('keeps a device its own holder asks about, and one nobody holds stays unknown', async () => {
+    const alice = await person('alice', 'requester')
+    await device(1, alice)
+    await device(2, null)
+    expect(await verifyDevice(getDb(), endpoint(1), alice)).toBe(true)
+    expect(await verifyDevice(getDb(), endpoint(2), null)).toBe(true)
+    expect(await verifyDevice(getDb(), endpoint(3), alice)).toBe(false)
+    expect(await getDb().select().from(pushSubscription)).toHaveLength(2)
   })
 
   it('gives a new endpoint two sign-ins subscribe at once to only one of them', async () => {

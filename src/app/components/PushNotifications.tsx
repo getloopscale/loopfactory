@@ -29,51 +29,87 @@ const registration = () => navigator.serviceWorker.ready
 const browserEndpoint = async () =>
   (await (await registration()).pushManager.getSubscription())?.endpoint ?? null
 
+/** How long a browser waits before it tries again to verify or drop a subscription it could not (#1196). */
+export const RETRY_MS = 30_000
+
+/** The tries a read gets when the subscription changes while the server is asked about it. */
+const READS = 3
+
 /**
- * This browser's subscription as a control read it (`endpoint`, null for none), and whether the server holds it as
- * the signed-in one's device. One browser has one subscription, held by the sign-in that made it (#1196): having one
- * is not having it for oneself.
+ * This browser's subscription as the server holds it for the signed-in one: `endpoint` is set only for one the server
+ * said is theirs (`owned`), and is null otherwise. One browser has one subscription, held by the sign-in that made it
+ * (#1196): having one is not having it for oneself. One that is not theirs, or that could not be verified (the server
+ * did not answer), is dropped now, with its keys, so the browser shows nothing more of whoever signed in before,
+ * whether or not this one turns notifications on; the server stops sending to one another sign-in holds when it is
+ * asked (`verifyDevice`). An answer is only ever applied to the subscription it was about: when the browser's
+ * subscription changed while the server was asked, the new one is asked about in turn. It throws when it could not
+ * settle: the subscription kept changing, or the browser would not drop it.
  */
 async function readThisBrowser(
   statusPath: string,
+  tries = READS,
 ): Promise<{ endpoint: string | null; owned: boolean }> {
   const sub = await (await registration()).pushManager.getSubscription()
   if (!sub) return { endpoint: null, owned: false }
-  const { subscribed } = await post<{ subscribed: boolean }>(statusPath, { endpoint: sub.endpoint })
+  let subscribed = false
+  try {
+    subscribed = (await post<{ subscribed: boolean }>(statusPath, { endpoint: sub.endpoint }))
+      .subscribed
+  } catch {
+    // Not verified: dropped like one that is not theirs.
+  }
+  if ((await browserEndpoint()) !== sub.endpoint) {
+    if (tries > 1) return readThisBrowser(statusPath, tries - 1)
+    throw new Error(CHANGING)
+  }
   if (subscribed) return { endpoint: sub.endpoint, owned: true }
-  // Not the signed-in one's: another sign-in's, or one the server no longer holds. It is dropped now, with its keys,
-  // so the browser shows nothing more of whoever signed in before, whether or not this one turns notifications on.
-  // Only while the browser still has that one: a subscription another tab made meanwhile is read again next time.
-  const now = await browserEndpoint()
-  if (now !== sub.endpoint) return { endpoint: now, owned: false }
-  await sub.unsubscribe()
+  // The object read before the call, still the browser's: unsubscribing it never touches one made after it.
+  if (!(await sub.unsubscribe().catch(() => false))) throw new Error(NOT_DROPPED)
   return { endpoint: null, owned: false }
 }
 
+const CHANGING = "this browser's subscription kept changing while it was checked"
+const NOT_DROPPED = "this browser would not drop a subscription that is not this sign-in's"
+
 /**
- * Drops this browser's subscription when the server does not hold it as the signed-in one's device (`statusPath`, the
- * owner's or a person's status). The layout calls it on every signed-in page, so a change of who is signed in stops
- * the previous one's pushes at once (#1196). A browser with no Web Push, or a read that fails, changes nothing.
+ * Keeps this browser's subscription only when the server holds it as the signed-in one's device (`statusPath`, the
+ * owner's or a person's status), trying again every `RETRY_MS` until it settled or `signal` aborts. The layout calls it
+ * on every signed-in page, so a change of who is signed in stops the previous one's pushes, a server that did not
+ * answer included (#1196). A browser with no Web Push has nothing to keep.
  */
-export async function dropForeignSubscription(statusPath: string): Promise<void> {
+export async function keepOnlyOwnSubscription(
+  statusPath: string,
+  signal: AbortSignal,
+): Promise<void> {
   if (!supported()) return
-  await readThisBrowser(statusPath).catch(() => undefined)
+  while (!signal.aborted) {
+    try {
+      await readThisBrowser(statusPath)
+      return
+    } catch {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, RETRY_MS)
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            resolve()
+          },
+          { once: true },
+        )
+      })
+    }
+  }
 }
 
 /**
- * A subscription of the signed-in one's own, or null when the browser's subscription is no longer the one the control
- * read (`seen`): another sign-in changed it meanwhile, and it is left as it is. One another sign-in held was dropped
- * when it was read (`readThisBrowser`), so a push still queued for that one can no longer reach the browser, and its
- * row goes with the push service's 404 or 410. An endpoint never changes hands (#1196).
+ * A new subscription of the signed-in one's own, or null when the browser already has one: the control read none
+ * (one that was not theirs was dropped when it was read, `readThisBrowser`), so one there now is another tab's, made
+ * meanwhile, and is left as it is for the next read. An endpoint never changes hands (#1196).
  */
-async function freshSubscription(
-  publicKey: string,
-  seen: string | null,
-): Promise<PushSubscription | null> {
+async function freshSubscription(publicKey: string): Promise<PushSubscription | null> {
   const manager = (await registration()).pushManager
-  const existing = await manager.getSubscription()
-  if ((existing?.endpoint ?? null) !== seen) return null
-  await existing?.unsubscribe()
+  if (await manager.getSubscription()) return null
   return manager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: keyBytes(publicKey) as BufferSource,
@@ -104,12 +140,13 @@ export function PushNotifications() {
   const [state, setState] = useState<State>('loading')
   const [key, setKey] = useState<PushKey>()
   const [devices, setDevices] = useState<PushDevices['devices']>([])
-  /** The endpoint of this browser's subscription when the control last read it. */
+  /** The endpoint the control last read as this sign-in's own, or null. */
   const seen = useRef<string | null>(null)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
+    seen.current = null
     try {
       const k = await get<PushKey>('/api/panel/push/key')
       setKey(k)
@@ -149,7 +186,7 @@ export function PushNotifications() {
       if (!key?.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
       // What the browser got while the permission was asked is not this control's to replace: it reads again.
-      const sub = await freshSubscription(key.publicKey, seen.current)
+      const sub = await freshSubscription(key.publicKey)
       if (sub) await post('/api/panel/push/subscribe', sub.toJSON())
     })
 
@@ -242,12 +279,13 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
   const c = t.requests.push
   const [state, setState] = useState<BoardState>('loading')
   const [push, setPush] = useState<BoardPush>()
-  /** The endpoint of this browser's subscription when the control last read it. */
+  /** The endpoint the control last read as this sign-in's own, or null. */
   const seen = useRef<string | null>(null)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
+    seen.current = null
     try {
       const answer = await get<BoardPush>('/api/requests/push')
       setPush(answer)
@@ -284,7 +322,7 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
     run(async () => {
       if (!push?.key.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      const sub = await freshSubscription(push.key.publicKey, seen.current)
+      const sub = await freshSubscription(push.key.publicKey)
       if (sub) await post('/api/requests/push/subscribe', sub.toJSON())
     })
 

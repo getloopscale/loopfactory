@@ -99,6 +99,26 @@ export async function isSubscribed(
 }
 
 /**
+ * Whether this browser's endpoint is `owner`'s device, asked by the browser signed in as `owner`. One another sign-in
+ * holds is removed (#1196): the browser that presents it is no longer signed in as its holder, so nothing more of that
+ * holder's is sent there, whether or not the browser manages to drop it. The row is held while it is read and removed,
+ * so a delivery under way ends first, and the pass sends nothing more to it.
+ */
+export async function verifyDevice(
+  db: Database,
+  endpoint: string,
+  owner: DeviceOwner,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const row = await lockEndpoint(tx, endpoint)
+    if (!row) return false
+    if (row.personId === owner) return true
+    await removeSubscriptionById(tx, row.id)
+    return false
+  })
+}
+
+/**
  * Removes `owner`'s device by its endpoint or its id, and says whether it did: another's device is left as it is, so
  * a browser whose subscription is now someone else's must keep it.
  */

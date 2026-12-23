@@ -18,7 +18,7 @@ import type {
   SetupReport,
 } from '../shared/panel'
 
-import { dropForeignSubscription } from './components/PushNotifications'
+import { keepOnlyOwnSubscription } from './components/PushNotifications'
 import { GuidePanel } from './components/guide/GuidePanel'
 import { Rail } from './components/shell/Rail'
 import { setupAttention } from './components/shell/SetupCount'
@@ -268,10 +268,14 @@ function Shell() {
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
   // This browser's push subscription is kept only for whoever is signed in now: one another sign-in made is dropped
-  // on the first page, so a change of who is signed in stops the previous one's notifications at once (#1196).
+  // on the first page, and tried again until it is, so a change of who is signed in stops the previous one's
+  // notifications (#1196).
   useEffect(() => {
-    if (signedIn) void dropForeignSubscription('/api/panel/push/status')
-    else if (person) void dropForeignSubscription('/api/requests/push/status')
+    const path = signedIn ? '/api/panel/push/status' : person ? '/api/requests/push/status' : null
+    if (!path) return
+    const stop = new AbortController()
+    void keepOnlyOwnSubscription(path, stop.signal)
+    return () => stop.abort()
   }, [signedIn, person])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[] }>('/api/panel/inbox', {
     enabled: signedIn,

@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '../lib/copy/en'
 
-import { BoardNotifications, dropForeignSubscription, PushNotifications } from './PushNotifications'
+import {
+  BoardNotifications,
+  keepOnlyOwnSubscription,
+  PushNotifications,
+  RETRY_MS,
+} from './PushNotifications'
 
 const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
 
@@ -318,6 +323,8 @@ describe('BoardNotifications (#1196)', () => {
   }
   /** Runs while the server removes, before it answers: another sign-in may subscribe meanwhile. */
   let duringRemoval: () => void
+  /** Runs while the server is asked about a subscription, before it answers. */
+  let duringStatus: () => void
   let current: typeof subscription | null
   let posted: { path: string; body: unknown }[]
   let theirs: boolean
@@ -336,6 +343,7 @@ describe('BoardNotifications (#1196)', () => {
     otherSignedIn = false
     everyRequest = false
     duringRemoval = () => {}
+    duringStatus = () => {}
     subscribe.mockClear()
     subscription.unsubscribe.mockClear()
     other.unsubscribe.mockClear()
@@ -358,10 +366,13 @@ describe('BoardNotifications (#1196)', () => {
         if (init?.method === 'POST') {
           const body = init.body ? JSON.parse(String(init.body)) : undefined
           posted.push({ path, body })
-          if (path.endsWith('/status'))
+          if (path.endsWith('/status')) {
+            const asked = body?.endpoint
+            duringStatus()
             return answer({
-              subscribed: body?.endpoint === other.endpoint ? otherSignedIn : theirs,
+              subscribed: asked === other.endpoint ? otherSignedIn : theirs,
             })
+          }
           if (path.endsWith('/subscribe')) theirs = true
           if (path.endsWith('/unsubscribe')) {
             const removed = theirs
@@ -512,6 +523,32 @@ describe('BoardNotifications (#1196)', () => {
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
   })
 
+  it('asks again about a subscription another tab made while the server was asked, and never drops it', async () => {
+    current = subscription
+    // Another tab, signed in as someone else, replaced the subscription before the answer about the old one came.
+    duringStatus = () => {
+      if (current === subscription) current = other
+    }
+    render(<BoardNotifications role="requester" />)
+    const on = await screen.findByRole('button', { name: en.requests.push.turnOn })
+    // The new one was asked about in turn, and dropped for not being this sign-in's, on its own answer.
+    expect(posted.filter((p) => p.path.endsWith('/status')).map((p) => p.body)).toEqual([
+      { endpoint: subscription.endpoint },
+      { endpoint: other.endpoint },
+    ])
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    expect(other.unsubscribe).toHaveBeenCalledTimes(1)
+    duringStatus = () => {}
+    // A tab of this sign-in subscribes before Turn on: the click leaves that one as it is.
+    current = other
+    otherSignedIn = true
+    other.unsubscribe.mockClear()
+    fireEvent.click(on)
+    await screen.findByRole('button', { name: en.requests.push.turnOff })
+    expect(other.unsubscribe).not.toHaveBeenCalled()
+    expect(subscribe).not.toHaveBeenCalled()
+  })
+
   it('lets a PM choose every request, and back', async () => {
     render(<BoardNotifications role="pm" />)
     const box = (await screen.findByLabelText(en.requests.push.everyRequest)) as HTMLInputElement
@@ -531,16 +568,21 @@ describe('BoardNotifications (#1196)', () => {
   })
 })
 
-describe('dropForeignSubscription (#1196)', () => {
+describe('keepOnlyOwnSubscription (#1196)', () => {
   const sub = (endpoint: string) => ({ endpoint, unsubscribe: vi.fn(async () => true) })
   let current: ReturnType<typeof sub> | null
   let held: string[]
   let asked: { path: string; endpoint: string }[]
+  /** Runs while the server is asked, before it answers: another tab may change the subscription meanwhile. */
+  let duringStatus: () => void
+  const keep = (path: string, signal = new AbortController().signal) =>
+    keepOnlyOwnSubscription(path, signal)
 
   beforeEach(() => {
     current = null
     held = []
     asked = []
+    duringStatus = () => {}
     vi.stubGlobal('Notification', { permission: 'granted' })
     vi.stubGlobal('PushManager', class {})
     Object.defineProperty(navigator, 'serviceWorker', {
@@ -552,18 +594,20 @@ describe('dropForeignSubscription (#1196)', () => {
       vi.fn(async (path: string, init?: RequestInit) => {
         const { endpoint } = JSON.parse(String(init?.body)) as { endpoint: string }
         asked.push({ path, endpoint })
+        duringStatus()
         return answer({ subscribed: held.includes(endpoint) })
       }),
     )
   })
   afterEach(() => {
+    vi.useRealTimers()
     Reflect.deleteProperty(navigator, 'serviceWorker')
   })
 
   it("drops the owner's subscription once a person signed in on the browser", async () => {
     const owners = sub('https://push.example/owner')
     current = owners
-    await dropForeignSubscription('/api/requests/push/status')
+    await keep('/api/requests/push/status')
     expect(asked).toEqual([{ path: '/api/requests/push/status', endpoint: owners.endpoint }])
     expect(owners.unsubscribe).toHaveBeenCalledTimes(1)
   })
@@ -572,7 +616,7 @@ describe('dropForeignSubscription (#1196)', () => {
     const alices = sub('https://push.example/alice')
     current = alices
     held = ['https://push.example/bob']
-    await dropForeignSubscription('/api/requests/push/status')
+    await keep('/api/requests/push/status')
     expect(alices.unsubscribe).toHaveBeenCalledTimes(1)
   })
 
@@ -580,22 +624,67 @@ describe('dropForeignSubscription (#1196)', () => {
     const own = sub('https://push.example/own')
     current = own
     held = [own.endpoint]
-    await dropForeignSubscription('/api/panel/push/status')
+    await keep('/api/panel/push/status')
     expect(own.unsubscribe).not.toHaveBeenCalled()
     current = null
     asked = []
-    await dropForeignSubscription('/api/panel/push/status')
+    await keep('/api/panel/push/status')
     expect(asked).toEqual([])
   })
 
-  it('drops nothing when the server cannot be asked', async () => {
-    const own = sub('https://push.example/own')
-    current = own
+  it('drops a subscription the server could not verify', async () => {
+    const before = sub('https://push.example/before')
+    current = before
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response('{}', { status: 500 })),
     )
-    await dropForeignSubscription('/api/panel/push/status')
-    expect(own.unsubscribe).not.toHaveBeenCalled()
+    await keep('/api/requests/push/status')
+    expect(before.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it("tries again until the browser drops a subscription that is not this sign-in's", async () => {
+    vi.useFakeTimers()
+    const before = sub('https://push.example/before')
+    before.unsubscribe.mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce(false)
+    current = before
+    const done = keep('/api/requests/push/status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(before.unsubscribe).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(RETRY_MS)
+    expect(before.unsubscribe).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(RETRY_MS)
+    await done
+    expect(before.unsubscribe).toHaveBeenCalledTimes(3)
+    expect(asked).toHaveLength(3)
+  })
+
+  it('stops trying once the page is left', async () => {
+    vi.useFakeTimers()
+    const before = sub('https://push.example/before')
+    before.unsubscribe.mockResolvedValue(false)
+    current = before
+    const stop = new AbortController()
+    const done = keep('/api/requests/push/status', stop.signal)
+    await vi.advanceTimersByTimeAsync(0)
+    stop.abort()
+    await done
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 3)
+    expect(before.unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks about a subscription another tab made while the server was asked, and never drops it on the old answer', async () => {
+    const before = sub('https://push.example/before')
+    const mine = sub('https://push.example/mine')
+    current = before
+    held = [mine.endpoint]
+    // Another tab of this sign-in replaced the subscription before the answer about the old one came.
+    duringStatus = () => {
+      if (current === before) current = mine
+    }
+    await keep('/api/requests/push/status')
+    expect(asked.map((a) => a.endpoint)).toEqual([before.endpoint, mine.endpoint])
+    expect(before.unsubscribe).not.toHaveBeenCalled()
+    expect(mine.unsubscribe).not.toHaveBeenCalled()
   })
 })
