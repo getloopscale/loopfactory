@@ -300,6 +300,22 @@ export async function businessBoard(
   )
 
   const reviewed = await reviewsOf(db, ids)
+  // Ask for changes files a GitHub issue in a repository the factory still takes issues from (`askForChanges`), so
+  // only a live card of such a task offers it.
+  const live = shaped.filter((s) => s.column === 'live').map((s) => s.card.id)
+  const askable = new Set(
+    live.length
+      ? (
+          await db
+            .select({ id: task.id })
+            .from(task)
+            .innerJoin(repository, sql`lower(${repository.fullName}) = lower(${task.repository})`)
+            .where(
+              and(inArray(task.id, live), eq(task.source, 'github'), eq(repository.enabled, true)),
+            )
+        ).map((r) => r.id)
+      : [],
+  )
 
   const cards: BusinessCard[] = shaped.map(({ card, list, shipment, q, answered, column }) => {
     const request = byIssue.get(keyOf(card.repository, card.issueNumber))
@@ -336,6 +352,7 @@ export async function businessBoard(
       review: column === 'live' ? reviewState(since, reviewed.first.get(card.id), now) : null,
       acceptance: reviewed.accepted.get(card.id) ?? null,
       followUps: reviewed.followUps.get(card.id) ?? [],
+      mayAskForChanges: askable.has(card.id),
       priority: currentPriority(card, observed),
       mine: me !== null && request?.personId === me,
     }
@@ -373,6 +390,7 @@ export async function businessBoard(
       review: null,
       acceptance: null,
       followUps: [],
+      mayAskForChanges: false,
       priority: null,
       mine: me !== null && mine,
     })
@@ -545,24 +563,37 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
   const ours = (await deps.listIssuesSince(r.repository, from, token)).filter(
     (issue) => byFactory(issue.authorId, deps.botUserId) && issue.createdAt >= from,
   )
-  const marked = ours.find((issue) => issue.body.includes(requestMarker(r.submissionId)))
-  if (marked) {
-    const url = issueUrl(r.repository, marked.number)
-    await deps.db
+  const known = await recordedIssues(deps.db, r.repository)
+  // Only the factory's own mark counts: the last line of a body the App wrote. A person's text sits above it (a
+  // request's description, a follow-up's note), so a mark quoted there, or another submission's, is never taken.
+  const marked = ours.filter((issue) => markedFor(issue.body, r.submissionId))
+  if (marked.length > 1)
+    return {
+      unsure: `GitHub has ${marked.map((i) => `#${i.number}`).join(' and ')} with the mark of this request: ask the owner`,
+    }
+  if (marked.length === 1) {
+    const [issue] = marked
+    // Another request already records it: taking it here would join two requests to one issue.
+    const holder = known.get(issue.number)
+    if (holder !== undefined && holder !== r.id)
+      return {
+        unsure: `GitHub's #${issue.number} has the mark of this request but another request records it: ask the owner`,
+      }
+    const url = issueUrl(r.repository, issue.number)
+    const [recorded] = await deps.db
       .update(businessRequest)
-      .set({ issueNumber: marked.number, url, openedAt: nowOf(deps) })
+      .set({ issueNumber: issue.number, url, openedAt: nowOf(deps) })
       .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
-    return { found: { repository: r.repository, number: marked.number, url } }
+      .returning()
+    if (recorded) return { found: { repository: r.repository, number: issue.number, url } }
+    // Another call recorded an issue for it meanwhile: that one is the answer only when it is this one.
+    const [again] = await deps.db.select().from(businessRequest).where(eq(businessRequest.id, r.id))
+    if (again?.issueNumber === issue.number) return { found: createdOf(again) }
+    return {
+      unsure: `GitHub's #${issue.number} has the mark of this request but it records another issue: ask the owner`,
+    }
   }
   const until = r.claimedAt.getTime() + CLAIM_WAIT_MS + CLOCK_SKEW_MS
-  const known = new Set(
-    (
-      await deps.db
-        .select({ n: businessRequest.issueNumber })
-        .from(businessRequest)
-        .where(sql`lower(${businessRequest.repository}) = lower(${r.repository})`)
-    ).map((row) => row.n),
-  )
   // Its title and body may both have been edited since: any issue the App opened while the claim was out that no
   // request records may be this one.
   const maybe = ours.find((issue) => issue.createdAt.getTime() <= until && !known.has(issue.number))
@@ -571,6 +602,21 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
       unsure: `GitHub has #${maybe.number}, which may be this request without its mark: ask the owner`,
     }
   return { none: true }
+}
+
+/** The issue numbers the requests of a repository record, each with the request that records it. */
+async function recordedIssues(db: Database, repo: string) {
+  const rows = await db
+    .select({ id: businessRequest.id, n: businessRequest.issueNumber })
+    .from(businessRequest)
+    .where(sql`lower(${businessRequest.repository}) = lower(${repo})`)
+  return new Map(rows.filter((row) => row.n !== null).map((row) => [row.n!, row.id]))
+}
+
+/** Whether a body ends with a submission's mark on a line of its own, as the factory writes it (`requestMarker`). */
+export function markedFor(body: string, submissionId: string): boolean {
+  const last = body.trimEnd().split(/\r?\n/).at(-1)
+  return last?.trim() === requestMarker(submissionId)
 }
 
 /** The claim of a submission, when the subject made it. */
@@ -670,7 +716,10 @@ const CLAIM_POLL_MS = 250
 type OpenOptions = {
   /** Refuses a claim of the same submission that may not be taken again (another person's, or one that asks something else). */
   retry: (existing: RequestRow) => void
-  /** Written in the same transaction as a new claim, and deleted with it when the claim is given back. */
+  /**
+   * Written in the same transaction as a claim, new or taken again, and deleted with it when the claim is given back. A
+   * claim taken again asks GitHub with this call's words, so it writes over what the earlier claim wrote.
+   */
   onClaim?: (tx: Database, claimId: number) => Promise<void>
   /** How long a caller that finds the claim being opened by another waits for its issue before it is refused. */
   waitMs?: number
@@ -740,17 +789,25 @@ async function openRequest(
       throw new ActionRefused(
         'this request is already being opened: it shows on the board once GitHub opened it',
       )
-    ;[claim] = await deps.db
-      .update(businessRequest)
-      .set({ claimedAt: at })
-      .where(
-        and(
-          eq(businessRequest.id, existing.id),
-          isNull(businessRequest.issueNumber),
-          eq(businessRequest.claimedAt, existing.claimedAt),
-        ),
-      )
-      .returning()
+    const stale = existing
+    const reclaim = async (db: Database) => {
+      const [taken] = await db
+        .update(businessRequest)
+        .set({ claimedAt: at })
+        .where(
+          and(
+            eq(businessRequest.id, stale.id),
+            isNull(businessRequest.issueNumber),
+            eq(businessRequest.claimedAt, stale.claimedAt),
+          ),
+        )
+        .returning()
+      if (taken && options.onClaim) await options.onClaim(db, taken.id)
+      return taken
+    }
+    claim = options.onClaim
+      ? await deps.db.transaction((tx) => reclaim(tx as unknown as Database))
+      : await reclaim(deps.db)
     if (!claim && (!options.waitMs || Date.now() >= deadline))
       throw new ActionRefused('this request is already being opened')
   }
@@ -1186,15 +1243,14 @@ export async function askForChanges(
           throw new ActionRefused('this follow-up is not of this request')
       },
       // The action is recorded with its claim: who asked, when and on which versions, once, whatever GitHub answers.
+      // A claim taken again sends this ask's note and versions, so its review becomes this ask's, in the same
+      // transaction: the review recorded is always that of the words GitHub was last asked to open.
       onClaim: async (tx, claimId) => {
-        await tx.insert(requestReview).values({
-          taskId,
-          outcome: 'changes_requested',
-          actor: actorOf(subject),
-          versions,
-          followUpRequestId: claimId,
-          at: nowOf(deps),
-        })
+        const review = { actor: actorOf(subject), versions, at: nowOf(deps) }
+        await tx
+          .insert(requestReview)
+          .values({ taskId, outcome: 'changes_requested', followUpRequestId: claimId, ...review })
+          .onConflictDoUpdate({ target: requestReview.followUpRequestId, set: review })
       },
       // A second ask while the first is opening the follow-up answers with it.
       waitMs: FOLLOW_UP_WAIT_MS,

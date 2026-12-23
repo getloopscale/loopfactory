@@ -261,6 +261,8 @@ export type BusinessCard = {
    * one still open.
    */
   followUps: { issueNumber: number | null; url: string }[]
+  /** Whether "Ask for changes" can file its follow-up: a live GitHub issue in a repository that is still enabled. */
+  mayAskForChanges: boolean
   priority: number | null
   /** Whether the person asking created it. */
   mine: boolean

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import { FOLLOW_UP_SUBMISSION } from '../../shared/business-board'
 
-import { followUpSubmission, personOf, requestProblem } from './business-board'
+import {
+  followUpSubmission,
+  markedFor,
+  personOf,
+  requestMarker,
+  requestProblem,
+} from './business-board'
 
 const base = {
   submissionId: '00000000-0000-4000-8000-000000000001',
@@ -50,5 +56,19 @@ describe('what tells a refusal of GitHub from an unknown outcome', () => {
     expect(refusedByGithub(new Error('GitHub answered 502 creating an issue'))).toBe(false)
     expect(refusedByGithub(new Error('fetch failed'))).toBe(false)
     expect(refusedByGithub('GitHub answered 404')).toBe(false)
+  })
+})
+
+describe('the mark of a submission (#1194)', () => {
+  const id = followUpSubmission(12, 1)
+  it('is the last line of the body, as the factory writes it', () => {
+    expect(markedFor(`note\n\n---\n_From the board._\n${requestMarker(id)}`, id)).toBe(true)
+    expect(markedFor(`note\r\n${requestMarker(id)}\r\n\n`, id)).toBe(true)
+  })
+
+  it('is never a mark quoted above it, nor the mark of another submission', () => {
+    expect(markedFor(`${requestMarker(id)}\nmore text\n${requestMarker('x')}`, id)).toBe(false)
+    expect(markedFor(requestMarker(followUpSubmission(12, 10)), id)).toBe(false)
+    expect(markedFor(`${requestMarker(id)} and more`, id)).toBe(false)
   })
 })

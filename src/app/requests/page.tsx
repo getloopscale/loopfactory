@@ -331,6 +331,8 @@ export function Review({
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const mayAct = role !== 'requester' || card.mine
+  // The server files a follow-up only for a GitHub issue of an enabled repository: no note is written for nothing.
+  const mayAsk = mayAct && card.mayAskForChanges
   const fail = (e: unknown) => setMessage(e instanceof Error ? e.message : String(e))
   return (
     <div className="space-y-1.5">
@@ -364,7 +366,7 @@ export function Review({
           </p>
         ),
       )}
-      {mayAct ? (
+      {mayAct && (!card.acceptance || mayAsk) ? (
         <div className="flex flex-wrap items-center gap-2">
           {card.acceptance ? null : (
             <Button
@@ -381,17 +383,19 @@ export function Review({
               {t.requests.accept}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => setWriting((open) => !open)}
-          >
-            {writing ? t.requests.cancelChanges : t.requests.askForChanges}
-          </Button>
+          {mayAsk ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => setWriting((open) => !open)}
+            >
+              {writing ? t.requests.cancelChanges : t.requests.askForChanges}
+            </Button>
+          ) : null}
         </div>
       ) : null}
-      {mayAct && writing ? (
+      {mayAsk && writing ? (
         <div className="space-y-2 rounded-lg bg-muted/40 p-3">
           <label className="block">
             <span className="text-xs text-foreground">{t.requests.changesLabel}</span>

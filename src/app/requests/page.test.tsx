@@ -51,6 +51,7 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   review: null,
   acceptance: null,
   followUps: [],
+  mayAskForChanges: false,
   priority: null,
   mine: true,
   ...over,
@@ -426,6 +427,7 @@ describe('the business board', () => {
             column: 'live',
             mine: false,
             review: 'awaiting',
+            mayAskForChanges: true,
             followUps: [
               { issueNumber: 12, url: 'https://github.com/paulo/app/issues/12' },
               { issueNumber: 13, url: 'https://github.com/paulo/app/issues/13' },
@@ -461,6 +463,13 @@ describe('the business board', () => {
       note: 'The PDF has no header',
     })
     expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('offers no ask for changes on a live card whose follow-up the server cannot file', async () => {
+    serve({ cards: [card({ column: 'live', review: 'awaiting', mayAskForChanges: false })] })
+    render(<Page />)
+    expect(await screen.findByRole('button', { name: en.requests.accept })).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.askForChanges })).toBeNull()
   })
 
   it('offers no review of a request that is not the requester’s, and says when nobody reviewed it', async () => {

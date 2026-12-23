@@ -994,7 +994,96 @@ describe('reviewing a live request (#1194)', () => {
     expect(answers.map((a) => a.followUp.number)).toEqual([101, 101])
     expect(answers.map((a) => a.existing).sort()).toEqual([false, true])
     expect(world.issues).toHaveLength(2)
-    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:1' }])
+    // One review, of the ask whose words GitHub opened.
+    const winner = answers[0].existing ? 'person:7' : 'person:1'
+    expect(world.issues[1].body).toContain(winner === 'person:1' ? 'two' : 'three')
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: winner }])
+  })
+
+  it('records the ask that took an expired claim again, with its time, since its note is what GitHub shows', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'drop'
+    await expect(askForChanges(deps, PM, taskId, 'one')).rejects.toThrow('fetch failed')
+    const [first] = await getDb().select().from(requestReview)
+    expect(first).toMatchObject({ actor: 'person:7' })
+    world.create = 'ok'
+    later(world)
+    expect(await askForChanges(deps, ALICE, taskId, 'two')).toMatchObject({
+      existing: false,
+      followUp: { number: 101 },
+    })
+    expect(world.issues[1].body).toContain('two')
+    const reviews = await getDb().select().from(requestReview)
+    expect(reviews).toHaveLength(1)
+    expect(reviews[0]).toMatchObject({
+      id: first.id,
+      actor: 'person:1',
+      versions: ['v1.2.0'],
+      followUpRequestId: first.followUpRequestId,
+    })
+    expect(reviews[0].at).toEqual(world.now)
+  })
+
+  it('never takes as its follow-up an issue that only quotes its mark, which another request records', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    // A request whose description quotes the mark the first follow-up will have.
+    await createRequest(deps, ALICE, {
+      ...request(),
+      description: `Like this:\n${requestMarker(followUpSubmission(taskId, 0))}`,
+    })
+    world.create = 'drop'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    later(world)
+    expect(await askForChanges(deps, ALICE, taskId, 'two')).toMatchObject({
+      existing: false,
+      followUp: { number: 102 },
+    })
+    const recorded = await getDb().select().from(businessRequest)
+    expect(recorded.map((r) => r.issueNumber).sort()).toEqual([100, 101, 102])
+  })
+
+  it('refuses to choose between two issues of the App that both end with its mark', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'drop'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('fetch failed')
+    const mark = requestMarker(followUpSubmission(taskId, 0))
+    for (const number of [150, 151])
+      world.issues.push({
+        repo: 'Paulo/App',
+        number,
+        title: 'Changes',
+        body: `note\n\n---\n${mark}\n`,
+        labels: [],
+        authorId: APP,
+        createdAt: new Date(),
+      })
+    world.create = 'ok'
+    later(world)
+    await expect(askForChanges(deps, ALICE, taskId, 'two')).rejects.toThrow(
+      '#150 and #151 with the mark',
+    )
+    expect(world.issues).toHaveLength(3)
+    const [followUp] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(followUp.issueNumber).toBeNull()
+  })
+
+  it('offers Ask for changes only on a live GitHub issue of an enabled repository', async () => {
+    const { deps } = github()
+    const taskId = await aliceLive(deps)
+    const card = async () => (await cardsOf(OWNER)).find((c) => c.taskId === taskId)
+    expect(await card()).toMatchObject({ column: 'live', mayAskForChanges: true })
+    await getDb().update(task).set({ source: 'linear' }).where(eq(task.id, taskId))
+    expect(await card()).toMatchObject({ mayAskForChanges: false })
+    await getDb().update(task).set({ source: 'github' }).where(eq(task.id, taskId))
+    await getDb().update(repository).set({ enabled: false })
+    expect(await card()).toMatchObject({ mayAskForChanges: false })
   })
 
   it('keeps who asked, when, through a lost answer found again, by a retry or by the board', async () => {
