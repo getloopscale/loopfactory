@@ -438,6 +438,18 @@ describe('checkBeforeDeploy', () => {
     })
   })
 
+  it('forwards missing candidate cost to the deploy check without refusing the work', async () => {
+    const checked = await checkBeforeDeploy({
+      baseline,
+      quickIds: baseline.results.map((r) => r.id),
+      changedPaths: ['src/server/factory/harness.ts'],
+      setup: baseline.setup,
+      runQuick: async () => baseline.results.map((r) => ({ ...r, costEvidence: null })),
+    })
+    expect(checked.ok).toBe(true)
+    expect(checked.costNotes[0]).toMatch(/cost could not be compared.*candidate/)
+  })
+
   it('passes a run that costs three times the baseline and passes the same cases, and says what the cost did', async () => {
     const checked = await checkBeforeDeploy({
       quickIds: ['a', 'b', 'c', 'd'],

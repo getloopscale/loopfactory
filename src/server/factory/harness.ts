@@ -87,6 +87,9 @@ export type HarnessResult = {
   ok: boolean
   summary: string
   costUsd?: number
+  costEstimated?: boolean
+  /** Cached tokens are included in tokensIn. */
+  tokensCached?: number
   /** The model the agent reports it ran. Absent when it says nothing; null when it says several, so none is the pass's. */
   model?: string | null
   /** Tokens the agent says it read and wrote, when it says. */

@@ -1,5 +1,6 @@
 import { assertSafeName, codexAuthPreference, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
+import { codexCost, validCounts } from './codex-cost'
 import { refreshCodexModels } from './codex-models'
 
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
@@ -168,11 +169,11 @@ export function codexHarness(
   }
 
   async function invoke(backend: SandboxBackend, input: HarnessInput, resume: string) {
-    if (!input.live || !watched(backend, input)) {
-      const result = await once(backend, input, input.prompt, resume)
-      return parseCodexResult(result.exitCode, result.stdout, result.stderr)
+    if (input.live && watched(backend, input)) {
+      return priced(await invokeLive(backend, input, input.live, resume), options.model)
     }
-    return invokeLive(backend, input, input.live, resume)
+    const result = await once(backend, input, input.prompt, resume)
+    return priced(parseCodexResult(result.exitCode, result.stdout, result.stderr), options.model)
   }
 
   /**
@@ -185,7 +186,7 @@ export function codexHarness(
     input: HarnessInput,
     live: NonNullable<HarnessInput['live']>,
     resume: string,
-  ): Promise<HarnessResult> {
+  ): Promise<CodexResult> {
     let session = resume
     let waiting: string | undefined
     let over = false
@@ -208,7 +209,7 @@ export function codexHarness(
       },
     })
     let prompt = input.prompt
-    let total: HarnessResult | undefined
+    let total: CodexResult | undefined
     try {
       for (;;) {
         // A stop that came before the process ran: there is nothing to end, and nothing is started.
@@ -219,22 +220,12 @@ export function codexHarness(
         })
         const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr)
         session = parsed.sessionId ?? session
-        if (cancelled) {
-          over = true
-          return merged(total, { ok: false, summary: 'Stopped.' }, session)
-        }
+        total = total ? merged(total, parsed, session) : parsed
+        // Keep any completed usage, but a cancellation must not look like a provider refusal.
+        if (cancelled) return merged(total, { ok: false, summary: 'Stopped.' }, session)
         const message = waiting
         waiting = undefined
-        if (message === undefined) {
-          over = true
-          return total ? merged(total, parsed, session) : parsed
-        }
-        // The stopped process is not a result; what it spent still counts.
-        total = merged(
-          total,
-          { ok: true, summary: '', tokensIn: parsed.tokensIn, tokensOut: parsed.tokensOut },
-          session,
-        )
+        if (message === undefined) return total
         prompt = message
       }
     } finally {
@@ -310,7 +301,8 @@ type CodexEvent = {
   message?: string
   item?: { type?: string; text?: string; message?: string }
   error?: { message?: string }
-  usage?: { input_tokens?: number; output_tokens?: number }
+  model?: string
+  usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number }
 }
 
 /**
@@ -486,10 +478,15 @@ type CodexStream = {
   failure?: string
   tokensIn?: number
   tokensOut?: number
+  tokensCached?: number
+  incomplete?: boolean
+  model?: string | null
 }
 
 /** Folds one event of the stream into what the stream said so far. */
 function foldCodexEvent(seen: CodexStream, event: CodexEvent): void {
+  if (typeof event.model === 'string' && event.model)
+    seen.model = combinedModel(seen.model, event.model)
   if (event.type === 'thread.started' && event.thread_id) seen.sessionId = event.thread_id
   if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
     seen.summary = event.item.text ?? seen.summary
@@ -497,8 +494,15 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent): void {
   if (event.type === 'turn.completed') {
     seen.completed = true
     // A thread has several turns; what it used is what each one reports, added up.
-    seen.tokensIn = sum(seen.tokensIn, event.usage?.input_tokens)
-    seen.tokensOut = sum(seen.tokensOut, event.usage?.output_tokens)
+    const {
+      input_tokens: input,
+      cached_input_tokens: cached = 0,
+      output_tokens: output,
+    } = event.usage ?? {}
+    if (!validCounts(input, cached, output)) seen.incomplete = true
+    seen.tokensCached = sum(seen.tokensCached, event.usage?.cached_input_tokens)
+    seen.tokensIn = sum(seen.tokensIn, input)
+    seen.tokensOut = sum(seen.tokensOut, output)
   }
   if (event.type === 'turn.failed') seen.failure = event.error?.message ?? 'the turn failed'
   // A stream that fell back to another transport is reported as an error event but the turn goes on.
@@ -527,8 +531,24 @@ function readCodexStream(stdout: string): CodexStream {
   return seen
 }
 
-export function parseCodexResult(exitCode: number, stdout: string, stderr: string): HarnessResult {
-  const { sessionId, summary, completed, failure, tokensIn, tokensOut } = readCodexStream(stdout)
+type CodexResult = HarnessResult & { incomplete?: boolean }
+
+function combinedModel(a: HarnessResult['model'], b: HarnessResult['model']) {
+  if (a === undefined) return b
+  return b === undefined || a === b ? a : null
+}
+
+function priced({ incomplete, ...result }: CodexResult, configured?: string): HarnessResult {
+  const model = result.model === undefined ? configured : result.model
+  const { tokensIn, tokensOut, tokensCached = 0 } = result
+  if (incomplete || !model || tokensIn === undefined || tokensOut === undefined) return result
+  const costUsd = codexCost({ model, tokensIn, tokensCached, tokensOut })
+  return costUsd === undefined ? result : { ...result, model, costUsd, costEstimated: true }
+}
+
+export function parseCodexResult(exitCode: number, stdout: string, stderr: string): CodexResult {
+  const { sessionId, summary, completed, failure, tokensIn, tokensOut, ...usage } =
+    readCodexStream(stdout)
   const ok = exitCode === 0 && completed && failure === undefined
   const text =
     failure ?? (ok ? '' : withExitCode(exitCode, (cleaned(stderr) || stdout).trim().slice(-1000)))
@@ -538,6 +558,7 @@ export function parseCodexResult(exitCode: number, stdout: string, stderr: strin
     ok,
     summary: (ok ? summary : `codex failed: ${text || `exit ${exitCode}`}`).slice(0, SUMMARY_MAX),
     ...(sessionId ? { sessionId } : {}),
+    ...usage,
     ...tokenCounts(tokensIn, tokensOut),
     ...refusalFields(refusal, failure ?? text),
   }
@@ -545,13 +566,16 @@ export function parseCodexResult(exitCode: number, stdout: string, stderr: strin
 
 /** The pass so far and the segment that followed: the last one decides, what they used is added up. */
 function merged(
-  before: HarnessResult | undefined,
-  last: HarnessResult,
+  before: CodexResult | undefined,
+  last: CodexResult,
   sessionId: string,
-): HarnessResult {
+): CodexResult {
   const { tokensIn, tokensOut, ...rest } = last
   return {
     ...rest,
+    model: combinedModel(before?.model, last.model),
+    incomplete: before?.incomplete || last.incomplete,
+    tokensCached: sum(before?.tokensCached, last.tokensCached),
     ...(sessionId ? { sessionId } : {}),
     ...tokenCounts(sum(before?.tokensIn, tokensIn), sum(before?.tokensOut, tokensOut)),
   }

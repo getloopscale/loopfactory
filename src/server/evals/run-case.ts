@@ -226,7 +226,11 @@ class CaseRun {
   private earlier: EarlierReview | undefined
   /** What the builder said to the last review's findings, kept across a check rework. */
   private reviewAnswer: string | undefined
-  cost = 0
+  private cost = 0
+  private costEvidence: NonNullable<CaseResult['costEvidence']> | null = {
+    reportedUsd: 0,
+    codex: [],
+  }
   private reviewerCost = 0
   private securityCost = 0
   private lensCost = 0
@@ -290,7 +294,27 @@ class CaseRun {
     ensureLive(this.signal)
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
+    this.bookCost(result)
     return result
+  }
+
+  /** Keep known spend for the budget even if a single missing pass rules out comparison. */
+  private bookCost(result: HarnessResult) {
+    const { costUsd, costEstimated, model, tokensIn, tokensCached = 0, tokensOut } = result
+    this.cost += costUsd ?? 0
+    const evidence = this.costEvidence
+    if (!evidence) return
+    if (costUsd === undefined) this.costEvidence = null
+    else if (!costEstimated) evidence.reportedUsd += costUsd
+    else if (!model || tokensIn === undefined || tokensOut === undefined) this.costEvidence = null
+    else {
+      const usage = evidence.codex.find((u) => u.model === model)
+      if (usage) {
+        usage.tokensIn += tokensIn
+        usage.tokensCached += tokensCached
+        usage.tokensOut += tokensOut
+      } else evidence.codex.push({ model, tokensIn, tokensCached, tokensOut })
+    }
   }
 
   private get backend(): SandboxBackend {
@@ -303,9 +327,8 @@ class CaseRun {
     return fitToSession(this.deps.timeouts ?? DEFAULT_TIMEOUTS, this.deps.sandbox.maxSessionMs)
   }
 
-  /** Books what an agent pass cost and turns one that did not finish into the end of the case. */
+  /** Keep the session for the next turn and stop the case if the pass did not finish. */
   private settle(result: HarnessResult, what: string): HarnessResult {
-    this.cost += result.costUsd ?? 0
     this.sessionId = result.sessionId ?? this.sessionId
     if (!result.ok) {
       // The summary can hold the agent's own last words, so it is the reason only, never the cause (#954).
@@ -413,7 +436,6 @@ class CaseRun {
         role: 'planner',
       }),
     )
-    this.cost += again.costUsd ?? 0
     this.sessionId = again.sessionId ?? this.sessionId
     const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
     if (!plan) throw new Stopped(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 300)}`)
@@ -634,7 +656,6 @@ class CaseRun {
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
     )
-    this.cost += result.costUsd ?? 0
     this.reviewerCost += result.costUsd ?? 0
     // The reviewer reads and does not write; whatever it wrote anyway is thrown away.
     await must(this.backend, `${this.git} reset --hard ${sha}`)
@@ -690,7 +711,6 @@ class CaseRun {
           }),
         }),
       )
-      this.cost += result.costUsd ?? 0
       this.securityCost += result.costUsd ?? 0
       // The security agent reads and does not write; whatever it wrote anyway is thrown away.
       await must(this.backend, `${this.git} reset --hard ${sha}`)
@@ -774,7 +794,6 @@ class CaseRun {
             }),
           }),
         )
-        this.cost += result.costUsd ?? 0
         this.lensCost += result.costUsd ?? 0
         await must(this.backend, `${this.git} reset --hard ${sha}`)
         await must(this.backend, `${this.git} clean -fdx -e node_modules`)
@@ -966,6 +985,7 @@ class CaseRun {
       ...outcome,
       reason: this.disagreement ? `${outcome.reason}. ${this.disagreement}` : outcome.reason,
       costUsd: this.cost,
+      costEvidence: this.costEvidence,
       costByRole: {
         builder: Math.max(0, this.cost - this.reviewerCost - this.securityCost - this.lensCost),
         reviewer: this.reviewerCost,

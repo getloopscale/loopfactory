@@ -1,4 +1,5 @@
 import { retryableFailure } from '../../shared/panel'
+import { codexCost, type CodexUsage } from '../factory/codex-cost'
 import type { PlantedWeakness } from './cases'
 
 /** What one case of the suite came to. */
@@ -7,8 +8,10 @@ export type CaseResult = {
   passed: boolean
   /** Why it passed or failed, in a line. */
   reason: string
-  /** What the agents said they cost; the sandbox is not included. */
+  /** Known spend, including estimates, for the suite budget. */
   costUsd: number
+  /** Reprice both runs at today's rates. Null means a pass lacked cost, absent means a legacy result. */
+  costEvidence?: { reportedUsd: number; codex: CodexUsage[] } | null
   /** The same cost by role (builder includes the planner and the merger), so a comparison shows where it goes. */
   costByRole?: { builder: number; reviewer: number; security: number; lens?: number }
   durationMs: number
@@ -197,29 +200,71 @@ export function regressionPValue(regressions: number, improvements: number): num
   return tail / 2 ** n
 }
 
-/** What to tell a person about the cost of the cases that ran to a verdict in both runs. */
-function costNotes(
-  costed: CaseResult[],
+/** Older mixed runs counted only the other agents, even when the total was positive. */
+function comparableCost(result: CaseResult, setup?: AgentSetup): number | undefined {
+  const evidence = result.costEvidence
+  if (evidence === null) return undefined
+  if (evidence === undefined) {
+    const repo = result.id.split('#')[0]
+    const usedCodex = Object.entries(setup ?? {}).some(
+      ([key, value]) => value === 'codex' && (!key.includes(' ') || key.startsWith(`${repo} `)),
+    )
+    return !usedCodex && Number.isFinite(result.costUsd) && result.costUsd > 0
+      ? result.costUsd
+      : undefined
+  }
+  let total = evidence.reportedUsd
+  for (const usage of evidence.codex) {
+    const estimate = codexCost(usage)
+    if (estimate === undefined) return undefined
+    total += estimate
+  }
+  return total
+}
+
+function compareCosts(
+  measured: CaseResult[],
   earlier: Map<string, CaseResult>,
-  measured: number,
+  setup: AgentSetup,
   means: { now: Summary; before: Summary },
   costRise: number,
 ): string[] {
-  if (measured === 0) return []
-  if (costed.length === 0) return ['no case ran to a verdict in both runs, so the cost was not compared']
-  if (costed.length < MIN_COST_CASES) {
-    return [
-      `only ${costed.length} cases ran to a verdict in both runs, and the cost is compared over ${MIN_COST_CASES} or more`,
-    ]
+  const notes: string[] = []
+  const pairs: { now: number; before: number }[] = []
+  for (const candidate of measured) {
+    const baseline = earlier.get(candidate.id)!
+    if (!reachedVerdict(candidate) || !reachedVerdict(baseline)) continue
+    const now = comparableCost(candidate)
+    const before = comparableCost(baseline, setup)
+    if (now === undefined || before === undefined || before === 0) {
+      const missing = [
+        now === undefined && 'candidate',
+        (before === undefined || before === 0) && 'baseline',
+      ].filter(Boolean)
+      notes.push(
+        `${candidate.id}: cost could not be compared because the ${missing.join(' and ')} lacked a usable cost`,
+      )
+    } else pairs.push({ now, before })
   }
-  const priced = costed.filter((r) => earlier.get(r.id)!.costUsd > 0)
-  if (priced.length === 0) return []
-  // The median of the paired excess over the line: one case's variance cannot carry it (#465).
-  const excess = median(priced.map((r) => r.costUsd - earlier.get(r.id)!.costUsd * (1 + costRise)))
-  if (excess <= EPSILON) return []
-  return [
-    `the median case cost rose past ${1 + costRise}x its baseline (mean per case from ${usd(means.before.meanCostUsd)} to ${usd(means.now.meanCostUsd)}, ${priced.length} cases that ran to a verdict in both runs)`,
-  ]
+  means.now.meanCostUsd = mean(pairs.map((p) => p.now))
+  means.before.meanCostUsd = mean(pairs.map((p) => p.before))
+  if (pairs.length === 0) {
+    if (measured.length && !notes.length)
+      notes.push('no case ran to a verdict in both runs, so the cost was not compared')
+  } else if (pairs.length < MIN_COST_CASES) {
+    const why = notes.length ? 'had comparable costs' : 'ran to a verdict in both runs'
+    notes.push(
+      `only ${pairs.length} cases ${why}, and the cost is compared over ${MIN_COST_CASES} or more`,
+    )
+  } else {
+    // The median of the paired excess over the line: one case's variance cannot carry it (#465).
+    const excess = median(pairs.map((p) => p.now - p.before * (1 + costRise)))
+    if (excess > EPSILON)
+      notes.push(
+        `the median case cost rose past ${1 + costRise}x its baseline (mean per case from ${usd(means.before.meanCostUsd)} to ${usd(means.now.meanCostUsd)}, ${pairs.length} cases that ran to a verdict in both runs)`,
+      )
+  }
+  return notes
 }
 
 /** Compares the cases a run shares with the baseline; cases only one of them has are left out. */
@@ -239,10 +284,13 @@ export function compareWithBaseline(
   const regressions = measured.filter((r) => !r.passed && earlier.get(r.id)!.passed).map((r) => r.id)
   const improvements = measured.filter((r) => r.passed && !earlier.get(r.id)!.passed).map((r) => r.id)
   const pValue = regressionPValue(regressions.length, improvements.length)
-  // Cost is compared over the cases that ran to a verdict in both runs: a case that failed early costs nothing.
-  const costed = measured.filter((r) => reachedVerdict(r) && reachedVerdict(earlier.get(r.id)!))
-  now.meanCostUsd = mean(costed.map((r) => r.costUsd))
-  before.meanCostUsd = mean(costed.map((r) => earlier.get(r.id)!.costUsd))
+  const costNotes = compareCosts(
+    measured,
+    earlier,
+    baseline.setup,
+    { now, before },
+    thresholds.costRise,
+  )
   const counts = { regressions, improvements, unmeasured, pValue, now, before }
   if (shared.length === 0) {
     return { ok: false, reasons: ['no case of this run is in the baseline'], costNotes: [], ...counts }
@@ -264,7 +312,7 @@ export function compareWithBaseline(
   return {
     ok: reasons.length === 0,
     reasons,
-    costNotes: costNotes(costed, earlier, measured.length, { now, before }, thresholds.costRise),
+    costNotes,
     ...counts,
   }
 }

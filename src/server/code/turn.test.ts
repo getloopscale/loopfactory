@@ -552,6 +552,19 @@ describe('runTurn', () => {
     expect(t.run).toHaveBeenCalledTimes(2)
   })
 
+  it('records estimated cost on the code pass', async () => {
+    const t = setup('code', () => ({
+      ok: true,
+      summary: 'done',
+      costUsd: 0.2,
+      costEstimated: true,
+    }))
+    await runTurn(t.deps, 's1')
+    expect(t.record).toHaveBeenCalledWith(
+      expect.objectContaining({ costUsd: 0.2, costEstimated: true }),
+    )
+  })
+
   it('names the agent session in the cost event, and whether the pass resumed it', async () => {
     const t = setup()
     await runTurn(t.deps, 's1')

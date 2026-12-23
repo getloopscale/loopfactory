@@ -172,6 +172,57 @@ describe('compareWithBaseline', () => {
     expect(compareWithBaseline(pricier, before)).toMatchObject({ ok: true, costNotes: [] })
   })
 
+  it('reports the missing candidate cost even for a single case', () => {
+    const compared = compareWithBaseline([result('a', true, 0)], baseline([result('a', true)]))
+    expect(compared.costNotes).toEqual([
+      expect.stringMatching(/a: cost could not be compared.*candidate/),
+    ])
+    expect(compared.ok).toBe(true)
+  })
+
+  it('reports incomplete costs on either side and compares only complete pairs', () => {
+    const complete = ['c', 'd', 'e'].map((id) => result(id, true, 1))
+    const base = baseline([result('a', true, 100), result('b', true, 0), ...complete])
+    const run = [
+      { ...result('a', true, 10), costEvidence: null },
+      result('b', true, 100),
+      ...complete,
+    ]
+    const compared = compareWithBaseline(run, base)
+    expect(compared.costNotes).toEqual([
+      expect.stringMatching(/a: .*candidate/),
+      expect.stringMatching(/b: .*baseline/),
+    ])
+    expect(compared.now.meanCostUsd).toBe(1)
+    expect(compared.before.meanCostUsd).toBe(1)
+  })
+
+  it('reprices both sides with the same table while preserving reported costs', () => {
+    const cases = (tokensIn: number, oldPrice: number) =>
+      ['a', 'b', 'c'].map((id) => ({
+        ...result(id, true, oldPrice),
+        costEvidence: {
+          reportedUsd: 0.5,
+          codex: [{ model: 'gpt-6.2-sol', tokensIn, tokensCached: 100000, tokensOut: 1000 }],
+        },
+      }))
+    const compared = compareWithBaseline(cases(1000000, 0.01), baseline(cases(200000, 99)))
+    expect(compared.before.meanCostUsd).toBeCloseTo(0.72)
+    expect(compared.now.meanCostUsd).toBeCloseTo(2.32)
+    expect(compared.costNotes).toEqual([expect.stringContaining('rose past 2x')])
+  })
+
+  it('flags positive legacy totals when that repository used an unpriced Codex planner', () => {
+    const cases = [result('o/r#1', true), result('o/other#2', true)]
+    const base = {
+      ...baseline(cases),
+      setup: { 'o/r planner': 'codex', 'o/other planner': 'claude-code' },
+    }
+    const compared = compareWithBaseline(cases, base)
+    expect(compared.costNotes[0]).toMatch(/o\/r#1: .*baseline/)
+    expect(compared.before.meanCostUsd).toBe(0.5)
+  })
+
   it('does not judge cost against a baseline that cost nothing', () => {
     const ids = ['a', 'b', 'c']
     const free = baseline(ids.map((id) => result(id, true, 0)))

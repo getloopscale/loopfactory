@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { askPrompt, askTurn, CHANGED_IN_ASK } from './conversation'
+import { conversationRun, askPrompt, askTurn, CHANGED_IN_ASK } from './conversation'
 import { FakeSandbox } from './fake-sandbox'
 import { claudeCodeHarness } from './harness-claude'
+import { codexHarness } from './harness-codex'
 
 const SESSION = '7db0be59-83ce-4961-a568-391f7b5c0327'
 
@@ -23,6 +24,15 @@ function sandboxWhere(dirtyAfterResume: boolean) {
 }
 
 const turn = { repoDir: '/w/work', sessionId: SESSION, prompt: 'what did you do?', timeoutMs: 5 }
+
+it('preserves estimated cost on a conversation pass', () => {
+  const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+  const result = { ok: true, summary: 'done', costUsd: 0.2, costEstimated: true }
+  expect(conversationRun(1, harness, result, 10, true)).toMatchObject({
+    costUsd: 0.2,
+    costEstimated: true,
+  })
+})
 
 describe('an ask turn', () => {
   it('answers read-only and leaves the repository as it found it', async () => {

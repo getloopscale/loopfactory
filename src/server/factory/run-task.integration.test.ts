@@ -70,6 +70,7 @@ import { issueTextHash } from './issue-trust'
 import { eventsOf } from './transcript-store'
 import { parseRecipe } from './recipe'
 import type { CodingHarness } from './harness'
+import { codexHarness } from './harness-codex'
 import type { Finding } from './review'
 import {
   mergeEgress,
@@ -2338,6 +2339,39 @@ describe('runTask review loop', () => {
 
     const rows = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
     expect(rows.find((r) => r.role === 'reviewer')).toMatchObject({ model: null, effort: 'high' })
+  })
+
+  it.each([
+    ['estimated cost', 'gpt-6.2-sol', 0.65],
+    ['unknown cost', 'unpriced-test-model', null],
+  ] as const)('records %s for Codex alongside reported cost', async (_label, model, cost) => {
+    const id = await seedTask()
+    const codex = codexHarness({ kind: 'api-key', secret: 'fake' }, {}, { model })
+    const harness = { ...okHarness, name: codex.name, model, run: codex.run }
+    const reply = changed()
+    const sandbox = new FakeSandbox((command) =>
+      command.includes('codex exec')
+        ? {
+            stdout: JSON.stringify({
+              type: 'turn.completed',
+              usage: { input_tokens: 550000, cached_input_tokens: 500000, output_tokens: 50000 },
+            }),
+          }
+        : reply(command),
+    )
+    await runTask(deps(sandbox, { harness }), id)
+    const rows = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
+    expect(rows.find((r) => r.role === 'builder')).toMatchObject({
+      model,
+      costUsd: cost === null ? null : expect.closeTo(cost, 5),
+      costEstimated: cost !== null,
+    })
+    expect(rows.find((r) => r.role === 'reviewer')).toMatchObject({
+      costUsd: expect.closeTo(0.01, 5),
+      costEstimated: false,
+    })
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row?.costUsd).toBeCloseTo((cost ?? 0) + 0.01, 5)
   })
 
   it('records the model, the effort and the tokens of the reviewer pass on its agent_run row', async () => {

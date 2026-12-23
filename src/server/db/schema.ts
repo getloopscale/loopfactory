@@ -578,7 +578,7 @@ export const watch = pgTable('watch', {
 /**
  * One execution of an agent: a build pass, a rework, a pass that continued after an answer, or a
  * review. It is what a task's cost is made of, so a cost can be said per execution, per agent and per
- * role. `costUsd` is empty for an agent that does not report one.
+ * role. `costUsd` is empty when neither a reported cost nor an estimate is available.
  */
 export const agentRun = pgTable(
   'agent_run',
@@ -603,6 +603,7 @@ export const agentRun = pgTable(
     tokensOut: integer('tokens_out'),
     attempt: integer('attempt').notNull(),
     costUsd: real('cost_usd'),
+    costEstimated: boolean('cost_estimated').notNull().default(false),
     durationMs: integer('duration_ms').notNull(),
     ok: boolean('ok').notNull(),
     /** The agent stopped because its account's quota ran out. */

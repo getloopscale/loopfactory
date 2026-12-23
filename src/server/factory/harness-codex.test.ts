@@ -18,7 +18,7 @@ import { retryableFailure } from '../../shared/panel'
 import { codexAccount, saveCodexLogin } from './codex-auth'
 import { engineModels } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
-import { providerRefusal } from './harness'
+import { type ActivePass, providerRefusal } from './harness'
 import {
   CODEX_VERSION,
   codexCredentialFromEnv,
@@ -511,6 +511,94 @@ describe('codexHarness in a directory with a space', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Codex pass cost', () => {
+  const harness = (model: string) => codexHarness({ kind: 'api-key', secret: 'k' }, {}, { model })
+  const input = { prompt: 'P', cwd: '/work', timeoutMs: 5 }
+  const turn = line({
+    type: 'turn.completed',
+    usage: { input_tokens: 100000, cached_input_tokens: 80000, output_tokens: 1000 },
+  })
+  const run = async (model: string, stdout: string) => {
+    const sandbox = new FakeSandbox(() => ({ stdout }))
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    return harness(model).run(backend, input)
+  }
+
+  it('prices every completed turn and prefers a reported model', async () => {
+    const result = await run(
+      'gpt-6-luna',
+      [line({ type: 'thread.started', model: 'gpt-6.2-sol' }), turn, turn].join('\n'),
+    )
+    expect(result).toMatchObject({
+      costEstimated: true,
+      model: 'gpt-6.2-sol',
+      tokensIn: 200000,
+      tokensCached: 160000,
+      tokensOut: 2000,
+    })
+    expect(result.costUsd).toBeCloseTo(0.116, 8)
+  })
+
+  it('uses the configured rate for older usage without a cache breakdown', async () => {
+    const result = await run(
+      'gpt-6.1-sol',
+      line({ type: 'turn.completed', usage: { input_tokens: 100000, output_tokens: 1000 } }),
+    )
+    expect(result.costUsd).toBeCloseTo(0.21, 8)
+  })
+
+  it('leaves a pass without complete usage unpriced', async () => {
+    const result = await run('gpt-6.2-sol', [turn, line({ type: 'turn.completed' })].join('\n'))
+    expect(result.costUsd).toBeUndefined()
+    expect(result.costEstimated).toBeUndefined()
+  })
+
+  it('warns just once for each unpriced model', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      for (const model of ['unlisted-x', 'unlisted-x', 'unlisted-y']) {
+        const result = await run(model, turn)
+        expect(result.costUsd).toBeUndefined()
+        expect(result.costEstimated).toBeUndefined()
+      }
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unlisted-x'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unlisted-y'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('keeps cached usage across a live interruption and resume', async () => {
+    let pass: ActivePass | undefined
+    let first = true
+    const sandbox = new FakeSandbox(
+      (command) => {
+        if (command.includes('pkill')) return {}
+        if (first) {
+          first = false
+          void pass?.send('continue')
+          return { stdout: turn, exitCode: 143 }
+        }
+        return { stdout: turn }
+      },
+      { streaming: true },
+    )
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    const result = await harness('gpt-6.2-sol').resume!(
+      backend,
+      '11111111-1111-4111-8111-111111111111',
+      {
+        ...input,
+        onEvent: () => {},
+        live: { attach: (p) => (pass = p) },
+      },
+    )
+    expect(result).toMatchObject({ ok: true, costEstimated: true, tokensCached: 160000 })
+    expect(result.costUsd).toBeCloseTo(0.116, 8)
   })
 })
 

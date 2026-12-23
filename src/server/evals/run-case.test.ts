@@ -333,6 +333,36 @@ describe('runCase', () => {
     expect(builder.prompts[0]).toContain('`src/cli.ts`')
   })
 
+  it('keeps reported costs and combined Codex usage across planning and building', async () => {
+    const estimated = {
+      model: 'gpt-6.2-sol',
+      tokensIn: 100000,
+      tokensCached: 80000,
+      tokensOut: 1000,
+      costUsd: 0.058,
+      costEstimated: true,
+    }
+    const builder = agent(
+      'codex',
+      planned(built()).map((pass) => ({ ...pass, ...estimated })),
+    )
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
+    const result = await runCase(deps(sandbox(), builder, reviewer), evalCase)
+    expect(result.costUsd).toBeCloseTo(0.216)
+    expect(result.costEvidence).toEqual({
+      reportedUsd: 0.1,
+      codex: [{ model: 'gpt-6.2-sol', tokensIn: 200000, tokensCached: 160000, tokensOut: 2000 }],
+    })
+  })
+
+  it('keeps known spend for the budget but marks a missing planner cost as incomplete', async () => {
+    const builder = agent('builder', planned(built('done', 0.3)))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
+    const result = await runCase(deps(sandbox(), builder, reviewer), evalCase)
+    expect(result.costUsd).toBeCloseTo(0.4)
+    expect(result.costEvidence).toBeNull()
+  })
+
   it('passes a case whose checks pass and whose review approves, with its cost and rounds', async () => {
     const provider = sandbox()
     const builder = agent('builder', planned(built('done', 0.3)))
