@@ -755,12 +755,14 @@ describe('reviewing plans on Requests', () => {
   })
   it('says how far it got when GitHub refuses part of the way', async () => {
     open({
+      live: 1,
       steps: [
         { ...step, issueNumber: 55, url: 'https://github.com/paulo/app/issues/55', started: true },
         { ...step, id: 2, title: 'Other' },
       ],
     })
     expect(await screen.findByText('#55')).toBeDefined()
+    expect(screen.getByText('1 of 2 live')).toBeDefined()
     expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe('Other')
     expect(screen.queryByLabelText(en.plans.titleOf(2))).toBeNull()
   })
