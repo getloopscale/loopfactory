@@ -34,7 +34,10 @@ beforeEach(async () => {
   await getPool().query('truncate table setting')
   vi.spyOn(console, 'log').mockImplementation(() => {})
 })
-afterAll(() => getStorageManager().dispose())
+afterAll(async () => {
+  await getPool().query('truncate table setting, loopzero_jobs')
+  await getStorageManager().dispose()
+})
 
 describe('the pause every process reads', () => {
   it('starts when a run is refused for credit, and says so in the log', async () => {
