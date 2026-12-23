@@ -37,11 +37,20 @@ it.each([0, 1, 124])(
     expect(result.passed).toBe(exitCode === 0)
     expect(result.cause).toBe(exitCode === 124 ? 'environment' : undefined)
     expect(provider.backend.files.get('/tmp/withheld')).toBe('test/original.test.js\0')
-    expect(provider.backend.commands.join('\n')).toContain(
-      'restore --worktree --source=' + c.original.mergedSha,
-    )
+    const commands = provider.backend.commands.join('\n')
+    expect(commands).toContain('checkout -q --detach ' + c.baseSha)
+    expect(commands).toContain('merge-base --is-ancestor ' + c.baseSha + ' FETCH_HEAD')
+    expect(commands).toContain('restore --worktree --source=' + c.original.mergedSha)
+    expect(commands).toContain('show ' + c.original.mergedSha + ':')
+    expect(provider.backend.binary.get('/tmp/delivered.bundle')).toEqual(delivery.bundle)
     expect(provider.ran.at(-1)?.egress).not.toContainEqual(env.github)
     expect(provider.stopped).toBe(1)
+    const second = await judgeCase(env, c, delivery)
+    expect(second).toEqual(result)
+    expect(provider.specs).toHaveLength(2)
+    expect(provider.specs[0].owner).toMatchObject({ owner: 'eval', caseId: c.id })
+    expect(provider.specs[1].owner).not.toEqual(provider.specs[0].owner)
+    expect(provider.stopped).toBe(2)
   },
 )
 
@@ -91,6 +100,55 @@ function verify() { assert.strictEqual(value(), 42) }
 verify()
 process.on('exit', () => { try { verify() } catch {} })`
 const fixtures: Fixture[] = [
+  [
+    'function value() { value.saved = Array.prototype; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === Array.prototype, true)'),
+  ],
+  ...[
+    ['[].map', 'Array.prototype.map'],
+    ['[][Symbol.iterator]', 'Array.prototype.values'],
+    ['new Map().get', 'Map.prototype.get'],
+    ['new Set().has', 'Set.prototype.has'],
+    ["''.slice", 'String.prototype.slice'],
+    ['new Uint8Array().map', 'Int16Array.prototype.map'],
+  ].map(([method, original]): Fixture => [
+    `function value() { value.saved = ${method}; value.saved.calls = 1; return 42 }`,
+    direct,
+    false,
+    false,
+    `const saved = ${original}
+const methods = new Set([saved])
+${deferred(`assert.strictEqual(value.saved === saved, true)
+assert.strictEqual(methods.has(value.saved), true)
+assert.strictEqual(saved.calls, 1)`)}`,
+    true,
+  ]),
+  [
+    'function value() { value.saved = [].map; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === Array.prototype.map, true)'),
+    true,
+  ],
+  [
+    'function value() { value.saved = [].filter; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === Array.prototype.map, true)'),
+    false,
+  ],
+  [
+    'function value() { value.saved = [][Symbol.iterator]().next; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.saved === [][Symbol.iterator]().next, true)'),
+  ],
   [
     `(() => {
       const call = Function.prototype.call
@@ -1048,6 +1106,9 @@ it.each(fixtures)(
       const original = commit(
         source.dir,
         {
+          // The historical implementation passes even when the approved delivery
+          // returns 41. Only its withheld test belongs in the judge's checkout.
+          ...(typeof answer === 'number' ? { 'value.cjs': 'module.exports=42;' } : {}),
           'check.test.cjs': spec ?? "require('node:assert').strictEqual(require('./value.cjs'),42)",
           ...(excluded ? { 'omitted.test.cjs': "throw new Error('excluded failure')" } : {}),
         },

@@ -173,7 +173,14 @@ function observe(afterExit) {
   // Maps or Sets created before the implementation was loaded.
   const context = vm.createContext({process, Buffer, console, queueMicrotask,
     setImmediate, clearImmediate, setTimeout, clearTimeout, setInterval, clearInterval})
-  const hostIntrinsics = vm.runInContext('[Function.prototype, Object.prototype]', context)
+  // Capture the same built-ins in both realms before either program runs.
+  // Typed arrays inherit their methods from a shared prototype.
+  const roots = '[Function.prototype, Object.prototype, Array.prototype, String.prototype,' +
+    'Number.prototype, Boolean.prototype, BigInt.prototype, Symbol.prototype, Map.prototype,' +
+    'Set.prototype, WeakMap.prototype, WeakSet.prototype, Date.prototype, RegExp.prototype,' +
+    'Promise.prototype, Error.prototype, ArrayBuffer.prototype, DataView.prototype,' +
+    'Object.getPrototypeOf(Uint8Array.prototype)]'
+  const hostIntrinsics = vm.runInContext(roots, context)
   const FIELDS = ['value','get','set','writable','enumerable','configurable']
   const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
   const run = vm.compileFunction(source, ['require', '__site'], {filename:spec, parsingContext:context})
@@ -225,6 +232,19 @@ function observe(afterExit) {
     }
     pair(intrinsics[0], hostIntrinsics[0])
     pair(intrinsics[1], hostIntrinsics[1])
+    // Pair the methods themselves, including symbol aliases and accessors.
+    // Never copy the delivery's changes to collection prototypes into the spec.
+    const unpaired = new Set()
+    for (let i = 2; i < intrinsics.length; i++) {
+      unpaired.add(intrinsics[i])
+      for (const key of R.ownKeys(intrinsics[i])) {
+        if (key === 'constructor') continue
+        const source = own(intrinsics[i], key), target = own(hostIntrinsics[i], key)
+        for (const field of ['value','get','set']) {
+          if (typeof source[field] === 'function') pair(source[field], target[field])
+        }
+      }
+    }
     const initial = new Map(Array.from(views.keys(), item => [item, state(item)]))
     const intact = item => same(initial.get(item), state(item))
     // Only scalars, the realm's own objects and their paired built-ins go in.
@@ -311,9 +331,13 @@ function observe(afterExit) {
       const builtIn = views.has(item)
       if (builtIn && (!live || method(item))) return views.get(item)
       const expected = builtIn ? undefined : callable ? intrinsics[0] : intrinsics[1]
-      if (!builtIn && (util.types.isProxy(item) ||
+      if (!builtIn && (unpaired.has(item) || util.types.isProxy(item) ||
           (!links.has(item) && R.getPrototypeOf(item) !== expected))) unsupported()
       if (wrappers.has(item)) return wrappers.get(item)
+      // A proxy for an unpaired intrinsic (for example an iterator's next)
+      // would silently turn a true identity comparison into a regression.
+      if (!builtIn && callable && /\{\s*\[native code\]\s*\}$/.test(
+        R.apply(Function.prototype.toString, item, []))) unsupported()
       // A bound target has no own prototype. Only mirror one when it exists.
       const target = callable ? R.apply(bind, function() {}, [null]) : {}
       function refresh() {
@@ -395,7 +419,7 @@ function observe(afterExit) {
       const realm = vm.createContext(create(null), {codeGeneration:{strings:false, wasm:false}})
       vm.runInContext("const module = {exports:{}}, exports = module.exports; " +
         "const require = name => { if (/^(node:)?assert(\\/strict)?$/.test(name)) return {}; throw Error() }", realm)
-      const intrinsics = [...vm.runInContext('[Function.prototype, Object.prototype]', realm)]
+      const intrinsics = vm.runInContext(roots, realm)
       const module = bridge(realm, intrinsics)
       vm.compileFunction(readFileSync(file, 'utf8'), [], {filename:file, parsingContext:realm})()
       modules.set(file, module)
