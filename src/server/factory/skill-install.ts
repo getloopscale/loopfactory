@@ -43,7 +43,7 @@ export async function installSkills(
       [...dirs].map(shellEscapePosix).join(' '),
   )
   for (const [file, text] of Object.entries(files)) await backend.uploadFile(dir + '/' + file, text)
-  if (claude) return ' --setting-sources user --plugin-dir ' + dir
+  if (claude) return ' --setting-sources "" --plugin-dir ' + dir
 
   // Keep the login and sessions intact. Disable checkout copies by path, including untracked ones.
   await must(

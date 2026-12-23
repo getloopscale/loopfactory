@@ -103,7 +103,7 @@ import { redactSecrets } from '../factory/transcript'
 import { KnowledgeFeed } from '../knowledge/feed'
 import type { KnowledgeSource } from '../knowledge/source'
 
-import type { EvalCase } from './cases'
+import { FACTORY_REPOSITORY, isFactoryRepository, type EvalCase } from './cases'
 import {
   caseOutcome,
   errorCause,
@@ -341,7 +341,15 @@ class CaseRun {
 
   private skills(role: SkillRole) {
     const catalog = this.deps.skills ?? { sources: [], choices: [] }
-    return selectedSkills(catalog, this.checkout, this.c.repository, role, true)
+    const candidates = new Set(this.deps.factorySkills)
+    for (const source of catalog.sources) {
+      if (isFactoryRepository(source.repository)) {
+        for (const skill of source.bundles) candidates.add(skill)
+      }
+    }
+    return selectedSkills(catalog, this.checkout, this.c.repository, role, true, (skill) =>
+      candidates.has(skill) ? FACTORY_REPOSITORY : this.c.repository,
+    )
   }
 
   private agentInput(prompt: string, longest = Infinity, role?: CodingRole): HarnessInput {

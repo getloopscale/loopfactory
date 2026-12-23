@@ -1,4 +1,5 @@
-import { factorySkills } from './skill-catalog'
+import type { SkillChoice } from '../../shared/panel'
+import { readCatalog, selectedSkills } from './skill-catalog'
 import { posix } from 'node:path'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -54,6 +55,7 @@ export type ExternalReviewDeps = {
 
 /** What the review reads and writes in the database, so the flow can be tested without one. */
 export type ExternalReviewStore = {
+  skillChoices(): Promise<SkillChoice[]>
   load(id: number): Promise<typeof externalReview.$inferSelect | undefined>
   settle(id: number, set: Partial<typeof externalReview.$inferInsert>): Promise<void>
   /** The repository's row: enabled, and whether the owner turned this review on. */
@@ -63,6 +65,7 @@ export type ExternalReviewStore = {
 }
 
 export const drizzleStore = (db: Database): ExternalReviewStore => ({
+  skillChoices: async () => (await readCatalog(db)).choices,
   async load(id) {
     const [row] = await db.select().from(externalReview).where(eq(externalReview.id, id))
     return row
@@ -228,7 +231,13 @@ async function review(deps: ExternalReviewDeps, row: typeof externalReview.$infe
         cwd: REVIEWER_DIR,
         timeoutMs: deps.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
-        skills: factorySkills().filter((skill) => skill.name === 'reviewer'),
+        skills: selectedSkills(
+          { sources: [], choices: await deps.store.skillChoices() },
+          [],
+          repo,
+          'reviewer',
+          false,
+        ),
         readFilesOnly: true,
         readDirs: [repoDir, posix.dirname(DESCRIPTION_FILE)],
         prompt: pullRequestReviewPrompt({

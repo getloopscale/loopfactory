@@ -10,7 +10,7 @@ import type { CodingHarness, HarnessInput, HarnessResult } from '../factory/harn
 import { parseClaudeResult } from '../factory/harness-claude'
 import { parseCodexResult } from '../factory/harness-codex'
 
-import type { EvalCase } from './cases'
+import { FACTORY_REPOSITORY, type EvalCase } from './cases'
 import { failedForEnvironment, type CaseResult } from './compare'
 import { runCase } from './run-case'
 import { writeJson } from './suite'
@@ -2146,4 +2146,58 @@ it('uses the selected procedures for each evaluation role', async () => {
   )
   expect(result.passed).toBe(true)
   expect(seen).toEqual([['builder', 'demo']])
+})
+
+it('uses factory overrides for factory candidates and fixture overrides for fixture skills', async () => {
+  const builder = agent('builder', planned(built()))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const seen: string[][] = []
+  const resume = builder.resume!
+  builder.resume = async (backend, id, input) => {
+    seen.push(input.skills!.map((s) => s.name))
+    return resume(backend, id, input)
+  }
+  const candidate = {
+    name: 'hidden',
+    source: FACTORY_REPOSITORY + '/.agents/skills',
+    commit: BASE,
+    id: 'hidden',
+    origin: 'checkout' as const,
+    roles: ['builder' as const],
+    files: { 'SKILL.md': 'example' },
+  }
+  const registered = {
+    ...candidate,
+    id: 'registered',
+    name: 'registered',
+    origin: 'registered' as const,
+    source: FACTORY_REPOSITORY + '/procedures',
+  }
+  const choice = { repository: FACTORY_REPOSITORY, role: 'builder' as const }
+  const result = await runCase(
+    {
+      ...deps(sandbox(), builder, reviewer),
+      factorySkills: [candidate],
+      skills: {
+        sources: [
+          {
+            repository: FACTORY_REPOSITORY,
+            path: 'procedures',
+            ref: 'main',
+            commit: BASE,
+            allowHooks: false,
+            bundles: [registered],
+          },
+        ],
+        choices: [
+          { ...choice, id: candidate.id, enabled: false },
+          { ...choice, id: registered.id, enabled: true },
+          { ...choice, repository: evalCase.repository, id: 'factory:builder', enabled: false },
+        ],
+      },
+    },
+    evalCase,
+  )
+  expect(result.passed).toBe(true)
+  expect(seen).toEqual([['registered']])
 })

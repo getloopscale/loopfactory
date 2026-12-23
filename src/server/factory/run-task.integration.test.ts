@@ -8741,8 +8741,16 @@ describe('runTask agent time', () => {
     const sandbox = new FakeSandbox(changed())
     Object.assign(sandbox, { maxSessionMs: 60 * MIN })
     const builder = resumableBuilder()
+    const observed: string[][] = []
     const first = builder.run
     builder.run = async (backend, input) => {
+      observed.push(input.skills!.map((skill) => skill.name))
+      await saveChoice(getDb(), {
+        id: 'factory:builder',
+        role: 'builder',
+        repository: 'paulo/app',
+        enabled: false,
+      })
       // The first build took 36 of the session's 60 minutes; the run's 90 still leave room.
       vi.spyOn(Date, 'now').mockReturnValue(start + 36 * MIN)
       return first(backend, input)
@@ -8750,6 +8758,7 @@ describe('runTask agent time', () => {
     const given: number[] = []
     const resume = builder.resume!
     builder.resume = async (backend, sessionId, input) => {
+      observed.push(input.skills!.map((skill) => skill.name))
       given.push(input.timeoutMs ?? 0)
       return resume(backend, sessionId, input)
     }
@@ -8769,6 +8778,7 @@ describe('runTask agent time', () => {
 
     expect(result).toMatchObject({ status: 'done' })
     expect(builder.resumed).toHaveLength(1)
+    expect(observed).toEqual([['builder'], []])
     expect(sandbox.snapshots).toEqual(['snap-1'])
     expect(sandbox.restored).toEqual(['snap-1'])
     expect(sandbox.deleted).toEqual(['snap-1'])
@@ -9550,19 +9560,23 @@ describe('pinned skills on a task', () => {
       const db = getDb()
       const id = await seedTask()
       const sha = 'a'.repeat(40)
-      await saveSource(
-        db,
-        {
-          resolve: async () => sha,
-          files: async () => ({
-            'skills/x/SKILL.md': '---\nname: x\ndescription: Run x\n---\nUse x',
-          }),
-        },
-        { repository: 'o/tools', ref: 'main', path: 'skills', allowHooks: false },
-      )
+      const pin = (commit: string) =>
+        saveSource(
+          db,
+          {
+            resolve: async () => commit,
+            files: async () => ({
+              'skills/x/SKILL.md': '---\nname: x\ndescription: Run x\n---\nUse x',
+            }),
+          },
+          { repository: 'o/tools', ref: 'main', path: 'skills', allowHooks: false },
+        )
+      await pin(sha)
       const skill = (await readCatalog(db)).sources[0].bundles[0]
       const choice = { id: skill.id, role: 'builder' as const, enabled: true, repository: null }
       await saveChoice(db, choice)
+      const updated = 'b'.repeat(40)
+      await saveChoice(db, { ...choice, role: 'reviewer' })
       if (state === 'disabled')
         await saveChoice(db, { ...choice, repository: 'paulo/app', enabled: false })
       const sandbox = new FakeSandbox(changed())
@@ -9571,6 +9585,7 @@ describe('pinned skills on a task', () => {
         ...okHarness,
         run: async (backend, input) => {
           seen.push(input.skills!.map((s) => s.name))
+          await pin(updated)
           return okHarness.run(backend, input)
         },
       }
@@ -9599,7 +9614,11 @@ describe('pinned skills on a task', () => {
       expect(recorded.map((s) => s.name)).toEqual(seen[0])
       if (state === 'enabled')
         expect(recorded[1]).toEqual({ name: 'x', source: 'o/tools/skills', commit: sha })
-      expect(rows.find((r) => r.role === 'reviewer')?.skills).toMatchObject([{ name: 'reviewer' }])
+      expect(rows.find((r) => r.role === 'reviewer')?.skills).toMatchObject(
+        state === 'untrusted'
+          ? [{ name: 'reviewer' }]
+          : [{ name: 'reviewer' }, { name: 'x', commit: updated }],
+      )
     },
   )
 })

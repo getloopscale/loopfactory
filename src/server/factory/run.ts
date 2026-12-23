@@ -60,7 +60,7 @@ import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
-import type { RiskAssessment } from '../../shared/panel'
+import type { RiskAssessment, SkillRole } from '../../shared/panel'
 import { heldForEvaluation, heldForReview, isFactoryRepository } from '../evals/cases'
 import {
   DEFAULT_CHECKS,
@@ -871,8 +871,19 @@ export class Run {
     return listed.stdout.trim().split(/\s/)[0] ?? ''
   }
 
-  // Freeze the checkout and owner choices before the first agent edits the repository.
+  // Freeze only the checkout before the first agent edits the repository.
   private skillsFor?: Awaited<ReturnType<typeof runSkills>>
+
+  private async skillsForPass(role: SkillRole | 'lens') {
+    this.skillsFor ??= await runSkills(
+      this.c.deps.db,
+      this.backend,
+      this.repoDir,
+      this.c.row.repository,
+      this.c.knowledge !== false,
+    )
+    return this.skillsFor(role === 'lens' ? 'reviewer' : role)
+  }
 
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */
   private async settle(
@@ -880,17 +891,11 @@ export class Run {
     role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens',
     attempt: number,
     invoke: (...args: [...Parameters<PassCall>, SkillBundle[]]) => ReturnType<PassCall>,
+    prepared?: SkillBundle[],
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
-    this.skillsFor ??= await runSkills(
-      db,
-      this.backend,
-      this.repoDir,
-      this.c.row.repository,
-      this.c.knowledge !== false,
-    )
-    const skills = this.skillsFor(role === 'lens' ? 'reviewer' : role)
+    const skills = prepared ?? (await this.skillsForPass(role))
     const call: PassCall = (onEvent, live) => invoke(onEvent, live, skills)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
@@ -2554,43 +2559,49 @@ export class Run {
     this.risk = this.assess(sha, { touched, size, unplanned })
     // A resolved conflict is reviewed alone: its tests were proven with the work. The proof runs in a checkout of its
     // own while the reviewer reads this one, and is joined before the verdict is read (#716).
+    const reviewerSkills = await this.skillsForPass('reviewer')
     const proving = this.resolvedMerge ? Promise.resolve(undefined) : this.provesTests(sha)
     const result = await alongside(proving, () =>
-      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live, skills) =>
-        this.reviewer.run(this.backend, {
-          skills,
-          onEvent,
-          live,
-          cwd: this.repoDir,
-          timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
-          role: 'reviewer',
-          prompt: this.resolvedMerge
-            ? resolutionReviewPrompt({
-                repo: row.repository,
-                issueNumber: row.issueNumber,
-                title: issue.title,
-                branch,
-                mergeSha: this.resolvedMerge,
-                knowledgeDir: this.feed?.dir,
-                risk: this.risk,
-              })
-            : reviewPrompt({
-                repo: row.repository,
-                issueNumber: row.issueNumber,
-                title: issue.title,
-                body: issue.body,
-                branch,
-                baseSha: base,
-                knowledgeDir: this.feed?.dir,
-                required,
-                risk: this.risk,
-                ...(this.earlier ? { earlier: this.earlier } : {}),
-                builderSummary: this.reviewAnswer ?? this.summary,
-                ...(this.plan
-                  ? { plan: this.renderedPlan, unplanned, acceptance: this.plan.acceptance ?? [] }
-                  : {}),
-              }),
-        }),
+      this.settle(
+        this.reviewer,
+        'reviewer',
+        attempt,
+        (onEvent, live, skills) =>
+          this.reviewer.run(this.backend, {
+            skills,
+            onEvent,
+            live,
+            cwd: this.repoDir,
+            timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
+            role: 'reviewer',
+            prompt: this.resolvedMerge
+              ? resolutionReviewPrompt({
+                  repo: row.repository,
+                  issueNumber: row.issueNumber,
+                  title: issue.title,
+                  branch,
+                  mergeSha: this.resolvedMerge,
+                  knowledgeDir: this.feed?.dir,
+                  risk: this.risk,
+                })
+              : reviewPrompt({
+                  repo: row.repository,
+                  issueNumber: row.issueNumber,
+                  title: issue.title,
+                  body: issue.body,
+                  branch,
+                  baseSha: base,
+                  knowledgeDir: this.feed?.dir,
+                  required,
+                  risk: this.risk,
+                  ...(this.earlier ? { earlier: this.earlier } : {}),
+                  builderSummary: this.reviewAnswer ?? this.summary,
+                  ...(this.plan
+                    ? { plan: this.renderedPlan, unplanned, acceptance: this.plan.acceptance ?? [] }
+                    : {}),
+                }),
+          }),
+        reviewerSkills,
       ),
     )
     const proved = addsProofFinding(this.testProofMode(), await proving)

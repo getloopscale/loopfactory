@@ -59,10 +59,11 @@ export function selectedSkills(
   repository: string,
   role: SkillRole,
   trusted: boolean,
+  scope: (skill: SkillBundle) => string = () => repository,
 ) {
   const all = factorySkills()
   if (trusted) all.push(...catalog.sources.flatMap((s) => s.bundles), ...checkout)
-  const selected = all.filter((skill) => enabled(skill, catalog.choices, repository, role))
+  const selected = all.filter((skill) => enabled(skill, catalog.choices, scope(skill), role))
   const names = new Set<string>()
   for (const skill of selected) {
     if (names.has(skill.name))
@@ -85,9 +86,9 @@ export async function runSkills(
   repository: string,
   trusted = true,
 ) {
-  const catalog = await readCatalog(db)
   const checkout = trusted ? await checkoutSkills(backend, cwd, repository) : []
-  return (role: SkillRole) => selectedSkills(catalog, checkout, repository, role, trusted)
+  return async (role: SkillRole) =>
+    selectedSkills(await readCatalog(db), checkout, repository, role, trusted)
 }
 
 export async function passSkills(

@@ -1,8 +1,14 @@
-import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { promisify } from 'node:util'
+import { execFile, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { CLAUDE_CODE_VERSION } from './harness-claude'
+import { CODEX_VERSION } from './harness-codex'
+import { discoverBundles } from './skill-source'
 import { FakeBackend } from './fake-sandbox'
 import { installSkills } from './skill-install'
 import { factorySkills } from './skill-catalog'
@@ -44,3 +50,200 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it.each(['claude-code', 'codex'] as const)(
+  'keeps disabled descendants out of an enabled parent on %s',
+  async (engine) => {
+    const manifest = (name: string) =>
+      '---\nname: ' + name + '\ndescription: Do something\n---\nInstructions'
+    const bundles = await discoverBundles(
+      {
+        'SKILL.md': manifest('parent'),
+        'guide.md': 'parent guide',
+        'child/SKILL.md': manifest('child'),
+        'child/scripts/run.sh': 'private',
+        'child/nested/SKILL.md': manifest('nested'),
+      },
+      'o/r',
+      'sha',
+      'registered',
+    )
+    const parent = bundles.find((s) => s.name === 'parent')!
+    const backend = new FakeBackend(() => ({}))
+    await installSkills(backend, engine, 'builder', [parent], '/repo')
+    expect([...backend.files.keys()].some((path) => path.endsWith('/parent/guide.md'))).toBe(true)
+    expect([...backend.files.keys()].filter((path) => path.includes('/child/'))).toEqual([])
+    expect(bundles.find((s) => s.name === 'child')?.files).toEqual({
+      'SKILL.md': manifest('child'),
+      'scripts/run.sh': 'private',
+    })
+  },
+)
+
+// Run with FACTORY_SKILL_CLI_TESTS=1 and both pinned binaries on PATH. All completions are local.
+it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'codex'] as const)(
+  'checks actual %s discovery on a fresh pass, a restricted resume and an external review',
+  async (engine) => {
+    const claude = engine === 'claude-code'
+    const executable = claude ? 'claude' : 'codex'
+    const dir = mkdtempSync(join(tmpdir(), 'discovery-'))
+    const cwd = join(dir, 'repo')
+    const requests: string[] = []
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      if (req.url?.includes('/responses')) requests.push(Buffer.concat(chunks).toString())
+      const message = {
+        id: 'msg_1',
+        role: 'assistant',
+        type: 'message',
+        content: [],
+        model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 10, output_tokens: 1 },
+      }
+      const events = claude
+        ? [
+            { type: 'message_start', message },
+            { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+            { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+            { type: 'content_block_stop', index: 0 },
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: message.usage },
+            { type: 'message_stop' },
+          ]
+        : [
+            { type: 'response.created', response: { id: 'resp_1' } },
+            {
+              type: 'response.output_item.done',
+              output_index: 0,
+              item: { ...message, content: [{ type: 'output_text', text: 'OK' }] },
+            },
+            {
+              type: 'response.completed',
+              response: { id: 'resp_1', status: 'completed', output: [] },
+            },
+          ]
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        events
+          .map((event) => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n')
+          .join(''),
+      )
+    })
+    try {
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port
+      const env = {
+        PATH: process.env.PATH,
+        HOME: dir,
+        CODEX_HOME: join(dir, '.codex'),
+        ANTHROPIC_BASE_URL: url,
+        ANTHROPIC_API_KEY: 'local',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      }
+      mkdirSync(join(dir, '.codex'))
+      mkdirSync(join(cwd, '.git'), { recursive: true })
+      expect(execFileSync(executable, ['--version'], { cwd, env, encoding: 'utf8' })).toContain(
+        claude ? CLAUDE_CODE_VERSION : CODEX_VERSION,
+      )
+      const mapped = (s: string) => s.replaceAll('/tmp/factory-', dir + '/factory-')
+      const backend = new FakeBackend((command) => ({
+        stdout: execFileSync('sh', ['-c', mapped(command)], { env, cwd, encoding: 'utf8' }),
+      }))
+      backend.uploadFile = async (path, content) => {
+        writeFileSync(mapped(path), content)
+      }
+      const manifest = (name: string) =>
+        '---\nname: ' + name + '\ndescription: Procedure ' + name + '\n---\nDo the work'
+      for (const root of ['.claude', '.codex', '.agents']) {
+        for (const [base, name] of [
+          [cwd, 'disablednative'],
+          [dir, 'staleresidual'],
+        ]) {
+          const folder = join(base, root, 'skills', name)
+          mkdirSync(folder, { recursive: true })
+          writeFileSync(join(folder, 'SKILL.md'), manifest(name))
+        }
+      }
+      const [allowed] = await discoverBundles(
+        { 'SKILL.md': manifest('allowedprobe') },
+        'a/b',
+        'sha',
+        'registered',
+      )
+      const reviewDir = join(dir, 'review')
+      mkdirSync(reviewDir)
+      const pass = async (role: 'builder' | 'reviewer', resume?: string, control = false) => {
+        const skills = factorySkills().filter((s) => s.name === role)
+        if (!resume && role === 'builder') skills.push(allowed)
+        const external = claude && role === 'reviewer'
+        const workDir = external ? reviewDir : cwd
+        const flags = control
+          ? ''
+          : mapped(await installSkills(backend, engine, role, skills, workDir))
+        const command = claude
+          ? 'claude -p --verbose --output-format stream-json ' +
+            (external
+              ? '--tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-mode dontAsk --add-dir ' +
+                cwd
+              : '--dangerously-skip-permissions') +
+            (resume ? ' --resume ' + resume : '')
+          : 'codex exec ' +
+            (resume ? 'resume ' + resume : '') +
+            ' --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -c model_provider=stub -c \'model_providers.stub={name="Local",base_url="' +
+            url +
+            '/v1",wire_api="responses"}\''
+        const { stdout } = await promisify(execFile)(
+          'sh',
+          ['-c', command + flags + ' -- hello </dev/null'],
+          { env, cwd: workDir, timeout: 20000 },
+        )
+        const events = stdout
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+        const init = events.find((e) =>
+          claude ? e.subtype === 'init' : e.type === 'thread.started',
+        )
+        // Codex keeps earlier turns in history and sends a fresh skills_instructions block on resume.
+        const discovered = claude
+          ? JSON.stringify(init.skills)
+          : requests
+              .at(-1)!
+              .match(/<skills_instructions>.*?<\/skills_instructions>/g)
+              ?.at(-1)
+        if (control) {
+          expect(discovered).toContain('disablednative')
+          expect(discovered).toContain('staleresidual')
+          return ''
+        }
+        expect(discovered).toContain(
+          claude ? 'factory-' + role + ':' + role : '/' + role + '/SKILL.md',
+        )
+        expect(discovered).not.toMatch(/disablednative|staleresidual/)
+        expect(discovered?.includes('allowedprobe')).toBe(!resume && role === 'builder')
+        if (resume)
+          expect(
+            existsSync(
+              join(
+                dir,
+                claude ? 'factory-plugin-builder' : 'factory-codex',
+                'skills/allowedprobe/SKILL.md',
+              ),
+            ),
+          ).toBe(false)
+        const id = String(claude ? init.session_id : init.thread_id)
+        expect(id).toMatch(/^[a-f0-9-]{36}$/)
+        return id
+      }
+      await pass('builder', undefined, true)
+      const session = await pass('builder')
+      await pass('builder', session)
+      await pass('reviewer')
+    } finally {
+      server.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  90000,
+)

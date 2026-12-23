@@ -945,7 +945,7 @@ it.each([true, false])(
     const commands = sandbox.backend.commands.filter((c) => c.includes('bin/claude -p'))
     expect(commands).toHaveLength(2)
     for (const command of commands)
-      expect(command).toContain('--setting-sources user --plugin-dir /tmp/factory-plugin-builder')
+      expect(command).toContain('--setting-sources "" --plugin-dir /tmp/factory-plugin-builder')
     expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/x/SKILL.md')).toBe(enabled)
     expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/x/scripts/run.sh')).toBe(
       enabled,

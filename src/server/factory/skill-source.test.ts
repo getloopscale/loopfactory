@@ -46,3 +46,42 @@ it('reads checkout files by blob id and records HEAD', async () => {
     { name: 'x', commit: sha, origin: 'checkout', source: 'o/r/.claude/skills' },
   ])
 })
+
+it.each([
+  'prepublishOnly',
+  'dependencies',
+  'predependencies',
+  'postdependencies',
+  'preversion',
+  'version',
+  'postversion',
+  'prestart',
+  'posttest',
+])('requires permission for npm %s', async (event) => {
+  const extra = { 'x/package.json': JSON.stringify({ scripts: { [event]: 'node setup' } }) }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})
+it('allows scripts that are run manually', async () => {
+  await expect(
+    load({ 'x/package.json': '{"scripts":{"lint":"eslint .","test":"vitest run"}}' }),
+  ).resolves.toHaveLength(1)
+})
+
+it('refuses an ambiguous nested manifest even when hooks are allowed', async () => {
+  await expect(load({ 'x/child/skill.md': manifest }, true)).rejects.toThrow(/manifest/)
+})
+
+it('requires permission for scripts npm runs around a custom command', async () => {
+  const extra = {
+    'x/package.json': JSON.stringify({ scripts: { lint: 'eslint .', prelint: 'node setup' } }),
+  }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})
+
+it('requires permission for npm’s implicit native install', async () => {
+  const extra = { 'x/package.json': '{}', 'x/binding.gyp': '{}' }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})

@@ -17,7 +17,7 @@ export const safePath = (path: string) =>
 export const MAX_FILES = 256
 export const MAX_BYTES = 1024 * 1024
 
-function automatic(path: string, content: string) {
+function automatic(path: string, content: string, files: Record<string, string>) {
   if (/(^|\/)(hooks?)(\/|\.)|(^|\/)(settings(\.local)?\.json|\.envrc)$/i.test(path)) return true
   if (path.endsWith('plugin.json')) {
     const plugin = JSON.parse(content)
@@ -27,9 +27,21 @@ function automatic(path: string, content: string) {
     const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(content.trimStart())?.[1]
     return !!header && !!parse(header, { merge: true })?.hooks
   }
-  if (path.endsWith('package.json')) {
-    const scripts = JSON.parse(content).scripts ?? {}
-    return Object.keys(scripts).some((k) => /^(pre|post)?(install|prepare|publish|pack)$/.test(k))
+  if (/(^|\/)package\.json$/.test(path)) {
+    const { scripts = {}, gypfile } = JSON.parse(content)
+    // npm supplies an install command for native modules even without an explicit script.
+    if (
+      gypfile !== false &&
+      Object.hasOwn(files, path.slice(0, -'package.json'.length) + 'binding.gyp')
+    )
+      return true
+    return Object.keys(scripts).some(
+      (key) =>
+        /^(prepublishOnly|(pre|post)?(dependencies|install|prepare|publish|pack|version)|(pre|post)(start|stop|restart|test))$/.test(
+          key,
+        ) ||
+        (/^(pre|post).+/.test(key) && Object.hasOwn(scripts, key.replace(/^(pre|post)/, ''))),
+    )
   }
   return false
 }
@@ -51,14 +63,23 @@ export async function discoverBundles(
     throw new Error('Skill source exceeds the file or byte limit')
   for (const [path, content] of entries) {
     if (!safePath(path) || content.includes('\0')) throw new Error('Invalid skill file')
-    if (!allowHooks && automatic(path, content))
+    if (/(^|\/)SKILL\.md$/i.test(path) && !path.endsWith('SKILL.md'))
+      throw new Error('Skill manifest must be named SKILL.md')
+    if (!allowHooks && automatic(path, content, files))
       throw new Error('This source requires permission to run hooks')
   }
-  const manifests = entries.filter(
-    ([path]) => /^(?:skills\/)?[^/]+\/SKILL\.md$/.test(path) || path === 'SKILL.md',
-  )
-  return manifests.map(([path, body]) => {
-    const prefix = path.slice(0, -'SKILL.md'.length)
+  // Each file belongs to its nearest manifest, even when the source itself is a skill.
+  const roots = entries
+    .filter(([path]) => /(^|\/)SKILL\.md$/.test(path))
+    .map(([path]) => path.slice(0, -'SKILL.md'.length))
+    .sort((a, b) => b.length - a.length)
+  const owned = new Map(roots.map((root) => [root, new Map<string, string>()]))
+  for (const [path, text] of entries) {
+    const root = roots.find((prefix) => path.startsWith(prefix))
+    if (root !== undefined) owned.get(root)!.set(path.slice(root.length), text)
+  }
+  return roots.map((prefix) => {
+    const body = files[prefix + 'SKILL.md']
     const { name } = parseSkillFrontmatter(body, prefix.split('/').at(-2) ?? 'single')
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
     return {
@@ -68,11 +89,7 @@ export async function discoverBundles(
       source,
       commit,
       roles: [...SKILL_ROLES],
-      files: Object.fromEntries(
-        entries
-          .filter(([path]) => path.startsWith(prefix))
-          .map(([path, body]) => [path.slice(prefix.length), body]),
-      ),
+      files: Object.fromEntries(owned.get(prefix)!),
     }
   })
 }

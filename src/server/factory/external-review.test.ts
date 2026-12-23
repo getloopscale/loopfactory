@@ -1,3 +1,4 @@
+import { installSkills } from './skill-install'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { describe, expect, it } from 'vitest'
 
@@ -208,6 +209,7 @@ function setup(
   const settled: Partial<Row>[] = []
   const runs: unknown[] = []
   const store: ExternalReviewStore = {
+    skillChoices: async () => [],
     load: async () => stored,
     settle: async (_id, set) => void settled.push(set),
     setting: async () => ({ enabled: true, on: opts.on ?? true }),
@@ -434,3 +436,24 @@ describe('reviewBody from untrusted text', () => {
     expect(body).toContain('&lt;img')
   })
 })
+
+it.each([null, 'paulo/app'])(
+  'honors a disabled external reviewer skill at scope %s without losing the guard',
+  async (repository) => {
+    const t = setup()
+    t.deps.store.skillChoices = async () => [
+      { id: 'factory:reviewer', repository, role: 'reviewer', enabled: false },
+    ]
+    await reviewExternalPull(t.deps, 1)
+    expect(t.prompts[0].skills).toEqual([])
+    const flags = await installSkills(
+      t.sandbox.backend,
+      'claude-code',
+      'reviewer',
+      t.prompts[0].skills,
+      REVIEWER_DIR,
+    )
+    expect(flags).toContain('--plugin-dir')
+    expect(t.sandbox.backend.files.has('/tmp/factory-plugin-reviewer/hooks/guard.mjs')).toBe(true)
+  },
+)
