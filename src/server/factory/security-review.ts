@@ -108,37 +108,53 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Match the last brace to its object. Quoted strings and half-open intervals
- * in the commentary are whole tokens, so their brackets never open containers. */
-function finalSecurityAnswer(text: string): string {
-  if (!text.endsWith('}')) return ''
+/** An unfinished JSON container can make a nested approval look like the final answer.
+ * Inspect only the prefix, so quotes and brackets in commentary cannot consume the verdict. */
+function insideSecurityAnswer(prefix: string): boolean {
   const stack: number[] = []
+  // Treat quoted examples and half-open ranges such as [0, 10) and [0, 10[ as text.
   const tokens =
     /"(?:[^"\\\r\n]|\\.)*"|\[[^,[\]{}"\r\n]+,[ \t]*[^\s,()[\]{}"][^,()[\]{}"\r\n]*[)[]|[{}[\]]/g
-  for (let token = tokens.exec(text); token; token = tokens.exec(text)) {
-    if (token.index === text.length - 1) break
+  for (const token of prefix.matchAll(tokens)) {
     if (token[0] === '{' || token[0] === '[') stack.push(token.index)
     else if (token[0] === '}' || token[0] === ']') {
       const parent = stack.at(-1)
-      if (parent !== undefined && text[parent] === (token[0] === '}' ? '{' : '[')) stack.pop()
+      if (parent !== undefined && prefix[parent] === (token[0] === '}' ? '{' : '[')) stack.pop()
     }
   }
-  const start = stack.pop()
-  if (start === undefined || text[start] !== '{') return ''
-  let child = start
-  for (const parent of stack.reverse()) {
-    const before = text.slice(parent + 1, child).trim()
-    child = parent
-    // Only discard an opener in commentary. In particular, a label such as
-    // "Result:" introduces a container even when its contents are malformed.
-    const intro = text.slice(0, parent).trimEnd()
-    if (/\bliteral(?:\s+is)?\s*:?$/i.test(intro) && !/[,{}:]/.test(before)) continue
-    if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(before)) return ''
-    if (/^(?:"[^"]+"\s*:\s*)?[^,{}[\]"]+\.$/.test(before)) continue
-    if (intro && !intro.endsWith(':') && /^[\w-]+(?:[ \t]+[\w-]+)+,?$/.test(before)) continue
-    return ''
+  for (const [index, start] of stack.entries()) {
+    const line = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
+    const rest = prefix.slice(start + 1, stack[index + 1]).trim()
+    if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(rest)) return true
+    if (/\bliteral(?:\s+is)?\s*:?$/i.test(line) && !/[,{}:]/.test(rest)) continue
+    if (/^(?:"[^"]+"\s*:\s*)?[^,{}[\]"]+\.$/.test(rest)) continue
+    // Standalone and labelled containers may contain malformed values. In running
+    // prose look for a JSON member or array element rather than a bare bracket.
+    if (!line || /[:[{,]$/.test(line)) return true
+    if (/^"[^"]*"\s*:|^[{[,]|:$/.test(rest)) return true
+    if (rest.endsWith(',') && !/^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)) return true
+    if (/^(?:null|true|false|undefined|NaN|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*")\s*(?:,|$)/.test(rest))
+      return true
   }
-  return text.slice(start)
+  return false
+}
+
+/** Walk back from the final brace, stopping before any preceding prose or examples. */
+function finalSecurityAnswer(text: string): string {
+  if (!text.endsWith('}')) return ''
+  let depth = 0
+  let quoted = false
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === '"') {
+      let before = i - 1
+      while (text[before] === '\\') before--
+      if ((i - before) % 2 === 1) quoted = !quoted
+    } else if (!quoted && text[i] === '}') depth++
+    else if (!quoted && text[i] === '{' && --depth === 0) {
+      return insideSecurityAnswer(text.slice(0, i)) ? '' : text.slice(i)
+    }
+  }
+  return ''
 }
 
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
