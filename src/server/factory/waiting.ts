@@ -1,8 +1,10 @@
+import { toUSVString } from 'node:util'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
 import type { Database } from '../db'
-import { coordinatorAction, question, task } from '../db/schema'
+import { coordinatorAction, question, task, type AnswerReply } from '../db/schema'
+import { ownerAccounts } from '../panel/oauth'
 import type { GithubApp } from '../github/app'
 import { passReads } from '../github/pass-reads'
 import { RateLimited } from '../github/rate-limit'
@@ -77,13 +79,14 @@ export async function pickAnswer(
   comments: IssueComment[],
   asked: { commentId: string; at: Date; questionId?: number },
   factoryAnswers: ReadonlySet<string> = new Set(),
+  ownerIds: readonly number[] = [],
   access?: {
     repository: string
     issueNumber: number
     permission: (login: string) => Promise<string>
     log?: (line: string) => void
   },
-): Promise<{ text: string; by: string } | undefined> {
+): Promise<{ text: string; by: string; replies: AnswerReply[] } | undefined> {
   const fromFactory = (c: IssueComment) =>
     asked.questionId !== undefined &&
     factoryAnswers.has(c.id) &&
@@ -130,11 +133,32 @@ export async function pickAnswer(
     )
   }
   if (mine.length === 0) return undefined
+  // Keep the builder's combined answer, but never attribute one person's words to another.
+  const replies: AnswerReply[] = []
+  let text = ''
+  for (const c of mine) {
+    if (text.length >= ANSWER_MAX) break
+    if (text) text = (text + '\n\n').slice(0, ANSWER_MAX)
+    const body = c.body.trim()
+    // A cut between UTF-16 surrogates would make the JSONB value invalid.
+    const part = toUSVString(body.slice(0, ANSWER_MAX - text.length))
+    if (!part) break
+    const automated = fromFactory(c)
+    replies.push({
+      text: part,
+      by: c.author,
+      source: automated ? 'automated' : 'comment',
+      commentId: c.id,
+      authorId: c.authorId,
+      association: c.association,
+      verifiedOwner:
+        !automated && part === body && c.authorId !== undefined && ownerIds.includes(c.authorId),
+    })
+    text += part
+  }
   return {
-    text: mine
-      .map((c) => c.body.trim())
-      .join('\n\n')
-      .slice(0, ANSWER_MAX),
+    text,
+    replies,
     by: [...new Set(mine.map((c) => c.author))].join(', '),
   }
 }
@@ -239,6 +263,7 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       comments,
       { commentId: q.commentId, at: q.askedAt, questionId: q.id },
       factoryAnswers,
+      ownerAccounts(process.env).github,
       {
         repository,
         issueNumber,
@@ -360,7 +385,7 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
 export async function takeBoardAnswer(
   inTransaction: PollDeps['inTransaction'],
   q: typeof question.$inferSelect,
-  answer: { text: string; by: string },
+  answer: { text: string; by: string; verifiedOwner: boolean },
   now: Date,
   ttlMs: number,
   record: (tx: Database) => Promise<void>,
@@ -383,7 +408,7 @@ export async function takeBoardAnswer(
     const taken = await takeAnswer(
       tx,
       q,
-      answer,
+      { ...answer, replies: [{ ...answer, source: 'board' }] },
       now,
       q.origin === 'readiness' ? enqueueRun : enqueueResume,
     )
@@ -400,7 +425,7 @@ export async function takeBoardAnswer(
 async function takeAnswer(
   tx: Database,
   q: typeof question.$inferSelect,
-  answer: { text: string; by: string },
+  answer: { text: string; by: string; replies: AnswerReply[] },
   now: Date,
   enqueue: (taskId: number, questionId: number) => Promise<void>,
 ): Promise<boolean> {
@@ -410,6 +435,7 @@ async function takeAnswer(
     .set({
       answer: answer.text,
       answeredBy: answer.by,
+      answerReplies: answer.replies,
       answeredAt: now,
       ...(readiness ? { resumedAt: now } : {}),
     })

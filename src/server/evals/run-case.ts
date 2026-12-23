@@ -686,6 +686,7 @@ class CaseRun {
             diff,
             knowledgeDir: this.knowledgeDir,
             earlier: this.securityEarlier,
+            plan: this.plan ? renderChangePlan(this.plan) : undefined,
             codeHistory: this.codeHistory.prompt(),
           }),
         }),
