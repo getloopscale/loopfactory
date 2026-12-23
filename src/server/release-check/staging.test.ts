@@ -67,6 +67,22 @@ function clock(answers: Served[]) {
 }
 
 describe('stagingPreflight', () => {
+  it.each([
+    ['served', 'health'],
+    ['setup', 'setup'],
+    ['repositories', 'repositories'],
+    ['canary', 'canary'],
+  ] as const)('keeps the failed step when %s throws', async (operation, step) => {
+    const staging = clock([{ commit: SHA }])
+    staging[operation] = async () => {
+      throw new Error('Staging disconnected')
+    }
+    expect(await stagingPreflight(staging, ROUND)).toEqual({
+      step,
+      reason: 'Staging disconnected',
+    })
+  })
+
   it('deploys the tag, then waits for staging to come back on its commit', async () => {
     const deployed: string[] = []
     const c = clock([{ error: 'ECONNREFUSED' }, { commit: OLD }, { commit: SHA }])

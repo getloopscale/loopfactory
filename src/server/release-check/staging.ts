@@ -59,34 +59,39 @@ export async function stagingPreflight(
   deps: PreflightDeps,
   round: { tag: string; sha: string },
 ): Promise<PreflightFailure | undefined> {
-  if (deps.deploy) {
-    try {
-      await deps.deploy(round.tag)
-    } catch (error) {
-      return {
-        step: 'deploy',
-        reason: `staging could not be deployed to ${round.tag}: ${error instanceof Error ? error.message : String(error)}`,
-      }
-    }
-  }
-  const now = deps.now ?? Date.now
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  const deadline = now() + (deps.deploy ? (deps.waitMs ?? HEALTH_WAIT_MS) : 0)
-  for (;;) {
-    const reason = servedReason(await deps.served(), round)
-    if (reason && now() < deadline) {
+  // A thrown error and a reported failure at the same step share an environment issue.
+  let step: PreflightFailure['step'] = 'deploy'
+  try {
+    if (deps.deploy) await deps.deploy(round.tag)
+
+    step = 'health'
+    const now = deps.now ?? Date.now
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+    const deadline = now() + (deps.deploy ? (deps.waitMs ?? HEALTH_WAIT_MS) : 0)
+    for (;;) {
+      const reason = servedReason(await deps.served(), round)
+      if (!reason) break
+      if (now() >= deadline) return { step, reason }
       await sleep(2_000)
-      continue
     }
-    if (reason) return { step: 'health', reason }
-    break
+
+    step = 'setup'
+    const missing = setupReason(await deps.setup())
+    if (missing) return { step, reason: missing }
+
+    step = 'repositories'
+    const selected = selectRepository(await deps.repositories(), deps.testRepositories)
+    if ('error' in selected) return { step, reason: selected.error }
+
+    step = 'canary'
+    const reason = await deps.canary(selected.repository)
+    return reason ? { step, reason } : undefined
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const reason =
+      step === 'deploy' ? `staging could not be deployed to ${round.tag}: ${message}` : message
+    return { step, reason }
   }
-  const missing = setupReason(await deps.setup())
-  if (missing) return { step: 'setup', reason: missing }
-  const selected = selectRepository(await deps.repositories(), deps.testRepositories)
-  if ('error' in selected) return { step: 'repositories', reason: selected.error }
-  const reason = await deps.canary(selected.repository)
-  return reason ? { step: 'canary', reason } : undefined
 }
 
 const REPOSITORIES_VIEW = z.object({
