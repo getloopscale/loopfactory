@@ -8,6 +8,11 @@ import { SKILL_FOLDERS as CHECKOUT_ROOTS } from '../evals/cases'
 
 export { CHECKOUT_ROOTS }
 export type SkillBundle = SkillInfo & { files: Record<string, string> }
+// Only the GitHub owner and repository are case-insensitive. Git paths retain their spelling.
+export function skillIdentity(value: string) {
+  return value.replace(/^(?:(?:checkout|registered):)?[^/:]+\/[^/:]+/, (repo) => repo.toLowerCase())
+}
+
 export const safePath = (path: string) =>
   path.length <= 300 &&
   path
@@ -87,6 +92,7 @@ export async function discoverBundles(
   origin: 'checkout' | 'registered',
   allowHooks = false,
 ): Promise<SkillBundle[]> {
+  source = skillIdentity(source)
   const entries = Object.entries(files)
   if (!entries.length) return []
   if (
@@ -94,39 +100,58 @@ export async function discoverBundles(
     entries.reduce((n, [, v]) => n + Buffer.byteLength(v), 0) > MAX_BYTES
   )
     throw new Error('Skill source exceeds the file or byte limit')
-  for (const [path, content] of entries) {
-    if (!safePath(path) || content.includes('\0')) throw new Error('Invalid skill file')
-    if (/(^|\/)SKILL\.md$/i.test(path) && !path.endsWith('SKILL.md'))
-      throw new Error('Skill manifest must be named SKILL.md')
-    if (origin === 'registered' && !allowHooks && automatic(path, content, files))
-      throw new Error('This source requires permission to run hooks')
+  if (origin === 'registered') {
+    for (const [path, content] of entries) {
+      if (!safePath(path) || content.includes('\0')) throw new Error('Invalid skill file')
+      if (/(^|\/)SKILL\.md$/i.test(path) && !path.endsWith('SKILL.md'))
+        throw new Error('Skill manifest must be named SKILL.md')
+      if (!allowHooks && automatic(path, content, files))
+        throw new Error('This source requires permission to run hooks')
+    }
   }
   // Each file belongs to its nearest manifest, even when the source itself is a skill.
-  const roots = entries
-    .filter(([path]) => /(^|\/)SKILL\.md$/.test(path))
-    .map(([path]) => path.slice(0, -'SKILL.md'.length))
-    .sort((a, b) => b.length - a.length)
+  const roots = [
+    ...new Set(
+      entries
+        .filter(([path]) => /(^|\/)SKILL\.md$/i.test(path))
+        .map(([path]) => path.slice(0, -'SKILL.md'.length)),
+    ),
+  ].sort((a, b) => b.length - a.length)
   const owned = new Map(roots.map((root) => [root, new Map<string, string>()]))
   for (const [path, text] of entries) {
     const root = roots.find((prefix) => path.startsWith(prefix))
     if (root !== undefined) owned.get(root)!.set(path.slice(root.length), text)
   }
   return roots.map((prefix) => {
-    const body = files[prefix + 'SKILL.md']
-    const { name } = parseSkillFrontmatter(body, prefix.split('/').at(-2) ?? 'single')
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
     const contents = Object.fromEntries(owned.get(prefix)!)
-    // Checkout procedures are independent. Never install a blocked copy, even with a saved override.
-    const blocked =
-      origin === 'checkout' &&
-      Object.entries(contents).some(([file, text]) => {
-        try {
-          return automatic(prefix + file, text, files)
-        } catch {
-          // Unreadable package or hook configuration cannot be assumed safe.
-          return true
+    const folder = prefix.split('/').at(-2) ?? 'single'
+    let name = folder
+    let invalid = false
+    let blocked = false
+    try {
+      if (!Object.hasOwn(contents, 'SKILL.md')) throw new Error('Missing SKILL.md')
+      const parsed = parseSkillFrontmatter(contents['SKILL.md'], folder)
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(parsed.name))
+        throw new Error('Invalid skill name')
+      name = parsed.name
+      if (origin === 'checkout') {
+        for (const [file, text] of Object.entries(contents)) {
+          if (
+            !safePath(prefix + file) ||
+            text.includes('\0') ||
+            (file.toLowerCase() === 'skill.md' && file !== 'SKILL.md')
+          )
+            throw new Error('Invalid checkout skill file')
+          if (automatic(prefix + file, text, files)) blocked = true
         }
-      })
+      }
+    } catch (error) {
+      if (origin === 'registered') throw error
+      // Preserve its identity for the panel, but never install an unreadable procedure.
+      invalid = true
+      blocked = true
+      name = folder
+    }
     return {
       // A colon cannot occur in a validated path. Keep overlapping registrations distinct across re-pins.
       id: origin + ':' + source + (origin === 'registered' ? ':' : '/') + prefix,
@@ -135,6 +160,7 @@ export async function discoverBundles(
       source,
       commit,
       roles: [...SKILL_ROLES],
+      ...(invalid ? { invalid: true } : {}),
       ...(blocked ? { blocked: true } : {}),
       files: blocked ? {} : contents,
     }

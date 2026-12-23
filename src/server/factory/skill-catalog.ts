@@ -11,22 +11,53 @@ import type { Database } from '../db'
 import { setting } from '../db/schema'
 import { builtinSkill } from './agent-plugin'
 import { buildCommit } from './build-identity'
-import { checkoutSkills, hasShellSubstitution, type SkillBundle } from './skill-source'
+import {
+  checkoutSkills,
+  hasShellSubstitution,
+  skillIdentity,
+  type SkillBundle,
+} from './skill-source'
 
 export type PinnedSource = SkillSource & { commit: string; bundles: SkillBundle[] }
 export type Catalog = { sources: PinnedSource[]; choices: SkillChoice[] }
+export const sourcePrefix = 'skill:source:'
+export const choicePrefix = 'skill:choice:'
+
+export function choiceKey({
+  repository,
+  id,
+  role,
+}: Pick<SkillChoice, 'repository' | 'id' | 'role'>) {
+  return choicePrefix + JSON.stringify([repository?.toLowerCase() ?? null, skillIdentity(id), role])
+}
+
+export function canonicalSkillKey(key: string) {
+  if (key.startsWith(sourcePrefix))
+    return sourcePrefix + skillIdentity(key.slice(sourcePrefix.length))
+  if (!key.startsWith(choicePrefix)) return key
+  const [repository, id, role] = JSON.parse(key.slice(choicePrefix.length))
+  return choiceKey({ repository, id, role })
+}
+
 export async function readCatalog(db: Database): Promise<Catalog> {
   const rows = await db
     .select()
     .from(setting)
     .where(like(setting.key, 'skill:%'))
-    .orderBy(setting.key)
+    .orderBy(setting.updatedAt, setting.key)
+  // Before repository names were normalized, two spellings could have separate settings.
+  // The last edit wins. Keep catalog order stable for the evaluation fingerprint.
+  const latest = new Map(rows.map((row) => [canonicalSkillKey(row.key), row.value]))
   const catalog: Catalog = { sources: [], choices: [] }
-  for (const row of rows) {
-    if (row.key.startsWith('skill:source:')) {
-      const source: PinnedSource = JSON.parse(row.value)
+  for (const key of [...latest.keys()].sort()) {
+    const value = latest.get(key)!
+    if (key.startsWith(sourcePrefix)) {
+      const source: PinnedSource = JSON.parse(value)
+      source.repository = source.repository.toLowerCase()
       // Older pins were saved before discovery checked for shell substitutions.
       for (const bundle of source.bundles) {
+        bundle.id = skillIdentity(bundle.id)
+        bundle.source = skillIdentity(bundle.source)
         if (!source.allowHooks && hasShellSubstitution(bundle.files['SKILL.md'])) {
           bundle.blocked = true
           bundle.files = {}
@@ -34,7 +65,10 @@ export async function readCatalog(db: Database): Promise<Catalog> {
       }
       catalog.sources.push(source)
     }
-    if (row.key.startsWith('skill:choice:')) catalog.choices.push(JSON.parse(row.value))
+    if (key.startsWith(choicePrefix)) {
+      const choice: SkillChoice = JSON.parse(value)
+      catalog.choices.push(normalizeChoice(choice))
+    }
   }
   return catalog
 }
@@ -51,6 +85,14 @@ export function factorySkills(): SkillBundle[] {
   }))
 }
 
+export function normalizeChoice(choice: SkillChoice): SkillChoice {
+  return {
+    ...choice,
+    repository: choice.repository?.toLowerCase() ?? null,
+    id: skillIdentity(choice.id),
+  }
+}
+
 export function enabled(
   skill: SkillInfo,
   choices: SkillChoice[],
@@ -58,8 +100,14 @@ export function enabled(
   role: SkillRole,
 ) {
   if (skill.blocked || !skill.roles.includes(role)) return false
+  const id = skillIdentity(skill.id)
   const choice = (repo: string | null) =>
-    choices.find((c) => c.id === skill.id && c.repository === repo && c.role === role)?.enabled
+    choices.find(
+      (c) =>
+        c.role === role &&
+        c.repository?.toLowerCase() === repo?.toLowerCase() &&
+        skillIdentity(c.id) === id,
+    )?.enabled
   return choice(repository) ?? choice(null) ?? skill.origin !== 'registered'
 }
 

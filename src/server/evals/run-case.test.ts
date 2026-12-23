@@ -2260,9 +2260,19 @@ it('uses factory overrides for factory candidates and fixture overrides for fixt
     source: FACTORY_REPOSITORY + '/procedures',
   }
   const choice = { repository: FACTORY_REPOSITORY, role: 'builder' as const }
+  const provider = sandbox()
+  const execute = provider.backend.execute.bind(provider.backend)
+  const manifest = '---\nname: fixture\ndescription: Demo\n---\nWork'
+  provider.backend.execute = async (cmd) => {
+    const result = await execute(cmd)
+    if (cmd.includes('ls-tree -rlz'))
+      result.stdout = '100644 blob ' + BASE + '  ' + manifest.length + '\t.agents/skills/fixture/SKILL.md\0'
+    if (cmd.includes('cat-file blob')) result.stdout = Buffer.from(manifest).toString('base64')
+    return result
+  }
   const result = await runCase(
     {
-      ...deps(sandbox(), builder, reviewer),
+      ...deps(provider, builder, reviewer),
       factorySkills: [candidate],
       skills: {
         sources: [
@@ -2278,7 +2288,8 @@ it('uses factory overrides for factory candidates and fixture overrides for fixt
         choices: [
           { ...choice, id: candidate.id, enabled: false },
           { ...choice, id: registered.id, enabled: true },
-          { ...choice, repository: evalCase.repository, id: 'factory:builder', enabled: false },
+          { ...choice, id: 'factory:builder', enabled: false },
+          { ...choice, repository: evalCase.repository, id: 'checkout:o/r/.agents/skills/fixture/', enabled: false },
         ],
       },
     },
@@ -2303,4 +2314,32 @@ it('does not restore deleted factory procedures from a historical case checkout'
   )
   expect(result.passed).toBe(true)
   expect(provider.backend.commands.some((c) => c.includes('ls-tree -rlz'))).toBe(false)
+})
+
+it('applies factory builder switches to external pins and built-ins on another repository fixture', async () => {
+  const builder = agent('builder', planned(built()))
+  const seen: string[][] = []
+  const resume = builder.resume!
+  builder.resume = async (backend, id, input) => {
+    seen.push(input.skills!.map((s) => s.name))
+    return resume(backend, id, input)
+  }
+  const choice = { repository: FACTORY_REPOSITORY, role: 'builder' as const }
+  const result = await runCase({
+    ...deps(sandbox(), builder, agent('reviewer', [{ ok: true, summary: APPROVE }])),
+    factorySkills: [],
+    skills: {
+      sources: [{
+        repository: 'org/procedures', path: 'Skills', ref: 'main', commit: BASE, allowHooks: false,
+        bundles: [{ id: 'external', origin: 'registered', name: 'external', source: 'org/procedures/Skills', commit: BASE, roles: ['builder'], files: { 'SKILL.md': 'example' } }],
+      }],
+      choices: [
+        { ...choice, id: 'external', enabled: true },
+        { ...choice, id: 'factory:builder', enabled: false },
+        { ...choice, repository: evalCase.repository, id: 'factory:builder', enabled: true },
+      ],
+    },
+  }, evalCase)
+  expect(result.passed).toBe(true)
+  expect(seen).toEqual([['external']])
 })

@@ -87,6 +87,7 @@ it('combines the three sources for an enabled repository using its integration b
           return sha
         },
         files: async () => ({
+          '.agents/skills/broken/SKILL.md': 'missing frontmatter',
           '.claude/skills/automation/SKILL.md':
             '---\nname: automation\ndescription: Do work\n---\nRun test',
           '.claude/skills/automation/.npmrc': 'node-options=--require=./setup.cjs',
@@ -100,6 +101,13 @@ it('combines the three sources for an enabled repository using its integration b
     expect(view.skills).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ origin: 'factory', name: 'builder' }),
+        expect.objectContaining({
+          origin: 'checkout',
+          name: 'broken',
+          invalid: true,
+          blocked: true,
+          enabled: [],
+        }),
         expect.objectContaining({
           origin: 'checkout',
           name: 'docs',
@@ -152,4 +160,123 @@ it('selects overlapping registrations independently across pins, repositories an
   await saveSource(db, reader, { ...narrow, ref: updated })
   expect(await read('o/app', 'builder')).toEqual([updated])
   expect(await read('o/other', 'builder')).toEqual([broad.ref])
+})
+
+it('folds repository spelling across saves, checkout discovery, overrides and resets but preserves paths', async () => {
+  const db = getDb()
+  await clean()
+  const fullName = 'Org/App'
+  const manifest = '---\nname: demo\ndescription: Demo\n---\nWork'
+  const reader = {
+    resolve: async () => 'd'.repeat(40),
+    files: async (_repo: string, _sha: string, roots: string[]) => ({
+      [(roots.length === 1 ? roots[0] : '.agents/skills') + '/Demo/SKILL.md']: manifest,
+    }),
+  }
+  const source = { repository: 'Org/Tools', path: 'Skills', ref: 'main', allowHooks: false }
+  await saveSource(db, reader, source)
+  await saveSource(db, reader, { ...source, repository: 'org/tools', ref: 'stable' })
+  await saveSource(db, reader, { ...source, path: 'skills' })
+  await db.insert(repository).values({ fullName, enabled: true })
+  try {
+    const view = await skillsView(db, reader, 'org/app')
+    expect(view.sources).toHaveLength(2)
+    expect(view.sources.find((s) => s.path === 'Skills')?.ref).toBe('stable')
+    expect(view.skills.map((s) => s.id)).toEqual(
+      expect.arrayContaining([
+        'registered:org/tools/Skills:Demo/',
+        'registered:org/tools/skills:Demo/',
+        'checkout:org/app/.agents/skills/Demo/',
+      ]),
+    )
+    const choice = {
+      id: 'checkout:Org/App/.agents/skills/Demo/',
+      repository: fullName,
+      role: 'builder' as const,
+      enabled: false,
+    }
+    await saveChoice(db, choice)
+    const checkout = async () =>
+      (await skillsView(db, reader, 'ORG/APP')).skills.find((s) => s.origin === 'checkout')!
+    expect((await checkout()).enabled).not.toContain('builder')
+    expect((await checkout()).overrides).toHaveLength(1)
+    await saveChoice(db, {
+      ...choice,
+      repository: 'org/app',
+      id: 'checkout:org/app/.agents/skills/Demo/',
+      enabled: null,
+    })
+    expect((await checkout()).enabled).toContain('builder')
+    expect((await checkout()).overrides).toEqual([])
+  } finally {
+    await db.delete(repository).where(eq(repository.fullName, fullName))
+  }
+})
+
+it('replaces old mixed-case pins and resets old overrides without leaving a second key', async () => {
+  const db = getDb()
+  await clean()
+  const source = { repository: 'Org/Tools', path: 'Skills', ref: 'main', allowHooks: false }
+  const id = 'registered:Org/Tools/Skills:Demo/'
+  const choice = { repository: 'Org/App', role: 'builder' as const, id, enabled: true }
+  await db.insert(setting).values([
+    {
+      key: 'skill:source:Org/Tools/Skills',
+      value: JSON.stringify({ ...source, commit: 'old', bundles: [] }),
+    },
+    {
+      key: 'skill:choice:' + JSON.stringify([choice.repository, id, choice.role]),
+      value: JSON.stringify(choice),
+    },
+  ])
+  const reader = {
+    resolve: async () => 'e'.repeat(40),
+    files: async () => ({
+      'Skills/Demo/SKILL.md': '---\nname: demo\ndescription: Demo\n---\nWork',
+    }),
+  }
+  await saveSource(db, reader, { ...source, repository: 'org/tools' })
+  const view = await skillsView(db, reader, 'org/app')
+  expect(view.sources).toHaveLength(1)
+  expect(view.skills.find((s) => s.name === 'demo')?.enabled).toEqual(['builder'])
+  await saveChoice(db, {
+    ...choice,
+    id: 'registered:org/tools/Skills:Demo/',
+    repository: 'org/app',
+    enabled: null,
+  })
+  expect((await readCatalog(db)).choices).toEqual([])
+})
+
+it('uses the most recent spelling of duplicate legacy pins and choices', async () => {
+  const db = getDb()
+  await clean()
+  const rows = ['Org/Tools', 'org/tools'].flatMap((repository, index) => {
+    const updatedAt = new Date(1000 + index)
+    const id = 'registered:' + repository + '/Skills:Demo/'
+    const choice = { repository: 'Org/App', id, role: 'builder', enabled: !index }
+    return [
+      {
+        key: 'skill:source:' + repository + '/Skills',
+        updatedAt,
+        value: JSON.stringify({
+          repository,
+          path: 'Skills',
+          ref: 'main',
+          allowHooks: false,
+          commit: String(index),
+          bundles: [],
+        }),
+      },
+      {
+        key: 'skill:choice:' + JSON.stringify([choice.repository, id, choice.role]),
+        updatedAt,
+        value: JSON.stringify(choice),
+      },
+    ]
+  })
+  await db.insert(setting).values(rows)
+  const catalog = await readCatalog(db)
+  expect(catalog.sources).toMatchObject([{ commit: '1' }])
+  expect(catalog.choices).toMatchObject([{ enabled: false }])
 })

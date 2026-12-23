@@ -93,3 +93,26 @@ it('keeps a checkout hook visible but unavailable alongside safe and approved pr
     expect(Object.keys(selected[2].files)).toEqual(['SKILL.md'])
   }
 })
+
+it.each(SKILL_ROLES)('keeps a local %s disable across delivery spelling changes', (role) => {
+  const global = { id: x.id, repository: null, role, enabled: true }
+  const catalog = {
+    sources: [source],
+    choices: [global, { ...global, repository: 'Org/App', enabled: false }],
+  }
+  expect(selectedSkills(catalog, [], 'org/app', role, true)).not.toContain(x)
+})
+
+it('matches only the repository portion of a saved skill id without case', () => {
+  const skill = { ...x, id: 'registered:org/tools/Skills:Demo/' }
+  const choice = {
+    id: 'registered:Org/Tools/Skills:Demo/',
+    role: 'builder' as const,
+    enabled: true,
+    repository: null,
+  }
+  const catalog = { sources: [{ ...source, bundles: [skill] }], choices: [choice] }
+  expect(selectedSkills(catalog, [], 'o/r', 'builder', true)).toContain(skill)
+  choice.id = 'registered:Org/Tools/skills:Demo/'
+  expect(selectedSkills(catalog, [], 'o/r', 'builder', true)).not.toContain(skill)
+})

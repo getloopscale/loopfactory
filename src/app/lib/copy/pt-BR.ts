@@ -80,6 +80,7 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   skills: {
+    invalid: 'Habilidade inválida. Confira o manifesto e os arquivos auxiliares.',
     blockedChoice: 'Desativada (hooks bloqueados)',
     blocked: 'Requer permissão para hooks. Cadastre esta fonte separadamente para permitir hooks.',
     title: 'Habilidades',

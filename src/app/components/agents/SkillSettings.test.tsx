@@ -81,3 +81,32 @@ it('explains why checkout hooks stay off while keeping role controls available',
   expect(select.querySelector('option[value="true"]')?.hasAttribute('disabled')).toBe(true)
   expect(select.querySelector('option[value="false"]')?.hasAttribute('disabled')).toBe(false)
 })
+
+it('reports an invalid checkout skill without suggesting hook permission', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        repositories: [],
+        sources: [],
+        skills: [
+          {
+            id: 'checkout:broken',
+            name: 'broken',
+            origin: 'checkout',
+            source: 'o/r/.agents/skills',
+            roles: ['builder'],
+            enabled: [],
+            overrides: [],
+            blocked: true,
+            invalid: true,
+          },
+        ],
+      }),
+    ),
+  )
+  render(<SkillSettings back={() => {}} />)
+  expect(await screen.findByText('broken')).toBeDefined()
+  expect(screen.getByText(/invalid skill/i)).toBeDefined()
+  expect(screen.queryByText(/requires hook permission/i)).toBeNull()
+})

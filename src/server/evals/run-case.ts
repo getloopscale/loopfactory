@@ -348,14 +348,11 @@ class CaseRun {
 
   private skills(role: SkillRole) {
     const catalog = this.deps.skills ?? { sources: [], choices: [] }
-    const candidates = new Set(this.deps.factorySkills)
-    for (const source of catalog.sources) {
-      if (isFactoryRepository(source.repository)) {
-        for (const skill of source.bundles) candidates.add(skill)
-      }
-    }
+    // The fixture supplies the task. Only its own checkout skills use its repository switches.
     return selectedSkills(catalog, this.checkout, this.c.repository, role, true, (skill) =>
-      candidates.has(skill) ? FACTORY_REPOSITORY : this.c.repository,
+      skill.origin === 'checkout' && !this.deps.factorySkills?.includes(skill)
+        ? this.c.repository
+        : FACTORY_REPOSITORY,
     )
   }
 

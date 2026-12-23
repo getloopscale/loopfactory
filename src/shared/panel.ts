@@ -264,6 +264,7 @@ export type SkillRole = (typeof SKILL_ROLES)[number]
 export type SkillReceipt = { name: string; source: string; commit: string | null }
 export type SkillInfo = SkillReceipt & {
   blocked?: boolean
+  invalid?: boolean
   id: string
   origin: 'factory' | 'checkout' | 'registered'
   roles: SkillRole[]

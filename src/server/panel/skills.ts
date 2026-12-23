@@ -1,9 +1,19 @@
-import { eq } from 'drizzle-orm'
+import { eq, inArray, like } from 'drizzle-orm'
 import { integrationBranch } from '../../shared/branches'
 import type { SkillSource, SkillChoice, SkillsView } from '../../shared/panel'
 import type { Database } from '../db'
 import { repository, setting } from '../db/schema'
-import { enabled, factorySkills, readCatalog, type PinnedSource } from '../factory/skill-catalog'
+import {
+  canonicalSkillKey,
+  choiceKey,
+  choicePrefix,
+  sourcePrefix,
+  enabled,
+  factorySkills,
+  normalizeChoice,
+  readCatalog,
+  type PinnedSource,
+} from '../factory/skill-catalog'
 import {
   CHECKOUT_ROOTS,
   checkoutBundles,
@@ -12,29 +22,44 @@ import {
 } from '../factory/skill-source'
 import type { SkillReader } from '../github/skill-source'
 
-async function save(db: Database, key: string, data: PinnedSource | SkillChoice) {
-  const value = JSON.stringify(data)
-  await db
-    .insert(setting)
-    .values({ key, value })
-    .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: new Date() } })
+// Retire old mixed-case keys on edit or reset, atomically with the canonical setting.
+async function save(db: Database, key: string, data: PinnedSource | SkillChoice | null) {
+  const prefix = key.startsWith(sourcePrefix) ? sourcePrefix : choicePrefix
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ key: setting.key })
+      .from(setting)
+      .where(like(setting.key, prefix + '%'))
+    const aliases = rows
+      .map((row) => row.key)
+      .filter((old) => old !== key && canonicalSkillKey(old) === key)
+    if (!data) aliases.push(key)
+    if (aliases.length) await tx.delete(setting).where(inArray(setting.key, aliases))
+    if (data) {
+      const value = JSON.stringify(data)
+      await tx
+        .insert(setting)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: new Date() } })
+    }
+  })
 }
 
 export async function saveSource(db: Database, reader: SkillReader, source: SkillSource) {
+  source = { ...source, repository: source.repository.toLowerCase() }
   const { repository, ref, path } = source
   const commit = await reader.resolve(repository, ref)
   const tree = await reader.files(repository, commit, [path])
   const id = repository + '/' + path
   const bundles = await registeredBundles(source, commit, tree)
   if (!bundles.length) throw new Error('No skills found at this path')
-  await save(db, 'skill:source:' + id, { ...source, commit, bundles })
+  await save(db, sourcePrefix + id, { ...source, commit, bundles })
   return { commit }
 }
 
 export async function saveChoice(db: Database, choice: SkillChoice) {
-  const key = 'skill:choice:' + JSON.stringify([choice.repository, choice.id, choice.role])
-  if (choice.enabled === null) await db.delete(setting).where(eq(setting.key, key))
-  else await save(db, key, choice)
+  choice = normalizeChoice(choice)
+  await save(db, choiceKey(choice), choice.enabled === null ? null : choice)
   return { ok: true }
 }
 
@@ -49,7 +74,8 @@ export async function skillsView(
     .from(repository)
     .where(eq(repository.enabled, true))
     .orderBy(repository.fullName)
-  const repo = repos.find((r) => r.fullName === scope)
+  scope = scope?.toLowerCase() ?? null
+  const repo = repos.find((r) => r.fullName.toLowerCase() === scope)
   let checkout: SkillBundle[] = []
   let checkoutUnavailable = false
   if (repo) {

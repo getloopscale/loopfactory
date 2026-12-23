@@ -4,6 +4,7 @@ import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   skills: {
+    invalid: 'Invalid skill. Check its manifest and supporting files.',
     blockedChoice: 'Off (hooks blocked)',
     blocked: 'Requires hook permission. Register this source separately to allow hooks.',
     title: 'Skills',

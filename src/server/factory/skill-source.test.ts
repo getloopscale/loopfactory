@@ -191,3 +191,30 @@ it('isolates unreadable hook configuration to its checkout procedure', async () 
   expect(checkout.find((s) => s.name === 'broken')).toMatchObject({ blocked: true, files: {} })
   expect(checkout.find((s) => s.name === 'x')?.files['SKILL.md']).toBe(manifest)
 })
+
+it.each(['bad', manifest.replace('name: x', 'name: "bad name"'), manifest + '\0'])(
+  'isolates an invalid checkout manifest and its files while refusing registration (%#)',
+  async (bad) => {
+    const tree = { ...files, 'x/Broken/SKILL.md': bad, 'x/Broken/guide.md': 'private' }
+    await expect(load(tree, true)).rejects.toThrow()
+    const checkout = await discoverBundles(tree, 'Org/App/.agents/skills', 'sha', 'checkout')
+    expect(checkout).toHaveLength(2)
+    expect(checkout.find((s) => s.blocked)).toMatchObject({
+      id: 'checkout:org/app/.agents/skills/x/Broken/',
+      name: 'Broken',
+      files: {},
+      invalid: true,
+    })
+    expect(checkout.find((s) => s.name === 'x')?.files).toEqual({
+      'SKILL.md': manifest,
+      'scripts/manual.sh': 'echo hello',
+    })
+  },
+)
+
+it('keeps misnamed checkout manifests out of parent skills without losing valid siblings', async () => {
+  const tree = { ...files, 'x/child/skill.md': manifest }
+  const checkout = await discoverBundles(tree, 'o/r', 'sha', 'checkout')
+  expect(checkout.find((s) => s.name === 'child')).toMatchObject({ blocked: true, files: {} })
+  expect(checkout.find((s) => s.name === 'x')?.files).not.toHaveProperty('child/skill.md')
+})
