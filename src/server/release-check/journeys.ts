@@ -75,7 +75,7 @@ export const JOURNEYS: readonly Journey[] = [
     key: 'release',
     title: 'Release what was delivered',
     steps: [
-      'Open a delivered task whose repository has work waiting for a release.',
+      'On the Engineering board, open a delivered task that offers a release request. When there is none, open an issue on an enabled test repository with manual releases, ask for a small, clear change, label it `factory`, and follow it until the task is delivered and offers a release request. Open that task.',
       'Ask for a release from the panel.',
       'Follow it until the task is released.',
     ],
