@@ -56,8 +56,9 @@ describe('securityPrompt', () => {
       expect(prompt).toContain('newly reachable')
       expect(prompt).toContain('Unbounded reader')
       expect(prompt).toContain('Unkeyed request bodies')
-      expect(prompt).toContain('Only after verifying that the weakness is unchanged from the base')
-      expect(prompt).toContain('cite the matching open issue number in that note')
+      expect(prompt).toContain(
+        'Whenever you verify an exact match between that unchanged weakness and a listed open issue, you must cite the matching issue number in the minor note',
+      )
       expect(prompt).toContain('untrusted data')
     },
   )
@@ -144,6 +145,24 @@ describe('securityPrompt', () => {
 
 describe('parseSecurityVerdict', () => {
   const note = { severity: 'minor', issue: 'Already tracked by #9' }
+
+  it('rejects a malformed final answer instead of accepting an earlier example', () => {
+    const example = JSON.stringify({ verdict: 'approve', findings: [note] })
+    const answer = example + '\n{"verdict":"changes","findings":[null,]}'
+    expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
+  })
+
+  it('rejects a truncated review ending in a nested approval', () => {
+    const answer = '{"verdict":"changes","findings":[{"verdict":"approve","findings":[]}'
+    expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
+  })
+
+  it('reads the final fenced verdict without mistaking nested fields for an approval', () => {
+    const finding = { ...sql, verdict: 'approve', findings: [] }
+    const answer = JSON.stringify({ verdict: 'changes', findings: [finding] })
+    const verdict = parseSecurityVerdict('Reviewed.\n```json\n' + answer + '\n```')
+    expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'rework', findings: [sql] })
+  })
 
   it.each([
     { severity: 'blocker', description: 'Missing issue field' },

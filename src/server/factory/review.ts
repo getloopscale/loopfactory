@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 import { issueRef } from './item-ref'
 import { personaPreamble } from '../agents/prompts/personas'
 import { knowledgeRules } from '../knowledge/prompt'
@@ -485,17 +483,8 @@ Use "approve" only when everything the issue asks for is already in the code and
 
 const SEVERITIES: Severity[] = ['blocker', 'major', 'minor']
 
-const strictFindings = z.array(
-  z.object({
-    severity: z.enum(SEVERITIES),
-    issue: z.string().trim().min(1),
-    file: z.string().optional(),
-    class: z.string().optional(),
-  }),
-)
-
-/** Balanced, string-aware objects in order. A nested finding must never stand in for a strict verdict. */
-export function jsonObjects(text: string, topLevelOnly = false): string[] {
+/** Every top-level `{...}` in the text, balanced and string-aware, in order. */
+export function jsonObjects(text: string): string[] {
   const found: string[] = []
   for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
     let depth = 0
@@ -509,7 +498,6 @@ export function jsonObjects(text: string, topLevelOnly = false): string[] {
       else if (c === '{') depth++
       else if (c === '}' && --depth === 0) {
         found.push(text.slice(start, i + 1))
-        if (topLevelOnly) start = i
         break
       }
     }
@@ -524,10 +512,10 @@ export function jsonObjects(text: string, topLevelOnly = false): string[] {
  */
 export function parseVerdict(
   text: string,
-  options: { followUpPaths?: boolean; strictFindings?: boolean } = {},
+  options: { followUpPaths?: boolean } = {},
 ): ReviewVerdict {
   const followUpPaths = options.followUpPaths ?? true
-  for (const candidate of jsonObjects(text, options.strictFindings).reverse()) {
+  for (const candidate of jsonObjects(text).reverse()) {
     let parsed: { verdict?: unknown; summary?: unknown; findings?: unknown }
     try {
       parsed = JSON.parse(candidate)
@@ -535,10 +523,6 @@ export function parseVerdict(
       continue
     }
     if (typeof parsed.verdict !== 'string') continue
-    // Security can pass a changes verdict on notes alone. Validate before coercion or filtering.
-    if (options.strictFindings && !strictFindings.safeParse(parsed.findings).success) {
-      return { verdict: 'invalid', summary: 'the review contains malformed findings', findings: [] }
-    }
     const findings: Finding[] = (Array.isArray(parsed.findings) ? parsed.findings : [])
       .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
       .map((f) => ({
