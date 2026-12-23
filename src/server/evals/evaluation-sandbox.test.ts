@@ -24,7 +24,7 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
     return evaluationReply(cmd, provider.backend.downloads)
   })
   const transcript = Buffer.from(
-    '[{"role":"builder","summary":"built"},{"role":"reviewer","summary":"approved"}]',
+    '[{"role":"planner","summary":"plan"},{"role":"builder","summary":"built"},{"role":"reviewer","summary":"approved"}]',
   )
   for (const name of ['bundle', 'log'])
     provider.backend.downloads.set(
@@ -39,7 +39,12 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
     sha,
     judge,
     [c],
-    vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 50000 } }),
+    vi
+      .fn()
+      .mockResolvedValue({
+        selected: { builder: { name: 'codex', resumable: true } },
+        timeouts: { sandboxMs: 50000 },
+      }),
     async (_, deliver) => {
       expect(await deliver()).toEqual({
         bundle: Buffer.from('bundle'),
@@ -101,7 +106,12 @@ it('stops the sandbox on an interrupted lease and does not download unbounded ou
       sha,
       judge,
       [c],
-      vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 1000 } }),
+      vi
+        .fn()
+        .mockResolvedValue({
+          selected: { builder: { name: 'codex', resumable: true } },
+          timeouts: { sandboxMs: 1000 },
+        }),
       async (_, deliver) => {
         await expect(deliver()).rejects.toThrow('Invalid artifact size')
         controller.abort()

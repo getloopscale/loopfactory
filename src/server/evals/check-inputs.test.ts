@@ -73,3 +73,36 @@ it('pins evaluation authentication even on a host with a subscription login', as
   )
   expect(plan.settings.FACTORY_CODEX_AUTH).toBe('api-key')
 })
+
+it.each([false, true])(
+  'fingerprints the selected reviewer options with explicit reviewer %s',
+  async (explicit) => {
+    const { matchedSettings } = await import('./check-inputs')
+    const { selected, setup } = matchedSettings(
+      {
+        FACTORY_HARNESS: 'claude-code',
+        FACTORY_CODEX_AUTH: 'api-key',
+        ANTHROPIC_API_KEY: 'prod',
+        EVALUATION_ANTHROPIC_API_KEY: 'eval',
+        FACTORY_MODEL_BUILDER: 'claude-code:opus',
+        FACTORY_MODEL_REVIEWER: 'claude-code:sonnet',
+        FACTORY_EFFORT_BUILDER: 'claude-code:high',
+        FACTORY_EFFORT_REVIEWER: 'claude-code:low',
+        ...(explicit ? { FACTORY_REVIEWER: 'claude-code' } : {}),
+      },
+      [],
+    )
+    expect(selected.reviewer.model).toBe(explicit ? 'sonnet' : 'opus')
+    expect(setup.reviewerModel).toBe(selected.reviewer.model)
+    expect(setup.reviewerEffort).toBe(selected.reviewer.effort)
+  },
+)
+it('records that the builder plans even without a separate planner', async () => {
+  const { matchedSettings } = await import('./check-inputs')
+  const { selected } = matchedSettings(
+    { FACTORY_HARNESS: 'codex', OPENAI_API_KEY: 'prod', EVALUATION_OPENAI_API_KEY: 'eval' },
+    [],
+  )
+  expect(selected.planner).toBeUndefined()
+  expect(selected.builder).toMatchObject({ resumable: true })
+})

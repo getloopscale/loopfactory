@@ -78,7 +78,12 @@ export function resolveAgents(settings: NodeJS.ProcessEnv, labels: string[]) {
 }
 
 function describe(agent: CodingHarness) {
-  return { name: agent.name, model: agent.model, effort: agent.effort }
+  return {
+    name: agent.name,
+    model: agent.model,
+    effort: agent.effort,
+    resumable: Boolean(agent.resume),
+  }
 }
 function selection(roles: ReturnType<typeof resolveAgents>) {
   const { builder, reviewer, security, planner, lens } = roles
@@ -98,7 +103,9 @@ function setupOf(source: NodeJS.ProcessEnv, roles: ReturnType<typeof selection>)
     source,
     builder.name,
     reviewer.name,
-    optionsFor,
+    // A fallback reviewer is the builder instance, including its model and effort.
+    // The merger is only a deploy setting. Cases never perform a merge.
+    (env, role, name) => (role === 'merger' ? optionsFor(env, role, name) : (roles[role] ?? {})),
     planner?.name,
     merger && merger !== builder.name ? merger : undefined,
     security?.name,
@@ -137,6 +144,7 @@ export function pinnedAgents({ settings, selected }: CaseSettings) {
         name: agent.name,
         model: agent.model,
         effort: agent.effort,
+        resumable: agent.resumable,
       })
     )
       throw new Error('Different evaluation setup')

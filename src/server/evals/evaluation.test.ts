@@ -14,7 +14,10 @@ vi.mock('./evaluation-sandbox', async (original) => ({
 vi.mock('./check-inputs', () => ({
   currentSetup: async () => ({}),
   setupForCases: () => ({}),
-  caseSettings: async () => ({ timeouts: { sandboxMs: 50000 } }),
+  caseSettings: async () => ({
+    selected: { builder: { name: 'codex', resumable: true } },
+    timeouts: { sandboxMs: 50000 },
+  }),
   blockedIssues: [{ name: 'workflow' }],
   answersBlocked: vi.fn(),
 }))
@@ -52,7 +55,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function run(exitCode: number, log?: string) {
+async function run(exitCode: number, log?: string, proof = 'complete') {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
     if (cmd.includes('candidate.ts 0')) {
       for (const name of ['result', 'comparison', 'receipt'])
@@ -63,6 +66,7 @@ async function run(exitCode: number, log?: string) {
     if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
     if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/held.test.js\0' }
     if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
+    if (cmd.includes('node /tmp/reference.cjs')) return { stdout: proof }
     if (cmd.includes('&& npm test')) return { exitCode }
     return evaluationReply(cmd, provider.backend.downloads)
   })
@@ -71,7 +75,7 @@ async function run(exitCode: number, log?: string) {
     '/tmp/delivery-0.log',
     Buffer.from(
       log ??
-        '[{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
+        '[{"role":"planner","summary":"plan"},{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
     ),
   )
   state.provider = provider
@@ -141,6 +145,8 @@ it.each([
   '{',
   '{"verdict":"approve"}',
   '[]',
+  '[{"role":"builder","summary":"built"},{"role":"reviewer","summary":"approved"}]',
+  '[{"role":"builder","summary":"built"},{"role":"planner","summary":"late"},{"role":"builder","summary":"again"},{"role":"reviewer","summary":"approved"}]',
   '[{"role":"builder","summary":"done"},{"role":"reviewer","summary":"changes"},{"role":"builder","summary":"reworked"}]',
   '[{"role":"builder","summary":"done"}]',
   '[{"role":"reviewer","summary":"approved"}]',
@@ -159,4 +165,11 @@ it('keeps the trusted comparison on a failed final setup read', async () => {
   expect(result.comparison?.now.passed).toBe(1)
   expect(result.record).toBeUndefined()
   expect(result.reasons.join(' ')).toContain('setup')
+})
+
+it('withholds the receipt when the trusted controller returned no completion evidence', async () => {
+  const result = await run(0, undefined, '')
+  expect(result.record).toBeUndefined()
+  expect(result.comparison?.unmeasured).toHaveLength(1)
+  expect(result.cases?.[0].reason).toMatch(/completion/)
 })

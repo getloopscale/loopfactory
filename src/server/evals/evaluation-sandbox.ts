@@ -27,11 +27,15 @@ const turns = z
 function validateTranscript(bytes: Buffer, planner: boolean) {
   try {
     const log = turns.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
-    const built = log.map((t) => t.role).lastIndexOf('builder')
+    const roles = log.map((turn) => turn.role)
+    const first = roles.indexOf('builder')
+    const built = roles.lastIndexOf('builder')
     if (
       built < 0 ||
       !log.slice(built + 1).some((t) => t.role === 'reviewer') ||
-      (planner && !log.slice(0, built).some((t) => t.role === 'planner'))
+      (planner && first === 0) ||
+      roles.slice(0, first).some((role) => role !== 'planner') ||
+      roles.slice(first).includes('planner')
     )
       throw new InvalidTranscript()
     return bytes
@@ -322,7 +326,11 @@ export async function candidate(
           bundle: await download(b, prefix + '.bundle', 32 * 1024 * 1024),
           transcript: validateTranscript(
             await download(b, prefix + '.log', 4 * 1024 * 1024),
-            Boolean(roles.selected?.planner),
+            roles.selected.builder.resumable ||
+              Boolean(
+                roles.selected.planner &&
+                roles.selected.planner.name !== roles.selected.builder.name,
+              ),
           ),
         }
       })

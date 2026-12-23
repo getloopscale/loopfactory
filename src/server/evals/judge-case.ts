@@ -32,6 +32,70 @@ const git = 'git -C ' + dir + ' '
 const controls =
   /(^|\/)(\.gitattributes|package-lock\.json|package\.json|\.npmrc|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\..*|(?:vitest|vite|jest|turbo|tsconfig)(?:\..*)?)$/
 
+// Only the historical spec runs in this process. Its synchronous CommonJS imports
+// of delivered code run in a read-only child, with no access to the test or the
+// controller's output. The child supplies data for assertions, never a verdict.
+// Unsupported imports, missing values and tests without assertions are unmeasured.
+const referenceRunner = String.raw`
+const { spawnSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
+const { resolve, dirname } = require('node:path')
+const assert = require('node:assert/strict')
+const spec = process.argv[2]
+const files = JSON.parse(readFileSync(__dirname + '/implementation.json', 'utf8')).map(p => resolve(p))
+const invoke = [
+  "(() => {",
+  "const {writeFileSync,readFileSync} = require('node:fs')",
+  "const tag = readFileSync(0,'utf8')",
+  "const encode = JSON.stringify","const finite = Number.isFinite",
+  "const input = JSON.parse(process.argv[2])",
+  "const exported = require(process.argv[1])",
+  "const value = input ? exported(...input) : exported",
+  "if (!input && typeof value === 'function') writeFileSync(3, tag + 'function')",
+  "else if (value === null || ['string','boolean'].includes(typeof value) || finite(value)) writeFileSync(3, tag + encode(value))",
+  "})()",
+].join('\n')
+let reads = 0, assertions = 0, incomplete = false
+function read(file, args) {
+  // The wrapper consumes the tag before loading the module. A write followed
+  // by process.exit(0) cannot replace the wrapper's return.
+  const tag = require('node:crypto').randomUUID()
+  const child = spawnSync(process.execPath, [
+    '--permission', ...files.map(p => '--allow-fs-read=' + p), '-e', invoke, file, JSON.stringify(args)
+  ], {env:{}, input:tag, stdio:['pipe','ignore','ignore','pipe'], timeout:30000, maxBuffer:65536})
+  const reply = child.output?.[3]?.toString()
+  const data = reply?.startsWith(tag) && reply.slice(tag.length)
+  if (child.status !== 0 || !data) {
+    incomplete = true
+    throw Error('missing result')
+  }
+  if (data === 'function' && !args) return (...values) => read(file, values)
+  const value = JSON.parse(data)
+  if (value !== null && typeof value === 'object') throw Error('unsupported value')
+  reads++
+  return value
+}
+const checks = Object.create(null)
+for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
+  checks[key] = (...args) => {
+    assert[key](...args)
+    assertions++
+  }
+}
+function load(name) {
+  if (['assert','node:assert','node:assert/strict','assert/strict'].includes(name)) return checks
+  const file = resolve(dirname(spec),name)
+  if (!name.startsWith('.') || !files.includes(file)) throw Error('unsupported import')
+  return read(file,null)
+}
+try {
+  const result = require('node:vm').runInNewContext(readFileSync(0,'utf8'), {require:load}, {timeout:60000})
+  if (!incomplete && reads && assertions && !result?.then) process.stdout.write('complete')
+} catch (error) {
+  if (!incomplete && error instanceof assert.AssertionError) process.stdout.write('failed')
+}
+`
+
 // Only the fresh judge gets the historical merge. Git consumes the bundle in
 // isolation, after the credential used to fetch the two trusted trees is gone.
 export async function judgeCase(
@@ -110,6 +174,7 @@ export async function judgeCase(
         )
       )
         return unmeasured(c, 'Unverified changes outside the reference implementation')
+      await b.uploadFile('/tmp/implementation.json', JSON.stringify(implementation))
       const special = await paths('--diff-filter=DT ' + c.baseSha + ' FETCH_HEAD')
       if (
         special.length ||
@@ -159,12 +224,33 @@ export async function judgeCase(
       reviewRounds: 0,
       reachedVerdict: true,
     }
-    // Each withheld spec gets its own explicit process before any package script
-    // can change the checkout. These exits, not a discovery summary, are evidence.
-    const proof = covered
+    if (covered) {
+      // Read each spec directly from the original git object. Finish all proofs
+      // before a normal check gets a chance to write to the working tree.
+      await b.uploadFile('/tmp/reference.cjs', referenceRunner)
+      for (const path of specs) {
+        const evidence = await command(
+          b,
+          'cd ' +
+            dir +
+            ' && git show ' +
+            original +
+            ':' +
+            shellEscapePosix(path) +
+            ' | node /tmp/reference.cjs ' +
+            shellEscapePosix(path),
+          DEFAULT_CHECK_MS,
+          32,
+        )
+        if (evidence === 'failed')
+          return { ...measured, passed: false, reason: path + ' failed the delivered branch' }
+        if (evidence !== 'complete') return unmeasured(c, 'Could not verify completion of ' + path)
+      }
+    }
+    const explicitChecks = covered
       ? specs.map((path) => ({ name: path, command: 'node --test ./' + path }))
       : []
-    for (const check of [...proof, ...checks]) {
+    for (const check of [...explicitChecks, ...checks]) {
       const result = await silent(b, 'cd ' + dir + ' && ' + check.command, DEFAULT_CHECK_MS)
       if (result.timedOut || result.exitCode === 124)
         return unmeasured(c, check.name + ' reached its time limit')

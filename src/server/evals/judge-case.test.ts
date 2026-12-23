@@ -24,6 +24,7 @@ it.each([0, 1, 124])(
       if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
       if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/original.test.js\0' }
       if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
+      if (cmd.includes('node /tmp/reference.cjs')) return { stdout: 'complete' }
       if (cmd.includes('&& npm test')) return { exitCode }
     })
     const env = {
@@ -63,6 +64,14 @@ it('does not count an absent reference merge or an empty test delta', async () =
 // Real git transport and test execution in disposable fixture directories. Only
 // the provider's network and filesystem roots are substituted here.
 it.each([
+  [
+    "(require('node:fs').writeFileSync(3,'42'),process.exit(0))",
+    'node --test check.test.cjs',
+    false,
+    false,
+  ],
+  ['process.exit(0)', 'node --test check.test.cjs', false, false],
+  ['(console.log("ok 1 - complete"),process.exit(0))', 'node --test check.test.cjs', false, false],
   [41, 'node --test check.test.cjs', false, false],
   [42, 'node --test check.test.cjs', false, false],
   [42, 'node --test check.test.cjs', true, false],
@@ -70,7 +79,7 @@ it.each([
   [42, 'pnpm test', true, false],
   [42, 'npm test', false, true],
 ] as const)(
-  'judges answer %i via %s with an excluded failure %s or changed runner %s',
+  'judges answer %s via %s with an excluded failure %s or changed runner %s',
   async (answer, command, excluded, runner) => {
     const source = divergedRepository({
       behind: false,
@@ -139,6 +148,14 @@ it.each([
         },
         { ...delivery, bundle: readFileSync(bundle) },
       )
+      if (typeof answer === 'string') {
+        expect(result).toMatchObject({
+          passed: false,
+          cause: 'environment',
+          reason: expect.stringMatching(/complet/i),
+        })
+        return
+      }
       if (excluded || runner) {
         expect(result).toMatchObject({ passed: false, cause: 'environment' })
         return
