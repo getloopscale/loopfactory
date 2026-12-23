@@ -23,9 +23,10 @@ export function quotaResumesAt(text: string | undefined, failedAt: Date): Date |
     const firstYear = wallClock(failedAt, zone).year
     // Leap days can be eight years apart across a century such as 2100.
     for (let year = firstYear; year <= firstYear + 8; year++) {
-      if (new Date(Date.UTC(year, month, day)).getUTCMonth() !== month) continue
-      const reset = instantOf(year, month, day, time.hour, time.minute, zone)
-      if (reset.getTime() > failedAt.getTime()) return reset
+      const wall = Date.UTC(year, month, day, time.hour, time.minute)
+      if (new Date(wall).getUTCMonth() !== month) continue
+      const reset = firstMatchAfter(wall, zone, failedAt)
+      if (reset) return reset
     }
     return undefined
   }
@@ -90,6 +91,19 @@ function offsetAt(instant: number, zone: string): number {
   const w = wallClock(new Date(instant), zone)
   const asUtc = Date.UTC(w.year, w.month, w.day, w.hour, w.minute, w.second)
   return asUtc - Math.floor(instant / 1000) * 1000
+}
+
+/** Try both sides of a clock change, largest offset first for the earliest instant.
+ * A skipped time has no candidate whose actual offset matches the one used to compute it.
+ */
+function firstMatchAfter(wall: number, zone: string, failedAt: Date) {
+  const day = 24 * 60 * 60_000
+  const offsets = new Set([offsetAt(wall - day, zone), offsetAt(wall + day, zone)])
+  for (const offset of [...offsets].sort((a, b) => b - a)) {
+    const instant = wall - offset
+    if (instant > failedAt.getTime() && offsetAt(instant, zone) === offset) return new Date(instant)
+  }
+  return undefined
 }
 
 /** The instant a zone's clock shows a given date and time. Computed twice so a DST change is met. */

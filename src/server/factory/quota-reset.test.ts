@@ -73,6 +73,21 @@ describe('when an agent says its quota comes back', () => {
     expect(quotaResumesAt('Jan 1, 1am', failure)).toEqual(at('2028-01-01T01:00:00Z'))
   })
 
+  it('uses the second occurrence when the failure falls between repeated times', () => {
+    const reset = 'Nov 1, 1:30am (America/New_York)'
+    expect(quotaResumesAt(reset, at('2026-11-01T05:45:00Z'))).toEqual(at('2026-11-01T06:30:00Z'))
+  })
+
+  it('uses the earlier occurrence when both repeated times are still ahead', () => {
+    const reset = 'Oct 25, 2:30am (Europe/Berlin)'
+    expect(quotaResumesAt(reset, at('2026-10-24T12:00:00Z'))).toEqual(at('2026-10-25T00:30:00Z'))
+  })
+
+  it('skips a year when the clock jumps over the requested local time', () => {
+    const reset = 'Mar 8, 2:30am (America/New_York)'
+    expect(quotaResumesAt(reset, at('2026-03-07T12:00:00Z'))).toEqual(at('2027-03-08T07:30:00Z'))
+  })
+
   it('waits for a valid leap day and rejects impossible yearless dates', () => {
     const failure = at('2026-12-23T01:57:05Z')
     expect(quotaResumesAt('Feb 29, 7am', failure)).toEqual(at('2028-02-29T07:00:00Z'))
