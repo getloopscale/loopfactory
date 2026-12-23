@@ -552,7 +552,8 @@ export function productionEnv(dir: string, env: NodeJS.ProcessEnv): NodeJS.Proce
   }
 }
 
-export const deployRemote = (env: NodeJS.ProcessEnv) => env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin'
+export const deployRemote = (env: NodeJS.ProcessEnv) =>
+  env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin'
 
 /**
  * Starts the deploy in a transient unit (`aifactory-self-deploy-<tag>`): the plan is written next to where the
