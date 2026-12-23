@@ -49,6 +49,7 @@ function useTabSigns(count: number) {
     link.href = count > 0 ? '/favicon-attention.svg' : '/favicon.svg'
   }, [count])
 }
+import { refreshPushIdentity } from './lib/push-identity'
 import RequestsBoard from './requests/page'
 import { loopscale, THEMES } from './theme'
 
@@ -282,6 +283,9 @@ function Shell() {
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   useEffect(() => setOwner(signedIn), [signedIn])
+  useEffect(() => {
+    if (me.data) void refreshPushIdentity(signedIn || !!person)
+  }, [signedIn, person, !!me.data])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
     '/api/panel/inbox',
     { enabled: signedIn },
@@ -348,6 +352,7 @@ function Shell() {
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
     void post('/api/panel/logout').then(() => {
+      void refreshPushIdentity(false)
       me.reload()
       void navigate('/login')
     })

@@ -15,6 +15,7 @@ import {
   type MetricPeriod,
   type RequestKind,
 } from '../../shared/business-board'
+import { PushNotifications } from '../components/PushNotifications'
 import { Assist } from '../components/Assist'
 import type { AssistKind } from '../lib/assist'
 import { PageHeader, Quiet, Rows, Stats, Surface, type Tone } from '../components/ui/Surface'
@@ -83,6 +84,9 @@ export default function Page() {
             ) : undefined
           }
         />
+        {view?.role === 'requester' || view?.role === 'pm' ? (
+          <PushNotifications board={view.role} />
+        ) : null}
         {notice ? (
           <p role="status" className="text-sm text-foreground">
             {notice}

@@ -17,4 +17,14 @@ export type PushSubscribeBody = {
 }
 
 /** The notification the worker shows. */
-export type PushPayload = { title: string; body: string; url: string; tag: string }
+export type PushPayload = {
+  title: string
+  body: string
+  url: string
+  tag: string
+  subscriptionId?: number
+  allRequests?: boolean
+}
+
+/** A registration changes when the browser changes recipient or scope. */
+export type PushStatus = { id: number; allRequests: boolean } | { id: null }

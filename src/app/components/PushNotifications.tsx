@@ -1,11 +1,12 @@
 import { Badge, Button } from '@getloopscale/ui'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
+import { pushStatus, refreshPushIdentity } from '../lib/push-identity'
 
-type State = 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
+type State = 'unknown' | 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
 
 const supported = () =>
   typeof navigator !== 'undefined' &&
@@ -29,7 +30,10 @@ const registration = () => navigator.serviceWorker.ready
  * Web Push on this device: turn it on or off, send a test, and see or remove the devices subscribed. The
  * browser holds the subscription; the server keeps its address and keys, and only the public key reaches here.
  */
-export function PushNotifications() {
+export function PushNotifications({ board }: { board?: 'pm' | 'requester' } = {}) {
+  const base = board ? '/api/requests/push' : '/api/panel/push'
+  const [allRequests, setAllRequests] = useState(false)
+  const generation = useRef(0)
   const { t } = useCopy()
   const c = t.setup.push
   const [state, setState] = useState<State>('loading')
@@ -39,24 +43,34 @@ export function PushNotifications() {
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
+    const current = ++generation.current
     try {
-      const k = await get<PushKey>('/api/panel/push/key')
+      if (board && !supported()) return setState('unsupported')
+      const k = await get<PushKey>(base + '/key')
+      const list = board ? undefined : await get<PushDevices>('/api/panel/push')
+      if (current !== generation.current) return
       setKey(k)
-      const list = await get<PushDevices>('/api/panel/push')
-      setDevices(list.devices)
+      if (list) setDevices(list.devices)
       if (!k.configured) return setState('not_configured')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
       const existing = await (await registration()).pushManager.getSubscription()
-      setState(existing ? 'on' : 'off')
+      const status = existing && (await pushStatus(existing))
+      if (current !== generation.current) return
+      setAllRequests(status && status.id !== null ? status.allRequests : false)
+      setState(status && status.id !== null ? 'on' : 'off')
     } catch (error) {
+      if (current !== generation.current) return
       setMessage(error instanceof Error ? error.message : String(error))
-      setState(supported() ? 'off' : 'unsupported')
+      setState('unknown')
     }
-  }, [])
+  }, [board, base])
 
   useEffect(() => {
     void load()
+    return () => {
+      generation.current++
+    }
   }, [load])
 
   async function run(work: () => Promise<void>) {
@@ -82,15 +96,21 @@ export function PushNotifications() {
         userVisibleOnly: true,
         applicationServerKey: keyBytes(key.publicKey) as BufferSource,
       })
-      await post('/api/panel/push/subscribe', sub.toJSON())
+      const { endpoint, keys } = sub.toJSON()
+      await post(
+        base + '/subscribe',
+        board ? { endpoint, keys, allRequests: board === 'pm' && allRequests } : sub.toJSON(),
+      )
+      void refreshPushIdentity(true)
     })
 
   const turnOff = () =>
     run(async () => {
       const sub = await (await registration()).pushManager.getSubscription()
       if (!sub) return
-      await post('/api/panel/push/unsubscribe', { endpoint: sub.endpoint })
-      await sub.unsubscribe()
+      const result = await post<{ ok: boolean }>(base + '/unsubscribe', { endpoint: sub.endpoint })
+      if (result.ok) await sub.unsubscribe()
+      void refreshPushIdentity(true)
     })
 
   const test = () =>
@@ -106,7 +126,14 @@ export function PushNotifications() {
 
   if (state === 'loading') return null
   const tone = state === 'on' ? 'success' : state === 'not_configured' ? 'warning' : 'outline'
-  const status = state === 'on' ? c.on : state === 'not_configured' ? c.notConfigured : c.off
+  const status =
+    state === 'unknown'
+      ? c.unknown
+      : state === 'on'
+        ? c.on
+        : state === 'not_configured'
+          ? c.notConfigured
+          : c.off
   return (
     <section
       aria-label={c.label}
@@ -117,6 +144,39 @@ export function PushNotifications() {
           {status}
         </Badge>
         <span className="font-medium">{c.label}</span>
+        {state === 'unknown' ? (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setMessage(undefined)
+              void load()
+            }}
+          >
+            {c.retry}
+          </Button>
+        ) : null}
+        {board === 'pm' && (state === 'off' || state === 'on') ? (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={allRequests}
+              onChange={(event) => {
+                const next = event.target.checked
+                if (state === 'off') return setAllRequests(next)
+                void run(async () => {
+                  const sub = await (await registration()).pushManager.getSubscription()
+                  if (!sub) return
+                  const { endpoint, keys } = sub.toJSON()
+                  await post(base + '/subscribe', { endpoint, keys, allRequests: next })
+                  void refreshPushIdentity(true)
+                })
+              }}
+            />
+            {c.allRequests}
+          </label>
+        ) : null}
         {state === 'off' ? (
           <Button size="sm" className="ml-auto" disabled={busy} onClick={turnOn}>
             {c.turnOn}
@@ -124,9 +184,11 @@ export function PushNotifications() {
         ) : null}
         {state === 'on' ? (
           <span className="ml-auto flex gap-2">
-            <Button size="sm" variant="secondary" disabled={busy} onClick={test}>
-              {c.sendTest}
-            </Button>
+            {!board ? (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={test}>
+                {c.sendTest}
+              </Button>
+            ) : null}
             <Button size="sm" variant="secondary" disabled={busy} onClick={turnOff}>
               {c.turnOff}
             </Button>
@@ -134,12 +196,12 @@ export function PushNotifications() {
         ) : null}
       </div>
       {state === 'unsupported' ? <p className="text-muted-foreground">{c.unsupported}</p> : null}
-      {state === 'not_configured' ? (
+      {!board && state === 'not_configured' ? (
         <p className="text-muted-foreground">{c.notConfiguredHelp}</p>
       ) : null}
       {state === 'denied' ? <p className="text-muted-foreground">{c.denied}</p> : null}
       {message ? <p role="status">{message}</p> : null}
-      {state !== 'not_configured' ? (
+      {!board && state !== 'not_configured' ? (
         <div>
           <h3 className="font-medium">{c.devices}</h3>
           {devices.length === 0 ? (

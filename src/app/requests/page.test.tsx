@@ -633,3 +633,13 @@ describe('the business board', () => {
     )
   })
 })
+
+it.each(['requester', 'pm'] as const)(
+  'offers device notifications to a %s on the board',
+  async (role) => {
+    serve({ role })
+    render(<Page />)
+    expect(await screen.findByRole('region', { name: en.setup.push.label })).toBeTruthy()
+    expect(screen.queryByText(en.setup.push.devices)).toBeNull()
+  },
+)

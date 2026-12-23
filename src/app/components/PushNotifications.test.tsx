@@ -86,9 +86,10 @@ describe('PushNotifications in a browser that receives them', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (path: string, init?: RequestInit) => {
+        if (path.endsWith('/status')) return answer({ id: 7, allRequests: false })
         if (init?.method === 'POST') {
           posted.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
-          return answer(path.endsWith('/test') ? { sent: 1 } : {})
+          return answer(path.endsWith('/test') ? { sent: 1 } : { ok: true })
         }
         return path.endsWith('/key')
           ? answer({ configured: true, publicKey: 'AQID' })
@@ -163,6 +164,61 @@ describe('PushNotifications in a browser that receives them', () => {
     )
     render(<PushNotifications />)
     expect((await screen.findByRole('status')).textContent).not.toBe('')
-    expect(screen.getByRole('button', { name: en.setup.push.turnOn })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.setup.push.retry })).toBeTruthy()
   })
+
+  it('requires a matching registration before showing on, and lets a PM explicitly opt into all requests', async () => {
+    browser('granted')
+    current = subscription
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/key')) return answer({ configured: true, publicKey: 'AQID' })
+      if (path.endsWith('/status'))
+        return answer(posted.length ? { id: 8, allRequests: true } : { id: null })
+      posted.push({ path, body: JSON.parse(String(init?.body)) })
+      return answer({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<PushNotifications board="pm" />)
+    const toggle = await screen.findByRole('checkbox')
+    expect((toggle as HTMLInputElement).checked).toBe(false)
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: en.setup.push.turnOn }))
+    await screen.findByRole('button', { name: en.setup.push.turnOff })
+    expect(posted).toEqual([
+      {
+        path: '/api/requests/push/subscribe',
+        body: { ...subscription.toJSON(), allRequests: true },
+      },
+    ])
+    expect(screen.queryByText(en.setup.push.sendTest)).toBeNull()
+    expect(screen.queryByText(en.setup.push.devices)).toBeNull()
+  })
+
+  it.each([undefined, 'requester'] as const)(
+    'keeps a valid %s device through a failed status check and retry',
+    async (board) => {
+      browser('granted')
+      current = subscription
+      let fail = true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/status'))
+            return fail
+              ? new Response(null, { status: 503 })
+              : answer({ id: 7, allRequests: false })
+          return answer({ configured: true, publicKey: 'AQID', devices: [] })
+        }),
+      )
+      render(<PushNotifications board={board} />)
+      const retry = await screen.findByRole('button', { name: en.setup.push.retry })
+      fail = false
+      fireEvent.click(retry)
+      await screen.findByRole('button', { name: en.setup.push.turnOff })
+      expect(screen.queryByRole('checkbox')).toBeNull()
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+      expect(subscribe).not.toHaveBeenCalled()
+    },
+  )
 })

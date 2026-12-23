@@ -1,3 +1,4 @@
+import { businessColumn, shipmentOf } from '../../shared/business-board'
 import type { PushPayload } from '../../shared/push'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
@@ -76,4 +77,35 @@ export function departed(
 ): string[] {
   const present = new Set([...inbox.map(identityOf), ...alerts.map(alertIdentity)])
   return delivered.filter((identity) => !present.has(identity))
+}
+
+type RequestFacts = {
+  id: number
+  title: string
+  stage: string
+  created: Date
+  asked: { id: number; answer: string | null; at: Date } | null
+  release: { detail: unknown; at: Date } | null
+}
+
+export function requestMessage(row: RequestFacts, origin: string): PushMessage | undefined {
+  const { stage, asked, release } = row
+  if (stage !== 'waiting' && stage !== 'released') return
+  const shipment = shipmentOf(release?.detail as Record<string, unknown> | null)
+  const column = businessColumn(
+    { stage, column: stage },
+    { shipped: shipment.shipped, answered: asked?.answer != null },
+  )
+  if (column !== 'needs_answer' && column !== 'live') return
+  const live = column === 'live'
+  return {
+    identity: `request:${row.id}:${live ? 'live' : 'question:' + (asked?.id ?? 'waiting')}`,
+    at: ((live ? release?.at : asked?.at) ?? row.created).toISOString(),
+    payload: {
+      title: live ? 'Live' : 'Needs your answer',
+      body: live ? `${row.title} — ${shipment.versions.join(', ')}` : row.title,
+      url: `${origin}/requests`,
+      tag: `request-${row.id}`,
+    },
+  }
 }

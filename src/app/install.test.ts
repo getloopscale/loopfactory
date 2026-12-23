@@ -29,27 +29,71 @@ async function click(url: string, windows: ReturnType<typeof windowAt>[]) {
   return { result: await done, openWindow }
 }
 
-describe('a push without a title', () => {
-  it('is shown as LoopFactory, still grouped by its tag', async () => {
+describe('push recipient verification', () => {
+  function worker() {
     const listeners = new Map<string, (event: unknown) => void>()
     const showNotification = vi.fn(async () => undefined)
+    const fetch = vi.fn(async () => Response.json({ id: 7, allRequests: false }))
     const self = {
-      location: { origin: 'https://panel.test' },
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
-      registration: { showNotification },
+      registration: {
+        showNotification,
+        pushManager: { getSubscription: async () => ({ toJSON: () => ({ endpoint: 'address' }) }) },
+      },
     }
-    runInNewContext(read('public/sw.js'), { self, URL })
-    let done: Promise<unknown> = Promise.resolve()
-    listeners.get('push')!({
-      data: { json: () => ({ body: 'b', url: '/' }) },
-      waitUntil: (promise: Promise<unknown>) => (done = promise),
-    })
-    await done
-    expect(showNotification).toHaveBeenCalledWith(
+    const caches = {
+      open: vi.fn(async () => {
+        throw new Error('storage unavailable')
+      }),
+    }
+    runInNewContext(read('public/sw.js'), { self, fetch, caches, URL })
+    const push = (data: unknown) => {
+      let done = Promise.resolve()
+      listeners.get('push')!({
+        data: { json: () => data },
+        waitUntil: (promise: Promise<void>) => (done = promise),
+      })
+      return done
+    }
+    const change = () => listeners.get('message')!({ data: { type: 'push-session-changed' } })
+    return { push, change, showNotification, fetch, caches }
+  }
+
+  it('shows a verified push without a title as LoopFactory, grouped by its tag', async () => {
+    const w = worker()
+    await w.push({ subscriptionId: 7, body: 'b', url: '/' })
+    expect(w.showNotification).toHaveBeenCalledWith(
       'LoopFactory',
-      expect.objectContaining({ tag: 'aifactory' }),
+      expect.objectContaining({ body: 'b', tag: 'aifactory' }),
     )
+  })
+
+  it('suppresses unbound, mismatched, demoted and unverifiable messages without trusting storage', async () => {
+    const w = worker()
+    await w.push({ body: 'legacy' })
+    await w.push({ subscriptionId: 6, body: 'other person' })
+    await w.push({ subscriptionId: 7, allRequests: true, body: 'PM only' })
+    for (const status of [401, 403, 503]) {
+      w.fetch.mockResolvedValueOnce(new Response(null, { status }))
+      await w.push({ subscriptionId: 7, body: 'private' })
+    }
+    w.fetch.mockRejectedValueOnce(new Error('offline'))
+    await w.push({ subscriptionId: 7, body: 'private' })
+    expect(w.showNotification).not.toHaveBeenCalled()
+    expect(w.caches.open).not.toHaveBeenCalled()
+    await w.push({ subscriptionId: 7, title: 'Live', body: 'v1' })
+    expect(w.showNotification).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards a successful status response overtaken by an account change', async () => {
+    const w = worker()
+    w.fetch.mockImplementationOnce(async () => {
+      w.change()
+      return Response.json({ id: 7, allRequests: false })
+    })
+    await w.push({ subscriptionId: 7, body: 'earlier session' })
+    expect(w.showNotification).not.toHaveBeenCalled()
   })
 })
 

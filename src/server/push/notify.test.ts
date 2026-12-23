@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-import { alertIdentity, departed, newMessages } from './notify'
+import { alertIdentity, departed, newMessages, requestMessage } from './notify'
 import { testMessage } from './pass'
 
 const item = (id: number, kind: InboxItem['kind'], at: string, summary = 's'): InboxItem =>
@@ -115,5 +115,47 @@ describe('testMessage', () => {
       url: ORIGIN,
       tag: 'push-test',
     })
+  })
+})
+
+describe('business request messages', () => {
+  const at = new Date()
+  const request = {
+    id: 3,
+    title: 'Export',
+    created: at,
+    stage: 'waiting',
+    asked: { id: 9, at, answer: null },
+    release: null,
+  }
+  it('distinguishes outstanding questions and skips stored answers', () => {
+    const first = requestMessage(request, ORIGIN)
+    expect(first?.payload).toMatchObject({
+      title: 'Needs your answer',
+      body: 'Export',
+      url: ORIGIN + '/requests',
+    })
+    expect(
+      requestMessage({ ...request, asked: { ...request.asked, answer: 'yes' } }, ORIGIN),
+    ).toBeUndefined()
+    expect(
+      requestMessage({ ...request, asked: { ...request.asked, id: 10 } }, ORIGIN)?.identity,
+    ).not.toBe(first?.identity)
+    expect(requestMessage({ ...request, stage: 'done' }, ORIGIN)).toBeUndefined()
+  })
+  it('names only shipped versions and ignores incomplete or unrelated publications', () => {
+    const live = (detail: unknown) =>
+      requestMessage({ ...request, stage: 'released', release: { at, detail } }, ORIGIN)
+    expect(live({ tag: 'v1' })?.payload).toMatchObject({ title: 'Live', body: 'Export — v1' })
+    for (const detail of [
+      { tag: 'v1', published: false },
+      { tag: 'v1', publishing: true },
+      { tag: 'v1', releaseError: 'failed' },
+      { tag: 'unrelated@1.0.0' },
+    ])
+      expect(live(detail)).toBeUndefined()
+    expect(live({ tag: 'a@1, b@2, c@3', versions: ['a@1', 'c@3'] })?.payload.body).toBe(
+      'Export — a@1, c@3',
+    )
   })
 })
