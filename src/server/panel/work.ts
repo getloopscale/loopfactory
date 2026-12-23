@@ -20,6 +20,7 @@ import type {
   RepositoryView,
 } from '../../shared/panel'
 
+import { allSelectedFiled } from '../../shared/business-board'
 import { leadTimeLimitsProblem } from '../../shared/lead-time'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import { ActionRefused } from './actions'
@@ -681,6 +682,13 @@ export async function createPlanIssuesLocked(
   if (current.status !== 'ready' && current.status !== 'created') {
     throw new ActionRefused('the plan is not ready yet')
   }
+  if (current.status === 'ready' && allSelectedFiled(current.items)) {
+    await deps.db
+      .update(plan)
+      .set({ status: 'created', updatedAt: new Date() })
+      .where(eq(plan.id, planId))
+    return { created: [], failure: null }
+  }
   await enabledRepository(deps, current.repository)
   const todo = current.items.filter((i) => i.selected && i.issueNumber === null)
   if (todo.length === 0) throw new ActionRefused('no selected item is waiting to become an issue')
@@ -713,22 +721,29 @@ export async function createPlanIssuesLocked(
           milestone,
         })
       const issue = options.file ? await options.file(item, create) : await create('')
-      await deps.db
-        .update(planItem)
-        .set({ issueNumber: issue.number, issueUrl: issue.url, started: options.start })
-        .where(eq(planItem.id, item.id))
+      // A crash cannot leave the final issue recorded without completing the plan.
+      await deps.db.transaction(async (tx) => {
+        await tx
+          .update(planItem)
+          .set({ issueNumber: issue.number, issueUrl: issue.url, started: options.start })
+          .where(eq(planItem.id, item.id))
+        if (item === todo.at(-1))
+          await tx
+            .update(plan)
+            .set({ status: 'created', updatedAt: new Date() })
+            .where(eq(plan.id, planId))
+      })
       created.push(issue.number)
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error)
       break
     }
   }
-  const after = await getPlan(deps.db, planId)
-  const done = after!.items.filter((i) => i.selected).every((i) => i.issueNumber !== null)
-  await deps.db
-    .update(plan)
-    .set({ status: done ? 'created' : 'ready', updatedAt: new Date() })
-    .where(eq(plan.id, planId))
+  if (failure !== undefined)
+    await deps.db
+      .update(plan)
+      .set({ status: 'ready', updatedAt: new Date() })
+      .where(eq(plan.id, planId))
   return { created, failure: failure ?? null }
 }
 

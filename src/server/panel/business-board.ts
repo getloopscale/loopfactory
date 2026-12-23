@@ -240,6 +240,7 @@ export async function businessBoard(
           goal: plan.goal,
           status: plan.status,
           summary: plan.summary,
+          error: role === 'owner' ? plan.error : sql<null>`null`,
           updatedAt: plan.updatedAt,
           acceptedAt: plan.acceptedAt,
           acceptedBy: sql<
@@ -455,26 +456,28 @@ export async function businessBoard(
   }
   for (const p of plans) {
     const r = parents.get(p.id)!
-    const steps: RequestPlan['steps'] = (byPlan.get(p.id) ?? [])
-      .filter((item) => p.status !== 'created' || item.selected || item.issueNumber !== null)
-      .map((item) => ({
-        id: item.id,
-        title: item.title,
-        body: item.body,
-        selected: item.selected,
-        started: item.started,
-        issueNumber: item.issueNumber,
-        url: item.issueUrl,
-        card:
-          item.issueNumber === null
-            ? undefined
-            : childCards.get(keyOf(r.repository, item.issueNumber)),
-      }))
+    const steps: RequestPlan['steps'] = (byPlan.get(p.id) ?? []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      body: item.body,
+      selected: item.selected,
+      started: item.started,
+      issueNumber: item.issueNumber,
+      url: item.issueUrl,
+      card:
+        item.issueNumber === null
+          ? undefined
+          : childCards.get(keyOf(r.repository, item.issueNumber)),
+    }))
+    // A saved draft is visible even after the selected work shipped. Only issued steps
+    // contribute to progress. A newly selected draft still needs confirmation.
+    const issued = steps.filter((s) => s.issueNumber !== null)
+    const pending = steps.some((s) => s.issueNumber === null && s.selected)
     const column = planColumn(
-      p.status,
-      steps.map((s) => s.card?.column ?? 'queued'),
+      p.status === 'created' && pending ? 'ready' : p.status,
+      issued.map((s) => s.card?.column ?? 'queued'),
     )
-    const live = steps.filter((s) => s.card?.column === 'live')
+    const live = issued.filter((s) => s.card?.column === 'live')
     const shippedAt =
       column === 'live' ? Math.max(...live.map((s) => shipmentTimes.get(s.card!.taskId!)!)) : null
     const createdAt = r.createdAt.toISOString()
@@ -509,6 +512,7 @@ export async function businessBoard(
         goal: p.goal,
         status: p.status,
         summary: p.summary,
+        ...(p.error ? { error: p.error } : {}),
         steps,
         live: live.length,
       },

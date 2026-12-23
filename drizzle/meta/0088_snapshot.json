@@ -1,5 +1,5 @@
 {
-  "id": "776b78ae-4bb1-4e0e-8535-9deef8c5ba62",
+  "id": "dd1f8467-bc42-4f2e-ade1-04e44950be5e",
   "prevId": "5f4469de-d6d2-41eb-ac92-0ce1feeeb6fd",
   "version": "7",
   "dialect": "postgresql",
@@ -3401,8 +3401,7 @@
           "name": "cost_usd",
           "type": "real",
           "primaryKey": false,
-          "notNull": true,
-          "default": 0
+          "notNull": false
         },
         "milestone_number": {
           "name": "milestone_number",

@@ -20,7 +20,7 @@ export const POST = route()
               selected: z.boolean(),
             }),
           )
-          .min(1)
+          // An empty retry can only finish a plan with every selected issue recorded.
           .max(30),
       }),
       z.object({ kind: z.literal('start'), itemId: z.number().int().positive() }),

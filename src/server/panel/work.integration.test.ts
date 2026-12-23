@@ -952,6 +952,21 @@ describe('plans', () => {
     await expect(startPlanItem(deps(), id, first.id)).rejects.toThrow('already started')
   })
 
+  it('recovers the last recorded issue on a ready plan without creating another milestone', async () => {
+    const id = await ready(1)
+    await getDb()
+      .update(planItem)
+      .set({ issueNumber: 78, started: true })
+      .where(eq(planItem.planId, id))
+    expect(await createPlanIssues(deps(), id, { start: true })).toEqual({
+      created: [],
+      failure: null,
+    })
+    expect((await getPlan(getDb(), id))?.status).toBe('created')
+    expect(world.created).toHaveLength(0)
+    expect(world.milestones).toHaveLength(0)
+  })
+
   it('creates one issue when two calls for a plan arrive at once (#884)', async () => {
     const id = await ready(1)
     let open!: () => void

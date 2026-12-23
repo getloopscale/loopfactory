@@ -304,6 +304,8 @@ export type BusinessRoundView = {
 }
 
 export type RequestPlan = {
+  /** Planner diagnostics are only supplied to the owner. */
+  error?: string
   id: number
   status: 'planning' | 'failed' | 'ready' | 'created'
   goal: string
@@ -334,4 +336,12 @@ export function planColumn(status: RequestPlan['status'], steps: BusinessColumn[
   ] as const)
     if (steps.includes(column)) return column
   return 'live'
+}
+
+/** A previous confirmation recorded the issues but stopped before recording completion. */
+export function allSelectedFiled(
+  items: readonly { selected: boolean; issueNumber: number | null }[],
+) {
+  const selected = items.filter((i) => i.selected)
+  return selected.length > 0 && selected.every((i) => i.issueNumber !== null)
 }

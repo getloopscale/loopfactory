@@ -223,7 +223,7 @@ export async function runPlan(deps: PlanDeps, planId: number): Promise<void> {
       ensureBranches: true,
       prompt: (knowledgeDir) => planPrompt({ repo: row.repository, goal: row.goal, knowledgeDir }),
     })
-    const cost = result.costUsd ?? 0
+    const cost = result.costUsd ?? null
     if (result.quota) {
       await finish({
         status: 'failed',

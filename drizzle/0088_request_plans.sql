@@ -1,3 +1,5 @@
+ALTER TABLE "plan" ALTER COLUMN "cost_usd" DROP DEFAULT;--> statement-breakpoint
+ALTER TABLE "plan" ALTER COLUMN "cost_usd" DROP NOT NULL;--> statement-breakpoint
 ALTER TABLE "business_request" ADD COLUMN "plan_id" integer;--> statement-breakpoint
 ALTER TABLE "plan" ADD COLUMN "accepted_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "plan" ADD COLUMN "accepted_by" text;--> statement-breakpoint

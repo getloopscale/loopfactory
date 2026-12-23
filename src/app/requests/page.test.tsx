@@ -781,10 +781,15 @@ describe('a plan inside Requests', () => {
       }),
     )
   })
+  const filed = proposal.steps.map((s) => ({ ...s, issueNumber: 100 + s.id, started: true }))
   it('shows progress and keeps acceptance off a partially shipped request', async () => {
     serve({
       cards: [
-        { ...parent, column: 'being_built', plan: { ...proposal, status: 'created', live: 3 } },
+        {
+          ...parent,
+          column: 'being_built',
+          plan: { ...proposal, steps: filed, status: 'created', live: 3 },
+        },
       ],
     })
     render(<Page />)
@@ -799,7 +804,7 @@ describe('a plan inside Requests', () => {
             ...parent,
             column: 'live',
             versions: ['v1'],
-            plan: { ...proposal, status: 'created', live: 5 },
+            plan: { ...proposal, steps: filed, status: 'created', live: 5 },
           },
         ],
       },

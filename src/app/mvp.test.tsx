@@ -764,4 +764,218 @@ describe('reviewing plans on Requests', () => {
     expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe('Other')
     expect(screen.queryByLabelText(en.plans.titleOf(2))).toBeNull()
   })
+
+  const issued = {
+    ...step,
+    issueNumber: 55,
+    started: true,
+    url: 'https://github.com/paulo/app/issues/55',
+  }
+  it('finishes confirmation after the final issue was recorded', async () => {
+    open({ steps: [issued, { ...step, id: 2, title: 'Saved for later', selected: false }] })
+    expect(await screen.findByText('Saved for later')).toBeDefined()
+    expect(await screen.findByText('#55')).toBeDefined()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    const finish = screen.getByRole('button', {
+      name: en.requests.confirmSteps,
+    }) as HTMLButtonElement
+    expect(finish.disabled).toBe(false)
+    fireEvent.click(finish)
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+        url: '/api/requests/plans/3/action',
+        body: { kind: 'confirm', items: [] },
+      }),
+    )
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('keeps the edited title and blocks a second confirmation during the refresh', async () => {
+    let release!: (response: Response) => void
+    const reload = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    let reads = 0
+    serve({
+      'GET /api/requests?older=1': () => (++reads === 1 ? Response.json(board) : reload),
+      [endpoint]: { ok: true },
+    })
+    render(
+      <MemoryRouter initialEntries={['/requests?plan=3']}>
+        <RequestsPage />
+      </MemoryRouter>,
+    )
+    const field = (await screen.findByLabelText(en.plans.titleOf(1))) as HTMLInputElement
+    fireEvent.change(field, { target: { value: 'Updated' } })
+    const confirm = screen.getByRole('button', {
+      name: en.requests.confirmSteps,
+    }) as HTMLButtonElement
+    fireEvent.click(confirm)
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    expect(field.value).toBe('Updated')
+    expect(confirm.disabled).toBe(true)
+    release(
+      Response.json({
+        ...board,
+        cards: [
+          {
+            ...card,
+            plan: { ...plan, status: 'created', steps: [{ ...issued, title: 'Updated' }] },
+          },
+        ],
+      }),
+    )
+    expect(await screen.findByText('#55')).toBeDefined()
+    expect(screen.getByText('Updated')).toBeDefined()
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('keeps saved drafts editable outside the issued progress count', async () => {
+    open({
+      status: 'created',
+      steps: [issued, { ...step, id: 2, title: 'Optional', selected: false }],
+    })
+    expect(await screen.findByText('#55')).toBeDefined()
+    expect(screen.getByText('0 of 1 live')).toBeDefined()
+    expect(screen.queryByText('0 of 2 live')).toBeNull()
+    expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe('Optional')
+    const include = screen.getByLabelText(en.plans.include(1)) as HTMLInputElement
+    expect(include.checked).toBe(false)
+    const confirm = screen.getByRole('button', {
+      name: en.requests.confirmSteps,
+    }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    fireEvent.click(include)
+    expect(confirm.disabled).toBe(false)
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+        kind: 'confirm',
+        items: [{ id: 2, title: 'Optional', body: step.body, selected: true }],
+      }),
+    )
+  })
+
+  it('sends the owner to enable a repository when none is enabled', async () => {
+    serve({ 'GET /api/requests': { ...board, role: 'owner', cards: [], repositories: [] } })
+    render(
+      <MemoryRouter>
+        <RequestsPage />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    expect(screen.getByText(en.requests.noRequests)).toBeDefined()
+    expect(screen.getByRole('link', { name: en.plans.openRepositories }).getAttribute('href')).toBe(
+      '/repositories',
+    )
+    expect(screen.queryByRole('button', { name: en.requests.form.create })).toBeNull()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('makes a plan from a goal for an enabled repository and opens it', async () => {
+    serve({
+      'GET /api/requests': board,
+      'GET /api/requests?older=1': board,
+      'POST /api/requests': { planId: 3 },
+    })
+    render(
+      <MemoryRouter initialEntries={['/requests']}>
+        <RequestsPage />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    const repo = screen.getByLabelText(en.requests.form.repository) as HTMLSelectElement
+    expect(Array.from(repo.options, (o) => o.value)).toEqual(['paulo/app'])
+    expect(screen.getByText('Reporting')).toBeDefined()
+    const submit = screen.getByRole('button', {
+      name: en.requests.form.create,
+    }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText(en.requests.large))
+    fireEvent.change(screen.getByLabelText(en.requests.form.titleField), {
+      target: { value: card.title },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: plan.goal },
+    })
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(submit)
+    expect(await screen.findByText(en.requests.planningSubmitted)).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+      url: '/api/requests',
+      body: { large: true, repository: 'paulo/app', title: card.title, description: plan.goal },
+      csrf: '1',
+    })
+    fireEvent.click(screen.getByText('Reporting'))
+    expect(await screen.findByText('← Requests')).toBeDefined()
+    expect(screen.getByText(plan.summary)).toBeDefined()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('shows why a plan failed', async () => {
+    open({ status: 'failed', steps: [], error: 'The agent did not finish' }, 'owner')
+    expect(await screen.findByText(en.plans.failedTitle)).toBeDefined()
+    expect(screen.getByText('The agent did not finish')).toBeDefined()
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
+  })
+
+  it('shows the draft to edit, and creates the issues after saving the edits', async () => {
+    open({ steps: [step, { ...step, id: 2, title: 'Second' }] })
+    expect(await screen.findByText(plan.summary)).toBeDefined()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.change(screen.getByLabelText(en.plans.titleOf(2)), {
+      target: { value: 'Edited title' },
+    })
+    fireEvent.change(screen.getByLabelText(en.plans.descriptionOf(2)), {
+      target: { value: 'Edited text' },
+    })
+    fireEvent.click(screen.getByLabelText(en.plans.include(1)))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: en.requests.confirmSteps }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+        url: '/api/requests/plans/3/action',
+        csrf: '1',
+        body: {
+          kind: 'confirm',
+          items: [
+            { id: 1, selected: false },
+            { id: 2, title: 'Edited title', body: 'Edited text', selected: true },
+          ],
+        },
+      }),
+    )
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    expect(calls.some((c) => c.url.startsWith('/api/panel/'))).toBe(false)
+  })
+
+  it('reorders and removes items before they are sent', async () => {
+    open({ steps: [step, { ...step, id: 2, title: 'Second' }, { ...step, id: 3, title: 'Third' }] })
+    fireEvent.click(await screen.findByLabelText(en.plans.moveDown(1)))
+    expect((screen.getByLabelText(en.plans.titleOf(1)) as HTMLInputElement).value).toBe('Second')
+    expect((screen.getByLabelText(en.plans.moveUp(1)) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByLabelText(en.plans.moveDown(3)) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText(en.plans.removeLabel(3)))
+    expect(screen.queryByLabelText(en.plans.titleOf(3))).toBeNull()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    fireEvent.click(screen.getByText(en.requests.confirmSteps))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+        items: [{ id: 2 }, { id: 1 }],
+      }),
+    )
+  })
+
+  it('shows an error when the plan cannot be loaded', async () => {
+    serve({ 'GET /api/requests?older=1': refusal('Board unavailable') })
+    render(
+      <MemoryRouter initialEntries={['/requests?plan=3']}>
+        <RequestsPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Board unavailable')).toBeDefined()
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
+    expect(calls.map((c) => c.url)).toEqual(['/api/requests?older=1'])
+  })
 })

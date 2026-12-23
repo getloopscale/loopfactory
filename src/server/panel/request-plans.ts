@@ -5,7 +5,7 @@ import type { Database } from '../db'
 import { businessRequest, plan, planItem, stageEvent, task } from '../db/schema'
 import { byFactory } from '../factory/issue-trust'
 import { outcome } from '../factory/transitions'
-import { shipmentOf } from '../../shared/business-board'
+import { allSelectedFiled, shipmentOf } from '../../shared/business-board'
 import type { ReadinessJudge } from '../scheduler/judge'
 import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import { answerWithin, JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
@@ -129,18 +129,24 @@ export async function actOnPlan(
       return { ok: true }
     }
     const current = await getPlan(deps.db, id)
-    if (current?.status === 'created') return { ok: true }
-    if (current?.status !== 'ready') throw new ActionRefused('The proposal is not ready')
+    if (current?.status !== 'ready' && current?.status !== 'created')
+      throw new ActionRefused('The proposal is not ready')
     // A retry can still carry the steps filed before a partial failure.
     const issued = current.items.filter((i) => i.issueNumber !== null)
     const edits = action.items.filter((i) => !issued.some((done) => done.id === i.id))
-    const ids = new Set(edits.map((i) => i.id))
+    const ids = new Set(action.items.map((i) => i.id))
     if (
-      !edits.some((i) => i.selected) ||
-      ids.size !== edits.length ||
-      edits.some((i) => !current.items.some((p) => p.id === i.id) || !i.body.trim())
+      ids.size !== action.items.length ||
+      action.items.some((i) => !current.items.some((p) => p.id === i.id))
     )
-      throw new ActionRefused('Select at least one valid step')
+      throw new ActionRefused('Invalid proposal steps')
+    if (edits.some((i) => !i.body.trim())) throw new ActionRefused('Select at least one valid step')
+    if (!edits.some((i) => i.selected)) {
+      if (!allSelectedFiled(current.items))
+        throw new ActionRefused('Select at least one valid step')
+      if (current.status === 'ready') await createPlanIssuesLocked(deps, id, { start: true })
+      return { ok: true }
+    }
     const original = await deps.db.select().from(planItem).where(eq(planItem.planId, id))
     for (const row of original) {
       if (!row.filingId || row.issueNumber !== null) continue
@@ -185,7 +191,7 @@ export async function actOnPlan(
         }
       },
     })
-    if (result.failure)
+    if (result.failure !== null)
       throw new ActionRefused(
         'Some steps could not be confirmed. Check the remaining steps and try again.',
       )

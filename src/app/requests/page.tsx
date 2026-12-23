@@ -80,12 +80,7 @@ export default function Page() {
         </Link>
         <Surface title={t.requests.title}>
           <Rows label={t.requests.title}>
-            <RequestCard
-              key={focus}
-              card={focused}
-              role={view.role}
-              onChange={() => void board.reload()}
-            />
+            <RequestCard key={focus} card={focused} role={view.role} onChange={board.reload} />
           </Rows>
         </Surface>
       </div>
@@ -116,6 +111,7 @@ export default function Page() {
         {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
         {creating && view && view.role !== 'viewer' ? (
           <NewRequest
+            owner={view.role === 'owner'}
             repositories={view.repositories}
             onCreated={(n) => {
               setCreating(false)
@@ -169,7 +165,7 @@ export default function Page() {
                               }
                               card={card}
                               role={view.role}
-                              onChange={() => void board.reload()}
+                              onChange={board.reload}
                             />
                           ))}
                         </Rows>
@@ -308,7 +304,7 @@ export function RequestCard({
 }: {
   card: BusinessCard
   role: BusinessBoardView['role']
-  onChange: () => void
+  onChange: () => void | Promise<void>
   now?: number
 }) {
   const { t } = useCopy()
@@ -380,7 +376,10 @@ export function RequestCard({
           <RequestPlan
             plan={card.plan}
             repository={card.repository}
-            editable={role === 'owner' || role === 'pm' || (role === 'requester' && card.mine)}
+            editable={
+              !card.review &&
+              (role === 'owner' || role === 'pm' || (role === 'requester' && card.mine))
+            }
             onChange={onChange}
             actions={(step) => <TaskActions card={step} role={role} onChange={onChange} />}
           />
@@ -766,9 +765,11 @@ function Priority({
 }
 
 export function NewRequest({
+  owner = false,
   repositories,
   onCreated,
 }: {
+  owner?: boolean
   repositories: string[]
   onCreated: (issueNumber: number | null) => void
 }) {
@@ -796,7 +797,12 @@ export function NewRequest({
   if (repositories.length === 0) {
     return (
       <Surface title={f.title} padded>
-        <Quiet>{f.noRepositories}</Quiet>
+        <Quiet>{owner ? t.plans.enableFirstText : f.noRepositories}</Quiet>
+        {owner && (
+          <Link to="/repositories" className="underline">
+            {t.plans.openRepositories}
+          </Link>
+        )}
       </Surface>
     )
   }

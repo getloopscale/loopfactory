@@ -1488,7 +1488,7 @@ describe('planned requests', () => {
     }),
     cost: 0,
   })
-  async function draft(large = true) {
+  async function draft(large = true, cost: number | null = 0.5) {
     const { deps, world } = github()
     const input = { ...request(), large }
     const judge = large
@@ -1515,7 +1515,7 @@ describe('planned requests', () => {
           egress: async () => [],
           run: async () => ({
             ok: true,
-            costUsd: 0.5,
+            ...(cost === null ? {} : { costUsd: cost }),
             summary: JSON.stringify({
               summary: 'Two steps',
               issues: [
@@ -1669,6 +1669,11 @@ describe('planned requests', () => {
       plan: { steps: [{ title: 'Draft', body: 'Edit this' }] },
     })
     expect(cards.find((c) => c.plan?.id === 3)?.column).toBe('with_engineering')
+    await pool.query("update plan set error='Private planner error' where id=3")
+    expect((await cardsOf(OWNER)).find((c) => c.plan?.id === 3)?.plan).toMatchObject({
+      error: 'Private planner error',
+    })
+    expect(JSON.stringify(await cardsOf(VIEWER))).not.toContain('Private planner error')
     expect(
       (
         await pool.query(
@@ -1678,6 +1683,118 @@ describe('planned requests', () => {
     ).toBe('3')
     expect(await cardsOf(BOB)).toEqual([])
   })
+  it('rejects blank selected steps before changing the proposal or filing issues', async () => {
+    const { work, deps, world, items, id } = await draft()
+    items[1].body = '   '
+    await expect(actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })).rejects.toThrow(
+      /valid step/,
+    )
+    expect(world.issues).toHaveLength(0)
+    expect((await cardsOf(ALICE))[0].plan?.steps[1].body).toBe('Second')
+  })
+
+  it('finishes an interrupted confirmation after the last issue was recorded without a second write', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    // Simulate the old worker stopping between its final plan_item write and its plan write.
+    await getPool().query("update plan set status='ready' where id=$1", [id])
+    for (const issue of world.issues)
+      await aTask(issue.number, [{ stage: 'released', detail: { tag: 'v2' } }])
+    expect((await cardsOf(ALICE))[0].column).toBe('needs_answer')
+    world.tokenFailures = 1
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [] })
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.tokenFailures).toBe(1)
+    expect(world.issues).toHaveLength(2)
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'live', plan: { status: 'created', live: 2 } },
+    ])
+    await actOnPlan(work, deps, ALICE, id, { kind: 'accept' })
+    expect((await cardsOf(ALICE))[0].review?.kind).toBe('accepted')
+  })
+
+  it('migrates a created plan with saved drafts and files only newly selected steps on its original milestone', async () => {
+    const pool = getPool()
+    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    await pool.query(`insert into plan(repository,goal,status,milestone_number) values ('Paulo/App','Legacy work','created',17);
+      insert into plan_item(plan_id,position,title,body,issue_number,selected) values
+      (1,0,'Shipped','Earlier',7,true),(1,1,'Later','Keep me',null,false),(1,2,'Next','Review me',null,true)`)
+    await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+    await aTask(7, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const [parent] = await cardsOf(OWNER)
+    expect(parent.plan?.steps.map((s) => s.title)).toEqual(['Shipped', 'Later', 'Next'])
+    expect(parent.column).toBe('needs_answer')
+    expect(parent.plan?.live).toBe(1)
+    const { deps, world } = github()
+    const work = {
+      ...deps,
+      issues: {
+        ...deps.issues,
+        createMilestone: async () => {
+          throw new Error('must reuse the milestone')
+        },
+      },
+    } as unknown as WorkDeps
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (repo, token, issue) => {
+      expect(issue.milestone).toBe(17)
+      expect(issue.labels).toContain('factory')
+      return create(repo, token, issue)
+    }
+    const items = parent
+      .plan!.steps.slice(1)
+      .map(({ id, title, body, selected }) => ({ id, title, body, selected }))
+    await actOnPlan(work, deps, OWNER, 1, { kind: 'confirm', items })
+    expect(world.issues.map((i) => i.title)).toEqual(['Next'])
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v2' } }])
+    const [live] = await cardsOf(OWNER)
+    expect(live.column).toBe('live')
+    expect(live.plan?.live).toBe(2)
+    const saved = live.plan!.steps.find((s) => s.title === 'Later')!
+    expect(saved).toMatchObject({ selected: false, issueNumber: null, body: 'Keep me' })
+    await actOnPlan(work, deps, OWNER, 1, {
+      kind: 'confirm',
+      items: [{ ...saved, selected: true }],
+    })
+    expect(world.issues.map((i) => i.title)).toEqual(['Next', 'Later'])
+    expect((await cardsOf(OWNER))[0].column).toBe('queued')
+    await expect(actOnPlan(work, deps, OWNER, 1, { kind: 'accept' })).rejects.toThrow(/live/)
+  })
+
+  it.each([null, 0])('preserves a planner cost of %s through shipment', async (cost) => {
+    const { work, deps, items, id } = await draft(true, cost)
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
+    const now = Date.now()
+    await getPool().query('update business_request set created_at=$1 where plan_id=$2', [
+      new Date(now - 60000),
+      id,
+    ])
+    for (const n of [100, 101]) {
+      const taskId = await aTask(n, [
+        { stage: 'released', detail: { tag: 'v1' }, at: new Date(now - (101 - n) * 10000) },
+      ])
+      await getDb()
+        .insert(agentRun)
+        .values({
+          taskId,
+          role: 'builder',
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 2,
+        })
+    }
+    const { metrics } = await businessBoard(getDb(), PM, now)
+    expect(metrics.live).toBe(1)
+    expect(metrics.requestToLive?.medianMs).toBe(60000)
+    expect(metrics.costPerRequest).toEqual({ meanUsd: 4, incomplete: cost === null })
+    expect(
+      (await getPool().query('select cost_usd from plan where id=$1', [id])).rows[0].cost_usd,
+    ).toBe(cost)
+  })
+
   it('keeps ordinary requests on the single issue path', async () => {
     const { deps, world } = github()
     await submitRequest(
