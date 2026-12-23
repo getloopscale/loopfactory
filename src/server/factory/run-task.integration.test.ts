@@ -9020,7 +9020,8 @@ describe('the security review of approved work', () => {
         issue: 'Owner keeps the endpoint open',
       }
       const security = securitySaying(
-        'Checked [0, limit)\n' + JSON.stringify({ verdict, findings: [note] }),
+        'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n' +
+          JSON.stringify({ verdict, findings: [note] }),
       )
       const run = deps(sandbox, {
         harness: builder,

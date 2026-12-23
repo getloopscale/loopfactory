@@ -110,8 +110,37 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Prefer the last explicit verdict. Older agents start their JSON on a line of its own.
- * Once a JSON document starts, never restart inside a broken object or array. */
+/** Legacy answers end with an object on its own line. Walk back to its opening
+ * line, ignoring delimiters in strings. JSON strings cannot span lines. */
+function legacySecurityDocument(text: string): unknown {
+  const lines = text.split('\n')
+  let start = -1
+  let depth = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim().replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    if (start !== -1) {
+      // Ignore commentary, including labels, placeholders and ranges. Keep
+      // checking for an enclosing object or array even across a broken value.
+      const rest = line.replace(
+        /""|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\s{}[\],:]/g,
+        '',
+      )
+      if (rest && !/^[\s[{]*""\s*:/.test(line)) continue
+    }
+    for (let j = line.length - 1; j >= 0; j--) {
+      if (line[j] === '}' || line[j] === ']') depth++
+      if (line[j] === '{' || line[j] === '[') depth--
+      if (depth < 0) return undefined
+    }
+    if (depth === 0 && start === -1) {
+      if (!line.startsWith('{')) return undefined
+      start = i
+    }
+  }
+  return start === -1 ? undefined : JSON.parse(lines.slice(start).join('\n'))
+}
+
+/** An explicit verdict fence always takes precedence, even if its contents are invalid. */
 function securityDocument(answer: string): unknown {
   const text = '\n' + answer.trimEnd().replaceAll('\r\n', '\n')
   const opening = '\n```verdict\n'
@@ -122,17 +151,7 @@ function securityDocument(answer: string): unknown {
       if (!text.endsWith(closing)) return undefined
       return JSON.parse(text.slice(start + opening.length, -closing.length))
     }
-    for (const line of text.matchAll(/^[ \t]*[\[{].*$/gm)) {
-      // A complete one-line example may precede the answer. A multiline
-      // document must parse in full, including any nested objects.
-      if (line.index + line[0].length === text.length) return JSON.parse(line[0])
-      try {
-        JSON.parse(line[0])
-      } catch {
-        return JSON.parse(text.slice(line.index))
-      }
-    }
-    return undefined
+    return legacySecurityDocument(text)
   } catch {
     return undefined
   }

@@ -150,22 +150,30 @@ describe('parseSecurityVerdict', () => {
   const block = (value: unknown) => '```verdict\n' + JSON.stringify(value) + '\n```'
   const prose = 'Checked [0, limit) and [ { ` with ``` backticks.\n'
 
-  it.each(['Checked [0, limit)', 'Literal: [', 'Literal: {', prose])(
-    'keeps a standalone approval after %s',
-    (prefix) => {
-      const approval = { ...approve, findings: [note] }
-      const verdict = parseSecurityVerdict(prefix + '\n' + JSON.stringify(approval, null, 2))
-      expect(verdict).toEqual(approval)
-      expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
-      expect(decideSecurity({ ...base, verdict, floor: [sql] }).kind).toBe('handoff')
-      const mixed = { ...changes(), findings: [note, sql] }
-      const read = parseSecurityVerdict(prefix + '\n' + JSON.stringify(mixed))
-      expect(decideSecurity({ ...base, verdict: read })).toEqual({
-        kind: 'rework',
-        findings: [sql],
-      })
-    },
-  )
+  it.each([
+    'Checked [0, limit)',
+    '[0, limit) was checked',
+    '[0, limit),',
+    '[review] Checked the reader',
+    '{owner} is a placeholder',
+    '[0, limit)\n[review]\n{owner}',
+    'Literal: [',
+    'Literal: {',
+    prose,
+    JSON.stringify(approve, null, 2) + '\nReviewed.',
+  ])('keeps a standalone approval after %s', (prefix) => {
+    const approval = { ...approve, findings: [note] }
+    const verdict = parseSecurityVerdict(prefix + '\n' + JSON.stringify(approval, null, 2))
+    expect(verdict).toEqual(approval)
+    expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
+    expect(decideSecurity({ ...base, verdict, floor: [sql] }).kind).toBe('handoff')
+    const mixed = { ...changes(), findings: [note, sql] }
+    const read = parseSecurityVerdict(prefix + '\n' + JSON.stringify(mixed))
+    expect(decideSecurity({ ...base, verdict: read })).toEqual({
+      kind: 'rework',
+      findings: [sql],
+    })
+  })
 
   it('reads a final blocker after a complete standalone example', () => {
     const review = JSON.stringify(approve) + '\nReviewed.\n' + JSON.stringify(changes())
@@ -180,6 +188,15 @@ describe('parseSecurityVerdict', () => {
   it.each([
     '{"review":\n' + JSON.stringify(approve),
     'Reviewed.\n[null,\n' + JSON.stringify(approve),
+    '[\n' + JSON.stringify(approve),
+    '[null\n' + JSON.stringify(approve),
+    '{"findings":[\n  broken,\n' + JSON.stringify(approve),
+    '[{"severity":"major","issue":"risk"},broken,\n' + JSON.stringify(approve),
+    '[\n  1,\n' + JSON.stringify(approve),
+    '{"findings":[{"severity":"major","issue":"risk"}\n' + JSON.stringify(approve),
+    '{"verdict":"changes","findings":[broken,\n' + JSON.stringify(approve),
+    JSON.stringify({ review: approve }, null, 2),
+    JSON.stringify([approve], null, 2),
     JSON.stringify(approve) + '\n{"verdict":"changes","findings":[null,]}',
     '```json\n' + JSON.stringify(approve) + '\n```',
     block(approve) + '\n```verdict\n{broken}\n```',
