@@ -1,6 +1,31 @@
+import { readdirSync, readFileSync } from 'node:fs'
+
 import { describe, expect, it } from 'vitest'
 
-import { pendingMigrations, startupCheck } from './migration-check'
+import { pendingMigrations, startupCheck, type Journal } from './migration-check'
+
+describe('the committed journal', () => {
+  const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as {
+    entries: (Journal['entries'][number] & { idx: number })[]
+  }
+
+  it('orders every migration after the one before it, so an upgraded database applies each one', () => {
+    journal.entries.forEach((e, i) => {
+      expect(e.idx).toBe(i)
+      if (i > 0) expect(e.when).toBeGreaterThan(journal.entries[i - 1].when)
+    })
+    // A database the integration branch migrated through its newest migration still takes the ones after it.
+    const scorer = journal.entries.find((e) => e.tag === '0086_scorer_calibration')!
+    expect(pendingMigrations(journal, scorer.when)).toContain('0087_business_review')
+  })
+
+  it('has one file and one number for each migration', () => {
+    const files = readdirSync('drizzle').filter((f) => f.endsWith('.sql'))
+    expect(files.sort()).toEqual(journal.entries.map((e) => `${e.tag}.sql`).sort())
+    const numbers = journal.entries.map((e) => e.tag.slice(0, 4))
+    expect(new Set(numbers).size).toBe(numbers.length)
+  })
+})
 
 describe('pendingMigrations', () => {
   const journal = {

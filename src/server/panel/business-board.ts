@@ -374,8 +374,9 @@ export async function businessBoard(
           : now - r.claimedAt.getTime() < CLAIM_WAIT_MS
             ? 'opening'
             : 'unconfirmed',
-      // Only its creator settles an unconfirmed submission.
-      claim: r.issueNumber === null && mine ? r.submissionId : null,
+      // Only its creator settles an unconfirmed submission of the form; a follow-up's is settled by asking for
+      // changes again on the original card, which looks for its issue on GitHub the same way.
+      claim: r.issueNumber === null && mine && r.followUpOf === null ? r.submissionId : null,
       url: r.url ?? '',
       title: r.title,
       column: 'queued',
@@ -811,6 +812,8 @@ async function openRequest(
     if (!claim && (!options.waitMs || Date.now() >= deadline))
       throw new ActionRefused('this request is already being opened')
   }
+  // When this call last took the claim: every write below holds only while the claim is still that one.
+  let held = at
   // Deleting the claim deletes what `onClaim` wrote with it (`on delete cascade`).
   const giveBack = () =>
     deps.db
@@ -819,7 +822,7 @@ async function openRequest(
         and(
           eq(businessRequest.id, claim.id),
           isNull(businessRequest.issueNumber),
-          eq(businessRequest.claimedAt, at),
+          eq(businessRequest.claimedAt, held),
         ),
       )
   let token: string
@@ -831,6 +834,24 @@ async function openRequest(
     await giveBack()
     throw error
   }
+  // The claim is taken again for the call that may open the issue, and only while it is still this call's: one that
+  // expired while the token was on its way may be another's now, and that one opens the issue. Its wait then counts
+  // from the call to GitHub, so nobody takes it while that call may still open it.
+  const callAt = nowOf(deps)
+  const [renewed] = await deps.db
+    .update(businessRequest)
+    .set({ claimedAt: callAt })
+    .where(
+      and(
+        eq(businessRequest.id, claim.id),
+        isNull(businessRequest.issueNumber),
+        eq(businessRequest.claimedAt, held),
+      ),
+    )
+    .returning()
+  // Another attempt holds it now: its issue is this call's answer, as for any claim another holds.
+  if (!renewed) return openRequest(deps, values, issue, options)
+  held = callAt
   let created: { number: number; url: string }
   try {
     created = await deps.issues.createIssue(values.repository, token, issue)
@@ -838,7 +859,7 @@ async function openRequest(
     if (refusedByGithub(error)) await giveBack()
     throw error
   }
-  await deps.db
+  const [recorded] = await deps.db
     .update(businessRequest)
     // A retry may have found this issue on GitHub first: the time it was recorded stays, so a review that counted from
     // it is never moved.
@@ -847,7 +868,25 @@ async function openRequest(
       url: created.url,
       openedAt: sql`coalesce(${businessRequest.openedAt}, ${nowOf(deps)})`,
     })
-    .where(eq(businessRequest.id, claim.id))
+    .where(
+      and(
+        eq(businessRequest.id, claim.id),
+        isNull(businessRequest.issueNumber),
+        eq(businessRequest.claimedAt, held),
+      ),
+    )
+    .returning()
+  if (!recorded) {
+    // A retry found this issue on GitHub and recorded it first: it is this call's.
+    const [now] = await deps.db
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.id, claim.id))
+    if (now?.issueNumber !== created.number)
+      throw new ActionRefused(
+        `GitHub opened #${created.number} after the wait for its answer, once another attempt had taken this request: it records ${now?.issueNumber == null ? 'no issue' : `#${now.issueNumber}`}, so #${created.number} is a second one to close`,
+      )
+  }
   return { created: { repository: values.repository, ...created }, fresh: true }
 }
 

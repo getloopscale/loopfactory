@@ -97,6 +97,9 @@ function github(start: string[] = []) {
     onComment: undefined as (() => void) | undefined,
     /** How many of the next tokens GitHub refuses to give. */
     tokenFailures: 0,
+    /** Set, the next token waits for it before GitHub gives it; called when that token is asked for. */
+    tokenGate: undefined as Promise<void> | undefined,
+    onToken: undefined as (() => void) | undefined,
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
@@ -115,6 +118,12 @@ function github(start: string[] = []) {
     db: getDb(),
     github: {
       installationToken: async () => {
+        const gate = world.tokenGate
+        world.tokenGate = undefined
+        if (gate) {
+          world.onToken?.()
+          await gate
+        }
         if (world.tokenFailures > 0) {
           world.tokenFailures -= 1
           throw new Error('GitHub answered 503 creating an installation token')
@@ -1000,6 +1009,69 @@ describe('reviewing a live request (#1194)', () => {
     expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: winner }])
   })
 
+  it('answers with the other’s follow-up, opening none, for an ask whose claim was taken again while it waited for its token', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    let give!: () => void
+    world.tokenGate = new Promise((done) => (give = done))
+    let asked!: () => void
+    const waiting = new Promise<void>((done) => (asked = done))
+    world.onToken = asked
+    const slow = askForChanges(deps, ALICE, taskId, 'slow')
+    await waiting
+    // Its claim expired: another ask finds no issue on GitHub, takes it again and opens the follow-up.
+    later(world)
+    expect(await askForChanges(deps, PM, taskId, 'quick')).toMatchObject({
+      existing: false,
+      followUp: { number: 101 },
+    })
+    give()
+    // It answers with the follow-up the other opened, as a second ask does.
+    expect(await slow).toMatchObject({ existing: true, followUp: { number: 101 } })
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1].body).toContain('quick')
+    const [followUp] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(followUp.issueNumber).toBe(101)
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
+  })
+
+  it('never records over the issue of the ask that took its claim, when GitHub answers past the wait', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    let open!: () => void
+    world.createGate = new Promise((done) => (open = done))
+    let asked!: () => void
+    const askedGithub = new Promise<void>((done) => (asked = done))
+    world.onCreate = asked
+    const slow = askForChanges(deps, ALICE, taskId, 'slow')
+    await askedGithub
+    world.onCreate = undefined
+    world.createGate = undefined
+    later(world)
+    expect(await askForChanges(deps, PM, taskId, 'quick')).toMatchObject({
+      followUp: { number: 101 },
+    })
+    open()
+    await expect(slow).rejects.toThrow('#102')
+    const [followUp] = await getDb()
+      .select()
+      .from(businessRequest)
+      .where(eq(businessRequest.followUpOf, taskId))
+    expect(followUp).toMatchObject({
+      issueNumber: 101,
+      url: 'https://github.com/Paulo/App/issues/101',
+    })
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
+    // The card and a new ask answer with the recorded one.
+    expect(await askForChanges(deps, ALICE, taskId, 'again')).toMatchObject({
+      existing: true,
+      followUp: { number: 101 },
+    })
+  })
+
   it('records the ask that took an expired claim again, with its time, since its note is what GitHub shows', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)
@@ -1086,7 +1158,7 @@ describe('reviewing a live request (#1194)', () => {
     expect(await card()).toMatchObject({ mayAskForChanges: false })
   })
 
-  it('keeps who asked, when, through a lost answer found again, by a retry or by the board', async () => {
+  it('keeps who asked, when, through a lost answer found again by a retry, before or after the claim’s wait', async () => {
     const { world, deps } = github()
     const taskId = await aliceLive(deps)
     const before = new Date()
@@ -1109,20 +1181,23 @@ describe('reviewing a live request (#1194)', () => {
     expect(world.issues).toHaveLength(2)
     expect(await getDb().select().from(requestReview)).toEqual([recorded])
 
-    // The same through the board's "check again", which the requester sees on the follow-up's card.
+    // The same once the claim waited past its time: asking again on the original card finds the lost one.
     world.states[101] = 'closed'
     world.create = 'lose_answer'
     await expect(askForChanges(deps, PM, taskId, 'two')).rejects.toThrow('socket hang up')
     const claim = (await cardsOf(ALICE)).find((c) => c.issueNumber === null)
-    expect(claim).toMatchObject({ mine: true })
+    // The card offers no "check again" the claims route would refuse: asking again settles it.
+    expect(claim).toMatchObject({ mine: true, claim: null })
     world.create = 'ok'
     later(world)
     const pending = await getDb()
       .select()
       .from(businessRequest)
       .where(isNull(businessRequest.issueNumber))
-    expect(await settleRequest(deps, ALICE, pending[0].submissionId)).toMatchObject({
-      created: { number: 102 },
+    expect(pending).toHaveLength(1)
+    expect(await askForChanges(deps, ALICE, taskId, 'three')).toMatchObject({
+      existing: true,
+      followUp: { number: 102 },
     })
     expect(world.issues).toHaveLength(3)
     expect(
