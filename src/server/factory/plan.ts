@@ -176,7 +176,7 @@ export async function runPlanner(
       cacheKey: repository,
       egress,
     })
-    stop = () => sandbox.stop().catch(() => {})
+    stop = () => sandbox.stop()
     // Refused before the clone, so no sandbox that would keep the credential reads a byte of the repository.
     if (!sandbox.updateEgress) await dropGithubCredential(sandbox, egress)
     const { repoDir } = await cloneRepository(sandbox.backend, {
@@ -194,11 +194,7 @@ export async function runPlanner(
       session.recipient,
     )
     // Stopping the sandbox stops the feed first, so no copy goes into a sandbox that is gone.
-    stop = () =>
-      feed
-        .attachTo(sandbox)
-        .stop()
-        .catch(() => {})
+    stop = () => feed.attachTo(sandbox).stop()
     const result = await agent.run(sandbox.backend, {
       ...pass,
       cwd: repoDir,
@@ -206,7 +202,12 @@ export async function runPlanner(
     })
     return { result, agentName: agent.name }
   } finally {
-    await stop?.()
+    // A cleanup failure must not replace the draft, its cost or the original planner error.
+    try {
+      await stop?.()
+    } catch {
+      console.warn(JSON.stringify({ event: 'planner_cleanup_failed', owner: session.owner }))
+    }
   }
 }
 

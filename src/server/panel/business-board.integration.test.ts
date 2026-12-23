@@ -1555,6 +1555,50 @@ describe('planned requests', () => {
     },
   )
 
+  function rejectingStop() {
+    const sandbox = new FakeSandbox()
+    const create = sandbox.create.bind(sandbox)
+    sandbox.create = async (spec) => {
+      const running = await create(spec)
+      return {
+        ...running,
+        stop: async () => {
+          await running.stop()
+          throw new Error('cleanup failed')
+        },
+      }
+    }
+    return sandbox
+  }
+
+  it('keeps the original PM planning failure when sandbox cleanup rejects', async () => {
+    const { deps } = github()
+    const result = await submitRequest(deps, inTransactionForPlan, several, PM, {
+      ...request(),
+      large: true,
+    })
+    if (!('planId' in result)) throw new Error('Expected a plan')
+    const sandbox = rejectingStop()
+    await runPlan(
+      {
+        db: getDb(),
+        github: deps.github,
+        api: new FakeGithub(),
+        sandbox,
+        harness: () =>
+          planner(async () => {
+            throw new Error('model unavailable')
+          }),
+      },
+      result.planId,
+    )
+    expect(sandbox.stopped).toBe(1)
+    expect(await getPlan(getDb(), result.planId)).toMatchObject({
+      status: 'failed',
+      error: 'model unavailable',
+    })
+  })
+
   it('does not fall back to private planning when the request planner fails', async () => {
     const { deps } = github()
     const result = await submitRequest(deps, inTransactionForPlan, several, ALICE, request())
@@ -1635,7 +1679,7 @@ describe('planned requests', () => {
     }
   })
 
-  async function draft(large = true, cost: number | null = 0.5) {
+  async function draft(large = true, cost: number | null = 0.5, sandbox = new FakeSandbox()) {
     const { deps, world } = github()
     const input = { ...request(), large }
     const judge = large
@@ -1646,9 +1690,11 @@ describe('planned requests', () => {
     const result = await submitRequest(deps, inTransactionForPlan, judge, ALICE, input)
     if (!('planId' in result)) throw new Error('Expected a plan')
     expect(await submitRequest(deps, inTransactionForPlan, judge, ALICE, input)).toEqual(result)
-    expect(
-      (await getPool().query("select * from loopzero_jobs where name='plan-run'")).rowCount,
-    ).toBe(1)
+    const { rows } = await getPool().query<{ name: string; input: { planId: number } }>(
+      'select name, input from loopzero_jobs',
+    )
+    expect(rows).toEqual([{ name: 'plan-run', input: { planId: result.planId } }])
+    expect(world.issues).toEqual([])
     const api = new FakeGithub()
     api.repo('Paulo/App').prepare()
     await runPlan(
@@ -1656,7 +1702,7 @@ describe('planned requests', () => {
         db: getDb(),
         github: deps.github,
         api,
-        sandbox: new FakeSandbox(),
+        sandbox,
         harness: () =>
           planner(async () => ({
             ok: true,
@@ -1670,7 +1716,7 @@ describe('planned requests', () => {
             }),
           })),
       },
-      result.planId,
+      rows[0].input.planId,
     )
     const [parent] = await cardsOf(ALICE)
     expect(parent).toMatchObject({ column: 'needs_answer', plan: { status: 'ready', live: 0 } })
@@ -1688,6 +1734,34 @@ describe('planned requests', () => {
     }))
     return { work, deps, world, items, id: result.planId }
   }
+  it.each([false, true])(
+    'queues one plan-run for a large request and shows proposed steps in Needs your answer without filing issues (cleanup rejects=%s)',
+    async (rejects) => {
+      const sandbox = rejects ? rejectingStop() : new FakeSandbox()
+      const { id, world } = await draft(true, 0.5, sandbox)
+      expect(sandbox.stopped).toBe(1)
+      expect(await jobs()).toEqual(['plan-run'])
+      expect(await getPlan(getDb(), id)).toMatchObject({
+        status: 'ready',
+        costUsd: 0.5,
+        error: null,
+      })
+      expect(await cardsOf(ALICE)).toMatchObject([
+        {
+          column: 'needs_answer',
+          plan: {
+            id,
+            steps: [
+              { title: 'One', body: 'First', issueNumber: null },
+              { title: 'Two', body: 'Second', issueNumber: null },
+            ],
+          },
+        },
+      ])
+      expect(world.issues).toEqual([])
+    },
+  )
+
   it('drafts a large request and files only confirmed steps for its creator', async () => {
     const { work, deps, world, items, id } = await draft()
     const confirm = { kind: 'confirm' as const, items }
