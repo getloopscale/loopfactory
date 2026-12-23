@@ -1,3 +1,5 @@
+import { win32 } from 'node:path'
+
 import { z } from 'zod'
 
 import { CHECK_IMPLEMENTATION } from '../evals/check-receipt'
@@ -88,7 +90,7 @@ export function normalisedPath(
   path: string,
 ): { ok: true; path: string } | { ok: false; error: string } {
   const trimmed = path.trim().replace(/\\/g, '/')
-  if (trimmed.startsWith('/'))
+  if (win32.isAbsolute(trimmed))
     return { ok: false, error: `${path} is not a path of the repository` }
   const segments = trimmed.split('/')
   if (segments.includes('..')) return { ok: false, error: `${path} leaves its folder` }

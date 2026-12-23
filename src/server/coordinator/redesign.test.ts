@@ -119,6 +119,9 @@ describe('what a design change may never touch', () => {
       redesignRefusal(redesignDraft({ files: ['src/../src/server/evals/suite.ts'] })),
     ).toContain('leaves its folder')
     expect(redesignRefusal(redesignDraft({ files: ['/etc/passwd'] }))).toContain('not a path')
+    expect(redesignRefusal(redesignDraft({ files: ['C:\\repo\\src\\file.ts'] }))).toContain(
+      'not a path',
+    )
   })
 })
 

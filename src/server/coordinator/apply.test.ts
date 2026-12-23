@@ -304,6 +304,17 @@ describe('applying a redesign (#1354)', () => {
     })
   })
 
+  it('applies a redesign when only its prose mentions protected files', async () => {
+    const { deps, bodies, inserted } = setup()
+    const files = ['src/server/self-deploy/source.ts']
+    const rule = 'Read the source without changing src/server/factory/security-review.ts.'
+    const decision = redesigned({ files, rule })
+    expect(await applyDecision(deps, sameDefect, decision, 'auto')).toBe('applied')
+    expect(bodies[0]).toContain(rule)
+    expect(inserted[0]).toMatchObject({ draft: { files, rule } })
+    expect(sendBack).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses a draft declaring a file in QUALITY_GATES, and changes nothing', async () => {
     const { deps, bodies, hashes, inserted } = setup()
     const gate = redesigned({ files: ['src/server/factory/test-weakening.ts'] })
