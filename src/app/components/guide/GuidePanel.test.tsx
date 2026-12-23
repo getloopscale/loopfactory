@@ -158,9 +158,10 @@ describe('the guide beside the page', () => {
       { id: 'a', role: 'assistant', parts: [{ type: 'text', text: 'São sete colunas.' }] },
     ]
     fireEvent.click(screen.getByText('go /inbox'))
-    expect(screen.queryByText('São sete colunas.')).toBeNull()
+    // The thread stays mounted, out of sight, so nothing said is lost.
+    expect(screen.getByText('São sete colunas.').closest('.hidden')).not.toBeNull()
     fireEvent.click(screen.getByText('go /engineering?task=9'))
-    expect(await screen.findByText(/São sete colunas/)).toBeDefined()
+    expect((await screen.findByText(/São sete colunas/)).closest('.hidden')).toBeNull()
     expect(screen.getAllByText('O que significa cada coluna?').length).toBe(1)
     expect(screen.queryByText(/Onde o dono está/)).toBeNull()
   })
