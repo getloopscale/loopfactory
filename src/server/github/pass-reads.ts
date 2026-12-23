@@ -5,7 +5,7 @@ import type { GithubApi } from './pulls'
  * Fifteen tasks waiting on one integration branch read its head, its checks and its required checks fifteen
  * times a pass without it, every two minutes.
  */
-const SHARED = ['branchHead', 'requiredChecks', 'checkReports'] as const
+const SHARED = ['branchHead', 'requiredChecks', 'checkReports', 'collaboratorPermission'] as const
 type Shared = (typeof SHARED)[number]
 
 /** The calls that move a branch: after one, the heads read in its repository are read again. */
