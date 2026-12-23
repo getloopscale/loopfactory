@@ -5651,6 +5651,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Update the README and tests\nDo not merge until the owner approves.',
+    'Do not merge until the owner approves and you must not change the title.',
+    'Do not merge without owner approval after checks pass.',
     'Document the setup and then wait for owner approval before merging.',
     'Do not change the heading and do not merge until the owner approves.',
     'Do not merge until the owner has approved.',
@@ -5708,6 +5711,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Document the steps to run checks and request owner approval before merging.',
+    'Explain how to run checks and then request owner approval before merging.',
+    'You do not need to run checks and then wait for owner approval before merging.',
     'Do not\nwait for owner approval before merging.',
     'You do not need to\nwait for owner approval before merging.',
     'Explain when to\nrequest owner approval before merging.',

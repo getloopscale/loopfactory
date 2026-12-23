@@ -10,11 +10,14 @@ export function requiresOwnerApproval(issue: Pick<Issue, 'title' | 'body'>): boo
     .toLowerCase()
     .replace(/’/g, "'")
     .replace(/\n[ \t]*(?:[-*] |\n)/g, ';')
-    // Treat a single newline as whitespace unless it follows a standalone task like “Update README”.
+    // A new task line can start a directive. Keep a wrapped verb with the words governing it.
     .replace(
-      /^(\s*(?:update|add|draft|write|create|fix|change|edit) [^\n.!?;:]+)\n/gm,
-      (line, task: string) =>
-        /\b(?:to|not|how|when|whether|why|says|and|then)\b/.test(task) ? line : task + ';',
+      /\b(to|no|not|never|don't|ever|needn't|must|should|and|then|says|reads|for|please|why|whether|how|when|before merging|pull|only)[ \t]*\r?\n[ \t]*/g,
+      '$1 ',
+    )
+    .replace(
+      /([^:,\s])[ \t]*\r?\n[ \t]*(?=(?:do not|don't|never|only merge|merge|wait for|ask|hand|request|require|get|obtain|please|you must|(?:the )?owner must|owner approval (?:is )?required)\b)/g,
+      '$1;',
     )
     .replace(/\s+/g, ' ')
     .replace(/\b(?:you )?(?:must not|should not|mustn't|shouldn't) merge\b/g, 'do not merge')
@@ -29,36 +32,42 @@ function approvalInstruction(sentence: string): boolean {
   const instruction = sentence.trim().replace(/^(?:[-*] |please )/, '')
   if (instruction.endsWith('?')) return false
   const beforeMerge = /\bbefore (?:merging|merge|integration)\b/.test(instruction)
-  const clauses = instruction
+  const actions = instruction
     .replace(/\b(after|until|once|when) (?:the )?(?:checks|tests) pass and /g, '$1 ')
-    .split(/, | (?:and then|then) | and (?=(?:please )?(?:do not|don't|never|only) merge\b)/)
-  return clauses.some((clause) => {
-    // An indirect request such as “explain how to build and request approval” governs both verbs.
-    // A separate instruction after “then” or a comma still gets its own decision.
+    .split(/,? (?:and then|and|then) |, /)
+
+  // “Explain how to” and “no need to” govern the following coordinated verbs, including
+  // “and then”. An explicit prohibition on merging is a new instruction in its own right.
+  let indirect = false
+  for (const action of actions) {
+    const directive = action
+      .replace(/^before (?:merging|merge|integration)\b,? /, '')
+      .replace(/^(?:please |you must )/, '')
+      .replace(
+        /^((?:only |do not |don't |never )?merge) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/,
+        '$1',
+      )
+    if (/^you must\b/.test(action) || /^(?:do not|don't|never) merge\b/.test(directive))
+      indirect = false
     if (
-      /\b(?:need not|not need|no need|should not|shouldn't|must not|(?:how|when|whether|why) to)\b/.test(
-        clause,
+      /\b(?:need not|not need|not required to|no need|should not|shouldn't|must not|(?:how|when|whether|why) to)\b/.test(
+        directive,
+      ) ||
+      /^(?:document|explain|describe|illustrate)\b.*\b(?:steps|process|procedure|instructions|workflow|way) (?:to|for)\b/.test(
+        directive,
       )
     )
-      return false
-    return clause.split(' and ').some((action) => {
-      const directive = action
-        .replace(/^(?:and |then )/, '')
-        .replace(/^before (?:merging|merge|integration)\b,? /, '')
-        .replace(/^(?:please |you must )/, '')
-        .replace(
-          /^((?:only |do not |don't |never )?merge) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/,
-          '$1',
-        )
-      if (
-        /\b(?:owner approval\b.*\b(?:waived|bypassed|no longer required|not required)|waiver of owner approval)\b/.test(
-          directive,
-        )
+      indirect = true
+    if (indirect) continue
+    if (
+      /\b(?:owner approval\b.*\b(?:waived|bypassed|no longer required|not required)|waiver of owner approval)\b/.test(
+        directive,
       )
-        return false
-      return mergeCondition(directive) || (beforeMerge && approvalRequest(directive))
-    })
-  })
+    )
+      continue
+    if (mergeCondition(directive) || (beforeMerge && approvalRequest(directive))) return true
+  }
+  return false
 }
 
 function mergeCondition(directive: string): boolean {
@@ -69,7 +78,7 @@ function mergeCondition(directive: string): boolean {
   const requirement = condition[1]!
   // Match positive evidence of approval. A waiver or removal of the requirement is not approval.
   return (
-    /^owner approval(?:$| (?:for|of|from|on) | (?:is|has been) (?:given|granted|received|obtained|recorded)\b)/.test(
+    /^owner approval(?:$| (?:for|of|from|on|after|before|once|when) | (?:is|has been) (?:given|granted|received|obtained|recorded)\b)/.test(
       requirement,
     ) ||
     /^(?:the )?owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b/.test(
