@@ -4904,29 +4904,18 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(pushesOf(world.sandbox)).toEqual([])
   })
 
-  it('queues a base merge for the coordinator and returns the approved draft to its evaluation hold', async () => {
+  async function handedOverTask() {
     const id = await seedTask()
     branchPushed()
     await getDb()
       .update(task)
       .set({ stage: 'handoff', headSha: verified, pullRequestUrl: PR_URL })
       .where(eq(task.id, id))
-    const queued: Queued[] = []
+    return id
+  }
 
-    const pull = repo().pullRequest({
-      number: 12,
-      headRef: 'factory/7',
-      baseRef: 'workspace',
-      draft: true,
-    })
-    await approvedEarlier(id)
-    await getDb()
-      .insert(stageEvent)
-      .values({
-        taskId: id,
-        stage: 'handoff',
-        detail: { cause: 'agent_configuration', reason: 'held for evaluation' },
-      })
+  async function queueBaseMerge(id: number) {
+    const queued: Queued[] = []
     await mergeBaseByCoordinator(
       {
         db: getDb(),
@@ -4941,10 +4930,35 @@ describe('runTask merging an integration branch that passes the checks again', (
       'merges workspace',
     )
 
+    return queued
+  }
+
+  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+    const id = await handedOverTask()
+    const queued = await queueBaseMerge(id)
+
     expect(queued).toEqual([{ taskId: id, mergeBase: true }])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row!.stage).toBe('intake')
+  })
 
+  it('returns an approved draft to its evaluation hold after the base merge without integrating it', async () => {
+    const id = await handedOverTask()
+    const pull = repo().pullRequest({
+      number: 12,
+      headRef: 'factory/7',
+      baseRef: 'workspace',
+      draft: true,
+    })
+    await approvedEarlier(id)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: id,
+        stage: 'handoff',
+        detail: { cause: 'agent_configuration', reason: 'held for evaluation' },
+      })
+    const queued = await queueBaseMerge(id)
     const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
     const reviewer = reviewerSaying(verdictJson('approve'))
     const result = await runTask(

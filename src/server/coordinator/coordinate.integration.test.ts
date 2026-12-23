@@ -120,6 +120,11 @@ beforeEach(() => {
   Object.assign(model, { asked: [], answer: '', cost: 0.03, fails: '' })
 })
 
+const mergeUnblocker = async () => ({
+  response: JSON.stringify({ action: 'merge_base', reason: 'Merge the integration branch.' }),
+  cost: 0,
+})
+
 const stageOf = async (id: number) =>
   (await getDb().select({ stage: task.stage }).from(task).where(eq(task.id, id)))[0].stage
 const actions = () => getDb().select().from(coordinatorAction).orderBy(coordinatorAction.id)
@@ -157,14 +162,28 @@ describe('the coordinator on failed checks that the agent did not answer', () =>
     return id
   }
 
-  it('does not merge the integration branch for failed checks on a retargeted pull request', async () => {
-    const id = await conflicting()
-    api.repo('paulo/app').pull(3)!.baseRef = 'main'
+  it.each(['dirty', 'clean'])(
+    'keeps a retargeted %s pull request out of the unblocker and rechecks it after retargeting',
+    async (state) => {
+      const id = await conflicting()
+      const pull = api.repo('paulo/app').pull(3)!
+      pull.baseRef = 'main'
+      pull.mergeableState = state
+      const inputs = { ...deps(), unblocker: mergeUnblocker }
 
-    expect(await coordinate(deps(), 'auto')).toMatchObject({ escalated: 1, applied: 0 })
-    expect(await stageOf(id)).toBe('handoff')
-    expect(queued).toEqual([])
-  })
+      expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1, applied: 0 })
+      expect(await stageOf(id)).toBe('handoff')
+      expect(queued).toEqual([])
+      expect(await actions()).toMatchObject([
+        { exceptionKind: 'checks_unchanged', action: 'escalate' },
+      ])
+
+      pull.baseRef = 'workspace'
+      pull.mergeableState = 'dirty'
+      expect(await coordinate(inputs, 'auto')).toMatchObject({ applied: 1 })
+      expect(queued.map((q) => q.input)).toEqual([{ taskId: id, mergeBase: true }])
+    },
+  )
 
   it('merges the base into a task whose pull request conflicts with it, with no agent and not with the check output', async () => {
     const id = await conflicting()
@@ -347,6 +366,26 @@ describe('the limit of applied actions on a task', () => {
           outcome: 'applied' as const,
         })),
       )
+
+  it('keeps a retargeted conflict in the checks family after two applied actions', async () => {
+    const id = await checksUnchanged()
+    const pull = api.repo('paulo/app').pull(3)!
+    pull.baseRef = 'main'
+    pull.mergeableState = 'dirty'
+    await appliedBefore(id, [
+      ['checks_red', 'old1111', 'send_back'],
+      ['pull_conflict', 'mid2222', 'merge_base'],
+    ])
+
+    await coordinate({ ...deps(), unblocker: mergeUnblocker }, 'auto')
+
+    expect(queued).toEqual([])
+    expect((await actions()).at(-1)).toMatchObject({
+      exceptionKind: 'checks_unchanged',
+      action: 'escalate',
+      reason: expect.stringContaining('merge_base for pull_conflict'),
+    })
+  })
 
   it('escalates the third rework of the checks of a task, naming the two tried', async () => {
     const id = await checksUnchanged()

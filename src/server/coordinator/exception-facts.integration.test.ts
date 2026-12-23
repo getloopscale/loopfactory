@@ -284,11 +284,15 @@ describe('the coordinator reading a handed-over pull request', () => {
   })
 
   const held = { cause: 'agent_configuration', reason: 'held for evaluation' }
+  const unblocker = async () => ({
+    response: JSON.stringify({ action: 'merge_base', reason: 'Merge the integration branch.' }),
+    cost: 0,
+  })
 
   it('queues a base merge when an escalated evaluation hold later conflicts, without reading logs', async () => {
     const { api, id } = await handedOver('clean', held)
     const asked: string[] = []
-    const inputs = { ...deps(api), ciChecks: ciChecks(asked) }
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
 
     expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1 })
     expect(queued).toEqual([])
@@ -306,7 +310,7 @@ describe('the coordinator reading a handed-over pull request', () => {
     pull.draft = true
     pull.baseRef = 'main'
     const asked: string[] = []
-    const inputs = { ...deps(api), ciChecks: ciChecks(asked) }
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
 
     expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1, applied: 0 })
     expect(queued).toEqual([])
@@ -316,11 +320,27 @@ describe('the coordinator reading a handed-over pull request', () => {
     expect(asked).toEqual([])
   })
 
+  it.each(['ci_red', 'checks_broke_after_review'])(
+    'keeps the unblocker from merging a retargeted %s handoff',
+    async (cause) => {
+      const { api } = await handedOver('dirty', { cause, reason: 'checks failed' })
+      api.repo('paulo/app').pull(5)!.baseRef = 'main'
+
+      expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({
+        escalated: 1,
+        applied: 0,
+      })
+      expect(queued).toEqual([])
+      const [row] = await getDb().select().from(coordinatorAction)
+      expect(row.exceptionKind).toBe(cause)
+    },
+  )
+
   it('defers a failed evaluation pull request read and retries without reading CI logs', async () => {
     const { api, id } = await handedOver('dirty', held)
     api.fail('readPullRequest', new Error('GitHub answered 502'), { times: 1 })
     const asked: string[] = []
-    const inputs = { ...deps(api), ciChecks: ciChecks(asked) }
+    const inputs = { ...deps(api), unblocker, ciChecks: ciChecks(asked) }
 
     expect(await coordinate(inputs, 'auto')).toMatchObject({ deferred: 1, applied: 0 })
     expect(queued).toEqual([])
@@ -333,7 +353,7 @@ describe('the coordinator reading a handed-over pull request', () => {
     const { api } = await handedOver('dirty', held)
     api.repo('paulo/app').pull(5)!.baseRef = ''
 
-    expect(await coordinate(deps(api), 'auto')).toMatchObject({ deferred: 1 })
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ deferred: 1 })
     expect(queued).toEqual([])
   })
 
@@ -343,7 +363,7 @@ describe('the coordinator reading a handed-over pull request', () => {
     pull.state = 'closed'
     pull.merged = true
 
-    expect(await coordinate(deps(api), 'auto')).toMatchObject({ applied: 0 })
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ applied: 0 })
     expect(queued).toEqual([])
   })
 
@@ -351,7 +371,7 @@ describe('the coordinator reading a handed-over pull request', () => {
     const { api } = await handedOver('dirty', held)
     api.repo('paulo/app').pull(5)!.state = 'closed'
 
-    expect(await coordinate(deps(api), 'auto')).toMatchObject({ deferred: 1 })
+    expect(await coordinate({ ...deps(api), unblocker }, 'auto')).toMatchObject({ deferred: 1 })
     expect(queued).toEqual([])
   })
 

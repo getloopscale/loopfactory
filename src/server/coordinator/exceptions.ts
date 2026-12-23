@@ -94,6 +94,8 @@ export type TaskException = {
   conflictsWith?: string
   /** A conflict on work that must return to the owner after the base merge. */
   heldForEvaluation?: true
+  /** This handoff must stay with the owner, even when an unblocker is available. */
+  ownerOnly?: true
   /** For a release of the repository: every issue it would release, with its labels, which set the bump. */
   released?: ReleasedIssue[]
   /** A release of a red release branch is allowed by the checks of this `develop` head: `release()` refuses another. */
@@ -280,6 +282,7 @@ type Found = Pick<
   | 'evidence'
   | 'conflictsWith'
   | 'heldForEvaluation'
+  | 'ownerOnly'
   | 'mergeFrom'
   | 'checkOutput'
   | 'ciOutput'
@@ -392,15 +395,11 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
   const pull = facts.pullRequest
   // A retargeted pull request says nothing about conflicts with the integration branch.
   const held = last.detail?.cause === 'agent_configuration'
-  if (
-    (held || kind === 'checks_unchanged') &&
-    pull?.read &&
-    pull.value?.conflicting &&
-    pull.value.base !== (base ?? INTEGRATION_BRANCH)
-  ) {
+  if (pull?.read && pull.value && pull.value.base !== (base ?? INTEGRATION_BRANCH)) {
     return {
-      kind: 'handoff',
-      evidence: `the pull request conflicts with ${pull.value.base} (${evidence})`,
+      kind: held ? 'handoff' : kind,
+      ownerOnly: true,
+      evidence: `the pull request targets ${pull.value.base} instead of ${base ?? INTEGRATION_BRANCH} (${evidence})`,
     }
   }
   if (held) {
@@ -413,7 +412,7 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
         heldForEvaluation: true,
       }
     }
-    return { kind: 'handoff', evidence }
+    return { kind: 'handoff', evidence, ownerOnly: true }
   }
   if (kind === 'checks_unchanged') return checksUnchanged(reason, facts)
   if (kind === 'ci_red') return ciRed(reason, facts)
@@ -431,7 +430,9 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
 function handedOver(last: LastEvent, facts: TaskFacts): Found {
   const found = byCause(last, facts)
   if (found.kind === 'unknown' || facts.headSha === null || last.id === undefined) return found
-  return { ...found, identity: `${facts.headSha}@${last.id}` }
+  // A corrected base can make the same checks handoff actionable without a new event.
+  const suffix = found.ownerOnly && found.kind !== 'handoff' ? ':retargeted' : ''
+  return { ...found, identity: `${facts.headSha}@${last.id}${suffix}` }
 }
 
 /**

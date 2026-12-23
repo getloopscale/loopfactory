@@ -461,6 +461,7 @@ export function decide(
       limit: 'family',
     }
   }
+  if (exception.ownerOnly) return escalate(exception.evidence)
   const byKind = BY_KIND[exception.kind]
   if (byKind) return byKind(exception, { recorded, now })
   return escalate(`the coordinator has no action for ${exception.kind} yet: ${exception.evidence}`)
