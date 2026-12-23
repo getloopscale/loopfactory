@@ -1,8 +1,8 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 
-import type { PushDevice, PushSubscribeBody } from '../../shared/push'
+import type { PushDevice, PushStatus, PushSubscribeBody } from '../../shared/push'
 import type { Database } from '../db'
-import { pushSent, pushSubscription } from '../db/schema'
+import { panelPerson, pushSent, pushSubscription } from '../db/schema'
 
 export type StoredSubscription = typeof pushSubscription.$inferSelect
 
@@ -32,48 +32,139 @@ export function labelFromUserAgent(ua: string | undefined): string {
   return system ? `${browser} on ${system}` : browser
 }
 
-/** One row per endpoint: subscribing again replaces the keys and the label. */
+const ownedBy = (personId: number | null) =>
+  personId === null ? isNull(pushSubscription.personId) : eq(pushSubscription.personId, personId)
+
+/** Serialize claims even for a new endpoint. A different binding starts with a fresh id and baseline. */
 export async function saveSubscription(
   db: Database,
   body: PushSubscribeBody,
   userAgent: string | undefined,
+  personId: number | null = null,
+  allRequests = false,
+  baseline?: (db: Database, row: StoredSubscription) => Promise<void>,
 ): Promise<StoredSubscription> {
-  const values = {
-    endpoint: body.endpoint,
-    p256dh: body.keys.p256dh,
-    auth: body.keys.auth,
-    label: labelFromUserAgent(userAgent),
-  }
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext('push-device'), hashtext(${body.endpoint}))`,
+    )
+    const [old] = await tx
+      .select()
+      .from(pushSubscription)
+      .where(eq(pushSubscription.endpoint, body.endpoint))
+      .for('update')
+    const label = labelFromUserAgent(userAgent)
+    if (
+      old &&
+      old.personId === personId &&
+      old.allRequests === allRequests &&
+      old.auth === body.keys.auth &&
+      old.p256dh === body.keys.p256dh
+    ) {
+      await tx.update(pushSubscription).set({ label }).where(eq(pushSubscription.id, old.id))
+      return { ...old, label }
+    }
+    if (old) await tx.delete(pushSubscription).where(eq(pushSubscription.id, old.id))
+    const [row] = await tx
+      .insert(pushSubscription)
+      .values({
+        endpoint: body.endpoint,
+        ...body.keys,
+        label,
+        personId,
+        allRequests,
+      })
+      .returning()
+    await baseline?.(tx, row)
+    return row
+  })
+}
+
+export async function subscriptionStatus(
+  db: Database,
+  body: PushSubscribeBody,
+  personId: number | null,
+): Promise<PushStatus> {
   const [row] = await db
-    .insert(pushSubscription)
-    .values(values)
-    .onConflictDoUpdate({
-      target: pushSubscription.endpoint,
-      set: { p256dh: values.p256dh, auth: values.auth, label: values.label },
+    .select({
+      id: pushSubscription.id,
+      allRequests: pushSubscription.allRequests,
+      role: panelPerson.role,
     })
-    .returning()
-  return row
-}
-
-export async function isSubscribed(db: Database, endpoint: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: pushSubscription.id })
     .from(pushSubscription)
-    .where(eq(pushSubscription.endpoint, endpoint))
-  return rows.length > 0
+    .leftJoin(panelPerson, eq(panelPerson.id, pushSubscription.personId))
+    .where(
+      and(
+        ownedBy(personId),
+        eq(pushSubscription.endpoint, body.endpoint),
+        eq(pushSubscription.auth, body.keys.auth),
+        eq(pushSubscription.p256dh, body.keys.p256dh),
+      ),
+    )
+  return row && (personId === null || row.role === 'pm' || row.role === 'requester')
+    ? { subscribed: true, id: row.id, allRequests: row.allRequests && row.role === 'pm' }
+    : { subscribed: false }
 }
 
-export const removeSubscription = (db: Database, endpoint: string) =>
-  db.delete(pushSubscription).where(eq(pushSubscription.endpoint, endpoint))
+export const removeSubscription = (
+  db: Database,
+  endpoint: string,
+  personId: number | null = null,
+) =>
+  db
+    .delete(pushSubscription)
+    .where(and(ownedBy(personId), eq(pushSubscription.endpoint, endpoint)))
+    .returning({ id: pushSubscription.id })
 
-export const removeSubscriptionById = (db: Database, id: number) =>
-  db.delete(pushSubscription).where(eq(pushSubscription.id, id))
+export const removeSubscriptionById = (db: Database, id: number, personId: number | null = null) =>
+  db.delete(pushSubscription).where(and(ownedBy(personId), eq(pushSubscription.id, id)))
 
 export const listSubscriptions = (db: Database) =>
-  db.select().from(pushSubscription).orderBy(pushSubscription.id)
+  db
+    .select({ device: pushSubscription, role: panelPerson.role })
+    .from(pushSubscription)
+    .leftJoin(panelPerson, eq(panelPerson.id, pushSubscription.personId))
+    .orderBy(pushSubscription.id)
+
+/** A pass reads all devices up front. Recheck the binding and current role before sending. */
+export async function stillEligible(db: Database, device: StoredSubscription, requiresPm = false) {
+  const [row] = await db
+    .select({ role: panelPerson.role })
+    .from(pushSubscription)
+    .leftJoin(panelPerson, eq(panelPerson.id, pushSubscription.personId))
+    .where(and(eq(pushSubscription.id, device.id), ownedBy(device.personId)))
+  if (!row) return false
+  if (device.personId === null) return !requiresPm
+  return requiresPm
+    ? row.role === 'pm' && device.allRequests
+    : row.role === 'pm' || row.role === 'requester'
+}
+
+/** The PM baseline can contain years of live requests. Insert in batches within the claim transaction. */
+export async function recordBaseline(
+  db: Database,
+  subscriptionId: number,
+  messages: { identity: string; at: string }[],
+) {
+  for (let i = 0; i < messages.length; i += 1000) {
+    await db
+      .insert(pushSent)
+      .values(
+        messages
+          .slice(i, i + 1000)
+          .map(({ identity, at }) => ({ subscriptionId, identity, itemAt: new Date(at) })),
+      )
+      .onConflictDoNothing()
+  }
+}
 
 export async function listDevices(db: Database): Promise<PushDevice[]> {
-  return (await listSubscriptions(db)).map((s) => ({
+  const devices = await db
+    .select()
+    .from(pushSubscription)
+    .where(ownedBy(null))
+    .orderBy(pushSubscription.id)
+  return devices.map((s) => ({
     id: s.id,
     label: s.label,
     createdAt: s.createdAt.toISOString(),
@@ -107,12 +198,17 @@ export async function recordDelivery(
   identity: string,
   at: string,
 ): Promise<void> {
-  await db
-    .insert(pushSent)
-    .values({ identity, itemAt: new Date(at), subscriptionId })
-    .onConflictDoNothing()
-  await db
-    .update(pushSubscription)
-    .set({ lastSuccessAt: new Date() })
-    .where(eq(pushSubscription.id, subscriptionId))
+  await db.transaction(async (tx) => {
+    // A send can finish after this endpoint was transferred or removed.
+    const rows = await tx
+      .update(pushSubscription)
+      .set({ lastSuccessAt: new Date() })
+      .where(eq(pushSubscription.id, subscriptionId))
+      .returning({ id: pushSubscription.id })
+    if (rows.length)
+      await tx
+        .insert(pushSent)
+        .values({ identity, itemAt: new Date(at), subscriptionId })
+        .onConflictDoNothing()
+  })
 }

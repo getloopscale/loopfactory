@@ -1445,6 +1445,9 @@ export const improverDecision = pgTable(
 
 /** One browser the owner turned notifications on in. The endpoint is the browser's address at its push service. */
 export const pushSubscription = pgTable('push_subscription', {
+  /** Null belongs to the owner. Removing a person must never turn their devices into owner devices. */
+  personId: integer('person_id').references(() => panelPerson.id, { onDelete: 'cascade' }),
+  allRequests: boolean('all_requests').notNull().default(false),
   id: serial('id').primaryKey(),
   endpoint: text('endpoint').notNull().unique(),
   p256dh: text('p256dh').notNull(),

@@ -1104,6 +1104,10 @@ export const en = {
         'A person to let into the panel: a GitHub login (the panel stores its numeric id) or a Google e-mail.',
     },
     push: {
+      requests: 'Notify me when my requests need an answer or go live',
+      allRequests: 'Notify me about all requests',
+      retryStatus: 'Check again',
+      unknown: 'Could not verify notifications on this device.',
       label: 'Notifications on this device',
       off: 'off',
       on: 'on',

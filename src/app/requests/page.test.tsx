@@ -633,3 +633,14 @@ describe('the business board', () => {
     )
   })
 })
+
+it.each(['requester', 'pm', 'viewer', 'owner'] as const)(
+  'shows device controls only for board subscribers (%s)',
+  async (role) => {
+    serve({ role })
+    render(<Page />)
+    await screen.findByText(en.requests.noRequests)
+    if (role === 'requester' || role === 'pm') await screen.findByText(en.setup.push.requests)
+    else expect(screen.queryByText(en.setup.push.requests)).toBeNull()
+  },
+)

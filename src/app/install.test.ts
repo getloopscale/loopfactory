@@ -11,19 +11,24 @@ const read = (file: string) => readFileSync(join(root, file), 'utf8')
 const windowAt = (url: string) => ({ url, focus: vi.fn(async () => 'focused'), navigate: vi.fn() })
 
 /** Runs the worker with fake clients and clicks a notification that links to `url`. */
-async function click(url: string, windows: ReturnType<typeof windowAt>[]) {
+async function click(url: string, windows: ReturnType<typeof windowAt>[], binding = 3) {
   const listeners = new Map<string, (event: unknown) => void>()
   const openWindow = vi.fn(async () => 'opened')
   const self = {
     location: { origin: 'https://panel.test' },
     addEventListener: (type: string, listener: (event: unknown) => void) =>
       listeners.set(type, listener),
+    registration: { pushManager: { getSubscription: async () => ({ toJSON: () => ({}) }) } },
     clients: { matchAll: async () => windows, openWindow },
   }
-  runInNewContext(read('public/sw.js'), { self, URL })
+  runInNewContext(read('public/sw.js'), {
+    self,
+    URL,
+    fetch: async () => Response.json({ subscribed: true, id: 3, allRequests: false }),
+  })
   let done: Promise<unknown> = Promise.resolve()
   listeners.get('notificationclick')!({
-    notification: { close: vi.fn(), data: { url } },
+    notification: { close: vi.fn(), data: { url, binding } },
     waitUntil: (promise: Promise<unknown>) => (done = promise),
   })
   return { result: await done, openWindow }
@@ -73,4 +78,95 @@ describe('a click on a notification', () => {
     expect(other.navigate).not.toHaveBeenCalled()
     expect(other.focus).not.toHaveBeenCalled()
   })
+})
+
+it('opens only the root for a stale notification', async () => {
+  const { openWindow } = await click('/tasks/4', [], 2)
+  expect(openWindow).toHaveBeenCalledWith('/')
+})
+
+function worker() {
+  const listeners = new Map<string, (event: unknown) => void>()
+  const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => undefined)
+  const fetch = vi.fn()
+  const unsubscribe = vi.fn()
+  const self = {
+    addEventListener: (type: string, listener: (event: unknown) => void) =>
+      listeners.set(type, listener),
+    registration: {
+      showNotification,
+      getNotifications: async () => [],
+      pushManager: {
+        getSubscription: async () => ({ toJSON: () => ({ endpoint: 'device' }), unsubscribe }),
+      },
+    },
+  }
+  const caches = {
+    open: vi.fn().mockRejectedValue(new Error('cannot replace')),
+    delete: vi.fn().mockRejectedValue(new Error('cannot delete')),
+  }
+  runInNewContext(read('public/sw.js'), { self, URL, fetch, caches })
+  const push = async (requiresPm = false) => {
+    let done = Promise.resolve()
+    listeners.get('push')!({
+      data: {
+        json: () => ({
+          title: 'Private',
+          body: 'Secret',
+          url: '/requests',
+          tag: 'private',
+          binding: 4,
+          requiresPm,
+        }),
+      },
+      waitUntil: (p: Promise<void>) => {
+        done = p
+      },
+    })
+    await done
+    return showNotification.mock.calls.at(-1)
+  }
+  return {
+    fetch,
+    push,
+    unsubscribe,
+    change: () => listeners.get('message')!({ data: { type: 'push-session-changed' } }),
+  }
+}
+
+it('shows private content only after a fresh matching check, even when cache storage fails', async () => {
+  const { fetch, push, unsubscribe } = worker()
+  const valid = () => Response.json({ subscribed: true, id: 4, allRequests: false })
+  fetch
+    .mockResolvedValueOnce(valid())
+    .mockResolvedValueOnce(Response.json({ subscribed: true, id: 5, allRequests: false }))
+    .mockResolvedValueOnce(new Response('', { status: 403 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(valid())
+    .mockResolvedValueOnce(valid())
+  expect((await push())?.[0]).toBe('Private')
+  for (let i = 0; i < 6; i++) {
+    const result = await push(i === 5)
+    expect(result).toEqual([
+      'LoopFactory',
+      expect.objectContaining({
+        body: '',
+        tag: 'aifactory',
+        data: expect.objectContaining({ url: '/' }),
+      }),
+    ])
+  }
+  expect((await push())?.[0]).toBe('Private')
+  expect(unsubscribe).not.toHaveBeenCalled()
+})
+
+it('invalidates a successful check that was in flight at sign-out', async () => {
+  const { fetch, push, change } = worker()
+  fetch.mockImplementation(async () => {
+    change()
+    return Response.json({ subscribed: true, id: 4, allRequests: false })
+  })
+  expect((await push())?.[0]).toBe('LoopFactory')
 })

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
-import { alertIdentity, departed, newMessages } from './notify'
+import { boardMessage, forPerson, alertIdentity, departed, newMessages } from './notify'
 import { testMessage } from './pass'
 
 const item = (id: number, kind: InboxItem['kind'], at: string, summary = 's'): InboxItem =>
@@ -115,5 +115,43 @@ describe('testMessage', () => {
       url: ORIGIN,
       tag: 'push-test',
     })
+  })
+})
+
+describe('board messages', () => {
+  const item = {
+    id: 1,
+    title: 'Fix exports',
+    createdAt: new Date(),
+    personId: 7,
+    stage: 'waiting',
+    question: { id: 2, at: new Date(), answer: null },
+    release: null,
+  }
+  it('identifies an unanswered question and restricts it to the creator or an opted-in PM', () => {
+    const message = boardMessage(item, ORIGIN)!
+    expect(message.payload.title).toBe('Needs your answer')
+    expect(forPerson([message], 7, false)).toHaveLength(1)
+    expect(forPerson([message], 8, false)).toEqual([])
+    expect(forPerson([message], 8, true)[0].payload.requiresPm).toBe(true)
+    expect(
+      boardMessage({ ...item, question: { ...item.question, answer: 'yes' } }, ORIGIN),
+    ).toBeNull()
+    expect(
+      boardMessage({ ...item, question: { ...item.question, id: 3 } }, ORIGIN)?.identity,
+    ).not.toBe(message.identity)
+  })
+  it('names only the versions that shipped this change', () => {
+    const live = (detail: unknown) =>
+      boardMessage({ ...item, stage: 'released', release: { at: new Date(), detail } }, ORIGIN)
+    expect(live({ tag: 'app@1, api@2', versions: ['api@2'] })?.payload).toMatchObject({
+      title: 'Live',
+      body: 'Fix exports — api@2',
+      url: ORIGIN + '/requests',
+    })
+    expect(live({ tag: 'app@1' })).toBeNull()
+    expect(live({ tag: 'v2', publishing: true })).toBeNull()
+    expect(live({ tag: 'v2', published: false })).toBeNull()
+    expect(live({ tag: 'v2', releaseError: 'failed' })).toBeNull()
   })
 })

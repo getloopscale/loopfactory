@@ -3,15 +3,19 @@ import type { Pool } from 'pg'
 import type { Database } from '../db'
 import { inbox, inboxAlerts } from '../panel/queries'
 
+import { boardMessages } from './board'
 import type { PushConfig } from './config'
-import { alertIdentity, departed, identityOf, newMessages } from './notify'
+import { alertIdentity, forPerson, identityOf, newMessages, type PushMessage } from './notify'
 import type { PushSender } from './send'
 import { isGone } from './send'
 import {
+  type StoredSubscription,
   deliveredTo,
   forgetDelivered,
   listSubscriptions,
   recordDelivery,
+  recordBaseline,
+  stillEligible,
   removeSubscriptionById,
 } from './store'
 
@@ -28,7 +32,7 @@ export type PushPassDeps = {
 export type PushPassResult = { sent: number; removed: number; failed: number }
 
 /**
- * One pass: every new inbox item goes once to every device. An item is the same while its identity stays in the
+ * Each device receives its owner's new inbox or board items once. An item is the same while its identity stays in the
  * inbox, whatever new events its task gets; one that left and came back is sent again. A gone endpoint is deleted; any other failure is logged and tried again next pass.
  * One pass runs at a time on any process (an advisory lock), so two never send the same message.
  */
@@ -48,19 +52,26 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
     try {
       const subscriptions = await listSubscriptions(db)
       if (subscriptions.length === 0) return result
-      const items = await inbox(db)
-      const alerts = await inboxAlerts(db)
-      for (const sub of subscriptions) {
+      const deliver = async (sub: StoredSubscription, messages: PushMessage[]) => {
         const delivered = await deliveredTo(db, sub.id)
-        await forgetDelivered(db, sub.id, departed(items, delivered, alerts))
-        const messages = newMessages(items, delivered, config.origin, alerts)
+        const present = new Set(messages.map((m) => m.identity))
+        await forgetDelivered(
+          db,
+          sub.id,
+          delivered.filter((id) => !present.has(id)),
+        )
+        const seen = new Set(delivered)
         for (const message of messages) {
-          const outcome = await sender(sub, message.payload)
+          if (seen.has(message.identity)) continue
+          seen.add(message.identity)
+          // Another device's send may have taken long enough for this one to change hands.
+          if (!(await stillEligible(db, sub, message.payload.requiresPm))) continue
+          const outcome = await sender(sub, { ...message.payload, binding: sub.id })
           if (outcome.ok) {
             await recordDelivery(db, sub.id, message.identity, message.at)
             result.sent++
           } else if (isGone(outcome)) {
-            await removeSubscriptionById(db, sub.id)
+            await removeSubscriptionById(db, sub.id, sub.personId)
             result.removed++
             break
           } else {
@@ -72,6 +83,21 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
               reason: outcome.reason,
             })
           }
+        }
+      }
+      const owners = subscriptions.filter(({ device }) => device.personId === null)
+      if (owners.length) {
+        const messages = newMessages(await inbox(db), [], config.origin, await inboxAlerts(db))
+        for (const { device } of owners) await deliver(device, messages)
+      }
+      if (subscriptions.length > owners.length) {
+        const board = await boardMessages(db, config.origin)
+        for (const { device, role } of subscriptions) {
+          if (device.personId === null || (role !== 'pm' && role !== 'requester')) continue
+          await deliver(
+            device,
+            forPerson(board, device.personId, role === 'pm' && device.allRequests),
+          )
         }
       }
       return result
@@ -96,6 +122,12 @@ export async function baselineSubscription(db: Database, subscriptionId: number)
   }
 }
 
+export async function baselineDevice(db: Database, sub: StoredSubscription) {
+  if (sub.personId === null) return baselineSubscription(db, sub.id)
+  const messages = forPerson(await boardMessages(db, ''), sub.personId, sub.allRequests)
+  await recordBaseline(db, sub.id, messages)
+}
+
 const NOT_CONFIGURED = { configured: false } as const
 
 /** The message a test sends: the product's name, and a link back to the panel. */
@@ -106,18 +138,19 @@ export const testMessage = (origin: string) => ({
   tag: 'push-test',
 })
 
-/** A test message to every device, now. A gone endpoint is deleted, as in a pass. */
+/** A test message to every owner device, now. A gone endpoint is deleted, as in a pass. */
 export async function sendTest(
   deps: Pick<PushPassDeps, 'db' | 'config' | 'sender'>,
 ): Promise<{ configured: boolean; sent: number; failed: number; removed: number }> {
   const { db, config, sender } = deps
   if (!config) return { ...NOT_CONFIGURED, sent: 0, failed: 0, removed: 0 }
   const out = { configured: true, sent: 0, failed: 0, removed: 0 }
-  for (const sub of await listSubscriptions(db)) {
-    const outcome = await sender(sub, testMessage(config.origin))
+  for (const { device: sub } of await listSubscriptions(db)) {
+    if (sub.personId !== null || !(await stillEligible(db, sub))) continue
+    const outcome = await sender(sub, { ...testMessage(config.origin), binding: sub.id })
     if (outcome.ok) out.sent++
     else if (isGone(outcome)) {
-      await removeSubscriptionById(db, sub.id)
+      await removeSubscriptionById(db, sub.id, sub.personId)
       out.removed++
     } else out.failed++
   }

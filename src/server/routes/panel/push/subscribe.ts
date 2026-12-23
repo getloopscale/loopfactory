@@ -5,8 +5,8 @@ import { getDb } from '../../../db'
 import { ownerOnly } from '../../../panel/policy'
 import { PushEndpoint } from '../../../push/endpoint'
 import { pushConfig } from '../../../push/config'
-import { baselineSubscription } from '../../../push/pass'
-import { isSubscribed, saveSubscription } from '../../../push/store'
+import { baselineDevice } from '../../../push/pass'
+import { saveSubscription } from '../../../push/store'
 
 export const SubscribeBody = z.object({
   endpoint: PushEndpoint,
@@ -20,9 +20,14 @@ export const POST = route()
   .handler(async ({ body, request }) => {
     if (!pushConfig()) return Response.json({ configured: false }, { status: 409 })
     const db = getDb()
-    const known = await isSubscribed(db, body.endpoint)
-    const row = await saveSubscription(db, body, request.headers.get('user-agent') ?? undefined)
-    if (!known) await baselineSubscription(db, row.id)
+    const row = await saveSubscription(
+      db,
+      body,
+      request.headers.get('user-agent') ?? undefined,
+      null,
+      false,
+      baselineDevice,
+    )
     return { configured: true, id: row.id }
   })
   .build()

@@ -17,4 +17,15 @@ export type PushSubscribeBody = {
 }
 
 /** The notification the worker shows. */
-export type PushPayload = { title: string; body: string; url: string; tag: string }
+export type PushPayload = {
+  title: string
+  body: string
+  url: string
+  tag: string
+  binding?: number
+  requiresPm?: boolean
+}
+
+/** A binding changes when the device changes hands or notification scope. */
+export type PushStatus =
+  { subscribed: false } | { subscribed: true; id: number; allRequests: boolean }

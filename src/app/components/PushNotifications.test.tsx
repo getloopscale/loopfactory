@@ -86,9 +86,10 @@ describe('PushNotifications in a browser that receives them', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (path: string, init?: RequestInit) => {
+        if (path.endsWith('/status')) return answer({ subscribed: true, id: 7, allRequests: false })
         if (init?.method === 'POST') {
           posted.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
-          return answer(path.endsWith('/test') ? { sent: 1 } : {})
+          return answer(path.endsWith('/test') ? { sent: 1 } : { ok: true })
         }
         return path.endsWith('/key')
           ? answer({ configured: true, publicKey: 'AQID' })
@@ -163,6 +164,64 @@ describe('PushNotifications in a browser that receives them', () => {
     )
     render(<PushNotifications />)
     expect((await screen.findByRole('status')).textContent).not.toBe('')
-    expect(screen.getByRole('button', { name: en.setup.push.turnOn })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.setup.push.retryStatus })).toBeTruthy()
   })
+
+  it('lets the PM opt in to all requests on this device', async () => {
+    browser('granted')
+    render(<PushNotifications role="pm" />)
+    fireEvent.click(await screen.findByLabelText(en.setup.push.allRequests))
+    fireEvent.click(screen.getByText(en.setup.push.turnOn))
+    await screen.findByText(en.setup.push.turnOff)
+    expect(posted).toEqual([
+      {
+        path: '/api/requests/push/subscribe',
+        body: { ...subscription.toJSON(), allRequests: true },
+      },
+    ])
+    expect(screen.queryByText(en.setup.push.sendTest)).toBeNull()
+  })
+
+  it('requires explicit opt-in for a reused browser and offers no wider scope to a requester', async () => {
+    browser('granted')
+    current = subscription
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) =>
+        path.endsWith('/status')
+          ? answer({ subscribed: false })
+          : answer({ configured: true, publicKey: 'AQID' }),
+      ),
+    )
+    render(<PushNotifications role="requester" />)
+    await screen.findByText(en.setup.push.turnOn)
+    expect(screen.queryByText(en.setup.push.allRequests)).toBeNull()
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'requester'] as const)(
+    'keeps a subscription through a failed status check for %s',
+    async (role) => {
+      browser('granted')
+      current = subscription
+      let down = true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/status'))
+            return down
+              ? new Response('', { status: 503 })
+              : answer({ subscribed: true, id: 7, allRequests: false })
+          return answer({ configured: true, publicKey: 'AQID', devices: [device] })
+        }),
+      )
+      render(<PushNotifications role={role} />)
+      const retry = await screen.findByText(en.setup.push.retryStatus)
+      down = false
+      fireEvent.click(retry)
+      await screen.findByText(en.setup.push.turnOff)
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+      expect(subscribe).not.toHaveBeenCalled()
+    },
+  )
 })

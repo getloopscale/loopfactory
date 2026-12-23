@@ -1,3 +1,4 @@
+import { businessColumn, shipmentOf } from '../../shared/business-board'
 import type { PushPayload } from '../../shared/push'
 import type { AssistProviderRefusal, InboxItem } from '../../shared/panel'
 
@@ -76,4 +77,50 @@ export function departed(
 ): string[] {
   const present = new Set([...inbox.map(identityOf), ...alerts.map(alertIdentity)])
   return delivered.filter((identity) => !present.has(identity))
+}
+
+type BoardItem = {
+  id: number
+  title: string
+  stage: string
+  createdAt: Date
+  personId: number | null
+  question: { id: number; answer: string | null; at: Date } | null
+  release: { detail: unknown; at: Date } | null
+}
+
+export type BoardMessage = PushMessage & { personId: number | null }
+
+export function boardMessage(item: BoardItem, origin: string): BoardMessage | null {
+  const { stage, question, release } = item
+  if (stage !== 'waiting' && stage !== 'released') return null
+  const shipment = shipmentOf(release?.detail as Record<string, unknown> | undefined)
+  const column = businessColumn(
+    { stage, column: stage },
+    { answered: question?.answer != null, shipped: shipment.shipped },
+  )
+  if (column !== 'needs_answer' && column !== 'live') return null
+  const live = column === 'live'
+  return {
+    personId: item.personId,
+    identity: `request:${item.id}:${live ? 'live' : 'question:' + (question?.id ?? 'waiting')}`,
+    at: ((live ? release?.at : question?.at) ?? item.createdAt).toISOString(),
+    payload: {
+      title: live ? 'Live' : 'Needs your answer',
+      body: live ? `${item.title} — ${shipment.versions.join(', ')}` : item.title,
+      url: `${origin}/requests`,
+      tag: `request-${item.id}`,
+    },
+  }
+}
+
+export function forPerson(
+  messages: BoardMessage[],
+  personId: number,
+  allRequests: boolean,
+): PushMessage[] {
+  return messages.flatMap(({ personId: creator, ...message }) => {
+    if (creator === personId) return [message]
+    return allRequests ? [{ ...message, payload: { ...message.payload, requiresPm: true } }] : []
+  })
 }

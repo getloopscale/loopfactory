@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
+import { pushStatus, refreshPushIdentity } from '../lib/push-identity'
 import { useCopy } from '../lib/copy'
 
-type State = 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
+type State = 'unknown' | 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
 
 const supported = () =>
   typeof navigator !== 'undefined' &&
@@ -29,7 +30,9 @@ const registration = () => navigator.serviceWorker.ready
  * Web Push on this device: turn it on or off, send a test, and see or remove the devices subscribed. The
  * browser holds the subscription; the server keeps its address and keys, and only the public key reaches here.
  */
-export function PushNotifications() {
+export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) {
+  const base = role ? '/api/requests/push' : '/api/panel/push'
+  const [allRequests, setAllRequests] = useState(false)
   const { t } = useCopy()
   const c = t.setup.push
   const [state, setState] = useState<State>('loading')
@@ -40,30 +43,33 @@ export function PushNotifications() {
 
   const load = useCallback(async () => {
     try {
-      const k = await get<PushKey>('/api/panel/push/key')
+      if (role && !supported()) return setState('unsupported')
+      const k = await get<PushKey>(base + '/key')
       setKey(k)
-      const list = await get<PushDevices>('/api/panel/push')
+      const list = role ? { devices: [] } : await get<PushDevices>('/api/panel/push')
       setDevices(list.devices)
       if (!k.configured) return setState('not_configured')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
       const existing = await (await registration()).pushManager.getSubscription()
-      setState(existing ? 'on' : 'off')
+      const status = existing ? await pushStatus(existing) : null
+      setAllRequests(status?.subscribed ? status.allRequests : false)
+      setState(status?.subscribed ? 'on' : 'off')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
-      setState(supported() ? 'off' : 'unsupported')
+      setState(supported() ? 'unknown' : 'unsupported')
     }
-  }, [])
+  }, [base, role])
 
   useEffect(() => {
     void load()
   }, [load])
 
-  async function run(work: () => Promise<void>) {
+  async function run(work?: () => Promise<void>) {
     setBusy(true)
     setMessage(undefined)
     try {
-      await work()
+      await work?.()
       await load()
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
@@ -82,15 +88,24 @@ export function PushNotifications() {
         userVisibleOnly: true,
         applicationServerKey: keyBytes(key.publicKey) as BufferSource,
       })
-      await post('/api/panel/push/subscribe', sub.toJSON())
+      await post(base + '/subscribe', role ? { ...sub.toJSON(), allRequests } : sub.toJSON())
+      void refreshPushIdentity(true)
     })
 
   const turnOff = () =>
     run(async () => {
       const sub = await (await registration()).pushManager.getSubscription()
       if (!sub) return
-      await post('/api/panel/push/unsubscribe', { endpoint: sub.endpoint })
-      await sub.unsubscribe()
+      const result = await post<{ ok: boolean }>(base + '/unsubscribe', { endpoint: sub.endpoint })
+      if (result.ok) await sub.unsubscribe()
+      void refreshPushIdentity(true)
+    })
+
+  const changeScope = (allRequests: boolean) =>
+    run(async () => {
+      const sub = await (await registration()).pushManager.getSubscription()
+      if (sub) await post(base + '/subscribe', { ...sub.toJSON(), allRequests })
+      void refreshPushIdentity(true)
     })
 
   const test = () =>
@@ -105,18 +120,31 @@ export function PushNotifications() {
     })
 
   if (state === 'loading') return null
+  const label = role ? c.requests : c.label
   const tone = state === 'on' ? 'success' : state === 'not_configured' ? 'warning' : 'outline'
-  const status = state === 'on' ? c.on : state === 'not_configured' ? c.notConfigured : c.off
+  const status =
+    state === 'unknown'
+      ? c.unknown
+      : state === 'on'
+        ? c.on
+        : state === 'not_configured'
+          ? c.notConfigured
+          : c.off
   return (
     <section
-      aria-label={c.label}
+      aria-label={label}
       className="space-y-2 rounded-lg border border-border bg-card p-3 text-sm"
     >
       <div className="flex flex-wrap items-center gap-3">
         <Badge variant={tone} className="whitespace-nowrap">
           {status}
         </Badge>
-        <span className="font-medium">{c.label}</span>
+        <span className="font-medium">{label}</span>
+        {state === 'unknown' ? (
+          <Button size="sm" onClick={() => void run()} disabled={busy}>
+            {c.retryStatus}
+          </Button>
+        ) : null}
         {state === 'off' ? (
           <Button size="sm" className="ml-auto" disabled={busy} onClick={turnOn}>
             {c.turnOn}
@@ -124,22 +152,39 @@ export function PushNotifications() {
         ) : null}
         {state === 'on' ? (
           <span className="ml-auto flex gap-2">
-            <Button size="sm" variant="secondary" disabled={busy} onClick={test}>
-              {c.sendTest}
-            </Button>
+            {!role ? (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={test}>
+                {c.sendTest}
+              </Button>
+            ) : null}
             <Button size="sm" variant="secondary" disabled={busy} onClick={turnOff}>
               {c.turnOff}
             </Button>
           </span>
         ) : null}
       </div>
+      {role === 'pm' && (state === 'on' || state === 'off') ? (
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={allRequests}
+            disabled={busy}
+            onChange={(event) =>
+              state === 'on'
+                ? void changeScope(event.target.checked)
+                : setAllRequests(event.target.checked)
+            }
+          />
+          {c.allRequests}
+        </label>
+      ) : null}
       {state === 'unsupported' ? <p className="text-muted-foreground">{c.unsupported}</p> : null}
-      {state === 'not_configured' ? (
+      {!role && state === 'not_configured' ? (
         <p className="text-muted-foreground">{c.notConfiguredHelp}</p>
       ) : null}
       {state === 'denied' ? <p className="text-muted-foreground">{c.denied}</p> : null}
       {message ? <p role="status">{message}</p> : null}
-      {state !== 'not_configured' ? (
+      {!role && state !== 'not_configured' ? (
         <div>
           <h3 className="font-medium">{c.devices}</h3>
           {devices.length === 0 ? (

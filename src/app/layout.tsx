@@ -26,6 +26,7 @@ import { Sidebar } from './components/shell/Sidebar'
 import { readiness, StatusBar } from './components/shell/StatusBar'
 import { inWork, TopBar } from './components/shell/TopBar'
 import { post } from './lib/api'
+import { refreshPushIdentity } from './lib/push-identity'
 import { nextAttention, type Announcement } from './lib/attention'
 import { ChatsProvider } from './lib/chats'
 import { CopyProvider, useCopy } from './lib/copy'
@@ -281,6 +282,11 @@ function Shell() {
   const signedIn = me.data?.owner === true
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
+  const sessionLoaded = !!me.data
+  useEffect(() => {
+    if (sessionLoaded)
+      void refreshPushIdentity(signedIn || person === 'pm' || person === 'requester')
+  }, [sessionLoaded, signedIn, person])
   useEffect(() => setOwner(signedIn), [signedIn])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
     '/api/panel/inbox',
@@ -348,6 +354,7 @@ function Shell() {
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
     void post('/api/panel/logout').then(() => {
+      void refreshPushIdentity(false)
       me.reload()
       void navigate('/login')
     })

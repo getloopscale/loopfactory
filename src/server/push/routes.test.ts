@@ -1,3 +1,4 @@
+import { POST as boardSubscribe } from '../routes/requests/push/subscribe'
 import { evaluateRoutePolicy, type RoutePolicy } from 'loopzero/server/define'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,4 +58,19 @@ describe('the push routes', () => {
     const remove = unsubscribe.body as { safeParse: (v: unknown) => { success: boolean } }
     expect(remove.safeParse({ endpoint: 'https://localhost/x' }).success).toBe(false)
   })
+})
+
+it('rejects caller-supplied ownership and refuses all requests for a requester', async () => {
+  const body = {
+    endpoint: 'https://fcm.googleapis.com/x',
+    keys: { auth: 'a', p256dh: 'b' },
+    allRequests: true,
+  }
+  const schema = boardSubscribe.body as { safeParse: (v: unknown) => { success: boolean } }
+  expect(schema.safeParse({ ...body, personId: 1 }).success).toBe(false)
+  expect(schema.safeParse({ ...body, expirationTime: null }).success).toBe(true)
+  const handler = boardSubscribe.handler as unknown as (v: unknown) => Promise<Response>
+  expect(
+    (await handler({ ctx: { subject: { id: 'person:2', role: 'requester' } }, body })).status,
+  ).toBe(403)
 })

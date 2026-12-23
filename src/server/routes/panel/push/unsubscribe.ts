@@ -12,7 +12,7 @@ export const POST = route()
   .body(z.union([z.object({ endpoint: PushEndpoint }), z.object({ id: z.number().int() })]))
   .handler(async ({ body }) => {
     const db = getDb()
-    if ('endpoint' in body) await removeSubscription(db, body.endpoint)
+    if ('endpoint' in body) return { ok: (await removeSubscription(db, body.endpoint)).length > 0 }
     else await removeSubscriptionById(db, body.id)
     return { ok: true }
   })
