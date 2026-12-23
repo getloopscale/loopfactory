@@ -42,6 +42,12 @@ const failedWith = (detail: Record<string, unknown>, automaticRuns = 0): TaskFac
 })
 
 describe('the cause of a handoff', () => {
+  it('leaves review disagreements to a person', () => {
+    expect(causeOf({ cause: 'review_disagreement', reason: 'Review disagreement.' })).toBe(
+      'handoff',
+    )
+  })
+
   it('is read from the reason of a handoff recorded before causes were', () => {
     expect(causeOf({ reason: CHECKS_REASON })).toBe('checks_unchanged')
     expect(causeOf({ reason: 'the review gave no usable verdict: it said nothing' })).toBe(

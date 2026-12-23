@@ -1652,6 +1652,37 @@ describe('the security agent in a case', () => {
     }),
   })
 
+  it('stops a contradictory review before another builder pass', async () => {
+    const builder = agent('builder', planned(built(), built()))
+    const reviewer = agent('reviewer', [
+      { ok: true, summary: APPROVE },
+      {
+        ok: true,
+        summary: JSON.stringify({
+          verdict: 'changes',
+          summary: 'out of scope',
+          findings: [
+            {
+              severity: 'major',
+              issue: 'remove the safeguard',
+              conflictsWith: 'security-1-1',
+              why: 'changes the API',
+            },
+          ],
+        }),
+      },
+    ])
+    const security = agent('security', [blocks])
+    const result = await runCase(
+      { ...deps(sandbox(surface), builder, reviewer), security },
+      evalCase,
+    )
+    expect(result).toMatchObject({ passed: false, reviewRounds: 2 })
+    expect(builder.prompts).toHaveLength(3)
+    expect(reviewer.prompts[1]).toContain('security-1-1')
+    expect(security.prompts[0]).toContain('code-1 approve')
+  })
+
   it('does not count an approval as a review round after a security rework, as `Run.loop` counts them', async () => {
     const builder = agent('builder', planned(built(), built(), built(), built(), built()))
     // Rising findings after the approval: three rounds that do not converge, then one more, as a task gets.

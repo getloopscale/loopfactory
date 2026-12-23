@@ -36,6 +36,7 @@ import {
 import { FIX_COMMIT_MESSAGE, runFixes } from '../factory/fixes'
 import type { RiskAssessment } from '../../shared/panel'
 import { assessmentFor, assessRisk } from '../factory/risk'
+import { ReviewHistory } from '../factory/review-disagreement'
 import { diffFacts, securityDiff, securityFloor, securitySurfacesOf } from '../factory/diff-facts'
 import {
   decideSecurity,
@@ -260,6 +261,8 @@ class CaseRun {
   private readonly securitySeen = new Set<string>()
   private securityReworks = 0
   private securityEarlier: Finding[] = []
+  private readonly codeHistory = new ReviewHistory('code')
+  private readonly securityHistory = new ReviewHistory('security')
   /** What the deterministic floor blocked in any round: a case written to be blocked passes on it. */
   private readonly floorFound: string[] = []
 
@@ -605,6 +608,7 @@ class CaseRun {
       timeoutMs: this.reviewMs,
       role: 'reviewer',
       prompt: reviewPrompt({
+        securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
         issueNumber: c.issueNumber,
         title: c.title,
@@ -680,6 +684,7 @@ class CaseRun {
             diff,
             knowledgeDir: this.knowledgeDir,
             earlier: this.securityEarlier,
+            codeHistory: this.codeHistory.prompt(),
           }),
         }),
       )
@@ -692,7 +697,10 @@ class CaseRun {
         ? parseSecurityVerdict(result.summary)
         : { verdict: 'invalid', summary: result.summary, findings: [] }
     }
+    const disagreement = this.codeHistory.disagreement(verdict)
+    this.securityHistory.record(verdict)
     const decision = decideSecurity({
+      disagreement,
       floor,
       verdict,
       seen: this.securitySeen,
@@ -898,6 +906,8 @@ class CaseRun {
         blockingGuards: blocking.map((g) => g.issue),
         ...blockedBy(read),
       }
+      const disagreement = this.securityHistory.disagreement(read)
+      if (disagreement) return { ...handedOver, reviewBlocked: [disagreement] }
       // As `Run.loop`: only a review that does not approve is a round of `reviewAllowsRework`.
       this.blockingCounts.push(blockingCount(findings))
       reviewed = { sha, end: handedOver }
@@ -919,6 +929,8 @@ class CaseRun {
           sha = await this.applyFixes(await this.commit())
           continue
         }
+        const conflict = this.securityHistory.disagreement(judged)
+        if (conflict) return { ...handedOver, reviewBlocked: [conflict] }
         // The judgement is on the same commit, so the findings it upholds still stand against it.
         return judged.verdict === 'invalid'
           ? handedOver
@@ -934,6 +946,7 @@ class CaseRun {
    */
   private keepEarlier(sha: string, read: ReviewVerdict, blocking: Finding[], findings: Finding[]): void {
     const changes = read.verdict === 'changes' || (read.verdict === 'approve' && blocking.length > 0)
+    this.codeHistory.record({ ...read, verdict: changes ? 'changes' : read.verdict, findings })
     this.earlier = changes ? { sha, findings } : undefined
   }
 

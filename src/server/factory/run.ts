@@ -1,8 +1,9 @@
+import { ReviewHistory } from './review-disagreement'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
 
 import { type SandboxBackend } from 'loopzero-agents/sandbox'
-import { and, asc, desc, eq, inArray, notLike } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, notLike } from 'drizzle-orm'
 
 import {
   agentSession,
@@ -243,6 +244,12 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
 type Held = { headline: string; reason: string; cause: HandoffCause }
 
+const reviewDisagreement = (reason: string): Held => ({
+  headline: 'The code and security reviewers disagree',
+  reason,
+  cause: 'review_disagreement',
+})
+
 /** The security review sent the work back and the builder pushed this commit: the loop checks and reviews it again. */
 type Reworked = { reworked: string }
 
@@ -364,6 +371,8 @@ export class Run {
   private readonly securitySeen = new Set<string>()
   private securityReworks = 0
   private securityEarlier: Finding[] = []
+  private readonly codeHistory = new ReviewHistory('code')
+  private readonly securityHistory = new ReviewHistory('security')
   /** The lenses' send-backs so far, what they found before, and the blocking findings left for the pull request (#548). */
   private lensReworks = 0
   /** Reworks for failing checks so far: their own budget, never the review's rounds (#347). */
@@ -2534,6 +2543,7 @@ export class Run {
                 risk: this.risk,
               })
             : reviewPrompt({
+                securityHistory: this.securityHistory.prompt(),
                 repo: row.repository,
                 issueNumber: row.issueNumber,
                 title: issue.title,
@@ -2594,6 +2604,7 @@ export class Run {
       summary: merged.summary,
       findings: merged.findings,
     })
+    this.codeHistory.record(merged)
     this.earlier = merged.verdict === 'changes' ? { sha, findings: merged.findings } : undefined
     return merged
   }
@@ -2744,6 +2755,7 @@ export class Run {
       summary: kept.summary,
       findings: kept.findings,
     })
+    this.codeHistory.record(kept)
     return kept
   }
 
@@ -2940,6 +2952,7 @@ export class Run {
             diff,
             knowledgeDir: this.feed?.dir,
             earlier: this.securityEarlier,
+            codeHistory: this.codeHistory.prompt(),
           }),
         }),
       )
@@ -2950,7 +2963,10 @@ export class Run {
         ? parseSecurityVerdict(result.summary)
         : stopped(`the security review failed: ${result.summary}`)
     }
+    const disagreement = this.codeHistory.disagreement(verdict)
+    this.securityHistory.record(verdict)
     const decision = decideSecurity({
+      disagreement,
       floor,
       verdict,
       seen: this.securitySeen,
@@ -2988,7 +3004,9 @@ export class Run {
       here,
       { verdict: 'changes', summary: verdict.summary, findings },
       [],
-      { headline: 'The security review blocks this', reason, cause: 'security' },
+      disagreement
+        ? reviewDisagreement(disagreement)
+        : { headline: 'The security review blocks this', reason, cause: 'security' },
     )
   }
 
@@ -3160,6 +3178,9 @@ export class Run {
     outcome: ReviewVerdict,
     counts: number[],
   ): Promise<RunResult> {
+    const disagreement = this.securityHistory.disagreement(outcome)
+    if (disagreement)
+      return this.handOver(sha, attempt, here, outcome, counts, reviewDisagreement(disagreement))
     const said = oneLine(withoutLearned(this.summary)).slice(0, 700)
     return this.handOver(sha, attempt, here, outcome, counts, {
       headline: 'The builder and the reviewer disagree',
@@ -3314,10 +3335,34 @@ export class Run {
     for (const r of rows) {
       if (ended && r.at <= ended.at) continue
       if (r.sha === this.baseSha) continue
+      this.codeHistory.record({ ...r, findings: r.findings as Finding[] })
       byRound.set(r.round, blockingCount(r.findings as Finding[]))
       // The run that parked asked for changes last: its continuation reviews against those findings.
       this.earlier =
         r.verdict === 'changes' ? { sha: r.sha, findings: r.findings as Finding[] } : undefined
+    }
+    const events = await deps.db
+      .select({ detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(
+        and(
+          eq(stageEvent.taskId, taskId),
+          eq(stageEvent.stage, 'review'),
+          ended ? gt(stageEvent.id, ended.id) : undefined,
+        ),
+      )
+      .orderBy(asc(stageEvent.id))
+    for (const { detail } of events) {
+      const event = detail as (ReviewVerdict & { step?: string }) | null
+      if (
+        event?.step !== 'security' ||
+        !event.verdict ||
+        typeof event.summary !== 'string' ||
+        !Array.isArray(event.findings)
+      )
+        continue
+      this.securityHistory.record(event)
+      this.securityEarlier = event.findings
     }
     const counts: number[] = []
     for (let round = 1; round < resuming.attempt; round++) {
@@ -3383,6 +3428,16 @@ export class Run {
         sha = done.reworked
         continue
       }
+      const disagreement = this.securityHistory.disagreement(outcome)
+      if (disagreement)
+        return this.handOver(
+          sha,
+          attempt,
+          checked.here,
+          outcome,
+          counts,
+          reviewDisagreement(disagreement),
+        )
       counts.push(blockingCount(outcome.findings))
       reviewed = { sha, attempt, here: checked.here, outcome, counts: [...counts] }
       const mayRework =

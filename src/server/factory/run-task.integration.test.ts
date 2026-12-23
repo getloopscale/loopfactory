@@ -9069,6 +9069,87 @@ describe('the security review of approved work', () => {
     expect(result.status).toBe('handoff')
   })
 
+  const limits = { severity: 'major', issue: 'Enforce request size limits' }
+  const remove = { severity: 'major', issue: 'Remove unplanned request limits' }
+  const why = 'The API must accept requests that the limit would reject'
+
+  it('stops when code review asks to remove security safeguards and records both requests', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('changes', [{ ...remove, conflictsWith: 'security-1-1', why }]),
+    )
+    const security = securitySaying(verdictJson('changes', [limits]))
+    const result = await runTask(
+      deps(touchingSurface(), { harness: builder, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(reviewer.prompts[1]).toContain(limits.issue)
+    expect(reviewer.prompts[1]).toContain('security-1-1')
+    expect(builder.resumed).toHaveLength(1)
+    expect(result.status).toBe('handoff')
+    expect(seen.drafts).toEqual([true])
+    const [event] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+    expect(event.detail).toMatchObject({ cause: 'review_disagreement' })
+    for (const text of [limits.issue, remove.issue, why, 'security reviewer', 'code reviewer']) {
+      expect(event.detail).toMatchObject({ reason: expect.stringContaining(text) })
+      expect(seen.bodies[0]).toContain(text)
+    }
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('stops when security requests a restriction code review rejected before approval', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const reviewer = reviewerSaying(verdictJson('changes', [remove]), verdictJson('approve'))
+    const security = securitySaying(
+      verdictJson('changes', [{ ...limits, conflictsWith: 'code-1-1', why }]),
+    )
+    const result = await runTask(
+      deps(touchingSurface(), { harness: builder, reviewer, security: () => security }),
+      id,
+    )
+
+    expect(security.prompts[0]).toContain(remove.issue)
+    expect(security.prompts[0]).toContain('code-2 approve')
+    expect(builder.resumed).toHaveLength(1)
+    expect(result).toMatchObject({ status: 'handoff', reason: expect.stringContaining(why) })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('shows earlier security requests to the code reviewer after rework and resume', async () => {
+    const id = await seedTask()
+    const sandbox = touchingSurface()
+    const builder = resumableBuilder()
+    const resume = builder.resume!
+    builder.resume = async (...args) => {
+      const result = await resume(...args)
+      return builder.resumed.length === 1
+        ? { ...result, summary: 'QUESTION: Which limit?' }
+        : result
+    }
+    const reviewer = reviewerSaying(
+      verdictJson('approve'),
+      verdictJson('changes', [{ ...remove, conflictsWith: 'security-1-1', why }]),
+    )
+    const security = securitySaying(verdictJson('changes', [limits]))
+    const run = deps(sandbox, { harness: builder, reviewer, security: () => security })
+    expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+    replies(owner({ body: 'One megabyte.' }))
+    await poll(sandbox)
+    expect(await resumeTask(run, id)).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining(why),
+    })
+    expect(reviewer.prompts[1]).toContain(limits.issue)
+    expect(builder.resumed).toHaveLength(2)
+  })
+
   it('asks no security agent when the change touches no security surface, records why, and merges', async () => {
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve'))

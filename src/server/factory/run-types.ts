@@ -21,6 +21,7 @@ import type { IsolatedSandboxProvider } from './sandbox'
  */
 export type HandoffCause =
   | 'review_plateau'
+  | 'review_disagreement'
   | 'review_unusable'
   | 'checks_unchanged'
   | 'checks_broke_after_review'
