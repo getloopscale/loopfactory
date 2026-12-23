@@ -9,6 +9,7 @@ import {
   type DoctorItemId,
   type ProviderProofs,
   type PublishMode,
+  type SandboxProviderName,
   SANDBOX_PROVIDERS,
 } from '../../shared/panel'
 import {
@@ -161,6 +162,7 @@ export type DoctorFacts = {
   publish: Read<PublishFacts>
   recipe: Read<RecipeFacts>
   sandbox: Read<SandboxFacts>
+  provider?: SandboxProviderName
   /** What the last completed proof of the checks found on each sandbox provider. */
   providerProofs: Read<ProviderProofs>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
@@ -594,11 +596,13 @@ export function sandboxItem(sandbox: Read<SandboxFacts>): DoctorItem {
 const PROVIDER_LABEL = { vercel: 'Vercel', docker: 'Docker', e2b: 'E2B' } as const
 
 /**
- * Whether the checks passed on one provider and not on another. A provider with no completed proof is not
- * known to pass, and is `unknown`; one a check failed on is a warning, naming the check. Where no provider
- * has passed there is nothing to compare, and nothing is called fine.
+ * A proof on the configured provider is enough. Keep warnings for observed differences between
+ * providers. Without a known selection, require evidence on every provider.
  */
-export function providerChecksItem(proofs: Read<ProviderProofs>): DoctorItem {
+export function providerChecksItem(
+  proofs: Read<ProviderProofs>,
+  provider?: SandboxProviderName,
+): DoctorItem {
   if (!proofs.read) return unknownItem('provider_checks', proofs)
   // An entry with no check in it proved nothing: it is a provider not tried.
   const proven = (name: (typeof SANDBOX_PROVIDERS)[number]) => {
@@ -624,7 +628,7 @@ export function providerChecksItem(proofs: Read<ProviderProofs>): DoctorItem {
       { link },
     )
   }
-  const untried = SANDBOX_PROVIDERS.filter((name) => !proven(name))
+  const untried = (provider ? [provider] : SANDBOX_PROVIDERS).filter((name) => !proven(name))
   if (passedOn.length === 0 || untried.length > 0) {
     return problem(
       'provider_checks',
@@ -734,7 +738,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     publishItem(repo, facts.publish),
     recipeItem(facts.recipe),
     sandboxItem(facts.sandbox),
-    providerChecksItem(facts.providerProofs),
+    providerChecksItem(facts.providerProofs, facts.provider),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),

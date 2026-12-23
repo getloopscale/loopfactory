@@ -884,17 +884,24 @@ describe('providerChecksItem', () => {
     expect(item.cause).toContain('E2B')
   })
 
-  it('is unknown, not fine, for a provider the checks never ran on', () => {
-    const item = providerChecksItem(readOf({ e2b: proof(['test']) }))
+  it('accepts install and test on the configured provider alone', () => {
+    const item = providerChecksItem(readOf({ e2b: proof(['install', 'test']) }), 'e2b')
+    expect(item.status).toBe('ok')
+    expect(item.cause).toBe('The checks passed on E2B.')
+  })
+
+  it('requires evidence on the configured provider even when another passed', () => {
+    const item = providerChecksItem(readOf({ e2b: proof(['test']) }), 'docker')
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('Docker')
   })
 
   it('is unknown when no provider has a proof, or none passed, and unknown when unread', () => {
-    expect(providerChecksItem(readOf({})).status).toBe('unknown')
-    expect(providerChecksItem(readOf({ e2b: proof([], ['test']) })).status).toBe('unknown')
+    expect(providerChecksItem(readOf({ e2b: proof([]) }), 'e2b').status).toBe('unknown')
+    expect(providerChecksItem(readOf({}), 'e2b').status).toBe('unknown')
+    expect(providerChecksItem(readOf({ e2b: proof([], ['test']) }), 'e2b').status).toBe('unknown')
     expect(
-      providerChecksItem({ read: false, tried: 'reading the proofs', error: 'boom' }).status,
+      providerChecksItem({ read: false, tried: 'reading the proofs', error: 'boom' }, 'e2b').status,
     ).toBe('unknown')
   })
 })

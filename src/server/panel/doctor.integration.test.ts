@@ -19,6 +19,7 @@ const repo = () => fake.repo(NAME)
 
 const deps = (): DoctorDeps => ({
   db: getDb(),
+  provider: 'docker',
   github: fake.appClient(),
   api: fake,
   issues: fake,
@@ -109,6 +110,20 @@ describe('the doctor of a repository', () => {
     const row = await saved()
     expect(row.doctor).toEqual(report)
     expect(row.publishMode).toBe('none')
+  })
+
+  it('clears the health finding after a proof on the configured provider alone', async () => {
+    expect((await check('provider_checks')).status).toBe('unknown')
+    await getDb()
+      .update(repository)
+      .set({
+        checksProofByProvider: {
+          docker: { at: NOW.toISOString(), sha: 'abc', passed: ['install', 'test'], failed: [] },
+        },
+      })
+      .where(eq(repository.fullName, NAME))
+    expect((await check('provider_checks')).status).toBe('ok')
+    expect((await saved()).doctor?.items.every((item) => item.status === 'ok')).toBe(true)
   })
 
   it('reads GitHub with a token for that repository alone', async () => {

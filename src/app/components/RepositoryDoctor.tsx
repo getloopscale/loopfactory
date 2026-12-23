@@ -261,7 +261,15 @@ function ProofResults({ results }: { results: ProvenCheck[] }) {
  * Which saved checks of one kind no proof ran, and the button that proves them in a sandbox. A repository
  * with no integration checks shows nothing for them until a proof of them is asked for.
  */
-export function ProveChecks({ repo, kind = 'checks' }: { repo: RepositoryView; kind?: ProofKind }) {
+export function ProveChecks({
+  repo,
+  kind = 'checks',
+  onFinished,
+}: {
+  repo: RepositoryView
+  kind?: ProofKind
+  onFinished?: () => void
+}) {
   const { t } = useCopy()
   const side = proofSide(repo, kind, t)
   const base = `/api/panel/repositories/${repo.fullName}/checks/prove`
@@ -292,6 +300,8 @@ export function ProveChecks({ repo, kind = 'checks' }: { repo: RepositoryView; k
       else setProof(answer.proof)
       if (!('proof' in answer) || !answer.proof || answer.proof.status === 'proving') {
         timer = setTimeout(tick, 3_000)
+      } else {
+        onFinished?.()
       }
     }
     void tick()
@@ -299,7 +309,7 @@ export function ProveChecks({ repo, kind = 'checks' }: { repo: RepositoryView; k
       stop = true
       clearTimeout(timer)
     }
-  }, [round, read])
+  }, [round, read, onFinished])
 
   async function prove() {
     if (inFlight.current) return

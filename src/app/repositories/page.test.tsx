@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { RepositoriesView } from '../../shared/panel'
+import type { DoctorItem, RepositoriesView } from '../../shared/panel'
 import { CopyProvider, LANGUAGE_KEY, type Language } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { ptBR } from '../lib/copy/pt-BR'
@@ -42,14 +42,14 @@ const on = {
   unprovenIntegrationChecks: [],
 } as unknown as RepositoriesView['repositories'][number]
 
-function show(language: Language, body: RepositoriesView) {
+function show(language: Language, body: RepositoriesView, items: DoctorItem[] = []) {
   window.localStorage.setItem(LANGUAGE_KEY, language)
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
       // The doctor of an enabled repository asks for its own report.
       const answer = String(url).endsWith('/doctor')
-        ? { at: '2026-11-04T10:00:00Z', items: [] }
+        ? { at: '2026-11-04T10:00:00Z', items }
         : String(url).includes('/checks/prove')
           ? { proof: null }
           : String(url).includes('/review-patterns')
@@ -156,6 +156,39 @@ describe('the repositories page in two languages', () => {
     await waitFor(() => expect(current()).toContain('paulo/two'))
     expect(screen.getAllByText(/· paulo\/two/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/· paulo\/one/)).toBeNull()
+  })
+
+  it('refreshes the saved checks and health when the proof finishes', async () => {
+    const checks = [{ name: 'test', command: 'npm test' }]
+    show('en', view([{ ...on, checks, unprovenChecks: ['test'] }]), [
+      {
+        id: 'provider_checks',
+        status: 'unknown',
+        cause: 'No proof yet',
+        repair: '',
+        canRepair: false,
+      },
+    ])
+    expect(await screen.findByText('No proof yet')).toBeTruthy()
+    const prove = await screen.findByRole('button', { name: en.doctor.prove })
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/checks/prove')) {
+        return Response.json(
+          init?.method === 'POST'
+            ? { status: 'proving', results: [] }
+            : { proof: { status: 'done', results: [] } },
+        )
+      }
+      if (url.endsWith('/doctor')) {
+        return Response.json({ at: new Date().toISOString(), items: [] })
+      }
+      return Response.json(view([{ ...on, checks }]))
+    })
+    fireEvent.click(prove)
+    expect(await screen.findByText(en.doctor.allProven)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.doctor.prove })).toBeNull()
+    expect(await screen.findByText(/This repository is ready/)).toBeTruthy()
+    expect(screen.queryByText('No proof yet')).toBeNull()
   })
 
   it('links an enabled repository to its own page', async () => {

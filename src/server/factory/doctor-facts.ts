@@ -16,7 +16,7 @@ import { FACTORY_LABEL } from '../ingest/decide'
 
 import { integrationBranch, PRE_RELEASE_BRANCH } from './branches'
 import { usesChangesets, withChangesetCheck } from './changesets'
-import type { ProviderProofs } from '../../shared/panel'
+import type { ProviderProofs, SandboxProviderName } from '../../shared/panel'
 import type { DoctorTried, RecipeWhy } from '../../shared/doctor-say'
 import {
   AGENT_GUIDES,
@@ -61,6 +61,7 @@ import { loadRepoConfig, type RepoConfig } from './repo-config'
  */
 export type DoctorSources = {
   db: Database
+  provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
   sandboxes?: Pick<
     IsolatedSandboxProvider,
@@ -280,6 +281,7 @@ type RepositoryFacts = Omit<
   | 'access'
   | 'events'
   | 'sandbox'
+  | 'provider'
   | 'providerProofs'
   | keyof Awaited<ReturnType<typeof readCodebase>>
 >
@@ -410,7 +412,15 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
       async () => (await github.installationToken(name)).token,
     ),
   ])
-  const local = { repo: name, integration, access, events, sandbox, providerProofs }
+  const local = {
+    repo: name,
+    integration,
+    access,
+    events,
+    sandbox,
+    providerProofs,
+    provider: sources.provider,
+  }
   if (!token.read) {
     return {
       ...local,
