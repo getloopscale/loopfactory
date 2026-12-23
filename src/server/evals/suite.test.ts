@@ -741,6 +741,12 @@ it('uses the same working files for the cases and their receipt, including addit
     expect(deleted.factorySkills).toEqual([])
     expect(deleted.digest).not.toEqual(second.digest)
     symlinkSync(join(root, paths[1]), join(root, paths[0]))
+    const linked = await read()
+    expect(linked.factorySkills).toMatchObject([{ blocked: true, invalid: true, files: {} }])
+    expect(linked.digest).not.toEqual(deleted.digest)
+    // The same link in a registered source must still reject the whole candidate.
+    paths.push('procedures/y/link')
+    symlinkSync(join(root, paths[1]), join(root, paths[2]))
     expect(read).toThrow(/skill/i)
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -760,6 +766,31 @@ it('keeps the checkout and each registered candidate within independent size lim
     expect(Object.keys(candidateFiles(root, paths, ['procedures']))).toEqual(paths)
     writeFileSync(join(root, paths[1]), 'a'.repeat(1100000))
     expect(() => candidateFiles(root, paths, ['procedures'])).toThrow(/oversized/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['my guide.md', 'link', 'SKILL.md'])('isolates an unsupported checkout candidate %s without following links', async (file) => {
+  const { mkdirSync, rmSync, symlinkSync } = await import('node:fs')
+  const { candidateFiles, evaluationSkills } = await import('./suite')
+  const root = mkdtempSync(join(tmpdir(), 'candidate-invalid-'))
+  const good = '.agents/skills/good/SKILL.md'
+  const broken = '.agents/skills/broken/SKILL.md'
+  const bad = '.agents/skills/broken/' + file
+  const paths = [good, broken, bad]
+  try {
+    for (const path of [good, broken]) {
+      mkdirSync(join(root, path, '..'), { recursive: true })
+      if (path !== bad) writeFileSync(join(root, path), '---\nname: demo\ndescription: Demo\n---\nWork')
+    }
+    if (file === 'my guide.md') writeFileSync(join(root, bad), 'unsupported')
+    else symlinkSync(join(root, good), join(root, bad))
+    const files = candidateFiles(root, paths, [])
+    const { factorySkills } = await evaluationSkills({ sources: [], choices: [] }, files)
+    expect(factorySkills.find((s) => s.name === 'broken')).toMatchObject({ blocked: true, invalid: true, files: {} })
+    expect(factorySkills.find((s) => s.name === 'demo')?.files['SKILL.md']).toContain('Work')
+    expect(() => candidateFiles(root, paths, ['.agents/skills/broken'])).toThrow(/skill/i)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

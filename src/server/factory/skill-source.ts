@@ -20,6 +20,11 @@ export const safePath = (path: string) =>
     .every(
       (part) => /^[a-zA-Z0-9._-]+$/.test(part) && part !== '.' && part !== '..' && part !== '.git',
     )
+export const regularSkillBlob = (type: string, mode: string, path: string) =>
+  type === 'blob' && (mode === '100644' || mode === '100755') && safePath(path)
+
+// Keep the path so the nearest manifest owns the failure. NUL is never valid skill text.
+export const INVALID_CHECKOUT_FILE = '\0'
 export const MAX_FILES = 256
 export const MAX_BYTES = 1024 * 1024
 
@@ -215,18 +220,21 @@ export async function checkoutBundles(
 async function readSkillTree(listing: string, readBlob: (id: string) => Promise<Buffer>) {
   const files: Record<string, string> = {}
   let bytes = 0
-  for (const line of listing.split('\0').filter(Boolean)) {
-    const match = /^100(?:644|755) blob ([a-f0-9]{40}) +([0-9]+)\t(.+)$/.exec(line)
-    if (
-      !match ||
-      !safePath(match[3]) ||
-      (bytes += Number(match[2])) > MAX_BYTES ||
-      Object.keys(files).length >= MAX_FILES
-    )
+  if (!listing.endsWith('\0')) throw new Error('Incomplete checkout skill tree')
+  for (const line of listing.slice(0, -1).split('\0')) {
+    const match = /^(\d{6}) (blob|commit) ([a-f0-9]{40}) +(\d+|-)\t(.+)$/s.exec(line)
+    if (!match || Object.keys(files).length >= MAX_FILES)
       throw new Error('Invalid checkout skill tree')
-    const content = await readBlob(match[1])
-    if (content.length !== Number(match[2])) throw new Error('Incomplete skill file')
-    files[match[3]] = content.toString()
+    const [, mode, type, id, size, path] = match
+    if (!regularSkillBlob(type, mode, path)) {
+      files[path] = INVALID_CHECKOUT_FILE
+      continue
+    }
+    if (size === '-' || (bytes += Number(size)) > MAX_BYTES)
+      throw new Error('Invalid checkout skill tree')
+    const content = await readBlob(id)
+    if (content.length !== Number(size)) throw new Error('Incomplete skill file')
+    files[path] = content.toString()
   }
   return files
 }

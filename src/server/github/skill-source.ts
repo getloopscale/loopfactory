@@ -1,6 +1,11 @@
 import { gated } from './rate-limit'
 import type { FetchLike, GithubApp } from './app'
-import { MAX_BYTES, MAX_FILES, safePath } from '../factory/skill-source'
+import {
+  INVALID_CHECKOUT_FILE,
+  MAX_BYTES,
+  MAX_FILES,
+  regularSkillBlob,
+} from '../factory/skill-source'
 
 /** A ref is read once. Every subsequent tree and file read is by immutable object id. */
 export function skillReader(app: Pick<GithubApp, 'installationToken'>, request: FetchLike = fetch) {
@@ -21,7 +26,12 @@ export function skillReader(app: Pick<GithubApp, 'installationToken'>, request: 
       if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Invalid source commit')
       return sha
     },
-    async files(repo: string, sha: string, roots: string[]): Promise<Record<string, string>> {
+    async files(
+      repo: string,
+      sha: string,
+      roots: string[],
+      origin: 'registered' | 'checkout' = 'registered',
+    ): Promise<Record<string, string>> {
       const { tree, truncated } = await get(repo, '/git/trees/' + sha + '?recursive=1')
       if (truncated) throw new Error('Incomplete GitHub tree')
       const files: Record<string, string> = {}
@@ -32,14 +42,16 @@ export function skillReader(app: Pick<GithubApp, 'installationToken'>, request: 
           !roots.some((root) => !root || item.path.startsWith(root + '/'))
         )
           continue
-        if (
-          !safePath(item.path) ||
-          !['100644', '100755'].includes(item.mode) ||
-          !Number.isSafeInteger(item.size) ||
-          !/^[a-f0-9]{40}$/.test(item.sha)
-        )
+        if (Object.keys(files).length >= MAX_FILES)
+          throw new Error('Skill source exceeds the file or byte limit')
+        if (!regularSkillBlob(item.type, item.mode, item.path)) {
+          if (origin === 'registered') throw new Error('Invalid file in skill source')
+          files[item.path] = INVALID_CHECKOUT_FILE
+          continue
+        }
+        if (!Number.isSafeInteger(item.size) || item.size < 0 || !/^[a-f0-9]{40}$/.test(item.sha))
           throw new Error('Invalid file in skill source')
-        if ((bytes += item.size) > MAX_BYTES || Object.keys(files).length >= MAX_FILES)
+        if ((bytes += item.size) > MAX_BYTES)
           throw new Error('Skill source exceeds the file or byte limit')
         const blob = await get(repo, '/git/blobs/' + item.sha)
         const body = Buffer.from(blob.content, 'base64')

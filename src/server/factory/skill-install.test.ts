@@ -2,16 +2,24 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { execFile, execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import {
+  mkdtempSync,
+  mkdirSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { CLAUDE_CODE_VERSION } from './harness-claude'
 import { CODEX_VERSION } from './harness-codex'
-import { discoverBundles } from './skill-source'
+import { discoverBundles, INVALID_CHECKOUT_FILE } from './skill-source'
 import { FakeBackend } from './fake-sandbox'
 import { installSkills } from './skill-install'
-import { factorySkills } from './skill-catalog'
+import { factorySkills, selectedSkills } from './skill-catalog'
 
 it('replaces earlier skills without modifying native checkout files, sessions or login', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skill-install-'))
@@ -20,6 +28,8 @@ it('replaces earlier skills without modifying native checkout files, sessions or
     const local = join(cwd, '.agents/skills/x')
     mkdirSync(local, { recursive: true })
     writeFileSync(join(local, 'SKILL.md'), 'original')
+    symlinkSync('.', join(local, 'loop'))
+    symlinkSync('missing', join(local, 'dangling'))
     mkdirSync(join(dir, '.codex/sessions'), { recursive: true })
     writeFileSync(join(dir, '.codex/auth.json'), 'login')
     const mapped = (value: string) => value.replaceAll('/tmp/factory-', dir + '/factory-')
@@ -165,17 +175,60 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
           writeFileSync(join(folder, 'SKILL.md'), manifest(name))
         }
       }
+      const broken = join(cwd, claude ? '.claude' : '.agents', 'skills/broken')
+      mkdirSync(broken)
+      writeFileSync(join(broken, 'SKILL.md'), manifest('broken'))
+      symlinkSync('.', join(broken, 'loop'))
+      mkdirSync(join(dir, 'linked'))
+      writeFileSync(join(dir, 'linked/SKILL.md'), manifest('linkedprobe'))
+      symlinkSync(join(dir, 'linked'), join(cwd, '.agents/skills/linkedprobe'))
       const [allowed] = await discoverBundles(
         { 'SKILL.md': manifest('allowedprobe') },
         'a/b',
         'sha',
         'registered',
       )
+      const checkout = await discoverBundles(
+        {
+          'disablednative/SKILL.md': manifest('disablednative'),
+          'broken/SKILL.md': manifest('broken'),
+          'broken/loop': INVALID_CHECKOUT_FILE,
+        },
+        'o/app/.agents/skills',
+        'sha',
+        'checkout',
+      )
       const reviewDir = join(dir, 'review')
       mkdirSync(reviewDir)
       const pass = async (role: 'builder' | 'reviewer', resume?: string, control = false) => {
-        const skills = factorySkills().filter((s) => s.name === role)
-        if (!resume && role === 'builder') skills.push(allowed)
+        const skills = selectedSkills(
+          {
+            sources: [
+              {
+                repository: 'a/b',
+                path: '',
+                ref: 'main',
+                commit: 'sha',
+                allowHooks: false,
+                bundles: [allowed],
+              },
+            ],
+            choices: [
+              {
+                id: checkout.find((s) => s.name === 'disablednative')!.id,
+                repository: 'O/App',
+                role: 'builder',
+                enabled: false,
+              },
+              { id: allowed.id, repository: null, role: 'builder', enabled: true },
+              ...(resume ? [{ id: allowed.id, repository: 'O/App', role, enabled: false }] : []),
+            ],
+          },
+          checkout,
+          'o/app',
+          role,
+          role === 'builder',
+        )
         const external = claude && role === 'reviewer'
         const workDir = external ? reviewDir : cwd
         const flags = control
@@ -213,6 +266,8 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
               .match(/<skills_instructions>.*?<\/skills_instructions>/g)
               ?.at(-1)
         if (control) {
+          expect(discovered).toContain('broken')
+          if (!claude) expect(discovered).toContain('linkedprobe')
           expect(discovered).toContain('disablednative')
           expect(discovered).toContain('staleresidual')
           return ''
@@ -220,7 +275,7 @@ it.runIf(process.env.FACTORY_SKILL_CLI_TESTS === '1').each(['claude-code', 'code
         expect(discovered).toContain(
           claude ? 'factory-' + role + ':' + role : '/' + role + '/SKILL.md',
         )
-        expect(discovered).not.toMatch(/disablednative|staleresidual/)
+        expect(discovered).not.toMatch(/disablednative|staleresidual|broken|linkedprobe/)
         expect(discovered?.includes('allowedprobe')).toBe(!resume && role === 'builder')
         if (resume)
           expect(

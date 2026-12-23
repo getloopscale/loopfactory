@@ -218,3 +218,49 @@ it('keeps misnamed checkout manifests out of parent skills without losing valid 
   expect(checkout.find((s) => s.name === 'child')).toMatchObject({ blocked: true, files: {} })
   expect(checkout.find((s) => s.name === 'x')?.files).not.toHaveProperty('child/skill.md')
 })
+
+it.each([
+  ['100644 blob', 'my guide.md', '1'],
+  ['100644 blob', 'my\nguide.md', '1'],
+  ['120000 blob', 'link', '1'],
+  ['120000 blob', 'SKILL.md', '1'],
+  ['160000 commit', 'module', '-'],
+])(
+  'isolates an unsupported checkout entry (%s %s) before reading blobs',
+  async (mode, file, size) => {
+    const sha = 'a'.repeat(40)
+    const bad = 'b'.repeat(40)
+    const entry = '100644 blob ' + sha + '  ' + manifest.length + '\t.agents/skills/'
+    const listing =
+      [
+        entry + 'good/SKILL.md',
+        ...(file === 'SKILL.md' ? [] : [entry + 'broken/SKILL.md']),
+        mode + ' ' + bad + '  ' + size + '\t.agents/skills/broken/' + file,
+      ].join('\0') + '\0'
+    const backend = new FakeBackend((cmd) => ({
+      stdout: cmd.includes('ls-tree')
+        ? listing
+        : cmd.includes('rev-parse')
+          ? sha
+          : Buffer.from(manifest).toString('base64'),
+    }))
+    const checkout = await checkoutSkills(backend, '/repo', 'o/r')
+    expect(backend.commands.some((c) => c.includes(bad))).toBe(false)
+    expect(checkout.find((s) => s.name === 'broken')).toMatchObject({
+      blocked: true,
+      invalid: true,
+      files: {},
+    })
+    expect(checkout.find((s) => s.name === 'x')?.files).toEqual({ 'SKILL.md': manifest })
+  },
+)
+
+it('rejects an incomplete checkout listing instead of treating a partial path as a blocked file', async () => {
+  const sha = 'a'.repeat(40)
+  const backend = new FakeBackend((cmd) => ({
+    stdout: cmd.includes('ls-tree')
+      ? '100644 blob ' + sha + '  1\t.agents/skills/broken/my gui'
+      : sha,
+  }))
+  await expect(checkoutSkills(backend, '/repo', 'o/r')).rejects.toThrow(/tree/)
+})

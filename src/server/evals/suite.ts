@@ -4,7 +4,15 @@ import { dirname, join } from 'node:path'
 
 import { SECURITY_EFFORT_CEILING } from '../../shared/panel'
 import type { Catalog } from '../factory/skill-catalog'
-import { CHECKOUT_ROOTS, checkoutBundles, registeredBundles, safePath, MAX_BYTES, MAX_FILES } from '../factory/skill-source'
+import {
+  CHECKOUT_ROOTS,
+  INVALID_CHECKOUT_FILE,
+  MAX_BYTES,
+  MAX_FILES,
+  checkoutBundles,
+  registeredBundles,
+  safePath,
+} from '../factory/skill-source'
 import { FACTORY_REPOSITORY, isFactoryRepository, agentConfigurationChanged } from './cases'
 import { completePass, RECEIPT_VERSION, type Pass } from './check-receipt'
 import {
@@ -24,22 +32,31 @@ export function candidateFiles(root: string, paths: string[], registered: string
     count: 0,
   }))
   for (const path of [...new Set(paths)].sort()) {
-    if (!safePath(path)) throw new Error('Invalid skill path')
+    const owners = limits.filter((limit) =>
+      limit.roots.some((folder) => !folder || path.startsWith(folder + '/')),
+    )
+    // An overlapping registration still requires every file to be safe.
+    const checkoutOnly = owners.length === 1 && owners[0] === limits[0]
+    const parts = path.split('/')
+    if (parts.some((part) => !part || part === '.' || part === '..' || part === '.git'))
+      throw new Error('Invalid skill path')
     const target = join(root, path)
     let location = root
-    for (const part of path.split('/')) {
+    for (const part of parts) {
       location = join(location, part)
       const stat = lstatSync(location, { throwIfNoEntry: false })
       if (!stat) break
-      if (stat.isSymbolicLink()) throw new Error('Invalid skill symlink')
-      if (location !== target) continue
-      if (!stat.isFile()) throw new Error('Invalid skill file')
-      for (const limit of limits) {
-        if (!limit.roots.some((folder) => !folder || path.startsWith(folder + '/'))) continue
-        limit.bytes += stat.size
-        limit.count++
-        if (limit.bytes > MAX_BYTES || limit.count > MAX_FILES)
-          throw new Error('Invalid or oversized skill source')
+      if (location !== target && stat.isDirectory()) continue
+      for (const limit of owners) {
+        if (++limit.count > MAX_FILES) throw new Error('Invalid or oversized skill source')
+      }
+      if (location !== target || !stat.isFile() || !safePath(path)) {
+        if (!checkoutOnly) throw new Error('Invalid skill file')
+        files[path] = INVALID_CHECKOUT_FILE
+        break
+      }
+      for (const limit of owners) {
+        if ((limit.bytes += stat.size) > MAX_BYTES) throw new Error('Invalid or oversized skill source')
       }
       files[path] = readFileSync(location, 'utf8')
     }

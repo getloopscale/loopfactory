@@ -82,7 +82,7 @@ export async function skillsView(
     try {
       const sha = await reader.resolve(repo.fullName, integrationBranch(repo))
       checkout = await checkoutBundles(
-        await reader.files(repo.fullName, sha, CHECKOUT_ROOTS),
+        await reader.files(repo.fullName, sha, CHECKOUT_ROOTS, 'checkout'),
         repo.fullName,
         sha,
       )

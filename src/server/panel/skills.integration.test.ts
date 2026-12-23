@@ -280,3 +280,77 @@ it('uses the most recent spelling of duplicate legacy pins and choices', async (
   expect(catalog.sources).toMatchObject([{ commit: '1' }])
   expect(catalog.choices).toMatchObject([{ enabled: false }])
 })
+
+it.each([
+  ['100644', 'my guide.md'],
+  ['120000', 'link'],
+  ['160000', 'module'],
+])(
+  'keeps checkout siblings in the panel for %s %s but refuses registration',
+  async (mode, file) => {
+    const { skillReader } = await import('../github/skill-source')
+    const db = getDb()
+    await clean()
+    const fullName = 'o/checkout'
+    const sha = 'a'.repeat(40)
+    const bad = 'b'.repeat(40)
+    const text = '---\nname: demo\ndescription: Demo\n---\nWork'
+    const root = '.agents/skills/'
+    const tree = [
+      ...['good', 'broken'].map((name) => ({
+        path: root + name + '/SKILL.md',
+        type: 'blob',
+        mode: '100644',
+        size: text.length,
+        sha,
+      })),
+      {
+        path: root + 'broken/' + file,
+        type: mode === '160000' ? 'commit' : 'blob',
+        mode,
+        size: mode === '160000' ? undefined : 1,
+        sha: bad,
+      },
+    ]
+    const urls: string[] = []
+    const reader = skillReader(
+      { installationToken: async () => ({ token: 'fake', expiresAt: new Date() }) },
+      async (url) => {
+        urls.push(url)
+        return Response.json(
+          url.includes('/commits/')
+            ? { sha }
+            : url.includes('/trees/')
+              ? { tree }
+              : { encoding: 'base64', content: Buffer.from(text).toString('base64') },
+        )
+      },
+    )
+    await db.insert(repository).values({ fullName, enabled: true })
+    try {
+      const view = await skillsView(db, reader, fullName)
+      expect(view.checkoutUnavailable).toBe(false)
+      expect(view.skills.find((s) => s.name === 'broken')).toMatchObject({
+        blocked: true,
+        invalid: true,
+        enabled: [],
+      })
+      expect(view.skills.find((s) => s.name === 'demo')).toMatchObject({
+        origin: 'checkout',
+        commit: sha,
+        enabled: expect.arrayContaining(['builder']),
+      })
+      await expect(
+        saveSource(db, reader, {
+          repository: fullName,
+          path: '.agents/skills',
+          ref: 'main',
+          allowHooks: true,
+        }),
+      ).rejects.toThrow(/invalid/i)
+      expect(urls.some((url) => url.includes(bad))).toBe(false)
+    } finally {
+      await db.delete(repository).where(eq(repository.fullName, fullName))
+    }
+  },
+)

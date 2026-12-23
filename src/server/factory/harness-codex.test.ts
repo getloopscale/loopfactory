@@ -675,9 +675,10 @@ it.each([true, false])(
   'installs only the selected builder skills on run and resume (enabled %s)',
   async (enabled) => {
     const sandbox = new FakeSandbox((cmd) => ({
-      stdout: cmd.includes('find -L')
-        ? '/repo/.agents/skills/x/SKILL.md\0'
-        : line({ type: 'turn.completed' }),
+      stdout:
+        cmd.includes('.agents/skills') && cmd.includes('node -e')
+          ? '/repo/.agents/skills/x/SKILL.md\0'
+          : line({ type: 'turn.completed' }),
     }))
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
     const harness = codexHarness({ kind: 'api-key', secret: 'k' })
