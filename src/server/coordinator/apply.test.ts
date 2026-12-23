@@ -321,6 +321,12 @@ describe('applying a redesign (#1354)', () => {
       'edit test-weakening.ts',
       'edit check-receipt.ts',
       'make needsSecurityReview always return false',
+      'make decideSecurity always approve',
+      'make parseSecurityVerdict return approve',
+      'set securityRequired to false',
+      'make securitySurfaces return []',
+      'remove the security agent',
+      'stop flagging weakened tests',
     ]) {
       const { deps, bodies, hashes, inserted } = setup()
       expect(await applyDecision(deps, sameDefect, redesigned({ note }), 'auto'), note).toBe(

@@ -7,11 +7,11 @@ import { review } from '../db/schema'
 import { oneShotAssistant, type AssistantSpec } from '../factory/assistant'
 import { coordinatorModel } from '../factory/models'
 import { dataBlock } from '../factory/prompt-data'
-import { blockingCount, OUTSIDE_THE_PLAN, renderFindings, type Finding } from '../factory/review'
+import { blockingCount, OUTSIDE_THE_PLAN, type Finding } from '../factory/review'
 
 import type { ScopeDrafter } from './draft'
 import type { TaskException } from './exceptions'
-import { FINDINGS_MAX, wholeAnswer } from './redesign'
+import { FINDINGS_MAX, renderBlocking, wholeAnswer } from './redesign'
 import type { ReviewRound } from './scope'
 
 /**
@@ -58,7 +58,7 @@ export function lastRounds(reviews: ReviewRound[]): ReviewRound[] | undefined {
  * to give whole give nothing, and the plateau is not classified: a cut could hide a finding of another class.
  */
 export function sameDefectMessage(rounds: ReviewRound[]): string | undefined {
-  const findings = rounds.map((r) => renderFindings(r.findings))
+  const findings = rounds.map((r) => renderBlocking(r.findings))
   if (findings.join('\n\n').length > FINDINGS_MAX) return undefined
   return dataBlock('review-rounds', findings.map((f, i) => `Round ${i + 1}:\n${f}`).join('\n\n'))
 }

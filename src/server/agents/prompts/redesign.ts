@@ -28,7 +28,7 @@ How to draft:
 - State the rule that replaces it, so that the defect class cannot occur, for example a strict contract parsed whole instead of a heuristic, or a stateless pass over a bounded window instead of a checkpoint.
 - Say which acceptance lines of the issue change, written as they should read now: at least one, since a design change that changes no acceptance line keeps the old design. The issue's own acceptance may assume the design that cannot be made correct; change those lines.
 - Say which tests replace the ones the removed code had.
-- Keep the change inside the issue's purpose. Never change the repository's quality gates, its test guard, its evaluation suite, its security review or its quality configuration, never ask for a change under .github/, for publishing a package or for editing an issue or a pull request: such a draft is refused.
+- Keep the change inside the issue's purpose. Never change the repository's quality gates, its test guard, its evaluation suite, its security review or its quality configuration, never ask for a change under .github/, for publishing a package or for editing an issue or a pull request: such a draft is refused. A draft that mentions security, an advisory, an audit, a vulnerability, weakened tests, the test guard or the evaluation suite at all is refused too, and the issue goes to a person.
 - You have no tools.
 
 The note goes to the coding agent, which works again on the same branch. Say plainly what to remove and what to build now.

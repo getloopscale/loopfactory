@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { CHECK_IMPLEMENTATION } from '../evals/check-receipt'
 import { QUALITY_GATES } from '../evals/cases'
 import { dataBlock } from '../factory/prompt-data'
-import { renderFindings } from '../factory/review'
+import type { Finding } from '../factory/review'
 
 import { infeasibleNamed, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
 
@@ -65,6 +65,16 @@ export function parseRedesignDraft(answer: string): ParsedRedesign {
   return { ok: false, error: `the answer is not a redesign draft: ${issues.join('; ')}` }
 }
 
+/** Findings as the judge and the drafter read them, each with the reviewer's class when it named one. */
+export function renderBlocking(findings: Finding[]): string {
+  return findings
+    .map(
+      (f) =>
+        `- **${f.severity}**${f.class ? ` [class: ${f.class}]` : ''}${f.file ? ` \`${f.file}\`` : ''}: ${f.issue}`,
+    )
+    .join('\n')
+}
+
 const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** A name as a whole word of the text: not inside a longer name, file name or path segment. */
@@ -85,14 +95,19 @@ const namesOf = (path: string): RegExp[] => {
 }
 
 /**
- * The security review, its scan, its role and its judge, by any of their identifiers (`needsSecurityReview`,
- * `security_review`, `security-scan`), and the audit it runs: a design change never touches what blocks on an
- * advisory. The text is lowercased first, so a camel-case identifier is one run of letters.
+ * The security review and everything that controls it: its scan, its role, its agent, its judge, its verdict, when it
+ * is required and what it covers (`decideSecurity`, `parseSecurityVerdict`, `securityRequired`, `securitySurfaces`),
+ * and the audit and advisories it blocks on. No list of identifiers stays complete as the code grows, so any mention of
+ * security, an advisory, an audit or a vulnerability in any field refuses the draft and leaves it to a person. The text
+ * is lowercased first, so a camel-case identifier is matched inside its run of letters.
  */
-const SECURITY_REVIEW = [
-  /security[\s_-]*(review|scan|role|judge|judgement|audit|check|gate)/,
-  /\b(npm|pnpm|yarn) audit\b/,
-]
+const SECURITY_REVIEW = [/securit/, /advisor/, /audit/, /vulnerab/, /\bcve\b/, /\bghsa\b/]
+
+/**
+ * The test guard and the evaluation suite named without a path: what flags weakened tests, and the cases, baseline and
+ * check the owner runs before agent configuration is merged.
+ */
+const GUARDS = [/weaken/, /test[\s_-]*guard/, /\bevals?\b/, /evaluation/]
 
 const everything = (draft: RedesignDraft) => [
   draft.defect,
@@ -120,6 +135,9 @@ export function redesignRefusal(draft: RedesignDraft): string | undefined {
   if (quality) return `the design change names the quality configuration ${quality}`
   if (SECURITY_REVIEW.some((pattern) => pattern.test(all))) {
     return 'the design change names the security review'
+  }
+  if (GUARDS.some((pattern) => pattern.test(all))) {
+    return 'the design change names the test guard or the evaluation suite'
   }
   // `infeasibleNamed` reads the lines a scope puts in scope; every line of a design change is.
   const infeasible = infeasibleNamed({ inScope: told, outOfScope: [], followUp: null, note: '' })
@@ -158,7 +176,7 @@ const bodyOf = (body: string) =>
  * every round is given whole; findings too long for that throw, so no design is drafted from part of them.
  */
 export function redesignMessage(input: RedesignInput): string {
-  const findings = input.rounds.map((r) => renderFindings(r.findings))
+  const findings = input.rounds.map((r) => renderBlocking(r.findings))
   if (findings.join('\n\n').length > FINDINGS_MAX) {
     throw new Error(
       `the findings of the last ${input.rounds.length} review rounds are too long to give whole`,

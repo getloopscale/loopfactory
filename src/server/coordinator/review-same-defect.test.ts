@@ -77,6 +77,14 @@ describe('the rounds it reads', () => {
     expect(sameDefectMessage(lastRounds(huge)!)).toBeUndefined()
   })
 
+  it("keep the reviewer's class of each finding when it has one", () => {
+    const classed = [1, 2, 3].map((n) =>
+      round(n, [{ severity: 'major', class: 'checkpoint contradicted', issue: `tag ${n}` }]),
+    )
+    const message = sameDefectMessage(lastRounds(classed)!)!
+    expect(message.match(/\[class: checkpoint contradicted\]/g)).toHaveLength(3)
+  })
+
   it('are given as findings alone, fenced as data, with no summary or minor finding', () => {
     const message = sameDefectMessage(lastRounds(parserRounds)!)!
     expect(message.startsWith('<review-rounds>')).toBe(true)
