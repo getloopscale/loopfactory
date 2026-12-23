@@ -62,7 +62,7 @@ export type SchedulerDeps = FactsDeps &
   Pick<BlockerReads, 'fetchIssue'> & {
     judge: ReadinessJudge
     drafter?: AcceptanceDrafter
-    /** How long a verdict is waited for (`JUDGE_TIMEOUT_MS` by default). */
+    /** How long a verdict, or a draft of criteria, is waited for (`JUDGE_TIMEOUT_MS` by default). */
     judgeTimeoutMs?: number
   }
 
@@ -94,15 +94,16 @@ export type JudgedRun = AskedRun & { issue: { value: { title: string; body: stri
 /** The longest a verdict is waited for. A worker's run waits for it, so it is bounded; a later answer is dropped. */
 export const JUDGE_TIMEOUT_MS = 90_000
 
-/** The judge's answer, or why there is none: it threw, or did not answer within `ms`. */
+/** The answer of a one-round model (the judge, the drafter), or why there is none: it threw, or did not answer within `ms`. */
 export async function answerWithin(
-  judge: ReadinessJudge,
+  judge: ReadinessJudge | AcceptanceDrafter,
   message: string,
   ms: number,
+  who = 'the judge',
 ): Promise<{ response: string; cost: number } | { error: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<{ error: string }>((resolve) => {
-    timer = setTimeout(() => resolve({ error: `the judge did not answer within ${ms} ms` }), ms)
+    timer = setTimeout(() => resolve({ error: `${who} did not answer within ${ms} ms` }), ms)
   })
   try {
     return await Promise.race([
@@ -165,19 +166,24 @@ async function draftFor(
 ): Promise<ReadinessRecord> {
   const { title, body } = run.issue.value
   let detail: { draft: string[]; draftError?: string; draftCostUsd?: number }
-  try {
-    const answer = await deps.drafter(
-      readinessMessage({ repository: run.repository, issueNumber: run.issueNumber, title, body }),
-    )
+  // Bounded like the judge: a worker's run waits for it, inside a lease it keeps renewing, so a drafter that never
+  // answered held the worker and every run queued behind it (#1358).
+  const answer = await answerWithin(
+    deps.drafter,
+    readinessMessage({ repository: run.repository, issueNumber: run.issueNumber, title, body }),
+    deps.judgeTimeoutMs ?? JUDGE_TIMEOUT_MS,
+    'the drafter',
+  )
+  if ('error' in answer) {
+    log('schedule_draft_failed', { taskId: run.taskId, error: answer.error })
+    detail = { draft: [], draftError: answer.error }
+  } else {
     const read = parseCriteria(answer.response)
     detail = {
       draft: read.criteria,
       ...(read.error ? { draftError: read.error } : {}),
       draftCostUsd: answer.cost,
     }
-  } catch (error) {
-    log('schedule_draft_failed', { taskId: run.taskId, error: errorMessage(error) })
-    detail = { draft: [], draftError: errorMessage(error) }
   }
   await deps.db
     .update(schedulerDecision)
