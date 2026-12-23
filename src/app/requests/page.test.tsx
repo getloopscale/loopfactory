@@ -721,3 +721,97 @@ describe('Live review controls', () => {
     expect(screen.queryByText(en.requests.askChanges)).toBeNull()
   })
 })
+
+describe('a plan inside Requests', () => {
+  const proposal: NonNullable<BusinessCard['plan']> = {
+    id: 4,
+    goal: 'Improve reporting',
+    summary: 'Split by report',
+    status: 'ready',
+    live: 0,
+    steps: [1, 2, 3, 4, 5].map((id) => ({
+      id,
+      title: 'Report ' + id,
+      body: 'Build ' + id,
+      selected: true,
+      started: false,
+      issueNumber: null,
+      url: null,
+    })),
+  }
+  const parent = card({
+    taskId: null,
+    issueNumber: null,
+    url: '',
+    column: 'needs_answer',
+    mine: true,
+    plan: proposal,
+  })
+  it('marks a large submission and reports planning without an issue number', async () => {
+    const calls = serve({}, { 'POST /api/requests': { planId: 4 } })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    fireEvent.click(screen.getByLabelText(en.requests.large))
+    fireEvent.change(screen.getByLabelText(en.requests.form.titleField), {
+      target: { value: 'Reporting' },
+    })
+    fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+      target: { value: 'New reports' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+    expect(await screen.findByText(en.requests.planningSubmitted)).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ large: true })
+  })
+  it('edits and removes steps before explicitly confirming', async () => {
+    const calls = serve({ cards: [parent] }, { 'POST /api/requests/plans/4/action': { ok: true } })
+    render(<Page />)
+    fireEvent.change(await screen.findByLabelText(en.plans.titleOf(1)), {
+      target: { value: 'Edited' },
+    })
+    fireEvent.click(screen.getByLabelText(en.plans.removeLabel(2)))
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: en.requests.confirmSteps }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+        url: '/api/requests/plans/4/action',
+        body: {
+          kind: 'confirm',
+          items: [{ id: 1, title: 'Edited' }, { id: 3 }, { id: 4 }, { id: 5 }],
+        },
+      }),
+    )
+  })
+  it('shows progress and keeps acceptance off a partially shipped request', async () => {
+    serve({
+      cards: [
+        { ...parent, column: 'being_built', plan: { ...proposal, status: 'created', live: 3 } },
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText('3 of 5 live')).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.acceptLive })).toBeNull()
+  })
+  it('accepts the whole request through the plan action', async () => {
+    const calls = serve(
+      {
+        cards: [
+          {
+            ...parent,
+            column: 'live',
+            versions: ['v1'],
+            plan: { ...proposal, status: 'created', live: 5 },
+          },
+        ],
+      },
+      { 'POST /api/requests/plans/4/action': { kind: 'accepted' } },
+    )
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.acceptLive }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+        url: '/api/requests/plans/4/action',
+        body: { kind: 'accept' },
+      }),
+    )
+  })
+})

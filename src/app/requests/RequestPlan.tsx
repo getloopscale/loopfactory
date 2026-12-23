@@ -1,0 +1,153 @@
+import { Button, Input, Textarea } from '@getloopscale/ui'
+import { useState, type ReactNode } from 'react'
+import type { BusinessCard, RequestPlan as Proposal } from '../../shared/business-board'
+import { Assist } from '../components/Assist'
+import { post } from '../lib/api'
+import { useCopy } from '../lib/copy'
+
+export function RequestPlan({
+  plan,
+  repository,
+  editable,
+  onChange,
+  actions,
+}: {
+  plan: Proposal
+  repository: string
+  editable: boolean
+  onChange: () => void
+  actions: (card: BusinessCard) => ReactNode
+}) {
+  const { t } = useCopy()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [draft, setDraft] = useState<Proposal['steps']>()
+  const pending = plan.steps.filter((s) => s.issueNumber === null)
+  const edits = (draft ?? pending).filter((s) => pending.some((p) => p.id === s.id))
+  const change = (id: number, patch: Partial<Proposal['steps'][number]>) =>
+    setDraft(edits.map((s) => (s.id === id ? { ...s, ...patch } : s)))
+  async function send(body: unknown) {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await post(`/api/requests/plans/${plan.id}/action`, body)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+      onChange()
+    }
+  }
+  if (plan.status === 'planning') return <p role="status">{t.plans.reading}</p>
+  if (plan.status === 'failed') return <p>{t.plans.failedTitle}</p>
+  const reviewing = plan.status === 'ready' && editable
+  return (
+    <div className="space-y-3">
+      {plan.summary && <p>{plan.summary}</p>}
+      {plan.status === 'created' && (
+        <p className="font-medium">{t.requests.progress(plan.live, plan.steps.length)}</p>
+      )}
+      <ol className="space-y-3">
+        {plan.steps
+          .filter((s) => !reviewing || s.issueNumber !== null)
+          .map((step) => (
+            <li key={step.id} className="space-y-1 border-l-2 border-border pl-2">
+              <details>
+                <summary className="cursor-pointer">{step.title}</summary>
+                <p className="whitespace-pre-wrap break-words">{step.body}</p>
+              </details>
+              {step.url && (
+                <a className="underline" href={step.url}>
+                  #{step.issueNumber}
+                </a>
+              )}
+              {step.issueNumber !== null && (
+                <p className="text-xs">{t.requests.columns[step.card?.column ?? 'queued']}</p>
+              )}
+              {step.card && actions(step.card)}
+              {editable && !step.started && step.issueNumber !== null && !step.card && (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void send({ kind: 'start', itemId: step.id })}
+                >
+                  {t.plans.startThis}
+                </Button>
+              )}
+            </li>
+          ))}
+      </ol>
+      {reviewing && (
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          {edits.map((step, index) => (
+            <div key={step.id} className="space-y-2 border-t border-border pt-2">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={step.selected}
+                  onChange={(e) => change(step.id, { selected: e.target.checked })}
+                />{' '}
+                {t.plans.include(index + 1)}
+              </label>
+              <Input
+                className="w-full"
+                aria-label={t.plans.titleOf(index + 1)}
+                value={step.title}
+                onChange={(e) => change(step.id, { title: e.target.value })}
+              />
+              <Textarea
+                rows={5}
+                className="w-full"
+                aria-label={t.plans.descriptionOf(index + 1)}
+                value={step.body}
+                onChange={(e) => change(step.id, { body: e.target.value })}
+              />
+              <Assist
+                kind="request_other"
+                repository={repository}
+                context={step.title}
+                text={step.body}
+                onUse={(p) => change(step.id, { title: p.title ?? step.title, body: p.text })}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={t.plans.removeLabel(index + 1)}
+                onClick={() => setDraft(edits.filter((s) => s.id !== step.id))}
+              >
+                {t.plans.remove}
+              </Button>
+            </div>
+          ))}
+          <Button
+            size="sm"
+            disabled={
+              busy ||
+              !edits.some((s) => s.selected) ||
+              edits.some((s) => !s.title.trim() || !s.body.trim())
+            }
+            onClick={() =>
+              void send({
+                kind: 'confirm',
+                items: edits.map(({ id, title, body, selected }) => ({
+                  id,
+                  title,
+                  body,
+                  selected,
+                })),
+              })
+            }
+          >
+            {t.requests.confirmSteps}
+          </Button>
+          {draft && (
+            <Button size="sm" variant="secondary" onClick={() => setDraft(undefined)}>
+              {t.requests.resetSteps}
+            </Button>
+          )}
+        </fieldset>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { plan, planItem, repository, task } from '../db/schema'
+import { businessRequest, plan, planItem, repository, task } from '../db/schema'
 import type { ReachableRepository } from '../github/app'
 import type { IssuesApi, NewIssue } from '../github/issues-api'
 
@@ -833,6 +833,7 @@ describe('plans', () => {
       goal: '  Add a command line  ',
     })
     expect(world.queued).toEqual([planId])
+    expect(await getDb().select().from(businessRequest)).toMatchObject([{ planId, personId: null }])
     expect(await getPlan(getDb(), planId)).toMatchObject({
       repository: 'Paulo/App',
       goal: 'Add a command line',

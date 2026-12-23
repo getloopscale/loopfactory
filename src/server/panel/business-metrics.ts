@@ -13,6 +13,8 @@ const DAY_MS = 86_400_000
  * and the cost each of its agent passes reported (null for a pass that reported none). It reads nothing itself.
  */
 export type MetricTask = {
+  parts?: MetricTask[]
+  shippedAt?: number | null
   review?: LiveReview['kind']
   /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
@@ -57,6 +59,7 @@ export function answeredByPerson(answeredBy: string | null): boolean {
 
 /** When the request went live: its first `released` event that shipped in a named version (`shipmentOf`), or null. */
 export function liveAt(t: MetricTask): number | null {
+  if (t.shippedAt !== undefined) return t.shippedAt
   const shipped = t.events.find((e) => e.stage === 'released' && shipmentOf(e.detail).shipped)
   return shipped ? time(shipped.at) : null
 }
@@ -66,25 +69,35 @@ export function liveAt(t: MetricTask): number | null {
  * answer recorded meanwhile, since from then on it waits for a worker, not for the business.
  */
 export function waitingMs(t: MetricTask, until: number): number {
+  const intervals: (readonly [number, number])[] = []
+  for (const part of t.parts ?? [t]) {
+    const { events, questions } = part
+    events.forEach((e, i) => {
+      if (e.stage !== 'waiting') return
+      const start = time(e.at)
+      if (start >= until) return
+      const next = events[i + 1]
+      let end = Math.min(next ? time(next.at) : until, until)
+      for (const q of questions) {
+        if (q.answeredAt === null) continue
+        const answered = time(q.answeredAt)
+        if (answered >= start && answered < end) end = answered
+      }
+      intervals.push([start, end])
+    })
+  }
   let total = 0
-  t.events.forEach((e, i) => {
-    if (e.stage !== 'waiting') return
-    const start = time(e.at)
-    if (start >= until) return
-    const next = t.events[i + 1]
-    let end = Math.min(next ? time(next.at) : until, until)
-    for (const q of t.questions) {
-      if (q.answeredAt === null) continue
-      const answered = time(q.answeredAt)
-      if (answered >= start && answered < end) end = answered
-    }
-    total += Math.max(0, end - start)
-  })
+  let previous = -Infinity
+  for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+    total += Math.max(0, end - Math.max(previous, start))
+    previous = Math.max(previous, end)
+  }
   return total
 }
 
 /** Whether a person stepped in before `until`: a handoff, or an answer from a person after intake. */
 export function personStepped(t: MetricTask, until: number): boolean {
+  if (t.parts) return t.parts.some((part) => personStepped(part, until))
   const from = labelledAt(t)
   const handedOver = t.events.some((e) => e.stage === 'handoff' && time(e.at) <= until)
   const answered = t.questions.some(
@@ -103,6 +116,7 @@ export function personStepped(t: MetricTask, until: number): boolean {
  * `metrics/history.ts`.
  */
 export function sentBack(t: MetricTask, until: number): boolean {
+  if (t.parts) return t.parts.some((part) => sentBack(part, until))
   return t.events.some(
     (e) =>
       e.stage === 'intake' &&

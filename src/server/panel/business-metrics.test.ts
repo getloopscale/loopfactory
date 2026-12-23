@@ -280,3 +280,25 @@ describe('quantile', () => {
     expect(quantile([1, 3], 0.5)).toBe(2)
   })
 })
+
+it('counts one request through the last shipment and merges overlapping waits', () => {
+  const parts = [
+    liveTask(2, 5, [event('waiting', at(2, 1))]),
+    liveTask(2, 8, [event('waiting', at(2, 3))]),
+  ]
+  const group: MetricTask = {
+    createdAt: at(3),
+    parts,
+    events: [],
+    questions: [],
+    shippedAt: Date.parse(at(2, 8)),
+    costs: [0.5, 1, 2, null],
+  }
+  expect(businessMetrics([group], { now: NOW, periodDays: 30, withCost: true })).toMatchObject({
+    live: 1,
+    open: 0,
+    requestToLive: { medianMs: 32 * HOUR },
+    waitingOnBusiness: { medianMs: 7 * HOUR },
+    costPerRequest: { meanUsd: 3.5, incomplete: true },
+  })
+})

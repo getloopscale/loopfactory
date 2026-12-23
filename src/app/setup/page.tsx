@@ -99,7 +99,7 @@ export default function SetupPage() {
                 title={t.setup.readyTitle}
                 description={t.setup.readyDescription}
                 action={
-                  <Link to="/plans" className="text-sm underline underline-offset-2">
+                  <Link to="/requests" className="text-sm underline underline-offset-2">
                     {t.setup.planTheWork}
                   </Link>
                 }

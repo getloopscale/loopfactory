@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 
 import { getPool, type Database } from '../db'
-import { plan, planItem, repository } from '../db/schema'
+import { businessRequest, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
@@ -507,6 +507,15 @@ export async function createPlan(deps: WorkDeps, input: { repository: string; go
       .insert(plan)
       .values({ repository: row.fullName, goal })
       .returning({ id: plan.id })
+    const key = 'plan:' + created.id
+    await tx.insert(businessRequest).values({
+      planId: created.id,
+      repository: row.fullName,
+      title: goal.slice(0, 200),
+      kind: 'feature',
+      submissionId: key,
+      digest: key,
+    })
     await enqueuePlan(created.id)
     return { planId: created.id }
   })
@@ -565,11 +574,26 @@ export type PlanItemEdit = { id?: number; title: string; body: string; selected:
  * item left out is removed and one without an id is added.
  */
 export async function savePlanItems(db: Database, planId: number, edits: PlanItemEdit[]) {
+  return withPlanLock(planId, async () => {
+    const items = await db.select().from(planItem).where(eq(planItem.planId, planId))
+    if (items.some((i) => i.filingId && i.issueNumber === null))
+      throw new ActionRefused('Confirm the outstanding step in Requests')
+    return savePlanItemsLocked(db, planId, edits)
+  })
+}
+
+/** Caller holds the plan lock through the edit and any subsequent issue creation. */
+export async function savePlanItemsLocked(db: Database, planId: number, edits: PlanItemEdit[]) {
   const current = await getPlan(db, planId)
   if (!current) throw new ActionRefused('this plan does not exist')
   if (current.status !== 'ready' && current.status !== 'created') {
     throw new ActionRefused('a plan can be edited once the agent has finished it')
   }
+  const [row] = await db
+    .select({ acceptedAt: plan.acceptedAt })
+    .from(plan)
+    .where(eq(plan.id, planId))
+  if (row.acceptedAt) throw new ActionRefused('An accepted request cannot be edited')
   for (const edit of edits) {
     if (edit.title.trim() === '' || edit.title.length > 200) {
       throw new ActionRefused('each title must be 1 to 200 characters')
@@ -641,7 +665,17 @@ export async function withPlanLock<T>(planId: number, work: () => Promise<T>): P
   }
 }
 
-async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: { start: boolean }) {
+export async function createPlanIssuesLocked(
+  deps: WorkDeps,
+  planId: number,
+  options: {
+    start: boolean
+    file?: (
+      item: PlanItemView,
+      create: (marker: string) => Promise<{ number: number; url: string }>,
+    ) => Promise<{ number: number; url: string }>
+  },
+) {
   const current = await getPlan(deps.db, planId)
   if (!current) throw new ActionRefused('this plan does not exist')
   if (current.status !== 'ready' && current.status !== 'created') {
@@ -650,6 +684,11 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: {
   await enabledRepository(deps, current.repository)
   const todo = current.items.filter((i) => i.selected && i.issueNumber === null)
   if (todo.length === 0) throw new ActionRefused('no selected item is waiting to become an issue')
+  if (!options.file) {
+    const items = await deps.db.select().from(planItem).where(eq(planItem.planId, planId))
+    if (items.some((i) => i.filingId && i.issueNumber === null))
+      throw new ActionRefused('Confirm the outstanding step in Requests')
+  }
 
   const { token } = await deps.github.installationToken(current.repository)
   if (options.start) await readyFactoryLabel(deps, current.repository, token)
@@ -666,12 +705,14 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: {
   let failure: string | undefined
   for (const item of todo) {
     try {
-      const issue = await deps.issues.createIssue(current.repository, token, {
-        title: item.title,
-        body: `${item.body}${FOOTER(`Planned (plan ${planId})`)}`,
-        labels: options.start ? [FACTORY_LABEL] : [],
-        milestone,
-      })
+      const create = (marker: string) =>
+        deps.issues.createIssue(current.repository, token, {
+          title: item.title,
+          body: `${item.body}${FOOTER(`Planned (plan ${planId})`)}${marker}`,
+          labels: options.start ? [FACTORY_LABEL] : [],
+          milestone,
+        })
+      const issue = options.file ? await options.file(item, create) : await create('')
       await deps.db
         .update(planItem)
         .set({ issueNumber: issue.number, issueUrl: issue.url, started: options.start })

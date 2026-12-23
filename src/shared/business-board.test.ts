@@ -4,6 +4,7 @@ import { TASK_STAGES } from '../server/db/schema'
 import {
   BUSINESS_COLUMNS,
   businessColumn,
+  planColumn,
   columnSince,
   eventColumn,
   mayTakeMoreRounds,
@@ -261,4 +262,12 @@ describe('the risk hint', () => {
     expect(mayTakeMoreRounds(['documentation'])).toBe(false)
     expect(mayTakeMoreRounds(['configuration', 'feature'])).toBe(false)
   })
+})
+
+it('requires every planned step to ship and prioritizes outstanding questions', () => {
+  expect(planColumn('ready', [])).toBe('needs_answer')
+  expect(planColumn('created', [])).toBe('queued')
+  expect(planColumn('created', ['live', 'ready'])).toBe('ready')
+  expect(planColumn('created', ['live', 'queued', 'needs_answer'])).toBe('needs_answer')
+  expect(planColumn('created', ['live', 'live'])).toBe('live')
 })

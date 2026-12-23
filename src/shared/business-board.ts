@@ -205,6 +205,7 @@ export type LiveReviewResult = LiveReview &
 
 /** One request on the business board. */
 export type BusinessCard = {
+  plan?: RequestPlan
   review?: LiveReview
   canAskForChanges?: boolean
   /** The task, or null for a request whose issue the factory has not taken yet. */
@@ -300,4 +301,37 @@ export type BusinessRoundView = {
     oracle: string
     observed: string | null
   }[]
+}
+
+export type RequestPlan = {
+  id: number
+  status: 'planning' | 'failed' | 'ready' | 'created'
+  goal: string
+  summary: string
+  live: number
+  steps: {
+    id: number
+    title: string
+    body: string
+    selected: boolean
+    started: boolean
+    issueNumber: number | null
+    url: string | null
+    card?: BusinessCard
+  }[]
+}
+
+export function planColumn(status: RequestPlan['status'], steps: BusinessColumn[]): BusinessColumn {
+  if (status === 'ready') return 'needs_answer'
+  if (status === 'failed') return 'with_engineering'
+  if (status === 'planning' || !steps.length) return 'queued'
+  for (const column of [
+    'needs_answer',
+    'with_engineering',
+    'being_built',
+    'queued',
+    'ready',
+  ] as const)
+    if (steps.includes(column)) return column
+  return 'live'
 }

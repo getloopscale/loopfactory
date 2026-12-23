@@ -1,3 +1,6 @@
+import { submitRequest } from '../panel/request-plans'
+import { modelReadinessJudge } from '../scheduler/judge'
+import { inTransactionForPlan } from '../factory/resume-queue'
 import { route, type RouteSubject } from 'loopzero/server/define'
 import { z } from 'zod'
 
@@ -8,7 +11,7 @@ import {
   type MetricPeriod,
 } from '../../shared/business-board'
 import { getDb } from '../db'
-import { businessBoard, createRequest } from '../panel/business-board'
+import { businessBoard } from '../panel/business-board'
 import { businessDeps, refusal } from '../panel/deps'
 import { roles } from '../panel/policy'
 
@@ -40,12 +43,13 @@ export const GET = route()
   })
   .build()
 
-/** Creates a request: an issue the App opens, labelled `factory`, with the person recorded as who asked. */
+/** Record who asked and either draft a proposal or open one factory-labelled issue. */
 export const POST = route()
   .policy(roles('requester', 'pm'))
   .body(
     z.object({
       submissionId: z.string().uuid(),
+      large: z.boolean().optional(),
       repository: z.string().max(200),
       kind: z.enum(REQUEST_KINDS),
       title: z.string().max(300),
@@ -54,7 +58,13 @@ export const POST = route()
   )
   .handler(async ({ body, ctx }) => {
     try {
-      return await createRequest(businessDeps(), subjectOf(ctx), body)
+      return await submitRequest(
+        businessDeps(),
+        inTransactionForPlan,
+        (message) => modelReadinessJudge()(message),
+        subjectOf(ctx),
+        body,
+      )
     } catch (error) {
       return refusal(error)
     }

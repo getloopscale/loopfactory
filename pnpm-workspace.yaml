@@ -40,3 +40,5 @@ minimumReleaseAgeExclude:
 
 packages:
   - desktop
+patchedDependencies:
+  loopzero@0.8.0: patches/loopzero@0.8.0.patch

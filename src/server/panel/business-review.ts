@@ -17,6 +17,7 @@ import { outcome } from '../factory/transitions'
 import { ActionRefused } from './actions'
 import {
   actorOf,
+  stepRequest,
   CLAIM_WAIT_MS,
   refusedByGithub,
   requestDigest,
@@ -173,6 +174,11 @@ export async function reviewLive(
   const role = roleOf(subject)
   if (!role || role === 'viewer') throw new ActionRefused('You cannot review this request')
   const original = await taskFor(deps.db, subject, taskId)
+  if (
+    original.source === 'github' &&
+    (await stepRequest(deps.db, original.repository, original.issueNumber))
+  )
+    throw new ActionRefused('Review the whole request instead')
   const [release] = await deps.db
     .select()
     .from(stageEvent)

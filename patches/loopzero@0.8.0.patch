@@ -1,0 +1,56 @@
+diff --git a/dist/chunk-GCNFAQXH.js b/dist/chunk-GCNFAQXH.js
+index c9ede4edd06738d0509a8f72f3c4326a89bb7ebd..82e923b33a1c58cea5c76aeae6f1d25bdeee4f4b 100644
+--- a/dist/chunk-GCNFAQXH.js
++++ b/dist/chunk-GCNFAQXH.js
+@@ -2043,6 +2043,7 @@ function setupWsUpgrade(server, serverDir) {
+ function servicesProxyPrefixesOf(services) {
+   return services && Object.keys(services).length > 0 ? Object.values(services).map((s) => s.proxy) : [];
+ }
++import { redirectPlans } from "./legacy-plans.js";
+ async function runConfigureServer(server, ctx) {
+   ctx.isDevMode.value = true;
+   globalThis.__loopZeroViteHotServer = server;
+@@ -2054,6 +2055,7 @@ async function runConfigureServer(server, ctx) {
+     }
+   });
+   server.middlewares.use(createReservedRouteMiddleware(ctx.reservedRoutes));
++  server.middlewares.use((req, res, next) => { if (!redirectPlans(req, res)) next(); });
+   const serverDir = ctx.serverDir;
+   server.middlewares.use(
+     createActionMiddleware(server, serverDir, {
+diff --git a/dist/legacy-plans.js b/dist/legacy-plans.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a9b267e1a109124e0400799982ec700e91f115c
+--- /dev/null
++++ b/dist/legacy-plans.js
+@@ -0,0 +1,10 @@
++// loopfactory #1308. LoopZero 0.8 runs onRequest only for API routes.
++// Remove when getloopscale/loopzero exposes document redirects.
++export function redirectPlans(req, res) {
++  if (req.method !== "GET" && req.method !== "HEAD") return false;
++  const match = /^\/plans(?:\/(\d+))?\/?$/.exec(req.url.split("?")[0]);
++  if (!match) return false;
++  res.writeHead(302, { Location: match[1] ? "/requests?plan=" + match[1] : "/requests" });
++  res.end();
++  return true;
++}
+diff --git a/dist/start-55OHIC3B.js b/dist/start-55OHIC3B.js
+index 7630675d0bac105155be124d04944e27b891d602..e92f71123fa9d7c5574f625869a423c48161fafd 100644
+--- a/dist/start-55OHIC3B.js
++++ b/dist/start-55OHIC3B.js
+@@ -1163,6 +1163,7 @@ function handleFatalError(ctx, res, err) {
+     res.end();
+   }
+ }
++import { redirectPlans } from "./legacy-plans.js";
+ function createRequestHandler(ctx) {
+   return (req, res) => {
+     void (async () => {
+@@ -1185,6 +1186,7 @@ function createRequestHandler(ctx) {
+       const handlerCtx = ctx.buildCtx(req, res, requestId, start);
+       try {
+         if (await tryServeReserved(ctx, url, res)) return;
++        if (redirectPlans(req, res)) return;
+         if (await tryServeAction(handlerCtx)) return;
+         if (await tryServeAgentAux(handlerCtx)) return;
+         if (await tryServeAgent(handlerCtx)) return;

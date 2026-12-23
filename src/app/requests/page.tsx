@@ -1,3 +1,5 @@
+import { Link, Navigate, useLocation } from 'react-router'
+import { RequestPlan } from './RequestPlan'
 import { Button, Input, Textarea } from '@getloopscale/ui'
 import { useEffect, useRef, useState } from 'react'
 
@@ -55,8 +57,9 @@ export default function Page() {
   const { t } = useCopy()
   const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
   // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
+  const focus = Number(new URLSearchParams(useLocation().search).get('plan'))
   const [older, setOlder] = useState(false)
-  const board = useResource<BusinessBoardView>(boardPath(period, older), {
+  const board = useResource<BusinessBoardView>(boardPath(period, older || focus > 0), {
     stream: false,
     everyMs: 20_000,
   })
@@ -67,6 +70,26 @@ export default function Page() {
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string>()
   const view = board.data ?? last.current
+  const focused = view?.cards.find((c) => c.plan?.id === focus)
+  if (focus > 0 && board.data && !focused) return <Navigate replace to="/requests" />
+  if (focused && view)
+    return (
+      <div className="mx-auto w-full max-w-3xl overflow-y-auto">
+        <Link className="underline" to="/requests">
+          ← {t.requests.title}
+        </Link>
+        <Surface title={t.requests.title}>
+          <Rows label={t.requests.title}>
+            <RequestCard
+              key={focus}
+              card={focused}
+              role={view.role}
+              onChange={() => void board.reload()}
+            />
+          </Rows>
+        </Surface>
+      </div>
+    )
   return (
     // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
     // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
@@ -96,7 +119,7 @@ export default function Page() {
             repositories={view.repositories}
             onCreated={(n) => {
               setCreating(false)
-              setNotice(t.requests.form.created(n))
+              setNotice(n === null ? t.requests.planningSubmitted : t.requests.form.created(n))
               void board.reload()
             }}
           />
@@ -139,7 +162,11 @@ export default function Page() {
                         <Rows label={t.requests.columns[column]}>
                           {cards.map((card) => (
                             <RequestCard
-                              key={`${card.repository}#${card.issueNumber ?? card.title}`}
+                              key={
+                                card.plan
+                                  ? 'plan-' + card.plan.id
+                                  : `${card.repository}#${card.issueNumber ?? card.title}`
+                              }
                               card={card}
                               role={view.role}
                               onChange={() => void board.reload()}
@@ -289,7 +316,11 @@ export function RequestCard({
   return (
     <li className="space-y-1.5 px-4 py-3 text-sm" data-stalled={card.stalled || undefined}>
       <div className="flex flex-wrap items-center gap-2">
-        {card.url ? (
+        {card.plan ? (
+          <Link className="font-medium underline" to={`/requests?plan=${card.plan.id}`}>
+            {card.title}
+          </Link>
+        ) : card.url ? (
           <a
             href={card.url}
             target="_blank"
@@ -302,9 +333,11 @@ export function RequestCard({
           <span className="font-medium">{card.title}</span>
         )}
         <span className="font-mono text-xs text-muted-foreground">
-          {card.issueNumber === null
-            ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
-            : `${card.repository}#${card.issueNumber}`}
+          {card.plan
+            ? card.repository
+            : card.issueNumber === null
+              ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
+              : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
       {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
@@ -338,6 +371,39 @@ export function RequestCard({
           <LiveActions card={card} role={role} onChange={onChange} />
         </>
       ) : null}
+      {card.plan ? (
+        <>
+          <details>
+            <summary className="cursor-pointer">{t.requests.form.description}</summary>
+            <p className="whitespace-pre-wrap break-words">{card.plan.goal}</p>
+          </details>
+          <RequestPlan
+            plan={card.plan}
+            repository={card.repository}
+            editable={role === 'owner' || role === 'pm' || (role === 'requester' && card.mine)}
+            onChange={onChange}
+            actions={(step) => <TaskActions card={step} role={role} onChange={onChange} />}
+          />
+        </>
+      ) : (
+        <TaskActions card={card} role={role} onChange={onChange} />
+      )}
+    </li>
+  )
+}
+
+function TaskActions({
+  card,
+  role,
+  onChange,
+}: {
+  card: BusinessCard
+  role: BusinessBoardView['role']
+  onChange: () => void
+}) {
+  const { t } = useCopy()
+  return (
+    <>
       {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
@@ -366,7 +432,7 @@ export function RequestCard({
       {(role === 'pm' || role === 'owner') && card.taskId !== null ? (
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
       ) : null}
-    </li>
+    </>
   )
 }
 
@@ -487,14 +553,16 @@ function LiveActions({
   if (review?.kind === 'accepted')
     return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
   const allowed =
-    card.taskId !== null &&
+    (card.taskId !== null || !!card.plan) &&
     (role === 'pm' || role === 'owner' || (role === 'requester' && card.mine))
   async function send(kind: 'accept' | 'changes') {
     setBusy(true)
     setError(undefined)
     try {
       const result = await post<LiveReviewResult>(
-        `/api/requests/${card.taskId}/review`,
+        card.plan
+          ? `/api/requests/plans/${card.plan.id}/action`
+          : `/api/requests/${card.taskId}/review`,
         kind === 'accept' ? { kind } : { kind, note },
       )
       setReused(result.kind === 'changes' && result.reused ? result.number : undefined)
@@ -702,10 +770,12 @@ export function NewRequest({
   onCreated,
 }: {
   repositories: string[]
-  onCreated: (issueNumber: number) => void
+  onCreated: (issueNumber: number | null) => void
 }) {
   const { t } = useCopy()
-  const [repository, setRepository] = useState(repositories[0] ?? '')
+  const [chosen, setRepository] = useState(repositories[0] ?? '')
+  const repository = repositories.includes(chosen) ? chosen : (repositories[0] ?? '')
+  const [large, setLarge] = useState(false)
   const [kind, setKind] = useState<RequestKind>('bug')
   // One id for what this form asks, sent with every try: a retry or a second click never opens a second issue. Once it
   // was sent, a change to what it asks is a new request with an id of its own; the server refuses the old id for it.
@@ -782,6 +852,10 @@ export function NewRequest({
           {hint}
         </span>
       </label>
+      <label className="block text-sm">
+        <input type="checkbox" checked={large} onChange={(e) => edit(setLarge)(e.target.checked)} />{' '}
+        {t.requests.large}
+      </label>
       <Assist
         kind={ASSIST_KIND[kind]}
         text={description.trim() === '' ? title : description}
@@ -804,7 +878,8 @@ export function NewRequest({
           setBusy(true)
           setMessage(undefined)
           setSubmission({ ...submission, sent: true })
-          post<{ number: number }>('/api/requests', {
+          post<{ number: number } | { planId: number }>('/api/requests', {
+            ...(large ? { large } : {}),
             submissionId: submission.id,
             repository,
             kind,
@@ -812,7 +887,7 @@ export function NewRequest({
             description,
           })
             .then(
-              (created) => onCreated(created.number),
+              (created) => onCreated('number' in created ? created.number : null),
               (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
             )
             .finally(() => setBusy(false))

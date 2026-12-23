@@ -7,7 +7,7 @@ import './globals.css'
 import { Button } from '@getloopscale/ui'
 import { ThemeProvider } from 'loopzero-ui'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, Outlet, useLocation, useNavigate } from 'react-router'
+import { Navigate, Link, Outlet, useLocation, useNavigate } from 'react-router'
 
 import type {
   HealthReport,
@@ -353,6 +353,9 @@ function Shell() {
     })
 
   if (person) {
+    const legacy = /^\/plans(?:\/(\d+))?\/?$/.exec(location.pathname)
+    if (legacy)
+      return <Navigate replace to={legacy[1] ? '/requests?plan=' + legacy[1] : '/requests'} />
     return (
       <ThemeProvider themes={THEMES} defaultTheme={loopscale.name} defaultMode="dark">
         <PersonSignedIn role={person} onSignOut={signOut} />

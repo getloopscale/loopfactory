@@ -9,6 +9,8 @@ import {
   businessRequest,
   businessReview,
   panelPerson,
+  plan,
+  planItem,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -30,6 +32,8 @@ import { JOURNEYS } from '../release-check/journeys'
 import { priorityOf } from '../scheduler/order'
 import {
   businessColumn,
+  planColumn,
+  type RequestPlan,
   columnSince,
   DEFAULT_METRIC_PERIOD,
   mayTakeMoreRounds,
@@ -82,7 +86,7 @@ const CLOCK_SKEW_MS = 5 * 60_000
 
 /** What a submission asks, so a retry of the same submission that asks something else is refused. */
 export const requestDigest = (
-  input: Pick<NewRequest, 'repository' | 'kind' | 'title' | 'description'>,
+  input: Pick<NewRequest, 'repository' | 'kind' | 'title' | 'description' | 'large'>,
 ) =>
   createHash('sha256')
     .update(
@@ -91,6 +95,7 @@ export const requestDigest = (
         input.kind,
         input.title.trim(),
         input.description.trim(),
+        ...(input.large ? [true] : []),
       ]),
     )
     .digest('hex')
@@ -223,11 +228,54 @@ export async function businessBoard(
     ),
   )
 
+  // Scope the parent first. Its issued steps inherit visibility even before their tasks arrive.
+  const parents = new Map(
+    requests.flatMap((r) => (r.planId === null ? [] : [[r.planId, r] as const])),
+  )
+  const planIds = [...parents.keys()]
+  const plans = planIds.length
+    ? await db
+        .select({
+          id: plan.id,
+          goal: plan.goal,
+          status: plan.status,
+          summary: plan.summary,
+          updatedAt: plan.updatedAt,
+          acceptedAt: plan.acceptedAt,
+          acceptedBy: sql<
+            string | null
+          >`coalesce(nullif(${panelPerson.label}, ''), ${plan.acceptedBy})`,
+          costUsd: role === 'owner' || role === 'pm' ? plan.costUsd : sql<number>`0`,
+        })
+        .from(plan)
+        .leftJoin(panelPerson, sql`${plan.acceptedBy} = 'person:' || ${panelPerson.id}`)
+        .where(inArray(plan.id, planIds))
+        .orderBy(desc(plan.id))
+    : []
+  const items = planIds.length
+    ? await db
+        .select()
+        .from(planItem)
+        .where(inArray(planItem.planId, planIds))
+        .orderBy(asc(planItem.position))
+    : []
+  const children = new Set<string>()
+  const byPlan = new Map<number, typeof items>()
+  for (const item of items) {
+    const siblings = byPlan.get(item.planId) ?? []
+    siblings.push(item)
+    byPlan.set(item.planId, siblings)
+    if (item.issueNumber === null) continue
+    const parent = parents.get(item.planId)!
+    const key = keyOf(parent.repository, item.issueNumber)
+    byIssue.set(key, parent)
+    children.add(key)
+  }
   const every = [...(await listTasks(db)), ...(await listCancelled(db))]
-  const tasks = every.filter(
+  const candidates = every.filter(
     (card) => 'all' in scope || byIssue.has(keyOf(card.repository, card.issueNumber)),
   )
-  const ids = tasks.map((card) => card.id)
+  const ids = candidates.map((card) => card.id)
 
   const enabled = await db
     .select({ fullName: repository.fullName })
@@ -240,6 +288,7 @@ export async function businessBoard(
     ? await db.select({ id: task.id, source: task.source }).from(task).where(inArray(task.id, ids))
     : []
   const githubTasks = new Set(sources.filter((r) => r.source === 'github').map((r) => r.id))
+  const tasks = candidates.filter((c) => 'all' in scope || githubTasks.has(c.id))
   const reviews = new Map<number, LiveReview>()
   const decisions = ids.length
     ? await db
@@ -326,30 +375,21 @@ export async function businessBoard(
     const shippedAt = column === 'live' && lastReleased ? Date.parse(lastReleased.at) : null
     return { card, list, shipment, q, answered, column, shippedAt }
   })
-  // Live is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
-  const recent = (s: (typeof placed)[number]) =>
-    s.shippedAt === null || now - s.shippedAt <= LIVE_RECENT_MS
-  const older = placed.filter((s) => s.column === 'live' && !recent(s)).length
-  const shaped = [
-    ...placed.filter((s) => s.column !== 'live'),
-    ...placed
-      .filter((s) => s.column === 'live' && (olderLive || recent(s)))
-      .sort((a, b) => (b.shippedAt ?? 0) - (a.shippedAt ?? 0)),
-  ]
+  // Keep earlier shipments until their whole request is grouped.
   const places = await positions(
     db,
-    shaped.filter((s) => s.column === 'queued').map((s) => s.card.id),
+    placed.filter((s) => s.column === 'queued').map((s) => s.card.id),
   )
   const rounds = await passedRounds(
     db,
-    shaped.flatMap(({ card, column, shipment }) =>
+    placed.flatMap(({ card, column, shipment }) =>
       column === 'live'
         ? shipment.versions.map((tag) => ({ repository: card.repository, tag }))
         : [],
     ),
   )
 
-  const cards: BusinessCard[] = shaped.map(({ card, list, shipment, q, answered, column }) => {
+  const individual: BusinessCard[] = placed.map(({ card, list, shipment, q, answered, column }) => {
     const request = byIssue.get(keyOf(card.repository, card.issueNumber))
     const since = columnSince(
       list,
@@ -391,11 +431,113 @@ export async function businessBoard(
     }
   })
 
+  const withCost = role === 'owner' || role === 'pm'
+  const measures = await metricTasks(db, tasks, history, reviews, withCost)
+  const cards: BusinessCard[] = []
+  const measured: MetricTask[] = []
+  // Each task contributes to either a standalone request or its parent, never both.
+  const childCards = new Map<string, BusinessCard>()
+  const childMeasures = new Map<number, MetricTask>()
+  const shipmentTimes = new Map<number, number>()
+  const liveTimes = new Map<BusinessCard, number>()
+  for (const [i, card] of individual.entries()) {
+    const key = keyOf(card.repository, card.issueNumber!)
+    const at = placed[i].shippedAt
+    if (at !== null) shipmentTimes.set(card.taskId!, at)
+    if (githubTasks.has(card.taskId!) && children.has(key)) {
+      childCards.set(key, card)
+      childMeasures.set(card.taskId!, measures[i])
+    } else {
+      cards.push(card)
+      measured.push(measures[i])
+      if (at !== null) liveTimes.set(card, at)
+    }
+  }
+  for (const p of plans) {
+    const r = parents.get(p.id)!
+    const steps: RequestPlan['steps'] = (byPlan.get(p.id) ?? [])
+      .filter((item) => p.status !== 'created' || item.selected || item.issueNumber !== null)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        selected: item.selected,
+        started: item.started,
+        issueNumber: item.issueNumber,
+        url: item.issueUrl,
+        card:
+          item.issueNumber === null
+            ? undefined
+            : childCards.get(keyOf(r.repository, item.issueNumber)),
+      }))
+    const column = planColumn(
+      p.status,
+      steps.map((s) => s.card?.column ?? 'queued'),
+    )
+    const live = steps.filter((s) => s.card?.column === 'live')
+    const shippedAt =
+      column === 'live' ? Math.max(...live.map((s) => shipmentTimes.get(s.card!.taskId!)!)) : null
+    const createdAt = r.createdAt.toISOString()
+    const since =
+      shippedAt !== null
+        ? new Date(shippedAt).toISOString()
+        : (steps
+            .filter((s) => s.card?.column === column)
+            .map((s) => s.card!.since)
+            .sort()[0] ?? p.updatedAt.toISOString())
+    const card: BusinessCard = {
+      taskId: null,
+      repository: r.repository,
+      title: r.title,
+      issueNumber: null,
+      url: '',
+      opening: null,
+      claim: null,
+      column,
+      since,
+      stalled: stalled(column, since, now),
+      mine: me !== null && r.personId === me,
+      priority: null,
+      question: null,
+      unpostedAnswer: null,
+      queuePosition: null,
+      mayTakeMoreRounds: mayTakeMoreRounds([r.kind]),
+      versions: [...new Set(live.flatMap((s) => s.card!.versions))],
+      releaseCheck: null,
+      plan: {
+        id: p.id,
+        goal: p.goal,
+        status: p.status,
+        summary: p.summary,
+        steps,
+        live: live.length,
+      },
+      review:
+        p.acceptedAt && p.acceptedBy
+          ? { kind: 'accepted', at: p.acceptedAt.toISOString(), actor: p.acceptedBy }
+          : undefined,
+    }
+    cards.push(card)
+    if (shippedAt !== null) liveTimes.set(card, shippedAt)
+    const parts = steps.flatMap((s) => (s.card ? [childMeasures.get(s.card.taskId!)!] : []))
+    measured.push({
+      createdAt,
+      events: [],
+      questions: [],
+      parts,
+      shippedAt,
+      review: card.review?.kind,
+      ...(withCost ? { costs: [p.costUsd, ...parts.flatMap((t) => t.costs ?? [])] } : {}),
+    })
+  }
+
   // A request the factory has not taken yet (its issue is being opened, or its delivery is on its way) is queued.
   const taken = new Set(tasks.map((card) => keyOf(card.repository, card.issueNumber)))
   for (const r of requests) {
+    if (r.planId !== null) continue
     if (r.issueNumber !== null && taken.has(keyOf(r.repository, r.issueNumber))) continue
     const since = r.createdAt.toISOString()
+    measured.push({ createdAt: since, events: [], questions: [], costs: [] })
     const mine = r.personId === me
     cards.push({
       taskId: null,
@@ -425,18 +567,22 @@ export async function businessBoard(
     })
   }
 
-  // Every request on the board is measured: a task by its history, from its first intake, and a request whose issue
-  // the factory has not taken yet, shown above as queued, as open from its submission. Once its task exists it is that
-  // task, never both.
-  const waitingForDelivery: MetricTask[] = requests
-    .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
-    .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
-  const withCost = role === 'owner' || role === 'pm'
-  const metrics = businessMetrics(
-    [...(await metricTasks(db, tasks, history, reviews, withCost)), ...waitingForDelivery],
-    { now, periodDays: period, withCost },
-  )
-  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
+  const metrics = businessMetrics(measured, { now, periodDays: period, withCost })
+  const older = (card: BusinessCard) =>
+    card.column === 'live' && now - liveTimes.get(card)! > LIVE_RECENT_MS
+  const visible = cards
+    .filter((c) => olderLive || !older(c))
+    .sort((a, b) => {
+      if (a.column !== 'live') return b.column === 'live' ? -1 : 0
+      return b.column === 'live' ? liveTimes.get(b)! - liveTimes.get(a)! : 1
+    })
+  return {
+    role,
+    cards: visible,
+    repositories: enabled.map((r) => r.fullName),
+    olderLive: cards.filter(older).length,
+    metrics,
+  }
 }
 
 /**
@@ -543,6 +689,7 @@ export async function businessRound(
 }
 
 export type NewRequest = {
+  large?: boolean
   /** The form's own id, the same on every retry of one submission. */
   submissionId: string
   repository: string
@@ -649,6 +796,7 @@ export async function settleRequest(
   submissionId: string,
 ): Promise<{ created: Created } | { released: true }> {
   const r = await ownClaim(deps, subject, submissionId)
+  if (r.planId !== null) throw new ActionRefused('This request has a plan')
   if (r.issueNumber !== null) return { created: createdOf(r) }
   const seen = await reconcile(deps, r)
   if ('found' in seen) return { created: seen.found }
@@ -711,6 +859,7 @@ export async function createRequest(
       throw new ActionRefused(
         'this form was already sent with other words or another repository: send it as a new request',
       )
+    if (existing.planId !== null) throw new ActionRefused('This request has a plan')
     if (existing.issueNumber !== null) return createdOf(existing)
     const seen = await reconcile(deps, existing)
     if ('found' in seen) return seen.found
@@ -779,7 +928,9 @@ export async function taskFor(
   if (!row) throw new ActionRefused('there is no such request')
   const scope = creatorScope(subject)
   if ('all' in scope) return row
-  if ('creator' in scope) {
+  if ('creator' in scope && row.source === 'github') {
+    if ((await stepRequest(db, row.repository, row.issueNumber))?.personId === scope.creator)
+      return row
     const [own] = await db
       .select({ id: businessRequest.id })
       .from(businessRequest)
@@ -1017,4 +1168,18 @@ export async function setPriority(
     })
   if (failure !== undefined) throw failure
   return { taskId, priority: effective }
+}
+
+export async function stepRequest(db: Database, repository: string, issueNumber: number) {
+  const [row] = await db
+    .select({ personId: businessRequest.personId, planId: businessRequest.planId })
+    .from(businessRequest)
+    .innerJoin(planItem, eq(planItem.planId, businessRequest.planId))
+    .where(
+      and(
+        sql`lower(${businessRequest.repository})=lower(${repository})`,
+        eq(planItem.issueNumber, issueNumber),
+      ),
+    )
+  return row
 }

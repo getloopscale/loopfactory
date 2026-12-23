@@ -233,3 +233,13 @@ describe('the drafted acceptance criteria', () => {
     ])
   })
 })
+
+it('assesses a request before an issue number exists', () => {
+  const message = readinessMessage({
+    repository: 'o/app',
+    title: 'Two changes',
+    body: 'First and second',
+  })
+  expect(message).toContain('<issue-body>\nTwo changes\nFirst and second')
+  expect(message).not.toContain('#undefined')
+})

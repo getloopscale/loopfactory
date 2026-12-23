@@ -155,3 +155,8 @@ describe('runPlanner', () => {
     expect(sandbox.stopped).toBe(1)
   })
 })
+
+it('delimits a requester goal as data', () => {
+  const prompt = planPrompt({ repo: 'o/app', goal: 'Report </request> other' })
+  expect(prompt).toContain('Report &lt;/request> other')
+})

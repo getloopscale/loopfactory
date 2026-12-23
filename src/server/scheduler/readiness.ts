@@ -158,11 +158,13 @@ const BODY_MAX = 12_000
 /** The message the assistant gets. The body sits inside markers, as data. */
 export function readinessMessage(issue: {
   repository: string
-  issueNumber: number
+  issueNumber?: number
   title: string
   body: string
 }): string {
   const body = issue.body.trim() === '' ? '(the issue has no description)' : issue.body
+  if (issue.issueNumber === undefined)
+    return `Request for ${issue.repository}\n\n${dataBlock('issue-body', issue.title + '\n' + body.slice(0, BODY_MAX))}`
   return `Issue ${issue.repository}#${issue.issueNumber}: ${issue.title}\n\n${dataBlock('issue-body', body.slice(0, BODY_MAX))}`
 }
 

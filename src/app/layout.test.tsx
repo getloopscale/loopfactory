@@ -94,7 +94,7 @@ describe('the layout', () => {
       '/engineering',
     )
     for (const [name, href] of [
-      [t.places.plans, '/plans'],
+      [t.places.requests, '/requests'],
       [t.places.code, '/code'],
       [t.places.repositories, '/repositories'],
       [t.places.agents, '/agents'],
@@ -359,7 +359,8 @@ describe('the layout', () => {
       serve(signedIn)
       renderAt('/')
       await waitFor(() => expect(screen.getByText('the chat')).toBeDefined())
-      for (const name of Object.values(copy.places))
+      expect(screen.queryByRole('link', { name: copy.places.plans })).toBeNull()
+      for (const name of Object.values(copy.places).filter((name) => name !== copy.places.plans))
         expect(screen.getByRole('link', { name: new RegExp(name) })).toBeDefined()
       expect(screen.getByRole('link', { name: copy.menu.newChat })).toBeDefined()
       cleanup()
@@ -564,7 +565,7 @@ describe('the language of the panel', () => {
     fireEvent.click(screen.getByRole('button', { name: en.topBar.switchLanguage }))
 
     await waitFor(() => expect(screen.getByRole('region', { name: ptBR.lanes.todo })).toBeDefined())
-    expect(screen.getByRole('link', { name: ptBR.places.plans })).toBeDefined()
+    expect(screen.getByRole('link', { name: ptBR.places.requests })).toBeDefined()
     expect(screen.queryByRole('region', { name: en.lanes.todo })).toBeNull()
     await waitFor(() =>
       expect(calls).toContainEqual(

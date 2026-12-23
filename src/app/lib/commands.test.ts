@@ -106,3 +106,8 @@ describe('what choosing a command does', () => {
     for (const c of all) expect(targetOf(c.id), c.id).toBeDefined()
   })
 })
+
+it('opens Requests from the former planning shortcut', () => {
+  expect(GO_KEYS.p).toBe('/requests')
+  expect(commands({ t: en, dark: false }).some((c) => c.id === 'go:/plans')).toBe(false)
+})

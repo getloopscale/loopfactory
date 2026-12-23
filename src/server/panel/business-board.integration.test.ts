@@ -1,3 +1,9 @@
+import { readFile } from 'node:fs/promises'
+import { FakeGithub } from '../../test/fake-github'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import { runPlan } from '../factory/plan'
+import { submitRequest, actOnPlan } from './request-plans'
+import type { WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -21,7 +27,7 @@ import {
 } from '../db/schema'
 import { plain } from '../factory/public-text'
 import { jobBackend } from '../factory/job-backend'
-import { inTransaction } from '../factory/resume-queue'
+import { inTransaction, inTransactionForPlan } from '../factory/resume-queue'
 import type { Issue } from '../github/issues'
 import type { IssueComment } from '../github/pulls'
 
@@ -56,7 +62,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
+    'truncate table plan, loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
   )
   await getDb().insert(repository).values({ fullName: 'Paulo/App', enabled: true })
   await getDb().insert(repository).values({ fullName: 'paulo/off', enabled: false })
@@ -1470,4 +1476,217 @@ describe('reviewing a live request', () => {
       expect(await getDb().select().from(businessRequest)).toHaveLength(1)
     },
   )
+})
+
+describe('planned requests', () => {
+  const several = async () => ({
+    response: JSON.stringify({
+      verdict: 'needs_refinement',
+      reason: 'several_changes',
+      missing: 'Split this',
+      question: 'Which first?',
+    }),
+    cost: 0,
+  })
+  async function draft(large = true) {
+    const { deps, world } = github()
+    const input = { ...request(), large }
+    const judge = large
+      ? async () => {
+          throw new Error('unexpected judge')
+        }
+      : several
+    const result = await submitRequest(deps, inTransactionForPlan, judge, ALICE, input)
+    if (!('planId' in result)) throw new Error('Expected a plan')
+    expect(await submitRequest(deps, inTransactionForPlan, judge, ALICE, input)).toEqual(result)
+    expect(
+      (await getPool().query("select * from loopzero_jobs where name='plan-run'")).rowCount,
+    ).toBe(1)
+    const api = new FakeGithub()
+    api.repo('Paulo/App').prepare()
+    await runPlan(
+      {
+        db: getDb(),
+        github: deps.github,
+        api,
+        sandbox: new FakeSandbox(),
+        harness: () => ({
+          name: 'planner-agent',
+          egress: async () => [],
+          run: async () => ({
+            ok: true,
+            costUsd: 0.5,
+            summary: JSON.stringify({
+              summary: 'Two steps',
+              issues: [
+                { title: 'One', body: 'First' },
+                { title: 'Two', body: 'Second' },
+              ],
+            }),
+          }),
+        }),
+      },
+      result.planId,
+    )
+    const [parent] = await cardsOf(ALICE)
+    expect(parent).toMatchObject({ column: 'needs_answer', plan: { status: 'ready', live: 0 } })
+    expect(parent.plan!.steps).toHaveLength(2)
+    expect(world.issues).toHaveLength(0)
+    const work = {
+      ...deps,
+      issues: { ...deps.issues, createMilestone: async () => 3 },
+    } as unknown as WorkDeps
+    const items = parent.plan!.steps.map(({ id, title, body, selected }) => ({
+      id,
+      title,
+      body,
+      selected,
+    }))
+    return { work, deps, world, items, id: result.planId }
+  }
+  it('drafts a large request and files only confirmed steps for its creator', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const confirm = { kind: 'confirm' as const, items }
+    expect(await cardsOf(BOB)).toEqual([])
+    for (const other of [VIEWER, BOB])
+      await expect(actOnPlan(work, deps, other, id, confirm)).rejects.toThrow()
+    await expect(actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [] })).rejects.toThrow()
+    items[0].title = 'Edited'
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.issues.map((i) => i.title)).toEqual(['Edited', 'Two'])
+    expect(world.issues.every((i) => i.labels.includes('factory'))).toBe(true)
+    expect((await cardsOf(ALICE))[0].plan?.steps.map((i) => i.issueNumber)).toEqual([100, 101])
+    const first = await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const second = await aTask(101, [
+      { stage: 'released', detail: { published: false, tag: 'v2' } },
+    ])
+    expect(await cardsOf(OWNER)).toMatchObject([{ column: 'ready', plan: { live: 1 } }])
+    await expect(actOnPlan(work, deps, ALICE, id, { kind: 'accept' })).rejects.toThrow()
+    await expect(reviewLive(deps, ALICE, first, { kind: 'accept' })).rejects.toThrow(/whole/)
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId: second, stage: 'released', detail: { tag: 'v2' } })
+    expect(await cardsOf(ALICE)).toMatchObject([{ column: 'live', plan: { live: 2 } }])
+    await actOnPlan(work, deps, ALICE, id, { kind: 'accept' })
+    expect(await cardsOf(ALICE)).toMatchObject([{ review: { kind: 'accepted' } }])
+    await getDb()
+      .insert(agentRun)
+      .values(
+        [first, second].map((taskId) => ({
+          taskId,
+          role: 'builder' as const,
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: 2,
+        })),
+      )
+    expect((await businessBoard(getDb(), ALICE)).metrics.costPerRequest).toBeUndefined()
+    expect((await businessBoard(getDb(), PM)).metrics).toMatchObject({
+      live: 1,
+      open: 0,
+      reviews: { accepted: 1 },
+      costPerRequest: { meanUsd: 4.5 },
+    })
+  })
+  it('plans several independent changes and reconciles a lost GitHub response', async () => {
+    const { work, deps, world, items, id } = await draft(false)
+    world.create = 'lose_answer'
+    await expect(actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })).rejects.toThrow()
+    world.create = 'ok'
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
+    expect(world.issues).toHaveLength(2)
+  })
+  it('lets the creator answer a step and the PM set its priority', async () => {
+    const { work, deps, items, id } = await draft()
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: items.slice(0, 1) })
+    const child = await aTask(100, ['intake', 'waiting'])
+    const q = await aQuestion(child)
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'needs_answer', plan: { steps: [{ card: { question: { id: q.id } } }] } },
+    ])
+    await expect(answerRequest(deps, BOB, child, q.id, 'other')).rejects.toThrow('no such request')
+    await answerRequest(deps, ALICE, child, q.id, 'monthly')
+    await setPriority(deps, PM, child, 2)
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'queued', plan: { steps: [{ card: { priority: 2, question: null } }] } },
+    ])
+  })
+
+  it('continues after a partial refusal without opening a recorded issue twice', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      if (world.issues.length === 1) throw new Error('GitHub answered 422 creating an issue')
+      return create(...args)
+    }
+    const confirm = { kind: 'confirm' as const, items }
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+    expect(world.issues).toHaveLength(1)
+    expect((await cardsOf(ALICE))[0].plan?.steps.map((s) => s.issueNumber)).toEqual([100, null])
+    work.issues.createIssue = create
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect(world.issues.map((i) => i.title)).toEqual(['One', 'Two'])
+  })
+
+  it('keeps older shipments in the count until the last step ships and filters the whole card once', async () => {
+    const { work, deps, items, id } = await draft()
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
+    const day = 86400000
+    const now = Date.now()
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v1' }, at: new Date(now) }])
+    expect(await cardsOf(ALICE, now + 20 * day)).toMatchObject([
+      { column: 'queued', plan: { live: 1 } },
+    ])
+    await aTask(101, [{ stage: 'released', detail: { tag: 'v2' }, at: new Date(now + 20 * day) }])
+    expect(await cardsOf(ALICE, now + 21 * day)).toMatchObject([
+      { column: 'live', plan: { live: 2 } },
+    ])
+    expect(await businessBoard(getDb(), ALICE, now + 36 * day)).toMatchObject({
+      cards: [],
+      olderLive: 1,
+      metrics: { live: 1 },
+    })
+  })
+
+  it('shows historical plans once with their original drafts, dates and unstarted issues', async () => {
+    const pool = getPool()
+    const migration = await readFile('drizzle/0088_request_plans.sql', 'utf8')
+    await pool.query(`insert into plan(repository,goal,status,created_at)
+      values ('Paulo/App','Historic goal','created',now()-interval '5 days'),('Paulo/App','Historic draft','ready',now()),('Paulo/App','Previous failure','failed',now());
+      insert into plan_item(plan_id,position,title,body,issue_number,issue_url) values (1,0,'Saved step','Keep this',7,'https://github.com/Paulo/App/issues/7'),(2,0,'Draft','Edit this',null,null)`)
+    await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+    const cards = await cardsOf(OWNER)
+    expect(cards).toHaveLength(3)
+    expect(cards.find((c) => c.plan?.id === 1)).toMatchObject({
+      title: 'Historic goal',
+      plan: { steps: [{ issueNumber: 7, started: false }] },
+    })
+    expect(cards.find((c) => c.plan?.id === 2)).toMatchObject({
+      column: 'needs_answer',
+      plan: { steps: [{ title: 'Draft', body: 'Edit this' }] },
+    })
+    expect(cards.find((c) => c.plan?.id === 3)?.column).toBe('with_engineering')
+    expect(
+      (
+        await pool.query(
+          'select count(*) from business_request b join plan p on p.id=b.plan_id where b.created_at=p.created_at',
+        )
+      ).rows[0].count,
+    ).toBe('3')
+    expect(await cardsOf(BOB)).toEqual([])
+  })
+  it('keeps ordinary requests on the single issue path', async () => {
+    const { deps, world } = github()
+    await submitRequest(
+      deps,
+      inTransactionForPlan,
+      async () => ({ response: '{"verdict":"ready","missing":"","question":""}', cost: 0 }),
+      ALICE,
+      request(),
+    )
+    expect(world.issues).toHaveLength(1)
+  })
 })

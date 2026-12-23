@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  loopzero@0.8.0: c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1
+
 importers:
 
   .:
@@ -189,19 +192,19 @@ importers:
         version: 2.3.7(supports-color@7.2.0)
       loopzero:
         specifier: ^0.8.0
-        version: 0.8.0(4e1c7b732f805248670141151f4a4851)
+        version: 0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)
       loopzero-agents:
         specifier: ^0.7.0
         version: 0.7.0(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
-        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
+        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851))
       loopzero-auth-github:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851))
       loopzero-auth-google:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851))
       loopzero-sdk:
         specifier: ^0.6.0
         version: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
@@ -7704,20 +7707,20 @@ snapshots:
       - unpdf
       - vitest
 
-  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)):
     dependencies:
-      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero: 0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)):
     dependencies:
-      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero: 0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(4e1c7b732f805248670141151f4a4851)):
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)):
     dependencies:
       jose: 6.3.1
-      loopzero: 0.8.0(4e1c7b732f805248670141151f4a4851)
+      loopzero: 0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
   loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
@@ -7793,7 +7796,7 @@ snapshots:
       - '@types/react-dom'
       - typescript
 
-  loopzero@0.8.0(4e1c7b732f805248670141151f4a4851):
+  loopzero@0.8.0(patch_hash=c99ddf7d8a0a143f84e49bd279b86e9b845849e4d381091aa62c45fae17bd6b1)(4e1c7b732f805248670141151f4a4851):
     dependencies:
       busboy: 1.6.0
       cac: 6.7.14

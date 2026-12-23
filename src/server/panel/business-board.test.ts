@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { reviewMarked } from './business-review'
-import { personOf, requestProblem } from './business-board'
+import { personOf, requestProblem, requestDigest } from './business-board'
 
 const base = {
   submissionId: '00000000-0000-4000-8000-000000000001',
@@ -50,4 +50,9 @@ it('recognizes only a unique final live review footer', () => {
   expect(reviewMarked('note\n\n' + footer, 'abc')).toBe(true)
   for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
     expect(reviewMarked(body, 'abc')).toBe(false)
+})
+
+it('keeps old submission digests and distinguishes a large request', () => {
+  expect(requestDigest({ ...base, large: false })).toBe(requestDigest(base))
+  expect(requestDigest({ ...base, large: true })).not.toBe(requestDigest(base))
 })
