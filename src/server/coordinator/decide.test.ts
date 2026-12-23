@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { readOf } from '../factory/doctor'
 import { conflictNote } from '../panel/actions'
@@ -12,6 +12,7 @@ import {
   type RecordedAction,
 } from './decide'
 import { recognise, type TaskException } from './exceptions'
+import { unblock, type UnblockDeps } from './unblocker'
 
 const exception = (over: Partial<TaskException> = {}): TaskException => ({
   kind: 'checks_unchanged',
@@ -575,18 +576,27 @@ describe('a security exception that waits for a fix upstream', () => {
   })
 })
 
-it('escalates an explicit owner approval hold without automatic rework (#1398)', () => {
-  const [hold] = recognise({
-    taskId: 7,
-    stage: 'handoff',
-    headSha: 'abc1234def',
-    last: readOf({ stage: 'handoff', id: 12, detail: { cause: 'owner_approval' } }),
-    automaticRuns: readOf(0),
-    findings: [],
-  })
-  expect(hold).toMatchObject({ kind: 'handoff', ownerOnly: true })
-  expect(decide(hold!, []).action).toBe('escalate')
-})
+it.each([false, true])(
+  'escalates an explicit owner approval hold without automatic rework (#1398, conflicting=%s)',
+  async (conflicting) => {
+    const [hold] = recognise({
+      taskId: 7,
+      stage: 'handoff',
+      headSha: 'abc1234def',
+      last: readOf({ stage: 'handoff', id: 12, detail: { cause: 'owner_approval' } }),
+      automaticRuns: readOf(0),
+      findings: [],
+      pullRequest: readOf({ conflicting, base: 'workspace' }),
+    })
+    expect(hold).toMatchObject({ kind: 'handoff', ownerOnly: true })
+    const decision = decide(hold!, [])
+    expect(decision.action).toBe('escalate')
+    const unblocker: UnblockDeps['unblocker'] = vi.fn()
+    const deps = { unblocker } as UnblockDeps
+    expect(await unblock(deps, hold!, decision, [])).toBe(decision)
+    expect(unblocker).not.toHaveBeenCalled()
+  },
+)
 
 describe('work held for evaluation', () => {
   const held = (conflicting: boolean, base = 'integration') =>

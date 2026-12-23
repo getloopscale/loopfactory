@@ -1,18 +1,48 @@
 import { describe, expect, it } from 'vitest'
 
-import { requiresOwnerApproval } from './owner-approval'
+import { ownerApprovalDirectives, requiresOwnerApproval } from './owner-approval'
 
-// Wrapping a prose instruction at a space must preserve its meaning.
-function checkWrapping(body: string, expected: boolean) {
+// Each physical line stands on its own, including after an arbitrary line break.
+function checkWrapping(body: string) {
   if (body.includes('\n') || body.startsWith('>')) return
   for (const space of body.matchAll(/ /g)) {
     const wrapped = body.slice(0, space.index) + '\n' + body.slice(space.index + 1)
-    expect(requiresOwnerApproval({ title: '', body: wrapped }), wrapped).toBe(expected)
+    expect(ownerApprovalDirectives({ title: '', body: wrapped }), wrapped).toEqual(
+      wrapped.split('\n').flatMap((line) => ownerApprovalDirectives({ title: '', body: line })),
+    )
   }
 }
 
 describe('explicit owner approval before integration (#1398)', () => {
+  it('retains every mandatory line in order, including repeated requests and their scope', () => {
+    const title = 'Wait for owner approval before merging.'
+    const wording = 'Do not merge until the owner approves the wording.'
+    const layout = 'Ask the owner to approve the layout before merging.'
+    const body = [
+      'Owner approval is waived for running tests.',
+      wording,
+      'Do not request owner approval before merging.',
+      layout,
+      wording,
+      'Only merge after owner approval is waived.',
+    ].join('\r\n')
+    expect(ownerApprovalDirectives({ title, body })).toEqual([title, wording, layout, wording])
+  })
+
   it.each([
+    "Don't\nrequest owner approval before merging.",
+    'Wait for owner approval before merging, but owner approval is waived for publishing.',
+    'Owner approval is not required for tests. Do not merge until the owner approves.',
+    'Only merge after owner approval is waived. Wait for owner approval before merging.',
+    'The guide says\ndo not merge until the owner approves.',
+    'Document how to\nhand the draft over for owner approval before merging.',
+    'The example reads\nonly merge after the owner approves.',
+    'Explain the rule:\ndo not merge until the owner approves.',
+    'Do not ever\nwait for owner approval before merging.',
+    'Explain when to\nrequest owner approval before merging.',
+    'You do not need to\nwait for owner approval before merging.',
+    'Do not\nwait for owner approval before merging.',
+    'You do not need to run checks and then\nwait for owner approval before merging.',
     'After checks pass and the commit is pushed, hand the wording over to the owner for approval before merging the pull request.',
     'Wait for the owner to approve the wording after checks pass and before merging.',
     'Document how to build and do not merge until the owner approves.',
@@ -48,7 +78,6 @@ describe('explicit owner approval before integration (#1398)', () => {
     'Do not merge until tests pass and the owner explicitly approves.',
     'Update README\nDo not merge without owner approval.',
     'Do not change the heading, but wait for owner approval before merging.',
-    'Wait for owner approval before\nmerging.',
     'Only merge the pull request after the owner approves.',
     'Do not merge this until the owner approves.',
     'Draft a welcome note\n- Wait for owner approval before merging.',
@@ -58,6 +87,8 @@ describe('explicit owner approval before integration (#1398)', () => {
     'Merge the PR only after explicit approval from the owner.',
     'Draft the welcome note and wait for the owner’s explicit approval before merging.',
     'After checks pass, please only merge once the owner explicitly approves.',
+    'Owner approval must be obtained before merging.',
+    'Do not merge before the owner approves.',
     'Do not merge until the owner approves.',
     'Do not merge until the owner explicitly approves.',
     'Request owner approval after checks pass and before merging.',
@@ -70,10 +101,11 @@ describe('explicit owner approval before integration (#1398)', () => {
     expect(
       requiresOwnerApproval({ title: '', body: `Update the README and tests\n${instruction}` }),
     ).toBe(true)
-    checkWrapping(instruction, true)
+    checkWrapping(instruction)
   })
 
   it.each([
+    'Wait for owner approval before\nmerging.',
     'Explain the steps for running checks and then request owner approval before merging.',
     'You are not required to run checks and then wait for owner approval before merging.',
     'Document the steps to run checks and request owner approval before merging.',
@@ -83,19 +115,9 @@ describe('explicit owner approval before integration (#1398)', () => {
     'You need not run tests, then request owner approval before merging.',
     'Explain how to run checks, and then wait for owner approval before merging.',
     'Document the steps to run checks and\nthen request owner approval before merging.',
-    'You do not need to run checks and then\nwait for owner approval before merging.',
-    'Do not\nwait for owner approval before merging.',
-    'You do not need to\nwait for owner approval before merging.',
-    'Explain when to\nrequest owner approval before merging.',
     'Only merge after owner approval has been waived.',
     'Only merge after owner approval for this PR has been waived.',
-    'Do not ever\nwait for owner approval before merging.',
-    'Explain the rule:\ndo not merge until the owner approves.',
-    'The example reads\nonly merge after the owner approves.',
     'You should not run checks and request owner approval before merging.',
-    "Don't\nrequest owner approval before merging.",
-    'Document how to\nhand the draft over for owner approval before merging.',
-    'The guide says\ndo not merge until the owner approves.',
     'Only merge once owner approval is waived.',
     'Only merge after the owner has approved a waiver of owner approval.',
     'Wait for owner approval to be waived before merging.',
@@ -113,6 +135,12 @@ describe('explicit owner approval before integration (#1398)', () => {
     'You do not need to run checks and wait for owner approval before merging.',
     'Only merge after owner approval is no longer required.',
     'Wait for owner approval before merging?',
+    'Only merge after owner approval for the wording is no longer required.',
+    'Do not merge until owner approval is optional.',
+    'Only merge when owner approval is no longer needed.',
+    'Do not require owner approval before merging.',
+    'The instructions describe how to wait for owner approval before merging.',
+    'Wait for owner approval before release. Run tests before merging.',
     'Write a draft welcome message.',
     'Request reviewer approval before merging.',
     'Describe the owner approval process before merging.',
@@ -129,6 +157,6 @@ describe('explicit owner approval before integration (#1398)', () => {
     'Example:\n~~~\nDo not merge until the owner approves.\n~~~',
   ])('does not hold work for %s', (body) => {
     expect(requiresOwnerApproval({ title: 'Update README', body })).toBe(false)
-    checkWrapping(body, false)
+    checkWrapping(body)
   })
 })

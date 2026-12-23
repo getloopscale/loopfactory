@@ -5651,6 +5651,10 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Do not\nwait for owner approval before merging.',
+    'You do not need to\nwait for owner approval before merging.',
+    'Explain when to\nrequest owner approval before merging.',
+    'No owner approval is required for tests.\nWait for owner approval before merging.\nOwner approval is waived for release.',
     'Update the README and tests\nDo not merge until the owner approves.',
     'Do not merge until the owner approves and you must not change the title.',
     'Do not merge without owner approval after checks pass.',
@@ -5707,6 +5711,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
         taskId,
       )
       expect(await db.select().from(decision)).toMatchObject([{ taskId, kind: 'approve', sha }])
+      expect(await listTasks(db)).toMatchObject([{ id: taskId, approved: true }])
+      await db.update(task).set({ headSha: 'different' }).where(eq(task.id, taskId))
+      expect(await listTasks(db)).toMatchObject([{ id: taskId, approved: false }])
     },
   )
 
@@ -5714,9 +5721,8 @@ describe('run-task delivery for a newly opened factory issue', () => {
     'Document the steps to run checks and request owner approval before merging.',
     'Explain how to run checks and then request owner approval before merging.',
     'You do not need to run checks and then wait for owner approval before merging.',
-    'Do not\nwait for owner approval before merging.',
-    'You do not need to\nwait for owner approval before merging.',
-    'Explain when to\nrequest owner approval before merging.',
+    'Do not wait for owner approval before merging.',
+    'Only merge after owner approval for this change has been waived.',
     'Only merge after owner approval has been waived.',
     'You do not need to wait for owner approval before merging.',
     'Document when to request owner approval before merging.',
