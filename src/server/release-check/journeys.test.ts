@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { journeyPrompt } from '../agents/prompts/release-check'
+
 import { JOURNEYS } from './journeys'
 
 describe('the journeys of a release check round', () => {
@@ -29,19 +31,40 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/runs again with the note/)
   })
 
-  it('start a new job only when the inbox has no eligible handoff to approve', () => {
+  describe('approving handed-over work', () => {
     const journey = JOURNEYS.find((j) => j.key === 'approve-handed-over-work')!
-    const [pick, setup, read, approve] = journey.steps
-    expect(pick).toMatch(/test repository/)
-    expect(pick).toMatch(/handed over/)
-    expect(pick).toMatch(/pushed commit/)
-    expect(setup).toMatch(/If no such task.*Engineering.*New job/)
-    expect(setup).toMatch(/test repository.*Start now.*Create job/)
-    expect(setup).toMatch(/Follow that task.*inbox.*handed over.*pushed commit/)
-    expect(read).toMatch(/commit is pushed/)
-    expect(read).toMatch(/checks pass before approving/)
-    expect(approve).toMatch(/Approve/)
-    expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+    const [pick, prepare, follow, read, approve] = journey.steps
+
+    it('uses an existing test task with an unapproved pushed commit', () => {
+      expect(pick).toMatch(/test repository.*handed over.*pushed commit.*awaiting approval/)
+      expect(prepare).toMatch(/^Only if you found no such task/)
+    })
+
+    it('prepares work through panel chat before attempting approval in an empty inbox', () => {
+      expect(pick).toContain('An empty inbox is normal')
+      expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
+      expect(prepare).toContain('owner decision')
+      expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
+      expect(follow).toMatch(/stop.*screenshot.*prevented/)
+      const prompt = journeyPrompt(
+        { url: 'https://staging.example', repositories: ['owner/test'] },
+        journey,
+      )
+      expect(prompt).toContain(`2. ${prepare}\n3. ${follow}\n4. ${read}\n5. ${approve}`)
+    })
+
+    it('offers New job as an alternative only when there is no eligible handoff', () => {
+      expect(prepare).toMatch(
+        /Only if you found no such task.*Alternatively, open Engineering.*New job/,
+      )
+      expect(prepare).toMatch(/New job.*test repository.*Start now.*Create job/)
+    })
+
+    it('checks the handoff and commit before approval and still requires a merge', () => {
+      expect(read).toMatch(/why it was handed over.*commit is pushed.*checks pass before approving/)
+      expect(approve).toMatch(/Approve.*panel/)
+      expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+    })
   })
 
   it('reuse a delivered task awaiting release on a test repository when available', () => {
