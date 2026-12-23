@@ -47,6 +47,9 @@ function existingIssue(starter: string, details: string) {
   // start with any number, including an HTTP status.
   const bare = /^\d+\b[.,!?;:]?\s*/.exec(details)
   if (bare && !/\b(?:create|file|crie|criar|new|nova)\b/i.test(starter)) {
+    // “Open issue N” and “abra a issue N” identify an existing issue
+    // regardless of what the owner wants to do with it.
+    if (!/\b(?:an|uma|um)\s/i.test(starter)) return true
     const rest = details.slice(bare[0].length)
     if (!rest || /^(?:and|e|please|por favor)\b/i.test(rest) || leadingRepository.test(rest))
       return true
@@ -61,11 +64,12 @@ function existingIssue(starter: string, details: string) {
 }
 
 const quoted = /"[^"]*"|“[^”]*”|(?<!\w)'[^']*'|`[^`]*`/
+const completeQuote = new RegExp('^(?:' + quoted.source + ')$')
 const quotedValue = new RegExp('^(?:' + quoted.source + ')')
 const titleMarker =
   /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/
 const bodyMarker =
-  /\b(?:(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b\s*:?|(?:body|description|descrição|corpo)\s*:)/
+  /\b(?:(?:with|com)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b\s*:?|(?:and|e)\s+(?:body|description|descrição|corpo)\b(?=\s*["“'`])|(?:body|description|descrição|corpo)\s*:)/
 const repositoryMarker = /(?<!\S)(?:repository|repo|repositório)\s*:/
 // Quoted values are atomic. Only field markers outside them can start a new field.
 const fieldToken = new RegExp(
@@ -73,6 +77,7 @@ const fieldToken = new RegExp(
   'gi',
 )
 const repoName = /["'`“<]?(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?/
+const completeRepository = new RegExp(`^${repoName.source}[.!?]?$`, 'i')
 const leadingRepository = new RegExp(
   `^(?:${locationPrefix.source})?${repoName.source}(?=[,;.?!]?(?:\\s|$))`,
   'i',
@@ -95,22 +100,43 @@ function endsBody(before: string, marker: string, after: string) {
   const closed = closedBody.test(before.trim())
   if (!closed && !separated) return false
   if (marker.endsWith(':')) return true
-  if (/^(?:titled|intitulada|with|com)\b/i.test(marker) && quotedValue.test(after.trimStart()))
-    return true
-  return closed ? /^(?:titled|intitulada)$/i.test(marker) : /^(?:with|com)\s/i.test(marker)
+  if (/^(?:titled|intitulada)$/i.test(marker))
+    return closed || completeQuote.test(after.trim().replace(/[.!?]$/, ''))
+  return /^(?:with|com)\s/i.test(marker) && (separated || quotedValue.test(after.trimStart()))
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
 export function issueDraft(request: string) {
   const text = request.trim()
   const starter =
-    /^(?:(?:please|por favor|can you|could you|você pode|pode|i want to|quero),?\s+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:a|an|uma|um|small|simple|new|github|pequena|simples|nova)\s+)*issue\b/i.exec(
+    /^(?:(?:please|por favor|can you|could you|você pode|pode|i want to|quero),?\s+)*(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:a|an|uma|um|small|simple|new|github|pequena|simples|nova)\s+)*issue\b/i.exec(
       text,
     )
   if (!starter) return
-  const details = text.slice(starter[0].length).trim()
+  const remainder = text.slice(starter[0].length)
+  const details = remainder.trim()
   if (existingIssue(starter[0], details)) return
 
+  // A labelled line owns its entire value. Only the request preceding the
+  // structured fields uses conversational syntax.
+  const lines = remainder.split(/\r?\n/)
+  const label =
+    /^(?:(repository|repo|repositório)|(title|título)|body|description|corpo|descrição)\s*:\s*(.*)$/i
+  const first = lines.findIndex((line, index) => index > 0 && label.test(line.trim()))
+  if (first < 0) return inlineDraft(details)
+  const draft = inlineDraft(lines.slice(0, first).join('\n').trim())
+  for (const line of lines.slice(first)) {
+    const match = label.exec(line.trim())
+    if (!match) continue
+    const [, repo, heading, value] = match
+    if (repo) draft.repository = completeRepository.exec(value)?.[1] ?? ''
+    if (heading) draft.title = completeQuote.test(value) ? value.slice(1, -1) : value
+  }
+  return draft
+}
+
+function inlineDraft(details: string) {
+  let ambiguousTitle = false
   let repository = ''
   let titleField = ''
   let field: IssueField = 'request'
@@ -123,7 +149,7 @@ export function issueDraft(request: string) {
       return
     }
     if (kind === 'repository') {
-      repository = leadingRepository.exec(value)?.[1] ?? ''
+      repository = completeRepository.exec(value)?.[1] ?? ''
       return
     }
     if (kind === 'request') {
@@ -145,7 +171,7 @@ export function issueDraft(request: string) {
       if (!endsBody(before, token[0], details.slice(next))) continue
     }
     if (field === 'title' && heading) {
-      if (/\b(?:or|ou)\s*$/i.test(before)) return { repository, title: '' }
+      if (/\b(?:or|ou)\s*$/i.test(before)) ambiguousTitle = true
       continue
     }
     const value = before
@@ -162,12 +188,13 @@ export function issueDraft(request: string) {
   // leaves a phrase like "in owner/repo" inside the title intact.
   const literal = quotedValue.exec(titleField)?.[0]
   const rest = titleField.slice(literal?.length ?? 0).trim()
-  const suffix = !repository && destination.exec(rest)
-  if (suffix && !suffix[2] && (!literal || suffix.index === 0)) repository = suffix[1]
-  if (literal) {
-    const title = /^(?:or|ou)\b/i.test(rest) ? '' : literal.slice(1, -1)
-    return { repository, title }
-  }
+  if (literal && /^(?:or|ou)\b/i.test(rest)) ambiguousTitle = true
+  const labelledTitle = /^(?:title|título)\s*:/i.test(details)
+  const suffix = !repository && !labelledTitle && destination.exec(rest)
+  if (suffix && !suffix[2] && (!literal || ambiguousTitle || suffix.index === 0))
+    repository = suffix[1]
+  if (ambiguousTitle) return { repository, title: '' }
+  if (literal) return { repository, title: literal.slice(1, -1) }
   const title = suffix ? titleField.slice(0, suffix.index).trim() : titleField
   return { repository, title: /^["“'`]|\n/.test(title) ? '' : title }
 }

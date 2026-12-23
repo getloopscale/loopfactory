@@ -334,6 +334,7 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Fix title and body rendering',
     'Fix src/auth/login.ts',
     'Update docs/intro in other/project',
     'Fix the function called login',
@@ -346,6 +347,8 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Repository: o/repo, Title: Fix login, Body: Compare in other/project',
+    'Title: Fix login; Repository: o/repo; Body: Compare in other/project',
     'Repository: o/repo\nTitle: Fix login\nBody: Compare in other/project',
     'Body: See other/project\nRepository: o/repo\nTitle: Fix login',
     'Title: Fix login\nDescription: See other/project\nRepo: o/repo',
@@ -370,6 +373,90 @@ describe('issue creation recovery', () => {
     expect(
       issueDraft('Create an issue\nTitle: Fix docs/intro in other/project\nRepository: o/repo'),
     ).toEqual({ repository: 'o/repo', title: 'Fix docs/intro in other/project' })
+  })
+
+  it.each([
+    'Compare the dialog, titled "Sign in" in other/project',
+    'Compare a tela, intitulada "Entrar" em other/project',
+    'Compare the dialog, titled "Sign in" on mobile in other/project',
+  ])('keeps a named object in the body out of both fields in %s', (body) => {
+    for (const repository of ['', 'o/repo']) {
+      const target = repository ? ' in ' + repository : ''
+      expect(issueDraft('Create an issue' + target + ' with body: ' + body)).toEqual({
+        repository,
+        title: '',
+      })
+    }
+  })
+
+  it.each([
+    [
+      'Title: Fix title and body rendering in other/project',
+      '',
+      'Fix title and body rendering in other/project',
+    ],
+    [
+      'Repository: o/repo\nTitle: Fix title and body rendering\nBody: Test the editor',
+      'o/repo',
+      'Fix title and body rendering',
+    ],
+    [
+      'Title: Update docs/intro in other/project\nBody: Check the docs',
+      '',
+      'Update docs/intro in other/project',
+    ],
+    [
+      'Título: Testar título e descrição em other/project\nCorpo: Ver em another/project',
+      '',
+      'Testar título e descrição em other/project',
+    ],
+    [
+      'Title: Keep "this" and body: intact;\nRepository: o/repo',
+      'o/repo',
+      'Keep "this" and body: intact;',
+    ],
+    [
+      'Title: "Fix title and body rendering"\nBody: Compare, titled "Sign in" in other/project',
+      '',
+      'Fix title and body rendering',
+    ],
+  ])('treats labelled lines as complete fields in %s', (fields, repository, title) => {
+    expect(issueDraft('Create an issue\n' + fields)).toEqual({ repository, title })
+  })
+
+  it.each([
+    'Create an issue titled A or titled B in o/repo',
+    'Create an issue titled "A" or "B" in o/repo',
+    'Crie uma issue intitulada A ou intitulada B em o/repo',
+  ])('keeps the destination even when titles are alternatives in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: '' })
+  })
+
+  it.each([
+    ['Could you please create an issue titled "Fix login" in o/repo?', 'Fix login'],
+    ['Você pode, por favor, criar uma issue em o/repo?', ''],
+    ['Please, could you open an issue in o/repo titled "Fix login"?', 'Fix login'],
+    ['Por favor, pode abrir uma issue em o/repo?', ''],
+  ])('recognizes combined polite phrases in %s', (request, title) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title })
+  })
+
+  it('leaves an ambiguous labelled repository unselected', () => {
+    expect(issueDraft('Create an issue\nRepository: o/one or o/two\nTitle: Fix login')).toEqual({
+      repository: '',
+      title: 'Fix login',
+    })
+  })
+
+  it.each([
+    'Create an issue Title: Update docs/intro in other/project',
+    'Create an issue Title: Update docs/intro in other/project\nBody: Check the docs',
+    'Crie uma issue Título: Update docs/intro in other/project, corpo: Testar',
+  ])('preserves a leading title field in %s', (request) => {
+    expect(issueDraft(request)).toEqual({
+      repository: '',
+      title: 'Update docs/intro in other/project',
+    })
   })
 
   it('preserves apostrophes within a quoted title', () => {
@@ -521,6 +608,11 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Open issue 42 to see the comments',
+    'Open issue 42 from o/repo',
+    'Open issue 502 to review the discussion',
+    'Abra a issue 42 para ler os comentários',
+    'Abrir issue 404 do projeto o/repo',
     'Open an issue 42 and summarize it',
     'Abra a issue 42 e resuma',
     'Create a new issue #42 in o/repo',
@@ -544,6 +636,9 @@ describe('issue creation recovery', () => {
     'Open issue number #42 in o/repo',
     'Open issue in o/repo #42',
     'Abra a issue #42 em o/repo',
+    'Could you please open issue 42 to see the comments?',
+    'Você pode, por favor, mostrar a issue 42?',
+    'Could you please explain how to create an issue?',
     'Show open issues',
     'Do not create an issue',
     'Add the factory label',

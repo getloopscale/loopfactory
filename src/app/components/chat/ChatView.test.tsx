@@ -734,6 +734,53 @@ describe('creating an issue when the model cannot answer', () => {
   const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
 
   it.each([
+    [
+      'en',
+      en,
+      'error',
+      'Could you please create an issue titled "Fix login" in o/other?',
+      'Open issue 42 to see the comments',
+    ],
+    [
+      'pt-BR',
+      ptBR,
+      'done',
+      'Você pode, por favor, criar uma issue em o/other?\nTítulo: Fix login\nCorpo: Compare em other/project',
+      'Abra a issue 42 para ler os comentários',
+    ],
+  ] as const)(
+    'offers an editable default-model draft only for creation in %s',
+    async (language, copy, status, prompt, unrelated) => {
+      window.localStorage.setItem(LANGUAGE_KEY, language)
+      try {
+        agent.thread = [text('u', 'user', unrelated)]
+        const view = render(tree())
+        expect(screen.queryByRole('button', { name: copy.chat.createManually })).toBeNull()
+        expect(screen.getByText(copy.chat.failedHint)).toBeDefined()
+
+        agent.status = status
+        agent.thread = [text('u2', 'user', prompt)]
+        view.rerender(tree())
+        fireEvent.click(screen.getByRole('button', { name: copy.chat.createManually }))
+        const title = await screen.findByDisplayValue('Fix login')
+        expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('o/other')
+        expect(
+          (screen.getByRole('checkbox', { name: copy.newJob.startNow }) as HTMLInputElement)
+            .checked,
+        ).toBe(false)
+        fireEvent.change(title, { target: { value: 'Reviewed title' } })
+        expect(screen.getByDisplayValue('Reviewed title')).toBeDefined()
+        expect(paths[0]).toBe('/api/agents/chat')
+        expect(paths).not.toContain('/api/agents/chat-codex')
+        expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)
+        expect(writes()).toHaveLength(0)
+      } finally {
+        window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+      }
+    },
+  )
+
+  it.each([
     ['en', en],
     ['pt-BR', ptBR],
   ] as const)('offers recovery for the %s composer starter', (language, copy) => {
