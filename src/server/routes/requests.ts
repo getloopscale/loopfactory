@@ -11,13 +11,17 @@ const subjectOf = (ctx: unknown) => (ctx as { subject?: RouteSubject }).subject
 
 /**
  * The business board (#1193), outside `/api/panel`, which stays the owner's: a requester sees the requests they
- * created, a PM and the owner every one.
+ * created, a PM, a viewer (#1238) and the owner every one. A viewer only reads: every other route refuses it.
  */
 export const GET = route()
-  .policy(roles('requester', 'pm'))
-  .handler(async ({ ctx }) => {
+  .policy(roles('requester', 'pm', 'viewer'))
+  // `older=1` puts in Live the requests that shipped before the recent window too (#1237).
+  .query(z.object({ older: z.enum(['0', '1']).optional() }))
+  .handler(async ({ ctx, query }) => {
     try {
-      return await businessBoard(getDb(), subjectOf(ctx))
+      return await businessBoard(getDb(), subjectOf(ctx), undefined, {
+        olderLive: query.older === '1',
+      })
     } catch (error) {
       return refusal(error)
     }

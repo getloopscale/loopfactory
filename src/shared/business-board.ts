@@ -232,10 +232,12 @@ export type BusinessCard = {
 }
 
 export type BusinessBoardView = {
-  role: 'owner' | 'requester' | 'pm'
+  role: 'owner' | 'requester' | 'pm' | 'viewer'
   cards: BusinessCard[]
   /** The repositories a request may go to: the enabled ones. */
   repositories: string[]
+  /** How many live requests shipped before the recent window (#1237); they are in `cards` only when asked for. */
+  olderLive: number
 }
 
 /** A round's journeys as a PM reads them: what was done and seen, never the screenshots. */

@@ -24,6 +24,8 @@ export const en = {
       live: 'Live',
     },
     empty: 'Nothing here.',
+    olderLive: (n: number) => `Show older (${n})`,
+    recentLive: 'Show only the last 14 days',
     noRequests: 'No requests yet. Create one with New request.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h in this column` : `${hours}h in this column`,
@@ -1068,7 +1070,7 @@ export const en = {
     people: {
       title: 'People',
       about:
-        'People you let into the panel besides you. A requester creates requests and follows their own; a product manager sees every request, sets priority and accepts the work. You stay the only owner.',
+        'People you let into the panel besides you. A requester creates requests and follows their own; a product manager sees every request, sets priority and accepts the work; a viewer follows every request and changes nothing. You stay the only owner.',
       provider: 'Account',
       github: 'GitHub',
       google: 'Google',
@@ -1077,7 +1079,7 @@ export const en = {
       placeholderGithub: 'octocat',
       placeholderGoogle: 'name@example.com',
       role: 'Role',
-      roles: { requester: 'Requester', pm: 'Product manager' },
+      roles: { requester: 'Requester', pm: 'Product manager', viewer: 'Viewer' },
       add: 'Add',
       remove: 'Remove',
       none: 'Nobody yet. Only you can sign in.',

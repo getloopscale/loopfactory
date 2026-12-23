@@ -100,6 +100,8 @@ export const ptBR: Copy = {
       live: 'No ar',
     },
     empty: 'Nada aqui.',
+    olderLive: (n: number) => `Mostrar anteriores (${n})`,
+    recentLive: 'Mostrar só os últimos 14 dias',
     noRequests: 'Nenhum pedido ainda. Crie um em Novo pedido.',
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h nesta coluna` : `${hours}h nesta coluna`,
@@ -1367,7 +1369,7 @@ export const ptBR: Copy = {
     people: {
       title: 'Pessoas',
       about:
-        'Pessoas que você deixa entrar no painel além de você. Quem solicita cria pedidos e acompanha os seus; o gerente de produto vê todos os pedidos, define a prioridade e aceita o trabalho. Você continua o único dono.',
+        'Pessoas que você deixa entrar no painel além de você. Quem solicita cria pedidos e acompanha os seus; o gerente de produto vê todos os pedidos, define a prioridade e aceita o trabalho; quem observa acompanha todos os pedidos e não muda nada. Você continua o único dono.',
       provider: 'Conta',
       github: 'GitHub',
       google: 'Google',
@@ -1376,7 +1378,7 @@ export const ptBR: Copy = {
       placeholderGithub: 'octocat',
       placeholderGoogle: 'nome@exemplo.com',
       role: 'Papel',
-      roles: { requester: 'Solicitante', pm: 'Gerente de produto' },
+      roles: { requester: 'Solicitante', pm: 'Gerente de produto', viewer: 'Observador' },
       add: 'Adicionar',
       remove: 'Remover',
       none: 'Ninguém ainda. Só você pode entrar.',

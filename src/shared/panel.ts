@@ -1696,8 +1696,8 @@ export type AutomationView = {
 
 export type AutomationsView = { automations: AutomationView[] }
 
-/** The roles a person on the owner's list may hold (#1192). `owner` is never one: it comes from the environment. */
-export const PERSON_ROLE_NAMES = ['requester', 'pm'] as const
+/** The roles a person on the owner's list may hold (#1192). A `viewer` (#1238) follows every request and changes nothing. `owner` is never one: it comes from the environment. */
+export const PERSON_ROLE_NAMES = ['requester', 'pm', 'viewer'] as const
 export type PersonRole = (typeof PERSON_ROLE_NAMES)[number]
 /** Who a panel session is: the owner, or a person on the list with their role. */
 export type PanelRole = 'owner' | PersonRole
