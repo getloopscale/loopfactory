@@ -2053,6 +2053,80 @@ describe('planned requests', () => {
     expect(world.issues).toHaveLength(3)
   })
 
+  it('recovers an unrecorded step quoting a dropped ordinary request marker for the right plan', async () => {
+    const { work, deps, world, items, id } = await draft(false)
+    const input = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, BOB, input)).rejects.toThrow('fetch failed')
+    items[0].body += '\n' + requestMarker(input.submissionId)
+    const confirm = { kind: 'confirm' as const, items: [items[0]] }
+    world.create = 'lose_answer'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+    world.create = 'ok'
+    later(world)
+    await expect(createRequest(deps, BOB, input)).rejects.toThrow(/may be this request/)
+    await expect(settleRequest(deps, BOB, input.submissionId)).rejects.toThrow(
+      /may be this request/,
+    )
+    expect(world.issues).toHaveLength(1)
+    await actOnPlan(work, deps, ALICE, id, confirm)
+    expect((await getPlan(getDb(), id))?.items[0].issueNumber).toBe(100)
+    expect(await createRequest(deps, BOB, input)).toMatchObject({ number: 101 })
+    expect(world.issues.map((i) => i.title)).toEqual(['One', input.title])
+  })
+
+  it.each(['inline', 'repeated', 'multiple issues'])(
+    'refuses an ambiguous ordinary request marker (%s)',
+    async (conflict) => {
+      const { deps, world } = github()
+      const input = request()
+      world.create = 'lose_answer'
+      await expect(createRequest(deps, ALICE, input)).rejects.toThrow(/socket/)
+      const issue = world.issues[0]
+      const marker = requestMarker(input.submissionId)
+      if (conflict === 'inline') issue.body = 'quoted ' + marker
+      if (conflict === 'repeated') issue.body += '\n' + marker
+      if (conflict === 'multiple issues') world.issues.push({ ...issue, number: 101 })
+      world.create = 'ok'
+      later(world)
+      await expect(createRequest(deps, ALICE, input)).rejects.toThrow(/ask the owner/)
+      await expect(settleRequest(deps, ALICE, input.submissionId)).rejects.toThrow(/ask the owner/)
+      expect((await getDb().select().from(businessRequest))[0].issueNumber).toBeNull()
+      expect(world.issues).toHaveLength(conflict === 'multiple issues' ? 2 : 1)
+    },
+  )
+
+  it.each(['inline', 'repeated'])(
+    'refuses an ambiguous plan step marker (%s)',
+    async (conflict) => {
+      const { work, deps, world, items, id } = await draft()
+      const confirm = { kind: 'confirm' as const, items: [items[0]] }
+      world.create = 'lose_answer'
+      await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+      const issue = world.issues[0]
+      const marker = issue.body.split('\n').at(-1)!
+      issue.body = conflict === 'inline' ? 'quoted ' + marker : issue.body + '\n' + marker
+      world.create = 'ok'
+      later(world)
+      await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/Could not confirm/)
+      expect((await getPlan(getDb(), id))?.items[0].issueNumber).toBeNull()
+      expect(world.issues).toHaveLength(1)
+    },
+  )
+
+  it('refuses an ordinary terminal marker on an issue already assigned to a plan', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const input = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, BOB, input)).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [items[0]] })
+    world.issues[0].body += '\n' + requestMarker(input.submissionId)
+    later(world)
+    await expect(createRequest(deps, BOB, input)).rejects.toThrow(/ask the owner/)
+    expect(world.issues).toHaveLength(1)
+  })
+
   it('does not assign a filed step quoting an ordinary submission marker to that request', async () => {
     const { work, deps, world, items, id } = await draft()
     const input = request()

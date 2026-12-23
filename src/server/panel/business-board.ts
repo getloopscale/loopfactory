@@ -106,6 +106,14 @@ const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date(
 
 /** Hidden in the body of a request's issue: the submission it was opened for. */
 export const requestMarker = (submissionId: string) => `<!-- aifactory:request:${submissionId} -->`
+
+/** A description may quote another request. Only the unique final line identifies this write. */
+export function requestMarked(body: string, submissionId: string) {
+  const text = body.trimEnd()
+  const marker = requestMarker(submissionId)
+  return text.endsWith('\n' + marker) && text.indexOf(marker) === text.length - marker.length
+}
+
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
   `<!-- aifactory:board-answer:${questionId} -->`
@@ -759,7 +767,7 @@ type Reconciled = { found: Created } | { none: true } | { unsure: string }
 /**
  * Looks on GitHub for the issue a claim may have opened when its answer was lost: an issue of the repository, open or
  * closed, whatever its labels and title now, that the factory's App itself opened (its author's id, never a login)
- * with the submission's marker in its body. Records it and returns it. That no issue was opened is concluded only when
+ * with the submission's marker as its footer. Records it and returns it. That no issue was opened is concluded only when
  * it is ruled out: with no App user id to tell its own issues apart, or any issue the App opened while the claim was
  * out that no request records (its title and marker may both have been edited away), the claim stays (`unsure`).
  */
@@ -774,11 +782,11 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
   const ours = (await deps.listIssuesSince(r.repository, from, token)).filter(
     (issue) => byFactory(issue.authorId, deps.botUserId) && issue.createdAt >= from,
   )
-  // A step may quote this submission's marker. Never claim another request's issue.
   const known = await recordedRequestIssues(deps.db, r.repository, r.id)
-  const marked = ours.find(
-    (issue) => !known.has(issue.number) && issue.body.includes(requestMarker(r.submissionId)),
-  )
+  const matches = ours.filter((issue) => requestMarked(issue.body, r.submissionId))
+  const [marked] = matches
+  if (matches.length > 1 || (marked && known.has(marked.number)))
+    return { unsure: 'Cannot tell which issue GitHub opened for this request: ask the owner' }
   if (marked) {
     const url = issueUrl(r.repository, marked.number)
     await deps.db

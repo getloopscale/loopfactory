@@ -18,6 +18,7 @@ import {
   recordedRequestIssues,
   refusedByGithub,
   requestDigest,
+  requestMarked,
   requestMarker,
   requestProblem,
   type BusinessDeps,
@@ -122,9 +123,8 @@ async function reconcileFiling(
   const until = new Date(claimedAt.getTime() + CLAIM_WAIT_MS + skew)
   const readAt = board.now?.() ?? new Date()
   const issues = await board.listIssuesSince(repository, from, token)
-  const marker = requestMarker(filingId)
   const ours = issues.filter((i) => byFactory(i.authorId, board.botUserId))
-  const matches = ours.filter((i) => i.body.trimEnd().endsWith(marker))
+  const matches = ours.filter((i) => requestMarked(i.body, filingId))
   if (matches.length > 1) throw uncertain()
   const recorded = await recordedRequestIssues(db, repository)
   if (matches.length === 1) {
