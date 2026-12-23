@@ -7,6 +7,7 @@ import { changePlan, repository, review, stageEvent, task } from '../db/schema'
 import { oneShotAssistant, type AssistantSpec } from '../factory/assistant'
 import { integrationBranch } from '../factory/branches'
 import { renderChangePlan, type ChangePlan } from '../factory/change-plan'
+import { issueTextHash } from '../factory/issue-trust'
 import { coordinatorModel } from '../factory/models'
 import { roundsNote, type Finding } from '../factory/review'
 import type { GithubApp } from '../github/app'
@@ -226,22 +227,26 @@ async function diffSummary(
 }
 
 /** The message for the redesign drafter: the issue as GitHub holds it now, the rounds that found the defect, the diff. */
-async function redesignMessageFor(deps: DraftDeps, exception: TaskException): Promise<string> {
+async function redesignMessageFor(deps: DraftDeps, exception: TaskException) {
   const [row] = await deps.db.select().from(task).where(eq(task.id, exception.taskId))
   if (!row) throw new Error(`task ${exception.taskId} does not exist`)
   if (!exception.defect) throw new Error('the judge named no defect class to remove')
   const { token } = await deps.github.installationToken(row.repository)
-  const issue = await deps.readIssue(row.repository, row.issueNumber, token)
+  const { title, body } = await deps.readIssue(row.repository, row.issueNumber, token)
+  const hash = issueTextHash(title, body)
+  // Check before the model sees the issue. An author could restore the labelled text before apply.
+  if (hash !== row.issueTextHash) return undefined
   const rounds = lastRounds(await reviewRoundsOf(deps.db, exception.taskId))
   if (!rounds) throw new Error('the last three review rounds no longer all asked for changes')
-  return redesignMessage({
+  const message = redesignMessage({
     reference: `${row.repository}#${row.issueNumber}`,
-    title: issue.title,
-    body: issue.body,
+    title,
+    body,
     defect: exception.defect,
     rounds,
     diffSummary: await diffSummary(deps, row, token),
   })
+  return { message, issue: { title, body, hash } }
 }
 
 /**
@@ -259,15 +264,24 @@ export async function draftRedesign(
     return { action: 'escalate', reason: `${decision.reason}, but no redesign drafter is set up` }
   }
   let answer: { response: string; cost: number }
+  let redesignIssue: Decision['redesignIssue']
   try {
-    answer = await deps.redesigner(await redesignMessageFor(deps, exception))
+    const input = await redesignMessageFor(deps, exception)
+    if (!input) {
+      return {
+        action: 'escalate',
+        reason: 'The issue title and body could not be verified against the task before redesign.',
+      }
+    }
+    redesignIssue = input.issue
+    answer = await deps.redesigner(input.message)
   } catch (error) {
     return { ...decision, failure: error instanceof Error ? error.message : String(error) }
   }
   const parsed = parseRedesignDraft(answer.response)
   // A draft that parses is kept even when it declares a protected file: `apply.ts` refuses it (`redesignRefusal`) in
   // every mode, so the row records the draft and the refusal, and the task stays with a person.
-  if (parsed.ok) return { ...decision, redesign: parsed.draft, costUsd: answer.cost }
+  if (parsed.ok) return { ...decision, redesign: parsed.draft, redesignIssue, costUsd: answer.cost }
   return {
     action: 'escalate',
     reason: `${decision.reason}, but the drafter's answer could not be used: ${parsed.error}`,

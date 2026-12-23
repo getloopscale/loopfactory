@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { repository, review, task } from '../db/schema'
+import { issueTextHash } from '../factory/issue-trust'
 
 import { coordinate, recordedNow, type CoordinatorDeps } from './coordinate'
 import type { RecordedAction } from './decide'
@@ -188,7 +189,16 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
   }))
   const rowsOf = (table: unknown) =>
     table === task
-      ? [{ id: 7, repository: 'o/r', issueNumber: 5, headSha: 'abc1234' }]
+      ? [
+          {
+            id: 7,
+            repository: 'o/r',
+            issueNumber: 5,
+            headSha: 'abc1234',
+            stage: 'handoff',
+            issueTextHash: issueTextHash('T', 'Parse the verdict.'),
+          },
+        ]
       : table === review
         ? rounds
         : table === repository
@@ -263,6 +273,27 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
       draft: { rule: 'a fenced verdict block parsed with JSON.parse' },
     })
   })
+
+  it.each([{ title: 'Edited' }, { body: 'Edited' }])(
+    'refuses a redesign when the issue changes between draft and apply (%o)',
+    async (edit) => {
+      const { deps, redesigner } = depsWith('{"same":true,"defect":"the parser misreads prose"}')
+      const issue = { number: 5, title: 'T', body: 'Parse the verdict.', labels: [] }
+      deps.readIssue = vi
+        .fn<typeof deps.readIssue>()
+        .mockResolvedValueOnce(issue)
+        .mockResolvedValueOnce({ ...issue, ...edit })
+      await coordinate(deps, 'auto')
+      expect(redesigner).toHaveBeenCalledTimes(1)
+      expect(deps.readIssue).toHaveBeenCalledTimes(2)
+      expect(deps.issues.updateIssueBody).not.toHaveBeenCalled()
+      expect(rows[0]).toMatchObject({
+        action: 'redesign',
+        outcome: 'refused',
+        reason: expect.stringContaining('issue changed'),
+      })
+    },
+  )
 
   it('records a failure and writes nothing when what the branch changes cannot be read', async () => {
     const { deps, redesigner } = depsWith(

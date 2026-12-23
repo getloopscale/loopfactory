@@ -36,6 +36,7 @@ function setup(
     source?: string
     stage?: string
     refuseWrite?: boolean
+    recordedHash?: string
   } = {},
 ) {
   const inserted: Record<string, unknown>[] = []
@@ -49,6 +50,7 @@ function setup(
             id: 1,
             repository: 'o/r',
             issueNumber: 5,
+            issueTextHash: opts.recordedHash ?? issueTextHash('t', 'Do it.'),
             stage: opts.stage ?? 'handoff',
             headSha: 'abc',
             source: opts.source ?? 'github',
@@ -265,6 +267,7 @@ describe('applying a redesign (#1354)', () => {
   const redesigned = (over: Partial<RedesignDraft> = {}): Decision => ({
     action: 'redesign',
     reason: 'one defect class',
+    redesignIssue: { title: 't', body: 'Do it.', hash: before },
     redesign: {
       defect: 'the parser misreads prose',
       remove: ['the heuristic parser'],
@@ -302,6 +305,14 @@ describe('applying a redesign (#1354)', () => {
       outcome: 'applied',
       draft: { defect: 'the parser misreads prose', rule: expect.any(String) },
     })
+  })
+
+  it('refuses a redesign when the task hash changed even if the issue was restored', async () => {
+    const { deps, bodies, hashes } = setup({ recordedHash: issueTextHash('t', 'New text') })
+    expect(await applyDecision(deps, sameDefect, redesigned(), 'auto')).toBe('refused')
+    expect(bodies).toEqual([])
+    expect(hashes).toEqual([])
+    expect(sendBack).not.toHaveBeenCalled()
   })
 
   it('applies a redesign when only its prose mentions protected files', async () => {

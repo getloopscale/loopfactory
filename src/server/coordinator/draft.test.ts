@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { repository, review, task } from '../db/schema'
 import { assistantTools } from '../factory/assistant'
+import { issueTextHash } from '../factory/issue-trust'
 
 import type { Decision } from './decide'
 import {
@@ -113,12 +114,23 @@ describe('drafting a redesign (#1354)', () => {
     head: 'h@1',
     defect: 'a checkpoint that a later read contradicts',
   } as unknown as TaskException
+  const issue = { title: 'Publications', body: 'Keep a checkpoint.' }
+  const hash = issueTextHash(issue.title, issue.body)
   const decision: Decision = { action: 'redesign', reason: 'one defect class' }
 
   function run(response: string, over: Partial<DraftDeps> = {}, taskOver: object = {}) {
     const rowsOf = (table: unknown) =>
       table === task
-        ? [{ id: 1, repository: 'o/r', issueNumber: 5, headSha: 'head123', ...taskOver }]
+        ? [
+            {
+              id: 1,
+              repository: 'o/r',
+              issueNumber: 5,
+              headSha: 'head123',
+              issueTextHash: hash,
+              ...taskOver,
+            },
+          ]
         : table === repository
           ? [{ baseBranch: 'main' }]
           : table === review
@@ -137,7 +149,7 @@ describe('drafting a redesign (#1354)', () => {
     const deps = {
       db: { select: () => ({ from: (t: unknown) => chain(rowsOf(t)) }) },
       github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
-      readIssue: async () => ({ number: 5, title: 'Publications', body: 'Keep a checkpoint.' }),
+      readIssue: async () => ({ number: 5, ...issue }),
       drafter: async () => ({ response: '', cost: 0 }),
       redesigner: async (message: string) => {
         messages.push(message)
@@ -163,13 +175,32 @@ describe('drafting a redesign (#1354)', () => {
 
   it('reads the issue, the findings of the three rounds and the diff summary, and keeps the draft', async () => {
     const { out, messages, compared } = run(JSON.stringify(draft))
-    expect(await out).toEqual({ ...decision, redesign: draft, costUsd: 0.2 })
+    expect(await out).toEqual({
+      ...decision,
+      redesign: draft,
+      redesignIssue: { ...issue, hash },
+      costUsd: 0.2,
+    })
     expect(compared).toEqual([['main', 'head123']])
     expect(messages[0]).toContain('Keep a checkpoint.')
     for (const n of [2, 3, 4]) expect(messages[0]).toContain(`publication ${n} excluded wrongly`)
     expect(messages[0]).toContain('modified src/publications.ts')
     expect(messages[0]).toContain('<defect>\na checkpoint that a later read contradicts')
   })
+
+  it.each([null, issueTextHash(issue.title, 'Original body')])(
+    'escalates before calling the model when the recorded hash is %s and cannot verify the issue',
+    async (recorded) => {
+      const { out, messages, compared } = run(
+        JSON.stringify(draft),
+        {},
+        { issueTextHash: recorded },
+      )
+      expect((await out).action).toBe('escalate')
+      expect(messages).toEqual([])
+      expect(compared).toEqual([])
+    },
+  )
 
   it('drafts nothing applicable without the diff summary: no head, no comparison API, or a comparison that fails', async () => {
     const noApi = run(JSON.stringify(draft), { api: undefined })

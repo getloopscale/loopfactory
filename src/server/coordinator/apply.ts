@@ -5,7 +5,7 @@ import { coordinatorAction, repository, task } from '../db/schema'
 import { declaredBlockers } from '../factory/blockers'
 import { integrationBranch } from '../factory/branches'
 import { release, ReleaseRefused } from '../factory/deliver'
-import { recordFactoryEdit, textWritten } from '../factory/issue-trust'
+import { issueTextHash, recordFactoryEdit, textWritten } from '../factory/issue-trust'
 import { outcome as transition } from '../factory/transitions'
 import type { Issue } from '../github/issues'
 import type { PromotionApi } from '../github/promotion-api'
@@ -246,18 +246,29 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
  * the factory's design decision to the issue body, records the text it left as the factory's, and sends the task back
  * on its branch with a note pointing at the section.
  */
-async function redesign(deps: ApplyDeps, taskId: number, draft: RedesignDraft): Promise<Performed> {
+async function redesign(
+  deps: ApplyDeps,
+  taskId: number,
+  draft: RedesignDraft,
+  before: Decision['redesignIssue'],
+): Promise<Performed> {
   const [row] = await deps.db.select().from(task).where(eq(task.id, taskId))
   if (!row) throw new ActionRefused(`task ${taskId} does not exist`)
   const allowed = transition(row, 'coordinator_send_back')
   if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
   refuseLinear(row, 'redesign')
+  if (!before || row.issueTextHash !== before.hash) {
+    throw new ActionRefused('the task no longer matches the issue used for the redesign')
+  }
   const { token } = await deps.github.installationToken(row.repository)
   const read = await deps.readIssue(row.repository, row.issueNumber, token)
+  if (issueTextHash(read.title, read.body) !== before.hash) {
+    throw new ActionRefused('the issue changed after the redesign was drafted')
+  }
   const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
-  const updated = [read.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
   await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
-  await recordFactoryEdit(deps.db, taskId, read, textWritten(read, updated))
+  await recordFactoryEdit(deps.db, taskId, before, textWritten(before, updated))
   await sendBackByCoordinator(deps, taskId, redesignNote(draft), { fromReview: true })
   return { done: 'wrote the design decision into the issue' }
 }
@@ -451,7 +462,9 @@ const APPLIERS: Partial<Record<Decision['action'], Applier>> = {
   scope: async (deps, exception, decision) =>
     decision.draft ? await scope(deps, exception.taskId, decision.draft) : undefined,
   redesign: async (deps, exception, decision) =>
-    decision.redesign ? await redesign(deps, exception.taskId, decision.redesign) : undefined,
+    decision.redesign
+      ? await redesign(deps, exception.taskId, decision.redesign, decision.redesignIssue)
+      : undefined,
   release: async (deps, exception, decision) => {
     if (!decision.bump) return undefined
     await release(deps, exception.taskId, {
