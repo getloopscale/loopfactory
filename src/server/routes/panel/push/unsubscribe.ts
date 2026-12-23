@@ -12,8 +12,11 @@ export const POST = route()
   .body(z.union([z.object({ endpoint: PushEndpoint }), z.object({ id: z.number().int() })]))
   .handler(async ({ body }) => {
     const db = getDb()
-    if ('endpoint' in body) await removeSubscription(db, body.endpoint)
-    else await removeSubscriptionById(db, body.id)
+    const removed =
+      'endpoint' in body
+        ? await removeSubscription(db, body.endpoint)
+        : await removeSubscriptionById(db, body.id)
+    if (!removed.length) return Response.json({ error: 'Device unavailable' }, { status: 409 })
     return { ok: true }
   })
   .build()

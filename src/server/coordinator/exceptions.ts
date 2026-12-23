@@ -238,9 +238,13 @@ export function readsCiOutput(
 /** Checks still red after the run's attempts, as the run says it: one of them `failed at` a commit. */
 const CHECKS_RED = new RegExp(`^${NO_PULL_REQUEST}.*"[^"]*" failed at [0-9a-f]{7}`, 's')
 
+const CHECKS_RED_ON_MERGE =
+  /^"[^"]+"(?:, "[^"]+")* failed on the work merged with \S+ at [0-9a-f]{7} \([0-9a-f]{7}\)$/
+
 /** The failures the coordinator has an action for, by how the run starts their reason. */
 const FAILURE_CAUSES: [ExceptionKind, (error: string) => boolean][] = [
   ['checks_red', (error) => CHECKS_RED.test(error)],
+  ['checks_red_on_merge', (error) => CHECKS_RED_ON_MERGE.test(error)],
   ['out_of_time', (error) => error.startsWith(NO_TIME_LEFT) || AGENT_OUT_OF_TIME.test(error)],
   ['no_change', (error) => error.startsWith(NO_CHANGE)],
 ]
@@ -250,6 +254,9 @@ export function failureCause(error: string): ExceptionKind {
   return FAILURE_CAUSES.find(([, matches]) => matches(error))?.[0] ?? 'failure'
 }
 
+const quotesFailedChecks = (kind: ExceptionKind) =>
+  kind === 'checks_red' || kind === 'checks_red_on_merge'
+
 /** The handoffs whose exception quotes the checks the factory ran. */
 const CHECKED_CAUSES: ExceptionKind[] = ['checks_unchanged', 'checks_broke_after_review']
 
@@ -257,7 +264,9 @@ const CHECKED_CAUSES: ExceptionKind[] = ['checks_unchanged', 'checks_broke_after
 export function readsChecks(stage: TaskStage, detail: Record<string, unknown> | null): boolean {
   if (stage === 'handoff') return CHECKED_CAUSES.includes(causeOf(detail))
   if (stage !== 'failed') return false
-  return failureCause(text(detail?.error)) === 'checks_red' || retryableFailure(detail) === 'base'
+  return (
+    quotesFailedChecks(failureCause(text(detail?.error))) || retryableFailure(detail) === 'base'
+  )
 }
 
 const unknown = (evidence: string) => ({ kind: 'unknown' as const, evidence })
@@ -407,7 +416,7 @@ function failedWork(error: string, last: LastEvent, facts: TaskFacts): Found {
   const identity =
     facts.headSha !== null && last.id !== undefined ? `${facts.headSha}@${last.id}` : undefined
   const found: Found = { kind, evidence: error, ...(identity ? { identity } : {}), ...conflict }
-  if (kind !== 'checks_red') return found
+  if (!quotesFailedChecks(kind)) return found
   const checks = facts.checks
   if (checks && !checks.read) return unknown(`could not read ${checks.tried}: ${checks.error}`)
   return { ...found, checkOutput: failingOutput(checks?.value ?? [], facts.headSha ?? '') }

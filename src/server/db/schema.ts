@@ -1199,7 +1199,8 @@ export const metricSignal = pgTable(
  * a repository's release train (`coordinator/release-train.ts`): work ready for a release, the one retry of a
  * refused release on the same head, a red release branch that holds the train, and an integration branch
  * red for too long while it holds tasks (`base_red`). A failure whose reason the coordinator acts on is its own
- * kind: checks still red after the attempts (`checks_red`), a run out of time (`out_of_time`) and an agent that
+ * kind: checks still red after the attempts (`checks_red`), checks failing only on the combined work
+ * (`checks_red_on_merge`), a run out of time (`out_of_time`) and an agent that
  * changed nothing (`no_change`) and a merge of the integration branch with no agent that conflicted
  * (`base_conflict`); any other is a `failure`. A handoff of integrated work after its automatic runs is its own kind
  * too: a pull request that still conflicts with its base (`pull_conflict`), a base that passes the checks blamed on
@@ -1216,6 +1217,7 @@ export const EXCEPTION_KINDS = [
   'environment',
   'failure',
   'checks_red',
+  'checks_red_on_merge',
   'out_of_time',
   'no_change',
   'unknown',
@@ -1443,10 +1445,12 @@ export const improverDecision = pgTable(
   (t) => [index('improver_decision_repository').on(t.repository, t.id)],
 )
 
-/** One browser the owner turned notifications on in. The endpoint is the browser's address at its push service. */
+/** One browser. A null person is the owner. The endpoint is the browser's address at its push service. */
 export const pushSubscription = pgTable('push_subscription', {
   id: serial('id').primaryKey(),
   endpoint: text('endpoint').notNull().unique(),
+  personId: integer('person_id').references(() => panelPerson.id, { onDelete: 'cascade' }),
+  allRequests: boolean('all_requests').notNull().default(false),
   p256dh: text('p256dh').notNull(),
   auth: text('auth').notNull(),
   /** Read from the user agent, so the owner can tell the devices apart. */
@@ -1469,6 +1473,8 @@ export const pushSent = pgTable(
       .notNull()
       .references(() => pushSubscription.id, { onDelete: 'cascade' }),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Non-null until the browser confirms display. Existing deliveries and baselines stay complete. */
+    retryAt: timestamp('retry_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('push_sent_item').on(t.identity, t.itemAt, t.subscriptionId)],
 )
@@ -1917,5 +1923,32 @@ export const selfDeployAttempt = pgTable(
     uniqueIndex('self_deploy_attempt_one_deploying')
       .on(t.outcome)
       .where(sql`${t.outcome} = 'deploying'`),
+  ],
+)
+
+/** Live reviews in submission order. A note without a request is a durable, unconfirmed GitHub write. */
+export const businessReview = pgTable(
+  'business_review',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id, { onDelete: 'cascade' }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** Null for acceptance. Retries always use the original submission. */
+    note: text('note'),
+    title: text('title'),
+    submissionId: text('submission_id'),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    /** Null after a decision. Preparing precedes the first POST. Retrying prepares
+     * another attempt after a lost answer. Only posting authorizes a GitHub write. */
+    writePhase: text('write_phase', { enum: ['preparing', 'retrying', 'posting', 'unconfirmed'] }),
+    requestId: integer('request_id').references(() => businessRequest.id),
+  },
+  (t) => [
+    index('business_review_task').on(t.taskId, t.id),
+    uniqueIndex('business_review_submission').on(t.submissionId),
+    uniqueIndex('business_review_request').on(t.requestId),
   ],
 )

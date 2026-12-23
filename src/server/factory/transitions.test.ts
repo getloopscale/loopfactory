@@ -43,6 +43,9 @@ const each = <T>(stages: readonly TaskStage[], value: T) =>
   Object.fromEntries(stages.map((stage) => [stage, value]))
 
 describe('the transition table', () => {
+  it('only allows business reviews after release', () => {
+    expect(acting('review_live')).toEqual({ released: 'review_live' })
+  })
   it('declares an outcome for every stage and every event', () => {
     const events: Record<TransitionEvent, true> = {
       approve: true,
@@ -55,6 +58,7 @@ describe('the transition table', () => {
       release: true,
       conversation: true,
       open_terminal: true,
+      review_live: true,
       retry_due: true,
       conflict_rerun: true,
       send_back_after_ci: true,
@@ -84,7 +88,7 @@ describe('the transition table', () => {
     }
     expect([...EVENTS].sort()).toEqual(Object.keys(events).sort())
     const pairs = EVENTS.flatMap((event) => TASK_STAGES.map((stage) => ({ event, stage })))
-    expect(pairs).toHaveLength(36 * 15)
+    expect(pairs).toHaveLength(37 * 15)
     for (const { event, stage } of pairs) {
       const declared = outcome({ stage }, event)
       expect(['action', 'ignored', 'refused'], `${stage} + ${event}`).toContain(declared?.kind)

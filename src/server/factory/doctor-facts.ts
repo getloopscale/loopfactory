@@ -16,7 +16,7 @@ import { FACTORY_LABEL } from '../ingest/decide'
 
 import { integrationBranch, PRE_RELEASE_BRANCH } from './branches'
 import { usesChangesets, withChangesetCheck } from './changesets'
-import type { ProviderProofs } from '../../shared/panel'
+import type { SandboxProviderName } from '../../shared/panel'
 import type { DoctorTried, RecipeWhy } from '../../shared/doctor-say'
 import {
   AGENT_GUIDES,
@@ -31,6 +31,7 @@ import {
   unread,
   type AccessFacts,
   type DoctorFacts,
+  type ProviderChecksFacts,
   type PublishFacts,
   type Read,
   type RecentChecks,
@@ -61,6 +62,7 @@ import { loadRepoConfig, type RepoConfig } from './repo-config'
  */
 export type DoctorSources = {
   db: Database
+  provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
   sandboxes?: Pick<
     IsolatedSandboxProvider,
@@ -280,17 +282,24 @@ type RepositoryFacts = Omit<
   | 'access'
   | 'events'
   | 'sandbox'
+  | 'provider'
   | 'providerProofs'
   | keyof Awaited<ReturnType<typeof readCodebase>>
 >
 
 /** What the proofs of the repository's checks found on each sandbox provider. */
-async function readProviderProofs(db: Database, name: string): Promise<ProviderProofs> {
+async function readProviderProofs(db: Database, name: string): Promise<ProviderChecksFacts> {
   const [row] = await db
-    .select({ proofs: repository.checksProofByProvider })
+    .select({
+      proofs: repository.checksProofByProvider,
+      latest: repository.checksProof,
+      proven: repository.checksProven,
+      provenSha: repository.checksProvenSha,
+      checks: repository.checks,
+    })
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${name})`)
-  return row?.proofs ?? {}
+  return row ?? { proofs: {}, latest: null, checks: null, proven: [], provenSha: null }
 }
 
 async function readRepository(reader: Reader): Promise<RepositoryFacts> {
@@ -410,7 +419,15 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
       async () => (await github.installationToken(name)).token,
     ),
   ])
-  const local = { repo: name, integration, access, events, sandbox, providerProofs }
+  const local = {
+    repo: name,
+    integration,
+    access,
+    events,
+    sandbox,
+    providerProofs,
+    provider: sources.provider,
+  }
   if (!token.read) {
     return {
       ...local,

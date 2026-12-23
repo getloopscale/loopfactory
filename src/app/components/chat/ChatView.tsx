@@ -4,7 +4,15 @@ import { useNavigate } from 'react-router'
 import { useAgent } from 'loopzero/client'
 
 import type { ChatMessageView, ChatModel } from '../../../shared/panel'
-import { AGENT_PATH, chatApi, displayed, handedOver, handOver, promptWith } from '../../lib/chat'
+import {
+  AGENT_PATH,
+  chatApi,
+  displayed,
+  handedOver,
+  handOver,
+  hasReply,
+  promptWith,
+} from '../../lib/chat'
 import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
 import { useCopy } from '../../lib/copy'
@@ -32,6 +40,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [loading, setLoading] = useState(chatId !== undefined && !handed)
   const [loadError, setLoadError] = useState(false)
   const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
   // Reuse the conversation if a failed save or agent error kept us on the new chat page.
   const created = useRef<string | undefined>(undefined)
@@ -53,11 +62,18 @@ export function ChatView({ chatId }: { chatId?: string }) {
       ].map(displayed),
     [restored, agent.thread],
   )
-  const latest = useRef(messages)
-  latest.current = messages
-  // A save can finish after the next turn starts. Navigating replaces the live agent and its cards.
-  const canNavigate = useRef(false)
-  canNavigate.current = agent.status === 'done' && agent.pendingApprovals.length === 0
+  // Navigation remounts useAgent. Only messages survive it, so keep live approvals and errors here.
+  const finished = agent.status === 'done' && agent.pendingApprovals.length === 0
+  const answered = finished && hasReply(messages)
+  const canNavigate = useRef(answered)
+  canNavigate.current = answered
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!chatId || handed) return
@@ -80,47 +96,70 @@ export function ChatView({ chatId }: { chatId?: string }) {
    * Keeps the conversation: creates it the first time, and sends the owner to its address once it is saved.
    * A request that fails leaves the answer on the page with a message; the next answer tries again.
    */
-  const keep = useCallback(async () => {
-    try {
-      let target = chatId ?? created.current
-      if (!target) {
-        target = (await chatApi.create(model)).id
-        created.current = target
+  const keep = useCallback(
+    async (snapshot: ChatMessageView[], complete: boolean) => {
+      setSaving(true)
+      try {
+        let target = chatId ?? created.current
+        if (!target) {
+          target = (await chatApi.create(model)).id
+          created.current = target
+        }
+        await chatApi.save(target, snapshot)
+        reload()
+        if (!mounted.current) return
+        setUnsaved(false)
+        if (!complete || !canNavigate.current) {
+          setSaving(false)
+          return
+        }
+        handOver(target, snapshot, model)
+        if (chatId) setSaving(false)
+        else await navigate(`/chat/${target}`, { replace: true })
+      } catch {
+        setSaving(false)
+        setUnsaved(true)
       }
-      await chatApi.save(target, latest.current)
-      setUnsaved(false)
-      handOver(target, latest.current, model)
-      reload()
-      if (!chatId && canNavigate.current) void navigate(`/chat/${target}`, { replace: true })
-    } catch {
-      setUnsaved(true)
-    }
-  }, [chatId, model, navigate, reload])
+    },
+    [chatId, model, navigate, reload],
+  )
 
+  const wasAnswered = useRef(answered)
   const before = useRef(agent.status)
   useEffect(() => {
-    const was = before.current
+    const wasStreaming = before.current === 'streaming'
     before.current = agent.status
-    if (
-      was === 'streaming' &&
-      (agent.status === 'done' || agent.status === 'error') &&
-      latest.current.length > 0
-    ) {
-      void keep()
+    if (saving) return
+    if (answered && !wasAnswered.current) void keep(messages, true)
+    wasAnswered.current = answered
+
+    // Keep a stopped request in place. Let an immediate retry or approval result supersede it.
+    const awaitingLabel =
+      agent.status === 'done' && agent.pendingApprovals.some((a) => a.toolName === 'start_issue')
+    if (wasStreaming && messages.length && (agent.status === 'error' || awaitingLabel)) {
+      let current = true
+      queueMicrotask(() => {
+        if (current) void keep(messages, false)
+      })
+      return () => {
+        current = false
+      }
     }
-  }, [agent.status, keep])
+  }, [agent.status, agent.pendingApprovals, answered, keep, messages, saving])
+
+  const locked = saving || agent.pendingApprovals.length > 0
 
   function send(text: string) {
     const trimmed = text.trim()
-    if (trimmed === '' || agent.status === 'streaming') return
-    agent.send({ message: promptWith(latest.current, trimmed) })
+    if (locked || trimmed === '' || agent.status === 'streaming') return
+    agent.send({ message: promptWith(messages, trimmed) })
     setValue('')
   }
 
   /** A new model starts a new live stream, so what was said so far is folded into the kept part first. */
   function changeModel(next: ChatModel) {
-    if (next === model) return
-    setRestored(latest.current)
+    if (locked || next === model) return
+    setRestored(messages)
     setModel(next)
     if (chatId) void chatApi.patch(chatId, { model: next })
   }
@@ -131,21 +170,30 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const composer = (
     <div className="w-full">
       <Pending conversation={agent} />
+      {finished && !answered ? (
+        <p role="alert" className="mb-2 text-sm">
+          {t.chat.noAnswer}
+        </p>
+      ) : null}
       {unsaved ? (
         <p role="alert" className="mb-2 text-sm text-destructive">
           {t.chat.notSaved}
         </p>
       ) : null}
       {needsConnection ? <ChatgptConnect onConnected={checkConnection} /> : null}
-      <MessageBox
-        value={value}
-        onValueChange={setValue}
-        onSubmit={send}
-        running={running}
-        onStop={() => agent.abort()}
-        placeholder={t.chat.askFactory}
-        trailing={<ModelPicker model={model} onChange={changeModel} />}
-      />
+      <fieldset disabled={locked} className="min-w-0 disabled:opacity-60">
+        <MessageBox
+          value={value}
+          onValueChange={setValue}
+          onSubmit={send}
+          running={running}
+          onStop={() => {
+            if (!locked) agent.abort()
+          }}
+          placeholder={t.chat.askFactory}
+          trailing={<ModelPicker model={model} onChange={changeModel} />}
+        />
+      </fieldset>
     </div>
   )
 

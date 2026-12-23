@@ -1,6 +1,28 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+
+import { describe, expect, it, vi } from 'vitest'
 
 import { isServerOnly, isWorkerOnly, mainProcessCronLock, mainProcessOnly } from './worker-only'
+
+it('runs jobs and crons together in the single staging service', async () => {
+  const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  const roles = ['FACTORY_SERVER_ONLY', 'FACTORY_WORKER_ONLY', 'FACTORY_JOBS']
+  try {
+    vi.stubEnv('DATABASE_URL', 'postgres://factory:factory@localhost:1/staging')
+    for (const role of roles) {
+      const value = unit.match(new RegExp(`^Environment=${role}=(.*)$`, 'm'))?.[1]
+      expect(value).toBeDefined()
+      vi.stubEnv(role, value)
+    }
+    vi.resetModules()
+    const { default: loaded } = await import('../../../loopzero.config')
+    expect(loaded.jobs?.worker.enabled).toBe(true)
+    expect(loaded.cron?.lock).toBeDefined()
+    expect(await mainProcessOnly(async () => 'polled')()).toBe('polled')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
 
 describe('isServerOnly', () => {
   it('is on only for FACTORY_SERVER_ONLY=1', () => {

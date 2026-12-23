@@ -6,6 +6,8 @@ import {
   describeApproval as describe_,
   displayed,
   groupChats as group,
+  hasReply,
+  openedIssue,
   NEW_MESSAGE,
   promptWith,
   textOf,
@@ -30,6 +32,49 @@ const summary = (id: string, title: string, pinned = false): ChatSummary => ({
   pinned,
   model: 'openrouter',
   updatedAt: '2026-11-05T10:00:00Z',
+})
+
+describe('the latest chat outcome', () => {
+  const request = say('user', 'Open an issue')
+  const tool = (name: string, state: string): ChatMessageView => ({
+    id: 'a',
+    role: 'assistant',
+    parts: [{ type: `tool-${name}`, state }],
+  })
+
+  it('ignores previous answers, whitespace, lookups and failed actions', () => {
+    expect(
+      hasReply([
+        say('assistant', 'Previous reply'),
+        request,
+        say('assistant', '  '),
+        tool('factory_status', 'output-available'),
+        tool('start_job', 'output-error'),
+      ]),
+    ).toBe(false)
+  })
+
+  it('recognizes prose, completed changes and refused approvals', () => {
+    expect(hasReply([request, say('assistant', 'Done')])).toBe(true)
+    expect(hasReply([request, tool('start_job', 'output-available')])).toBe(true)
+    expect(hasReply([request, tool('start_job', 'output-denied')])).toBe(true)
+  })
+
+  it('only extracts an issue from a successful start_job confirmation', () => {
+    const url = 'https://github.com/org/repo.test/issues/42'
+    const part = {
+      type: 'tool-start_job',
+      state: 'output-available',
+      output: `Opened ${url} and started the factory on it.`,
+    }
+    expect(openedIssue(part)).toBe(url)
+    expect(openedIssue({ ...part, type: 'tool-list_tasks' })).toBeUndefined()
+    expect(openedIssue({ ...part, state: 'output-denied' })).toBeUndefined()
+    expect(
+      openedIssue({ ...part, output: part.output.replace('github.com', 'github.com.example') }),
+    ).toBeUndefined()
+    expect(openedIssue({ ...part, output: { url } })).toBeUndefined()
+  })
 })
 
 describe('textOf', () => {

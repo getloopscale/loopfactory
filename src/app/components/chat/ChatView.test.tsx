@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Agent = {
@@ -52,7 +59,7 @@ const text = (id: string, role: string, body: string) => ({
 
 type Call = { url: string; method: string; body?: unknown }
 let calls: Call[]
-let routes: Record<string, () => Response>
+let routes: Record<string, () => Response | Promise<Response>>
 
 beforeEach(() => {
   agent = fresh()
@@ -383,7 +390,9 @@ describe('the page a new conversation is taken to', () => {
   const pages = () => (
     <MemoryRouter initialEntries={['/']}>
       <ChatsProvider enabled={false}>
+        <Link to="/elsewhere">Leave chat</Link>
         <Routes>
+          <Route path="/elsewhere" element={<p>Elsewhere</p>} />
           <Route path="/" element={<ChatView />} />
           <Route path="/chat/:chatId" element={<Kept />} />
         </Routes>
@@ -391,6 +400,246 @@ describe('the page a new conversation is taken to', () => {
       </ChatsProvider>
     </MemoryRouter>
   )
+
+  const request = text('u', 'user', 'Create a GitHub issue')
+  const chatWrites = () =>
+    calls.filter((c) => c.url.startsWith('/api/panel/chats') && c.method !== 'GET')
+  const begin = () => {
+    agent.thread = [request]
+    agent.status = 'streaming'
+    return render(pages())
+  }
+
+  it.each(['streaming', 'done'] as const)(
+    'protects the approval from model changes while %s',
+    (status) => {
+      agent.status = status
+      agent.thread = [request]
+      agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+      render(pages())
+      const model = screen.getByRole('button', { name: ptBR.chat.model })
+      fireEvent.keyDown(model, { key: 'Enter' })
+      const other = screen.queryByRole('menuitem', { name: /ChatGPT/ })
+      if (other) fireEvent.click(other)
+      expect(paths).not.toContain('/api/agents/chat-codex')
+      expect(model.matches(':disabled')).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: ptBR.chat.reject }))
+      expect(agent.approve).toHaveBeenCalledWith('issue', { approved: false })
+    },
+  )
+
+  it('protects the approval from another submission and keeps approval actionable', () => {
+    agent.status = 'done'
+    agent.thread = [request]
+    agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+    render(pages())
+    const box = screen.getByLabelText(ptBR.composer.message)
+    fireEvent.change(box, { target: { value: 'next' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.submit(screen.getByRole('button', { name: ptBR.composer.send }).closest('form')!)
+    expect(agent.send).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.approve }))
+    expect(agent.approve).toHaveBeenCalledWith('issue', { approved: true })
+  })
+
+  it('protects the approval from stopping the live stream', () => {
+    agent.status = 'streaming'
+    agent.thread = [request]
+    agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+    render(pages())
+    fireEvent.click(screen.getByRole('button', { name: ptBR.composer.stop }))
+    expect(agent.abort).not.toHaveBeenCalled()
+  })
+
+  it.each(['POST', 'PUT'])(
+    'blocks overlapping turns during a delayed %s and hands over once',
+    async (method) => {
+      const id = method === 'POST' ? 'slow-create' : 'slow-save'
+      let release!: (response: Response) => void
+      const delayed = new Promise<Response>((resolve) => {
+        release = resolve
+      })
+      routes['POST /api/panel/chats'] = method === 'POST' ? () => delayed : json({ id })
+      routes[`PUT /api/panel/chats/${id}/messages`] =
+        method === 'PUT' ? () => delayed : json({ id })
+      const view = begin()
+      agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(chatWrites().at(-1)?.method).toBe(method))
+      const box = screen.getByLabelText(ptBR.composer.message)
+      fireEvent.change(box, { target: { value: 'next' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      expect(agent.send).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: ptBR.chat.model }).matches(':disabled')).toBe(true)
+      expect(screen.getByLabelText('where').textContent).toBe('/')
+      release(json({ id })())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+      agent = fresh()
+      view.rerender(pages())
+      expect(chatWrites().map((c) => c.method)).toEqual(['POST', 'PUT'])
+      expect(screen.getByText('Created issue #42')).toBeDefined()
+      const next = screen.getByLabelText(ptBR.composer.message)
+      fireEvent.change(next, { target: { value: 'next' } })
+      fireEvent.keyDown(next, { key: 'Enter' })
+      expect(agent.send).toHaveBeenCalledWith({
+        message: expect.stringContaining('Created issue #42'),
+      })
+    },
+  )
+
+  it('does not navigate back to a chat left during a delayed save', async () => {
+    const id = 'left-chat'
+    routes['POST /api/panel/chats'] = json({ id })
+    let release!: (response: Response) => void
+    routes[`PUT /api/panel/chats/${id}/messages`] = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      })
+    const view = begin()
+    agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+    agent.status = 'done'
+    view.rerender(pages())
+    await waitFor(() => expect(chatWrites().at(-1)?.method).toBe('PUT'))
+    fireEvent.click(screen.getByText('Leave chat'))
+    await screen.findByText('Elsewhere')
+    await act(async () => {
+      release(json({ id })())
+    })
+    expect(screen.getByLabelText('where').textContent).toBe('/elsewhere')
+  })
+
+  it.each([
+    [200, 'after'],
+    [500, 'after'],
+    [200, 'before'],
+    [500, 'before'],
+  ] as const)(
+    'reopens the last successful transcript for a second PUT (%i) when returning %s it settles',
+    async (status, when) => {
+      const id = `reopen-${status}-${when}`
+      const save = `PUT /api/panel/chats/${id}/messages`
+      routes['POST /api/panel/chats'] = json({ id })
+      routes[save] = () => {
+        // The permanent address mounts its own agent with an empty live thread.
+        agent = fresh()
+        return json({ id })()
+      }
+      const view = begin()
+      const first = [request, text('a', 'assistant', 'Created issue #42')]
+      agent.thread = first
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+
+      let release!: (response: Response) => void
+      routes[save] = () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      agent.status = 'streaming'
+      agent.thread = [text('u2', 'user', 'Where is it?')]
+      view.rerender(pages())
+      agent.thread = [...agent.thread, text('a2', 'assistant', 'In factory-sandbox')]
+      agent.status = 'done'
+      view.rerender(pages())
+      await waitFor(() => expect(chatWrites()).toHaveLength(3))
+      fireEvent.click(screen.getByText('Leave chat'))
+      await screen.findByText('Elsewhere')
+      const finish = () =>
+        act(async () => {
+          release(new Response('{}', { status }))
+        })
+      if (when === 'after') await finish()
+      expect(screen.getByLabelText('where').textContent).toBe('/elsewhere')
+      view.unmount()
+
+      const saved = status === 200 ? [...first, ...agent.thread] : first
+      routes[`GET /api/panel/chats/${id}`] = json({
+        chat: { id, model: 'openrouter' },
+        messages: saved,
+      })
+      routes[save] = json({ id })
+      agent = fresh()
+      const reopened = render(tree(id))
+      if (when === 'before') {
+        expect(screen.getByText(ptBR.chat.loading)).toBeDefined()
+        expect(calls.some((c) => c.method === 'GET' && c.url === `/api/panel/chats/${id}`)).toBe(
+          false,
+        )
+        await finish()
+      }
+      await screen.findByText('Created issue #42')
+      expect(Boolean(screen.queryByText('In factory-sandbox'))).toBe(status === 200)
+      agent.status = 'streaming'
+      agent.thread = [text('u3', 'user', 'Thanks')]
+      reopened.rerender(tree(id))
+      agent.thread = [...agent.thread, text('a3', 'assistant', 'You are welcome')]
+      agent.status = 'done'
+      reopened.rerender(tree(id))
+      await waitFor(() => expect(chatWrites()).toHaveLength(4))
+      expect(chatWrites().at(-1)?.body).toEqual({ messages: [...saved, ...agent.thread] })
+      expect(chatWrites().map((call) => call.method)).toEqual(['POST', 'PUT', 'PUT', 'PUT'])
+    },
+  )
+
+  it('keeps the issue approval actionable and saves only the completed answer', async () => {
+    const id = '55555555-5555-4555-8555-555555555555'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    const view = begin()
+    agent.pendingApprovals = [
+      {
+        approvalId: 'issue',
+        toolName: 'start_job',
+        input: {
+          repository: 'getloopscale/factory-sandbox',
+          title: 'Release check',
+          body: 'Verify',
+        },
+      },
+    ]
+    agent.status = 'done'
+    view.rerender(pages())
+    expect(chatWrites()).toHaveLength(0)
+    expect(screen.getByText(/getloopscale\/factory-sandbox/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.approve }))
+    expect(agent.approve).toHaveBeenCalledWith('issue', { approved: true })
+
+    // The result can arrive without another observed transition through streaming.
+    agent.pendingApprovals = []
+    agent.thread = [request, text('a', 'assistant', 'Created issue #42')]
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    agent = fresh()
+    view.rerender(pages())
+    expect(screen.getByText('Created issue #42')).toBeDefined()
+    expect(chatWrites().map((c) => c.method)).toEqual(['POST', 'PUT'])
+  })
+
+  it.each([
+    ['sem chave', 'sem chave'],
+    ['An error occurred.', ptBR.chat.failedHint],
+  ])('keeps the first request error visible for %s', (error, detail) => {
+    const view = begin()
+    agent.status = 'error'
+    agent.error = new Error(error)
+    view.rerender(pages())
+    expect(screen.getByText(detail)).toBeDefined()
+    expect(chatWrites()).toHaveLength(0)
+  })
+
+  it('explains an empty completed turn without claiming the issue was created', () => {
+    const view = begin()
+    expect(screen.queryByRole('alert')).toBeNull()
+    agent.status = 'done'
+    view.rerender(pages())
+    expect(screen.getByRole('alert').textContent).toBe(ptBR.chat.noAnswer)
+    expect(chatWrites()).toHaveLength(0)
+    agent.status = 'streaming'
+    view.rerender(pages())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 
   it('shows the answer at once, without loading what was just kept', async () => {
     const id = '33333333-3333-4333-8333-333333333333'

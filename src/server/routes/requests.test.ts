@@ -34,6 +34,13 @@ vi.mock('../panel/business-board', () => ({
 }))
 
 const { GET, POST } = await import('./requests')
+vi.mock('../panel/business-review', () => ({
+  reviewLive: async (...args: unknown[]) => {
+    calls.list.push(['review', ...args])
+    return { kind: 'accepted' }
+  },
+}))
+const review = await import('./requests/[task]/review')
 const answer = await import('./requests/[task]/answer')
 const priority = await import('./requests/[task]/priority')
 const round = await import('./requests/rounds/[id]')
@@ -129,4 +136,19 @@ describe('the business board routes', () => {
     })
     expect(calls.list).toEqual([['settle', 'deps', ALICE, submission]])
   })
+})
+
+it('limits review submission to board writers and validates their decision', async () => {
+  for (const actor of [ALICE, PM]) expect(await allowed(review.POST, actor)).toBe(true)
+  expect(await allowed(review.POST, { id: 'person:3', role: 'viewer' })).toBe(false)
+  expect(await allowed(review.POST, null)).toBe(false)
+  for (const note of [' ', 'x'.repeat(2001)])
+    expect(
+      (
+        review.POST as unknown as { body: { safeParse: (value: unknown) => { success: boolean } } }
+      ).body.safeParse({ kind: 'changes', note }).success,
+    ).toBe(false)
+  const body = { kind: 'changes', note: 'Add a total' }
+  await run(review.POST, { ctx: { subject: ALICE }, params: { task: 8 }, body })
+  expect(calls.list).toEqual([['review', 'deps', ALICE, 8, body]])
 })

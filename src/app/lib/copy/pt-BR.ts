@@ -109,6 +109,14 @@ export const ptBR: Copy = {
     queuePlace: (n: number) => `Número ${n} na fila`,
     withEngineering: 'Uma pessoa da engenharia está olhando.',
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
+    acceptLive: 'Aceitar',
+    acceptedLive: (actor: string, when: string) => `Aceito por ${actor} em ${when}`,
+    askChanges: 'Pedir alterações',
+    changeNote: 'O que falta?',
+    submitChanges: 'Enviar pedido',
+    alreadyOpen: (n: number) =>
+      `O pedido de alteração #${n} já está aberto. Sua nova mensagem não foi publicada.`,
+    followUp: (n: number) => `Pedido de alteração #${n}`,
     version: (v: string) => `Entregue na versão ${v}`,
     beingOpened: 'sendo aberto',
     unconfirmed: 'ainda não confirmado pelo GitHub',
@@ -137,6 +145,9 @@ export const ptBR: Copy = {
       waiting: 'Esperando por você (mediana)',
       ofTheTime: (share: string) => `${share} do tempo até o ar`,
       withoutPerson: 'No ar sem uma pessoa',
+      accepted: 'Aceitos',
+      changes: 'Alterações pedidas',
+      unreviewed: 'Sem avaliação após 7 dias',
       sentBack: 'Devolvidos',
       cost: 'Custo por pedido',
       incomplete: 'Parte do trabalho não informou custo',
@@ -1034,7 +1045,7 @@ export const ptBR: Copy = {
         repair: () => '',
       },
       ok_provider_checks: {
-        cause: (v) => `Os checks passaram em todos os provedores de sandbox: ${v.providers}.`,
+        cause: (v) => `Os checks passaram em ${v.providers}.`,
         repair: () => '',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
@@ -1403,6 +1414,8 @@ export const ptBR: Copy = {
         'Uma pessoa para deixar entrar no painel: um login do GitHub (o painel guarda o id numérico) ou um e-mail do Google.',
     },
     push: {
+      retry: 'Consultar notificações novamente',
+      allRequests: 'Receber notificações de todos os pedidos',
       label: 'Notificações neste dispositivo',
       off: 'desligadas',
       on: 'ligadas',
@@ -1687,6 +1700,9 @@ export const ptBR: Copy = {
     askFactory: 'Pergunte à fábrica',
     metaDescription: 'Converse com a fábrica.',
     failedTitle: 'Não consegui responder',
+    noAnswer:
+      'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
     blurbs: {
@@ -2265,6 +2281,7 @@ export const ptBR: Copy = {
       environment: 'Problema de ambiente',
       failure: 'Falha',
       checks_red: 'Checks ainda falhando',
+      checks_red_on_merge: 'Checks falharam após o merge',
       out_of_time: 'Sem tempo',
       no_change: 'Nenhuma mudança feita',
       unknown: 'Desconhecida',

@@ -92,6 +92,7 @@ const HOURS = (n: number) => n * HOUR
 const metrics = (over: Partial<BusinessMetrics> = {}): BusinessMetrics => ({
   periodDays: 30,
   live: 4,
+  reviews: { accepted: 1, changes: 2, unreviewed: 1 },
   open: 2,
   requestToLive: { medianMs: HOURS(26), p90Ms: HOURS(50) },
   waitingOnBusiness: { medianMs: HOURS(3), share: 0.25 },
@@ -633,3 +634,102 @@ describe('the business board', () => {
     )
   })
 })
+
+describe('Live review controls', () => {
+  it('sends an assisted change request from a supported card', async () => {
+    const calls = serve({ cards: [card({ column: 'live', canAskForChanges: true })] })
+    render(<Page />)
+    fireEvent.click(await screen.findByText(en.requests.askChanges))
+    fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
+      target: { value: 'Show totals' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.assist.label.answer }))
+    expect(agents).toContain('/api/agents/assist-business')
+    fireEvent.click(screen.getByText(en.requests.submitChanges))
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/1/review',
+        body: { kind: 'changes', note: 'Show totals' },
+      }),
+    )
+  })
+  it.each([true, false])(
+    'names the reused follow-up when already displayed is %s',
+    async (shown) => {
+      const review = {
+        kind: 'changes',
+        number: 89,
+        url: 'https://github.com/paulo/app/issues/89',
+      } as const
+      serve(
+        {
+          cards: [
+            card({ column: 'live', canAskForChanges: true, review: shown ? review : undefined }),
+          ],
+        },
+        { 'POST /api/requests/1/review': { ...review, reused: true } },
+      )
+      render(<Page />)
+      fireEvent.click(await screen.findByText(en.requests.askChanges))
+      fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
+        target: { value: 'One more thing' },
+      })
+      fireEvent.click(screen.getByText(en.requests.submitChanges))
+      expect(await screen.findByText(en.requests.alreadyOpen(89))).toBeDefined()
+    },
+  )
+  it('allows acceptance without composing changes for unsupported sources', async () => {
+    const calls = serve({
+      role: 'pm',
+      cards: [card({ column: 'live', mine: false, canAskForChanges: false })],
+    })
+    render(<Page />)
+    fireEvent.click(await screen.findByText(en.requests.acceptLive))
+    expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/1/review',
+        body: { kind: 'accept' },
+      }),
+    )
+  })
+  it('shows the acceptance and follow-up link without controls for viewers', async () => {
+    serve({
+      role: 'viewer',
+      cards: [
+        card({
+          column: 'live',
+          review: { kind: 'accepted', actor: 'Alice', at: new Date().toISOString() },
+        }),
+        card({
+          taskId: 2,
+          issueNumber: 8,
+          column: 'live',
+          canAskForChanges: true,
+          review: { kind: 'changes', number: 9, url: 'https://github.com/paulo/app/issues/9' },
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(await screen.findByText(/Accepted by Alice on/)).toBeDefined()
+    expect(screen.getByText(en.requests.followUp(9)).getAttribute('href')).toBe(
+      'https://github.com/paulo/app/issues/9',
+    )
+    expect(screen.queryByText(en.requests.acceptLive)).toBeNull()
+    expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+  })
+})
+
+it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
+  'shows board push controls only to requesters and PMs (%s)',
+  async (role) => {
+    serve({ role })
+    render(<Page />)
+    await screen.findByText(en.requests.noRequests)
+    if (role === 'pm' || role === 'requester')
+      expect(await screen.findByRole('region', { name: en.setup.push.label })).toBeTruthy()
+    else expect(screen.queryByRole('region', { name: en.setup.push.label })).toBeNull()
+  },
+)
