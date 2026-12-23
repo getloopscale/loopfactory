@@ -297,7 +297,14 @@ async function redesign(
     await tx.insert(changePlan).values({ taskId, baseSha, harness: 'coordinator', plan })
     await recordFactoryEdit(tx, taskId, before, written)
     if (!edited) {
-      await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
+      try {
+        await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
+      } catch (error) {
+        // GitHub may have applied the PATCH before its response was lost. Only the
+        // exact edit we staged can confirm it. Never repeat the PATCH or adopt another edit.
+        const after = await deps.readIssue(row.repository, row.issueNumber, token)
+        if (after.title !== written.title || after.body !== written.body) throw error
+      }
       edited = true
     }
   }

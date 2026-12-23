@@ -622,7 +622,7 @@ describe('scoping a review that does not converge', () => {
   async function redesignTask(
     withPlan: boolean,
     replaces: string[],
-    changed?: 'head' | 'plan' | 'enqueue' | 'write' | 'rollback',
+    changed?: 'head' | 'plan' | 'enqueue' | 'write' | 'rollback' | 'lost' | 'title' | 'body',
   ) {
     const { id, issueNumber } = await plateau()
     const db = getDb()
@@ -662,13 +662,24 @@ describe('scoping a review that does not converge', () => {
     })
     const inputs = deps()
     let writes = 0
-    if (changed === 'rollback') {
-      const transact = inputs.inTransaction
+    let readBack = false
+    if (changed === 'rollback' || changed === 'lost' || changed === 'title' || changed === 'body') {
       const update = inputs.issues.updateIssueBody
+      const read = inputs.readIssue
+      inputs.readIssue = async (...args) => {
+        if (writes) readBack = true
+        return read(...args)
+      }
       inputs.issues.updateIssueBody = async (...args) => {
         writes++
-        return update(...args)
+        await update(...args)
+        if (changed === 'rollback') return
+        if (changed === 'title' || changed === 'body') issue[changed] += ' edited by someone else'
+        throw new Error('PATCH response lost')
       }
+    }
+    if (changed === 'rollback') {
+      const transact = inputs.inTransaction
       inputs.inTransaction = (work) => {
         inputs.inTransaction = transact
         return transact(async (tx, enqueue) => {
@@ -709,7 +720,7 @@ describe('scoping a review that does not converge', () => {
       .from(changePlan)
       .where(eq(changePlan.taskId, id))
       .orderBy(changePlan.id)
-    return { result, plans, issue, id, writes, inputs }
+    return { result, plans, issue, id, writes, inputs, readBack }
   }
 
   it.each([true, false])(
@@ -788,6 +799,48 @@ describe('scoping a review that does not converge', () => {
     expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
     expect(queued).toHaveLength(1)
   })
+
+  it('recovers the exact redesign after a lost PATCH response and sends it back once', async () => {
+    const { result, plans, issue, id, writes, readBack } = await redesignTask(true, ['A1'], 'lost')
+    expect(readBack).toBe(true)
+    expect(writes).toBe(1)
+    expect(result.applied).toBe(1)
+    expect(issue.body).toContain("Keep a checkpoint.\n\n## Factory's design decision")
+    expect(issue.body).toContain(replacement)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.issueTextHash).toBe(issueTextHash(issue.title, issue.body))
+    expect(plans.filter((p) => p.harness === 'coordinator')).toHaveLength(1)
+    expect((plans.at(-1)!.plan as ChangePlan).acceptance?.map((a) => a.statement)).toEqual([
+      kept.statement,
+      later.statement,
+      replacement,
+    ])
+    expect(queued).toMatchObject([
+      {
+        input: {
+          taskId: id,
+          fromReview: true,
+          feedback: expect.stringContaining("Factory's design decision"),
+        },
+      },
+    ])
+  })
+
+  it.each(['title', 'body'] as const)(
+    'does not adopt a changed %s after a lost PATCH response',
+    async (field) => {
+      const { result, plans, issue, id, writes, readBack } = await redesignTask(true, ['A1'], field)
+      expect(readBack).toBe(true)
+      expect(writes).toBe(1)
+      expect(result.failed).toBe(1)
+      expect((await actions())[0].reason).toContain('PATCH response lost')
+      expect(issue[field]).toContain('edited by someone else')
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row.issueTextHash).toBe(issueTextHash(`Issue ${issue.number}`, 'Keep a checkpoint.'))
+      expect(plans).toHaveLength(2)
+      expect(queued).toEqual([])
+    },
+  )
 
   it('keeps the old plan and hash when GitHub refuses the redesign', async () => {
     const { result, plans, issue, id } = await redesignTask(true, ['A1'], 'write')
