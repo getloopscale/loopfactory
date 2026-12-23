@@ -19,7 +19,6 @@ import {
   failureOf,
   DOCTOR_ITEMS,
   providerChecksItem,
-  securityModelItem,
   issuesItem,
   labelItem,
   manifestVersion,
@@ -793,7 +792,6 @@ describe('the report', () => {
     }),
     recipe: readOf({ pending: [], url: 'https://github.com/o/r/blob/main/.factory/setup.json' }),
     sandbox: readOf({}),
-    securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
       docker: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -822,12 +820,11 @@ describe('the report', () => {
       'recipe',
       'sandbox',
       'provider_checks',
-      'security_model',
       'agent_guide',
       'lockfile',
       'test_entry',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(13)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(12)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -866,7 +863,6 @@ describe('the report', () => {
       recipe: 'ok',
       sandbox: 'ok',
       provider_checks: 'ok',
-      security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
       test_entry: 'ok',
@@ -891,30 +887,12 @@ describe('the report', () => {
       recipe: down,
       sandbox: down,
       providerProofs: down,
-      securityPass: down,
       guide: down,
       manifest: down,
       lockfile: down,
       recipeChecks: down,
     })
     expect(items.map((i) => i.status)).toEqual(items.map(() => 'unknown'))
-  })
-})
-
-describe('securityModelItem', () => {
-  it.each([null, '', '  ', 'default'])('blocks an unnamed security model %s', (model) => {
-    expect(securityModelItem(readOf({ model }))).toMatchObject({
-      status: 'blocked',
-      canRepair: false,
-      link: '/agents?agent=security',
-    })
-  })
-  it('distinguishes a named model, no pass, and a failed read', () => {
-    expect(securityModelItem(readOf({ model: 'sonnet' })).cause).toContain('sonnet')
-    expect(securityModelItem(readOf(undefined)).status).toBe('ok')
-    expect(
-      securityModelItem({ read: false, tried: 'reading security', error: 'down' }).status,
-    ).toBe('unknown')
   })
 })
 

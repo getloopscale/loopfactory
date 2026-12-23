@@ -25,10 +25,19 @@ export function securityOptions(
   chosen: { model?: string } = {},
 ): HarnessOptions | undefined {
   const effort = securityEffort(efforts)
-  return effort && chosen.model ? { model: chosen.model, effort } : undefined
+  return effort ? { ...(chosen.model ? { model: chosen.model } : {}), effort } : undefined
 }
 
-// Never infer the effort from a different model or an unnamed CLI default.
+/**
+ * The effort levels the security agent may be pinned to: those of the chosen model, or, with none chosen, the
+ * levels every model of the engine offers, since the engine's own default model is not known. An engine that
+ * lists no model offers none here, and the security review does not run on a guess.
+ */
 export function securityEfforts(catalog: EngineModels | undefined, model?: string): string[] {
-  return catalog?.models.find((m) => m.id === model)?.efforts ?? []
+  if (!catalog) return []
+  if (model) return catalog.models.find((m) => m.id === model)?.efforts ?? []
+  if (catalog.models.length === 0) return catalog.efforts
+  return catalog.models
+    .map((m) => m.efforts)
+    .reduce((common, efforts) => common.filter((e) => efforts.includes(e)))
 }

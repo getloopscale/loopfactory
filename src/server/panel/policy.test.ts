@@ -106,8 +106,6 @@ describe('every route of the manifest', () => {
     expect(checked).toEqual(
       expect.arrayContaining([
         'panel/setup.ts GET',
-        'panel/repository-configuration.ts GET',
-        'panel/repository-configuration.ts POST',
         'panel/tasks.ts GET',
         'panel/release-check/shots/[id].ts GET',
         'panel/people.ts GET',

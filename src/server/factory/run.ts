@@ -1,5 +1,3 @@
-import type { Instructions } from '../../shared/repository-configuration'
-import { withInstructions, activeConfiguration } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
@@ -403,7 +401,6 @@ export class Run {
   /** The plan another agent wrote, which the builder's first pass is given as text. */
   private plannedBy: string | undefined
 
-  private instructions: Instructions = {}
   private constructor(
     private readonly c: RunContext,
     private readonly builder: CodingHarness,
@@ -756,7 +753,6 @@ export class Run {
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
       const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
       run.planner = planner
       run.security = security
       run.securityRequired = deps.security !== undefined
@@ -933,11 +929,7 @@ export class Run {
       role,
       harness: who.name,
       // What the agent says it ran, else what it was told; null when neither is known, never a guess.
-      model:
-        result.model === undefined ||
-        (role === 'security' && (!result.model?.trim() || result.model.trim() === 'default'))
-          ? (who.model ?? null)
-          : result.model,
+      model: result.model === undefined ? (who.model ?? null) : result.model,
       effort: who.effort ?? null,
       tokensIn: result.tokensIn ?? null,
       tokensOut: result.tokensOut ?? null,
@@ -1411,7 +1403,7 @@ export class Run {
           live,
           cwd: repoDir,
           timeoutMs,
-          prompt: withInstructions(this.instructions, 'builder', prompt),
+          prompt,
           role: 'builder',
         }),
       )
@@ -1426,14 +1418,7 @@ export class Run {
     if (this.plan && this.plannedBy) {
       const prompt = givenPlanPrompt(this.buildInput(), this.plan, this.plannedBy)
       return this.settle(builder, 'builder', 1, (onEvent, live) =>
-        builder.run(backend, {
-          onEvent,
-          live,
-          cwd: repoDir,
-          timeoutMs,
-          prompt: withInstructions(this.instructions, 'builder', prompt),
-          role: 'builder',
-        }),
+        builder.run(backend, { onEvent, live, cwd: repoDir, timeoutMs, prompt, role: 'builder' }),
       )
     }
     if (this.planned && this.sessionId) {
@@ -1445,7 +1430,7 @@ export class Run {
           live,
           cwd: repoDir,
           timeoutMs,
-          prompt: withInstructions(this.instructions, 'builder', prompt),
+          prompt,
           role: 'builder',
         }),
       )
@@ -1456,7 +1441,7 @@ export class Run {
         live,
         cwd: repoDir,
         timeoutMs,
-        prompt: withInstructions(this.instructions, 'builder', buildPrompt(this.buildInput())),
+        prompt: buildPrompt(this.buildInput()),
         role: 'builder',
       }),
     )
@@ -1485,7 +1470,7 @@ export class Run {
         live,
         cwd: repoDir,
         timeoutMs,
-        prompt: withInstructions(this.instructions, 'builder', prompt),
+        prompt,
         role: 'builder',
       }),
     )
@@ -1564,7 +1549,7 @@ export class Run {
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
-        prompt: withInstructions(this.instructions, 'planner', prompt),
+        prompt,
         role: 'planner',
       }),
     )
@@ -1599,7 +1584,7 @@ export class Run {
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
-        prompt: withInstructions(this.instructions, 'planner', planAgainPrompt()),
+        prompt: planAgainPrompt(),
         role: 'planner',
       }),
     )
@@ -1969,15 +1954,11 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
-        prompt: withInstructions(
-          this.instructions,
-          'builder',
-          notResolvedPrompt({
-            summary: outcome.summary,
-            findings: outcome.findings,
-            checks: this.checks,
-          }),
-        ),
+        prompt: notResolvedPrompt({
+          summary: outcome.summary,
+          findings: outcome.findings,
+          checks: this.checks,
+        }),
       }),
     )
     if (!result.ok) await this.failUnfinished(result, 'the agent did not finish')
@@ -2006,19 +1987,15 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
-        prompt: withInstructions(
-          this.instructions,
-          'reviewer',
-          resolvedPrompt({
-            repo: row.repository,
-            issueNumber: row.issueNumber,
-            title: issue.title,
-            body: issue.body,
-            baseSha: this.baseSha,
-            claim: claim.slice(0, 6_000),
-            knowledgeDir: this.feed?.dir,
-          }),
-        ),
+        prompt: resolvedPrompt({
+          repo: row.repository,
+          issueNumber: row.issueNumber,
+          title: issue.title,
+          body: issue.body,
+          baseSha: this.baseSha,
+          claim: claim.slice(0, 6_000),
+          knowledgeDir: this.feed?.dir,
+        }),
       }),
     )
     // The reviewer reads and does not write. If it wrote anyway, none of it counts.
@@ -2179,22 +2156,18 @@ export class Run {
         live,
         cwd: this.repoDir,
         timeoutMs,
-        prompt: withInstructions(
-          this.instructions,
-          'merger',
-          mergerPrompt({
-            repo: row.repository,
-            issueNumber: row.issueNumber,
-            title: issue.title,
-            body: issue.body,
-            branch,
-            integration: integrationBranch(this.c.repo),
-            workSha: work,
-            baseSha: head,
-            files,
-            knowledgeDir: this.feed?.dir,
-          }),
-        ),
+        prompt: mergerPrompt({
+          repo: row.repository,
+          issueNumber: row.issueNumber,
+          title: issue.title,
+          body: issue.body,
+          branch,
+          integration: integrationBranch(this.c.repo),
+          workSha: work,
+          baseSha: head,
+          files,
+          knowledgeDir: this.feed?.dir,
+        }),
       }),
     )
     if (!result.ok) {
@@ -2408,17 +2381,13 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
-        prompt: withInstructions(
-          this.instructions,
-          'builder',
-          reworkPrompt({
-            findings,
-            failedChecks: failed,
-            checks: this.checks,
-            ...(reviewedSha ? { reviewedSha } : {}),
-            ...(reviewedSha && this.reviewedFrom ? { changeBase: this.reviewedFrom } : {}),
-          }),
-        ),
+        prompt: reworkPrompt({
+          findings,
+          failedChecks: failed,
+          checks: this.checks,
+          ...(reviewedSha ? { reviewedSha } : {}),
+          ...(reviewedSha && this.reviewedFrom ? { changeBase: this.reviewedFrom } : {}),
+        }),
       }),
     )
     if (!result.ok) await this.failUnfinished(result, 'the agent did not finish the rework')
@@ -2573,38 +2542,34 @@ export class Run {
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
           role: 'reviewer',
-          prompt: withInstructions(
-            this.instructions,
-            'reviewer',
-            this.resolvedMerge
-              ? resolutionReviewPrompt({
-                  securityHistory: this.securityHistory.prompt(),
-                  repo: row.repository,
-                  issueNumber: row.issueNumber,
-                  title: issue.title,
-                  branch,
-                  mergeSha: this.resolvedMerge,
-                  knowledgeDir: this.feed?.dir,
-                  risk: this.risk,
-                })
-              : reviewPrompt({
-                  securityHistory: this.securityHistory.prompt(),
-                  repo: row.repository,
-                  issueNumber: row.issueNumber,
-                  title: issue.title,
-                  body: issue.body,
-                  branch,
-                  baseSha: base,
-                  knowledgeDir: this.feed?.dir,
-                  required,
-                  risk: this.risk,
-                  ...(this.earlier ? { earlier: this.earlier } : {}),
-                  builderSummary: this.reviewAnswer ?? this.summary,
-                  ...(this.plan
-                    ? { plan: this.renderedPlan, unplanned, acceptance: this.plan.acceptance ?? [] }
-                    : {}),
-                }),
-          ),
+          prompt: this.resolvedMerge
+            ? resolutionReviewPrompt({
+                repo: row.repository,
+                issueNumber: row.issueNumber,
+                title: issue.title,
+                branch,
+                mergeSha: this.resolvedMerge,
+                securityHistory: this.securityHistory.prompt(),
+                knowledgeDir: this.feed?.dir,
+                risk: this.risk,
+              })
+            : reviewPrompt({
+                securityHistory: this.securityHistory.prompt(),
+                repo: row.repository,
+                issueNumber: row.issueNumber,
+                title: issue.title,
+                body: issue.body,
+                branch,
+                baseSha: base,
+                knowledgeDir: this.feed?.dir,
+                required,
+                risk: this.risk,
+                ...(this.earlier ? { earlier: this.earlier } : {}),
+                builderSummary: this.reviewAnswer ?? this.summary,
+                ...(this.plan
+                  ? { plan: this.renderedPlan, unplanned, acceptance: this.plan.acceptance ?? [] }
+                  : {}),
+              }),
         }),
       ),
     )
@@ -2996,24 +2961,20 @@ export class Run {
           onEvent,
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
-          prompt: withInstructions(
-            this.instructions,
-            'security',
-            securityPrompt({
-              repo: row.repository,
-              issueNumber: row.issueNumber,
-              title: issue.title,
-              body: issue.body,
-              baseSha: base,
-              diff,
-              knowledgeDir: this.feed?.dir,
-              earlier: this.securityEarlier,
-              plan: this.renderedPlan,
-              clarifications: this.c.clarifications,
-              openIssues: this.securityIssues,
-              codeHistory: this.codeHistory.prompt(),
-            }),
-          ),
+          prompt: securityPrompt({
+            repo: row.repository,
+            issueNumber: row.issueNumber,
+            title: issue.title,
+            body: issue.body,
+            baseSha: base,
+            diff,
+            knowledgeDir: this.feed?.dir,
+            earlier: this.securityEarlier,
+            plan: this.renderedPlan,
+            clarifications: this.c.clarifications,
+            openIssues: this.securityIssues,
+            codeHistory: this.codeHistory.prompt(),
+          }),
         }),
       )
       // The security agent reads and does not write. If it wrote anyway, none of it counts.
@@ -3107,21 +3068,17 @@ export class Run {
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
             role: 'reviewer',
-            prompt: withInstructions(
-              this.instructions,
-              'lens',
-              lens.prompt({
-                repo: row.repository,
-                issueNumber: row.issueNumber,
-                title: issue.title,
-                body: issue.body,
-                baseSha: base,
-                diff,
-                documents,
-                knowledgeDir: this.feed?.dir,
-                earlier: this.lensEarlier,
-              }),
-            ),
+            prompt: lens.prompt({
+              repo: row.repository,
+              issueNumber: row.issueNumber,
+              title: issue.title,
+              body: issue.body,
+              baseSha: base,
+              diff,
+              documents,
+              knowledgeDir: this.feed?.dir,
+              earlier: this.lensEarlier,
+            }),
           }),
         )
         // The lens reads and does not write. If it wrote anyway, none of it counts.

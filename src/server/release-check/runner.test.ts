@@ -9,9 +9,9 @@ vi.mock('./facts', () => ({
   }),
 }))
 vi.mock('./apply', () => ({
-  blockRound: async (_deps: unknown, { id }: { id: number }, { reason }: { reason: string }) => {
+  endRoundUnrun: async (_db: unknown, id: number, reason: string) => {
     calls.push(`end ${id}: ${reason}`)
-    return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
+    return true
   },
   startJourney: async () => calls.push('start journey'),
   endJourney: async () => calls.push('end journey'),
@@ -28,7 +28,7 @@ import { runRound, type RoundDeps } from './runner'
 
 const JOURNEY = { key: 'release', title: 'Release', steps: ['Ask.'], oracle: 'A tag.' }
 
-function deps(preflight: RoundDeps['preflight']): RoundDeps {
+function deps(preflight?: RoundDeps['preflight']): RoundDeps {
   return {
     db: {} as RoundDeps['db'],
     staging: { url: 'https://staging.example', repositories: [] },
@@ -38,7 +38,6 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
       calls.push(`agent ${label}`)
       return { ok: true, answer: '{"passed":true,"observed":"ok","findings":[]}' }
     },
-    openIssues: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),
@@ -67,40 +66,17 @@ describe('runRound and staging', () => {
     expect(calls.at(-1)).toBe('settle')
   })
 
-  it('ends the round blocked with the reason, starting no agent and settling nothing', async () => {
+  it('ends the round incomplete with the reason, starting no agent and settling nothing', async () => {
     const settled = await runRound(
-      deps(async () => ({
-        step: 'health',
-        reason: 'staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)',
-      })),
+      deps(async () => 'staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)'),
       7,
     )
-    expect(settled).toEqual({ state: 'blocked', filed: 0, held: 0, duplicate: 0 })
+    expect(settled).toEqual({ state: 'incomplete', filed: 0, held: 0, duplicate: 0 })
     expect(calls).toEqual(['end 7: staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)'])
   })
 
-  it('runs all passes in order when preflight succeeds', async () => {
-    const settled = await runRound(
-      deps(async () => undefined),
-      7,
-    )
-    expect(calls).toEqual([
-      'start journey',
-      'agent journey:release',
-      'end journey',
-      'agent explorer',
-      'settle',
-    ])
-    expect(settled.state).toBe('passed')
-  })
-
-  it('does not start an agent if preflight throws', async () => {
-    await runRound(
-      deps(async () => {
-        throw new Error('staging unreachable')
-      }),
-      7,
-    )
-    expect(calls).toEqual(['end 7: staging unreachable'])
+  it('runs as before with no staging check', async () => {
+    await runRound(deps(), 7)
+    expect(calls[0]).toBe('start journey')
   })
 })

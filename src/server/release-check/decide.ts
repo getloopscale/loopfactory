@@ -25,18 +25,8 @@ export const SEVERITIES = ['blocker', 'high', 'medium', 'low'] as const
 export type Severity = (typeof SEVERITIES)[number]
 
 /** `incomplete` is a round that found nothing but could not say so of every journey. */
-export const ROUND_STATES = ['running', 'passed', 'found', 'incomplete', 'blocked'] as const
+export const ROUND_STATES = ['running', 'passed', 'found', 'incomplete'] as const
 export type RoundState = (typeof ROUND_STATES)[number]
-
-export type PreflightFailure = {
-  step: 'deploy' | 'health' | 'setup' | 'repositories' | 'canary' | 'preflight'
-  reason: string
-}
-
-/** Only the step is stable across releases, task numbers and provider errors. */
-export function environmentSignature(mode: ReleaseCheckMode, step: PreflightFailure['step']) {
-  return mode === 'auto' ? `release-check:environment:${step}` : undefined
-}
 
 /** `unknown` is a journey whose agent did not answer: nobody saw it pass or fail. */
 export const JOURNEY_STATES = ['planned', 'running', 'passed', 'failed', 'unknown'] as const

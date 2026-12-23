@@ -985,7 +985,6 @@ export type DoctorItemId =
   | 'recipe'
   | 'sandbox'
   | 'provider_checks'
-  | 'security_model'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
@@ -1205,9 +1204,7 @@ export type AgentSettings = {
   chosen: Record<AgentRole, string | null>
   /** What each role really uses now. */
   effective: Record<AgentRole, string>
-  /** The model the harness is told to use after inheritance and security fallback. */
-  effectiveModel: Record<AgentRole, string | null>
-  /** Only the overrides saved for the current engine. */
+  /** The model and the effort the owner chose for a role, when they belong to the agent it uses; null for the agent's own default. */
   chosenModel: Record<AgentRole, string | null>
   chosenEffort: Record<AgentRole, string | null>
   /** The models and effort levels each agent can be given. */
@@ -1236,8 +1233,6 @@ export type ModelOption = {
 }
 
 export type EngineModels = {
-  /** Named factory fallback for security, subject to availability in models. */
-  securityDefault?: string
   models: ModelOption[]
   /** The effort levels the agent takes when no model is chosen. */
   efforts: string[]
@@ -1440,11 +1435,11 @@ export type ReleaseCheckRoundView = {
   tag: string
   sha: string
   mode: 'trial' | 'auto'
-  state: 'running' | 'passed' | 'found' | 'incomplete' | 'blocked'
+  state: 'running' | 'passed' | 'found' | 'incomplete'
   skippedTags: string[]
   startedAt: string
   endedAt: string | null
-  /** Why the round stopped early, or null. */
+  /** Why the round ended before any agent ran (staging not deployed, or serving another commit), or null. */
   reason: string | null
   journeys: ReleaseCheckJourneyView[]
   findings: ReleaseCheckFindingView[]

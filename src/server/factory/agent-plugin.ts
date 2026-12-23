@@ -1,4 +1,3 @@
-import type { AgentRole } from '../../shared/panel'
 import { PERSONAS, type PersonaRole } from '../../shared/personas'
 
 /** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own. */
@@ -61,7 +60,7 @@ process.stdin.on('end', () => {
 })
 `
 
-export const SKILLS: Record<CodingRole, string> = {
+const SKILLS: Record<CodingRole, string> = {
   builder: `1. Read AGENTS.md and the issue, then the code the issue touches.
 2. Change only what the issue asks, and add or update tests for it.
 3. Run the tests of the files you touched, not the whole suite.
@@ -76,9 +75,6 @@ export const SKILLS: Record<CodingRole, string> = {
 2. Name every file you expect to change and why, the order, the risks, the proof and what you leave out.
 3. Write nothing. End with the JSON plan and nothing after it.`,
 }
-
-/** Lens runs with the reviewer plugin. Security and merger have no plugin. */
-export const ROLE_SKILLS: Partial<Record<AgentRole, string>> = { ...SKILLS, lens: SKILLS.reviewer }
 
 /** The files of a role's plugin, by path relative to its folder. */
 export function pluginFiles(role: CodingRole): Record<string, string> {

@@ -19,8 +19,6 @@ import { FACTORY_LABEL_SPEC } from '../panel/work'
 import {
   MAX_ISSUES_PER_ROUND,
   decideFilings,
-  environmentSignature,
-  type PreflightFailure,
   decideRound,
   decideVerifications,
   findingSignature,
@@ -95,91 +93,29 @@ export async function endExpiredRounds(db: Database, repository: string, now = n
   if (expired.length === 0) return []
   const ended = await db
     .update(releaseCheckRound)
-    .set({
-      state: 'incomplete',
-      endedAt: now,
-      reason: 'The round exceeded its six-hour time limit.',
-    })
+    .set({ state: 'incomplete', endedAt: now })
     .where(and(inArray(releaseCheckRound.id, expired), eq(releaseCheckRound.state, 'running')))
     .returning({ id: releaseCheckRound.id })
   return ended.map((round) => round.id)
 }
 
-export type BlockDeps = SettleDeps & {
-  openIssues: (repository: string) => Promise<{ number: number; body: string }[]>
-}
-
-// Persist the block before contacting GitHub. Only the delivery that ended the round may file.
-export async function blockRound(
-  deps: BlockDeps,
-  round: RoundRead,
-  failure: PreflightFailure,
-): Promise<Settled> {
-  const now = deps.now?.() ?? new Date()
-  const reason = redactSecrets(`${failure.step}: ${failure.reason}`)
-  const ended = await deps.db
+/**
+ * Ends a running round as `incomplete` before any agent ran, with why (#1143): staging could not be moved to the
+ * round's tag, or serves another commit. Its journeys stay as they were and nothing is settled. Returns whether
+ * this call ended it.
+ */
+export async function endRoundUnrun(
+  db: Database,
+  roundId: number,
+  reason: string,
+  now = new Date(),
+) {
+  const ended = await db
     .update(releaseCheckRound)
-    .set({ state: 'blocked', endedAt: now, reason })
-    .where(and(eq(releaseCheckRound.id, round.id), eq(releaseCheckRound.state, 'running')))
+    .set({ state: 'incomplete', endedAt: now, reason: redactSecrets(reason) })
+    .where(and(eq(releaseCheckRound.id, roundId), eq(releaseCheckRound.state, 'running')))
     .returning({ id: releaseCheckRound.id })
-  const result: Settled = { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
-  const signature = environmentSignature(round.mode, failure.step)
-  if (!ended.length || !signature) return result
-
-  const repository = round.repository
-  // GitHub may have accepted a POST whose response or local write was lost. Only
-  // an exact final line identifies our issue. A failed read must prevent creation.
-  const findOpen = async () => {
-    const issues = await deps.openIssues(repository)
-    return issues.find((issue) => issue.body.trimEnd().split(/\r?\n/).at(-1) === signature)?.number
-  }
-  let recovered = false
-  // Deploy output and panel diagnostics belong on the owner-only board.
-  const done = await fileOnce(
-    deps.db,
-    { repository, signature, now },
-    async () => {
-      // Check under the claim so fileOnce can save the recovered number as well.
-      const existing = await findOpen()
-      if (existing !== undefined) {
-        recovered = true
-        return { number: existing, url: `https://github.com/${repository}/issues/${existing}` }
-      }
-      await deps.ensureLabels(
-        repository,
-        RELEASE_CHECK_LABELS.filter((label) => label.name === 'release-check'),
-      )
-      return deps.openIssue(repository, {
-        title: `Release check blocked on staging during ${failure.step}`,
-        body: `Staging failed the ${failure.step} preflight for release check round ${round.id}. See the release check board for the diagnostic.
-
-${signature}`,
-        labels: ['release-check'],
-      })
-    },
-    (number) => deps.issueClosed(repository, number),
-  )
-    .then(async (outcome) => {
-      // A recent unfinished claim cannot be taken over yet, but its issue may already be visible.
-      if ('already' in outcome && outcome.already === null) {
-        return { already: (await findOpen()) ?? null }
-      }
-      return outcome
-    })
-    .catch(() => undefined)
-  const number = done && ('filed' in done ? done.filed.number : done.already)
-  const note = number
-    ? `Environment issue #${number}.`
-    : done
-      ? 'Another round is filing the environment issue.'
-      : 'Could not file or look up the environment issue.'
-  await deps.db
-    .update(releaseCheckRound)
-    .set({ reason: `${reason} ${note}` })
-    .where(eq(releaseCheckRound.id, round.id))
-  if (done && 'filed' in done && !recovered) result.filed++
-  else if (number) result.duplicate++
-  return result
+  return ended.length > 0
 }
 
 /** One pass: end a round past its limit, then read, decide, and open the round when the newest release has none. */

@@ -164,32 +164,6 @@ describe('the choice of agent, kept in the panel', () => {
     ])
   })
 
-  it('uses one settings snapshot for the catalog and the model selector during a save', async () => {
-    let reads = 0
-    const db = {
-      select: () => ({
-        from: (table: unknown) => ({
-          where: async () =>
-            table === setting
-              ? [
-                  {
-                    key: 'agent.builder.model',
-                    value: ++reads === 1 ? 'claude-code:sonnet' : 'claude-code:opus',
-                  },
-                ]
-              : [],
-        }),
-      }),
-    } as unknown as ReturnType<typeof getDb>
-    const page = await agentsView(db, ready, () => 'CONTEXT')
-    expect(page.agents.find((agent) => agent.id === 'merger')?.engine.value).toContain(
-      'claude-code · sonnet',
-    )
-    expect(page.settings.effectiveModel.merger).toBe('sonnet')
-    expect(reads).toBe(1)
-    expect(JSON.stringify(page)).not.toContain(ready.OPENAI_API_KEY)
-  })
-
   it('shows the catalog with the agents as they work now, and the settings beside it', async () => {
     await saveChosen(getDb(), { builder: 'codex', planner: 'claude-code' }, ready)
     const view = await agentsView(getDb(), ready, () => 'CONTEXT')
@@ -219,109 +193,6 @@ const cache = JSON.stringify({
   ],
 })
 const read = () => cache
-
-describe('models of reused harnesses on the Agents page', () => {
-  const claudeOnly = {
-    CLAUDE_CODE_OAUTH_TOKEN: ready.CLAUDE_CODE_OAUTH_TOKEN,
-    FACTORY_CODEX_AUTH: 'api-key',
-  }
-  it.each(['merger', 'planner', 'reviewer', 'lens'] as const)(
-    'shows the builder model for a reused %s harness',
-    async (role) => {
-      const db = getDb()
-      await saveChosen(
-        db,
-        {
-          builder: 'claude-code',
-          models: { builder: 'sonnet', merger: 'opus', planner: 'opus', reviewer: 'opus' },
-        },
-        claudeOnly,
-        read,
-      )
-      const page = await agentsView(db, claudeOnly, () => 'CTX')
-      expect(page.settings.chosenModel[role]).toBe(role === 'lens' ? null : 'opus')
-      expect(page.settings.effectiveModel[role]).toBe('sonnet')
-      expect(page.agents.find((agent) => agent.id === role)?.engine.value).toContain(
-        'claude-code · sonnet',
-      )
-    },
-  )
-
-  it('distinguishes an explicit same-engine planner from independently built reviewers and mergers', async () => {
-    const db = getDb()
-    const settings = await changeAgentSettings(
-      db,
-      {
-        builder: 'claude-code',
-        planner: 'claude-code',
-        reviewer: 'claude-code',
-        merger: 'claude-code',
-        models: { builder: 'sonnet', planner: 'opus', merger: 'opus', reviewer: 'opus' },
-      },
-      ready,
-      read,
-    )
-    expect(settings.effectiveModel).toMatchObject({
-      planner: 'sonnet',
-      merger: 'opus',
-      reviewer: 'opus',
-      lens: 'opus',
-    })
-  })
-})
-
-describe('model loss when another role changes engine', () => {
-  it('refuses a builder switch atomically and names every affected follower', async () => {
-    const db = getDb()
-    await saveChosen(
-      db,
-      { builder: 'claude-code', models: { security: 'sonnet', merger: 'opus' } },
-      ready,
-      read,
-    )
-    const history = await listSettingChanges(db)
-    await expect(changeAgentSettings(db, { builder: 'codex' }, ready, read)).rejects.toThrow(
-      /merger.*opus.*security.*sonnet/,
-    )
-    expect(await listSettingChanges(db)).toEqual(history)
-    expect((await agentSettings(db, ready, read)).effective.security).toBe('claude-code')
-    await expect(
-      saveChosen(db, { builder: 'codex', models: { merger: null, security: '' } }, ready, read),
-    ).rejects.toThrow(/plain model/)
-  })
-
-  it.each(['gpt-6.1-sol', null])('accepts an explicit security choice of %s', async (security) => {
-    const db = getDb()
-    await saveChosen(db, { builder: 'claude-code', models: { security: 'sonnet' } }, ready, read)
-    await expect(saveChosen(db, { builder: 'codex' }, ready, read)).rejects.toThrow(
-      /security.*sonnet/,
-    )
-    const settings = await changeAgentSettings(
-      db,
-      { builder: 'codex', models: { security } },
-      ready,
-      read,
-    )
-    expect(settings.effective.security).toBe('codex')
-    expect(settings.chosenModel.security).toBe(security)
-    expect(settings.effectiveModel.security).toBe(security ?? 'gpt-6.1-terra')
-  })
-
-  it('protects a lens following the reviewer and allows unrelated saves', async () => {
-    const db = getDb()
-    await saveChosen(db, { reviewer: 'claude-code', models: { lens: 'opus' } }, ready, read)
-    await saveChosen(db, { builder: 'codex' }, ready, read)
-    await expect(saveChosen(db, { reviewer: 'codex' }, ready, read)).rejects.toThrow(/lens.*opus/)
-    const settings = await changeAgentSettings(
-      db,
-      { reviewer: 'codex', models: { reviewer: 'gpt-6-luna', lens: null } },
-      ready,
-      read,
-    )
-    expect(settings.effectiveModel.lens).toBe('gpt-6-luna')
-    expect(settings.chosenModel.lens).toBeNull()
-  })
-})
 
 describe("the security role's effort", () => {
   it('accepts a discovered Codex security model and refuses an unlisted one', async ({
@@ -378,7 +249,7 @@ describe("the security role's effort", () => {
         'security',
         'claude-code',
       ),
-    ).toEqual({ model: 'sonnet' })
+    ).toEqual({})
   })
 })
 

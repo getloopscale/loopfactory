@@ -133,7 +133,6 @@ export const kindOf = (labels: string[]): EvalCase['kind'] =>
  * models they are given, the facts the factory checks without a model, and the sandbox they work in.
  */
 export const AGENT_CONFIGURATION = [
-  'src/server/factory/role-instructions.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
@@ -182,9 +181,6 @@ export const QUALITY_GATES = [
   'src/server/evals/cases.ts',
   'src/server/evals/run-case.ts',
   'src/server/evals/check-receipt.ts',
-  'src/server/evals/configuration-check.ts',
-  'src/server/jobs/evaluate-configuration.ts',
-  'src/server/panel/repository-configuration.ts',
   'src/server/evals/suite.ts',
   'src/server/evals/compare.ts',
   'src/server/evals/suite.evals.test.ts',

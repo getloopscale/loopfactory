@@ -61,17 +61,8 @@ describe('lensFor (#701)', () => {
 
 describe('Codex security on a host without a CLI cache', () => {
   it.each([
-    { model: undefined, status: 200, expected: { model: 'gpt-6.1-terra', effort: 'high' } },
-    {
-      model: 'codex:other',
-      status: 200,
-      expected: { model: 'other', effort: 'medium' },
-    },
-    {
-      model: 'claude-code:sonnet',
-      status: 200,
-      expected: { model: 'gpt-6.1-terra', effort: 'high' },
-    },
+    { model: undefined, status: 200, expected: { model: undefined, effort: 'medium' } },
+    { model: 'codex:terra', status: 200, expected: { model: 'terra', effort: 'high' } },
     { model: 'codex:unknown', status: 200, expected: undefined },
     { model: undefined, status: 503, expected: undefined },
   ])('selects $model with discovery status $status', async ({ model, status, expected }) => {
@@ -93,7 +84,7 @@ describe('Codex security on a host without a CLI cache', () => {
           {
             models: [
               {
-                slug: 'gpt-6.1-terra',
+                slug: 'terra',
                 visibility: 'list',
                 supported_reasoning_levels: [
                   { effort: 'medium' },

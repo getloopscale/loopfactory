@@ -8,9 +8,7 @@ import {
   EFFORT_ENV,
   engineModels,
   isSafeName,
-  lensHasOwnHarness,
   MODEL_ENV,
-  optionsFor,
   securityEffort,
   tagged,
   untag,
@@ -90,10 +88,7 @@ export async function effectiveEnv(
   db: Database,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<NodeJS.ProcessEnv> {
-  return withStored(await loadStored(db), env)
-}
-
-function withStored(stored: Stored, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const stored = await loadStored(db)
   const overlay: NodeJS.ProcessEnv = {}
   for (const role of ROLES) {
     if (stored.engine[role]) overlay[ROLE_ENV[role]] = stored.engine[role]
@@ -123,25 +118,6 @@ export function effectiveOf(
     security: env.FACTORY_SECURITY || builder,
     // The lens follows the reviewer, not the builder: with nothing chosen it is the reviewer's agent (#701).
     lens: env.FACTORY_LENS || reviewer,
-  }
-}
-
-/**
- * The options of the harness Run.open uses without repository or label overrides.
- * A reused harness keeps both its model and its effort, even if the role has saved choices.
- */
-export function effectiveOptions(env: NodeJS.ProcessEnv, engines: Record<AgentRole, string>) {
-  const own = (role: AgentRole) => optionsFor(env, role, engines[role])
-  const builder = own('builder')
-  const reviewer =
-    !env.FACTORY_REVIEWER && engines.reviewer === engines.builder ? builder : own('reviewer')
-  return {
-    builder,
-    planner: engines.planner === engines.builder ? builder : own('planner'),
-    merger: env.FACTORY_MERGER ? own('merger') : builder,
-    reviewer,
-    lens: lensHasOwnHarness(env, engines.lens) ? own('lens') : reviewer,
-    security: own('security'),
   }
 }
 
@@ -184,30 +160,12 @@ function planWrites(
   env: NodeJS.ProcessEnv,
   read?: (path: string) => string,
 ): Write[] {
-  const before = effectiveOf(withStored(stored, env))
   const overlay: NodeJS.ProcessEnv = {}
   for (const role of ROLES) {
     const engine = patch[role] === undefined ? stored.engine[role] : patch[role]
     if (engine) overlay[ROLE_ENV[role]] = engine
   }
   const after = effectiveOf({ ...env, ...overlay })
-  // A directly changed engine keeps its own tagged settings for a future switch back.
-  // Followers must not silently lose an active override as a side effect.
-  const lost = ROLES.flatMap((role) => {
-    if (
-      (patch[role] !== undefined && patch[role] !== stored.engine[role]) ||
-      before[role] === after[role] ||
-      patch.models?.[role] !== undefined
-    )
-      return []
-    const model = untag(stored.model[role] ?? undefined, before[role])
-    return model ? [`${role} (${model} on ${before[role]} → ${after[role]})`] : []
-  })
-  if (lost.length) {
-    throw new SettingRefused(
-      `This change would discard the model for ${lost.join(', ')}. Set a replacement or explicitly clear each affected model.`,
-    )
-  }
   const catalog = engineModels(env, read)
 
   const writes: Write[] = []
@@ -216,7 +174,7 @@ function planWrites(
     const offered = catalog[engine] ?? { models: [], efforts: [] }
     const model = patch.models?.[role]
     const effort = patch.efforts?.[role]
-    if (model != null) {
+    if (model) {
       if (!isSafeName(model)) throw new SettingRefused(`"${model}" is not a plain model name`)
       known(
         'model',
@@ -323,33 +281,17 @@ export async function agentSettings(
   env: NodeJS.ProcessEnv = process.env,
   read?: (path: string) => string,
 ): Promise<AgentSettings> {
-  return (await agentSettingsSnapshot(db, env, read)).settings
-}
-
-/** Server only. The catalog and settings must describe the same saved choices. */
-export async function agentSettingsSnapshot(
-  db: Database,
-  env: NodeJS.ProcessEnv,
-  read?: (path: string) => string,
-) {
   const stored = await loadStored(db)
-  const resolved = withStored(stored, env)
-  const effective = effectiveOf(resolved)
-  const options = effectiveOptions(resolved, effective)
-  const effectiveModel = nobody()
-  for (const role of ROLES) {
-    effectiveModel[role] = options[role].model ?? null
-  }
+  const effective = effectiveOf(await effectiveEnv(db, env))
   const own = await db.select().from(repository).where(eq(repository.enabled, true))
   const fit = (chosen: Chosen) =>
     Object.fromEntries(
       ROLES.map((role) => [role, untag(chosen[role] ?? undefined, effective[role]) ?? null]),
     ) as Chosen
-  const settings: AgentSettings = {
+  return {
     options: engineOptions(env),
     chosen: stored.engine,
     effective,
-    effectiveModel,
     chosenModel: fit(stored.model),
     chosenEffort: fit(stored.effort),
     engines: engineModels(env, read),
@@ -357,7 +299,6 @@ export async function agentSettingsSnapshot(
       .filter((r) => r.harness || r.reviewer)
       .map((r) => ({ repository: r.fullName, builder: r.harness, reviewer: r.reviewer })),
   }
-  return { settings, resolved }
 }
 
 /** Every change of the agent settings, oldest first, each with when it was made. */

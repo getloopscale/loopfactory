@@ -7,7 +7,6 @@
  */
 declare module 'loopzero/server/jobs' {
   interface JobRegistry {
-    'evaluate-configuration': { id: number }
     /** Runs one task end to end: sandbox, agent, push of `factory/<issue>`. */
     'run-task': {
       taskId: number

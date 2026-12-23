@@ -2221,22 +2221,3 @@ describe('a security case the ordinary review blocks (#714)', () => {
     expect(result.reason).toContain('did not find the planted weakness')
   })
 })
-
-it('applies candidate instructions to quick fixtures by role even for a shared planner and builder', async () => {
-  const builder = agent('builder', planned(built()))
-  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
-  await runCase(
-    {
-      ...deps(sandbox(), builder, reviewer),
-      instructions: {
-        builder: 'Build addition',
-        planner: 'Plan addition',
-        reviewer: 'Review addition',
-      },
-    },
-    evalCase,
-  )
-  expect(builder.prompts[0]).toMatch(/Plan addition$/)
-  expect(builder.prompts[1]).toMatch(/Build addition$/)
-  expect(reviewer.prompts[0]).toMatch(/Review addition$/)
-})

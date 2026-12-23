@@ -69,14 +69,6 @@ const view: AgentsView = {
       lens: 'codex',
     },
     repositoriesWithOwn: [],
-    effectiveModel: {
-      builder: null,
-      planner: null,
-      reviewer: null,
-      merger: null,
-      security: 'gpt-6.1-sol',
-      lens: null,
-    },
     chosenModel: {
       builder: null,
       planner: null,
@@ -260,7 +252,6 @@ describe('the agents page', () => {
   it('shows the persona card of an agent that has one', async () => {
     show()
     const article = await screen.findByRole('article', { name: 'Construtor' })
-    expect(within(article).getByText(ptBR.configuration.instructions)).toBeDefined()
     const card = within(article).getByRole('region', { name: ptBR.agents.persona })
     expect(within(card).getByText(/Forge/)).toBeDefined()
     expect(within(card).getByText(ptBR.agents.never)).toBeDefined()
@@ -277,7 +268,7 @@ describe('the agents page', () => {
     expect(within(article).getByText(/Como mudar: FACTORY_HARNESS/)).toBeDefined()
     expect(within(article).getByText(ptBR.agents.effects.sandbox)).toBeDefined()
     expect(within(article).getByText('src/x.ts')).toBeDefined()
-    expect(within(article).getByText(ptBR.agents.readOnly)).toBeDefined()
+    expect(within(article).getByText(/As instruções só se leem aqui/)).toBeDefined()
   })
 
   it('opens the agent named in the address, and changes the address when another is chosen', async () => {
@@ -465,42 +456,24 @@ describe('the model a role runs on when none is chosen', () => {
   }
 
   it('names the model the role last reported, and the fixed effort of the model', async () => {
-    showWith({ security: { codex: 'gpt-6-luna', 'claude-code': 'claude-sonnet-5-5' } })
-    expect(await screen.findByText(/Último modelo informado.*gpt-6-luna/)).toBeDefined()
-    expect(
-      screen.getByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`),
-    ).toBeDefined()
+    showWith({ security: { codex: 'gpt-6.1-sol', 'claude-code': 'claude-sonnet-5-5' } })
+    await screen.findByText(
+      `codex · ${ptBR.engine.summaryDefault('gpt-6.1-sol')} · ${ptBR.engine.summaryEffort('high')}`,
+    )
     expect(
       within(screen.getByLabelText(ptBR.engine.modelOf(ptBR.engine.roleName.security))).getByRole(
         'option',
-        { name: ptBR.engine.automaticModel('gpt-6.1-sol'), selected: true },
+        { name: ptBR.engine.agentDefaultToday('gpt-6.1-sol') },
       ),
     ).toBeDefined()
   })
 
   it('says the model is not known yet when the agent of the role never reported one', async () => {
     showWith({ security: { 'claude-code': 'claude-sonnet-5-5' } })
-    expect(await screen.findByText(/Último modelo informado.*desconhecido/)).toBeDefined()
-    expect(screen.queryByText(/claude-sonnet-5-5/)).toBeNull()
-    expect(
-      screen.getByRole('option', {
-        name: ptBR.engine.automaticModel('gpt-6.1-sol'),
-        selected: true,
-      }),
-    ).toBeDefined()
-  })
-
-  it('shows the resolved security model and effort even when the last report differs', async () => {
-    showWith({ security: { codex: 'old-model' } })
-    await screen.findByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`)
-    expect(
-      screen.getByRole('option', { name: ptBR.engine.automaticModel('gpt-6.1-sol') }),
-    ).toBeDefined()
-  })
-
-  it('shows the resolved security model before the first pass', async () => {
-    showWith({})
-    await screen.findByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`)
+    await screen.findByText(
+      `codex · ${ptBR.engine.summaryDefault()} · ${ptBR.engine.summaryEffort('high')}`,
+    )
+    expect(screen.getByRole('option', { name: ptBR.engine.agentDefaultUnknown })).toBeDefined()
   })
 })
 

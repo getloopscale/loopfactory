@@ -19,7 +19,6 @@ export const RECEIPT_VERSION = 1
 /** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
 export const CHECK_IMPLEMENTATION = [
   'src/server/evals/cases.ts',
-  'src/server/evals/configuration-check.ts',
   'src/server/evals/compare.ts',
   'src/server/evals/suite.ts',
   'src/server/evals/run-case.ts',
