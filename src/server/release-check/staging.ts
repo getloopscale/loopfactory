@@ -340,22 +340,26 @@ export async function deployStaging(
     ['pnpm', 'db:migrate'],
     `the migrations of ${tag} failed; ${service} was not restarted`,
   )
-  const workers = stagingWorkers(
-    service,
-    await step(
-      [
-        'systemctl',
-        '--user',
-        'list-units',
-        '--plain',
-        '--no-legend',
-        '--all',
-        workerPattern(service),
-      ],
-      `could not list the workers of ${service}`,
-    ),
+  // The loaded instances, and the enabled ones systemd may not have loaded (a worker's unit is wanted by
+  // default.target), so a deploy never comes back with fewer workers than were configured.
+  const loaded = await step(
+    [
+      'systemctl',
+      '--user',
+      'list-units',
+      '--plain',
+      '--no-legend',
+      '--all',
+      workerPattern(service),
+    ],
+    `could not list the workers of ${service}`,
   )
-  // Without waiting: each one drains its own run, and the panel restarts meanwhile.
+  const wanted = await step(
+    ['systemctl', '--user', 'show', '--property=Wants', '--value', 'default.target'],
+    `could not read the workers of ${service} enabled in default.target`,
+  )
+  const workers = stagingWorkers(service, loaded, wanted)
+  // Without waiting: each one drains its own run, and the panel restarts meanwhile. A stopped one is started.
   if (workers.length > 0)
     await step(
       ['systemctl', '--user', 'restart', '--no-block', ...workers],
@@ -373,20 +377,23 @@ export const workerPattern = (service: string) =>
   `${service.replace(/\.service$/, '')}-worker@*.service`
 
 /**
- * The staging workers `systemctl list-units --plain --no-legend` names, one per line, unit first. Only instances of
- * the service's own worker template, and never a production unit.
+ * The staging workers: the first column of each line `systemctl list-units --plain --no-legend` printed, and the
+ * units `systemctl show --property=Wants --value` listed. Only instances of the service's own worker template,
+ * never a production unit, each once.
  */
-export function stagingWorkers(service: string, listed: string): string[] {
+export function stagingWorkers(service: string, listed: string, wanted = ''): string[] {
   const prefix = workerPattern(service).replace(/\*\.service$/, '')
-  return listed
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/)[0] ?? '')
-    .filter(
-      (unit) =>
-        unit.startsWith(prefix) &&
-        /^[^\s]+@[^\s]+\.service$/.test(unit) &&
-        !PRODUCTION_UNITS.test(unit),
-    )
+  const candidates = [
+    ...listed.split('\n').map((line) => line.trim().split(/\s+/)[0] ?? ''),
+    ...wanted.split(/\s+/),
+  ]
+  const workers = candidates.filter(
+    (unit) =>
+      unit.startsWith(prefix) &&
+      /^[^\s]+@[^\s]+\.service$/.test(unit) &&
+      !PRODUCTION_UNITS.test(unit),
+  )
+  return [...new Set(workers)]
 }
 
 /**

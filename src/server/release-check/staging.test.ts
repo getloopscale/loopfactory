@@ -519,6 +519,7 @@ const STAGING_DB = 'postgres://staging:s@localhost:54329/staging'
 const CALLER_DB = 'postgres://factory:f@localhost:54329/factory'
 const LIST_WORKERS =
   'systemctl --user list-units --plain --no-legend --all aifactory-staging-worker@*.service'
+const WANTED = 'systemctl --user show --property=Wants --value default.target'
 
 describe('deployStaging', () => {
   const roots: string[] = []
@@ -568,7 +569,8 @@ describe('deployStaging', () => {
       'pnpm install --frozen-lockfile',
       'pnpm build',
       'pnpm db:migrate',
-      `${LIST_WORKERS}`,
+      LIST_WORKERS,
+      WANTED,
       'systemctl --user restart aifactory-staging.service',
     ])
   })
@@ -589,11 +591,37 @@ describe('deployStaging', () => {
       return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
     }
     await deployStaging('v0.24.0', env, here, run)
-    expect(calls.slice(-3)).toEqual([
+    expect(calls.slice(-4)).toEqual([
       LIST_WORKERS,
+      WANTED,
       'systemctl --user restart --no-block aifactory-staging-worker@1.service aifactory-staging-worker@2.service',
       'systemctl --user restart aifactory-staging.service',
     ])
+  })
+
+  it('starts an enabled staging worker that systemd has not loaded', async () => {
+    const { here, calls, env } = setup()
+    const run: DeployCommand = async (command, args) => {
+      const call = [command, ...args].join(' ')
+      calls.push(call)
+      if (call === LIST_WORKERS)
+        return 'aifactory-staging-worker@1.service loaded active running w\n'
+      if (call === WANTED)
+        return 'aifactory-staging-worker@1.service aifactory-staging-worker@3.service aifactory-worker@2.service aifactory-tunnel.service\n'
+      return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
+    }
+    await deployStaging('v0.24.0', env, here, run)
+    expect(calls).toContain(
+      'systemctl --user restart --no-block aifactory-staging-worker@1.service aifactory-staging-worker@3.service',
+    )
+  })
+
+  it('stops before restarting anything when the configured workers cannot be read', async () => {
+    const { here, calls, run, env } = setup({ fails: WANTED })
+    await expect(deployStaging('v0.24.0', env, here, run)).rejects.toThrow(
+      'could not read the workers of aifactory-staging.service',
+    )
+    expect(calls.filter((call) => call.includes(' restart '))).toEqual([])
   })
 
   it('names the worker template after the staging service', () => {

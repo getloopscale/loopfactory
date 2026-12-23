@@ -144,8 +144,9 @@ systemctl --user enable --now aifactory-staging-worker@1.service aifactory-stagi
 journalctl --user -u 'aifactory-staging-worker@*' -n 50
 ```
 
-A release check round's deploy restarts every `<service>-worker@<n>.service` instance it finds after the
-migrations, without waiting for their runs, then the service itself; it never restarts a production unit. If
+After the migrations, a release check round's deploy restarts every `<service>-worker@<n>.service` instance that is
+loaded or enabled (wanted by `default.target`, as `enable` above makes it), starting one that was stopped, without
+waiting for their runs, then the service itself; it never restarts a production unit. If
 staging shows queued tasks and nothing working, check these logs and the panel for a run waiting for a sandbox
 slot before adding instances.
 
