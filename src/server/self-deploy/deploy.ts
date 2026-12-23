@@ -162,6 +162,15 @@ export async function runDeploy(
     backup,
   })
 
+  const productionChanged = async () => {
+    const live = await deps.served()
+    if ('error' in live || live.commit !== plan.before)
+      return failed(
+        'production no longer confirms the commit used for admission',
+        'commit' in live ? live.commit : null,
+      )
+  }
+
   // Before the checkout moves nothing has changed, so a failure there needs no rollback.
   try {
     workers = workerUnits(
@@ -190,12 +199,8 @@ export async function runDeploy(
         `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
         plan.before,
       )
-    const live = await deps.served()
-    if ('error' in live || live.commit !== plan.before)
-      return failed(
-        'production no longer confirms the commit used for admission',
-        'commit' in live ? live.commit : null,
-      )
+    const changed = await productionChanged()
+    if (changed) return changed
   } catch (error) {
     return failed(message(error), plan.before)
   }
@@ -350,7 +355,9 @@ export async function runDeploy(
   try {
     const evidence = await drain()
     deps.recordDrain(evidence)
-    result = { ...(await replace()), drain: evidence }
+    // A manual deployment during the drain invalidates both ancestry and the rollback target.
+    const changed = workers.length ? await productionChanged() : undefined
+    result = { ...(changed ?? (await replace())), drain: evidence }
   } catch (error) {
     result = failed(message(error), plan.before)
   }

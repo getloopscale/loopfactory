@@ -39,6 +39,7 @@ const PLAN: DeployPlan = {
 type Setup = {
   /** What `/api/health` answers, in turn; the last one stays. */
   initial?: Served
+  afterDrain?: Served
   served: Served[]
   /** The counts of applied migrations, read before and after `db:migrate`; an Error is a read that fails. */
   migrations?: (number | Error)[]
@@ -54,7 +55,11 @@ type Setup = {
 function deploy(setup: Setup) {
   const steps: string[] = []
   let clock = 0
-  const answers = [setup.initial ?? { commit: BEFORE }, ...setup.served]
+  const answers = [
+    setup.initial ?? { commit: BEFORE },
+    setup.afterDrain ?? { commit: BEFORE },
+    ...setup.served,
+  ]
   const counts = [...(setup.migrations ?? [80, 80])]
   const drains: { reason: string; steps: string[] }[] = []
   const deps: DeployDeps = {
@@ -122,6 +127,19 @@ describe('runDeploy (#1188)', () => {
     expect(run.drains).toEqual([])
     expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
   })
+  it.each([{ commit: 'c'.repeat(40) }, { error: 'health unavailable' }])(
+    'restarts workers without replacing production if the drain ends with %o',
+    async (afterDrain) => {
+      const run = deploy({ afterDrain, drainExpired: true, served: [{ commit: TARGET }] })
+      expect(await run.result).toMatchObject({
+        outcome: 'failed',
+        commitAfter: 'commit' in afterDrain ? afterDrain.commit : null,
+        drain: expect.stringContaining('drain limit reached'),
+      })
+      expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+      expect(run.steps.at(-1)).toBe(START)
+    },
+  )
   it('stops remaining workers after the drain deadline before backup and restarts them after health', async () => {
     const run = deploy({ served: [{ commit: TARGET }], drainExpired: true })
     expect(await run.result).toMatchObject({
