@@ -155,6 +155,30 @@ describe('what a person asks for in the panel', () => {
     ])
   })
 
+  it('resumes only a builder waiting during rework on a failing head', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot', attempt: 2 }
+    const facts: Facts = {
+      stage: 'waiting',
+      headSha: 'abc',
+      builderQuestion,
+      headChecks: { passed: 8, total: 9 },
+    }
+    expect(outcome(facts, 'request_changes')).toEqual(act('resume_with_changes'))
+    for (const change of [
+      { headSha: null },
+      { mergedSha: 'merged' },
+      { resolvedSha: 'resolved' },
+      { headChecks: null },
+      { headChecks: { passed: 9, total: 9 } },
+      { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
+      { builderQuestion: { ...builderQuestion, attempt: 1 } },
+      { builderQuestion: { ...builderQuestion, snapshotId: null } },
+      { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
+    ]) {
+      expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+    }
+  })
+
   it('withdraws only a send-back that waits in intake', () => {
     expect(acting('withdraw_send_back', { sendBackPending: true })).toEqual({
       intake: 'withdraw_send_back',

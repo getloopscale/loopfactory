@@ -119,7 +119,9 @@ function Loaded({
       }
     >
       {notes.length > 0 ? (
+        // Close any open review when permission changes. The saved notes stay in Loaded.
         <Shelf
+          key={canSendBack ? 'reviewable' : 'held'}
           task={task}
           notes={notes}
           kept={kept}

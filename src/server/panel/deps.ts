@@ -158,10 +158,15 @@ export function refusal(error: unknown): Response {
   throw error
 }
 
+/** An answer and its resume commit together, whether from the board or the task. */
+export function answerDeps() {
+  return { db: getDb(), inTransaction: inTransactionForAnswer, answerTtlMs: SNAPSHOT_TTL_MS }
+}
+
 /** What the business board writes with (#1193): the App's token of the repository, its issues and its comments. */
 export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps {
   return {
-    db: getDb(),
+    ...answerDeps(),
     github: githubAppFromEnv(env),
     issues: createIssuesApi(),
     api: createGithubApi(),
@@ -170,7 +175,5 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
       (await fetchIssue(repo, issueNumber, token)).labels,
     listIssuesSince: (repo, since, token) => listIssuesSince(repo, since, token),
     botUserId: appBotUserId(env),
-    inTransaction: inTransactionForAnswer,
-    answerTtlMs: SNAPSHOT_TTL_MS,
   }
 }

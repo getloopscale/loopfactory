@@ -164,6 +164,30 @@ function renderTask(id = 5) {
 describe('the side of the task page', () => {
   const frame = () => document.querySelector('[data-layout="workbench"]')
 
+  it('keeps saved review notes disabled while only the waiting question can be sent back', async () => {
+    const waiting = detail({ task: { ...base, stage: 'waiting' }, sendBackQuestionId: 17 })
+    const calls = serve({
+      'GET /api/panel/tasks/5': waiting,
+      'GET /api/panel/tasks/5/diff': { state: 'no_pull_request' },
+    })
+    localStorage.setItem(
+      'review-notes:5',
+      JSON.stringify([{ id: '1', path: 'a.ts', line: 1, body: 'Rename' }]),
+    )
+    try {
+      renderTask()
+      expect(await screen.findByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('tab', { name: /^Changes/ }))
+      const review = await screen.findByRole('button', { name: 'Review and send' })
+      expect((review as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(review)
+      expect(screen.queryByRole('button', { name: 'Send back' })).toBeNull()
+      expect(calls.some((call) => call.method === 'POST')).toBe(false)
+    } finally {
+      localStorage.removeItem('review-notes:5')
+    }
+  })
+
   it('takes more of the width while it shows the changes, and gives it back on another tab', async () => {
     serve({ 'GET /api/panel/tasks/5': detail() })
     renderTask()
@@ -411,6 +435,38 @@ describe('task actions', () => {
     expect((screen.getByRole('button', { name: 'Approved' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
+  })
+
+  it('offers Ask for changes while the builder waits after a failed check', () => {
+    const task = { ...base, stage: 'waiting' as const, pullRequestUrl: null }
+    const { rerender } = render(<TaskActions detail={detail({ task })} onDone={noop} />)
+    expect(screen.queryByText('Ask for changes')).toBeNull()
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 17 })} onDone={noop} />)
+    expect(screen.getByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+    expect(screen.queryByText('Approve')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'For the first question' } })
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 18 })} onDone={noop} />)
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('sends the change note for the waiting question', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const waiting = detail({
+      task: { ...base, stage: 'waiting', pullRequestUrl: null },
+      sendBackQuestionId: 17,
+    })
+    render(<TaskActions detail={waiting} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    const note = screen.getByRole('textbox')
+    fireEvent.change(note, { target: { value: '   ' } })
+    expect((screen.getByRole('button', { name: 'Send back' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+    fireEvent.change(note, { target: { value: 'Make the test pass.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Make the test pass.', questionId: 17 })
   })
 
   it('sends changes back only with a note', async () => {
