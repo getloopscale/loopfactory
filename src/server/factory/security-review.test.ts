@@ -153,6 +153,11 @@ describe('parseSecurityVerdict', () => {
     'Bounds [start(), end() + 1[',
     'Checked [0, min(size(), limit)):',
     'Bounds [offset(a, b), max(size(), limit)[',
+    'Checked range: [bounds[0], bounds[1])',
+    'Checked range [bounds[0], bounds[1]):',
+    'Bounds: [rows[i][0], max(rows[j][1], limit)[',
+    'Bounds: [limits["min"], limits["max"])',
+    'Checked range: [bounds [0], bounds [1])',
   ])('retains notes and enforces each security decision after %s', (prefix) => {
     const read = (findings: ReviewVerdict['findings']) =>
       parseSecurityVerdict(prefix + '\n' + JSON.stringify({ ...approve, findings }))
@@ -278,6 +283,12 @@ describe('parseSecurityVerdict', () => {
     '[false, NaN, [] \n,',
     'Result: [null, undefined,',
     'Final answer follows [',
+    'Final answer follows [broken value,',
+    'Here is the verdict [broken value',
+    'Response {malformed answer',
+    'Final answer starts with [broken value,',
+    'Final answer follows [broken value, [0, size())',
+    'Review [not a valid array element,',
     'Here is the verdict {',
     'Review below [',
     'Response begins {',

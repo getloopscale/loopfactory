@@ -110,11 +110,16 @@ const securityAnswer = z.object({
 
 /** Match [lower, upper) and [lower, upper[ without treating a comma or closing
  * parenthesis inside a bound such as min(size(), limit) as a delimiter. */
-function rangeEnd(text: string, start: number): number | undefined {
+function rangeEnd(text: string, start: number, indexes: Map<number, number>): number | undefined {
   let depth = 0
   let comma = -1
   for (let i = start + 1; i < text.length; i++) {
     const c = text[i]
+    const close = indexes.get(i)
+    if (close !== undefined) {
+      i = close
+      continue
+    }
     if (c === '(') depth++
     else if (c === ')' && depth > 0) depth--
     else if (c === ',' && depth === 0) {
@@ -131,37 +136,46 @@ function rangeEnd(text: string, start: number): number | undefined {
  * Inspect only the prefix, so quotes and brackets in commentary cannot consume the verdict. */
 function insideSecurityAnswer(prefix: string): boolean {
   const stack: number[] = []
+  const indexes = new Map<number, number>()
   const tokens = /"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
-  for (let token = tokens.exec(prefix); token; token = tokens.exec(prefix)) {
-    if (token[0] === '[') {
-      const end = rangeEnd(prefix, token.index)
-      if (end !== undefined) {
-        tokens.lastIndex = end
-        continue
-      }
-    }
+  for (const token of prefix.matchAll(tokens)) {
     if (token[0] === '{' || token[0] === '[') stack.push(token.index)
     else if (token[0] === '}' || token[0] === ']') {
       const parent = stack.at(-1)
-      if (parent !== undefined && prefix[parent] === (token[0] === '}' ? '{' : '[')) stack.pop()
+      if (parent === undefined || prefix[parent] !== (token[0] === '}' ? '{' : '[')) continue
+      stack.pop()
+      // Pair subscripts before interpreting an unmatched [ as a range delimiter.
+      if (token[0] === ']') {
+        let before = parent - 1
+        while (before >= 0 && /[ \t]/.test(prefix[before])) before--
+        if (before >= 0 && /[\w)\]]/.test(prefix[before])) indexes.set(parent, token.index)
+      }
     }
   }
-  for (const [index, start] of stack.entries()) {
+  for (let index = 0; index < stack.length; index++) {
+    const start = stack[index]
+    if (prefix[start] === '[') {
+      const end = rangeEnd(prefix, start, indexes)
+      if (end !== undefined) {
+        if (stack[index + 1] === end - 1) index++
+        continue
+      }
+    }
     const intro = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
     const rest = prefix.slice(start + 1, stack[index + 1]).trim()
-    // An explicitly named literal is text. Otherwise a bare opener encloses the
-    // answer regardless of how the reviewer introduced it.
-    if (!rest || /^\d+$/.test(rest)) {
-      if (/\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro)) continue
-      return true
-    }
+    // Only skip explicit literal examples or complete prose. An unfinished
+    // container remains invalid even if its elements are not valid JSON.
     if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(rest)) return true
-    if (/^(?:"[^"]+"\s*:\s*)?[^,{}[\]"]+\.$/.test(rest)) continue
-    if (!intro || intro.endsWith(':')) return true
-    if (/^"[^"]*"\s*:|^[{[,]|:$/.test(rest)) return true
-    if (rest.endsWith(',') && !/^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)) return true
-    if (/^(?:null|true|false|undefined|NaN|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*")\s*(?:,|$)/.test(rest))
-      return true
+    if (/\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro) && /^\d*$/.test(rest))
+      continue
+    if (
+      /\b(?:label|literal|text) starts with$/i.test(intro) &&
+      /^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)
+    )
+      continue
+    if (/^(?:"[^"]+"\s*:?\s*)?[^,{}[\]"]+\.$/.test(rest)) continue
+    if (/^[^,{}[\]"]+\bliteral$/i.test(rest) && stack[index + 1] !== undefined) continue
+    return true
   }
   return false
 }
