@@ -285,15 +285,13 @@ it.each(['retry', 'publication', 'release claim'])(
         await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
         if (kind === 'publication') {
           await db.insert(stageEvent).values({ taskId, stage: 'released' })
-          await db
-            .insert(publication)
-            .values({
-              taskId,
-              repository: name,
-              actor: 'factory',
-              promotedSha: 'abc',
-              releaseBranch: 'main',
-            })
+          await db.insert(publication).values({
+            taskId,
+            repository: name,
+            actor: 'factory',
+            promotedSha: 'abc',
+            releaseBranch: 'main',
+          })
         }
       }
       return taskId
