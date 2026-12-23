@@ -139,14 +139,12 @@ export type Facts = {
   trusted?: boolean
   /** The task waits in `intake` for a run a person asked for with a note, and no run has taken it. */
   sendBackPending?: boolean
-  /** Latest question and latest results per check on this head, for a waiting send-back. */
+  /** Latest question for a waiting send-back. */
   builderQuestion?: {
     origin: string
     answer: string | null
     snapshotId: string | null
-    attempt: number | null
   }
-  headChecks?: { passed: number; total: number } | null
   /** How the owner's message is meant: `ask` only reads, `guide` may change the work. No mode counts as `ask`. */
   conversation?: 'ask' | 'guide'
   /** A terminal of this task is open: the one writer a task has. */
@@ -385,17 +383,8 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
   },
   request_changes: {
     ...each(['intake', ...WORKING, 'released', 'cancelled'], NOT_SENT_BACK),
-    waiting: ({ headSha, mergedSha, resolvedSha, builderQuestion: q, headChecks }) =>
-      headSha &&
-      !mergedSha &&
-      !resolvedSha &&
-      q?.origin === 'agent' &&
-      q.answer === null &&
-      q.snapshotId &&
-      // A first pass may still have the head and evidence of an earlier run.
-      (q.attempt ?? 0) > 1 &&
-      headChecks &&
-      headChecks.passed < headChecks.total
+    waiting: ({ mergedSha, resolvedSha, builderQuestion: q }) =>
+      !mergedSha && !resolvedSha && q?.origin === 'agent' && q.answer === null && q.snapshotId
         ? act('resume_with_changes')
         : NOT_SENT_BACK,
     merge: MERGING,

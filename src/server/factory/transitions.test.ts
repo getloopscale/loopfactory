@@ -155,27 +155,29 @@ describe('what a person asks for in the panel', () => {
     ])
   })
 
-  it('resumes only a builder waiting during rework on a failing head', () => {
-    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot', attempt: 2 }
-    const facts: Facts = {
-      stage: 'waiting',
-      headSha: 'abc',
-      builderQuestion,
-      headChecks: { passed: 8, total: 9 },
-    }
+  it('resumes an unanswered builder question before or after a push', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot' }
+    const facts: Facts = { stage: 'waiting', headSha: null, builderQuestion }
     expect(outcome(facts, 'request_changes')).toEqual(act('resume_with_changes'))
-    for (const change of [
-      { headSha: null },
-      { mergedSha: 'merged' },
-      { resolvedSha: 'resolved' },
-      { headChecks: null },
-      { headChecks: { passed: 9, total: 9 } },
-      { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
-      { builderQuestion: { ...builderQuestion, attempt: 1 } },
-      { builderQuestion: { ...builderQuestion, snapshotId: null } },
-      { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
-    ]) {
-      expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+    expect(outcome({ ...facts, headSha: 'abc' }, 'request_changes')).toEqual(
+      act('resume_with_changes'),
+    )
+  })
+
+  it('refuses changes without an open builder snapshot or when work is settled', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot' }
+    for (const headSha of [null, 'abc']) {
+      const facts: Facts = { stage: 'waiting', headSha, builderQuestion }
+      for (const change of [
+        { builderQuestion: undefined },
+        { mergedSha: 'merged' },
+        { resolvedSha: 'resolved' },
+        { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
+        { builderQuestion: { ...builderQuestion, snapshotId: null } },
+        { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
+      ]) {
+        expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+      }
     }
   })
 
