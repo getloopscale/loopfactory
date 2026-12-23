@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
+import { readDatabaseUrl } from '../db/config'
 import { planDeps } from '../factory/plan-deps'
 import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
@@ -101,7 +102,7 @@ export function gateTarget(env: NodeJS.ProcessEnv): {
   const other = env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()
   const otherUrl = env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
   const database = (root: string) =>
-    parseEnv(readFileSync(join(root, '.env.local'), 'utf8')).DATABASE_URL
+    readDatabaseUrl(parseEnv(readFileSync(join(root, '.env.local'), 'utf8')))
   const identity = (value: string) => {
     const db = new URL(value)
     return [db.hostname.replace(/^localhost$/, '127.0.0.1'), db.port || '5432', db.pathname].join(

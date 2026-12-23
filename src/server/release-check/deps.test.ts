@@ -46,7 +46,14 @@ it('keeps gate staging separate from the long round and production', () => {
     DATABASE_URL: 'postgres://localhost/production',
   }
   try {
+    writeFileSync(join(dir, '.env.local'), 'PORT=3200')
+    expect(() => gateTarget(env)).toThrow(/DATABASE_URL/)
     writeFileSync(join(dir, '.env.local'), 'DATABASE_URL=postgres://localhost/gate')
+    const other = mkdtempSync(join(dir, 'round-'))
+    writeFileSync(join(other, '.env.local'), 'PORT=3100')
+    expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: other })).toThrow(
+      /DATABASE_URL/,
+    )
     expect(gateTarget(env).env.FACTORY_RELEASE_CHECK_STAGING_SERVICE).toBe('aifactory-gate.service')
     expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: dir })).toThrow()
     expect(() =>
