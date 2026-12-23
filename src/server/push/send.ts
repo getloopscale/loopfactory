@@ -1,6 +1,6 @@
 import { sendNotification } from 'web-push'
 
-import type { PushPayload } from '../../shared/push'
+import type { PushPayload, PushReference } from '../../shared/push'
 
 import type { PushConfig } from './config'
 import { isPushEndpoint } from './endpoint'
@@ -10,7 +10,10 @@ export type PushTarget = { endpoint: string; p256dh: string; auth: string }
 /** What a send came to. `status` is the push service's HTTP status, when it answered. */
 export type SendResult = { ok: true } | { ok: false; status?: number; reason: string }
 
-export type PushSender = (target: PushTarget, payload: PushPayload) => Promise<SendResult>
+export type PushSender = (
+  target: PushTarget,
+  payload: PushPayload | PushReference,
+) => Promise<SendResult>
 
 /**
  * The only module that calls the network. An error is reduced to its status and a short reason: the

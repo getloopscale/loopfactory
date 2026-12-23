@@ -18,3 +18,7 @@ export type PushSubscribeBody = {
 
 /** The notification the worker shows. */
 export type PushPayload = { title: string; body: string; url: string; tag: string }
+
+/** Only this reference travels through Web Push. The worker must redeem it in the current session. */
+export type PushReference = { subscriptionId: number; identity: string }
+export type PushStatus = PushKey & { subscribed: boolean; allRequests: boolean }

@@ -1414,6 +1414,8 @@ export const ptBR: Copy = {
         'Uma pessoa para deixar entrar no painel: um login do GitHub (o painel guarda o id numérico) ou um e-mail do Google.',
     },
     push: {
+      retry: 'Consultar notificações novamente',
+      allRequests: 'Receber notificações de todos os pedidos',
       label: 'Notificações neste dispositivo',
       off: 'desligadas',
       on: 'ligadas',
