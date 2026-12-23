@@ -331,6 +331,17 @@ export const changePlan = pgTable('change_plan', {
  */
 export const QUESTION_ORIGINS = ['agent', 'readiness'] as const
 
+/** The part of one reply included in the answer, attributed when the question was answered. */
+export type AnswerReply = {
+  text: string
+  by: string
+  verifiedOwner: boolean
+  source: 'comment' | 'automated' | 'board'
+  commentId?: string
+  authorId?: number
+  association?: string
+}
+
 /**
  * A question the factory could not go on without. An agent's question snapshotted the sandbox when it was
  * asked, so an answer resumes the same session, with the same checkout, in a new sandbox. Everything needed
@@ -360,6 +371,7 @@ export const question = pgTable(
     costUsd: real('cost_usd').notNull(),
     answer: text('answer'),
     answeredBy: text('answered_by'),
+    answerReplies: jsonb('answer_replies').$type<AnswerReply[]>(),
     answeredAt: timestamp('answered_at', { withTimezone: true }),
     /** Set once, atomically, by the run that takes the answer, so two cannot resume one question. */
     resumedAt: timestamp('resumed_at', { withTimezone: true }),
