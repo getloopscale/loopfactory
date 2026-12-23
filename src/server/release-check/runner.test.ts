@@ -9,6 +9,8 @@ vi.mock('./facts', () => ({
   }),
 }))
 vi.mock('./apply', () => ({
+  savePass: (db: RoundDeps['db'], _id: number, save: (tx: RoundDeps['db']) => Promise<void>) =>
+    save(db),
   endRoundUnrun: async (_db: unknown, id: number, reason: string) => {
     calls.push(`end ${id}: ${reason}`)
     return true
@@ -74,5 +76,7 @@ describe('runRound and staging', () => {
   it('runs as before with no staging check', async () => {
     await runRound(deps(), 7)
     expect(calls[0]).toBe('start journey')
+    expect(calls).toContain('end journey')
+    expect(calls.at(-1)).toBe('settle')
   })
 })
