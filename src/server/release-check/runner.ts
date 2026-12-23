@@ -131,6 +131,8 @@ async function reproduce(deps: RoundDeps, roundId: number) {
     const pieces = verdict?.evidence ?? []
     await recordReproduction(deps.db, finding.id, {
       reproduced: verdict?.reproduced ?? false,
+      symptom: verdict?.symptom,
+      surface: verdict?.surface,
       evidence: [
         ...evidenceOf(by, 'second_pass', [{ did: '', saw: observed, url: '', shot: '' }], kept),
         ...evidenceOf(by, 'second_pass', pieces, kept),

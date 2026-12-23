@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -27,6 +27,7 @@ import {
   type RoundDecision,
   type RoundState,
   type Severity,
+  type Symptom,
   type Verification,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
@@ -242,7 +243,8 @@ export async function reportFinding(db: Database, roundId: number, finding: NewF
       expected: redactSecrets(finding.expected),
       actual: redactSecrets(finding.actual),
       evidence: finding.evidence ?? [],
-      signature: findingSignature(finding.source, finding.title),
+      // The reproducing agent supplies the classification before this can be filed.
+      signature: findingSignature('other', 'unknown'),
     })
     .returning({ id: releaseCheckFinding.id })
   return row.id
@@ -256,7 +258,7 @@ async function moveFinding(
   db: Database,
   finding: { id: number; state: FindingState },
   event: FindingEvent,
-  set: { issueNumber?: number; checkedRoundId?: number } = {},
+  set: { issueNumber?: number; checkedRoundId?: number; signature?: string; evidence?: SQL } = {},
 ) {
   const next = nextFindingState(finding.state, event)
   if (!next) {
@@ -278,20 +280,19 @@ async function moveFinding(
 export async function recordReproduction(
   db: Database,
   findingId: number,
-  verdict: { reproduced: boolean; evidence?: Evidence },
+  verdict: { reproduced: boolean; symptom?: Symptom; surface?: string; evidence?: Evidence },
 ) {
-  if (verdict.evidence?.length) {
-    await db
-      .update(releaseCheckFinding)
-      .set({
-        evidence: sql`${releaseCheckFinding.evidence} || ${JSON.stringify(verdict.evidence)}::jsonb`,
-      })
-      .where(and(eq(releaseCheckFinding.id, findingId), eq(releaseCheckFinding.state, 'found')))
-  }
   return moveFinding(
     db,
     { id: findingId, state: 'found' },
     verdict.reproduced ? 'reproduced' : 'not_reproduced',
+    {
+      signature: findingSignature(
+        verdict.symptom ?? 'other',
+        redactSecrets(verdict.surface ?? 'unknown'),
+      ),
+      evidence: sql`${releaseCheckFinding.evidence} || ${JSON.stringify(verdict.evidence ?? [])}::jsonb`,
+    },
   )
 }
 
@@ -318,13 +319,30 @@ export type SettleDeps = {
 
 type FindingRow = typeof releaseCheckFinding.$inferSelect
 
-/** The issue of a reproduced finding: what a user did, expected and saw, on which release. */
-export function findingIssue(round: RoundRead, finding: FindingRow, labels: string[]): NewIssue {
-  const evidence = finding.evidence.length
-    ? ['```json', JSON.stringify(finding.evidence, null, 2).slice(0, 4000), '```']
-    : ['The agents kept none.']
+/** Keep all journey names even when the evidence has to be shortened. */
+function journeysOf(group: FindingRow[]) {
+  return [...new Set(group.map((f) => f.source))].map((source) => `\`${source}\``).join(', ')
+}
+
+function evidenceOfGroup(group: FindingRow[]) {
+  const limit = Math.floor(4000 / group.length)
+  return group
+    .map((f) => {
+      const details = JSON.stringify(
+        { journey: f.source, evidence: f.evidence, actual: f.actual },
+        null,
+        2,
+      )
+      return details.slice(0, limit)
+    })
+    .join('\n')
+}
+
+/** The most severe reproduction, with evidence from every affected journey. */
+export function findingIssue(round: RoundRead, group: FindingRow[], labels: string[]): NewIssue {
+  const [finding] = group
   const body = [
-    `**Journey:** \`${finding.source}\``,
+    `**Journeys:** ${journeysOf(group)}`,
     `**Severity:** ${finding.severity}`,
     `**Build under test:** ${round.tag} (\`${round.sha}\`), on staging`,
     '',
@@ -342,7 +360,9 @@ export function findingIssue(round: RoundRead, finding: FindingRow, labels: stri
     '',
     '## Evidence',
     '',
-    ...evidence,
+    '```',
+    evidenceOfGroup(group),
+    '```',
     '',
     '---',
     `Found by release check round ${round.id}: one agent saw it through the product's own interface and a second one reproduced it.`,
@@ -351,44 +371,62 @@ export function findingIssue(round: RoundRead, finding: FindingRow, labels: stri
   return { title: `${finding.source}: ${finding.title}`, body, labels }
 }
 
-/** Opens the issue of one finding through `fileOnce`, or names the one its signature already has. */
-async function file(
-  deps: SettleDeps,
-  round: RoundRead,
-  finding: FindingRow,
-  labels: string[],
-  now: Date,
-) {
-  const claim = { signature: finding.signature, repository: round.repository, now }
-  const done = await fileOnce(deps.db, claim, async () => {
-    await deps.ensureLabels(
-      round.repository,
-      RELEASE_CHECK_LABELS.filter((label) => labels.includes(label.name)),
-    )
-    return deps.openIssue(round.repository, findingIssue(round, finding, labels))
-  })
-  if ('filed' in done) {
-    await moveFinding(deps.db, finding, 'filed', { issueNumber: done.filed.number })
-  } else if (done.already !== null) {
-    await moveFinding(deps.db, finding, 'duplicate', { issueNumber: done.already })
-  }
-  // Another pass holds the claim and has not opened the issue yet: the finding waits for the next pass.
-}
-
+/** Settle a signature together so a retry cannot leave some journeys behind. */
 async function applyFiling(
   deps: SettleDeps,
   round: RoundRead,
-  finding: FindingRow,
+  group: FindingRow[],
   filing: Filing,
   now: Date,
+  issueClosed: boolean,
 ) {
-  if (filing.action === 'duplicate') {
-    await moveFinding(deps.db, finding, 'duplicate', { issueNumber: filing.issueNumber })
-  } else if (filing.action === 'hold') {
-    await moveFinding(deps.db, finding, 'held')
-  } else {
-    await file(deps, round, finding, filing.labels, now)
+  const [finding] = group
+  let issueNumber: number | undefined
+  let filed = false
+  if (filing.action === 'file') {
+    const claim = { signature: finding.signature, repository: round.repository, now }
+    const done = await fileOnce(deps.db, claim, async () => {
+      await deps.ensureLabels(
+        round.repository,
+        RELEASE_CHECK_LABELS.filter((label) => filing.labels.includes(label.name)),
+      )
+      return deps.openIssue(round.repository, findingIssue(round, group, filing.labels))
+    })
+    // An unfinished claim belongs to another pass. Leave the whole group for a retry.
+    if ('filed' in done) {
+      filed = true
+      issueNumber = done.filed.number
+    } else {
+      if (done.already === null) return
+      issueNumber = done.already
+    }
+  } else if (filing.action === 'duplicate') {
+    issueNumber = filing.issueNumber
   }
+
+  await deps.db.transaction(async (tx) => {
+    for (const member of group) {
+      const event =
+        issueNumber === undefined ? 'held' : filed && member === finding ? 'filed' : 'duplicate'
+      const moved = await moveFinding(tx, member, event, { issueNumber })
+      if (!moved) return
+    }
+    if (issueNumber !== undefined && !filed && !issueClosed && round.mode === 'auto') {
+      await deps.comment(
+        round.repository,
+        issueNumber,
+        [
+          `Release check round ${round.id} reproduced this again on ${round.tag} (\`${round.sha}\`).`,
+          `**Journeys:** ${journeysOf(group)}`,
+          '',
+          '## Evidence',
+          '```',
+          evidenceOfGroup(group),
+          '```',
+        ].join('\n'),
+      )
+    }
+  })
 }
 
 const STILL_THERE = (round: RoundRead) =>
@@ -444,12 +482,15 @@ export async function settleRound(
     read.findings.filter((f) => f.state === 'filed').length,
   )
   for (const filing of filings) {
+    const first = reproduced.find((f) => f.id === filing.id)!
+    const others = reproduced.filter((f) => f.signature === first.signature && f.id !== first.id)
     await applyFiling(
       deps,
       round,
-      reproduced.find((f) => f.id === filing.id)!,
+      [first, ...others],
       filing,
       now,
+      known.get(first.signature)?.issueClosed ?? false,
     )
   }
   const verdicts = decideVerifications(before, {
