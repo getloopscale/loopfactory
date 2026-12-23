@@ -51,7 +51,7 @@ export type FactsDeps = {
 /**
  * What the coordinator reads before it decides anything, and nothing else: the tasks with an exception to
  * look at, their last events, their automatic runs, the supervisor's open findings about their runs and the
- * decisions already recorded for them, and, for a handoff on failed checks, whether its pull request conflicts
+ * decisions already recorded for them, and, for failed checks or an evaluation hold, whether its pull request conflicts
  * with its base and, when nothing else quoted the checks, what the failed GitHub Actions jobs of its head logged.
  * It decides nothing (`exceptions.ts` does). A read of the tasks, the
  * findings or the record that fails is thrown, because without them there is nothing to decide over; a read
@@ -335,6 +335,13 @@ export async function readExceptionFacts(deps: FactsDeps): Promise<TaskFacts[]> 
       }
       if (r.stage === 'done' && r.awaitingCiSha !== null) {
         return { ...facts, baseHold: holds(r.id, null), at }
+      }
+      if (
+        r.stage === 'handoff' &&
+        lastEvent.read &&
+        lastEvent.value?.detail?.cause === 'agent_configuration'
+      ) {
+        return { ...facts, pullRequest: await pullRequestOf(deps, r) }
       }
       const cause = lastEvent.read ? causeOf(lastEvent.value?.detail ?? null) : 'unknown'
       const onFailedChecks = r.stage === 'handoff' && ON_FAILED_CHECKS.includes(cause)

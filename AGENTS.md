@@ -580,7 +580,9 @@ reads that file, not a convention.
   `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
   request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator has no playbook for that cause, so it escalates it (#139).
+  reads the second, and merges it. The coordinator escalates that handoff unless the pull request conflicts with
+  the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
+  base into the work branch (`merge_base`) and leaves the protected work on hold (#1345).
   Once a person merges the pull request a handoff left, the `integrate-after-ci` cron integrates the task from that
   merge (`adoptMergedHandoffs` in `factory/await-ci.ts`, the `merged_by_person` event): the pre-release is made as
   after the factory's own merge, and the release train or a person releases it and closes its issue. It starts no

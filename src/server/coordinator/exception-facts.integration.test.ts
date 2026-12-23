@@ -209,7 +209,7 @@ describe('the checks and the repository a task is read with', () => {
   })
 })
 
-describe('the coordinator on failed checks whose handoff kept no output', () => {
+describe('the coordinator reading a handed-over pull request', () => {
   const LOG = [
     '2026-11-18T10:00:00.000Z ##[group]Run pnpm test',
     '2026-11-18T10:00:01.000Z FAIL src/a.test.ts > adds',
@@ -275,6 +275,29 @@ describe('the coordinator on failed checks whose handoff kept no output', () => 
 
   beforeEach(() => {
     queued.length = 0
+  })
+
+  const held = { cause: 'agent_configuration', reason: 'held for evaluation' }
+
+  it('queues a base merge when an escalated evaluation hold later conflicts, without reading logs', async () => {
+    const { api, id } = await handedOver('clean', held)
+    const asked: string[] = []
+    const inputs = { ...deps(api), ciChecks: ciChecks(asked) }
+
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ escalated: 1 })
+    expect(queued).toEqual([])
+    api.repo('paulo/app').pull(5)!.mergeableState = 'dirty'
+    expect(await coordinate(inputs, 'auto')).toMatchObject({ applied: 1 })
+    expect(queued).toEqual([{ taskId: id, mergeBase: true }])
+    expect(asked).toEqual([])
+  })
+
+  it('defers an evaluation hold when its pull request cannot be read', async () => {
+    const { api } = await handedOver('dirty', held)
+    api.repo('paulo/app').pull(5)!.state = 'closed'
+
+    expect(await coordinate(deps(api), 'auto')).toMatchObject({ deferred: 1 })
+    expect(queued).toEqual([])
   })
 
   it('reads what the failed jobs of the pull request head logged', async () => {

@@ -50,7 +50,7 @@ export type TaskFacts = {
   automaticRuns: Read<number>
   findings: OpenFinding[]
   /**
-   * Its pull request, read only for a handoff on failed checks, where the note depends on it: absent for any
+   * Its pull request, read for a handoff on failed checks or an evaluation hold: absent for any
    * other task, null for one with no pull request.
    */
   pullRequest?: Read<PullRequestFacts | null>
@@ -91,6 +91,8 @@ export type TaskException = {
   findingId?: number
   /** The base its pull request conflicts with: the run must merge it before anything else. */
   conflictsWith?: string
+  /** A conflict on work that must return to the owner after the base merge. */
+  heldForEvaluation?: true
   /** For a release of the repository: every issue it would release, with its labels, which set the bump. */
   released?: ReleasedIssue[]
   /** A release of a red release branch is allowed by the checks of this `develop` head: `release()` refuses another. */
@@ -129,8 +131,8 @@ export type RedBase = {
 export type ReleasedIssue = { issue: number; labels: string[] }
 
 /**
- * The causes the coordinator has a playbook for. Any other, as `agent_configuration`, is a plain `handoff`:
- * it is outside the coordinator's limits and goes to a person.
+ * Causes that directly name an exception. An evaluation hold stays a plain handoff unless
+ * its pull request conflicts with the integration branch.
  */
 const CAUSES = [
   'review_plateau',
@@ -276,6 +278,7 @@ type Found = Pick<
   | 'kind'
   | 'evidence'
   | 'conflictsWith'
+  | 'heldForEvaluation'
   | 'mergeFrom'
   | 'checkOutput'
   | 'ciOutput'
@@ -384,6 +387,19 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
   const kind = causeOf(last.detail)
   const reason = text(last.detail?.reason)
   const evidence = reason || 'the handoff recorded no reason'
+  if (last.detail?.cause === 'agent_configuration') {
+    const pull = facts.pullRequest
+    if (pull && !pull.read) return unknown(`could not read ${pull.tried}: ${pull.error}`)
+    if (pull?.value?.conflicting) {
+      return {
+        kind: 'pull_conflict',
+        evidence,
+        conflictsWith: pull.value.base,
+        heldForEvaluation: true,
+      }
+    }
+    return { kind: 'handoff', evidence }
+  }
   const base = integrationOf(facts)
   if (kind === 'checks_unchanged') return checksUnchanged(reason, facts)
   if (kind === 'ci_red') return ciRed(reason, facts)
