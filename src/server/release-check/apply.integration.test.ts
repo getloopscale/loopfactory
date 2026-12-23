@@ -188,6 +188,10 @@ describe('a release check pass', () => {
     const result = await pass({ ...STAGING, now: late })
 
     expect(result).toMatchObject({ started: { tag: 'v1.2.0' } })
+    expect((await rounds())[0]).toMatchObject({
+      reason: 'The round exceeded its six-hour time limit.',
+      endedAt: late,
+    })
     expect((await rounds()).map((r) => [r.tag, r.state])).toEqual([
       ['v1.1.0', 'incomplete'],
       ['v1.2.0', 'running'],
