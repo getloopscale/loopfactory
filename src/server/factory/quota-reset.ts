@@ -1,13 +1,11 @@
 /**
- * When an agent's quota comes back, as an instant. The agents say it as a clock time ("resets 3:39 AM",
- * "reset at 3pm (America/Sao_Paulo)"), so the instant depends on two things the text leaves out: the time
- * zone, which is the sandbox's own (UTC) unless the text names one, and the day, which is the first one
- * after the failure where that time falls. Reading it against the failure, and not against the moment
- * someone reads it, is what keeps a stop that already passed from turning into a pause until the next day.
+ * When an agent's quota comes back, as an instant. An omitted day ("3:39 AM") or year
+ * ("Dec 25, 7am") means the first occurrence after the failure in the named zone or sandbox UTC.
+ * Using the failure time keeps a stale stop from moving forward each time someone reads it.
  */
 const CLOCK = /^\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*(?:\(([^)]+)\))?\s*$/i
 const DATED =
-  /^\s*([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*(?:\(([^)]+)\))?\s*$/i
+  /^\s*([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*(?:\(([^)]+)\))?\s*$/i
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const SANDBOX_ZONE = 'UTC'
 
@@ -19,7 +17,18 @@ export function quotaResumesAt(text: string | undefined, failedAt: Date): Date |
     const time = hourOf(dated[4], dated[5], dated[6])
     const zone = dated[7]?.trim() ?? SANDBOX_ZONE
     if (month < 0 || !time || !isZone(zone)) return undefined
-    return instantOf(Number(dated[3]), month, Number(dated[2]), time.hour, time.minute, zone)
+    const day = Number(dated[2])
+    if (dated[3]) return instantOf(Number(dated[3]), month, day, time.hour, time.minute, zone)
+
+    const firstYear = wallClock(failedAt, zone).year
+    // Leap days can be eight years apart across a century such as 2100.
+    for (let year = firstYear; year <= firstYear + 8; year++) {
+      const wall = Date.UTC(year, month, day, time.hour, time.minute)
+      if (new Date(wall).getUTCMonth() !== month) continue
+      const reset = firstMatchAfter(wall, zone, failedAt)
+      if (reset) return reset
+    }
+    return undefined
   }
   const clock = CLOCK.exec(text)
   if (!clock) return undefined
@@ -82,6 +91,19 @@ function offsetAt(instant: number, zone: string): number {
   const w = wallClock(new Date(instant), zone)
   const asUtc = Date.UTC(w.year, w.month, w.day, w.hour, w.minute, w.second)
   return asUtc - Math.floor(instant / 1000) * 1000
+}
+
+/** Try both sides of a clock change, largest offset first for the earliest instant.
+ * A skipped time has no candidate whose actual offset matches the one used to compute it.
+ */
+function firstMatchAfter(wall: number, zone: string, failedAt: Date) {
+  const day = 24 * 60 * 60_000
+  const offsets = new Set([offsetAt(wall - day, zone), offsetAt(wall + day, zone)])
+  for (const offset of [...offsets].sort((a, b) => b - a)) {
+    const instant = wall - offset
+    if (instant > failedAt.getTime() && offsetAt(instant, zone) === offset) return new Date(instant)
+  }
+  return undefined
 }
 
 /** The instant a zone's clock shows a given date and time. Computed twice so a DST change is met. */
