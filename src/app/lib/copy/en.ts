@@ -1966,6 +1966,7 @@ export const en = {
       environment: 'Environment problem',
       failure: 'Failure',
       checks_red: 'Checks still failing',
+      checks_red_on_merge: 'Checks failed after merging',
       out_of_time: 'Out of time',
       no_change: 'No change made',
       unknown: 'Unknown',
