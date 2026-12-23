@@ -289,6 +289,16 @@ const run = (over: Partial<CheckRun> = {}): CheckRun => ({
 })
 
 describe('the cause of a failure', () => {
+  it('recognises the refusal of one or more checks on the merged work', () => {
+    const reason = '"test" failed on the work merged with workspace at 07de7d1 (11f82ad)'
+    expect(failureCause(reason)).toBe('checks_red_on_merge')
+    expect(
+      failureCause('"lint", "unit test" failed on the work merged with dev/x at abc1234 (def5678)'),
+    ).toBe('checks_red_on_merge')
+    expect(failureCause(`unexpected error: ${reason}`)).toBe('failure')
+    expect(failureCause('"test" fails on workspace at 07de7d1 too')).toBe('failure')
+  })
+
   it('is out_of_time for a step that was not started because the sandbox had too little time left', () => {
     for (const error of [
       "no time left for the checks: 50 of the sandbox's 60 minutes are gone, and it may take 15",
@@ -358,6 +368,19 @@ describe('recognising a failure the coordinator acts on', () => {
     ...over,
   })
   const RED = 'no pull request: "quality" failed at abc1234 (after 3 attempts)'
+
+  it('reads the failing checks on the merged head for each failure event', () => {
+    const error = '"quality" failed on the work merged with workspace at 07de7d1 (abc1234)'
+    expect(readsChecks('failed', { error })).toBe(true)
+    expect(recognise(failing(error))[0]).toMatchObject({
+      kind: 'checks_red_on_merge',
+      head: 'abc1234def@40',
+      checkOutput: expect.stringContaining('ERROR: too long'),
+    })
+    expect(recognise(failing(error, { checks: unread('checks', 'timeout') }))[0].kind).toBe(
+      'unknown',
+    )
+  })
 
   it('recognises checks still red with the output of the failing checks, once per failure event', () => {
     expect(recognise(failing(RED))).toEqual([

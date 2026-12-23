@@ -1328,6 +1328,32 @@ describe('a failure of the work that the coordinator acts on', () => {
     expect(row.headSha).toMatch(/^abc1234def@\d+$/)
   })
 
+  it('sends back only the failing output from the merged head', async () => {
+    const error = '"quality" failed on the work merged with workspace at 07de7d1 (abc1234)'
+    const id = await failedTask(error)
+    await checkRun(id, { sha: 'older00000', output: 'an older failure' })
+    await checkRun(id, { output: 'test failed on the merge' })
+
+    expect(await coordinate(deps(), 'auto')).toMatchObject({ applied: 1 })
+
+    expect(await stageOf(id)).toBe('intake')
+    expect(queued).toHaveLength(1)
+    expect(queued[0].input.taskId).toBe(id)
+    expect(queued[0].input.feedback).toContain(error)
+    expect(queued[0].input.feedback).toContain(
+      'quality (`pnpm quality`):\n~~~~text\ntest failed on the merge\n~~~~',
+    )
+    expect(queued[0].input.feedback).not.toContain('an older failure')
+    expect(await actions()).toMatchObject([
+      {
+        exceptionKind: 'checks_red_on_merge',
+        action: 'send_back',
+        outcome: 'applied',
+        headSha: expect.stringMatching(/^abc1234def@\d+$/),
+      },
+    ])
+  })
+
   it('sends a run out of time back to continue on its branch', async () => {
     const id = await failedTask(
       "no time left for another agent pass: 36 of the sandbox's 60 minutes are gone, and the checks and the review need the rest",

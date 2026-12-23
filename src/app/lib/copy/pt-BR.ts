@@ -2271,6 +2271,7 @@ export const ptBR: Copy = {
       environment: 'Problema de ambiente',
       failure: 'Falha',
       checks_red: 'Checks ainda falhando',
+      checks_red_on_merge: 'Checks falharam após o merge',
       out_of_time: 'Sem tempo',
       no_change: 'Nenhuma mudança feita',
       unknown: 'Desconhecida',
