@@ -164,6 +164,32 @@ describe('the choice of agent, kept in the panel', () => {
     ])
   })
 
+  it('uses one settings snapshot for the catalog and the model selector during a save', async () => {
+    let reads = 0
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: async () =>
+            table === setting
+              ? [
+                  {
+                    key: 'agent.builder.model',
+                    value: ++reads === 1 ? 'claude-code:sonnet' : 'claude-code:opus',
+                  },
+                ]
+              : [],
+        }),
+      }),
+    } as unknown as ReturnType<typeof getDb>
+    const page = await agentsView(db, ready, () => 'CONTEXT')
+    expect(page.agents.find((agent) => agent.id === 'merger')?.engine.value).toContain(
+      'claude-code · sonnet',
+    )
+    expect(page.settings.effectiveModel.merger).toBe('sonnet')
+    expect(reads).toBe(1)
+    expect(JSON.stringify(page)).not.toContain(ready.OPENAI_API_KEY)
+  })
+
   it('shows the catalog with the agents as they work now, and the settings beside it', async () => {
     await saveChosen(getDb(), { builder: 'codex', planner: 'claude-code' }, ready)
     const view = await agentsView(getDb(), ready, () => 'CONTEXT')
@@ -193,6 +219,56 @@ const cache = JSON.stringify({
   ],
 })
 const read = () => cache
+
+describe('models of reused harnesses on the Agents page', () => {
+  const claudeOnly = {
+    CLAUDE_CODE_OAUTH_TOKEN: ready.CLAUDE_CODE_OAUTH_TOKEN,
+    FACTORY_CODEX_AUTH: 'api-key',
+  }
+  it.each(['merger', 'planner', 'reviewer', 'lens'] as const)(
+    'shows the builder model for a reused %s harness',
+    async (role) => {
+      const db = getDb()
+      await saveChosen(
+        db,
+        {
+          builder: 'claude-code',
+          models: { builder: 'sonnet', merger: 'opus', planner: 'opus', reviewer: 'opus' },
+        },
+        claudeOnly,
+        read,
+      )
+      const page = await agentsView(db, claudeOnly, () => 'CTX')
+      expect(page.settings.chosenModel[role]).toBe(role === 'lens' ? null : 'opus')
+      expect(page.settings.effectiveModel[role]).toBe('sonnet')
+      expect(page.agents.find((agent) => agent.id === role)?.engine.value).toContain(
+        'claude-code · sonnet',
+      )
+    },
+  )
+
+  it('distinguishes an explicit same-engine planner from independently built reviewers and mergers', async () => {
+    const db = getDb()
+    const settings = await changeAgentSettings(
+      db,
+      {
+        builder: 'claude-code',
+        planner: 'claude-code',
+        reviewer: 'claude-code',
+        merger: 'claude-code',
+        models: { builder: 'sonnet', planner: 'opus', merger: 'opus', reviewer: 'opus' },
+      },
+      ready,
+      read,
+    )
+    expect(settings.effectiveModel).toMatchObject({
+      planner: 'sonnet',
+      merger: 'opus',
+      reviewer: 'opus',
+      lens: 'opus',
+    })
+  })
+})
 
 describe('model loss when another role changes engine', () => {
   it('refuses a builder switch atomically and names every affected follower', async () => {

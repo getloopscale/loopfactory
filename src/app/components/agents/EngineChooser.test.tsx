@@ -555,6 +555,25 @@ describe('the model an agent runs on by default', () => {
     expect((screen.getByRole('button', { name: e.save }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('distinguishes an inactive saved model from the model the builder runs', () => {
+    mount(
+      'merger',
+      settings({
+        chosenModel: { ...settings().chosenModel, merger: 'gpt-6-luna' },
+        effectiveModel: { ...settings().effectiveModel, merger: 'gpt-6.1-sol' },
+      }),
+    )
+    expect(screen.getByRole('option', { name: 'GPT-6-Luna', selected: true })).toBeDefined()
+    expect(screen.getByText(/Runs with codex · gpt-6.1-sol/)).toBeDefined()
+    expect((screen.getByRole('button', { name: e.save }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('never promises an implicit security default when the catalog is empty', () => {
+    mount('security', settings({ engines: {} }))
+    expect(screen.queryByText(e.noModelList('codex'))).toBeNull()
+    expect(screen.getByText(e.modelUnavailable('codex', 'gpt-6.1-sol'))).toBeDefined()
+  })
+
   it('warns when the security fallback is unavailable', () => {
     mount(
       'security',

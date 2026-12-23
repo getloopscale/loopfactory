@@ -33,6 +33,8 @@ describe('securityEfforts', () => {
   })
   it('offers no levels without a named model', () => {
     expect(securityEfforts(catalog)).toEqual([])
+    expect(securityEfforts({ ...catalog, models: [] })).toEqual([])
+    expect(securityOptions(catalog.efforts)).toBeUndefined()
   })
   it('offers none for an unknown model or engine, so the review does not run on a guess', () => {
     expect(securityEfforts(catalog, 'zzz')).toEqual([])

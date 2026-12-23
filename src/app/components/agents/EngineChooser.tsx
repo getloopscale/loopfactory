@@ -196,6 +196,14 @@ export function EngineChooser({
         </Button>
       </div>
 
+      {!changed && currentModel && currentModel !== settings.effectiveModel[role] ? (
+        <p className="text-xs text-muted-foreground">
+          {t.engine.runsWith(engine, settings.effectiveModel[role] ?? t.engine.summaryDefault())}
+        </p>
+      ) : null}
+      {pinned && reported ? (
+        <p className="text-xs text-muted-foreground">{t.engine.lastModel(reportedModel)}</p>
+      ) : null}
       {pinned && resolved && !securityEffort(levels) ? (
         <p className="text-xs text-muted-foreground">
           {t.engine.modelUnavailable(engine, resolved)}
@@ -204,7 +212,7 @@ export function EngineChooser({
       {picked?.note ? (
         <p className={`text-xs text-muted-foreground ${READABLE}`}>{picked.note}</p>
       ) : null}
-      {offered.models.length === 0 ? (
+      {!pinned && offered.models.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t.engine.noModelList(engine)}</p>
       ) : null}
 

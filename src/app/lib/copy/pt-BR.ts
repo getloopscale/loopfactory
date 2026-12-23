@@ -1761,6 +1761,8 @@ export const ptBR: Copy = {
     modelOf: (role: string) => `Modelo do ${role}`,
     agentDefault: 'Padrão do agente',
     automatic: 'Automático',
+    runsWith: (engine: string, model: string) => `Usa ${engine} · ${model}`,
+    lastModel: (model?: string) => `Último modelo informado · ${model ?? 'desconhecido'}`,
     automaticEngine: (engine: string) => `Automático (${engine})`,
     automaticModel: (model: string) => `Automático (${model})`,
     modelUnavailable: (engine: string, model: string) =>

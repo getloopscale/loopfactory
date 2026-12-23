@@ -166,6 +166,15 @@ export function untag(value: string | undefined, engine: string): string | undef
     : undefined
 }
 
+// Without a matching override Run.open reuses the reviewer's entire harness.
+export function lensHasOwnHarness(env: NodeJS.ProcessEnv, engine: string): boolean {
+  return (
+    Boolean(env.FACTORY_LENS) ||
+    untag(env.FACTORY_MODEL_LENS, engine) !== undefined ||
+    untag(env.FACTORY_EFFORT_LENS, engine) !== undefined
+  )
+}
+
 /**
  * What a role tells the agent it ends up running. The planner and the reviewer use the builder's model and
  * effort until given their own, as they use its agent, but only when it is the same agent. The lens follows the

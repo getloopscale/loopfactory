@@ -1444,6 +1444,8 @@ export const en = {
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
     automatic: 'Automatic',
+    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
+    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
     automaticEngine: (engine: string) => `Automatic (${engine})`,
     automaticModel: (model: string) => `Automatic (${model})`,
     modelUnavailable: (engine: string, model: string) =>
