@@ -216,6 +216,41 @@ describe('PushNotifications in a browser that receives them', () => {
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
   })
 
+  it('leaves a subscription another sign-in made while the owner was asked for the permission (#1196)', async () => {
+    browser('default')
+    vi.stubGlobal('Notification', {
+      permission: 'default',
+      requestPermission: vi.fn(async () => {
+        current = other
+        return 'granted'
+      }),
+    })
+    render(<PushNotifications />)
+    fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOn }))
+    await waitFor(() => expect(Notification.requestPermission).toHaveBeenCalled())
+    await waitFor(() => expect(posted.filter((p) => p.path.endsWith('/status'))).toHaveLength(1))
+    await screen.findByRole('button', { name: en.setup.push.turnOn })
+    expect(other.unsubscribe).not.toHaveBeenCalled()
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(writes()).toEqual([])
+  })
+
+  it('sends nor drops a subscription the browser got after the control read it (#1196)', async () => {
+    browser('granted')
+    current = subscription
+    owners = true
+    render(<PushNotifications />)
+    const off = await screen.findByRole('button', { name: en.setup.push.turnOff })
+    // Another sign-in replaced the browser's subscription with one of its own in another tab.
+    current = other
+    owners = false
+    fireEvent.click(off)
+    await screen.findByRole('button', { name: en.setup.push.turnOn })
+    expect(writes()).toEqual([])
+    expect(other.unsubscribe).not.toHaveBeenCalled()
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  })
+
   it('removes a device of the list by its id', async () => {
     browser('granted')
     render(<PushNotifications />)
@@ -383,6 +418,37 @@ describe('BoardNotifications (#1196)', () => {
       path: '/api/requests/push/unsubscribe',
       body: { endpoint: subscription.endpoint },
     })
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('leaves a subscription another sign-in made while the person was asked for the permission', async () => {
+    vi.stubGlobal('Notification', {
+      permission: 'default',
+      requestPermission: vi.fn(async () => {
+        current = other
+        return 'granted'
+      }),
+    })
+    render(<BoardNotifications role="requester" />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.push.turnOn }))
+    await waitFor(() => expect(posted.filter((p) => p.path.endsWith('/status'))).toHaveLength(1))
+    await screen.findByRole('button', { name: en.requests.push.turnOn })
+    expect(other.unsubscribe).not.toHaveBeenCalled()
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(posted.some((p) => p.path.endsWith('/subscribe'))).toBe(false)
+  })
+
+  it('sends nor drops a subscription the browser got after the control read it', async () => {
+    current = subscription
+    theirs = true
+    render(<BoardNotifications role="requester" />)
+    const off = await screen.findByRole('button', { name: en.requests.push.turnOff })
+    current = other
+    theirs = false
+    fireEvent.click(off)
+    await screen.findByRole('button', { name: en.requests.push.turnOn })
+    expect(posted.some((p) => p.path.endsWith('/unsubscribe'))).toBe(false)
+    expect(other.unsubscribe).not.toHaveBeenCalled()
     expect(subscription.unsubscribe).not.toHaveBeenCalled()
   })
 

@@ -1,5 +1,5 @@
 import { Badge, Button } from '@getloopscale/ui'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BoardPush, PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
@@ -25,25 +25,39 @@ function keyBytes(key: string): Uint8Array {
 
 const registration = () => navigator.serviceWorker.ready
 
+/** The endpoint of this browser's subscription now, or null when it has none. */
+const browserEndpoint = async () =>
+  (await (await registration()).pushManager.getSubscription())?.endpoint ?? null
+
 /**
- * Whether the server holds this browser's subscription as the signed-in one's device. One browser has one
- * subscription, held by the sign-in that made it (#1196): having one is not having it for oneself.
+ * This browser's subscription as a control read it (`endpoint`, null for none), and whether the server holds it as
+ * the signed-in one's device. One browser has one subscription, held by the sign-in that made it (#1196): having one
+ * is not having it for oneself.
  */
-async function ownsThisBrowser(statusPath: string): Promise<boolean> {
-  const existing = await (await registration()).pushManager.getSubscription()
-  if (!existing) return false
-  return (await post<{ subscribed: boolean }>(statusPath, { endpoint: existing.endpoint }))
-    .subscribed
+async function readThisBrowser(
+  statusPath: string,
+): Promise<{ endpoint: string | null; owned: boolean }> {
+  const endpoint = await browserEndpoint()
+  if (!endpoint) return { endpoint, owned: false }
+  const { subscribed } = await post<{ subscribed: boolean }>(statusPath, { endpoint })
+  return { endpoint, owned: subscribed }
 }
 
 /**
- * A subscription of the signed-in one's own. One this browser already has belongs to another sign-in (the server
- * says it is not this one's), so it is dropped first, with its keys: a push still queued for that one can no longer
- * reach the browser, and its row goes with the push service's 404 or 410. An endpoint never changes hands (#1196).
+ * A subscription of the signed-in one's own, or null when the browser's subscription is no longer the one the control
+ * read (`seen`): another sign-in changed it meanwhile, and it is left as it is. The one it read belongs to another
+ * sign-in (the server said it is not this one's), so it is dropped first, with its keys: a push still queued for that
+ * one can no longer reach the browser, and its row goes with the push service's 404 or 410. An endpoint never changes
+ * hands (#1196).
  */
-async function freshSubscription(publicKey: string): Promise<PushSubscription> {
+async function freshSubscription(
+  publicKey: string,
+  seen: string | null,
+): Promise<PushSubscription | null> {
   const manager = (await registration()).pushManager
-  await (await manager.getSubscription())?.unsubscribe()
+  const existing = await manager.getSubscription()
+  if ((existing?.endpoint ?? null) !== seen) return null
+  await existing?.unsubscribe()
   return manager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: keyBytes(publicKey) as BufferSource,
@@ -51,26 +65,31 @@ async function freshSubscription(publicKey: string): Promise<PushSubscription> {
 }
 
 /**
- * Removes this browser's subscription on the server, and in the browser only when the server removed it as the
- * signed-in one's and the browser still has that same subscription: one made meanwhile (another endpoint, since an
- * endpoint never changes hands) is left alone.
+ * Removes the subscription the control read (`seen`) on the server, and in the browser only when the server removed
+ * it as the signed-in one's and the browser still has that same one. A subscription the browser got meanwhile (another
+ * endpoint, since an endpoint never changes hands) is neither sent nor dropped.
  */
-async function releaseThisBrowser(unsubscribePath: string): Promise<void> {
+async function releaseThisBrowser(unsubscribePath: string, seen: string | null): Promise<void> {
   const sub = await (await registration()).pushManager.getSubscription()
-  if (!sub) return
+  if (!sub || sub.endpoint !== seen) return
   const answer = await post<{ removed?: boolean }>(unsubscribePath, { endpoint: sub.endpoint })
   if (!answer.removed) return
-  const now = await (await registration()).pushManager.getSubscription()
   // The object read before the call: unsubscribing it never touches a subscription made after it.
-  if (now?.endpoint === sub.endpoint) await sub.unsubscribe()
+  if ((await browserEndpoint()) === sub.endpoint) await sub.unsubscribe()
 }
 
+/**
+ * Web Push on this device: turn it on or off, send a test, and see or remove the devices subscribed. The
+ * browser holds the subscription; the server keeps its address and keys, and only the public key reaches here.
+ */
 export function PushNotifications() {
   const { t } = useCopy()
   const c = t.setup.push
   const [state, setState] = useState<State>('loading')
   const [key, setKey] = useState<PushKey>()
   const [devices, setDevices] = useState<PushDevices['devices']>([])
+  /** The endpoint of this browser's subscription when the control last read it. */
+  const seen = useRef<string | null>(null)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -83,7 +102,9 @@ export function PushNotifications() {
       if (!k.configured) return setState('not_configured')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
-      setState((await ownsThisBrowser('/api/panel/push/status')) ? 'on' : 'off')
+      const read = await readThisBrowser('/api/panel/push/status')
+      seen.current = read.endpoint
+      setState(read.owned ? 'on' : 'off')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
       setState(supported() ? 'off' : 'unsupported')
@@ -111,10 +132,12 @@ export function PushNotifications() {
     run(async () => {
       if (!key?.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      await post('/api/panel/push/subscribe', (await freshSubscription(key.publicKey)).toJSON())
+      // What the browser got while the permission was asked is not this control's to replace: it reads again.
+      const sub = await freshSubscription(key.publicKey, seen.current)
+      if (sub) await post('/api/panel/push/subscribe', sub.toJSON())
     })
 
-  const turnOff = () => run(() => releaseThisBrowser('/api/panel/push/unsubscribe'))
+  const turnOff = () => run(() => releaseThisBrowser('/api/panel/push/unsubscribe', seen.current))
 
   const test = () =>
     run(async () => {
@@ -203,6 +226,8 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
   const c = t.requests.push
   const [state, setState] = useState<BoardState>('loading')
   const [push, setPush] = useState<BoardPush>()
+  /** The endpoint of this browser's subscription when the control last read it. */
+  const seen = useRef<string | null>(null)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -214,7 +239,9 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
       if (!answer?.key?.configured) return setState('hidden')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
-      setState((await ownsThisBrowser('/api/requests/push/status')) ? 'on' : 'off')
+      const read = await readThisBrowser('/api/requests/push/status')
+      seen.current = read.endpoint
+      setState(read.owned ? 'on' : 'off')
     } catch {
       setState('hidden')
     }
@@ -241,11 +268,12 @@ export function BoardNotifications({ role }: { role: 'requester' | 'pm' }) {
     run(async () => {
       if (!push?.key.configured) return
       if ((await Notification.requestPermission()) !== 'granted') return
-      const sub = await freshSubscription(push.key.publicKey)
-      await post('/api/requests/push/subscribe', sub.toJSON())
+      const sub = await freshSubscription(push.key.publicKey, seen.current)
+      if (sub) await post('/api/requests/push/subscribe', sub.toJSON())
     })
 
-  const turnOff = () => run(() => releaseThisBrowser('/api/requests/push/unsubscribe'))
+  const turnOff = () =>
+    run(() => releaseThisBrowser('/api/requests/push/unsubscribe', seen.current))
 
   const choose = (everyRequest: boolean) =>
     run(async () => {

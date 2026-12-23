@@ -36,8 +36,9 @@ export function labelFromUserAgent(ua: string | undefined): string {
 }
 
 /**
- * Whose device a subscription is: `null` for the owner's, a person's id on the list for theirs (#1196). The
- * endpoint is the browser's, so one browser shared by two sign-ins holds one row, and it is whoever subscribed last.
+ * Whose device a subscription is: `null` for the owner's, a person's id on the list for theirs (#1196). It is set when
+ * the endpoint is first saved and never changes: another sign-in on the same browser is refused that endpoint, drops
+ * the browser's subscription and makes one of its own, and the old row goes with its first 404 or 410.
  */
 export type DeviceOwner = number | null
 
