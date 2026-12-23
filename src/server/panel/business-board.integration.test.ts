@@ -4,7 +4,14 @@ import { FakeSandbox } from '../factory/fake-sandbox'
 import type { CodingHarness } from '../factory/harness'
 import { runPlan } from '../factory/plan'
 import { submitRequest, actOnPlan } from './request-plans'
-import { createPlan, createPlanIssues, getPlan, savePlanItems, type WorkDeps } from './work'
+import {
+  createPlan,
+  createPlanIssues,
+  getPlan,
+  savePlanItems,
+  withPlanLock,
+  type WorkDeps,
+} from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -1857,6 +1864,54 @@ describe('planned requests', () => {
     await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
     expect(world.issues).toHaveLength(2)
   })
+  it.each([false, true])(
+    'authorizes actions before reporting a busy plan (private=%s)',
+    async (privatePlan) => {
+      const { work, deps, world, items, id } = await draft()
+      const actions = [
+        { kind: 'confirm', items },
+        { kind: 'start', itemId: items[0].id },
+        { kind: 'accept' },
+      ] as const
+      const attempt = async (subject: typeof ALICE, action: (typeof actions)[number]) => {
+        try {
+          await actOnPlan(work, deps, subject, id, action)
+          return 'unexpected success'
+        } catch (error) {
+          return (error as Error).message
+        }
+      }
+      await withPlanLock(id, async (db) => {
+        if (privatePlan)
+          await db
+            .update(businessRequest)
+            .set({ personId: null })
+            .where(eq(businessRequest.planId, id))
+        const attempts = Promise.all([
+          attempt(PM, actions[0]),
+          ...actions.map((action) => attempt(BOB, action)),
+          ...actions.map((action) => attempt(privatePlan ? OWNER : ALICE, action)),
+        ])
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          const timeout = new Promise<string>((resolve) => {
+            timer = setTimeout(() => resolve('waited for the lock'), 1000)
+          })
+          expect(await Promise.race([attempts, timeout])).toEqual([
+            privatePlan
+              ? 'Only the owner can confirm this plan'
+              : expect.stringContaining('already in progress'),
+            ...actions.map(() => 'There is no such request'),
+            ...actions.map(() => expect.stringContaining('already in progress')),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+      expect(world.issues).toEqual([])
+    },
+  )
+
   it.each(['confirm', 'edit', 'file'] as const)(
     'finishes concurrent plan operations with one pool connection left (%s)',
     async (operation) => {

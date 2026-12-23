@@ -9,6 +9,12 @@ const locks = vi.hoisted(() => {
   let released = 0
   const client = {
     async query(text: string, [key]: [string]) {
+      if (text.includes('pg_try_advisory_lock')) {
+        if (held.has(key)) return { rows: [{ taken: false }] }
+        held.set(key, [])
+        log.push(`lock ${key}`)
+        return { rows: [{ taken: true }] }
+      }
       if (text.includes('pg_advisory_lock')) {
         if (held.has(key)) await new Promise<void>((resolve) => held.get(key)!.push(resolve))
         else held.set(key, [])
@@ -153,6 +159,19 @@ describe('patchProblem and the branch', () => {
 })
 
 describe('withPlanLock', () => {
+  it('returns the connection between retries while another process holds the plan', async () => {
+    const before = locks.released()
+    const key = planIssuesKey(5)
+    locks.held.set(key, [])
+    const pending = withPlanLock(5, async () => 'saved')
+    try {
+      await vi.waitFor(() => expect(locks.released()).toBeGreaterThan(before), { timeout: 500 })
+    } finally {
+      await locks.client.query('select pg_advisory_unlock(hashtext($1))', [key])
+      expect(await pending).toBe('saved')
+    }
+  })
+
   it('lets one call for a plan in at a time: the second starts only after the first ends', async () => {
     let open!: () => void
     const order: string[] = []

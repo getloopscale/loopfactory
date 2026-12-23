@@ -662,27 +662,39 @@ export async function createPlanIssues(
 export const planIssuesKey = (planId: number) => `plan-issues:${planId}`
 
 /**
- * One issue creation per plan at a time, on any process: a blocking advisory lock on one pool connection, so a
- * second call waits, then reads the plan again and finds the items the first one turned into issues (#884).
+ * Only the holder keeps a connection across GitHub calls. Requests refuse contention immediately.
+ * The owner's original edit and filing calls retry briefly so they can read the winner's result (#884).
  */
 export async function withPlanLock<T>(
   planId: number,
   work: (db: Database) => Promise<T>,
+  busy: 'wait' | 'refuse' = 'wait',
 ): Promise<T> {
-  const client = await getPool().connect()
   const key = planIssuesKey(planId)
-  let unlocked = false
-  try {
-    await client.query('select pg_advisory_lock(hashtext($1))', [key])
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    const client = await getPool().connect()
+    let reusable = false
     try {
-      // Waiters may hold every other connection. Keep even the per-issue transactions on this one.
-      return await work(drizzle(client, { schema }))
+      const { rows } = await client.query<{ taken: boolean }>(
+        'select pg_try_advisory_lock(hashtext($1)) as taken',
+        [key],
+      )
+      if (rows[0].taken) {
+        try {
+          return await work(drizzle(client, { schema }))
+        } finally {
+          await client.query('select pg_advisory_unlock(hashtext($1))', [key])
+          reusable = true
+        }
+      }
+      reusable = true
     } finally {
-      await client.query('select pg_advisory_unlock(hashtext($1))', [key])
-      unlocked = true
+      client.release(!reusable)
     }
-  } finally {
-    client.release(!unlocked)
+    if (busy === 'refuse' || Date.now() >= deadline)
+      throw new ActionRefused('A plan action is already in progress. Try again shortly.')
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
 

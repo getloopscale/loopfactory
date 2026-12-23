@@ -155,24 +155,28 @@ export async function actOnPlan(
   action: PlanAction,
 ) {
   const role = roleOf(subject)
-  return withPlanLock(id, async (db) => {
-    const deps = { ...work, db }
+  if (!role || role === 'viewer') throw new ActionRefused('There is no such request')
+  async function authorizedRequest(db: Database) {
     const [request] = await db.select().from(businessRequest).where(eq(businessRequest.planId, id))
-    if (
-      !role ||
-      role === 'viewer' ||
-      !request ||
-      (role === 'requester' && request.personId !== personOf(subject))
-    )
+    if (!request || (role === 'requester' && request.personId !== personOf(subject)))
       throw new ActionRefused('There is no such request')
+    if (action.kind === 'confirm' && request.personId === null && role !== 'owner')
+      throw new ActionRefused('Only the owner can confirm this plan')
+    return request
+  }
 
+  // Do not reveal contention to an unauthorized caller. Recheck under the lock for a fresh claim.
+  await authorizedRequest(work.db)
+  return withPlanLock(id, apply, 'refuse')
+
+  async function apply(db: Database) {
+    const deps = { ...work, db }
+    const request = await authorizedRequest(db)
     if (action.kind === 'accept') return acceptPlan(deps.db, id, actorOf(subject))
     if (action.kind === 'start') {
       await startPlanItem(deps, id, action.itemId)
       return { ok: true }
     }
-    if (request.personId === null && role !== 'owner')
-      throw new ActionRefused('Only the owner can confirm this plan')
     const current = await getPlan(deps.db, id)
     if (current?.status !== 'ready' && current?.status !== 'created')
       throw new ActionRefused('The proposal is not ready')
@@ -245,7 +249,7 @@ export async function actOnPlan(
         'Some steps could not be confirmed. Check the remaining steps and try again.',
       )
     return { ok: true }
-  })
+  }
 }
 
 async function acceptPlan(db: Database, id: number, actor: string) {
