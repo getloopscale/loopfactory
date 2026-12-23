@@ -84,10 +84,21 @@ describe('private push display', () => {
     tag: 'request-1',
     url: 'https://panel.test/requests',
   }
+  function receipts() {
+    const entries = new Map<RequestInfo | URL, Response>()
+    return {
+      match: vi.fn(async (key: RequestInfo | URL) => entries.get(key)?.clone()),
+      put: vi.fn(async (key: RequestInfo | URL, value: Response) => {
+        entries.set(key, value)
+      }),
+      delete: vi.fn(async (key: RequestInfo | URL) => entries.delete(key)),
+    }
+  }
   function worker(
     response: () => Promise<Response>,
     lock?: (run: () => Promise<void>, name: string) => Promise<void>,
-    cache?: Partial<Cache>,
+    cache: Partial<Cache> | null = receipts(),
+    locks = true,
   ) {
     const listeners = new Map<string, (event: unknown) => void>()
     const showNotification = vi.fn(
@@ -103,7 +114,7 @@ describe('private push display', () => {
     const self = {
       location: { origin: 'https://panel.test' },
       caches: cache && { open: async () => cache },
-      navigator: { locks: { request } },
+      navigator: { locks: locks ? { request } : undefined },
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
       registration: {
@@ -191,6 +202,30 @@ describe('private push display', () => {
     )
   })
 
+  it('keeps a second display suppressed if storage is evicted before acknowledgement', async () => {
+    const cache = receipts()
+    const w = worker(
+      async () => {
+        throw new Error('offline')
+      },
+      undefined,
+      cache,
+    )
+    w.fetch.mockResolvedValueOnce(Response.json(payload))
+    await w.push()
+    cache.match.mockResolvedValue(undefined)
+    w.getNotifications.mockResolvedValue([])
+    w.fetch.mockResolvedValue(Response.json(payload))
+    await w.push()
+    expect(w.showNotification).toHaveBeenCalledOnce()
+    expect(w.fetch).toHaveBeenLastCalledWith(
+      '/api/requests',
+      expect.objectContaining({
+        body: JSON.stringify({ push: 'ack', ...reference, device: w.device }),
+      }),
+    )
+  })
+
   it('never acknowledges a failed platform display', async () => {
     const w = worker(async () => Response.json(payload))
     w.showNotification.mockRejectedValueOnce(new Error('unavailable'))
@@ -198,6 +233,45 @@ describe('private push display', () => {
     expect(w.fetch).toHaveBeenCalledOnce()
     await w.push()
     expect(w.showNotification).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not acknowledge a failed display on restart when deleting its reservation fails', async () => {
+    const cache = receipts()
+    cache.delete.mockRejectedValue(new Error('deletion failed'))
+    const first = worker(async () => Response.json(payload), undefined, cache)
+    first.showNotification.mockRejectedValueOnce(new Error('display rejected'))
+    await first.push()
+    const next = worker(async () => Response.json(payload), undefined, cache)
+    await next.push()
+    expect(next.showNotification).toHaveBeenCalledWith(
+      'Live',
+      expect.objectContaining({ body: payload.body }),
+    )
+    expect(next.fetch).toHaveBeenCalledWith(
+      '/api/requests',
+      expect.objectContaining({
+        body: JSON.stringify({ push: 'display', ...reference, device: next.device }),
+      }),
+    )
+  })
+
+  it('never treats a generic fallback as successful delivery of private content', async () => {
+    const w = worker(async () => Response.json(payload))
+    w.getNotifications.mockResolvedValue([
+      { close: vi.fn(), data: { receipt: '/push-receipts/7/31', url: '/' } },
+    ])
+    await w.push()
+    expect(w.showNotification).toHaveBeenCalledWith(
+      'Live',
+      expect.objectContaining({ body: payload.body }),
+    )
+  })
+
+  it('does not consume a Live notification when the redeemed body is missing', async () => {
+    const w = worker(async () => Response.json({ ...payload, body: undefined }))
+    await w.push()
+    expect(w.showNotification).not.toHaveBeenCalled()
+    expect(w.fetch).toHaveBeenCalledOnce()
   })
 
   it('waits for a sign-in still changing the cookie under the display lock before redeeming', async () => {
@@ -221,12 +295,39 @@ describe('private push display', () => {
     expect(w.showNotification).not.toHaveBeenCalled()
   })
 
-  it('uses the visible delivery receipt after restart when cache writes and acknowledgement failed', async () => {
-    const cache = {
-      match: vi.fn(async () => undefined),
-      put: vi.fn().mockRejectedValue(new Error('full')),
-      delete: vi.fn().mockRejectedValue(new Error('denied')),
-    }
+  it.each(['full', 'unavailable'] as const)(
+    'defers delivery when receipt storage is %s, even across dismissal and restart',
+    async (failure) => {
+      const cache = receipts()
+      cache.put.mockRejectedValue(new Error('storage full'))
+      const broken = failure === 'full' ? cache : null
+      for (let i = 0; i < 2; i++) {
+        const w = worker(
+          async () => {
+            throw new Error('acknowledgement offline')
+          },
+          undefined,
+          broken,
+        )
+        w.fetch.mockResolvedValueOnce(Response.json(payload))
+        w.getNotifications.mockResolvedValue([])
+        await w.push()
+        expect(w.showNotification).not.toHaveBeenCalled()
+        expect(
+          w.fetch.mock.calls.some(([, init]) => JSON.parse(String(init?.body)).push === 'ack'),
+        ).toBe(false)
+      }
+      const restored = worker(async () => Response.json(payload))
+      await restored.push()
+      expect(restored.showNotification).toHaveBeenCalledWith(
+        'Live',
+        expect.objectContaining({ body: 'Alice — v1' }),
+      )
+    },
+  )
+
+  it('remembers a dismissed delivery across a worker restart when both acknowledgements fail', async () => {
+    const cache = receipts()
     const first = worker(
       async () => {
         throw new Error('offline')
@@ -236,9 +337,48 @@ describe('private push display', () => {
     )
     first.fetch.mockResolvedValueOnce(Response.json(payload))
     await first.push()
-    const [, options] = first.showNotification.mock.calls[0]
+    expect(first.showNotification).toHaveBeenCalledOnce()
+    expect(cache.put).toHaveBeenCalledBefore(first.showNotification)
+    const next = worker(async () => Response.json({ ok: true }), undefined, cache)
+    next.getNotifications.mockResolvedValue([])
+    await next.push()
+    expect(next.showNotification).not.toHaveBeenCalled()
+    expect(next.fetch).toHaveBeenCalledWith(
+      '/api/requests',
+      expect.objectContaining({
+        body: JSON.stringify({ push: 'ack', ...reference, device: next.device }),
+      }),
+    )
+  })
+
+  it.each(['Live', 'owner inbox', 'owner alert', 'owner test'])(
+    'leaves %s pending without Web Locks',
+    async (title) => {
+      const cache = receipts()
+      const w = worker(async () => Response.json({ ...payload, title }), undefined, cache, false)
+      await w.push()
+      expect(w.fetch).not.toHaveBeenCalled()
+      expect(w.showNotification).not.toHaveBeenCalled()
+      expect(cache.put).not.toHaveBeenCalled()
+      const restored = worker(async () => Response.json({ ...payload, title }), undefined, cache)
+      await restored.push()
+      expect(restored.showNotification).toHaveBeenCalledWith(
+        title,
+        expect.objectContaining({ body: payload.body }),
+      )
+    },
+  )
+
+  it('recognizes a visible receipt from an earlier worker even when storage failed', async () => {
+    const cache = {
+      match: vi.fn(async () => undefined),
+      put: vi.fn().mockRejectedValue(new Error('full')),
+      delete: vi.fn().mockRejectedValue(new Error('denied')),
+    }
     const next = worker(async () => Response.json(payload), undefined, cache)
-    next.getNotifications.mockResolvedValue([{ close: vi.fn(), data: options.data }])
+    next.getNotifications.mockResolvedValue([
+      { close: vi.fn(), data: { receipt: '/push-receipts/7/31' } },
+    ])
     await next.push()
     expect(next.showNotification).not.toHaveBeenCalled()
     expect(next.fetch).toHaveBeenCalledWith(

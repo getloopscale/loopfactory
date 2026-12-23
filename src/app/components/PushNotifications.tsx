@@ -11,7 +11,9 @@ type State = 'unknown' | 'loading' | 'unsupported' | 'not_configured' | 'denied'
 const supported = () =>
   typeof navigator !== 'undefined' &&
   'serviceWorker' in navigator &&
+  typeof navigator.locks?.request === 'function' &&
   typeof window !== 'undefined' &&
+  typeof window.caches?.open === 'function' &&
   'PushManager' in window &&
   'Notification' in window
 

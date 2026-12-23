@@ -68,6 +68,11 @@ describe('PushNotifications in a browser that receives them', () => {
   function browser(permission: NotificationPermission, asked: NotificationPermission = 'granted') {
     vi.stubGlobal('Notification', { permission, requestPermission: vi.fn(async () => asked) })
     vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: async (_: string, run: () => Promise<void>) => run() },
+    })
+    vi.stubGlobal('caches', { open: vi.fn() })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
       value: {
@@ -105,6 +110,29 @@ describe('PushNotifications in a browser that receives them', () => {
   })
   afterEach(() => {
     Reflect.deleteProperty(navigator, 'serviceWorker')
+    Reflect.deleteProperty(navigator, 'locks')
+  })
+
+  it.each([undefined, 'requester', 'pm'] as const)(
+    'does not offer push to %s without Web Locks',
+    async (role) => {
+      browser('granted')
+      Reflect.deleteProperty(navigator, 'locks')
+      render(<PushNotifications role={role} />)
+      await screen.findByText(en.setup.push.label)
+      expect(screen.queryByText(en.setup.push.turnOn)).toBeNull()
+      expect(screen.getByText(en.setup.push.unsupported)).toBeTruthy()
+      expect(subscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not offer push without receipt storage', async () => {
+    browser('granted')
+    vi.stubGlobal('caches', undefined)
+    render(<PushNotifications role="requester" />)
+    await screen.findByText(en.setup.push.label)
+    expect(screen.queryByText(en.setup.push.turnOn)).toBeNull()
+    expect(screen.getByText(en.setup.push.unsupported)).toBeTruthy()
   })
 
   it('subscribes this device with the public key and sends the subscription to the server', async () => {

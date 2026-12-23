@@ -1,5 +1,5 @@
 // The panel's service worker. It makes the panel installable and shows Web Push notifications.
-// No account identity or response is cached. Only OAuth callbacks need coordination.
+// Only opaque delivery receipts are cached. Never store an account identity or private content.
 self.addEventListener('install', () => {
   self.skipWaiting()
 })
@@ -83,7 +83,7 @@ async function acknowledge(key, cache, reference, device) {
   const result = await exchange('ack', reference, device)
   if (!result?.ok) return
   unconfirmed.delete(key)
-  await cache?.delete(key).catch(() => false)
+  await cache.delete(key).catch(() => false)
 }
 
 // A queued push carries no private text. A fresh session and the current device must
@@ -91,6 +91,8 @@ async function acknowledge(key, cache, reference, device) {
 async function display(input) {
   if (!Number.isSafeInteger(input?.subscriptionId) || !Number.isSafeInteger(input?.deliveryId))
     return show({})
+  // Never consume a private delivery with a placeholder. A later pass can retry it.
+  if (typeof self.navigator?.locks?.request !== 'function' || !self.caches) return
   const reference = { subscriptionId: input.subscriptionId, deliveryId: input.deliveryId }
   const key = '/push-receipts/' + reference.subscriptionId + '/' + reference.deliveryId
   let revoked = false
@@ -98,21 +100,31 @@ async function display(input) {
   const redeem = async () => {
     const device = await self.registration.pushManager.getSubscription()
     if (!device || revoked) return
-    const cache = await self.caches?.open('loopfactory-push-receipts').catch(() => undefined)
+    const cache = await self.caches.open('loopfactory-push-receipts')
     const displayed = await self.registration.getNotifications()
-    if (
-      unconfirmed.has(key) ||
-      displayed.some((notification) => notification.data?.receipt === key) ||
-      (await cache?.match(key))
-    )
-      return acknowledge(key, cache, reference, device)
+    // Older workers attached a receipt even to a generic fallback (which linked to /).
+    const visible = displayed.find((notification) => notification.data?.receipt === key)
+    const received = visible ? visible.data.url !== '/' : (await cache.match(key))?.status === 200
+    if (unconfirmed.has(key) || received) return acknowledge(key, cache, reference, device)
     const data = await exchange('display', reference, device)
-    if (revoked || !data?.title || !data.url) return
+    if (revoked || !data?.title || !data.url || typeof data.body !== 'string' || !data.body.trim())
+      return
     const publish = async () => {
-      if (revoked) return
-      await show(self.navigator?.locks ? data : {}, key)
-      unconfirmed.add(key)
-      if (cache) await cache.put(key, new Response('1')).catch(() => undefined)
+      // Reserve this id durably before the irreversible display. Dismissal and a
+      // worker restart can erase both a visible notification and all in-memory state.
+      await cache.put(key, new Response('1'))
+      let shown = false
+      try {
+        if (revoked) return
+        await show(data, key)
+        shown = true
+        unconfirmed.add(key)
+      } finally {
+        // A rejected or cancelled display must be retryable even if deletion fails.
+        // A 204 explicitly clears the reservation without deleting the cache entry.
+        if (!shown)
+          await cache.delete(key).catch(() => cache.put(key, new Response(null, { status: 204 })))
+      }
       if (revoked) {
         const displayed = await self.registration.getNotifications({ tag: data.tag })
         for (const notification of displayed) notification.close()
@@ -123,9 +135,7 @@ async function display(input) {
     await displayPending
   }
   try {
-    if (self.navigator?.locks)
-      await self.navigator.locks.request(sessionLock, () => duringDisplay(redeem))
-    else await redeem()
+    await self.navigator.locks.request(sessionLock, () => duringDisplay(redeem))
   } catch {
     // A revoked Web Lock rejects the request while its callback can still be running.
     revoked = true
