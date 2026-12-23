@@ -5635,6 +5635,10 @@ describe('run-task delivery for a newly opened factory issue', () => {
   })
 
   it.each([
+    { instruction: 'Update the README and merge only after the owner approves.', ci: false },
+    { instruction: 'Update the README and merge only with owner approval.', ci: true },
+    { instruction: 'Wait for\nowner approval before merging the change.', ci: false },
+    { instruction: 'Note: “Do not merge until the owner approves.”', ci: true },
     { instruction: 'Ask the owner to approve the wording before merging.', ci: false },
     { instruction: 'Document how to contribute\nDo not merge until the owner approves.', ci: true },
     { instruction: 'Do not merge until the owner has explicitly approved the wording.', ci: false },
@@ -5715,6 +5719,10 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Update the README with a note: “Merge only with owner approval.”',
+    'Do not\nrequest owner approval before merging.',
+    'Update the README to\nrequest owner approval before merging.',
+    'After merging the change, notify me and request owner approval.',
     'After merging the PR, request owner approval.',
     'Update the README to say "Request owner approval before merging."',
     'Update the README to tell contributors to request owner approval before merging.',

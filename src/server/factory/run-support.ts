@@ -25,7 +25,7 @@ export function requestsOwnerApproval(issue: { title: string; body: string }): b
   const ownerApproval =
     /\b(?:owner(?:['’]s)? (?:for )?(?:explicit )?approval|owner (?:(?:must|needs to|to) )?(?:explicitly )?approves?|owner (?:has|must have) (?:explicitly )?approved|approval from (?:the )?(?:repository )?owner)\b/i
   const mergeCondition =
-    /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge only)\b.{0,100}?\b(?:after|when|once|with))\b/i
+    /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge(?: [\w./-]+){0,4} only)\b.{0,100}?\b(?:after|when|once|with))\b/i
   const ask =
     /\b(?:wait for|request|requires?|needs?|ask(?: for)?|seek|obtain|get|over for|make sure|ensure|(?:do not|don['’]t|never) skip) (?:the )?(?:explicit )?(?:repository )?$/i
   const required =
@@ -33,9 +33,9 @@ export function requestsOwnerApproval(issue: { title: string; body: string }): b
   const description =
     /^(?:please )?(?:document|explain|describe|write|add|edit|change (?!requires?|needs?)|update|include|mention|tell|remind)\b|\b(?:(?:ask|tell|remind|instruct) (?:the )?\w+ to|how to|instructions for|example of|documentation (?:on|about|for))\b/i
   const waived =
-    /\b(?:no need to|no (?:explicit )?(?:repository )?owner approval|(?:never|not|don['’]t|doesn['’]t) (?:need|wait|request|require|ask|obtain|get|hand|seek))\b/i
+    /\b(?:no need to|no (?:explicit )?(?:repository )?owner approval|(?:never|not|no longer|don['’]t|doesn['’]t) (?:need|wait|request|require|ask|obtain|get|hand|seek))\b/i
   const timing =
-    /\b(before|after|once) (?:(?:you )?merg(?:ing|e)|the merge|(?:the |this )?(?:pr|pull request|change|it) (?:is|has been) merged)\b/i
+    /\b(before|after|once) (?:(?:you )?merg(?:ing|e)|the merge|(?:the |this )?(?:pr|pull request|change|it) (?:merges|(?:is|has been) merged))\b/i
 
   const afterMerge = (clause: string) => {
     const when = timing.exec(clause)
@@ -47,7 +47,13 @@ export function requestsOwnerApproval(issue: { title: string; body: string }): b
     if (!owner) return false
     const prefix = clause.slice(0, owner.index)
     if (description.test(prefix) || waived.test(clause)) return false
-    if (mergeCondition.test(prefix)) return true
+    const condition = mergeCondition.exec(prefix)
+    if (condition) {
+      const remaining = prefix.slice(condition.index + condition[0].length)
+      return !/\bwithout (?:requiring |waiting for |getting |seeking )?(?:the )?(?:explicit )?(?:repository )?$/i.test(
+        remaining,
+      )
+    }
     if (afterMerge(clause)) return false
     if (ask.test(prefix) || required.test(clause.slice(owner.index))) return true
     if (/\bhave (?:the )?(?:repository )?$/i.test(prefix) && /approve$/i.test(owner[0])) return true
@@ -56,33 +62,70 @@ export function requestsOwnerApproval(issue: { title: string; body: string }): b
     )
   }
 
-  // Separate instructions without splitting a filename, a wrapped approval condition or
-  // a quoted example. Keep the previous clause so "after merging the PR, ask ..." stays one step.
-  const nextInstruction =
-    /[,—–]|\b(?:then|but)\b|\n *(?=(?:the )?(?:repository )?owner approval (?:is |required|before ))|(?:\band |\n *)(?=(?:please|before|after|do|don['’]t|never|only|wait|ask|require|request|have|seek|obtain|get|hand|make sure|ensure|document|explain|describe|update|add|notify|(?:the )?(?:repository )?owner (?:must|needs))\b)/i
+  // Treat line wrapping as whitespace. A new directive after a completed editing
+  // request can also start on its own line, without a full stop or conjunction.
+  const directive =
+    /^(?:note|please|before|after|do|don['’]t|never|only|merge|wait|ask|require|request|have|seek|obtain|get|hand|make sure|ensure|document|explain|describe|update|add|notify|(?:the )?(?:repository )?owner (?:must|needs|approval (?:before|is|required)))\b/i
+  const continuation =
+    /(?::|\b(?:to|for|should|must|can|and|not|about|on|the|a|an|this|with|that|request|require|ask|get|requesting|explain|document|describe|merge|only|before|after))$/i
   const sentenceRequiresApproval = (sentence: string) => {
-    const clauses = sentence
-      .split(nextInstruction)
-      .map((part) => part.trim().replace(/\s+/g, ' '))
-      .filter(Boolean)
-    return clauses.some((clause, index) => {
-      if (!requestsApproval(clause)) return false
-      const previous = clauses[index - 1] ?? ''
-      return (
-        !/^(?:please )?merge\b/i.test(previous) &&
-        !(/^(?:after|once)\b/i.test(previous) && afterMerge(previous))
+    const text = sentence.replace(/\n/g, ' ')
+    let start = 0
+    let merged = false
+    for (const match of sentence.matchAll(/[,—–]|\b(?:then|but|and)\b|\n|$/gi)) {
+      const clause = text.slice(start, match.index).trim()
+      const end = match.index + match[0].length
+      if (match[0] === '\n' || /^and$/i.test(match[0])) {
+        const next = text.slice(end).trimStart()
+        if (!directive.test(next)) continue
+        if (match[0] === '\n' && (!description.test(clause) || continuation.test(clause))) continue
+        // A coordinated step in instructions for readers belongs to the edit.
+        if (
+          description.test(clause) &&
+          (/\b(?:instructions for|to (?:tell|remind|mention|say)) (?!…).+/i.test(clause) ||
+            (/^and$/i.test(match[0]) && /\bhow to\b/i.test(clause) && /^merge\b/i.test(next)))
+        )
+          continue
+      }
+      start = end
+      if (!merged && requestsApproval(clause)) return true
+      if (
+        /^(?:please )?merge\b/i.test(clause) ||
+        (/^(?:after|once)\b/i.test(clause) && afterMerge(clause))
       )
-    })
+        merged = true
+      if (/^but$/i.test(match[0])) merged = false
+    }
+    return false
   }
-  // Mask literal wording supplied for the edit, not a quoted instruction to the factory.
-  const example =
-    /\b(say|read|include|add|insert|with|example|sentence|message|words|text|wording|note):?\s+(?:"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`)/gi
+
+  // Quotes alone can emphasize an instruction. Mask only text supplied as
+  // the content of an edit, including punctuation and soft wraps inside it.
+  const literal = /"[^"]*"|“[^”]*”|‘[^’]*’|`[^`]*`|(?<!\w)'[^']*'(?!\w)/g
   return [issue.title, issue.body].some((text) =>
     text
-      .replace(example, '$1 ')
       .replace(/\r\n?/g, '\n')
       .replace(/[ \t]+/g, ' ')
-      .replace(/\n\s*(?:[-*+] |\d+\. )/g, '\n')
+      .replace(/ *\n\s*/g, '\n')
+      .replace(literal, (quote: string, offset: number, source: string) => {
+        const prefix =
+          source
+            .slice(Math.max(0, offset - 256), offset)
+            .split(/[!?;,]|\.(?=\s)|\b(?:then|but|and)\b/i)
+            .at(-1)
+            ?.trim() ?? ''
+        const edit = prefix.replace(/\s+/g, ' ')
+        if (/\b(?:say|read|insert|example):?$/i.test(edit)) return '…'
+        const line = prefix.lastIndexOf('\n')
+        if (
+          line >= 0 &&
+          directive.test(prefix.slice(line + 1)) &&
+          !continuation.test(prefix.slice(0, line))
+        )
+          return quote
+        return description.test(edit) ? '…' : quote
+      })
+      .replace(/\n\s*(?:[-*+]|\d+\.)\s+/g, '; ')
       .split(/[!?;]|\.(?=\s|$)/)
       .some(sentenceRequiresApproval),
   )

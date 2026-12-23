@@ -42,7 +42,43 @@ const failing = (times: number) => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('requestsOwnerApproval', () => {
+  // A line break in a phrase should not change who is allowed to merge.
+  function checkWraps(text: string, expected: boolean) {
+    for (const space of text.matchAll(/ /g)) {
+      const body = text.slice(0, space.index) + '\n' + text.slice(space.index + 1)
+      expect(requestsOwnerApproval({ title: '', body }), JSON.stringify(body)).toBe(expected)
+    }
+  }
+
   it.each([
+    'Do not merge until checks pass without errors and the owner approves.',
+    'Merge only after CI passes without warnings and the owner approves.',
+    'Update the README and note: “Do not merge until the owner approves.”',
+    'Document how to run checks\nDo not merge until the owner approves.',
+    'Explain how to run tests and wait for owner approval before merging.',
+    'After merging, notify me, but do not merge until the owner approves.',
+    'Update the README to explain installation and wait for owner approval.',
+    'Update the README to describe setup and merge only with owner approval.',
+    'Update the README, then note: “Do not merge until the owner approves.”',
+    'Update the README.\n  Wait for\n  owner approval before merging the change.',
+    'Update the README\nNote: “Do not merge until the owner approves.”',
+    'Update the README and merge README.md only after the owner approves.',
+    'Update the README and merge only after the owner approves.',
+    'Update the README and merge only with owner approval.',
+    'Wait for\nowner approval before merging the change.',
+    'Note: “Do not merge until the owner approves.”',
+    'Update the README and merge the PR only after the owner approves.',
+    'Document how to contribute, then merge only once the owner has approved.',
+    'Update the README\nMerge only with owner approval.',
+    'Update the README. Note: "Ask the owner to approve the wording before merging."',
+    'Note: `Wait for owner approval before merging`.',
+    'Owner note: “Do not merge without owner approval.”',
+    'Update README.md and wait for owner approval before merging the change.',
+    'Update the README.\nNote: “Do not merge until the owner approves.”',
+    'Update the README and merge only when the repository owner explicitly approves.',
+    'Wait for the owner to approve before merging the change.',
+    'Do not merge until the owner approves the note: “Welcome aboard.”',
+    'Merge this change only after the owner approves.',
     'Ask the owner to approve the wording before merging.',
     'Document how to contribute\nDo not merge until the owner approves.',
     'Ask the repository owner to explicitly approve the change before merging the PR.',
@@ -135,12 +171,38 @@ describe('requestsOwnerApproval', () => {
   ])('holds work for %s', (body) => {
     expect(requestsOwnerApproval({ title: '', body })).toBe(true)
     expect(requestsOwnerApproval({ title: body, body: '' })).toBe(true)
+    checkWraps(body, true)
   })
 
   it.each([
+    'Fix typos and add this note: “Do not merge until the owner approves.”',
+    'Merge only after checks pass without owner approval.',
+    'Do not merge until CI passes without owner approval.',
+    'Update the README and merge only after checks pass without requiring owner approval.',
+    'Update the README with instructions for users to run checks and request owner approval.',
+    'Document how to run checks and merge only after the owner approves.',
     "Update the README to say 'After all checks pass, request owner approval before merging.'",
     'Update the README to say ‘After all checks pass, request owner approval before merging.’',
     'Update the README to say:\n“Ask the owner to approve the wording before merging.”',
+    'Update the README with a note: “Merge only with owner approval.”',
+    'Do not\nrequest owner approval before merging.',
+    'Update the README to\nrequest owner approval before merging.',
+    'After merging the change, notify me and request owner approval.',
+    'Update the README to say “Run checks and merge only after the owner approves.”',
+    'Update the README with the sentence “Merge only after the owner approves.”',
+    'Update the README to explain how to run checks and merge only after the owner approves.',
+    'Update the README to say users should wait for owner approval.',
+    'Add the note “Do not merge until the owner approves.” to the README.',
+    'Add this note to the README: “Do not merge until the owner approves.”',
+    'Update the README with a note: “Run checks, then ask the owner to approve.”',
+    'Do not wait for owner approval, merge only after CI passes.',
+    'We no longer require owner approval before merging.',
+    'Request owner approval only after merging the PR.',
+    'Merge the pull request first, then ask the owner to approve.',
+    'Skip the request for owner approval before merging.',
+    'After the pull request merges, request owner approval.',
+    'Do not merge until CI passes and do not ask for owner approval.',
+    'Update the README to explain how to request owner approval. Merge when checks pass.',
     'After merging the PR, request owner approval.',
     'Update the README to say "Request owner approval before merging."',
     'After merging this pull request, wait for owner approval.',
@@ -230,6 +292,7 @@ describe('requestsOwnerApproval', () => {
     'Write documentation about requesting owner approval before merging.',
   ])('keeps automatic integration for %s', (body) => {
     expect(requestsOwnerApproval({ title: '', body })).toBe(false)
+    checkWraps(body, false)
   })
 })
 
