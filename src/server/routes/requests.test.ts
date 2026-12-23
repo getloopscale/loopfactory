@@ -64,7 +64,7 @@ describe('the business board routes', () => {
     expect(await allowed(GET, ALICE)).toBe(true)
     expect(await allowed(POST, PM)).toBe(true)
     expect(await allowed(GET, null)).toBe(false)
-    await run(GET, { ctx: { subject: ALICE } })
+    await run(GET, { ctx: { subject: ALICE }, query: { period: 90 } })
     const body = {
       submissionId: '00000000-0000-4000-8000-000000000001',
       repository: 'paulo/app',
@@ -74,17 +74,29 @@ describe('the business board routes', () => {
     }
     await run(POST, { ctx: { subject: ALICE }, body })
     expect(calls.list).toEqual([
-      ['board', 'db', ALICE, undefined, { olderLive: false }],
+      ['board', 'db', ALICE, expect.any(Number), 90, { olderLive: false }],
       ['create', 'deps', ALICE, body],
     ])
+  })
+
+  it('takes a period of the measures among the ones offered, 30 days when none is given', () => {
+    const query = (
+      GET as unknown as {
+        query: { safeParse: (v: unknown) => { success: boolean; data?: unknown } }
+      }
+    ).query
+    expect(query.safeParse({}).data).toEqual({ period: 30 })
+    expect(query.safeParse({ period: '365' }).data).toEqual({ period: 365 })
+    expect(query.safeParse({ period: '7' }).success).toBe(false)
+    expect(query.safeParse({ period: 'all' }).success).toBe(false)
   })
 
   it('asks the board for the older live requests only with older=1', async () => {
     await run(GET, { ctx: { subject: PM }, query: { older: '1' } })
     await run(GET, { ctx: { subject: PM }, query: { older: '0' } })
     expect(calls.list).toEqual([
-      ['board', 'db', PM, undefined, { olderLive: true }],
-      ['board', 'db', PM, undefined, { olderLive: false }],
+      ['board', 'db', PM, expect.any(Number), undefined, { olderLive: true }],
+      ['board', 'db', PM, expect.any(Number), undefined, { olderLive: false }],
     ])
   })
 
