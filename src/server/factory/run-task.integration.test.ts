@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
+import { createOutbox, createQueueClient } from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -83,11 +84,14 @@ import {
   type ActionDeps,
 } from '../panel/actions'
 import { runDueRetries } from '../panel/retry-waiting'
-import { listTasks } from '../panel/queries'
+import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
 import { pollAnswers } from './waiting'
 import { startOverOnLabel } from '../ingest/restart'
+import { recordAndQueue } from '../ingest/queue'
+import runJob from '../jobs/run-task'
+import * as jobDeps from './job-deps'
 import { jobBackend } from './job-backend'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
 import { PROOF_DIR, UNPROVEN_TESTS } from './test-proof'
@@ -5398,6 +5402,79 @@ const racing = (meanwhile: () => PromiseLike<unknown>) => {
 }
 
 describe('runTask waiting for an answer', () => {
+  it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
+    const db = getDb()
+    await getPool().query('truncate table loopzero_jobs')
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    const issue = {
+      number: 7,
+      title: 'Add a greeting to the README',
+      body: 'Before writing the greeting, ask the owner to choose English or Portuguese.',
+      labels: ['factory'],
+    }
+    const queue = createQueueClient(jobBackend(), createOutbox())
+    await recordAndQueue(
+      {
+        deliveryId: 'readme',
+        event: 'issues',
+        payload: {
+          action: 'opened',
+          repository: { full_name: 'paulo/app' },
+          issue: { ...issue, labels: [{ name: 'factory' }] },
+        },
+      },
+      queue,
+      undefined,
+      async () => ({ state: 'open', labels: issue.labels }),
+    )
+    const [lease] = await jobBackend().dequeue({})
+    expect(lease.name).toBe(runJob.name)
+    const input = runJob.inputSchema!.parse(lease.input)
+    const { taskId } = input
+    expect(await stagesOf(taskId)).toEqual(['intake'])
+    expect(await inbox(db)).toEqual([])
+
+    const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
+    const choice = 'Should the README greeting be in English or Portuguese?'
+    const harness: CodingHarness = {
+      name: 'fake-agent',
+      egress: agentEgress,
+      run: async (_backend, request) => {
+        expect(request.prompt).toContain(issue.body)
+        return { ok: true, summary: `QUESTION: ${choice}`, sessionId: 'greeting', costUsd: 0.05 }
+      },
+    }
+    const worker = vi
+      .spyOn(jobDeps, 'jobDeps')
+      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
+    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+    try {
+      await runJob.handler({
+        input,
+        inputs: [input],
+        queue,
+        traceId: 'readme',
+        attempt: lease.attempts,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+      })
+      await jobBackend().ack(lease.jobId, lease)
+    } finally {
+      worker.mockRestore()
+      vi.unstubAllEnvs()
+    }
+
+    expect(await stagesOf(taskId)).toEqual(['intake', 'sandbox', 'build', 'waiting'])
+    expect(seen.comments).toEqual([expect.stringContaining(choice)])
+    expect(await db.select().from(question)).toMatchObject([
+      { taskId, body: choice, origin: 'agent', answer: null },
+    ])
+    expect(await inbox(db)).toMatchObject([
+      { task: { id: taskId, stage: 'waiting' }, kind: 'question', summary: choice },
+    ])
+    expect(pushesOf(sandbox)).toEqual([])
+  })
+
   it('parks the run: snapshots the sandbox, asks on the issue and stores what a resume needs', async () => {
     queued.length = 0
     const id = await seedTask()
