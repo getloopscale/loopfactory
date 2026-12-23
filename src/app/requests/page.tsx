@@ -1,5 +1,5 @@
 import { Button, Input, Textarea } from '@getloopscale/ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   BUSINESS_COLUMNS,
@@ -13,7 +13,7 @@ import {
 } from '../../shared/business-board'
 import { Assist } from '../components/Assist'
 import type { AssistKind } from '../lib/assist'
-import { PageHeader, Quiet, Rows, STACK, Surface, type Tone } from '../components/ui/Surface'
+import { PageHeader, Quiet, Rows, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { ago } from '../lib/format'
@@ -47,73 +47,113 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
  */
 export default function Page() {
   const { t } = useCopy()
-  const board = useResource<BusinessBoardView>('/api/requests', { stream: false, everyMs: 20_000 })
+  // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
+  const [older, setOlder] = useState(false)
+  const board = useResource<BusinessBoardView>(older ? '/api/requests?older=1' : '/api/requests', {
+    stream: false,
+    everyMs: 20_000,
+  })
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string>()
-  const view = board.data
+  // While the other view of Live loads, the board keeps the one it showed.
+  const last = useRef<BusinessBoardView>(undefined)
+  if (board.data) last.current = board.data
+  const view = board.data ?? last.current
   return (
-    <div className={STACK}>
-      <PageHeader
-        title={t.requests.title}
-        lede={t.requests.lede}
-        actions={
-          view && view.role !== 'viewer' ? (
-            <Button size="sm" onClick={() => setCreating((open) => !open)}>
-              {t.requests.newRequest}
-            </Button>
-          ) : undefined
-        }
-      />
-      {notice ? (
-        <p role="status" className="text-sm text-foreground">
-          {notice}
-        </p>
-      ) : null}
-      {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
-      {creating && view && view.role !== 'viewer' ? (
-        <NewRequest
-          repositories={view.repositories}
-          onCreated={(n) => {
-            setCreating(false)
-            setNotice(t.requests.form.created(n))
-            void board.reload()
-          }}
+    // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
+    // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
+    <div data-layout="board" className="flex h-full min-h-0 flex-col">
+      {/* The title, the notices and the form take at most two fifths of the height and scroll there, so the columns
+          always keep the rest, an open form and its draft included. */}
+      <div data-top="" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto">
+        <PageHeader
+          title={t.requests.title}
+          lede={t.requests.lede}
+          actions={
+            view && view.role !== 'viewer' ? (
+              <Button size="sm" onClick={() => setCreating((open) => !open)}>
+                {t.requests.newRequest}
+              </Button>
+            ) : undefined
+          }
         />
-      ) : null}
+        {notice ? (
+          <p role="status" className="text-sm text-foreground">
+            {notice}
+          </p>
+        ) : null}
+        {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
+        {creating && view && view.role !== 'viewer' ? (
+          <NewRequest
+            repositories={view.repositories}
+            onCreated={(n) => {
+              setCreating(false)
+              setNotice(t.requests.form.created(n))
+              void board.reload()
+            }}
+          />
+        ) : null}
+      </div>
       {view ? (
-        view.cards.length === 0 ? (
-          <Surface padded>
+        view.cards.length === 0 && !view.olderLive ? (
+          <Surface padded className="mt-2">
             <Quiet>{t.requests.noRequests}</Quiet>
           </Surface>
         ) : (
-          BUSINESS_COLUMNS.map((column) => {
-            const cards = view.cards.filter((card) => card.column === column)
-            return (
-              <Surface
-                key={column}
-                title={t.requests.columns[column]}
-                tone={COLUMN_TONE[column]}
-                count={cards.length}
-              >
-                {cards.length === 0 ? (
-                  <div className="px-4 py-3">
-                    <Quiet>{t.requests.empty}</Quiet>
-                  </div>
-                ) : (
-                  <Rows label={t.requests.columns[column]}>
-                    {cards.map((card) => (
-                      <RequestCard
-                        key={`${card.repository}#${card.issueNumber ?? card.title}`}
-                        card={card}
-                        role={view.role}
-                        onChange={() => void board.reload()}
-                      />
-                    ))}
-                  </Rows>
-                )}
-              </Surface>
-            )
-          })
+          <div className="mt-2 min-h-0 flex-1 overflow-x-auto pb-1">
+            <div
+              data-testid="request-columns"
+              className="grid h-full grid-rows-[minmax(0,1fr)] gap-2.5"
+              style={{
+                gridTemplateColumns: `repeat(${BUSINESS_COLUMNS.length}, minmax(260px, 1fr))`,
+              }}
+            >
+              {BUSINESS_COLUMNS.map((column) => {
+                const cards = view.cards.filter((card) => card.column === column)
+                return (
+                  <Surface
+                    key={column}
+                    fill
+                    title={t.requests.columns[column]}
+                    tone={COLUMN_TONE[column]}
+                    count={cards.length}
+                    className="h-full"
+                  >
+                    <div data-column-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+                      {cards.length === 0 ? (
+                        <div className="px-4 py-3">
+                          <Quiet>{t.requests.empty}</Quiet>
+                        </div>
+                      ) : (
+                        <Rows label={t.requests.columns[column]}>
+                          {cards.map((card) => (
+                            <RequestCard
+                              key={`${card.repository}#${card.issueNumber ?? card.title}`}
+                              card={card}
+                              role={view.role}
+                              onChange={() => void board.reload()}
+                            />
+                          ))}
+                        </Rows>
+                      )}
+                      {column === 'live' && (older || view.olderLive > 0) ? (
+                        <div className="border-t border-border px-4 py-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            aria-pressed={older}
+                            onClick={() => setOlder((shown) => !shown)}
+                          >
+                            {older ? t.requests.recentLive : t.requests.olderLive(view.olderLive)}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </Surface>
+                )
+              })}
+            </div>
+          </div>
         )
       ) : null}
     </div>
