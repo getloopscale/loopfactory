@@ -7,7 +7,12 @@ import { join } from 'node:path'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { SandboxNotRunningError } from 'e2b'
 import { and, desc, eq } from 'drizzle-orm'
-import { createOutbox, createQueueClient } from 'loopzero/server/jobs'
+import {
+  createJobRunner,
+  createOutbox,
+  createQueueClient,
+  type JobDefinition,
+} from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -5440,20 +5445,20 @@ describe('runTask waiting for an answer', () => {
     ).toBe(false)
   })
 
-  it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
+  it('delivers a queued greeting request and puts the builder’s language question in the inbox', async () => {
     const db = getDb()
     await getPool().query('truncate table loopzero_jobs')
     await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
     const issue = {
       number: 7,
-      title: 'Add a greeting to the README',
-      body: 'Before writing the greeting, ask the owner to choose English or Portuguese.',
+      title: 'Add a project greeting file',
+      body: 'Before writing the greeting file, ask the owner to choose English or Spanish.',
       labels: ['factory'],
     }
     const queue = createQueueClient(jobBackend(), createOutbox())
-    await recordAndQueue(
+    const result = await recordAndQueue(
       {
-        deliveryId: 'readme',
+        deliveryId: 'greeting',
         event: 'issues',
         payload: {
           action: 'opened',
@@ -5465,15 +5470,13 @@ describe('runTask waiting for an answer', () => {
       undefined,
       async () => ({ state: 'open', labels: issue.labels }),
     )
-    const [lease] = await jobBackend().dequeue({})
-    expect(lease.name).toBe(runJob.name)
-    const input = runJob.inputSchema!.parse(lease.input)
-    const { taskId } = input
+    if (result.status !== 'task_created') throw new Error(result.status)
+    const { taskId } = result
     expect(await stagesOf(taskId)).toEqual(['intake'])
     expect(await inbox(db)).toEqual([])
 
     const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
-    const choice = 'Should the README greeting be in English or Portuguese?'
+    const choice = 'Should the greeting be in English or Spanish?'
     const harness: CodingHarness = {
       name: 'fake-agent',
       egress: agentEgress,
@@ -5487,16 +5490,13 @@ describe('runTask waiting for an answer', () => {
       .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
     vi.stubEnv('FACTORY_READINESS_MODE', 'off')
     try {
-      await runJob.handler({
-        input,
-        inputs: [input],
-        queue,
-        traceId: 'readme',
-        attempt: lease.attempts,
-        signal: new AbortController().signal,
-        extendLease: async () => {},
-      })
-      await jobBackend().ack(lease.jobId, lease)
+      const runner = createJobRunner(jobBackend(), [runJob as JobDefinition])
+      expect(await runner.tick({ batchSize: 1 })).toBe(1)
+      const unfinished = await getPool().query(
+        "select id from loopzero_jobs where name = 'run-task' and completed_at is null",
+      )
+      expect(unfinished.rows).toEqual([])
+      expect(await runner.tick({ batchSize: 1 })).toBe(0)
     } finally {
       worker.mockRestore()
       vi.unstubAllEnvs()
