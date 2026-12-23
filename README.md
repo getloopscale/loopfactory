@@ -113,16 +113,15 @@ crons and one job worker together, taking one job at a time. The production `aif
 every job to separate workers, so using that unit alone lets requests appear in Cockpit but leaves
 them queued in intake.
 
-Fill in `@ROOT@` with the absolute staging checkout path, `@NODE_BIN@` with the directory containing Node
-and pnpm, and `@STAGING_PORT@` with the port the staging proxy uses (normally 3100). In staging's
-`.env.local`, set a dedicated `DATABASE_URL` and leave `FACTORY_JOBS` unset. The file can override
-`PORT` and disable jobs with `FACTORY_JOBS=off`. The service overrides `FACTORY_SERVER_ONLY` and
-`FACTORY_WORKER_ONLY` at startup even if they are set in the file.
-
-Copy the filled-in unit to `~/.config/systemd/user/aifactory-staging.service` on the staging host.
-Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
-checks. The deploy restarts the installed unit without copying the template. Once staging is built
-and migrated, run the following as the staging user.
+1. Fill in `@ROOT@` with the absolute staging checkout path and `@NODE_BIN@` with the directory containing
+   Node and pnpm. For `@STAGING_PORT@`, use loopback port 3100 unless the staging proxy uses another port.
+   Install the filled-in unit as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
+2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. The file can override `PORT`.
+   Remove `FACTORY_JOBS=off` and leave `FACTORY_JOBS` unset so the worker runs. Remove `FACTORY_SERVER_ONLY=1`
+   and `FACTORY_WORKER_ONLY=1` too, although the service overrides both at startup even if set in the file.
+3. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
+   checks. The deploy restarts the installed unit without copying the template. Once staging is built
+   and migrated, run the following as the staging user.
 
 ```bash
 systemctl --user daemon-reload
@@ -153,6 +152,11 @@ stage in Cockpit. If the queue stays idle, check `journalctl --user -u aifactory
 errors and the panel for a stopped line, a coordinator hold or a sandbox provider pause before restarting
 anything. Setup counts the enabled repositories but does not name them, so check the test repository on the
 Repositories page itself.
+
+To verify job processing with a free sandbox and questions enabled, create work with **Start now** selected.
+Ask for a README welcome line whose exact wording the owner must choose. Within 20 minutes, check that the task
+leaves intake and the wording question appears on the issue and in the inbox. Reply on the issue, then verify
+that the inbox question clears and the pull request uses the supplied wording.
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
