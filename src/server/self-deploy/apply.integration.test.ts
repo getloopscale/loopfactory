@@ -847,6 +847,34 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).not.toHaveBeenCalled()
   })
 
+  it.each(['rolled_back', 'deployed', 'blocked'] as const)(
+    'keeps a settled %s result when the launcher reports a late error',
+    async (outcome) => {
+      const d = deps()
+      const result = {
+        outcome,
+        reason: 'result from the deployment unit',
+        commitAfter: outcome === 'deployed' ? TARGET : SERVED,
+        migrated: false,
+        backup: null,
+        drain: 'workers drained',
+      }
+      d.launch.mockImplementationOnce(async () => {
+        await pass('off', deps({ [resultPath(STATE, 2)]: { kind: 'result', result } }))
+        throw new Error('lost the systemd reply')
+      })
+      await pass('auto', d)
+      expect((await rows())[1]).toMatchObject({
+        outcome,
+        reason: result.reason,
+        commitAfter: result.commitAfter,
+      })
+      const next = deps()
+      await pass('auto', next)
+      expect(next.launch).toHaveBeenCalledTimes(outcome === 'blocked' ? 1 : 0)
+    },
+  )
+
   it('records a deploy that could not start as failed', async () => {
     const d = deps()
     d.launch.mockRejectedValueOnce(new Error('systemd-run: no user bus'))

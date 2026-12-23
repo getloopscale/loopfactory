@@ -283,7 +283,8 @@ export async function selfDeployPass(
         commitAfter: env.served,
         endedAt: now(),
       })
-      .where(eq(selfDeployAttempt.id, id))
+      // Another pass may already have settled the unit while the launcher awaited its reply.
+      .where(and(eq(selfDeployAttempt.id, id), eq(selfDeployAttempt.outcome, 'deploying')))
   }
   return decision
 }
