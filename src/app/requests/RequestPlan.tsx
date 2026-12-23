@@ -80,6 +80,9 @@ export function RequestPlan({
                 <summary className="cursor-pointer">{step.title}</summary>
                 <p className="whitespace-pre-wrap break-words">{step.body}</p>
               </details>
+              {step.issueNumber === null && !step.selected && (
+                <p className="text-xs">{t.requests.excludedDraft}</p>
+              )}
               {step.url && (
                 <a className="underline" href={step.url}>
                   #{step.issueNumber}

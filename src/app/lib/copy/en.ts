@@ -16,6 +16,7 @@ export const en = {
     planningSubmitted: 'Request received. Review the proposed steps in Needs your answer.',
     confirmSteps: 'Confirm steps and start',
     resetSteps: 'Reset edits',
+    excludedDraft: 'Unconfirmed draft. Excluded from progress.',
     ownerConfirmation: (filed: number, total: number) =>
       `Waiting for the owner to confirm. ${filed} of ${total} steps filed.`,
     progress: (live: number, total: number) => `${live} of ${total} live`,

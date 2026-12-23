@@ -782,6 +782,43 @@ describe('a plan inside Requests', () => {
     )
   })
   const filed = proposal.steps.map((s) => ({ ...s, issueNumber: 100 + s.id, started: true }))
+  it.each(['viewer', 'accepted', 'finishing'])(
+    'marks only the excluded draft in the read-only step list (%s)',
+    async (state) => {
+      const accepted = state === 'accepted'
+      serve({
+        role: state === 'viewer' ? 'viewer' : 'requester',
+        cards: [
+          {
+            ...parent,
+            column: accepted ? 'live' : 'needs_answer',
+            review: accepted
+              ? { kind: 'accepted', actor: 'Alice', at: new Date().toISOString() }
+              : undefined,
+            plan: {
+              ...proposal,
+              status: accepted ? 'created' : 'ready',
+              live: accepted ? 1 : 0,
+              steps: [
+                filed[0],
+                { ...proposal.steps[1], selected: false },
+                ...(state === 'viewer' ? [proposal.steps[2]] : []),
+              ],
+            },
+          },
+        ],
+      })
+      render(<Page />)
+      const excluded = await screen.findByText('Report 2')
+      expect(excluded.closest('li')?.textContent).toContain(en.requests.excludedDraft)
+      expect(screen.getAllByText(en.requests.excludedDraft)).toHaveLength(1)
+      expect(screen.getByText('Report 1')).toBeDefined()
+      if (state === 'viewer') expect(screen.getByText('Report 3')).toBeDefined()
+      expect(
+        screen.getByText(en.requests.progress(accepted ? 1 : 0, state === 'viewer' ? 2 : 1)),
+      ).toBeDefined()
+    },
+  )
   it('shows progress and keeps acceptance off a partially shipped request', async () => {
     serve({
       cards: [
