@@ -288,6 +288,7 @@ async function clarificationsOf(deps: RunTaskDeps, taskId: number) {
       question: questionTable.body,
       answer: questionTable.answer,
       by: questionTable.answeredBy,
+      replies: questionTable.answerReplies,
     })
     .from(questionTable)
     .where(and(eq(questionTable.taskId, taskId), isNotNull(questionTable.answer)))
@@ -297,6 +298,7 @@ async function clarificationsOf(deps: RunTaskDeps, taskId: number) {
     question: r.question,
     answer: r.answer ?? '',
     by: r.by ?? 'a person',
+    replies: r.replies,
   }))
 }
 

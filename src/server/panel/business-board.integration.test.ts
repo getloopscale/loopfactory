@@ -638,6 +638,23 @@ const jobs = async () =>
   )
 
 describe('answering from the board', () => {
+  it.each([
+    [OWNER, true],
+    [PM, false],
+  ] as const)(
+    'records owner authority from the signed-in subject %j',
+    async (subject, verifiedOwner) => {
+      const { deps } = github()
+      const id = await aTask(7, ['intake', 'waiting'])
+      const q = await aQuestion(id)
+      await answerRequest(deps, subject, id, q.id, 'Keep it open.')
+      const [stored] = await getDb().select().from(question).where(eq(question.id, q.id))
+      expect(stored.answerReplies).toMatchObject([
+        { source: 'board', text: 'Keep it open.', verifiedOwner },
+      ])
+    },
+  )
+
   it('stores a readiness answer the way poll-answers does: the task is queued for its first run', async () => {
     const { world, deps } = github()
     await createRequest(deps, ALICE, request())

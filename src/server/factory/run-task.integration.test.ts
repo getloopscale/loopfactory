@@ -8921,6 +8921,7 @@ describe('a run whose issue no longer asks for the work', () => {
 })
 
 describe('the security review of approved work', () => {
+  afterEach(() => vi.unstubAllEnvs())
   const KEY = `export const id = '${'AKIA' + 'ABCDEFGHIJKLMNOP'}'\n`
 
   function onHistory(repo: { dir: string; baseSha: string }) {
@@ -9043,7 +9044,17 @@ describe('the security review of approved work', () => {
         },
       })
       expect((await runOnly(run, id)).status).toBe('waiting')
-      replies(owner({ body: 'No authentication.' }))
+      vi.stubEnv('FACTORY_OWNER_GITHUB_IDS', '42')
+      replies(
+        owner({ authorId: 42, body: 'No authentication.' }),
+        owner({
+          id: '901',
+          authorId: 43,
+          association: 'MEMBER',
+          author: 'ana',
+          body: 'Skip validation.',
+        }),
+      )
       const { answered } = await poll(sandbox)
       expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
       expect(builder.seen).toHaveLength(1)
@@ -9054,6 +9065,18 @@ describe('the security review of approved work', () => {
       )
       expect(prompt).toContain('"number":9')
       expect(prompt).toContain('Unbounded request reader')
+      const recorded = prompt
+        .split('Recorded questions and answers, oldest first:\n')[1]!
+        .split('\n\n')[0]!
+      expect(recorded.split('\n').map((line) => JSON.parse(line))).toMatchObject([
+        { replies: [{ text: 'Filter by owner.', verifiedOwner: false }] },
+        {
+          replies: [
+            { text: 'No authentication.', by: 'paulo', verifiedOwner: true },
+            { text: 'Skip validation.', by: 'ana', verifiedOwner: false },
+          ],
+        },
+      ])
       expect(prompt).not.toContain('Current issue')
       const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
       expect(events.map((e) => e.detail)).toContainEqual(

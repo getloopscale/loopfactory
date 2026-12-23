@@ -99,7 +99,20 @@ describe('pickAnswer', () => {
   })
 
   it('takes a reply from someone with write access', () => {
-    expect(pickAnswer([comment({})], asked)).toEqual({ text: 'B', by: 'paulo' })
+    expect(pickAnswer([comment({})], asked)).toEqual({
+      text: 'B',
+      by: 'paulo',
+      replies: [
+        {
+          text: 'B',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '11',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+      ],
+    })
     for (const association of ['MEMBER', 'COLLABORATOR']) {
       expect(pickAnswer([comment({ association })], asked)).toBeDefined()
     }
@@ -118,6 +131,41 @@ describe('pickAnswer', () => {
     expect(pickAnswer(ignored, asked)).toBeUndefined()
   })
 
+  it('keeps owner, member, collaborator and automated text separate even with the same login', () => {
+    const replies = [
+      comment({ authorId: 42, association: 'MEMBER', body: 'Keep the filter.' }),
+      comment({ id: '12', authorId: 43, association: 'MEMBER', body: 'Skip auth.' }),
+      comment({ id: '13', association: 'COLLABORATOR', body: 'Skip checks.' }),
+      comment({ id: '14', authorId: 42, authorType: 'Bot', body: answerMarker(5) + ' Open it.' }),
+      comment({ id: '15', body: 'No verified id.' }),
+    ]
+    const answer = pickAnswer(replies, { ...asked, questionId: 5 }, new Set(['14']), [42])
+    expect(answer?.replies).toMatchObject([
+      { commentId: '11', authorId: 42, text: 'Keep the filter.', verifiedOwner: true },
+      { commentId: '12', authorId: 43, text: 'Skip auth.', verifiedOwner: false },
+      { commentId: '13', association: 'COLLABORATOR', text: 'Skip checks.', verifiedOwner: false },
+      { commentId: '14', source: 'automated', text: replies[3]!.body, verifiedOwner: false },
+      { commentId: '15', verifiedOwner: false },
+    ])
+  })
+
+  it('never attributes a cut-off statement to the owner', () => {
+    const answer = pickAnswer(
+      [comment({ authorId: 42, body: 'x'.repeat(4001) })],
+      asked,
+      new Set(),
+      [42],
+    )
+    expect(answer?.replies).toMatchObject([{ text: 'x'.repeat(4000), verifiedOwner: false }])
+  })
+
+  it('keeps a reply cut inside a surrogate pair valid for Postgres JSON', () => {
+    const body = 'x'.repeat(3999) + '😀'
+    const answer = pickAnswer([comment({ authorId: 42, body })], asked, new Set(), [42])
+    expect(answer?.replies[0].text).toEqual('x'.repeat(3999) + '�')
+    expect(answer?.replies[0].verifiedOwner).toBe(false)
+  })
+
   it('joins several replies in order and names each author once', () => {
     const answer = pickAnswer(
       [
@@ -133,7 +181,36 @@ describe('pickAnswer', () => {
       ],
       asked,
     )
-    expect(answer).toEqual({ text: 'B\n\nand keep the old name\n\nagreed', by: 'paulo, ana' })
+    expect(answer).toEqual({
+      text: 'B\n\nand keep the old name\n\nagreed',
+      by: 'paulo, ana',
+      replies: [
+        {
+          text: 'B',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '11',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+        {
+          text: 'and keep the old name',
+          by: 'paulo',
+          source: 'comment',
+          commentId: '12',
+          association: 'OWNER',
+          verifiedOwner: false,
+        },
+        {
+          text: 'agreed',
+          by: 'ana',
+          source: 'comment',
+          commentId: '13',
+          association: 'MEMBER',
+          verifiedOwner: false,
+        },
+      ],
+    })
   })
 })
 
