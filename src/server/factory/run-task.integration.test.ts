@@ -368,6 +368,13 @@ function resumableBuilder(): CodingHarness & { resumed: string[] } {
 
 const approving = () => reviewerSaying(verdictJson('approve'))
 
+const ownerRequest = async () => ({
+  number: 7,
+  title: 'Add truncate',
+  body: 'Wait for owner approval before merging.',
+  labels: [],
+})
+
 function deps(sandbox: FakeSandbox, overrides: Partial<RunTaskDeps> = {}): RunTaskDeps {
   return {
     db: getDb(),
@@ -5629,13 +5636,19 @@ describe('run-task delivery for a newly opened factory issue', () => {
 
   it.each([
     { instruction: 'Do not merge until the owner approves the wording.', ci: false },
+    { instruction: 'Do not merge this until the owner approves.', ci: false },
+    {
+      instruction:
+        'Do not merge until the owner approves the wording, then notify me after merging.',
+      ci: true,
+    },
     {
       instruction:
         'After all checks pass, wait for the repository owner to approve the wording before merging the pull request. Do not merge until the owner explicitly approves the wording.',
       ci: true,
     },
   ])(
-    'holds the checked README until the owner approves once (#1384, required CI $ci)',
+    'holds the checked README until the owner approves once (#1384, required CI $ci): $instruction',
     async ({ instruction, ci }) => {
       if (ci) repo().required.set('workspace', ['CI'])
       const db = getDb()
@@ -5689,6 +5702,85 @@ describe('run-task delivery for a newly opened factory issue', () => {
       expect(seen.autoMerges).toEqual(ci ? pinned : [])
       expect(seen.readied).toHaveLength(1)
       expect(githubApi.answered('postPullRequestReview')).toHaveLength(1)
+      expect(await inbox(db)).toEqual([])
+    },
+  )
+
+  it.each([
+    'Do not ask for owner approval before merging.',
+    'Document how to request owner approval before merging.',
+  ])('integrates when the text is not an approval instruction: %s', async (body) => {
+    const sandbox = new FakeSandbox(changed())
+    const id = await deliverIssue({ title: 'Update the README', body }, sandbox, okHarness)
+    expect(await queuedMerges(id)).toEqual(['abc123def'])
+    await mergeTask(deps(sandbox), id, 'abc123def')
+    expect(seen.merges).toEqual([{ number: 12, sha: 'abc123def' }])
+  })
+
+  it.each([false, true])(
+    'keeps owner approval across unchanged send-backs only for the verified commit (moved %s)',
+    async (moved) => {
+      const db = getDb()
+      const issue = { title: 'Update the README', body: 'Wait for owner approval before merging.' }
+      const id = await deliverIssue(issue, new FakeSandbox(changed()), okHarness)
+      const original = 'abc123def'
+      const sha = moved ? 'b'.repeat(40) : original
+      // A historical positive review of another head must not transfer this handoff to it.
+      if (moved)
+        await db.insert(review).values({
+          taskId: id,
+          sha,
+          round: 1,
+          reviewer: 'earlier',
+          verdict: 'approve',
+          summary: 'ok',
+          findings: [],
+        })
+      repo().heads.set('factory/7', sha)
+      const sandbox = new FakeSandbox(
+        changed((command) =>
+          command.includes('ls-remote') || command.endsWith('rev-parse HEAD')
+            ? { stdout: sha }
+            : undefined,
+        ),
+      )
+      const given = deps(sandbox, {
+        fetchIssue: async () => ({ ...issue, number: 7, labels: ['factory'] }),
+        harness: {
+          ...okHarness,
+          run: async () => {
+            dirty = false
+            return { ok: true, summary: 'That sentence is already present.' }
+          },
+        },
+      })
+      for (let pass = 0; pass < 2; pass++) {
+        const feedback = 'Include a welcome sentence.'
+        const { decisionId } = await requestChanges(
+          { db, inTransaction: inTransactionForRun },
+          id,
+          feedback,
+        )
+        const [job] = await jobBackend().dequeue({})
+        expect(job.input).toMatchObject({ taskId: id, decisionId })
+        expect(await runOnly(given, id, undefined, { feedback })).toMatchObject({
+          status: 'handoff',
+          sha,
+        })
+        await jobBackend().ack(job.jobId, job)
+        expect(await queuedMerges(id)).toEqual([])
+        expect(seen.merges).toEqual([])
+        expect(seen.autoMergeAsks).toBe(0)
+        expect(await inbox(db)).toMatchObject([
+          { kind: 'handoff', task: { id, approved: false, headSha: sha } },
+        ])
+      }
+      expect((await stagesOf(id)).filter((stage) => stage === 'verify')).toHaveLength(moved ? 2 : 1)
+      if (moved) await expect(approve({ db }, id, original)).rejects.toThrow(/changed/)
+      await approve({ db }, id, sha)
+      expect(await queuedMerges(id)).toEqual([sha])
+      await mergeTask(given, id, sha)
+      expect(seen.merges).toEqual([{ number: 12, sha }])
       expect(await inbox(db)).toEqual([])
     },
   )
@@ -6480,31 +6572,44 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
-  it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
-    const id = await seedTask()
-    const sandbox = new FakeSandbox(
-      changed((c) =>
-        c.includes('diff --name-status')
-          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
-          : undefined,
-      ),
-    )
+  it.each([false, true])(
+    'hands approved work that changes agent configuration of the factory to a person, merging nothing (#139) (owner approval requested %s)',
+    async (requested) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.includes('diff --name-status')
+            ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+            : undefined,
+        ),
+      )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+      const result = await runTask(
+        deps(sandbox, {
+          ownRepository: 'paulo/app',
+          ...(requested ? { fetchIssue: ownerRequest } : {}),
+        }),
+        id,
+      )
 
-    expect(result).toMatchObject({ status: 'handoff' })
-    expect(seen.merges).toEqual([])
-    expect(seen.autoMerges).toEqual([])
-    expect(seen.drafts).toEqual([true])
-    expect(seen.comments.at(-1)).toContain('src/server/factory/review.ts')
-    expect(seen.comments.at(-1)).toContain('pnpm evals:check')
-    const [row] = await getDb().select().from(task).where(eq(task.id, id))
-    expect(row).toMatchObject({ stage: 'handoff', mergedSha: null })
-    const handoff = (
-      await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
-    )[0]
-    expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
-  })
+      expect(result).toMatchObject({ status: 'handoff' })
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+      expect(seen.drafts).toEqual([true])
+      expect(seen.comments.at(-1)).toContain('src/server/factory/review.ts')
+      expect(seen.comments.at(-1)).toContain('pnpm evals:check')
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row).toMatchObject({ stage: 'handoff', mergedSha: null })
+      const handoff = (
+        await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+      )[0]
+      expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
+      if (requested) {
+        await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
+        expect(await queuedMerges(id)).toEqual([])
+      }
+    },
+  )
 
   it('leaves the pull request an earlier pass made ready, with auto-merge on, a draft with auto-merge off (#1073)', async () => {
     const id = await seedTask()
@@ -9576,24 +9681,37 @@ describe('the security review of approved work', () => {
     expect(runs.map((r) => r.role)).toContain('security')
   })
 
-  it('hands the work to a person, merging nothing, when the security agent blocks and the builder cannot be sent back', async () => {
-    const id = await seedTask()
-    const security = securitySaying(
-      verdictJson('changes', [
-        { severity: 'blocker', file: 'src/a.js', issue: 'builds SQL from input' },
-      ]),
-    )
+  it.each([false, true])(
+    'hands the work to a person, merging nothing, when the security agent blocks and the builder cannot be sent back (owner approval requested %s)',
+    async (requested) => {
+      const id = await seedTask()
+      const security = securitySaying(
+        verdictJson('changes', [
+          { severity: 'blocker', file: 'src/a.js', issue: 'builds SQL from input' },
+        ]),
+      )
 
-    const result = await runTask(deps(touchingSurface(), { security: () => security }), id)
+      const result = await runTask(
+        deps(touchingSurface(), {
+          security: () => security,
+          ...(requested ? { fetchIssue: ownerRequest } : {}),
+        }),
+        id,
+      )
 
-    expect(result.status).toBe('handoff')
-    expect(await queuedMerges(id)).toEqual([])
-    const [handoff] = await getDb()
-      .select()
-      .from(stageEvent)
-      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
-    expect(handoff.detail).toMatchObject({ cause: 'security' })
-  })
+      expect(result.status).toBe('handoff')
+      expect(await queuedMerges(id)).toEqual([])
+      const [handoff] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'handoff')))
+      expect(handoff.detail).toMatchObject({ cause: 'security' })
+      if (requested) {
+        await approve({ db: getDb() }, id, (handoff.detail as { sha: string }).sha)
+        expect(await queuedMerges(id)).toEqual([])
+      }
+    },
+  )
 
   it('never approves when no security agent can start', async () => {
     const id = await seedTask()

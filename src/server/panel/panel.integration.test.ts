@@ -896,6 +896,16 @@ describe('actions', () => {
     expect((await taskDetail(db, id))?.task.approved).toBe(false)
   })
 
+  it.each(['handoff', 'done'])(
+    'a request_changes decision alone never approves a %s task',
+    async (stage) => {
+      const db = getDb()
+      const id = await seed(stage, { headSha: 'abc' })
+      await db.insert(decision).values({ taskId: id, kind: 'request_changes', sha: 'abc' })
+      expect((await taskDetail(db, id))?.task.approved).toBe(false)
+    },
+  )
+
   it('refuses a stale or unpinned approval without treating a send-back as approval', async () => {
     const db = getDb()
     const id = await seed('handoff', { headSha: 'new' }, [

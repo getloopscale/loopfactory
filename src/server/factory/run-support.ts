@@ -23,24 +23,35 @@ import { outcome, type Facts, type TransitionEvent } from './transitions'
 /** A request to wait for the owner is a condition on integration, independent of the review verdict. */
 export function requestsOwnerApproval(issue: { title: string; body: string }): boolean {
   const ownerApproval =
-    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|to|has) )?(?:explicitly )?approve(?:s|d)?|approval from (?:the )?(?:repository )?owner)\b/i
-  const beforeMerge =
-    /\b(?:before (?:you )?merg(?:e|ing)|before (?:the )?(?:pull request|pr) is merged|(?:do not|don['’]t|never) merge (?:(?:the |this )?(?:pull request|pr|it) )?(?:until|without)|(?:only merge|merge only) (?:after|when|once|with))\b/i
+    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|to) )?(?:explicitly )?approves?|owner has approved|approval from (?:the )?(?:repository )?owner)\b/i
+  const mergeCondition =
+    /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge only) (?:after|when|once|with))\b/i
   const ask =
     /\b(?:wait for|request|require|ask for|obtain|get|hand(?:ed)? (?:it )?over for) (?:the )?(?:explicit )?(?:repository )?(?:owner|approval from)\b/i
   const required = /\b(?:owner approval (?:is )?required|owner must (?:explicitly )?approve)\b/i
+  const beforeMerge =
+    /\bbefore (?:you )?merg(?:e|ing)\b|\bbefore (?:the )?(?:pull request|pr) is merged\b/i
+  const description =
+    /(?:^|,|\bto)\s*(?:please )?(?:document|explain|describe)\b|\b(?:how to|instructions for|example of|documentation (?:on|about|for))\b/i
   const waived =
-    /\b(?:no (?:repository )?owner approval|approval (?:is )?not (?:required|needed)|(?:do not|don['’]t) (?:wait for|request|require)|after merg(?:ing|e))\b/i
+    /\b(?:no need to|no (?:repository )?owner approval|approval (?:is )?not (?:required|needed)|(?:never|do not|don['’]t) (?:wait|request|require|ask|obtain|get|hand))\b/i
+
+  // Judge each instruction separately. A later notification after merging does not waive an earlier hold.
   return [issue.title, issue.body].some((text) =>
     text
       .replace(/\s+/g, ' ')
-      .split(/[.!?]/)
-      .some(
-        (sentence) =>
-          ownerApproval.test(sentence) &&
-          !waived.test(sentence) &&
-          (beforeMerge.test(sentence) || ask.test(sentence) || required.test(sentence)),
-      ),
+      .split(
+        /[.!?;]|\b(?:then|but)\b|\band (?=(?:do|don['’]t|never|notify|wait|ask|require|request|explain|document)\b)/i,
+      )
+      .some((clause) => {
+        const owner = ownerApproval.exec(clause)
+        if (!owner || description.test(clause.slice(0, owner.index)) || waived.test(clause))
+          return false
+        if (mergeCondition.test(clause) || beforeMerge.test(clause)) return true
+        return (
+          !/\bafter merg(?:ing|e)\b/i.test(clause) && (ask.test(clause) || required.test(clause))
+        )
+      }),
   )
 }
 

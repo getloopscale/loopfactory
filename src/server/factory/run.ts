@@ -1726,12 +1726,23 @@ export class Run {
    * A person asked for a change and the agent found nothing to change (the test was already there,
    * say). That is an answer, not a failure: the pull request stays as it was, and the person reads why.
    */
-  private async answeredWithNoChange(first: HarnessResult): Promise<RunResult | undefined> {
+  private async answeredWithNoChange(
+    first: HarnessResult,
+  ): Promise<RunResult | { sha: string } | undefined> {
     const { deps, taskId, row, api, branch, continuation } = this.c
     // A plain continuation was asked nothing, so leaving the pull request as it is answers nothing.
     if (!continuation || continuation.plain || !row.pullRequestUrl || !row.headSha) return undefined
     if (!(await this.hasNothingToCommit())) return undefined
     if (continuation.fromChecks) return this.checksUnanswered(first)
+    const unintegrated = !(row.mergedSha || row.resolvedSha || row.awaitingCiSha)
+    const held = unintegrated ? await this.previousHandoff() : undefined
+    if (held?.cause === 'owner_approval') {
+      // An earlier review of another head cannot authorize this handoff. Verify the live branch again.
+      if (!this.remoteHead) throw new StageFailure('the branch awaiting owner approval is gone')
+      if (held.merge?.sha !== row.headSha || this.remoteHead !== row.headSha) {
+        return { sha: this.remoteHead }
+      }
+    }
     await api.commentOnIssue(
       row.repository,
       this.c.token,
@@ -1739,8 +1750,7 @@ export class Run {
       `You asked for changes. The agent left the pull request as it is:\n\n${first.summary.slice(0, 3_000)}`,
     )
     // `done` means integrated, or waiting for CI to integrate: any other work waits for a person.
-    if (!(row.mergedSha || row.resolvedSha || row.awaitingCiSha)) {
-      const held = await this.previousHandoff()
+    if (held) {
       const reason = `the rework changed nothing, so the work still waits for a person${held.reason ? `: ${held.reason}` : ''}`
       await this.holdForPerson(row.pullRequestUrl)
       await enterRunStage(deps.db, taskId, 'handoff', {
@@ -1748,6 +1758,7 @@ export class Run {
         sha: row.headSha,
         reason,
         heldReason: held.reason ?? null,
+        ...(held.merge ? { merge: held.merge } : {}),
         ...(held.cause ? { cause: held.cause } : {}),
         pullRequestUrl: row.pullRequestUrl,
         unchanged: true,
@@ -1802,7 +1813,11 @@ export class Run {
    * reason of an unchanged send-back, so repeated ones do not stack their prefix). Empty when the last
    * ending was not a handoff; an older handoff has no cause and none is invented.
    */
-  private async previousHandoff(): Promise<{ cause?: HandoffCause; reason?: string }> {
+  private async previousHandoff(): Promise<{
+    cause?: HandoffCause
+    reason?: string
+    merge?: MergeDetail
+  }> {
     const { deps, taskId } = this.c
     const [ended] = await deps.db
       .select()
@@ -1815,6 +1830,8 @@ export class Run {
     const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
     return {
       cause: text(detail.cause) as HandoffCause | undefined,
+      merge:
+        detail.cause === 'owner_approval' ? (detail.merge as MergeDetail | undefined) : undefined,
       // `heldReason` is there, null when nothing held it, on every handoff of an unchanged send-back.
       reason: 'heldReason' in detail ? text(detail.heldReason) : text(detail.reason),
     }
@@ -2053,7 +2070,7 @@ export class Run {
     const closed = await this.closedPullRequestContinued()
     if (closed) return closed
     const unchanged = await this.answeredWithNoChange(first)
-    if (unchanged) return { result: unchanged }
+    if (unchanged) return 'status' in unchanged ? { result: unchanged } : unchanged
     const resolved = await this.resolvedAlready(first)
     if (resolved) return { result: resolved }
     if (this.pushedFix) return { sha: this.pushedFix }
