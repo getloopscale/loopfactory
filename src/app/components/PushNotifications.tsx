@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { PushDevices, PushKey } from '../../shared/push'
 import { get, post } from '../lib/api'
-import { pushStatus, refreshPushIdentity } from '../lib/push-identity'
+import { pushStatus, removedPushBinding, savedPushBinding } from '../lib/push-identity'
 import { useCopy } from '../lib/copy'
 
 type State = 'unknown' | 'loading' | 'unsupported' | 'not_configured' | 'denied' | 'off' | 'on'
@@ -42,42 +42,37 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(
-    async (savedId?: number) => {
-      try {
-        if (role && !supported()) return setState('unsupported')
-        const k = await get<PushKey>(base + '/key')
-        setKey(k)
-        const list = role ? { devices: [] } : await get<PushDevices>('/api/panel/push')
-        setDevices(list.devices)
-        if (!k.configured) return setState('not_configured')
-        if (!supported()) return setState('unsupported')
-        if (Notification.permission === 'denied') return setState('denied')
-        const status = await pushStatus((await registration()).pushManager)
-        // A slow subscribe response can arrive after a different account took this device.
-        // Only reconcile notifications for the binding the current session still verifies.
-        if (status.subscribed && savedId === status.id) void refreshPushIdentity([status])
-        setBinding(status.subscribed ? status.id : undefined)
-        setAllRequests(status.subscribed ? status.allRequests : false)
-        setState(status.subscribed ? 'on' : 'off')
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : String(error))
-        setState(supported() ? 'unknown' : 'unsupported')
-      }
-    },
-    [base, role],
-  )
+  const load = useCallback(async () => {
+    try {
+      if (role && !supported()) return setState('unsupported')
+      const k = await get<PushKey>(base + '/key')
+      setKey(k)
+      const list = role ? { devices: [] } : await get<PushDevices>('/api/panel/push')
+      setDevices(list.devices)
+      if (!k.configured) return setState('not_configured')
+      if (!supported()) return setState('unsupported')
+      if (Notification.permission === 'denied') return setState('denied')
+      const status = await pushStatus((await registration()).pushManager)
+      if (status.subscribed) void savedPushBinding(status.id, status.allRequests)
+      setBinding(status.subscribed ? status.id : undefined)
+      setAllRequests(status.subscribed ? status.allRequests : false)
+      setState(status.subscribed ? 'on' : 'off')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error))
+      setState(supported() ? 'unknown' : 'unsupported')
+    }
+  }, [base, role])
 
   useEffect(() => {
     void load()
   }, [load])
 
-  async function run(work?: () => Promise<void | number>) {
+  async function run(work?: () => Promise<void>) {
     setBusy(true)
     setMessage(undefined)
     try {
-      const savedId = await work?.()
-      await load(typeof savedId === 'number' ? savedId : undefined)
+      await work?.()
+      await load()
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
     } finally {
@@ -99,14 +94,14 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
         base + '/subscribe',
         role ? { ...sub.toJSON(), allRequests } : sub.toJSON(),
       )
-      return id
+      void savedPushBinding(id, allRequests)
     })
 
-  const turnOff = () =>
+  // A delayed response must only revoke the removed binding, never the browser subscription.
+  const remove = (id: number) =>
     run(async () => {
-      // Remove exactly the binding we verified. The browser subscription can already
-      // belong to a new session by the time this request or its response arrives.
-      if (binding !== undefined) await post(base + '/unsubscribe', { id: binding })
+      await post(base + '/unsubscribe', { id })
+      void removedPushBinding(id)
     })
 
   const changeScope = (allRequests: boolean) =>
@@ -117,18 +112,13 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
         ...sub.toJSON(),
         allRequests,
       })
-      return id
+      void savedPushBinding(id, allRequests)
     })
 
   const test = () =>
     run(async () => {
       const result = await post<{ sent: number }>('/api/panel/push/test')
       setMessage(c.testResult(result.sent))
-    })
-
-  const remove = (id: number) =>
-    run(async () => {
-      await post('/api/panel/push/unsubscribe', { id })
     })
 
   if (state === 'loading') return null
@@ -169,7 +159,12 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
                 {c.sendTest}
               </Button>
             ) : null}
-            <Button size="sm" variant="secondary" disabled={busy} onClick={turnOff}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => binding !== undefined && remove(binding)}
+            >
               {c.turnOff}
             </Button>
           </span>

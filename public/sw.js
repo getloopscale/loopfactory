@@ -12,7 +12,21 @@ self.addEventListener('activate', (event) => {
 // Every push and click still needs a fresh status check, even after a worker restart.
 const pending = new Set()
 self.addEventListener('message', (event) => {
-  if (event.data?.type !== 'push-session-changed') return
+  const { type, id, allRequests } = event.data ?? {}
+  if (type === 'push-binding-saved' || type === 'push-binding-removed') {
+    if (!Number.isSafeInteger(id) || id <= 0) return
+    for (const check of pending) {
+      const binding = check.data?.binding
+      if (
+        type === 'push-binding-removed'
+          ? binding === id
+          : binding < id || (binding === id && check.data.requiresPm && allRequests !== true)
+      )
+        check.revoked = true
+    }
+    return
+  }
+  if (type !== 'push-session-changed') return
   const bindings = Array.isArray(event.data.bindings) ? event.data.bindings : []
   for (const check of pending) {
     if (

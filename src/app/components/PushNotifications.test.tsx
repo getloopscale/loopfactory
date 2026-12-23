@@ -134,6 +134,79 @@ describe('PushNotifications in a browser that receives them', () => {
     },
   )
 
+  it.each([
+    ['pm', 'scope', 'key'],
+    ['pm', 'scope', 'status'],
+    ['owner', 'enable', 'status'],
+    ['requester', 'enable', 'key'],
+    ['owner', 'disable', 'key'],
+    ['requester', 'disable', 'status'],
+    ['owner', 'remove', 'key'],
+  ] as const)(
+    'revokes old %s notifications on %s even if %s fails',
+    async (account, action, failure) => {
+      browser('granted')
+      current = subscription
+      const previous = { data: { binding: 7, requiresPm: account === 'pm' }, close: vi.fn() }
+      const replacement = { data: { binding: 8 }, close: vi.fn() }
+      const postMessage = vi.fn()
+      Object.assign(await navigator.serviceWorker.ready, {
+        active: { postMessage },
+        getNotifications: async () => [previous, replacement],
+      })
+      const removing = action === 'disable' || action === 'remove'
+      let saves = 0
+      let down = true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/subscribe') || path.endsWith('/unsubscribe')) {
+            saves++
+            return answer(removing ? { ok: true } : { configured: true, id: 8 })
+          }
+          if (saves && down && path.endsWith('/' + failure))
+            return new Response('', { status: 503 })
+          if (path.endsWith('/status')) {
+            if (saves ? removing : action === 'enable') return answer({ subscribed: false })
+            return answer({
+              subscribed: true,
+              id: saves ? 8 : 7,
+              allRequests: !saves && account === 'pm',
+            })
+          }
+          return answer({ configured: true, publicKey: 'AQID', devices: [device] })
+        }),
+      )
+      render(<PushNotifications role={account === 'owner' ? undefined : account} />)
+      const labels = {
+        enable: en.setup.push.turnOn,
+        disable: en.setup.push.turnOff,
+        remove: en.setup.push.remove,
+      }
+      fireEvent.click(
+        action === 'scope'
+          ? await screen.findByLabelText(en.setup.push.allRequests)
+          : await screen.findByText(labels[action]),
+      )
+      const retry = await screen.findByText(en.setup.push.retryStatus)
+      expect(previous.close).toHaveBeenCalled()
+      expect(postMessage).toHaveBeenCalledWith(
+        removing
+          ? { type: 'push-binding-removed', id: 7 }
+          : { type: 'push-binding-saved', id: 8, allRequests: false },
+      )
+      expect(replacement.close).not.toHaveBeenCalled()
+      previous.close.mockClear()
+      down = false
+      fireEvent.click(retry)
+      await screen.findByText(removing ? en.setup.push.turnOn : en.setup.push.turnOff)
+      if (!removing) expect(previous.close).toHaveBeenCalled()
+      expect(replacement.close).not.toHaveBeenCalled()
+      expect(saves).toBe(1)
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    },
+  )
+
   it('keeps a new PM notification when changing the scope', async () => {
     browser('granted')
     current = subscription

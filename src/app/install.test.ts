@@ -133,6 +133,8 @@ function worker(visible: { data: { binding: number }; close: () => void }[] = []
     push,
     unsubscribe,
     showNotification,
+    update: (type: string, id: number, allRequests: unknown = false) =>
+      listeners.get('message')!({ data: { type, id, allRequests } }),
     change: (bindings: { id: number; allRequests: boolean }[] = []) =>
       listeners.get('message')!({ data: { type: 'push-session-changed', bindings } }),
   }
@@ -164,6 +166,30 @@ it('shows private content only after a fresh matching check, even when cache sto
   }
   expect((await push())?.[0]).toBe('Private')
   expect(unsubscribe).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['push-binding-saved', 5, 'LoopFactory'],
+  ['push-binding-saved', 4, 'LoopFactory'],
+  ['push-binding-saved', 3, 'Private'],
+  ['push-binding-removed', 4, 'LoopFactory'],
+  ['push-binding-removed', 3, 'Private'],
+] as const)('applies %s for binding %i to pending PM checks', async (type, id, title) => {
+  const { fetch, push, update } = worker()
+  fetch.mockImplementation(async () => {
+    update(type, id)
+    return Response.json({ subscribed: true, id: 4, allRequests: true })
+  })
+  expect((await push(true))?.[0]).toBe(title)
+})
+
+it('does not let a malformed saved scope preserve an in-flight PM notification', async () => {
+  const { fetch, push, update } = worker()
+  fetch.mockImplementation(async () => {
+    update('push-binding-saved', 4, 'false')
+    return Response.json({ subscribed: true, id: 4, allRequests: true })
+  })
+  expect((await push(true))?.[0]).toBe('LoopFactory')
 })
 
 it('invalidates a successful check that was in flight at sign-out', async () => {

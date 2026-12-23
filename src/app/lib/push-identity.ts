@@ -40,19 +40,41 @@ export async function refreshPushIdentity(bindings: PushBinding[] = []) {
         (b) => Number.isSafeInteger(b?.id) && b.id > 0 && typeof b.allRequests === 'boolean',
       )
     : []
+  return invalidate(
+    { type: 'push-session-changed', bindings: allowed },
+    (data) => !allowed.some((b) => b.id === data?.binding && (!data.requiresPm || b.allRequests)),
+  )
+}
+
+// saveSubscription serializes replacements for an endpoint and allocates a fresh serial id.
+// A late response can retire older bindings, never a newer account's binding.
+export function savedPushBinding(id: number, allRequests: boolean) {
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  return invalidate(
+    { type: 'push-binding-saved', id, allRequests },
+    (data) =>
+      data?.binding < id || (data?.binding === id && data.requiresPm && allRequests !== true),
+  )
+}
+
+export function removedPushBinding(id: number) {
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  return invalidate({ type: 'push-binding-removed', id }, (data) => data?.binding === id)
+}
+
+async function invalidate(message: object, revoked: (data: Notification['data']) => boolean) {
+  if (!('serviceWorker' in navigator)) return
   try {
     const registration = await navigator.serviceWorker.ready
     try {
-      registration.active?.postMessage({ type: 'push-session-changed', bindings: allowed })
+      registration.active?.postMessage(message)
     } catch {
       // An outgoing worker may already be redundant. Still close its notifications.
     }
     // Session and subscribe responses already identify the allowed bindings. Do not wait
     // for a second status request before closing another account's notifications.
     for (const notification of await registration.getNotifications()) {
-      const data = notification.data
-      if (allowed.some((b) => b.id === data?.binding && (!data.requiresPm || b.allRequests)))
-        continue
+      if (!revoked(notification.data)) continue
       try {
         notification.close()
       } catch {

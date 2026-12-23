@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { pushStatus, refreshPushIdentity } from './push-identity'
+import { pushStatus, refreshPushIdentity, savedPushBinding } from './push-identity'
 
 const sub = {
   toJSON: () => ({ endpoint: 'device' }),
@@ -135,4 +135,11 @@ it('treats malformed session bindings as unverified during cleanup', async () =>
   expect(current.close).toHaveBeenCalled()
   expect(other.close).toHaveBeenCalled()
   expect(pm.close).toHaveBeenCalled()
+})
+
+it('a malformed saved scope cannot preserve PM content or dismiss own requests', async () => {
+  const { current, pm } = browser()
+  await savedPushBinding(2, 'false' as never)
+  expect(pm.close).toHaveBeenCalled()
+  expect(current.close).not.toHaveBeenCalled()
 })
