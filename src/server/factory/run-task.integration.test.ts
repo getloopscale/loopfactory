@@ -5543,6 +5543,28 @@ describe('runTask waiting for an answer', () => {
     expect(row.stage).toBe('waiting')
   })
 
+  it('resumes once for a writer whose membership is private', async () => {
+    queued.length = 0
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    await runTask(deps(sandbox, { harness: askingBuilder() }), id)
+    replies(
+      owner({ association: 'CONTRIBUTOR' }),
+      owner({ id: '901', association: 'NONE', body: 'Include both.' }),
+    )
+    expect(await poll(sandbox)).toEqual({ answered: [], expired: [], waiting: 1 })
+    expect(githubApi.callsTo('collaboratorPermission')).toEqual([['paulo']])
+
+    repo().permissions.set('paulo', 'write')
+    const { answered } = await poll(sandbox)
+    expect(answered).toHaveLength(1)
+    expect(githubApi.callsTo('collaboratorPermission')).toHaveLength(2)
+    const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
+    expect(stored).toMatchObject({ answer: 'Yes, count it.\n\nInclude both.', answeredBy: 'paulo' })
+    expect((await poll(sandbox)).answered).toEqual([])
+    expect(queued).toEqual([[id, answered[0]]])
+  })
+
   it('takes a trusted answer once, queues the resume, and ignores everyone else', async () => {
     queued.length = 0
     const id = await seedTask()

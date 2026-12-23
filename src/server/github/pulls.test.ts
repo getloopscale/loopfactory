@@ -34,6 +34,29 @@ function fakeFetch(answers: Record<string, { status: number; body?: unknown }>) 
   return { fetch, calls }
 }
 
+describe('collaboratorPermission', () => {
+  it('requests repository collaborator permission with the installation token', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /collaborators/a%2Fb/permission': { status: 200, body: { permission: 'write' } },
+    })
+    expect(await createGithubApi(fetch).collaboratorPermission('o/r', 'tok', 'a/b')).toBe('write')
+    expect(calls).toEqual([
+      { method: 'GET', url: '/collaborators/a%2Fb/permission', auth: 'Bearer tok' },
+    ])
+  })
+
+  it('grants nothing for missing users or missing permissions and surfaces failed reads', async () => {
+    const { fetch } = fakeFetch({
+      'GET /collaborators/unknown/permission': { status: 200, body: { role_name: 'admin' } },
+      'GET /collaborators/error/permission': { status: 502 },
+    })
+    const api = createGithubApi(fetch, noWait)
+    expect(await api.collaboratorPermission('o/r', 'tok', 'missing')).toBe('none')
+    expect(await api.collaboratorPermission('o/r', 'tok', 'unknown')).toBe('unknown')
+    await expect(api.collaboratorPermission('o/r', 'tok', 'error')).rejects.toThrow('502')
+  })
+})
+
 describe('createCheckRun', () => {
   it('reports a completed check on the SHA with the conclusion', async () => {
     const { fetch, calls } = fakeFetch({ 'POST /check-runs': { status: 201 } })
