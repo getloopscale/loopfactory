@@ -1,4 +1,5 @@
 import type { EXCEPTION_KINDS, TaskStage } from '../db/schema'
+import { INTEGRATION_BRANCH } from '../../shared/branches'
 import type { Read } from '../factory/doctor'
 import type { HandoffCause } from '../factory/run-types'
 import type { BaseHold } from '../factory/await-ci'
@@ -387,8 +388,22 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
   const kind = causeOf(last.detail)
   const reason = text(last.detail?.reason)
   const evidence = reason || 'the handoff recorded no reason'
-  if (last.detail?.cause === 'agent_configuration') {
-    const pull = facts.pullRequest
+  const base = integrationOf(facts)
+  const pull = facts.pullRequest
+  // A retargeted pull request says nothing about conflicts with the integration branch.
+  const held = last.detail?.cause === 'agent_configuration'
+  if (
+    (held || kind === 'checks_unchanged') &&
+    pull?.read &&
+    pull.value?.conflicting &&
+    pull.value.base !== (base ?? INTEGRATION_BRANCH)
+  ) {
+    return {
+      kind: 'handoff',
+      evidence: `the pull request conflicts with ${pull.value.base} (${evidence})`,
+    }
+  }
+  if (held) {
     if (pull && !pull.read) return unknown(`could not read ${pull.tried}: ${pull.error}`)
     if (pull?.value?.conflicting) {
       return {
@@ -400,7 +415,6 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
     }
     return { kind: 'handoff', evidence }
   }
-  const base = integrationOf(facts)
   if (kind === 'checks_unchanged') return checksUnchanged(reason, facts)
   if (kind === 'ci_red') return ciRed(reason, facts)
   if (kind === 'checks_broke_after_review') return checksBroke(evidence, facts)

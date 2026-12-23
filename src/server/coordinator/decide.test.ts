@@ -576,7 +576,7 @@ describe('a security exception that waits for a fix upstream', () => {
 })
 
 describe('work held for evaluation', () => {
-  const held = (conflicting: boolean) =>
+  const held = (conflicting: boolean, base = 'integration') =>
     recognise({
       taskId: 7,
       stage: 'handoff',
@@ -584,13 +584,18 @@ describe('work held for evaluation', () => {
       last: readOf({ stage: 'handoff', id: 12, detail: { cause: 'agent_configuration' } }),
       automaticRuns: readOf(0),
       findings: [],
-      pullRequest: readOf({ conflicting, base: 'integration' }),
+      repository: { fullName: 'paulo/app', integrationBranch: 'integration' },
+      pullRequest: readOf({ conflicting, base }),
     })[0]!
 
   it('merges the base into conflicting work held for evaluation', () => {
     const decision = decide(held(true), [])
     expect(decision.action).toBe('merge_base')
     expect(decision.note).toContain('integration')
+  })
+
+  it('escalates a conflict with a different base without spending a merge attempt', () => {
+    expect(decide(held(true, 'workspace'), []).action).toBe('escalate')
   })
 
   it('escalates mergeable work held for evaluation', () => {

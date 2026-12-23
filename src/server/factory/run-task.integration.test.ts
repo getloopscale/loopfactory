@@ -4904,7 +4904,7 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(pushesOf(world.sandbox)).toEqual([])
   })
 
-  it('hands work held for evaluation back after merging the base', async () => {
+  it('queues a base merge for the coordinator and returns the approved draft to its evaluation hold', async () => {
     const id = await seedTask()
     branchPushed()
     await getDb()

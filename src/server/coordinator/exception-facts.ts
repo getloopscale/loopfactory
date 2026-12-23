@@ -34,7 +34,7 @@ import {
   type TaskFacts,
 } from './exceptions'
 
-/** What the facts are read from: the database, and GitHub for the pull request of a handoff on failed checks. */
+/** What the facts are read from: the database, and GitHub for pull requests on failed checks or evaluation holds. */
 export type FactsDeps = {
   db: Database
   github: Pick<GithubApp, 'installationToken'>
@@ -162,19 +162,16 @@ async function pullRequestOf(
   try {
     const number = Number(/\/pull\/(\d+)$/.exec(row.pullRequestUrl)?.[1])
     if (!number) throw new Error('its URL names no pull request number')
-    const [config] = await deps.db
-      .select({ baseBranch: repository.baseBranch })
-      .from(repository)
-      .where(eq(repository.fullName, row.repository))
     const { token } = await deps.github.installationToken(row.repository)
     const pull = await deps.api.readPullRequest(row.repository, token, number)
     // GitHub does not move the head of a closed pull request: its merge state is of a commit the branch left.
     if (pull.state === 'closed' && !pull.merged) {
       return unread(tried, 'the pull request is closed, so its merge state is stale')
     }
+    if (!pull.baseRef) return unread(tried, 'GitHub did not name the base branch')
     return readOf({
-      conflicting: pull.mergeableState === 'dirty',
-      base: integrationBranch(config ?? {}),
+      conflicting: pull.state === 'open' && !pull.merged && pull.mergeableState === 'dirty',
+      base: pull.baseRef,
       head: pull.headSha,
     })
   } catch (error) {

@@ -153,9 +153,18 @@ describe('the coordinator on failed checks that the agent did not answer', () =>
     const id = await checksUnchanged()
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     api.repo('paulo/app').heads.set(`factory/${row.issueNumber}`, 'd'.repeat(40))
-    api.repo('paulo/app').pullRequest({ number: 3, headRef: 'factory/3', mergeableState: 'dirty' })
+    api.repo('paulo/app').pull(3)!.mergeableState = 'dirty'
     return id
   }
+
+  it('does not merge the integration branch for failed checks on a retargeted pull request', async () => {
+    const id = await conflicting()
+    api.repo('paulo/app').pull(3)!.baseRef = 'main'
+
+    expect(await coordinate(deps(), 'auto')).toMatchObject({ escalated: 1, applied: 0 })
+    expect(await stageOf(id)).toBe('handoff')
+    expect(queued).toEqual([])
+  })
 
   it('merges the base into a task whose pull request conflicts with it, with no agent and not with the check output', async () => {
     const id = await conflicting()
@@ -197,7 +206,7 @@ describe('the coordinator on failed checks that the agent did not answer', () =>
 
   it('refuses to merge the base of a task whose branch is gone, leaving it handed over', async () => {
     const id = await checksUnchanged()
-    api.repo('paulo/app').pullRequest({ number: 3, headRef: 'factory/3', mergeableState: 'dirty' })
+    api.repo('paulo/app').pull(3)!.mergeableState = 'dirty'
 
     const result = await coordinate(deps(), 'auto')
 
