@@ -747,6 +747,27 @@ describe('creating an issue when the model cannot answer', () => {
     }
   })
 
+  it.each([
+    ['en', en, '500 errors in ', 'Open issue in o/repo number 42'],
+    ['pt-BR', ptBR, '404 em ', 'Abra a issue em o/repo número 42'],
+  ] as const)(
+    'distinguishes numeric descriptions from issue numbers in %s',
+    (language, copy, description, existing) => {
+      window.localStorage.setItem(LANGUAGE_KEY, language)
+      try {
+        agent.thread = [text('u', 'user', copy.composer.startIssue.text + description + repository)]
+        const view = render(tree())
+        expect(screen.getByRole('button', { name: copy.chat.createManually })).toBeDefined()
+        agent.thread = [text('u2', 'user', existing)]
+        view.rerender(tree())
+        expect(screen.queryByRole('button', { name: copy.chat.createManually })).toBeNull()
+        expect(screen.getByText(copy.chat.failedHint)).toBeDefined()
+      } finally {
+        window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+      }
+    },
+  )
+
   it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
     agent.status = status
     routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
@@ -771,6 +792,26 @@ describe('creating an issue when the model cannot answer', () => {
     ])
     expect(recover()).toBeNull()
     expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+  })
+
+  it('opens an editable draft with the destination after the body and start unchecked', async () => {
+    agent.thread = [
+      text(
+        'u',
+        'user',
+        'Create an issue titled Fix login with body "Update docs" in the repository ' + repository,
+      ),
+    ]
+    render(tree())
+    fireEvent.click(recover()!)
+    const title = await screen.findByDisplayValue('Fix login')
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(repository)
+    expect(
+      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
+    ).toBe(false)
+    fireEvent.change(title, { target: { value: 'Updated title' } })
+    expect(screen.getByDisplayValue('Updated title')).toBeDefined()
+    expect(writes()).toHaveLength(0)
   })
 
   it('offers recovery when a stream fails after partial text', async () => {

@@ -309,6 +309,15 @@ describe('issue creation recovery', () => {
     expect(issueDraft(copy.composer.startIssue.text + 'o/repo')?.repository).toBe('o/repo')
   })
 
+  it.each([
+    'I want to open an issue for 500 errors in o/repo',
+    'Quero abrir uma issue para 404 em o/repo',
+    'Create an issue for 404 in o/repo',
+    'Crie uma issue para 500 erros no repositório o/repo',
+  ])('keeps numeric descriptions in %s', (request) => {
+    expect(issueDraft(request)?.repository).toBe('o/repo')
+  })
+
   it('preserves apostrophes within a quoted title', () => {
     expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
       "Update the owner's guide",
@@ -318,6 +327,9 @@ describe('issue creation recovery', () => {
   it.each([
     'Create an issue in o/repo titled Improve README welcome with body "Update the introduction"',
     'Create an issue titled Improve README welcome in o/repo',
+    'Create an issue titled "Improve README welcome" on o/repo',
+    'Create an issue titled "Improve README welcome" in the repository o/repo',
+    'Crie uma issue com o título "Improve README welcome" no repositório o/repo',
     'Create an issue titled "Improve README welcome" in o/repo with description "See docs/intro"',
     'Crie uma issue com o título Improve README welcome em o/repo com a descrição "Atualize a introdução"',
     'Create an issue in o/repo, title: Improve README welcome, body: "Update the introduction"',
@@ -335,10 +347,31 @@ describe('issue creation recovery', () => {
     expect(issueDraft(request)?.title).toBe('')
   })
 
+  it.each([
+    'Create an issue titled Fix login with body "Update docs" in o/repo',
+    'Create an issue in o/repo titled Fix login and body: Add tests',
+    'Create an issue titled Fix login and body "Add tests" on o/repo',
+    'Crie uma issue com o título Fix login e descrição "Atualize os testes" em o/repo',
+    'Create an issue with body "Update docs" and title: Fix login on o/repo',
+    'Create an issue with body "Update docs" in o/repo titled Fix login',
+    'Create an issue in o/repo with body "See docs/intro" and title: Fix login',
+    'Crie uma issue com o título Fix login e descrição: Atualize os testes no repositório o/repo',
+    'Crie uma issue com a descrição "Atualize os testes" e título: Fix login em o/repo',
+  ])('keeps explicit fields independent of clause order in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ title: 'Fix login', repository: 'o/repo' })
+  })
+
   it('does not use a path in the title as the destination', () => {
     expect(issueDraft('Create an issue titled "docs/intro" in o/repo')).toEqual({
       title: 'docs/intro',
       repository: 'o/repo',
+    })
+  })
+
+  it('leaves alternative destinations after a title for the owner to choose', () => {
+    expect(issueDraft('Create an issue titled Fix login in o/one or o/two')).toEqual({
+      title: 'Fix login',
+      repository: '',
     })
   })
 
@@ -350,6 +383,12 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Open issue in o/repo, number 42',
+    'Abra a issue o/repo número 42',
+    'Open issue in o/repo number 42',
+    'Abra a issue em o/repo número 42',
+    'Abra a issue no repositório o/repo nº 42',
+    'Open issue on the repository o/repo #42',
     'Open issue #42 in o/repo',
     'Abra a issue nº 42 em o/repo',
     'Open issue o/repo#42',

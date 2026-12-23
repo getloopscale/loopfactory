@@ -38,6 +38,22 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
     .join('')
 }
 
+const issueDestination =
+  /\b(?:in|on|em|no|na|for|para|or|ou)\s+(?:(?:the|o|a)\s+)?(?:(?:repository|repo|repositório)\s+)?["'`“]?([\w-]+\/[\w.-]*[\w-])["'`”]?/i
+
+function existingIssue(details: string) {
+  // A bare number immediately after "issue" can identify it. After "for" it may describe a failure.
+  if (/^\d+(?:[.?!]?$|\s+(?:in|on|em|no|na)\s)/i.test(details)) return true
+  const prefix = issueDestination.exec(details)
+  const reference =
+    prefix?.index === 0
+      ? details.slice(prefix[0].length).replace(/^[,;:\s]+/, '')
+      : details.replace(/^(?:for|para)\s+/i, '')
+  return /^(?:https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/|(?:[\w-]+\/[\w.-]+\s*)?(?:#|(?:nº|número|number)\s*#?))\s*\d+\b/i.test(
+    reference,
+  )
+}
+
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
 export function issueDraft(request: string) {
   const text = request.trim()
@@ -47,40 +63,39 @@ export function issueDraft(request: string) {
     )
   if (!starter) return
   const details = text.slice(starter[0].length).trim()
-  // Opening an existing issue is navigation, even when the owner uses the creation starter.
-  if (
-    /^(?:(?:for|para|in|em)\s+)?(?:[\w-]+\/[\w.-]+\s*#|https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/|(?:nº|número|number)?\s*#?)\s*\d+\b/i.test(
-      details,
-    )
-  )
-    return
+  if (existingIssue(details)) return
 
   // Keep clause boundaries outside quoted titles, even if they contain words like "body".
   const fields = details.replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, (value) =>
     /^[\w-]+\/[\w.-]+$/.test(value.slice(1, -1)) ? value : ' '.repeat(value.length),
   )
-  const body =
-    /\b(?:with|com)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/i.exec(
-      fields,
-    )
-  const header = fields.slice(0, body?.index)
-  const markers = [
-    ...header.matchAll(/\b(?:(?:titled|called|com o título|intitulada)\b|(?:title|título)\s*:)/gi),
+  const titles = [
+    ...fields.matchAll(
+      /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi,
+    ),
   ]
-  const marker = markers[0]
-  const start = marker ? marker.index + marker[0].length : header.length
-  const destination = /\b(?:in|em|no|na|for|para)\s+["'`“]?[\w-]+\//i.exec(header.slice(start))
-  const end = destination ? start + destination.index : header.length
+  const bodies = [
+    ...fields.matchAll(
+      /\b(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/gi,
+    ),
+  ]
+  // Before the first field a bare owner/name is enough. Within a title or body require
+  // a destination clause so a file path cannot silently select an enabled repository.
+  const first = Math.min(titles[0]?.index ?? fields.length, bodies[0]?.index ?? fields.length)
+  const repositories = new Set(fields.slice(0, first).match(/\b[\w-]+\/[\w.-]*[\w-]\b/g))
+  const destinations = [...fields.matchAll(new RegExp(issueDestination, 'gi'))]
+  for (const match of destinations) repositories.add(match[1]!)
+  const repository = repositories.size === 1 ? [...repositories][0]! : ''
+  if (titles.length !== 1) return { repository, title: '' }
 
-  // A path in the title isn't a repository, even if it looks like owner/name.
-  const outside = header.slice(0, start) + ' ' + header.slice(end)
-  const repositories = outside.match(/\b[\w-]+\/[\w.-]*[\w-]\b/g) ?? []
-  const repository = repositories.length === 1 ? repositories[0]! : ''
-  if (markers.length !== 1) return { repository, title: '' }
-
-  const value = details
-    .slice(start, end)
-    .trim()
+  const marker = titles[0]!
+  const start = marker.index + marker[0].length
+  const end = Math.min(
+    bodies.find((part) => part.index >= start)?.index ?? fields.length,
+    destinations.find((part) => part.index >= start)?.index ?? fields.length,
+  )
+  const raw = details.slice(start, end).trim()
+  const value = (end < fields.length ? raw.replace(/\s+(?:and|e)$/i, '') : raw)
     .replace(/[,;.]$/, '')
     .trim()
   const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|`([^`]+)`)$/.exec(value)
