@@ -60,7 +60,7 @@ export type RunTaskDeps = {
    * is set the review runs before every merge, and a function that returns nothing means the agent cannot start:
    * the work goes to a person and is never approved without it. Not set, the step is not part of this run.
    */
-  security?: (labels: string[]) => CodingHarness | undefined
+  security?: (labels: string[]) => CodingHarness | undefined | Promise<CodingHarness | undefined>
   /**
    * The agent that resolves the conflicts of merging the integration branch into approved work (#227). Nothing
    * (or no function) means the builder's agent does it in a fresh session.
