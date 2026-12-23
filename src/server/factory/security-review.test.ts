@@ -151,7 +151,12 @@ describe('parseSecurityVerdict', () => {
     'Checked {owner} and {id}. A literal { starts the template.',
     'The input begins with "{".',
     'Example: {"verdict":"changes","findings":[]}',
-  ])('keeps the final approval and note after prose containing braces: %s', (prose) => {
+    'Reviewed the half-open range [0, 10).',
+    'The allowed range is [0, 10)',
+    'The label starts with [true for enabled accounts,',
+    'Checked [1-based offsets and the literal ["owner" in the docs.',
+    'The example starts with {"owner": but is plain text.',
+  ])('keeps the final approval and note after prose: %s', (prose) => {
     const approval = { verdict: 'approve', summary: 'Checked "}" and {owner}', findings: [note] }
     const verdict = parseSecurityVerdict(prose + '\n' + JSON.stringify(approval, null, 2))
     expect(verdict).toEqual(approval)
@@ -175,7 +180,12 @@ describe('parseSecurityVerdict', () => {
     expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
   })
 
-  it.each(['[', '[null,', '[1,', '[false,'])(
+  it('rejects an approval inside an unfinished object', () => {
+    const answer = '{"review":\n' + JSON.stringify(approve)
+    expect(parseSecurityVerdict(answer).verdict).toBe('invalid')
+  })
+
+  it.each(['[', '[null,', '[1,', '[false,', '[{"issue":"[literal]"},', '[[],'])(
     'rejects a nested approval in an unfinished array starting with %s',
     (prefix) => {
       const answer = 'Reviewed.\n' + prefix + '\n' + JSON.stringify(approve)
