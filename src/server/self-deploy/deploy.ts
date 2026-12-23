@@ -30,6 +30,8 @@ export const HEALTH_WAIT_MS = 180_000
 
 /** Self-deploy only. Manual stops keep their full shutdown allowance. */
 export const DRAIN_MS = 120_000
+/** One allowance shared by forced stopping and verification. Recovery has its own allowance. */
+const WORKER_CONTROL_MS = 15_000
 
 /** Production's own health endpoint. */
 export const PRODUCTION_URL = 'http://127.0.0.1:3000'
@@ -121,9 +123,9 @@ export async function runDeploy(
 ): Promise<DeployResult> {
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  const step = async (args: [string, ...string[]], failure: string) => {
+  const step = async (args: [string, ...string[]], failure: string, signal?: AbortSignal) => {
     try {
-      return await deps.run(args[0], args.slice(1), { cwd: plan.dir, env })
+      return await deps.run(args[0], args.slice(1), { cwd: plan.dir, env, signal })
     } catch (error) {
       // Git may include the configured remote URL in its diagnostics.
       if (args[0] === 'git' && args[1] === 'fetch') throw new Error(failure)
@@ -216,17 +218,48 @@ export async function runDeploy(
       return blocked('production no longer confirms the commit used for admission', live.commit)
   }
 
-  // Before the checkout moves nothing has changed, so a failure there needs no rollback.
-  const listWorkers = (state: string, units: string[], failure: string) =>
-    step(
-      ['systemctl', '--user', 'list-units', '--plain', '--no-legend', state, ...units],
+  // Terminate the systemctl client at the deadline. The stop it queued stays with systemd.
+  const workerCommand = async (args: string[], failure: string, deadline: number) => {
+    const remaining = deadline - now()
+    const timeout = new Error(`${failure}: timed out`)
+    if (remaining <= 0) throw timeout
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const output = await Promise.race([
+        step(['systemctl', '--user', ...args], failure, controller.signal),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(timeout)
+            controller.abort()
+          }, remaining)
+        }),
+      ])
+      if (now() >= deadline) throw timeout
+      return output
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const listWorkers = (state: string, units: string[], failure: string, deadline: number) =>
+    workerCommand(
+      ['list-units', '--plain', '--no-legend', state, ...units],
       failure,
-    ).catch((error) => {
-      throw new WorkerReadError(message(error))
-    })
-  const liveWorkers = (failure: string) => listWorkers(LIVE_STATES, [WORKER_PATTERN], failure)
+      deadline,
+    ).then(
+      (output) => {
+        if (workerUnits(output).length !== output.split('\n').filter((line) => line.trim()).length)
+          throw new WorkerReadError('could not parse the worker listing')
+        return output
+      },
+      (error) => {
+        throw new WorkerReadError(message(error))
+      },
+    )
+  const liveWorkers = (failure: string, deadline: number) =>
+    listWorkers(LIVE_STATES, [WORKER_PATTERN], failure, deadline)
   try {
-    const listed = await liveWorkers('could not list the workers')
+    const listed = await liveWorkers('could not list the workers', now() + WORKER_CONTROL_MS)
     drained = workerUnits(listed)
     const stopping = stoppingUnits(listed)
     workers = drained.filter((unit) => !stopping.includes(unit))
@@ -236,39 +269,43 @@ export async function runDeploy(
     return blocked(message(error), plan.before)
   }
 
-  // A stop sends SIGTERM to LoopZero first. Only instances still stopping at
-  // the deadline are killed. The queued stop survives the systemctl client.
   const drain = async () => {
-    const evidence = drained.length ? await stopWithin() : 'no workers were active'
-    // Nothing is replaced while a worker may still write: any instance left, whatever its state, fails the deploy.
-    const left = workerUnits(await liveWorkers('could not read the workers after the drain'))
+    const graceful = now() + DRAIN_MS
+    const deadline = graceful + WORKER_CONTROL_MS
+    let evidence = 'no workers were active'
+    if (drained.length) {
+      try {
+        await workerCommand(['stop', ...drained], 'could not drain workers', graceful)
+        evidence = 'workers drained within two minutes'
+      } catch (error) {
+        if (now() < graceful) throw error
+        const remaining = workerUnits(
+          await listWorkers(
+            '--state=deactivating',
+            drained,
+            'could not read draining workers',
+            deadline,
+          ),
+        )
+        if (remaining.length)
+          await workerCommand(
+            ['kill', '--signal=SIGKILL', ...remaining],
+            'could not stop remaining workers',
+            deadline,
+          )
+        await workerCommand(['stop', ...drained], 'workers did not stop', deadline)
+        evidence = `drain limit reached, stopped ${remaining.length} workers for lease redelivery`
+      }
+    }
+    // Even a successful stop needs a fresh listing, including instances started during the drain.
+    const left = workerUnits(
+      await liveWorkers(
+        'could not read the workers after the drain',
+        Math.min(deadline, now() + WORKER_CONTROL_MS),
+      ),
+    )
     if (left.length) throw new Error(`workers still running after the drain: ${left.join(', ')}`)
     return evidence
-  }
-  const stopWithin = async () => {
-    const started = now()
-    try {
-      await step(
-        ['timeout', `${DRAIN_MS / 1000}s`, 'systemctl', '--user', 'stop', ...drained],
-        'could not drain workers',
-      )
-      return 'workers drained within two minutes'
-    } catch (error) {
-      if (now() - started < DRAIN_MS) throw error
-      const remaining = workerUnits(
-        await listWorkers('--state=deactivating', drained, 'could not read draining workers'),
-      )
-      if (remaining.length)
-        await step(
-          ['systemctl', '--user', 'kill', '--signal=SIGKILL', ...remaining],
-          'could not stop remaining workers',
-        )
-      await step(
-        ['timeout', '15s', 'systemctl', '--user', 'stop', ...drained],
-        'workers did not stop',
-      )
-      return `drain limit reached, stopped ${remaining.length} workers for lease redelivery`
-    }
   }
   const replace = async (): Promise<DeployResult> => {
     let why: string
@@ -378,22 +415,34 @@ export async function runDeploy(
     }
   }
   let result: DeployResult
+  let evidence: string | undefined
   try {
-    const evidence = await drain()
+    evidence = await drain()
     deps.recordDrain(evidence)
     // A manual deployment during the drain invalidates both ancestry and the rollback target.
     const changed = await preflight()
     result = { ...(changed ?? (await replace())), drain: evidence }
   } catch (error) {
+    const reason = message(error)
     result =
-      error instanceof WorkerReadError
-        ? blocked(error.message, plan.before)
-        : failed(message(error), plan.before)
+      error instanceof WorkerReadError ? blocked(reason, plan.before) : failed(reason, plan.before)
+    result.drain = evidence ?? `drain failed: ${reason}`
+    if (!evidence) {
+      try {
+        deps.recordDrain(result.drain)
+      } catch (writeError) {
+        result.reason += `. Could not record the drain: ${message(writeError)}`
+      }
+    }
   }
   // Start the exact instances we stopped, even if deployment or recovery failed.
   if (workers.length) {
     try {
-      await step(['systemctl', '--user', 'start', ...workers], 'could not start workers')
+      await workerCommand(
+        ['start', ...workers],
+        'could not start workers',
+        now() + WORKER_CONTROL_MS,
+      )
     } catch (error) {
       return { ...result, outcome: 'failed', reason: `${result.reason}. ${message(error)}` }
     }
@@ -404,12 +453,19 @@ export async function runDeploy(
 /** The last lines a failed command printed. */
 const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
 
-export const runCommand: DeployCommand = (command, args, { cwd, env }) =>
+export const runCommand: DeployCommand = (command, args, { cwd, env, signal }) =>
   new Promise((resolve, reject) => {
     execFile(
       command,
       args,
-      { cwd, env, timeout: DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
+      {
+        cwd,
+        env,
+        signal,
+        killSignal: signal ? 'SIGKILL' : 'SIGTERM',
+        timeout: DEPLOY_LIMIT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+      },
       (error, stdout, stderr) => {
         if (!error) return resolve(String(stdout))
         reject(new Error(tail(String(stderr)) || error.message))
@@ -614,10 +670,21 @@ export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps =
  * failed or gone, null when systemd could not be asked.
  */
 export async function unitActive(unit: string): Promise<boolean | null> {
-  const run = spawnSync('systemctl', ['--user', 'is-active', unit], { encoding: 'utf8' })
-  if (run.error) return null
-  const state = String(run.stdout).trim()
-  if (['active', 'activating', 'deactivating', 'reloading'].includes(state)) return true
-  if (['inactive', 'failed'].includes(state)) return false
-  return null
+  return new Promise((resolve) => {
+    execFile(
+      'systemctl',
+      ['--user', 'is-active', unit],
+      { timeout: WORKER_CONTROL_MS, killSignal: 'SIGKILL' },
+      (error, stdout) => {
+        // An inactive service exits nonzero. A killed client cannot confirm inactivity.
+        if (error && (error.killed || error.signal || typeof error.code !== 'number'))
+          return resolve(null)
+        const state = stdout.trim()
+        if (['active', 'activating', 'deactivating', 'reloading'].includes(state))
+          return resolve(true)
+        if (['inactive', 'failed'].includes(state)) return resolve(false)
+        resolve(null)
+      },
+    )
+  })
 }

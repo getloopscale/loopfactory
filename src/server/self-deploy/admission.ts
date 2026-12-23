@@ -25,17 +25,20 @@ export async function deployingUnderSharedLock(tx: Database): Promise<boolean> {
 export async function claim(
   db: Database,
   lastId: number,
-  insert: (tx: Database) => Promise<number | undefined>,
+  insert: (
+    tx: Database,
+    latest: typeof selfDeployAttempt.$inferSelect | undefined,
+  ) => Promise<number | undefined>,
 ) {
   return db.transaction(async (raw) => {
     const tx = raw as unknown as Database
     await tx.execute(sql`select pg_advisory_xact_lock(${DEPLOY_LOCK})`)
     const [latest] = await tx
-      .select({ id: selfDeployAttempt.id })
+      .select()
       .from(selfDeployAttempt)
       .orderBy(desc(selfDeployAttempt.id))
       .limit(1)
     if ((latest?.id ?? 0) !== lastId) return
-    return insert(tx)
+    return insert(tx, latest)
   })
 }

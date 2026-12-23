@@ -1546,7 +1546,7 @@ export const ptBR: Copy = {
         gate_step: 'verificação em staging',
         gate_passed: 'staging aprovado',
         gate_failed: 'falha em staging',
-        drained: 'workers parados',
+        drained: 'parada dos workers',
         blocked: 'não implantada',
         waiting: 'esperando tarefas em andamento',
         trial: 'teste, não implantada',

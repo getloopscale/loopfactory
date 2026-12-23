@@ -292,7 +292,7 @@ const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).
 export type DeployCommand = (
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ) => Promise<string>
 
 const runCommand: DeployCommand = (command, args, { cwd, env }) =>

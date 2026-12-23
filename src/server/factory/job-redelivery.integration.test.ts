@@ -133,7 +133,7 @@ describe('a run-task delivered a second time', () => {
               run: async (command, args) => {
                 if (args.includes('list-units')) return killed ? '' : worker
                 if (args.includes('rev-parse')) return commit
-                if (command === 'timeout' && args[0] === '120s') {
+                if (command === 'systemctl' && args.includes('stop') && !killed) {
                   clock += DRAIN_MS
                   throw new Error('stop timed out')
                 }

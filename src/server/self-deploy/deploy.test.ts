@@ -77,13 +77,17 @@ function deploy(setup: Setup) {
     run: async (command, args) => {
       const line = [command, ...args].join(' ')
       steps.push(line)
-      if (setup.drainExpired && line.startsWith('timeout 120s')) {
+      if (
+        setup.drainExpired &&
+        line.startsWith('systemctl --user stop aifactory-worker') &&
+        clock === 0
+      ) {
         clock += 120000
         throw new Error('timeout')
       }
       if (
         setup.failAfterStop &&
-        steps.some((s) => s.startsWith('timeout 120s')) &&
+        steps.some((s) => s.startsWith('systemctl --user stop aifactory-worker')) &&
         line.startsWith(setup.failAfterStop)
       )
         throw new Error('read failed')
@@ -135,7 +139,7 @@ const DEPLOY_STEPS = [
   LIST,
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
-  'timeout 120s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
+  'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
   LIST,
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
@@ -193,6 +197,78 @@ describe('runDeploy (#1188)', () => {
     expect(run.steps.at(-1)).toBe(START)
     expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
   })
+  it.each([
+    'initial listing',
+    'draining list',
+    'kill',
+    'forced stop',
+    'final listing',
+    'worker restart',
+  ])('bounds a stalled %s and never checks out without verifying the drain', async (stall) => {
+    vi.useFakeTimers()
+    try {
+      const calls: string[] = []
+      const signals = new Map<string, AbortSignal | undefined>()
+      const recorded = vi.fn()
+      let stopped = false
+      const result = runDeploy(
+        PLAN,
+        {
+          recordDrain: recorded,
+          served: async () => ({ commit: BEFORE }),
+          migrations: async () => 0,
+          restore: async () => '',
+          run: async (_, args, options) => {
+            if (args.includes('rev-parse')) return TARGET
+            if (args.includes('fetch')) return ''
+            const action = args.includes('list-units')
+              ? !stopped
+                ? 'initial listing'
+                : args.includes('--state=deactivating')
+                  ? 'draining list'
+                  : 'final listing'
+              : args.includes('stop')
+                ? stopped
+                  ? 'forced stop'
+                  : 'graceful stop'
+                : args.includes('kill')
+                  ? 'kill'
+                  : args.includes('start')
+                    ? 'worker restart'
+                    : 'unexpected'
+            calls.push(action)
+            signals.set(action, options.signal)
+            if (action === 'graceful stop') stopped = true
+            if (action === stall || action === 'graceful stop') return new Promise<string>(() => {})
+            if (action === 'initial listing') return WORKERS
+            if (action === 'worker restart') return ''
+            // Time spent on one command comes out of the next command's allowance.
+            await new Promise((resolve) => setTimeout(resolve, 3000))
+            return WORKERS
+          },
+        },
+        {},
+      )
+      const finished = vi.fn()
+      void result.then(finished)
+      await vi.advanceTimersByTimeAsync(
+        stall === 'initial listing' ? 15000 : stall === 'worker restart' ? 150000 : 135000,
+      )
+      expect(finished).toHaveBeenCalledOnce()
+      expect(signals.get(stall)?.aborted).toBe(true)
+      expect(calls).not.toContain('unexpected')
+      expect(calls.at(-1)).toBe(stall === 'initial listing' ? stall : 'worker restart')
+      expect((await result).reason).toContain('timed out')
+      if (stopped) {
+        expect(signals.get('graceful stop')?.aborted).toBe(true)
+        expect(recorded).toHaveBeenCalledOnce()
+        expect((await result).drain).toMatch(/drain/i)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops remaining workers after the drain deadline before backup and restarts them after health', async () => {
     const run = deploy({ served: [{ commit: TARGET }], drainExpired: true })
     expect(await run.result).toMatchObject({
@@ -214,15 +290,24 @@ describe('runDeploy (#1188)', () => {
     })
     expect(await run.result).toMatchObject({ outcome: 'deployed' })
     const stop = run.steps.indexOf(
-      'timeout 120s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service aifactory-worker@3.service',
+      'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service aifactory-worker@3.service',
     )
     expect(stop).toBeGreaterThan(0)
-    expect(run.steps).toContain(
-      'timeout 15s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service aifactory-worker@3.service',
-    )
+    expect(run.steps.filter((step) => step === run.steps[stop])).toHaveLength(2)
+    expect(run.steps.lastIndexOf(run.steps[stop])).toBeLessThan(run.steps.indexOf('pnpm backup'))
     expect(stop).toBeLessThan(run.steps.indexOf('pnpm backup'))
     expect(run.steps.at(-1)).toBe(START)
   })
+  it('refuses to replace production when the final worker listing is unreadable', async () => {
+    const run = deploy({ left: 'unrecognized systemd output', served: [{ commit: TARGET }] })
+    expect(await run.result).toMatchObject({
+      outcome: 'blocked',
+      reason: expect.stringContaining('worker'),
+    })
+    expect(run.steps.at(-1)).toBe(START)
+    expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+  })
+
   it('replaces nothing while a worker is still running after the drain', async () => {
     const run = deploy({
       left: 'aifactory-worker@3.service loaded deactivating stop-sigterm w\n',
@@ -242,7 +327,7 @@ describe('runDeploy (#1188)', () => {
     expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
   })
   it('recovers workers without moving the checkout when drain fails early', async () => {
-    const run = deploy({ served: [], fails: 'timeout 120s' })
+    const run = deploy({ served: [], fails: 'systemctl --user stop aifactory-worker' })
     expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
     expect(run.steps.at(-1)).toBe(START)
     expect(run.steps).not.toContain('pnpm backup')

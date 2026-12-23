@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { desc, eq, inArray } from 'drizzle-orm'
+import { desc, inArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
@@ -207,14 +207,4 @@ export async function deployFacts(
     if (error instanceof Unread) return { ...facts, releases: [], unread: error.message }
     throw error
   }
-}
-
-export async function newestAttempt(db: Database, tag: string) {
-  const [row] = await db
-    .select()
-    .from(selfDeployAttempt)
-    .where(eq(selfDeployAttempt.tag, tag))
-    .orderBy(desc(selfDeployAttempt.id))
-    .limit(1)
-  return row
 }

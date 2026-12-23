@@ -12,6 +12,8 @@ import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } f
 import * as providers from '../factory/sandbox-provider'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
+import { health } from '../panel/queries'
+import { buildCommit } from '../factory/build-identity'
 import { GATE_MS, stagingGate } from '../release-check/gate'
 import { RateLimited } from '../github/rate-limit'
 import { selfDeployPass, type PassDeps } from './apply'
@@ -164,6 +166,33 @@ describe('selfDeployPass (#1188)', () => {
     ])
   })
 
+  it('records the drain without waiting for systemd while the deploy is within its limit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'drain-'))
+    try {
+      await pass('auto')
+      writeFileSync(
+        resultPath(dir, 2) + '.drain',
+        JSON.stringify('drain failed: listing timed out'),
+      )
+      const unitActive = vi.fn(async () => null)
+      await selfDeployPass(
+        getDb(),
+        source,
+        REPO,
+        { mode: 'off', served: SERVED, stateDir: dir },
+        { ...deps(), unitActive },
+      )
+      expect(unitActive).not.toHaveBeenCalled()
+      expect(await rows()).toMatchObject([
+        { outcome: 'gate_passed' },
+        { outcome: 'deploying' },
+        { outcome: 'drained', reason: 'drain failed: listing timed out' },
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('recovers a drain after database restore even if the unit never writes its result', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'drain-'))
     try {
@@ -313,6 +342,84 @@ describe('selfDeployPass (#1188)', () => {
       { outcome: 'blocked', tag: '', reason: expect.stringContaining(refuse().message) },
     ])
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
+  })
+
+  it('shows a recurring listing failure first on Health after a successful deploy', async () => {
+    const broken = {
+      ...source,
+      tags: async () => {
+        throw new Error('origin unavailable')
+      },
+    }
+    const d = deps()
+    const unread = (served: string) =>
+      selfDeployPass(getDb(), broken, REPO, { mode: 'auto', served, stateDir: STATE }, d)
+    await unread(SERVED)
+    await unread(SERVED)
+    expect(await rows()).toHaveLength(1)
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+    d.read = () => ({
+      kind: 'result',
+      result: {
+        outcome: 'deployed',
+        reason: 'healthy',
+        commitAfter: TARGET,
+        migrated: false,
+        backup: null,
+      },
+    })
+    await Promise.all([unread(TARGET), unread(TARGET)])
+    await unread(TARGET)
+    const report = await health(getDb(), NOW)
+    expect(report.servedCommit).toBe(buildCommit())
+    expect(report.selfDeploys).toMatchObject([
+      {
+        outcome: 'blocked',
+        tag: '',
+        commitBefore: TARGET,
+        reason: expect.stringContaining('origin unavailable'),
+      },
+      { outcome: 'deployed', commitAfter: TARGET },
+      { outcome: 'gate_passed' },
+      { outcome: 'blocked', commitBefore: SERVED },
+    ])
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+
+  it('records a repeated trial decision after a different tag intervenes', async () => {
+    await pass('trial')
+    published.push({ tag: 'v0.32.0', sha: OLDER })
+    history[OLDER + '>' + SERVED] = true
+    await pass('trial')
+    published.pop()
+    await pass('trial')
+    await pass('trial')
+    expect((await rows()).filter((r) => r.outcome === 'trial').map((r) => r.tag)).toEqual([
+      'v0.31.0',
+      'v0.32.0',
+      'v0.31.0',
+    ])
+  })
+
+  it('records consecutive read failures when production or the mode changes', async () => {
+    const broken = {
+      ...source,
+      tags: async () => {
+        throw new Error('offline')
+      },
+    }
+    for (const [mode, served] of [
+      ['trial', SERVED],
+      ['auto', SERVED],
+      ['auto', TARGET],
+      ['auto', TARGET],
+    ] as const)
+      await selfDeployPass(getDb(), broken, REPO, { mode, served, stateDir: STATE }, deps())
+    expect(await rows()).toMatchObject([
+      { outcome: 'blocked', mode: 'trial', commitBefore: SERVED },
+      { outcome: 'blocked', mode: 'auto', commitBefore: SERVED },
+      { outcome: 'blocked', mode: 'auto', commitBefore: TARGET },
+    ])
   })
 
   it('records a rate limit before the first gate even for a pending release', async () => {

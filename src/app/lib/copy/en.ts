@@ -1246,7 +1246,7 @@ export const en = {
         gate_step: 'staging check',
         gate_passed: 'staging passed',
         gate_failed: 'staging failed',
-        drained: 'workers stopped',
+        drained: 'worker shutdown',
         blocked: 'not deployed',
         waiting: 'waiting for running tasks',
         trial: 'trial, not deployed',

@@ -15,8 +15,15 @@ import {
   type SelfDeployMode,
 } from './decide'
 import { GATE_MS, type Gate } from '../release-check/gate'
-import { deployFacts, newestAttempt, type DeploySource } from './facts'
-import { drainEvidence, readResult, resultPath, settlePending, type ResultRead } from './results'
+import { deployFacts, type DeploySource } from './facts'
+import {
+  drainEvidence,
+  PENDING_LIMIT_MS,
+  readResult,
+  resultPath,
+  settlePending,
+  type ResultRead,
+} from './results'
 
 /** The only module of `self-deploy/` with side effects: it records the decisions and starts the deploys. */
 
@@ -67,7 +74,9 @@ export async function settleAttempts(
     const path = resultPath(stateDir, attempt.id)
     const read = deps.read(path)
     // The unit is asked only when nothing else would settle the attempt.
-    const active = read.kind === 'missing' ? await deps.unitActive(unitName(attempt.tag)) : null
+    const expired = now.getTime() - attempt.createdAt.getTime() > PENDING_LIMIT_MS
+    const active =
+      read.kind === 'missing' && expired ? await deps.unitActive(unitName(attempt.tag)) : null
     const settlement = settlePending(read, attempt.createdAt, now, active)
     const { drain, error: drainError } = drainEvidence(read, path)
     if (drainError)
@@ -237,17 +246,21 @@ export async function selfDeployPass(
   const { tag, commit, reason } = decision
   const base = { tag, commitBefore: env.served, commitTarget: commit, reason, createdAt: now() }
   if (decision.action !== 'deploy') {
-    const last = await newestAttempt(db, tag)
-    if (recordable(decision, last)) {
-      const outcome = decision.action
-      await claim(db, facts.lastId, async (tx) => {
-        const [row] = await tx
-          .insert(selfDeployAttempt)
-          .values({ ...base, mode, outcome, endedAt: now() })
-          .returning({ id: selfDeployAttempt.id })
-        return row.id
-      })
-    }
+    const outcome = decision.action
+    await claim(db, facts.lastId, async (tx, latest) => {
+      // Compare only consecutive decisions, under the same lock as the insert.
+      if (
+        latest?.mode === mode &&
+        latest.commitBefore === env.served &&
+        !recordable(decision, latest)
+      )
+        return
+      const [row] = await tx
+        .insert(selfDeployAttempt)
+        .values({ ...base, mode, outcome, endedAt: now() })
+        .returning({ id: selfDeployAttempt.id })
+      return row.id
+    })
     return decision
   }
   const id = await claim(db, facts.lastId, async (tx) => {

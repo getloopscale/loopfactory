@@ -1411,6 +1411,52 @@ describe('health', () => {
     )
   })
 
+  it('shows the latest untagged refusal and a failed drain without claiming workers stopped', async () => {
+    const servedCommit = 'a'.repeat(40)
+    const base = {
+      mode: 'auto' as const,
+      commitBefore: servedCommit,
+      commitAfter: null,
+      at: '2026-12-23T10:00:00Z',
+      endedAt: '2026-12-23T10:00:00Z',
+    }
+    serve({
+      'GET /api/panel/health': report({
+        servedCommit,
+        selfDeploys: [
+          {
+            ...base,
+            id: 2,
+            tag: '',
+            commitTarget: '',
+            outcome: 'blocked',
+            reason: 'could not list the version tags',
+          },
+          {
+            ...base,
+            id: 1,
+            tag: 'v0.31.0',
+            commitTarget: 'b'.repeat(40),
+            outcome: 'drained',
+            reason: 'drain failed: listing timed out',
+          },
+        ],
+      }),
+    })
+    render(
+      <MemoryRouter>
+        <HealthPage />
+      </MemoryRouter>,
+    )
+    const d = en.health.selfDeploy
+    expect(await screen.findByText(d.served('aaaaaaaaaaaa'))).toBeDefined()
+    const latest = screen.getByText('could not list the version tags')
+    const prior = screen.getByText('drain failed: listing timed out')
+    expect(latest.compareDocumentPosition(prior) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('v0.31.0 · worker shutdown')).toBeDefined()
+    expect(ptBR.health.selfDeploy.outcome.drained).toBe('parada dos workers')
+  })
+
   it('lists the production deploys and the releases not deployed, with their commits and why (#1188)', async () => {
     const before = 'a'.repeat(40)
     const target = 'b'.repeat(40)
