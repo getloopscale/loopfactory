@@ -9,11 +9,15 @@ export function requiresOwnerApproval(issue: Pick<Issue, 'title' | 'body'>): boo
     .replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, '')
     .toLowerCase()
     .replace(/’/g, "'")
+    .replace(/\n[ \t]*(?:[-*] |\n)/g, ';')
+    // Treat a single newline as whitespace unless it follows a standalone task like “Update README”.
     .replace(
-      /\n\s*(?:[-*] |\n|(?=(?:do not|don't|never|only merge|merge only|wait for|hand|request|please)\b))/g,
-      ';',
+      /^(\s*(?:update|add|draft|write|create|fix|change|edit) [^\n.!?;:]+)\n/gm,
+      (line, task: string) =>
+        /\b(?:to|not|how|when|whether|why|says|and|then)\b/.test(task) ? line : task + ';',
     )
     .replace(/\s+/g, ' ')
+    .replace(/\b(?:you )?(?:must not|should not|mustn't|shouldn't) merge\b/g, 'do not merge')
     .replace(/\b(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
 
@@ -27,26 +31,34 @@ function approvalInstruction(sentence: string): boolean {
   const beforeMerge = /\bbefore (?:merging|merge|integration)\b/.test(instruction)
   const clauses = instruction
     .replace(/\b(after|until|once|when) (?:the )?(?:checks|tests) pass and /g, '$1 ')
-    .split(/, | (?:and then|and|then) /)
-  for (const clause of clauses) {
-    const directive = clause
-      .replace(/^(?:and |then )/, '')
-      .replace(/^before (?:merging|merge|integration)\b,? /, '')
-      .replace(/^(?:please |you must )/, '')
-      .replace(
-        /^((?:only |do not |don't |never )?merge) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/,
-        '$1',
-      )
-    if (mergeCondition(directive)) return true
+    .split(/, | (?:and then|then) | and (?=(?:please )?(?:do not|don't|never|only) merge\b)/)
+  return clauses.some((clause) => {
+    // An indirect request such as “explain how to build and request approval” governs both verbs.
+    // A separate instruction after “then” or a comma still gets its own decision.
     if (
-      /^(?:explain|document|describe|illustrate|do not|don't|never)\b|\b(?:need not|not need|no need|how to)\b/.test(
-        directive,
+      /\b(?:need not|not need|no need|should not|shouldn't|must not|(?:how|when|whether|why) to)\b/.test(
+        clause,
       )
     )
       return false
-    if (beforeMerge && approvalRequest(directive)) return true
-  }
-  return false
+    return clause.split(' and ').some((action) => {
+      const directive = action
+        .replace(/^(?:and |then )/, '')
+        .replace(/^before (?:merging|merge|integration)\b,? /, '')
+        .replace(/^(?:please |you must )/, '')
+        .replace(
+          /^((?:only |do not |don't |never )?merge) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/,
+          '$1',
+        )
+      if (
+        /\b(?:owner approval\b.*\b(?:waived|bypassed|no longer required|not required)|waiver of owner approval)\b/.test(
+          directive,
+        )
+      )
+        return false
+      return mergeCondition(directive) || (beforeMerge && approvalRequest(directive))
+    })
+  })
 }
 
 function mergeCondition(directive: string): boolean {
@@ -54,8 +66,15 @@ function mergeCondition(directive: string): boolean {
     /^(?:(?:do not|don't|never) merge (?:until|without)|(?:only merge|merge only) (?:after|once|when|with|if)) (.+)$/,
   )
   if (!condition) return false
-  return /^(?:owner approval(?! is (?:no longer|not)\b)|(?:the )?owner (?:explicitly )?approves)\b/.test(
-    condition[1]!,
+  const requirement = condition[1]!
+  // Match positive evidence of approval. A waiver or removal of the requirement is not approval.
+  return (
+    /^owner approval(?:$| (?:for|of|from|on) | (?:is|has been) (?:given|granted|received|obtained|recorded)\b)/.test(
+      requirement,
+    ) ||
+    /^(?:the )?owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b/.test(
+      requirement,
+    )
   )
 }
 
@@ -64,6 +83,7 @@ function approvalRequest(directive: string): boolean {
     /^(?:wait for|ask for|request|require|get|obtain) owner approval\b/.test(directive) ||
     /^(?:wait for|ask) (?:the )?owner to (?:explicitly )?approve\b/.test(directive) ||
     /^hand\b.*\bover (?:to (?:the )?owner for approval|for owner approval)\b/.test(directive) ||
+    /^(?:the )?owner must (?:explicitly )?approve\b/.test(directive) ||
     /^owner approval (?:is )?required\b/.test(directive)
   )
 }

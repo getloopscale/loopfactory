@@ -5651,6 +5651,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Document the setup and then wait for owner approval before merging.',
+    'Do not change the heading and do not merge until the owner approves.',
+    'Do not merge until the owner has approved.',
     'Do not merge without explicit owner approval.',
     'Only merge after the owner approves.',
     'Hand the wording over for owner approval after checks pass and before merging.',
@@ -5705,6 +5708,10 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Do not\nwait for owner approval before merging.',
+    'You do not need to\nwait for owner approval before merging.',
+    'Explain when to\nrequest owner approval before merging.',
+    'Only merge after owner approval has been waived.',
     'You do not need to wait for owner approval before merging.',
     'Document when to request owner approval before merging.',
     'Explain why owner approval is required before merging.',
