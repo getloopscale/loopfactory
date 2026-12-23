@@ -5651,6 +5651,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Do not merge without explicit owner approval.',
+    'Only merge after the owner approves.',
+    'Hand the wording over for owner approval after checks pass and before merging.',
     'After checks pass and the commit is pushed, hand the wording over to the owner for approval before merging the pull request. Do not merge until the owner approves.',
     'Wait for the owner to approve the wording after checks pass and before merging. Do not merge until the owner explicitly approves.',
   ])(
@@ -5701,9 +5704,14 @@ describe('run-task delivery for a newly opened factory issue', () => {
     },
   )
 
-  it('queues integration for a welcome draft without an approval instruction (#1398)', async () => {
+  it.each([
+    'You do not need to wait for owner approval before merging.',
+    'Document when to request owner approval before merging.',
+    'Explain why owner approval is required before merging.',
+    'Update the README to describe owner approval.',
+  ])('queues integration without an approval instruction (#1398): %s', async (body) => {
     const taskId = await deliverIssue(
-      { title: 'Draft a welcome note', body: 'Update the README to describe owner approval.' },
+      { title: 'Draft a welcome note', body },
       welcomeDraft(),
       okHarness,
     )
