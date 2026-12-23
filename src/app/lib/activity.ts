@@ -16,7 +16,15 @@ export function activityOf(
   for (const part of message.parts) {
     const name = toolNameOf(part)
     if (!name) continue
-    if (part.state === 'output-denied' && name in t.changes) refused.push(t.changes[name])
+    const { refusal } = part
+    const rejected =
+      part.state === 'output-denied' ||
+      (part.state === 'output-error' &&
+        typeof refusal === 'object' &&
+        refusal !== null &&
+        'by' in refusal &&
+        refusal.by === 'human')
+    if (rejected && name in t.changes) refused.push(t.changes[name])
     else if (part.state !== 'output-available') continue
     else if (ACTING.has(name)) did.push(t.changes[name] ?? name)
     else looked.push(t.reads[name] ?? name)

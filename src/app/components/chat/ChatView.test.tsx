@@ -349,7 +349,9 @@ describe('the page a new conversation is taken to', () => {
             {
               type: 'tool-start_issue',
               toolCallId: 'label',
-              state: approved ? 'output-available' : 'output-denied',
+              ...(approved
+                ? { state: 'output-available', output: 'Added the factory label to o/r#14.' }
+                : { state: 'output-error', refusal: { by: 'human' } }),
             },
           ],
         },

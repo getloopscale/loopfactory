@@ -52,8 +52,12 @@ describe('what an answer did besides writing', () => {
     const result = (state: string) => activityOf({ parts: [call('start_issue', state)] })
     const label = ptBR.activity.changes.start_issue
     expect(result('approval-requested').did).toEqual([])
-    expect(result('output-error').did).toEqual([])
+    expect(result('output-error')).toEqual({ looked: [], did: [], refused: [] })
     expect(result('output-available').did).toEqual([label])
+    const failed = call('start_issue', 'output-error')
+    const rejected = { ...failed, refusal: { by: 'human' } }
+    expect(activityOf({ parts: [rejected] })).toEqual({ looked: [], did: [], refused: [label] })
+    expect(activityOf({ parts: [{ ...failed, refusal: { by: 'policy' } }] }).refused).toEqual([])
     expect(result('output-denied').refused).toEqual([label])
   })
 
