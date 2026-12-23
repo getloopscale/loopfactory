@@ -115,8 +115,9 @@ async function assertions(source: string) {
 }
 
 // The restricted child runs trusted specs. Delivered CommonJS modules have their
-// own intrinsics and no Node handles. Only primitive arguments and results cross
-// into or out of a module. The parent replays each assertion independently.
+// own intrinsics and no Node handles. Only primitives, the module's own objects
+// (behind read-only views) and paired built-ins cross into or out of a module.
+// The parent replays each assertion independently.
 const referenceRunner = String.raw`
 'use strict'
 const { spawnSync } = require('node:child_process')
@@ -132,6 +133,13 @@ function observe() {
   const { readFileSync, writeSync } = require('node:fs')
   const { dirname, resolve } = require('node:path')
   const vm = require('node:vm')
+  const util = require('node:util')
+  // A delivery may change the spec's built-ins through the mirror below.
+  // The recorder only uses what it captured before any delivery ran.
+  const { create, hasOwn, is, setPrototypeOf } = Object
+  const R = Reflect, finite = Number.isFinite, bind = Function.prototype.bind
+  const hostIntrinsics = [Function.prototype, Object.prototype]
+  const FIELDS = ['value','get','set','writable','enumerable','configurable']
   const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
   const run = vm.compileFunction(source, ['require', '__site'], {filename:spec})
   const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
@@ -142,41 +150,159 @@ function observe() {
   }
   function scalar(value) {
     if (value === null || typeof value === 'boolean' || typeof value === 'string' ||
-        (Number.isFinite(value) && !Object.is(value, -0))) return value
+        (finite(value) && !is(value, -0))) return value
     unsupported()
   }
-  // An own property can alias any inherited method, accessor or constructor.
-  // Pair the two realms before the implementation runs. Walk each intrinsic
-  // once, including symbols and cycles, without invoking any getters.
-  function inheritedViews(intrinsics) {
-    const views = new Map()
+  function own(item, key) {
+    const descriptor = R.getOwnPropertyDescriptor(item, key)
+    if (descriptor) setPrototypeOf(descriptor, null)
+    return descriptor
+  }
+  const sameDescriptor = (a, b) => FIELDS.every(f => hasOwn(a, f) === hasOwn(b, f) && is(a[f], b[f]))
+  const state = item => [R.getPrototypeOf(item), R.isExtensible(item), R.ownKeys(item).map(key => [key, own(item, key)])]
+  const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2].length === b[2].length &&
+    a[2].every(([key, d], i) => key === b[2][i][0] && sameDescriptor(d, b[2][i][1]))
+  // Every check of a realm happens before realm code runs again. A change found
+  // anywhere but right after the realm's own synchronous code may already have
+  // been missed by the spec, so only those points mirror it.
+  function settle(mirror) {
+    for (const module of modules.values()) module.sync(mirror)
+  }
+  // Each delivered module gets its own intrinsics and no Node handles. An own
+  // property can alias any inherited method, accessor or constructor, so the two
+  // realms are paired before the implementation runs: each intrinsic once,
+  // including symbols and cycles, without invoking any getters.
+  function bridge(realm, intrinsics) {
+    const views = new Map(), back = new Map(), wrappers = new WeakMap(), items = new WeakMap()
+    let mutated = false
     function pair(item, local) {
       if (item === null || (typeof item !== 'object' && typeof item !== 'function')) return
-      if (views.has(item)) {
-        if (views.get(item) !== local) unsupported()
+      if (views.has(item) || back.has(local)) {
+        if (views.get(item) !== local || back.get(local) !== item) unsupported()
         return
       }
       if (typeof local !== typeof item || local === null) unsupported()
       views.set(item, local)
-      for (const key of Reflect.ownKeys(item)) {
-        const source = Object.getOwnPropertyDescriptor(item, key)
-        const target = Object.getOwnPropertyDescriptor(local, key)
+      back.set(local, item)
+      for (const key of R.ownKeys(item)) {
+        const source = own(item, key), target = own(local, key)
         if (!target) unsupported()
         for (const field of ['value','get','set']) pair(source[field], target[field])
       }
     }
-    pair(intrinsics[0], Function.prototype)
-    pair(intrinsics[1], Object.prototype)
-    const snapshot = () => Array.from(views.keys(), item => [
-      Object.getPrototypeOf(item), Object.isExtensible(item), Object.getOwnPropertyDescriptors(item)
-    ])
-    const before = snapshot()
-    return { views, unchanged: () => require('node:util').isDeepStrictEqual(before, snapshot()) }
+    pair(intrinsics[0], hostIntrinsics[0])
+    pair(intrinsics[1], hostIntrinsics[1])
+    const last = new Map(Array.from(views.keys(), item => [item, state(item)]))
+
+    function hostDescriptor(d) {
+      const m = create(null)
+      for (const f of ['writable','enumerable','configurable']) if (hasOwn(d, f)) m[f] = d[f]
+      if (hasOwn(d, 'value')) m.value = view(d.value)
+      for (const f of ['get','set']) if (hasOwn(d, f)) {
+        if (d[f] !== undefined && !views.has(d[f])) unsupported()
+        m[f] = d[f] && views.get(d[f])
+      }
+      return m
+    }
+    // In one realm the delivery's changes to a built-in are the spec's changes
+    // too. Apply them to the paired host object, in the realm's key order.
+    function mirror(host, before, now) {
+      const [proto, extensible, keys] = now
+      if (proto !== before[0]) {
+        if (proto !== null && !views.has(proto)) unsupported()
+        if (!R.setPrototypeOf(host, proto && views.get(proto))) unsupported()
+      }
+      const old = new Map(before[2]), current = new Map(keys)
+      for (const key of old.keys()) if (!current.has(key) && !R.deleteProperty(host, key)) unsupported()
+      const kept = keys.filter(([key]) => old.has(key))
+      const order = before[2].filter(([key]) => current.has(key))
+      const moved = kept.findIndex(([key], i) => key !== order[i][0])
+      const from = moved < 0 ? Infinity : keys.indexOf(kept[moved])
+      keys.forEach(([key, d], i) => {
+        if (old.has(key) && i >= from) {
+          if (!R.deleteProperty(host, key)) unsupported()
+        } else if (old.has(key) && sameDescriptor(old.get(key), d)) return
+        if (!R.defineProperty(host, key, hostDescriptor(d))) unsupported()
+      })
+      if (!extensible && !R.preventExtensions(host)) unsupported()
+    }
+    function sync(allowed) {
+      for (const [item, before] of last) {
+        const now = state(item)
+        if (same(before, now)) continue
+        // Another realm would not see the change, as it would in one process.
+        if (!allowed || modules.size > 1) unsupported()
+        mutated = true
+        mirror(views.get(item), before, now)
+        last.set(item, now)
+      }
+    }
+    // Only scalars, the realm's own objects and their paired built-ins go in.
+    function inward(value) {
+      if (items.has(value)) return items.get(value)
+      if (back.has(value)) return back.get(value)
+      return scalar(value)
+    }
+    function outward(value) {
+      return value !== null && (typeof value === 'object' || typeof value === 'function')
+        ? view(value) : scalar(value)
+    }
+    // Keep identity across imports and saved references, including the cycle
+    // through fn.prototype.constructor. Never expose a delivered object directly.
+    function view(item) {
+      const callable = typeof item === 'function'
+      if (!callable && (item === null || typeof item !== 'object')) return item
+      if (views.has(item)) return views.get(item)
+      const expected = callable ? intrinsics[0] : intrinsics[1]
+      if (util.types.isProxy(item) || R.getPrototypeOf(item) !== expected) unsupported()
+      if (wrappers.has(item)) return wrappers.get(item)
+      // A bound target has no own prototype. Only mirror one when it exists.
+      const target = callable ? R.apply(bind, function() {}, [null]) : {}
+      function refresh() {
+        settle(false)
+        if (R.getPrototypeOf(item) !== expected) unsupported()
+        const keys = R.ownKeys(item)
+        for (const key of R.ownKeys(target)) {
+          if (!hasOwn(item, key) && !R.deleteProperty(target, key)) unsupported()
+        }
+        for (const key of keys) {
+          const descriptor = own(item, key)
+          if (!hasOwn(descriptor, 'value')) unsupported()
+          descriptor.value = view(descriptor.value)
+          if (!R.defineProperty(target, key, descriptor)) unsupported()
+        }
+        if (!R.isExtensible(item)) R.preventExtensions(target)
+        return keys
+      }
+      const proxy = new Proxy(target, setPrototypeOf({
+        apply(_, receiver, args) {
+          settle(false)
+          let result
+          try {
+            result = R.apply(item, receiver === undefined ? undefined : inward(receiver), args.map(inward))
+          } catch { unsupported() }
+          sync(true)
+          return result === undefined ? undefined : outward(result)
+        },
+        get(target, key) { refresh(); return R.get(target, key) },
+        has(target, key) { refresh(); return R.has(target, key) },
+        ownKeys: refresh,
+        getOwnPropertyDescriptor(target, key) { refresh(); return R.getOwnPropertyDescriptor(target, key) },
+        getPrototypeOf(target) { refresh(); return R.getPrototypeOf(target) },
+        isExtensible(target) { refresh(); return R.isExtensible(target) },
+        construct: unsupported, setPrototypeOf: unsupported, preventExtensions: unsupported,
+        set: unsupported, defineProperty: unsupported, deleteProperty: unsupported
+      }, null))
+      wrappers.set(item, proxy)
+      items.set(proxy, item)
+      return proxy
+    }
+    return { realm, view, sync, mutated: () => mutated }
   }
   function load(name) {
     if (typeof name !== 'string') unsupported()
     if (['assert','node:assert','node:assert/strict','assert/strict'].includes(name)) {
-      const assertions = Object.create(null)
+      const assertions = create(null)
       for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
         const check = require(name)[key]
         assertions[key] = check
@@ -186,69 +312,23 @@ function observe() {
     }
     const file = resolve(dirname(spec), name)
     if (name[0] !== '.' || !files.includes(file)) unsupported()
+    settle(false)
     if (!modules.has(file)) {
-      const realm = vm.createContext(Object.create(null), {codeGeneration:{strings:false, wasm:false}})
+      // A new realm would not see what an earlier one changed.
+      for (const module of modules.values()) if (module.mutated()) unsupported()
+      const realm = vm.createContext(create(null), {codeGeneration:{strings:false, wasm:false}})
       vm.runInContext("const module = {exports:{}}, exports = module.exports; " +
         "const require = name => { if (/^(node:)?assert(\\/strict)?$/.test(name)) return {}; throw Error() }", realm)
       const intrinsics = [...vm.runInContext('[Function.prototype, Object.prototype]', realm)]
-      const inherited = inheritedViews(intrinsics)
+      const module = bridge(realm, intrinsics)
       vm.compileFunction(readFileSync(file, 'utf8'), [], {filename:file, parsingContext:realm})()
-      modules.set(file, { realm, intrinsics, ...inherited, wrappers: new WeakMap() })
+      modules.set(file, module)
     }
-    const { realm, intrinsics, views, wrappers, unchanged } = modules.get(file)
-    const value = vm.runInContext('module.exports', realm)
-    if (!unchanged()) unsupported()
+    const module = modules.get(file)
+    const value = vm.runInContext('module.exports', module.realm)
+    module.sync(true)
     if (typeof value !== 'function') return scalar(value)
-
-    // Keep identity across imports and saved references, including the cycle
-    // through fn.prototype.constructor. Never expose a delivered object directly.
-    function view(item) {
-      const callable = typeof item === 'function'
-      if (!callable && (item === null || typeof item !== 'object')) return item
-      if (views.has(item)) return views.get(item)
-      const expected = callable ? intrinsics[0] : intrinsics[1]
-      if (require('node:util').types.isProxy(item) || Object.getPrototypeOf(item) !== expected) unsupported()
-      if (wrappers.has(item)) return wrappers.get(item)
-      // A bound target has no own prototype. Only mirror one when it exists.
-      const target = callable ? (function() {}).bind(null) : {}
-      function refresh() {
-        if (Object.getPrototypeOf(item) !== expected) unsupported()
-        const keys = Reflect.ownKeys(item)
-        for (const key of Reflect.ownKeys(target)) {
-          if (!Object.hasOwn(item, key)) delete target[key]
-        }
-        for (const key of keys) {
-          const descriptor = Object.getOwnPropertyDescriptor(item, key)
-          if (!Object.hasOwn(descriptor, 'value')) unsupported()
-          descriptor.value = view(descriptor.value)
-          Object.defineProperty(target, key, descriptor)
-        }
-        if (!Object.isExtensible(item)) Object.preventExtensions(target)
-        return keys
-      }
-      const proxy = new Proxy(target, {
-        apply(_, receiver, args) {
-          // A later call may restore an intrinsic after the spec read it.
-          if (!unchanged()) unsupported()
-          try {
-            const result = Reflect.apply(item, receiver === undefined ? undefined : scalar(receiver), args.map(scalar))
-            if (!unchanged()) unsupported()
-            return result === undefined ? undefined : scalar(result)
-          } catch { unsupported() }
-        },
-        get(target, key) { refresh(); return Reflect.get(target, key) },
-        has(target, key) { refresh(); return Reflect.has(target, key) },
-        ownKeys: refresh,
-        getOwnPropertyDescriptor(target, key) { refresh(); return Reflect.getOwnPropertyDescriptor(target, key) },
-        getPrototypeOf(target) { refresh(); return Reflect.getPrototypeOf(target) },
-        isExtensible(target) { refresh(); return Reflect.isExtensible(target) },
-        construct: unsupported, setPrototypeOf: unsupported, preventExtensions: unsupported,
-        set: unsupported, defineProperty: unsupported, deleteProperty: unsupported
-      })
-      wrappers.set(item, proxy)
-      return proxy
-    }
-    return view(value)
+    return module.view(value)
   }
   load.main = { filename: spec }
   function site(id, check) {
@@ -257,11 +337,12 @@ function observe() {
     return (...args) => {
       // A saved method may have changed without another read through the
       // export proxy. Never replay operands from incompatible realms.
-      for (const module of modules.values()) if (!module.unchanged()) unsupported()
+      settle(false)
       const n = key === 'ok' ? 1 : 2
       if (args.length < n) unsupported()
       const operands = args.slice(0,n).map(scalar)
-      records += (records ? ',' : '') + JSON.stringify([id,name,key,...operands])
+      // One value at a time: a changed Object.prototype.toJSON never applies to a primitive.
+      records += (records ? ',' : '') + '[' + [id,name,key,...operands].map(v => JSON.stringify(v)).join(',') + ']'
       if (records.length > 60000) unsupported()
       check(...operands)
     }
@@ -280,7 +361,8 @@ function observe() {
   process.on('beforeExit', () => { drained = true })
   process.on('exit', code => {
     hook.disable()
-    if (!invalid && modules.size && records && [...modules.values()].every(m => m.unchanged())) {
+    try { settle(false) } catch {}
+    if (!invalid && modules.size && records) {
       const complete = returned && drained && !code && !pending.size && !timers.size
       writeSync(3, tag + (complete ? 'complete' : 'threw') + '[' + records + ']')
     }
@@ -288,7 +370,7 @@ function observe() {
   hook.enable()
   const result = run(load, site)
   if (result === undefined) returned = true
-  else if (require('node:util').types.isPromise(result)) result.then(() => { returned = true })
+  else if (util.types.isPromise(result)) result.then(() => { returned = true })
   else unsupported()
 }
 // Also veto a run that does not finish under the original Node entry point.
@@ -298,11 +380,19 @@ function native() {
   const token = readFileSync(0, 'utf8')
   const spec = process.argv[1]
   const { AssertionError } = require('node:assert')
+  // The spec shares this realm with the delivery, which may replace built-ins
+  // such as bind or Symbol.hasInstance. Nothing here uses them after it runs.
+  const apply = Reflect.apply, isInstance = Function.prototype[Symbol.hasInstance]
+  let loaded = false, written = false
+  process.on('beforeExit', () => {
+    if (loaded && !written) writeSync(3, token + 'complete')
+    written = true
+  })
   try {
     require('node:module').runMain(spec)
-    if (require.cache[spec]?.loaded) process.once('beforeExit', () => writeSync(3, token + 'complete'))
+    loaded = require.cache[spec]?.loaded === true
   } catch (error) {
-    if (error instanceof AssertionError) writeSync(3, token + 'failed')
+    if (apply(isInstance, AssertionError, [error])) writeSync(3, token + 'failed')
     else throw error
   }
 }

@@ -97,6 +97,7 @@ value(false)
 const observed = saved.calls ?? 0
 value(true)
 require('node:assert').strictEqual(observed, 1)`,
+    true,
   ],
   [
     '(() => { function count() { delete count.call.calls }; count.call.calls = 1; return count })()',
@@ -107,6 +108,7 @@ require('node:assert').strictEqual(observed, 1)`,
 const observed = value.call.calls ?? 0
 value()
 require('node:assert').strictEqual(observed, 1)`,
+    true,
   ],
   [
     'function count() { count.saved = Object.getPrototypeOf(count); return 42 }',
@@ -130,6 +132,7 @@ require('node:assert').strictEqual(observed, 1)`,
     false,
     false,
     deferred('assert.strictEqual(Object.isExtensible(value.call), false)'),
+    true,
   ],
   [
     'function count() { Promise.resolve().then(() => { count.call.calls = 1 }); return 42 }',
@@ -190,6 +193,7 @@ assert.strictEqual(Object.getOwnPropertyDescriptor(value, 'saved').value === val
     false,
     false,
     deferred('assert.strictEqual(value.call.calls ?? 0, 1)'),
+    true,
   ],
   [
     'function count() { count.hasOwnProperty.calls = 1; return 42 }',
@@ -201,6 +205,7 @@ const assert = require('node:assert')
 const saved = value.hasOwnProperty
 assert.strictEqual(value(), 42)
 assert.strictEqual(saved.calls ?? 0, 1)`,
+    true,
   ],
   [
     'function count() { count.constructor.assignMarker = 1; return 42 }',
@@ -208,6 +213,7 @@ assert.strictEqual(saved.calls ?? 0, 1)`,
     false,
     false,
     deferred('assert.strictEqual(value.constructor.assignMarker ?? 0, 1)'),
+    true,
   ],
   [
     'function count() { count[Symbol.hasInstance].calls = 1; return 42 }',
@@ -215,6 +221,7 @@ assert.strictEqual(saved.calls ?? 0, 1)`,
     false,
     false,
     deferred('assert.strictEqual(value[Symbol.hasInstance].calls ?? 0, 1)'),
+    true,
   ],
   [
     'function count() { Function.prototype.calls = 1; return 42 }',
@@ -222,6 +229,7 @@ assert.strictEqual(saved.calls ?? 0, 1)`,
     false,
     false,
     deferred('assert.strictEqual(value.calls ?? 0, 1)'),
+    true,
   ],
   [
     'function count() { Object.prototype.calls = 1; return 42 }',
@@ -229,6 +237,85 @@ assert.strictEqual(saved.calls ?? 0, 1)`,
     false,
     false,
     deferred('assert.strictEqual(value.prototype.calls ?? 0, 1)'),
+    true,
+  ],
+  [
+    'function count() { count.call.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.call.calls ?? 0, 0)'),
+    false,
+  ],
+  [
+    'function count() { Function.prototype.calls = (Function.prototype.calls ?? 0) + 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+assert.strictEqual(require('./value.cjs')(), 42)
+assert.strictEqual(Function.prototype.calls, 2)
+assert.strictEqual(Object.keys(Function.prototype).join(), 'calls')`,
+    true,
+  ],
+  [
+    '(() => { const call = Function.prototype.call; call.a = 0; call.b = 0; return function count() { delete call.a; call.a = 1; return 42 } })()',
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(Object.keys(value.call).join(), 'b,a')
+assert.strictEqual(value.call.a, 1)`),
+    true,
+  ],
+  [
+    'function count() { Function.prototype.bind = function () { return this.calls }; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+assert.strictEqual(Object.assign(() => 0, {calls: 1}).bind === value.bind, true)
+assert.strictEqual(typeof value.bind, 'function')`,
+    true,
+  ],
+  [
+    'Object.assign(function count() { return 42 }, {add(n) { return this.base + n }, base: 40})',
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(value.add(2), 42)
+assert.strictEqual(value.add.call(value, 1), 41)`),
+    true,
+  ],
+  [
+    'Object.assign(function count() { return 42 }, {add(n) { return this.base + n }, base: 40})',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.add(1), 42)'),
+    false,
+  ],
+  [
+    'Object.assign(function count() { return 42 }, {self() { return this }, keys() { return Object.keys }})',
+    direct,
+    false,
+    false,
+    deferred(`assert.strictEqual(value.self() === value, true)
+assert.strictEqual(value.keys() === Object.keys, true)`),
+    true,
+  ],
+  [
+    'function count() { Promise.resolve().then(() => { Function.prototype.calls = 1 }); return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+Promise.resolve().then(() => assert.strictEqual(Function.prototype.calls ?? 0, 1))`,
   ],
   [
     'function count() { count.prototype = []; return 42 }',
