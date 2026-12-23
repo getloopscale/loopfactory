@@ -48,6 +48,23 @@ describe('what an answer did besides writing', () => {
     })
   })
 
+  it('only confirms an issue from the expected successful start_job output', () => {
+    const output = 'Opened https://github.com/owner/repo/issues/23 and started the factory on it.'
+    const result = { type: 'tool-start_job', state: 'output-available', output }
+    expect(activityOf({ parts: [result] }).did).toEqual([
+      'abriu uma issue e começou (owner/repo#23)',
+    ])
+    for (const part of [
+      { ...result, state: 'output-error' },
+      { ...result, state: 'output-denied' },
+      { ...result, state: 'approval-requested' },
+      { ...result, output: output.replace('github.com', 'example.com') },
+      { ...result, output: { secret: 'RAW' } },
+    ]) {
+      expect(activityOf({ parts: [part] }).did).toEqual([])
+    }
+  })
+
   it('does not call a refused reading a refusal', () => {
     expect(activityOf({ parts: [call('list_tasks', 'output-denied')] })).toEqual({
       looked: [],

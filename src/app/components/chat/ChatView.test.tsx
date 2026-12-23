@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -313,6 +320,97 @@ describe('the page a new conversation is taken to', () => {
       </ChatsProvider>
     </MemoryRouter>
   )
+
+  const request = text('u', 'user', 'Abra uma issue em getloopscale/factory-sandbox')
+  function firstTurn(id: string) {
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [request]
+    agent.status = 'streaming'
+    return render(pages())
+  }
+
+  it('keeps the first failed answer visible after saving the conversation', async () => {
+    const view = firstTurn('failed')
+    agent.status = 'error'
+    agent.error = new Error('sem chave')
+    await act(async () => view.rerender(pages()))
+    expect(calls.some((c) => c.method === 'PUT')).toBe(true)
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+    expect(screen.getByText(/sem chave/)).toBeDefined()
+    expect(screen.getByText(/factory-sandbox/)).toBeDefined()
+
+    agent.status = 'streaming'
+    agent.error = undefined
+    view.rerender(pages())
+    agent.status = 'done'
+    agent.thread = [request, text('a', 'assistant', 'Pronto.')]
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe('/chat/failed'))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('explains a completed turn with no visible answer', async () => {
+    const view = firstTurn('empty')
+    agent.thread = [
+      text('old', 'assistant', 'Resposta anterior'),
+      request,
+      { id: 'a', role: 'assistant', parts: [{ type: 'tool-start_job', state: 'output-error' }] },
+    ]
+    agent.status = 'done'
+    await act(async () => view.rerender(pages()))
+    expect(calls.some((c) => c.method === 'PUT')).toBe(true)
+    expect(screen.getByRole('alert').textContent).toBe(ptBR.chat.noAnswer)
+    expect(screen.getByLabelText('where').textContent).toBe('/')
+  })
+
+  it('keeps the start_job approval available on the first turn', async () => {
+    const view = firstTurn('approval')
+    agent.pendingApprovals = [
+      {
+        approvalId: 'issue',
+        toolName: 'start_job',
+        input: { repository: 'getloopscale/factory-sandbox', title: 'Note', body: 'Add a note' },
+      },
+    ]
+    view.rerender(pages())
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /aprovar/i }))
+    expect(agent.approve).toHaveBeenCalledWith('issue', { approved: true })
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    agent.pendingApprovals = []
+    agent.status = 'done'
+    agent.thread = [
+      request,
+      {
+        id: 'a',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-start_job',
+            state: 'output-available',
+            output:
+              'Opened https://github.com/getloopscale/factory-sandbox/issues/42 and started the factory on it.',
+          },
+        ],
+      },
+    ]
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe('/chat/approval'))
+  })
+
+  it('does not warn about an answer the owner stopped', async () => {
+    routes['GET /api/panel/chats/stopped'] = json({ chat: { model: 'openrouter' }, messages: [] })
+    routes['PUT /api/panel/chats/stopped/messages'] = json({ id: 'stopped' })
+    agent.thread = [request]
+    agent.status = 'streaming'
+    const view = render(tree('stopped'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Parar' }))
+    agent.status = 'done'
+    await act(async () => view.rerender(tree('stopped')))
+    expect(calls.some((c) => c.method === 'PUT')).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 
   it('shows the answer at once, without loading what was just kept', async () => {
     const id = '33333333-3333-4333-8333-333333333333'

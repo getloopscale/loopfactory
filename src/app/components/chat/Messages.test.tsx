@@ -58,6 +58,25 @@ describe('a conversation as the owner reads it', () => {
     expect(container.textContent).toBe(`${en.chat.refused}: ${en.activity.changes.approve_task}`)
   })
 
+  it('identifies the issue from a successful start_job result without exposing raw tool data', () => {
+    const opened = {
+      ...call('start_job', 'output-available'),
+      output:
+        'Opened https://github.com/getloopscale/factory-sandbox/issues/42 and started the factory on it.',
+    }
+    render(
+      <Messages
+        running={false}
+        model="x"
+        messages={[
+          { id: 'a', role: 'assistant', parts: [opened, call('start_job', 'output-error')] },
+        ]}
+      />,
+    )
+    expect(screen.getByText(/getloopscale\/factory-sandbox#42/)).toBeDefined()
+    expect(screen.queryByText(/RAW|Opened https/)).toBeNull()
+  })
+
   it('shows that an answer is coming', () => {
     render(
       <Messages

@@ -4,7 +4,16 @@ import { useNavigate } from 'react-router'
 import { useAgent } from 'loopzero/client'
 
 import type { ChatMessageView, ChatModel } from '../../../shared/panel'
-import { AGENT_PATH, chatApi, displayed, handedOver, handOver, promptWith } from '../../lib/chat'
+import { activityOf } from '../../lib/activity'
+import {
+  AGENT_PATH,
+  chatApi,
+  displayed,
+  handedOver,
+  handOver,
+  promptWith,
+  textOf,
+} from '../../lib/chat'
 import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
 import { useCopy } from '../../lib/copy'
@@ -15,6 +24,18 @@ import { ModelPicker } from './ModelPicker'
 import { Messages } from './Messages'
 import { Pending } from './Pending'
 import { MessageBox } from './MessageBox'
+
+/** Only the current turn can answer the latest request. A lookup alone gives no outcome. */
+function hasAnswer(messages: ChatMessageView[]) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'user') break
+    if (message.role !== 'assistant') continue
+    const { did, refused } = activityOf(message)
+    if (textOf(message).trim() || did.length || refused.length) return true
+  }
+  return false
+}
 
 /**
  * A conversation with the factory's assistant, or the empty one that starts a new. What was said before
@@ -33,7 +54,8 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [loadError, setLoadError] = useState(false)
   const [value, setValue] = useState('')
   const [unsaved, setUnsaved] = useState(false)
-  // A conversation created by an attempt to keep it whose save then failed: the next attempt reuses it.
+  const [stopped, setStopped] = useState(false)
+  // A save can leave us on the new-chat page. Reuse its id on the next answer.
   const created = useRef<string | undefined>(undefined)
   const { needsConnection, recheck: checkConnection } = useChatgptConnection(model)
 
@@ -77,23 +99,28 @@ export function ChatView({ chatId }: { chatId?: string }) {
    * Keeps the conversation: creates it the first time, and sends the owner to its address once it is saved.
    * A request that fails leaves the answer on the page with a message; the next answer tries again.
    */
-  const keep = useCallback(async () => {
-    try {
-      let target = chatId ?? created.current
-      if (!target) {
-        target = (await chatApi.create(model)).id
-        created.current = target
+  const keep = useCallback(
+    async (open: boolean) => {
+      try {
+        let target = chatId ?? created.current
+        if (!target) {
+          target = (await chatApi.create(model)).id
+          created.current = target
+        }
+        await chatApi.save(target, latest.current)
+        setUnsaved(false)
+        handOver(target, latest.current, model)
+        reload()
+        if (!chatId && open) void navigate(`/chat/${target}`, { replace: true })
+      } catch {
+        setUnsaved(true)
       }
-      await chatApi.save(target, latest.current)
-      setUnsaved(false)
-      handOver(target, latest.current, model)
-      reload()
-      if (!chatId) void navigate(`/chat/${target}`, { replace: true })
-    } catch {
-      setUnsaved(true)
-    }
-  }, [chatId, model, navigate, reload])
+    },
+    [chatId, model, navigate, reload],
+  )
 
+  const pending = agent.pendingApprovals.length > 0
+  const unanswered = agent.status === 'done' && !pending && !stopped && !hasAnswer(messages)
   const before = useRef(agent.status)
   useEffect(() => {
     const was = before.current
@@ -103,13 +130,15 @@ export function ChatView({ chatId }: { chatId?: string }) {
       (agent.status === 'done' || agent.status === 'error') &&
       latest.current.length > 0
     ) {
-      void keep()
+      // Navigating remounts useAgent and drops its live error or approval card.
+      void keep(agent.status === 'done' && !pending && !unanswered)
     }
-  }, [agent.status, keep])
+  }, [agent.status, keep, pending, unanswered])
 
   function send(text: string) {
     const trimmed = text.trim()
     if (trimmed === '' || agent.status === 'streaming') return
+    setStopped(false)
     agent.send({ message: promptWith(latest.current, trimmed) })
     setValue('')
   }
@@ -128,6 +157,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const composer = (
     <div className="w-full">
       <Pending conversation={agent} />
+      {unanswered ? (
+        <p role="alert" className="mb-2 text-sm">
+          {t.chat.noAnswer}
+        </p>
+      ) : null}
       {unsaved ? (
         <p role="alert" className="mb-2 text-sm text-destructive">
           {t.chat.notSaved}
@@ -139,7 +173,10 @@ export function ChatView({ chatId }: { chatId?: string }) {
         onValueChange={setValue}
         onSubmit={send}
         running={running}
-        onStop={() => agent.abort()}
+        onStop={() => {
+          setStopped(true)
+          agent.abort()
+        }}
         placeholder={t.chat.askFactory}
         trailing={<ModelPicker model={model} onChange={changeModel} />}
       />

@@ -1385,6 +1385,8 @@ export const en = {
     askFactory: 'Ask the factory',
     metaDescription: 'Talk to the factory.',
     failedTitle: "I couldn't answer",
+    noAnswer:
+      'No answer came back. I can’t confirm whether the requested action succeeded. Check before trying again.',
     failedHint:
       'The model did not answer. The most common cause is the OpenRouter key being out of credit or without permission for this model. The "Setup" page shows what is ready. Try again in a moment.',
     blurbs: {
