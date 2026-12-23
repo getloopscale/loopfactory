@@ -28,15 +28,22 @@ export type Limits = {
    * stalled. Past a run's own length, since a queue of runs that start as others end is not stalled.
    */
   queueStallMs?: number
+  /**
+   * How long due runs that nothing holds may wait while no run started in any repository before the queue is said
+   * to be stalled: no worker seems to take them, which the owner should hear of before `queueStallMs` (#1253).
+   */
+  queueIdleMs?: number
 }
 
 const QUEUE_STALL_MS = 60 * 60_000
+const QUEUE_IDLE_MS = 15 * 60_000
 
 export const LIMITS: Limits = {
   stallMs: 45 * 60_000,
   pickupMs: 10 * 60_000,
   snapshotGraceMs: 5 * 60_000,
   queueStallMs: QUEUE_STALL_MS,
+  queueIdleMs: QUEUE_IDLE_MS,
 }
 
 export type SuperviseDeps = {
@@ -260,6 +267,7 @@ async function stalledQueueFindings(
   db: Database,
   now: Date,
   stallMs: number,
+  idleMs: number,
 ): Promise<Found[] | null> {
   const queues = await waitingQueues(db, now)
   if (!queues) return null
@@ -285,6 +293,7 @@ async function stalledQueueFindings(
     },
     now,
     stallMs,
+    idleMs,
   )
 }
 
@@ -336,7 +345,12 @@ export async function detect(deps: SuperviseDeps): Promise<Detected> {
   }
 
   // A repository whose queued runs nobody starts: held, or due with no worker taking them.
-  const stalledQueue = await stalledQueueFindings(db, now, limits.queueStallMs ?? QUEUE_STALL_MS)
+  const stalledQueue = await stalledQueueFindings(
+    db,
+    now,
+    limits.queueStallMs ?? QUEUE_STALL_MS,
+    limits.queueIdleMs ?? QUEUE_IDLE_MS,
+  )
   if (stalledQueue) {
     checked.add('queue')
     found.push(...stalledQueue)

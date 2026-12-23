@@ -306,6 +306,48 @@ describe('a repository whose queued runs nobody starts', () => {
   })
 })
 
+describe('due runs no worker takes (#1253)', () => {
+  it('flags them after 15 minutes with no run started anywhere, and resolves it once a run starts', async () => {
+    const waiting = await seed('intake', 15)
+    await queuedRun(waiting, 15)
+
+    const first = await supervise({ db: getDb(), now })
+    expect(first.opened).toContain('stalled:queue:paulo/app')
+    const [open] = await getDb()
+      .select()
+      .from(finding)
+      .where(eq(finding.key, 'stalled:queue:paulo/app'))
+    expect(open.detail).toContain('1 queued run of paulo/app, none started for 15 minutes')
+    expect(open.detail).toContain('check that the workers are running')
+
+    await seed('sandbox', 1)
+    const second = await supervise({ db: getDb(), now })
+    expect(second.resolved).toContain('stalled:queue:paulo/app')
+  })
+
+  it('waits the idle limit before flagging them', async () => {
+    const waiting = await seed('intake', 14)
+    await queuedRun(waiting, 14)
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('leaves them alone while runs keep starting', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20)
+    await seed('sandbox', 10)
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('leaves held runs to the hour limit', async () => {
+    const waiting = await seed('intake', 20)
+    await queuedRun(waiting, 20, true)
+
+    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+})
+
 describe('approved work in merge with no job to merge it', () => {
   it('flags it, as a queued task is, when the merge-task job is gone or failed after the pickup time', async () => {
     const lost = await seed('merge', 15)

@@ -770,7 +770,24 @@ export type GuideView = { available: boolean; reason?: string }
  * What `GET /api/panel/inbox` answers: the tasks that wait for a person, and the assistants a provider refuses the
  * key of (#1137), which wait for the owner as much and belong to no task.
  */
-export type InboxReport = { items: InboxItem[]; alerts: AssistProviderRefusal[] }
+export type InboxReport = {
+  items: InboxItem[]
+  alerts: AssistProviderRefusal[]
+  /**
+   * The repositories whose due runs no worker takes, no run having started anywhere (#1253): an open `queue` finding
+   * of the supervisor, which waits for the owner to look at the workers. Missing from an older server.
+   */
+  queues?: QueueAlert[]
+}
+
+/** A queue whose due runs nobody starts, as the supervisor's open finding says. */
+export type QueueAlert = {
+  repository: string
+  /** The task of the run that waited longest. */
+  taskId: number | null
+  detail: string
+  since: string
+}
 
 /** What the inbox lists: a task that waits for a person, and why. */
 export type InboxItem = {

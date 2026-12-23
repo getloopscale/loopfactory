@@ -2787,6 +2787,8 @@ export const ptBR: Copy = {
     keyRefused: 'A chave de um assistente é recusada',
     keyRefusedDetail: (provider: string) =>
       `${provider} recusa a chave dos assistentes que rodam nele, então eles falham até ela ser trocada.`,
+    queueIdle: 'Nenhum worker pega as execuções na fila',
+    queueIdleAction: 'Confira se os workers estão rodando. Saúde tem os detalhes.',
   },
   code: {
     heading: 'Modo Código',
