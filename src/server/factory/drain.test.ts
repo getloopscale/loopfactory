@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { TOKEN_LIFE_LEFT_MS } from '../github/app'
@@ -5,6 +8,46 @@ import { CREDENTIAL_RENEWAL_MS } from './credential-renewal'
 import { JOB_SHUTDOWN_WAIT_MS } from './drain'
 import { MAX_RUN_MS } from './run-limit'
 import { DEFAULT_TIMEOUTS } from './run'
+import { isWorkerOnly } from './worker-only'
+
+describe('the standalone staging service', () => {
+  const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  const defaults = parseEnv(
+    Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
+  )
+
+  it('serves the panel and takes jobs from the staging queue in the same process', async () => {
+    try {
+      for (const key of ['FACTORY_SERVER_ONLY', 'FACTORY_WORKER_ONLY', 'FACTORY_JOBS']) {
+        vi.stubEnv(key, defaults[key])
+      }
+      vi.stubEnv('DATABASE_URL', 'postgres://factory:factory@localhost:1/staging')
+      vi.resetModules()
+      const { default: loaded } = await import('../../../loopzero.config')
+
+      expect(isWorkerOnly()).toBe(false)
+      expect(loaded.cron?.lock).toBeDefined()
+      expect(loaded.jobs?.backend).toBeDefined()
+      expect(loaded.jobs?.worker.enabled).toBe(true)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('requires the staging checkout environment and checks migrations before starting', () => {
+    expect(defaults.DATABASE_URL).toBe('')
+    expect(unit).toMatch(/^WorkingDirectory=@ROOT@$/m)
+    expect(unit).toMatch(/^EnvironmentFile=@ROOT@\/\.env\.local$/m)
+    expect(unit).toMatch(/^ExecStartPre=@NODE_BIN@\/pnpm run db:check$/m)
+    expect(unit).toMatch(/^ExecStart=@ROOT@\/node_modules\/\.bin\/loopzero start$/m)
+  })
+
+  it('allows the worker to drain its active run on restart', () => {
+    const minutes = unit.match(/^TimeoutStopSec=(\d+)min$/m)?.[1]
+    expect(Number(minutes) * 60_000).toBeGreaterThan(JOB_SHUTDOWN_WAIT_MS)
+    expect(unit).toMatch(/^KillMode=mixed$/m)
+  })
+})
 
 // A restart must let the run in progress finish (getloopscale/loopzero#1292). Four places have to agree on that,
 // and each one alone looks right; these tests fail when one of them drifts from the others.
