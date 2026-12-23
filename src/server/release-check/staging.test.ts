@@ -568,6 +568,31 @@ describe('deployStaging', () => {
     ])
   })
 
+  it.each([
+    { local: '', expected: [undefined, undefined, undefined] },
+    {
+      local: 'FACTORY_SERVER_ONLY=0\nFACTORY_WORKER_ONLY=0\nFACTORY_JOBS=on\n',
+      expected: ['0', '0', 'on'],
+    },
+  ])(
+    'uses only staging’s process roles for deploy commands ($local)',
+    async ({ local, expected }) => {
+      const { here, run, env } = setup({ envFile: `DATABASE_URL=${STAGING_DB}\n${local}` })
+      const caller = {
+        ...env,
+        FACTORY_SERVER_ONLY: '1',
+        FACTORY_WORKER_ONLY: '1',
+        FACTORY_JOBS: 'off',
+      }
+      await deployStaging('v1.0.0', caller, here, async (command, args, options) => {
+        const { FACTORY_SERVER_ONLY, FACTORY_WORKER_ONLY, FACTORY_JOBS } = options.env
+        expect([FACTORY_SERVER_ONLY, FACTORY_WORKER_ONLY, FACTORY_JOBS]).toEqual(expected)
+        return run(command, args, options)
+      })
+      expect(caller.FACTORY_JOBS).toBe('off')
+    },
+  )
+
   it('fetches from the remote it is given', async () => {
     const { here, calls, run, env } = setup()
     await deployStaging(

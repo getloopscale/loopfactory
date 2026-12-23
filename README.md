@@ -106,22 +106,33 @@ issue. Staging needs its own GitHub App installed on the test repositories named
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
 
-For a staging checkout with no separate worker, install `ops/systemd/aifactory-staging.service`. It serves
-the panel, runs crons and takes one job at a time. The production `aifactory.service` leaves all jobs to
-separate workers, so installing it alone can leave requests in intake.
+### Running staging as one service
 
-1. Set `@ROOT@` to the absolute staging checkout and `@NODE_BIN@` to the directory containing Node and pnpm.
-   Install the resulting file as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
-2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. Set `PORT` if the staging proxy
-   uses a port other than 3100. The file overrides the unit defaults, so remove `FACTORY_SERVER_ONLY=1`,
-   `FACTORY_WORKER_ONLY=1` and `FACTORY_JOBS=off` if present.
-3. With staging built and its database migrated, run `systemctl --user daemon-reload`, then
-   `systemctl --user enable aifactory-staging.service` and `systemctl --user restart aifactory-staging.service`.
-   Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` in the factory running the round.
-   The deploy restarts the installed unit. It does not copy the template.
+Use `ops/systemd/aifactory-staging.service` for a staging host with a single service. It runs the panel,
+crons and one job worker together, taking one job at a time. The production `aifactory.service` leaves
+every job to separate workers, so using that unit alone lets requests appear in Cockpit but leaves
+them queued in intake.
 
-A staging is a factory of its own, and its Setup page must be ready before a round means anything. Two items need
-the staging host itself:
+1. Fill in `@ROOT@` with the absolute staging checkout path and `@NODE_BIN@` with the directory containing
+   Node and pnpm. For `@STAGING_PORT@`, use loopback port 3100 unless the staging proxy uses another port.
+   Install the filled-in unit as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
+2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. The file can override `PORT`.
+   Remove `FACTORY_JOBS=off` and leave `FACTORY_JOBS` unset so the worker runs. Remove `FACTORY_SERVER_ONLY=1`
+   and `FACTORY_WORKER_ONLY=1` too, although the service overrides both at startup even if set in the file.
+3. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
+   checks. The deploy restarts the installed unit without copying the template. Once staging is built
+   and migrated, run the following as the staging user.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable aifactory-staging.service
+systemctl --user restart aifactory-staging.service
+journalctl --user -u aifactory-staging.service -n 50
+```
+
+Look for `worker polling` in the latest startup log. A restart waits for active work to finish.
+
+Before running a round, check that staging's own Setup page is ready. Two items need the staging host itself.
 
 - **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
   GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
@@ -136,10 +147,16 @@ Setup then shows both as ready; a delivery GitHub redelivers from the App's sett
 Last, enable a test repository: on staging's Repositories page, press Refresh, then enable one of the
 repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, but a labelled issue becomes a task
 only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
-staging's panel. With a free sandbox and no earlier work, confirm the task leaves intake and records its first
+staging's panel. With a free sandbox and no earlier work, confirm the task leaves intake and reaches the sandbox
 stage in Cockpit. If the queue stays idle, check `journalctl --user -u aifactory-staging.service` for startup
-errors and the panel for a provider pause or a held queue. Setup counts the enabled repositories but does not
-name them, so check the test repository on the Repositories page itself.
+errors and the panel for a stopped line, a coordinator hold or a sandbox provider pause before restarting
+anything. Setup counts the enabled repositories but does not name them, so check the test repository on the
+Repositories page itself.
+
+To verify job processing with a free sandbox and questions enabled, create work with **Start now** selected.
+Ask for a README welcome line whose exact wording the owner must choose. Within 20 minutes, check that the task
+leaves intake and the wording question appears on the issue and in the inbox. Reply on the issue, then verify
+that the inbox question clears and the pull request uses the supplied wording.
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 

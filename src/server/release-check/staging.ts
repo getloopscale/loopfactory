@@ -305,7 +305,12 @@ export async function deployStaging(
   if (!own.DATABASE_URL) throw new StagingDeployError(`${envFile} names no DATABASE_URL`)
   if (own.DATABASE_URL === env.DATABASE_URL)
     throw new StagingDeployError("the staging database is the caller's; nothing was changed")
-  const stagingEnv: NodeJS.ProcessEnv = { ...env, ...own }
+  // The caller can be a dedicated worker or server. Only staging chooses its process roles.
+  const inherited = { ...env }
+  delete inherited.FACTORY_SERVER_ONLY
+  delete inherited.FACTORY_WORKER_ONLY
+  delete inherited.FACTORY_JOBS
+  const stagingEnv = { ...inherited, ...own }
   const step = async (args: [string, ...string[]], failure: string) => {
     try {
       return await run(args[0], args.slice(1), { cwd: dir, env: stagingEnv })

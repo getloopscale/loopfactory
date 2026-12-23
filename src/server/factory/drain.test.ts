@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TOKEN_LIFE_LEFT_MS } from '../github/app'
 import { CREDENTIAL_RENEWAL_MS } from './credential-renewal'
@@ -10,28 +10,41 @@ import { MAX_RUN_MS } from './run-limit'
 import { DEFAULT_TIMEOUTS } from './run'
 import { isWorkerOnly } from './worker-only'
 
-describe('the standalone staging service', () => {
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+describe('the single staging service', () => {
   const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+
   const defaults = parseEnv(
     Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
   )
 
-  it('serves the panel and takes jobs from the staging queue in the same process', async () => {
-    try {
-      for (const key of ['FACTORY_SERVER_ONLY', 'FACTORY_WORKER_ONLY', 'FACTORY_JOBS']) {
-        vi.stubEnv(key, defaults[key])
-      }
-      vi.stubEnv('DATABASE_URL', 'postgres://factory:factory@localhost:1/staging')
-      vi.resetModules()
-      const { default: loaded } = await import('../../../loopzero.config')
-
-      expect(isWorkerOnly()).toBe(false)
-      expect(loaded.cron?.lock).toBeDefined()
-      expect(loaded.jobs?.backend).toBeDefined()
-      expect(loaded.jobs?.worker.enabled).toBe(true)
-    } finally {
-      vi.unstubAllEnvs()
+  async function stagingConfig(jobs = defaults.FACTORY_JOBS) {
+    vi.stubEnv('DATABASE_URL', 'postgres://localhost:1/factory_staging')
+    vi.stubEnv('FACTORY_JOBS', jobs)
+    vi.stubEnv('FACTORY_SERVER_ONLY', '1')
+    vi.stubEnv('FACTORY_WORKER_ONLY', '1')
+    const start = unit.match(
+      /^ExecStart=\/usr\/bin\/env (.+) @ROOT@\/node_modules\/\.bin\/loopzero start$/m,
+    )
+    if (!start) throw new Error('Expected the staging unit to launch LoopZero through env')
+    for (const assignment of start[1].split(' ')) {
+      const [key, value] = assignment.split('=')
+      vi.stubEnv(key, value)
     }
+    vi.resetModules()
+    return (await import('../../../loopzero.config')).default
+  }
+
+  it('serves the panel and crons and polls the staging queue even with inherited role flags', async () => {
+    const loaded = await stagingConfig()
+    expect(loaded.storage).toMatchObject({ databases: { main: { database: 'factory_staging' } } })
+    expect(loaded.jobs?.backend).toBeDefined()
+    expect(loaded.jobs?.worker.enabled).toBe(true)
+    expect(loaded.cron?.lock).toBeDefined()
+    expect(isWorkerOnly()).toBe(false)
   })
 
   it('requires the staging checkout environment and checks migrations before starting', () => {
@@ -39,13 +52,20 @@ describe('the standalone staging service', () => {
     expect(unit).toMatch(/^WorkingDirectory=@ROOT@$/m)
     expect(unit).toMatch(/^EnvironmentFile=@ROOT@\/\.env\.local$/m)
     expect(unit).toMatch(/^ExecStartPre=@NODE_BIN@\/pnpm run db:check$/m)
-    expect(unit).toMatch(/^ExecStart=@ROOT@\/node_modules\/\.bin\/loopzero start$/m)
+    expect(defaults.FACTORY_SERVER_ONLY).toBe('0')
+    expect(defaults.FACTORY_WORKER_ONLY).toBe('0')
+    expect(defaults.FACTORY_JOBS).toBe('on')
   })
 
   it('allows the worker to drain its active run on restart', () => {
     const minutes = unit.match(/^TimeoutStopSec=(\d+)min$/m)?.[1]
     expect(Number(minutes) * 60_000).toBeGreaterThan(JOB_SHUTDOWN_WAIT_MS)
     expect(unit).toMatch(/^KillMode=mixed$/m)
+  })
+
+  it('keeps jobs disabled when explicitly switched off', async () => {
+    const loaded = await stagingConfig('off')
+    expect(loaded.jobs).toBeUndefined()
   })
 })
 
@@ -59,7 +79,6 @@ describe('a restart of a process that runs tasks', () => {
     vi.stubEnv('FACTORY_JOBS', '')
     vi.resetModules()
     const { default: loaded } = await import('../../../loopzero.config')
-    vi.unstubAllEnvs()
 
     expect(loaded.jobs?.worker.shutdownTimeoutMs).toBe(JOB_SHUTDOWN_WAIT_MS)
   })
@@ -70,7 +89,6 @@ describe('a restart of a process that runs tasks', () => {
     vi.stubEnv('FACTORY_SERVER_ONLY', '1')
     vi.resetModules()
     const { default: loaded } = await import('../../../loopzero.config')
-    vi.unstubAllEnvs()
 
     expect(loaded.jobs?.worker.enabled).toBe(false)
     expect(loaded.jobs?.backend).toBeDefined()
