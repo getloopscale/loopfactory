@@ -31,7 +31,8 @@
     "backup:check": "tsx src/server/ops/backup.ts --check",
     "github-app:setup": "tsx src/server/ops/github-app-setup.ts",
     "e2b:template": "tsx --env-file=.env.local src/server/ops/build-e2b-template.ts",
-    "deploy:local": "pnpm install --frozen-lockfile && pnpm build && pnpm backup && DATABASE_URL=${DATABASE_URL:-postgres://factory:factory@localhost:54329/factory} pnpm db:migrate && systemctl --user restart aifactory.service && systemctl --user restart --no-block 'aifactory-worker@*.service'",
+    "claude:install": "tsx src/server/ops/install-claude.ts",
+    "deploy:local": "pnpm install --frozen-lockfile && pnpm build && pnpm claude:install && pnpm backup && DATABASE_URL=${DATABASE_URL:-postgres://factory:factory@localhost:54329/factory} pnpm db:migrate && systemctl --user restart aifactory.service && systemctl --user restart --no-block 'aifactory-worker@*.service'",
     "push:keys": "web-push generate-vapid-keys"
   },
   "dependencies": {
