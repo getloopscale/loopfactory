@@ -1044,3 +1044,17 @@ it('audits manual removal of a check without treating it as an automatic adjustm
     after: { checks: null },
   })
 })
+
+it('audits each concurrent first save against its immediate predecessor', async () => {
+  await Promise.all(
+    [60, 70, 80, 90, 100].map((runLimitMinutes) =>
+      saveRepository(deps(), 'Paulo/App', { runLimitMinutes }),
+    ),
+  )
+  const rows = await getDb().select().from(overlayAdjustment).orderBy(overlayAdjustment.id)
+  expect(rows).toHaveLength(5)
+  expect(rows[0].before.runLimitMinutes).toBeNull()
+  for (const [i, row] of rows.slice(1).entries()) expect(row.before).toEqual(rows[i].after)
+  const [project] = await getDb().select().from(repository)
+  expect(project.runLimitMinutes).toBe(rows[4].after.runLimitMinutes)
+})

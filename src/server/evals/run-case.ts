@@ -1,3 +1,4 @@
+import { mergerPrompt } from '../agents/prompts/merger'
 import { projectChecks } from '../factory/repo-config'
 import { resolveTimeouts } from '../factory/run-limit'
 import { forRole } from '../overlay/prompt'
@@ -122,6 +123,8 @@ import { whenSlotFree } from './sandbox-slot'
 export type EvalDeps = {
   overlay?: Extras
   candidate?: Overlay
+  /** Only when evaluating a change to the merger. */
+  merger?: CodingHarness
   exercised?: Set<string>
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
@@ -212,7 +215,7 @@ export class CaseClock {
  * - Nothing is pushed, delivered or recorded: no stage, no stored review, check or plan, no pull request, no handoff
  *   or merge.
  * - The base never moves: no merge of the integration branch (`mergedBeforeIntegration`, `mergeWithoutAgent`, the
- *   merge agent, `mergeBase`), no `reviewBase` (the change is measured from the case's base), no `approvalKept`.
+ *   merge agent outside its separate candidate fixture, `mergeBase`), no `reviewBase` (the change is measured from the case's base), no `approvalKept`.
  * - The plan: a case has no `planFirst` and always plans when a planner apart from the builder is given, even for a
  *   builder that cannot resume, where `Run.planChange` plans nothing (and refuses a planner apart that cannot resume).
  * - No question is asked: its prompt says nobody answers (`askQuestions: false`), so, like a `Run` in a repository
@@ -285,7 +288,7 @@ class CaseRun {
    */
   private async agentCall(
     step: CaseStepName,
-    role: 'builder' | 'planner' | 'reviewer' | 'security',
+    role: 'builder' | 'planner' | 'reviewer' | 'security' | 'merger',
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
@@ -295,14 +298,63 @@ class CaseRun {
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
     const performed = step === 'lens' ? 'lens' : role
-    // Case reports include planning in the builder's cost.
-    this.charges[performed === 'planner' ? 'builder' : performed].push(result.costUsd ?? 0)
+    // Case reports include planning and merging in the builder's cost.
+    const charged = performed === 'planner' || performed === 'merger' ? 'builder' : performed
+    this.charges[charged].push(result.costUsd ?? 0)
     if (result.ok) {
-      this.deps.exercised?.add(performed)
+      if (performed !== 'merger') this.deps.exercised?.add(performed)
       this.deps.exercised?.add('costLimitUsd')
       this.deps.exercised?.add('runLimitMinutes')
     }
     return result
+  }
+
+  // A quick case has a fixed base. Give the merger its own conflicting
+  // checkout in the sandbox so the builder still starts on that exact base.
+  async exerciseMerger(merger: CodingHarness) {
+    const cwd = '/tmp/overlay-merge'
+    const setup = await must(this.backend, `set -eu
+      git init -q -b workspace ${cwd}
+      cd ${cwd}
+      git config user.name Factory
+      git config user.email fixture@example.invalid
+      echo initial > features.txt
+      git add features.txt
+      git commit -qm initial
+      git checkout -qb work
+      echo builder > features.txt
+      git commit -qam builder
+      git checkout -q workspace
+      echo workspace > features.txt
+      git commit -qam workspace
+      git checkout -q work
+      git merge --no-edit workspace >/dev/null || test "$?" = 1
+      git rev-parse HEAD MERGE_HEAD`)
+    const [workSha, baseSha] = setup.stdout.trim().split(/\s+/)
+    if (!COMMIT.test(workSha) || !COMMIT.test(baseSha)) throw new Stopped('Missing merger fixture conflict')
+    const prompt = mergerPrompt({
+      repo: this.c.repository,
+      issueNumber: this.c.issueNumber,
+      title: 'Combine the feature lists',
+      body: 'Keep exactly two lines in features.txt, builder first and workspace second.',
+      branch: 'work',
+      integration: 'workspace',
+      workSha,
+      baseSha,
+      files: ['features.txt'],
+      knowledgeDir: this.knowledgeDir,
+    })
+    const result = await this.agentCall('build', 'merger', () =>
+      merger.run(this.backend, { ...this.agentInput(prompt), cwd }))
+    if (!result.ok) throw new Stopped('Merger did not finish the fixture')
+    const staged = await this.backend.execute(`cd ${cwd} &&
+      test "$(git rev-parse HEAD)" = '${workSha}' &&
+      test "$(git rev-parse MERGE_HEAD)" = '${baseSha}' &&
+      test "$(git diff --cached --name-only)" = features.txt &&
+      git diff --quiet && git show :features.txt`)
+    if (staged.exitCode !== 0 || staged.timedOut || staged.stdout.trim() !== 'builder\nworkspace')
+      throw new Stopped('Merger did not stage both features')
+    this.deps.exercised?.add('merger')
   }
 
   private get backend(): SandboxBackend {
@@ -1017,7 +1069,7 @@ const PROCESS_RUN = randomUUID()
 /** The agents a case runs, each once by name: the builder, the reviewer and a planner and a lens apart from them (run.ts). */
 function caseAgents(deps: EvalDeps): CodingHarness[] {
   const byName = new Map<string, CodingHarness>()
-  for (const agent of [deps.builder, deps.reviewer, deps.planner, deps.lens, deps.security]) {
+  for (const agent of [deps.builder, deps.reviewer, deps.planner, deps.lens, deps.security, deps.merger]) {
     if (agent && !byName.has(agent.name)) byName.set(agent.name, agent)
   }
   return [...byName.values()]
@@ -1141,6 +1193,7 @@ export async function runCase(
       ? {
           ...deps,
           builder: forRole(deps.builder, 'builder', overlay),
+          merger: deps.merger && forRole(deps.merger, 'merger', overlay),
           reviewer: forRole(deps.reviewer, 'reviewer', overlay),
           planner: forRole(deps.planner ?? deps.builder, 'planner', overlay),
           lens: forRole(deps.lens ?? deps.reviewer, 'lens', overlay),
@@ -1153,6 +1206,7 @@ export async function runCase(
     await uploadChangesetCheck(sandbox.backend, c.checks)
     live()
     try {
+      if (agents.merger && candidate) await run.exerciseMerger(agents.merger)
       await run.build()
       return run.result(await run.loop())
     } catch (error) {

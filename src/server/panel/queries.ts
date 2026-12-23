@@ -133,7 +133,7 @@ export function automaticRunsSincePerson() {
 const iso = (date: Date) => date.toISOString()
 
 /** Whether a failed task runs again on its own and when, from its last failure. */
-function nextRun(
+export function nextRun(
   failure: { detail: unknown; at: Date } | undefined,
   automaticRetries: number,
 ): { retryable: Retryable; at: Date } | null {

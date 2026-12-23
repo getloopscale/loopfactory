@@ -80,13 +80,16 @@ export async function evaluationAgents(
   const chosen =
     typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
+  const merger = candidate && candidate.before.instructions.merger !== candidate.after.instructions.merger
+    ? (typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger) ?? builder
+    : undefined
   // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
   const security = deps.security ? (deps.security(labels) ?? null) : undefined
   const reviewer = chosen ?? builder
   // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
   const lens = deps.lens?.(reviewer.name)
 
-  return { deps, config, effective, builder, reviewer, planner, security, lens }
+  return { deps, config, effective, builder, reviewer, planner, security, lens, merger }
 }
 
 export async function currentSetup(db: Database, cases: EvalCase[], candidate?: Candidate) {
@@ -96,20 +99,24 @@ export async function currentSetup(db: Database, cases: EvalCase[], candidate?: 
     const key = candidate ? JSON.stringify([c.repository, c.labels]) : c.repository
     if (seen.has(key)) continue
     seen.add(key)
-    const { builder, reviewer, planner, security, lens, effective } = await evaluationAgents(
+    const { builder, reviewer, planner, security, lens, effective, merger: selectedMerger } = await evaluationAgents(
       db,
       c.repository,
       candidate ? c.labels : [],
       candidate,
     )
-    const merger = effective.FACTORY_MERGER
+    // A fallback uses builder model options. An explicitly selected merger
+    // gets its own options even when it uses the very same engine.
+    const merger = selectedMerger
+      ? (selectedMerger === builder ? undefined : selectedMerger.name)
+      : (effective.FACTORY_MERGER === builder.name ? undefined : effective.FACTORY_MERGER)
     const one = agentSetup(
       effective,
       builder.name,
       reviewer.name,
       optionsFor,
       planner?.name,
-      merger && merger !== builder.name ? merger : undefined,
+      merger,
       security?.name,
       lens?.name,
     )

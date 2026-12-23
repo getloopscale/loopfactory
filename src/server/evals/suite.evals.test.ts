@@ -72,7 +72,7 @@ let candidate: Awaited<ReturnType<typeof candidateForCheck>> | undefined
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 async function evalDeps(repository: string, issueLabels: string[]) {
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
-  const { deps, config, builder, reviewer, planner, security, lens } =
+  const { deps, config, builder, reviewer, planner, security, lens, merger } =
     await evaluationAgents(getDb(), repository, issueLabels, candidate)
   const limit = candidate
     ? (candidate.after.runLimitMinutes ?? 0) * 60_000 || undefined
@@ -84,6 +84,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   return {
     overlay: config.overlay,
     candidate: candidate?.after,
+    merger,
     sandbox: deps.sandbox,
     builder,
     reviewer,

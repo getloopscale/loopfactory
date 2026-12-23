@@ -384,13 +384,20 @@ export async function saveRepository(
   await prepareBranches(deps, canonical, existing, patch)
   await refuseTakenLinearTeam(deps, canonical, patch)
   const saved = await deps.db.transaction(async (tx) => {
-    const [existing] = await tx
+    // A first save needs a row to lock too. A competing insert waits for
+    // the creator's transaction, then reads its committed settings below.
+    if (!existing)
+      await tx
+        .insert(repository)
+        .values({ fullName: canonical })
+        .onConflictDoNothing({ target: repository.fullName })
+    const [previous] = await tx
       .select()
       .from(repository)
-      .where(eq(repository.fullName, canonical))
+      .where(sql`lower(${repository.fullName}) = lower(${canonical})`)
       .for('update')
-    const checks = savedChecks(patch, existing)
-    const integration = savedIntegrationChecks(patch, existing)
+    const checks = savedChecks(patch, previous)
+    const integration = savedIntegrationChecks(patch, previous)
     const values = {
       ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
       ...checks.values,
@@ -428,11 +435,11 @@ export async function saveRepository(
       updatedAt: new Date(),
     }
     const [project] = await tx
-      .insert(repository)
-      .values({ fullName: canonical, ...values })
-      .onConflictDoUpdate({ target: repository.fullName, set: values })
+      .update(repository)
+      .set(values)
+      .where(eq(repository.id, previous.id))
       .returning()
-    await manualEdit(tx, existing, project, 'Owner edited repository settings')
+    await manualEdit(tx, previous, project, 'Owner edited repository settings')
     return {
       fullName: canonical,
       unprovenChecks: checks.unprovenChecks,

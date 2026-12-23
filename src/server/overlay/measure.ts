@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { sumUsd, type Measures } from '../../shared/overlay'
+import { automaticRunsSincePerson, nextRun } from '../panel/queries'
 import type { Database } from '../db'
 
 export const WINDOW = 10
@@ -41,14 +42,33 @@ export function compare(before: Measures, after: Measures) {
 // Freeze only completed work at application. Tasks already in flight cannot
 // enter the later sample, even when they finish after the change.
 export async function sample(db: Database, name: string, since?: Date) {
-  const result = await db.execute<Outcome>(sql`
+  type Candidate = Outcome & {
+    created: string
+    failure: unknown
+    failed_at: Date | null
+    retries: string
+  }
+  const completed: Outcome[] = []
+  let cursor: Candidate | undefined
+  const order = since ? sql`created_at asc,id asc` : sql`created_at desc,id desc`
+  // Read past retryable failures until the window contains completed tasks.
+  while (completed.length < WINDOW) {
+    const page: Candidate[] = (
+      await db.execute<Candidate>(sql`
     with cohort as (
-      select id,stage from task where lower(repository)=lower(${name})
+      select id,stage,created_at from task where lower(repository)=lower(${name})
       and stage in ('released','failed','handoff')
       ${since ? sql`and created_at >= ${since}` : sql``}
-      order by ${since ? sql`created_at asc,id asc` : sql`created_at desc,id desc`} limit ${WINDOW}
+      and (stage <> 'released'
+        or exists(select 1 from delivery where task_id=task.id and kind='release')
+        or exists(select 1 from stage_event where task_id=task.id and stage='released'))
+      and not exists(select 1 from publication where task_id=task.id and status='waiting')
+      and not exists(select 1 from release_wait where task_id=task.id and status='waiting')
+      ${cursor ? sql`and (created_at,id) ${since ? sql`>` : sql`<`} (${cursor.created}::timestamptz,${cursor.id})` : sql``}
+      order by ${order} limit ${WINDOW}
     )
-    select t.id, (
+    select t.id, t.created_at::text as created, f.detail as failure, f.at as failed_at,
+      case when t.stage='failed' then (select ${automaticRunsSincePerson()} from stage_event where task_id=t.id) end as retries, (
       t.stage='released' and exists(select 1 from delivery where task_id=t.id and kind='release' and actor<>'human')
       and not exists(select 1 from decision d where d.task_id=t.id and d.kind not in ('would_release','withdrawn')
         and not(d.kind='release' and d.note like 'agent:%')
@@ -70,6 +90,18 @@ export async function sample(db: Database, name: string, since?: Date) {
         ((stage='handoff' and detail->>'cause'='ci_red') or
          (detail->>'withdrawn' is distinct from 'true' and detail->>'note' like 'The repository''s required checks failed on%')))) as red,
     (select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id=t.id) as cost
-    from cohort t`)
-  return summarize(result.rows)
+    from cohort t left join lateral (
+      select detail,at from stage_event where task_id=t.id and stage='failed' order by id desc limit 1
+    ) f on t.stage='failed' order by ${order}`)
+    ).rows
+    for (const row of page) {
+      if (row.failed_at && nextRun({ detail: row.failure, at: row.failed_at }, Number(row.retries)))
+        continue
+      completed.push(row)
+      if (completed.length === WINDOW) break
+    }
+    if (page.length < WINDOW) break
+    cursor = page[page.length - 1]
+  }
+  return summarize(completed)
 }

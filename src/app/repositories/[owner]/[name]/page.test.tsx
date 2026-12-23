@@ -160,3 +160,47 @@ it('does not present missing recipe information as the default', async () => {
   show({ ...empty, overlay: { ...empty.overlay, effectiveChecks: null } })
   expect(await screen.findByText(/recipe unavailable/i)).toBeTruthy()
 })
+
+it('shows the effective instructions and evidence and applies the evaluated proposal by id', async () => {
+  show({
+    ...empty,
+    overlay: {
+      ...empty.overlay,
+      current: { ...empty.overlay.current, instructions: { builder: 'Keep the fixtures' } },
+      history: [
+        {
+          id: 17,
+          mode: 'auto',
+          proposer: 'specialist',
+          state: 'proposed',
+          reason: 'Conflict on release',
+          manual: false,
+          createdAt: new Date().toISOString(),
+          appliedAt: null,
+          endedAt: null,
+          change: { instructions: { merger: 'Keep both flags' } },
+          evidence: { tasks: [31], findings: [42] },
+          decision: null,
+          needsEval: true,
+          evaluated: true,
+          baseline: null,
+          measured: null,
+        },
+      ],
+    },
+  })
+  expect(await screen.findByText('builder · Keep the fixtures')).toBeTruthy()
+  expect(screen.getByText('Tasks · 31')).toBeTruthy()
+  expect(screen.getByText('Findings · 42')).toBeTruthy()
+  expect(screen.getByText(/Conflict on release/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.overlay.apply }))
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/panel/repositories/paulo/app/overlay',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ action: 'apply', id: 17 }),
+      }),
+    ),
+  )
+})

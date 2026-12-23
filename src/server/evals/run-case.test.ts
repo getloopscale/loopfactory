@@ -2223,3 +2223,30 @@ it('counts every decimal place across two planning turns and the build before re
   expect(result.costUsd).toBe(1.0000002)
   expect(result.costByRole?.builder).toBe(1.0000002)
 })
+
+it.each(['resolved', 'failed', 'incomplete', 'unstaged'])('credits a merger candidate only after a successful resolution (%s)', async (outcome) => {
+  const ok = outcome !== 'failed'
+  const merger = agent('specialist', [{ ok, summary: 'resolution', costUsd: 0.12 }])
+  const exercised = new Set<string>()
+  const provider = sandbox()
+  const execute = provider.backend.execute.bind(provider.backend)
+  vi.spyOn(provider.backend, 'execute').mockImplementation(async command => {
+    const reply = await execute(command)
+    if (command.includes('rev-parse HEAD MERGE_HEAD')) return { ...reply, stdout: BASE + '\n' + 'b'.repeat(40) }
+    if (command.includes('show :features.txt') && outcome === 'unstaged') return { ...reply, exitCode: 1 }
+    if (command.includes('show :features.txt')) return { ...reply, stdout: outcome === 'incomplete' ? 'builder' : 'builder\nworkspace\n' }
+    return reply
+  })
+  const result = await runCase({
+    ...deps(provider, agent('builder', planned(built())), agent('reviewer', [{ ok: true, summary: APPROVE }])),
+    merger,
+    candidate: { checks: null, fixes: [], runLimitMinutes: null, instructions: { merger: 'Keep both flags' }, extraChecks: [], skills: [], costLimitUsd: null },
+    exercised,
+  }, evalCase)
+  expect(merger.prompts).toHaveLength(1)
+  expect(merger.prompts[0]).toContain('features.txt')
+  expect(merger.prompts[0]).toMatch(/Keep both flags$/)
+  expect(exercised.has('merger')).toBe(outcome === 'resolved')
+  expect(result.passed).toBe(outcome === 'resolved')
+  expect(result.costUsd).toBe(0.12)
+})

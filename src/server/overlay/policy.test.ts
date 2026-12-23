@@ -35,3 +35,14 @@ it('treats factory aliases as agent configuration', () => {
   )
   expect(needsEvaluation('someone/app', { instructions: { builder: 'x' } })).toBe(false)
 })
+
+it('preserves a later explicit choice even if it repeats the regressed value', () => {
+  const before = { ...base, runLimitMinutes: 60 }
+  const after = { ...base, runLimitMinutes: 80 }
+  const other = { ...base, runLimitMinutes: 90 }
+  const later = [
+    { before: after, after: other, state: 'kept' },
+    { before: other, after, state: 'kept' },
+  ]
+  expect(reverse(after, before, after, [], later).restored).toEqual(after)
+})

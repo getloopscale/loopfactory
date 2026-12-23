@@ -4,7 +4,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { repository } from '../db/schema'
+import { overlayAdjustment, repository } from '../db/schema'
 import { changeOverlay, overlayRequest } from './overlay'
 
 beforeAll(async () => {
@@ -43,9 +43,33 @@ it('binds trial actions to the repository and rejects spoofed proposers', async 
   expect(overlayRequest.safeParse({ ...request, proposer: 'specialist' }).success).toBe(false)
   const row = await changeOverlay(db, name, overlayRequest.parse(request))
   expect(row).toMatchObject({ state: 'proposed' })
+  const read = async () => (await db.select().from(overlayAdjustment))[0]
+  const project = async () => (await db.select().from(repository).orderBy(repository.id))[0]
+  expect((await project()).overlay).toBeNull()
+  expect(await read()).toMatchObject({
+    repositoryId: (await project()).id,
+    proposal: {
+      proposer: 'person',
+      mode: 'trial',
+      reason: request.reason,
+      evidence: request.evidence,
+      change: request.change,
+    },
+    createdAt: expect.any(Date),
+    appliedAt: null,
+    endedAt: null,
+  })
   await expect(changeOverlay(db, 'paulo/other', { action: 'apply', id: row.id })).rejects.toThrow(
     'Unknown adjustment',
   )
   await changeOverlay(db, name, { action: 'apply', id: row.id })
+  expect((await project()).overlay?.instructions).toEqual(proposal.change.instructions)
+  expect(await read()).toMatchObject({
+    state: 'applied',
+    appliedAt: expect.any(Date),
+    endedAt: null,
+  })
   await changeOverlay(db, name, { action: 'undo', id: row.id })
+  expect((await project()).overlay).toBeNull()
+  expect(await read()).toMatchObject({ state: 'undone', endedAt: expect.any(Date) })
 })

@@ -80,26 +80,53 @@ export function adjust(before: Overlay, change: Proposal['change']): Overlay | s
   return same(before, after) ? 'The adjustment changes nothing' : after
 }
 
-// Restore only the fields this adjustment wrote, including individual roles.
-export function reverse(now: Overlay, before: Overlay, after: Overlay) {
+type Edit = { before: Overlay; after: Overlay; state: string }
+
+// History is in application order. For each affected field, replay only the
+// surviving writes. Snapshots remain the audit of what actually happened.
+export function reverse(
+  now: Overlay,
+  before: Overlay,
+  after: Overlay,
+  earlier: Edit[] = [],
+  later: Edit[] = [],
+) {
   const conflicts: string[] = []
   const restored = structuredClone(now)
-  for (const key of Object.keys(before) as (keyof Overlay)[]) {
-    if (key === 'instructions' || same(before[key], after[key])) continue
-    if (!same(now[key], after[key])) {
-      conflicts.push(key)
-      continue
+  function restore<T>(name: string, read: (value: Overlay) => T, write: (value: T) => void) {
+    if (same(read(before), read(after))) return
+    const changed = (edit: Edit) => !same(read(edit.before), read(edit.after))
+    if (
+      !same(read(now), read(after)) ||
+      later.some((edit) => edit.state !== 'undone' && changed(edit))
+    ) {
+      conflicts.push(name)
+      return
     }
-    Object.assign(restored, { [key]: before[key] })
+    const writes = earlier.filter(changed)
+    const previous = writes
+      .slice()
+      .reverse()
+      .find((edit) => edit.state !== 'undone')
+    write(read(previous?.after ?? writes[0]?.before ?? before))
+  }
+  for (const key of Object.keys(before) as (keyof Overlay)[]) {
+    if (key !== 'instructions')
+      restore(
+        key,
+        (value) => value[key],
+        (value) => Object.assign(restored, { [key]: value }),
+      )
   }
   for (const role of OVERLAY_ROLES) {
-    if (before.instructions[role] === after.instructions[role]) continue
-    if (now.instructions[role] !== after.instructions[role]) {
-      conflicts.push(role)
-      continue
-    }
-    if (before.instructions[role] === undefined) delete restored.instructions[role]
-    else restored.instructions[role] = before.instructions[role]
+    restore(
+      role,
+      (value) => value.instructions[role],
+      (value) => {
+        if (value === undefined) delete restored.instructions[role]
+        else restored.instructions[role] = value
+      },
+    )
   }
   return { restored, conflicts }
 }

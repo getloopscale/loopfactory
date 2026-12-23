@@ -13,7 +13,8 @@ import { loadRepoConfig } from '../factory/repo-config'
 
 vi.mock('../factory/deps', async (original) => ({
   ...(await original<typeof import('../factory/deps')>()),
-  factoryDeps: () => ({
+  factoryDeps: (env: NodeJS.ProcessEnv) => ({
+    merger: () => (env.FACTORY_MERGER ? { name: env.FACTORY_MERGER } : undefined),
     harness: (labels: string[]) => ({
       name: labels.find((label) => label.startsWith('harness:'))?.slice(8) ?? 'test-agent',
     }),
@@ -111,4 +112,31 @@ it('requires a candidate-specific evaluation and owner application on the factor
   expect((await loadRepoConfig(db, repo)).overlay?.instructions).toEqual(
     proposal.change.instructions,
   )
+})
+
+it('binds merger approval to the evaluated role even when its engine matches the builder', async () => {
+  const db = getDb()
+  const repo = FACTORY_REPOSITORY
+  await db.insert(repository).values({ fullName: repo, enabled: true })
+  vi.stubEnv('FACTORY_MERGER', undefined)
+  try {
+    const row = await propose(db, repo, {
+      ...proposal,
+      change: { instructions: { merger: 'Keep both flags' } },
+    })
+    expect(row.state).toBe('proposed')
+    const candidate = await candidateForCheck(db, String(row.id))
+    const print = await candidateFingerprint(db, candidate)
+    await expect(recordCandidatePass(db, candidate, print, new Set(['builder']))).rejects.toThrow(
+      'merger',
+    )
+    await recordCandidatePass(db, candidate, print, new Set(['merger']))
+    vi.stubEnv('FACTORY_MERGER', 'test-agent')
+    await expect(ownerAction(db, repo, row.id, 'apply')).rejects.toThrow('evals:check')
+    vi.stubEnv('FACTORY_MERGER', undefined)
+    await ownerAction(db, repo, row.id, 'apply')
+    expect((await loadRepoConfig(db, repo)).overlay?.instructions.merger).toBe('Keep both flags')
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

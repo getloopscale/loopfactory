@@ -2,7 +2,7 @@ import { DEFAULT_CHECKS } from '../factory/evidence'
 import { projectChecks } from '../factory/repo-config'
 import { withRecipe, type Recipe } from '../factory/recipe'
 import { isDeepStrictEqual as same } from 'node:util'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { EMPTY_EXTRAS, type Overlay, type OverlayDetail, type Proposal } from '../../shared/overlay'
 import type { Database } from '../db'
 import { overlayAdjustment as changes, repository } from '../db/schema'
@@ -100,7 +100,20 @@ export function propose(db: Database, name: string, proposal: Proposal) {
 async function undo(db: Database, project: Project, row: Row, reason: string, automatic = false) {
   if (row.state !== 'applied' && row.state !== 'kept')
     throw new ActionRefused('This adjustment is not active')
-  const { restored, conflicts } = reverse(current(project), row.before, row.after)
+  const history = await db
+    .select({ id: changes.id, before: changes.before, after: changes.after, state: changes.state })
+    .from(changes)
+    .where(and(eq(changes.repositoryId, project.id), isNotNull(changes.appliedAt)))
+    .orderBy(asc(changes.appliedAt), asc(changes.id))
+  const index = history.findIndex((edit) => edit.id === row.id)
+  if (index < 0) throw new ActionRefused('Missing application history')
+  const { restored, conflicts } = reverse(
+    current(project),
+    row.before,
+    row.after,
+    history.slice(0, index),
+    history.slice(index + 1),
+  )
   if (conflicts.length) {
     if (!automatic)
       throw new ActionRefused('Undo later changes to ' + conflicts.join(', ') + ' first')
@@ -130,13 +143,11 @@ export function ownerAction(db: Database, name: string, id: number, action: 'app
 // and is never automatically reversed by the experiment loop.
 export async function manualEdit(
   db: Database,
-  previous: Project | undefined,
+  previous: Project,
   project: Project,
   reason: string,
 ) {
-  const before = previous
-    ? current(previous)
-    : current({ ...project, checks: null, fixes: [], runLimitMinutes: null })
+  const before = current(previous)
   const after = current(project)
   if (same(before, after)) return
   const change = Object.fromEntries(

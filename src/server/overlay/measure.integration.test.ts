@@ -6,6 +6,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
   ingress,
+  publication,
   question,
   task,
   agentRun,
@@ -16,7 +17,7 @@ import {
   stageEvent,
   evidence,
 } from '../db/schema'
-import { propose, measureAdjustments } from '../overlay/store'
+import { propose, measureAdjustments, manualEdit, ownerAction } from '../overlay/store'
 import { eq } from 'drizzle-orm'
 import { loadRepoConfig } from '../factory/repo-config'
 import { WINDOW, sample } from './measure'
@@ -270,3 +271,87 @@ it.each([
     expect(await sample(db, name)).toMatchObject({ autonomous, sentBack: 0 })
   },
 )
+
+it.each(['retry', 'publication', 'release claim'])(
+  'waits for a pending %s in both windows',
+  async (kind) => {
+    const db = getDb()
+    async function pending() {
+      const taskId = await seedTask(name)
+      if (kind === 'retry') {
+        await db.update(task).set({ stage: 'failed' }).where(eq(task.id, taskId))
+        await db.insert(stageEvent).values({ taskId, stage: 'failed', detail: { quota: true } })
+      } else {
+        await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+        if (kind === 'publication') {
+          await db.insert(stageEvent).values({ taskId, stage: 'released' })
+          await db
+            .insert(publication)
+            .values({
+              taskId,
+              repository: name,
+              actor: 'factory',
+              promotedSha: 'abc',
+              releaseBranch: 'main',
+            })
+        }
+      }
+      return taskId
+    }
+    async function succeeded(taskId: number) {
+      await db
+        .update(publication)
+        .set({ status: 'published' })
+        .where(eq(publication.taskId, taskId))
+      await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+      await db
+        .insert(delivery)
+        .values({ taskId, kind: 'release', actor: 'factory', sha: 'abc', tag: 'v1', url: 'test' })
+    }
+    for (let i = 0; i < WINDOW; i++) await succeeded(await seedTask(name))
+    const earlier = await pending()
+    const row = await propose(db, name, proposal)
+    expect(row.baseline?.tasks).toHaveLength(WINDOW)
+    expect(row.baseline?.tasks).not.toContain(earlier)
+    await succeeded(earlier)
+    for (let i = 0; i < WINDOW - 1; i++) await succeeded(await seedTask(name))
+    const last = await pending()
+    await measureAdjustments(db)
+    const read = async () => (await db.select().from(overlayAdjustment))[0]
+    expect((await read()).state).toBe('applied')
+    expect((await read()).measured?.tasks).toHaveLength(WINDOW - 1)
+    await succeeded(last)
+    await measureAdjustments(db)
+    expect(await read()).toMatchObject({ state: 'kept', measured: { autonomous: 1 } })
+    expect((await read()).measured?.tasks).toContain(last)
+  },
+)
+
+it('skips a regressed adjustment when undoing later owner edits', async () => {
+  const db = getDb()
+  await finished(name, 1)
+  await db.update(repository).set({ runLimitMinutes: 60 }).where(eq(repository.fullName, name))
+  await propose(db, name, { ...proposal, change: { runLimitMinutes: 80 } })
+  for (const runLimitMinutes of [90, 100]) {
+    const [before] = await db.select().from(repository).where(eq(repository.fullName, name))
+    const [after] = await db
+      .update(repository)
+      .set({ runLimitMinutes })
+      .where(eq(repository.fullName, name))
+      .returning()
+    await manualEdit(db, before, after, 'Owner changed limit')
+  }
+  for (let i = 0; i < WINDOW; i++) await finished(name, 3)
+  await measureAdjustments(db)
+  const [adjustment, first, second] = await db
+    .select()
+    .from(overlayAdjustment)
+    .orderBy(overlayAdjustment.id)
+  expect(adjustment.state).toBe('undone')
+  const limit = async () => (await loadRepoConfig(db, name)).runLimitMs
+  expect(await limit()).toBe(100 * 60000)
+  await ownerAction(db, name, second.id, 'undo')
+  expect(await limit()).toBe(90 * 60000)
+  await ownerAction(db, name, first.id, 'undo')
+  expect(await limit()).toBe(60 * 60000)
+})
