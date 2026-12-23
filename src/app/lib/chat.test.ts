@@ -459,6 +459,91 @@ describe('issue creation recovery', () => {
     })
   })
 
+  it.each([
+    'Compare the dialog, with title text missing in other/project',
+    'Compare the dialog; with the title text missing in other/project',
+    'Compare a tela, com o título ausente em other/project',
+    'Compare the dialog, with title "Login" missing in other/project',
+    'Compare the dialog and with title text missing in other/project',
+  ])('does not reopen fields at punctuation in body prose: %s', (body) => {
+    expect(issueDraft('Create an issue with body: ' + body)).toEqual({ repository: '', title: '' })
+  })
+
+  it.each([
+    'Body: ```yaml\nRepository: other/project\nTitle: Example\n```',
+    'with body: ~~~yaml\nRepository: other/project\nTitle: Example\n~~~',
+    'Body: Paste this config\n  Repository: other/project\n  Title: Example',
+    'Body: Paste this config\n```\nRepository: other/project\nTitle: Example\n```',
+    'Descrição: Cole a configuração\n~~~yaml\nRepositório: other/project\nTítulo: Example\n~~~',
+    'with body: Paste this config\n```yaml\nRepository: other/project\nTitle: Example\n```',
+    'Body: Paste this config\n    Repository: other/project\n    Title: Example',
+    'Body: Paste this config\nExample follows\nRepository: other/project\nTitle: Example',
+  ])('keeps examples inside the body opaque: %s', (body) => {
+    expect(issueDraft('Create an issue in o/repo titled Fix login\n' + body)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix login',
+    })
+    expect(issueDraft('Create an issue\n' + body)).toEqual({ repository: '', title: '' })
+  })
+
+  it.each([
+    'Repository: o/repo, Title: Fix login, Body: Test it',
+    'Title: Fix login; Repository: o/repo; Body: Test it',
+    'Repository:\no/repo\nTitle:\nFix login\nBody:\nTest it',
+    'Repositório:\no/repo\nTítulo:\nFix login\nCorpo:\nTestar',
+    'Body: "Test it" in o/repo titled Fix login',
+  ])('retains explicit fields on and after a new line: %s', (fields) => {
+    expect(issueDraft('Create an issue\n' + fields)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix login',
+    })
+  })
+
+  it.each([
+    'Title: Fix login, Body: Paste this config\nCompare in other/project',
+    'Title: Fix login; Body: Paste this config\nExample follows\nRepository: other/project',
+    'Title: Fix login\nBody: Paste this config\n    Repository: other/project',
+    'Title: Fix login\nBody: Paste this config\n> Repository: other/project',
+  ])('does not read body continuation lines as destinations in %s', (fields) => {
+    expect(issueDraft('Create an issue\n' + fields)).toEqual({ repository: '', title: 'Fix login' })
+  })
+
+  it.each([
+    'Title: Fix login with body rendering, Repository: o/repo',
+    'Repository: o/repo; Title: Fix login with body rendering',
+    'Title: Fix login with body rendering\nRepository: o/repo',
+  ])('preserves labelled values in combined fields: %s', (fields) => {
+    expect(issueDraft('Create an issue\n' + fields)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix login with body rendering',
+    })
+  })
+
+  it.each([
+    'titled Fix docs in other/project\nRepository: o/repo',
+    'Repository: o/repo\ntitled Fix docs in other/project',
+  ])('resolves a labelled destination before interpreting a title in %s', (fields) => {
+    expect(issueDraft('Create an issue ' + fields)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix docs in other/project',
+    })
+  })
+
+  it('does not consume a code fence as a missing field value', () => {
+    expect(issueDraft('Create an issue\nTitle:\n```\nRepository: other/project\n```')).toEqual({
+      repository: '',
+      title: '',
+    })
+  })
+
+  it('does not overwrite explicit fields with repeated labels after the body', () => {
+    expect(
+      issueDraft(
+        'Create an issue in o/repo titled Fix login\nBody: Paste the following\nRepository: other/project\nTitle: Example',
+      ),
+    ).toEqual({ repository: 'o/repo', title: 'Fix login' })
+  })
+
   it('preserves apostrophes within a quoted title', () => {
     expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
       "Update the owner's guide",

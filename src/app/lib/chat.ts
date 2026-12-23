@@ -93,16 +93,38 @@ const closedBody = new RegExp(
 
 type IssueField = 'request' | 'body' | 'title' | 'repository'
 
-/** Prose ends only at a separate field. A quoted body can also be followed
- * directly by a destination or a title, without a separator. */
+const fieldLabel =
+  /^(?:(repository|repo|repositório)|(title|título)|body|description|corpo|descrição)\s*:\s*(.*)$/i
+
+const separator = new RegExp(`(?:${quoted.source})|([,;]\\s*)`, 'g')
+
+function* labelledFields(line: string) {
+  let start = 0
+  for (const token of line.matchAll(separator)) {
+    if (!token[1]) continue
+    const next = token.index + token[0].length
+    if (!fieldLabel.test(line.slice(next))) continue
+    yield line.slice(start, token.index).trim()
+    start = next
+  }
+  yield line.slice(start)
+}
+
+// After prose, a separator alone cannot turn "with title text missing" into
+// a field. Require a label, a complete quoted value, or a joined title clause.
 function endsBody(before: string, marker: string, after: string) {
-  const separated = /(?:[,;\n]|\b(?:and|e)\s)\s*$/i.test(before)
   const closed = closedBody.test(before.trim())
-  if (!closed && !separated) return false
+  const joined = /\b(?:and|e)\s+$/i.test(before)
+  if (!closed && !joined && !/[,;]\s*$/.test(before)) return false
   if (marker.endsWith(':')) return true
   if (/^(?:titled|intitulada)$/i.test(marker))
     return closed || completeQuote.test(after.trim().replace(/[.!?]$/, ''))
-  return /^(?:with|com)\s/i.test(marker) && (separated || quotedValue.test(after.trimStart()))
+  if (!/^(?:with|com)\s/i.test(marker)) return false
+  const value = after.trim()
+  const literal = quotedValue.exec(value)?.[0]
+  if (!literal) return joined && !destination.test(value)
+  const tail = value.slice(literal.length).trim()
+  return /^[.!?]?$/.test(tail) || destination.exec(tail)?.index === 0
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
@@ -117,27 +139,57 @@ export function issueDraft(request: string) {
   const details = remainder.trim()
   if (existingIssue(starter[0], details)) return
 
-  // A labelled line owns its entire value. Only the request preceding the
-  // structured fields uses conversational syntax.
+  // A labelled value is opaque. Only a top-level label can start the next
+  // field. Stop at body continuation lines so examples never become fields.
   const lines = remainder.split(/\r?\n/)
-  const label =
-    /^(?:(repository|repo|repositório)|(title|título)|body|description|corpo|descrição)\s*:\s*(.*)$/i
-  const first = lines.findIndex((line, index) => index > 0 && label.test(line.trim()))
-  if (first < 0) return inlineDraft(details)
-  const draft = inlineDraft(lines.slice(0, first).join('\n').trim())
-  for (const line of lines.slice(first)) {
-    const match = label.exec(line.trim())
-    if (!match) continue
-    const [, repo, heading, value] = match
-    if (repo) draft.repository = completeRepository.exec(value)?.[1] ?? ''
-    if (heading) draft.title = completeQuote.test(value) ? value.slice(1, -1) : value
+  const inline: string[] = []
+  const fence = /^(?:```|~~~)/
+  const explicit = { repository: '', title: '' }
+  const afterBody = { repository: '', title: '' }
+  let bodyIndent: number | undefined
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+    const indent = i === 0 ? 0 : lines[i].search(/\S/)
+    if (fence.test(line) || (bodyIndent !== undefined && indent > bodyIndent)) break
+    if (!fieldLabel.test(line)) {
+      if (bodyIndent !== undefined) break
+      inline.push(line)
+      if ([...line.matchAll(fieldToken)].some((token) => token[1])) {
+        if (/```|~~~/.test(line)) break
+        bodyIndent = indent
+      }
+      continue
+    }
+    for (const part of labelledFields(line)) {
+      const [, repo, heading, value] = fieldLabel.exec(part)!
+      if (!repo && !heading) {
+        bodyIndent = indent
+        if (quotedValue.test(value) && !fence.test(value)) inline.push(part)
+        continue
+      }
+      const next = lines[i + 1]?.trim()
+      let field = value
+      if (!value && next && !fieldLabel.test(next) && !fence.test(next)) {
+        field = next
+        i++
+      }
+      // Labels after the body may supply missing fields, never replace a request.
+      const target = bodyIndent === undefined ? explicit : afterBody
+      if (repo) target.repository ||= completeRepository.exec(field)?.[1] ?? ''
+      else target.title ||= completeQuote.test(field) ? field.slice(1, -1) : field
+    }
+    if (bodyIndent !== undefined && /```|~~~/.test(line)) break
   }
-  return draft
+  const draft = inlineDraft(inline.join(' '), explicit.repository)
+  return {
+    repository: explicit.repository || draft.repository || afterBody.repository,
+    title: explicit.title || draft.title || afterBody.title,
+  }
 }
 
-function inlineDraft(details: string) {
+function inlineDraft(details: string, repository: string) {
   let ambiguousTitle = false
-  let repository = ''
   let titleField = ''
   let field: IssueField = 'request'
   let start = 0
@@ -154,7 +206,7 @@ function inlineDraft(details: string) {
     }
     if (kind === 'request') {
       if (!/\s(?:or|ou)\s/i.test(value))
-        repository = leadingRepository.exec(value)?.[1] ?? destination.exec(value)?.[1] ?? ''
+        repository ||= leadingRepository.exec(value)?.[1] ?? destination.exec(value)?.[1] ?? ''
       return
     }
 
@@ -189,8 +241,7 @@ function inlineDraft(details: string) {
   const literal = quotedValue.exec(titleField)?.[0]
   const rest = titleField.slice(literal?.length ?? 0).trim()
   if (literal && /^(?:or|ou)\b/i.test(rest)) ambiguousTitle = true
-  const labelledTitle = /^(?:title|título)\s*:/i.test(details)
-  const suffix = !repository && !labelledTitle && destination.exec(rest)
+  const suffix = !repository && destination.exec(rest)
   if (suffix && !suffix[2] && (!literal || ambiguousTitle || suffix.index === 0))
     repository = suffix[1]
   if (ambiguousTitle) return { repository, title: '' }

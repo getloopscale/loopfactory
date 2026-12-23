@@ -943,6 +943,24 @@ describe('creating an issue when the model cannot answer', () => {
     expect(writes()).toHaveLength(0)
   })
 
+  it.each([
+    'Create an issue in o/other titled Fix login\nBody: Paste this config\n```\nRepository: getloopscale/factory-sandbox\nTitle: Example\n```',
+    'Create an issue\nRepository: o/other, Title: Fix login, Body: Test it',
+  ])('keeps the requested fields editable after a model failure for %s', async (prompt) => {
+    agent.thread = [text('u', 'user', prompt)]
+    render(tree())
+    fireEvent.click(recover()!)
+    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+    expect(select.value).toBe('o/other')
+    const title = screen.getByDisplayValue('Fix login')
+    fireEvent.change(title, { target: { value: 'Reviewed' } })
+    expect(screen.getByDisplayValue('Reviewed')).toBeDefined()
+    expect(
+      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
+    ).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
   it('offers recovery when a stream fails after partial text', async () => {
     agent.status = 'streaming'
     agent.thread = [request, text('a', 'assistant', 'Checking...')]
