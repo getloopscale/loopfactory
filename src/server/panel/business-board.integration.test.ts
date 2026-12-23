@@ -32,6 +32,7 @@ import {
   businessRound,
   CLAIM_WAIT_MS,
   createRequest,
+  followUpSubmission,
   requestMarker,
   setPriority,
   settleRequest,
@@ -1123,5 +1124,31 @@ describe('reviewing a live request (#1194)', () => {
     world.states[103] = undefined
     await expect(askForChanges(deps, ALICE, taskId, 'four')).rejects.toThrow('did not say')
     expect(world.issues).toHaveLength(4)
+  })
+
+  it('cannot be squatted by a request sent with the submission of a follow-up', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await expect(
+      createRequest(deps, ALICE, { ...request(), submissionId: followUpSubmission(taskId, 0) }),
+    ).rejects.toThrow('UUID')
+    expect(world.issues).toHaveLength(1)
+    expect(await askForChanges(deps, ALICE, taskId, 'one')).toMatchObject({
+      existing: false,
+      followUp: { number: 101 },
+    })
+  })
+
+  it('posts the original title as inert text', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    await getDb()
+      .update(task)
+      .set({ issueTitle: 'Ping @team, see https://evil.example' })
+      .where(eq(task.id, taskId))
+    await askForChanges(deps, ALICE, taskId, 'one')
+    expect(world.issues[1].title).toContain('Changes to #100')
+    expect(world.issues[1].title).not.toContain('@team')
+    expect(world.issues[1].title).not.toContain('https://')
   })
 })

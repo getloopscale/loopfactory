@@ -194,6 +194,9 @@ export function reviewState(
   return now - Date.parse(liveSince) >= REVIEW_WAIT_MS ? 'not_reviewed' : 'awaiting'
 }
 
+/** Whether a submission is a follow-up's, which the factory names (`followUpSubmission`); the form's are UUIDs. */
+export const FOLLOW_UP_SUBMISSION = /^follow-up-\d+-\d+$/
+
 /** The kinds of request the board offers, each the label its issue gets. */
 export const REQUEST_KINDS = [
   'bug',

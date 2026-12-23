@@ -497,6 +497,8 @@ export type NewRequest = {
 
 /** Why a request cannot be created, or nothing when it can. */
 export function requestProblem(input: NewRequest): string | undefined {
+  // Only the factory names a submission any other way (a follow-up's), and the form may never claim one of those.
+  if (!UUID.test(input.submissionId)) return 'a submission is named by a UUID'
   if (!REQUEST_KINDS.includes(input.kind)) return `unknown kind ${String(input.kind)}`
   const title = input.title.trim()
   if (title === '' || title.length > 200) return 'the title must be 1 to 200 characters'
@@ -1081,13 +1083,13 @@ export async function acceptRequest(
 /** The longest note a request for changes takes: `plain()` keeps no more. */
 export const CHANGES_NOTE_MAX = 2_000
 
-/** The submission of a task's `n`th follow-up: the same for every person and every retry, so two asks claim one. */
-export function followUpSubmission(repository: string, taskId: number, n: number): string {
-  const hex = createHash('sha256')
-    .update(`follow-up:${repository.toLowerCase()}:${taskId}:${n}`)
-    .digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-}
+/**
+ * The submission of a task's `n`th follow-up: the same for every person and every retry, so two asks claim one. It is
+ * never a UUID, the only shape a submission of the form may have (`requestProblem`), so nobody can claim it first.
+ */
+export const followUpSubmission = (taskId: number, n: number) => `follow-up-${taskId}-${n}`
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Asks for changes to a live request (#1194): its requester on their own, a PM and the owner on any. It files a
@@ -1149,9 +1151,10 @@ export async function askForChanges(
   const kind = (REQUEST_KINDS as readonly string[]).includes(original?.kind ?? '')
     ? (original!.kind as RequestKind)
     : 'feature'
-  const submissionId = followUpSubmission(repo.fullName, taskId, n)
+  const submissionId = followUpSubmission(taskId, n)
   const digest = createHash('sha256').update(submissionId).digest('hex')
-  const title = `Changes to #${row.issueNumber}: ${row.issueTitle}`.slice(0, 200)
+  // The original title may be an outside author's: the App posts it as inert text, like the note.
+  const title = `Changes to #${row.issueNumber}: ${plain(row.issueTitle)}`.slice(0, 200)
   const released = versions.join(', ')
   const filed = await openRequest(
     deps,
