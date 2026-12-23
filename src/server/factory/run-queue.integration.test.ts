@@ -115,3 +115,62 @@ describe('taking back a queued run, as withdrawing a send-back does', () => {
     expect(await keys()).toEqual(['task-1-d2'])
   })
 })
+
+// Staging took one job at a time, so a new task waited behind a long one with nothing working (#1359). A second
+// worker takes the next due run while the first still holds its lease, and nothing the queue holds back.
+describe('a second worker while a long run holds the first', () => {
+  const runOf = (leases: { input: unknown }[]) =>
+    leases.map((lease) => (lease.input as { taskId: number }).taskId)
+
+  it('takes the new task’s run before the long one ends', async () => {
+    const long = await waiting()
+    const fresh = await waiting()
+    await inTransactionForRun(async (_tx, enqueueRun) => {
+      await enqueueRun({ taskId: long }, `task-${long}-first`)
+      await enqueueRun({ taskId: fresh }, `task-${fresh}-first`)
+    })
+
+    const first = await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 })
+    expect(runOf(first)).toEqual([long])
+    const [held] = first
+    await jobBackend().extendLease(held!.jobId, { leaseToken: held!.leaseToken!, lockSeconds: 120 })
+
+    const second = await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 })
+    expect(runOf(second)).toEqual([fresh])
+
+    // The long run is still held, and nobody else can take it meanwhile.
+    expect(await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 })).toEqual([])
+    await jobBackend().ack(second[0]!.jobId, { leaseToken: second[0]!.leaseToken })
+    await jobBackend().ack(held!.jobId, { leaseToken: held!.leaseToken })
+  })
+
+  it('still leaves a run queued for later, as a provider pause queues it, where it is', async () => {
+    const long = await waiting()
+    const paused = await waiting()
+    await inTransactionForRun(async (_tx, enqueueRun) =>
+      enqueueRun({ taskId: long }, `task-${long}-first`),
+    )
+    await jobBackend().enqueue({
+      name: 'run-task',
+      input: { taskId: paused },
+      idempotencyKey: `task-${paused}-after-pause`,
+      delaySeconds: 600,
+    })
+
+    expect(runOf(await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 }))).toEqual([long])
+    expect(await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 })).toEqual([])
+  })
+
+  it('still leaves a run the coordinator holds behind a fix where it is', async () => {
+    const fix = await waiting()
+    const held = await waiting()
+    await inTransactionForRun(async (_tx, enqueueRun) => {
+      await enqueueRun({ taskId: fix }, `task-${fix}-auto1`)
+      await enqueueRun({ taskId: held }, `task-${held}-first`)
+    })
+    await getDb().transaction((tx) => holdOthers(tx, fix))
+
+    expect(runOf(await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 }))).toEqual([fix])
+    expect(await jobBackend().dequeue({ batchSize: 1, lockSeconds: 120 })).toEqual([])
+  })
+})
