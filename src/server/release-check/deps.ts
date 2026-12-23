@@ -1,3 +1,4 @@
+import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
 import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
@@ -65,6 +66,20 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     },
     openIssue: async (repository, issue) =>
       issues.createIssue(repository, await token(repository), issue),
+    hasComment: async (repository, number, marker, since) => {
+      const comments = await api.listIssueComments(
+        repository,
+        await token(repository),
+        number,
+        since,
+      )
+      const bot = appBotUserId(env)
+      return comments.some(
+        (c) =>
+          (bot === undefined ? c.authorType === 'Bot' : byFactory(c.authorId, bot)) &&
+          c.body.trimEnd().endsWith(marker),
+      )
+    },
     comment: async (repository, number, body) => {
       await api.commentOnIssue(repository, await token(repository), number, body)
     },

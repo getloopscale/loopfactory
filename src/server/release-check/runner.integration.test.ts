@@ -65,6 +65,7 @@ function deps(answers: Record<string, AgentRun | string>) {
       opened.push(issue.title)
       return { number: 99 + opened.length, url: 'https://example' }
     },
+    hasComment: async () => false,
     comment: async () => {},
     reopenIssue: async () => {},
   }

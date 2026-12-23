@@ -5,7 +5,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
+import {
+  failureSignature,
+  releaseCheckFinding,
+  releaseCheckJourney,
+  releaseCheckRound,
+} from '../db/schema'
 
 import {
   endJourney,
@@ -53,6 +58,7 @@ async function round(tag: string, mode: 'trial' | 'auto' = 'auto') {
 function github() {
   const writes: string[] = []
   const closed = new Set<number>()
+  const comments: { number: number; body: string }[] = []
   const opened: { number: number; title: string; body: string; labels?: string[] }[] = []
   const deps: SettleDeps = {
     db: getDb(),
@@ -66,7 +72,10 @@ function github() {
       writes.push(`open #${number}`)
       return { number, url: `https://example/${number}` }
     },
+    hasComment: async (_repo, number, marker) =>
+      comments.some((c) => c.number === number && c.body.endsWith(marker)),
     comment: async (_repo, number, body) => {
+      comments.push({ number, body })
       writes.push(`comment #${number}: ${body}`)
     },
     reopenIssue: async (_repo, number) => {
@@ -363,6 +372,150 @@ describe('a later round and the findings filed before it', () => {
     }
     expect(opened).toHaveLength(1)
     expect(await states()).toEqual([['filed', 100], ...Array(4).fill(['duplicate', 100])])
+  })
+
+  it('does not repeat a successful comment when a later filing fails and exploration repeats', async () => {
+    const { deps, writes, opened } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Old tag')
+    await reproduced(id, 'Another page', 'low', '/health')
+    const refusing = {
+      ...deps,
+      openIssue: async () => {
+        throw new Error('GitHub answered 503')
+      },
+    }
+    await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow('503')
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
+    const fresh = await reportFinding(
+      getDb(),
+      id,
+      finding('Explorer sees old version', { source: 'explorer' }),
+    )
+    await recordReproduction(getDb(), fresh, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface: '/repositories',
+    })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      duplicate: 2,
+      filed: 1,
+    })
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
+    expect(opened).toHaveLength(2)
+  })
+
+  it('recognizes a comment GitHub accepted before the transaction rolled back', async () => {
+    const { deps, writes } = await filedOnce()
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    const lost = {
+      ...deps,
+      comment: async (...args: Parameters<SettleDeps['comment']>) => {
+        await deps.comment(...args)
+        throw new Error('lost acknowledgement')
+      },
+    }
+    await expect(settleRound(lost, id, { explored: true })).rejects.toThrow('lost acknowledgement')
+    expect((await settleRound(deps, id, { explored: true })).duplicate).toBe(1)
+    expect(writes).toEqual([expect.stringContaining('comment #100:')])
+  })
+
+  it('recovers an issue filed this round before the finding update committed without commenting', async () => {
+    const { deps, writes } = github()
+    const id = await round('v1.0.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Missing')
+    await getDb().insert(failureSignature).values({
+      repository: REPO,
+      signature: 'release-check:wrong_state_shown:/repositories',
+      issueNumber: 100,
+    })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      filed: 1,
+      duplicate: 0,
+    })
+    expect(await states()).toEqual([['filed', 100]])
+    expect(writes).toEqual([])
+  })
+
+  it('links fresh findings to an issue already filed this round without a recurrence comment', async () => {
+    const { deps, writes, opened } = github()
+    const id = await round('v1.0.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Missing')
+    await settleRound(deps, id, { explored: false })
+    await reproduced(id, 'Same problem')
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      filed: 1,
+      duplicate: 1,
+    })
+    expect(opened).toHaveLength(1)
+    expect(writes).toEqual(['labels release-check,bug,factory', 'open #100'])
+  })
+
+  it('reopens once each round even when closed again before a clean round', async () => {
+    const { deps, closed, writes, opened } = await filedOnce()
+    for (const tag of ['v1.1.0', 'v1.2.0']) {
+      closed.add(100)
+      const id = await round(tag)
+      await passAll(id, ['release'])
+      await reproduced(id, 'Still missing')
+      await settleRound(deps, id, { explored: false })
+      expect(closed.has(100)).toBe(false)
+      await reproduced(id, 'Explorer sees it too')
+      await settleRound(deps, id, { explored: true })
+      expect(writes.filter((w) => w === 'reopen #100')).toHaveLength(1)
+      expect(writes.filter((w) => w.startsWith('comment #100:'))).toHaveLength(1)
+      writes.length = 0
+    }
+    expect(opened).toHaveLength(1)
+  })
+
+  it('remembers a successful reopen when its evidence comment needs a retry', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    closed.add(100)
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    const refusing = {
+      ...deps,
+      comment: async () => {
+        throw new Error('503')
+      },
+    }
+    await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow('503')
+    expect(await states()).toEqual([
+      ['reopened', 100],
+      ['reproduced', null],
+    ])
+    await settleRound(deps, id, { explored: true })
+    expect(writes).toEqual(['reopen #100', expect.stringContaining('comment #100:')])
+  })
+
+  it('retries a failed reopen without losing the reproduced finding', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    closed.add(100)
+    const id = await round('v1.1.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'Still missing')
+    await expect(
+      settleRound(
+        {
+          ...deps,
+          reopenIssue: async () => {
+            throw new Error('503')
+          },
+        },
+        id,
+        { explored: true },
+      ),
+    ).rejects.toThrow('503')
+    await settleRound(deps, id, { explored: true })
+    expect(closed.has(100)).toBe(false)
+    expect(writes.filter((w) => w.startsWith('comment'))).toHaveLength(1)
   })
 
   it('keeps the recurrence ready for another pass if the comment failed', async () => {

@@ -134,6 +134,7 @@ describe('what a finding moves to', () => {
     ['filed', 'still_there', 'reopened'],
     ['verified', 'still_there', 'reopened'],
     ['reopened', 'gone', 'verified'],
+    ['reopened', 'still_there', 'reopened'],
   ] as const)('%s on %s is %s', (state, event, next) => {
     expect(nextFindingState(state, event)).toBe(next)
   })
@@ -232,7 +233,7 @@ describe('which reproduced findings become issues', () => {
 })
 
 describe('the signature a finding is filed by', () => {
-  it('keeps the symptom and route distinct from wording and instance identifiers', () => {
+  it('groups task IDs under one route and distinguishes different symptoms and routes', () => {
     const surface = pageSurface('https://staging.example/tasks/42/?view=log#here')!
     expect(surface).toBe(pageSurface('/tasks/77'))
     const signature = findingSignature('task_never_starts', surface)
@@ -241,7 +242,7 @@ describe('the signature a finding is filed by', () => {
     expect(findingSignature('task_never_starts', '/')).not.toBe(signature)
   })
 
-  it('keeps the board route and normalizes repository pages', () => {
+  it('keeps the board route, normalizes repository pages and rejects malformed URLs', () => {
     expect(pageSurface('/')).toBe('/')
     expect(pageSurface('/repositories/acme/service')).toBe('/repositories/[owner]/[name]')
     expect(pageSurface('https://')).toBeUndefined()
@@ -278,7 +279,7 @@ describe('what a round says of the findings filed before it', () => {
     expect(decideVerifications([finding], round)).toEqual([])
   })
 
-  it.each(['filed', 'verified'] as const)(
+  it.each(['filed', 'verified', 'reopened'] as const)(
     'reopens a reproduced %s finding only when its issue is closed',
     (state) => {
       const round = { reproduced: [SIGNATURE], clean: ['release'] }
@@ -288,11 +289,6 @@ describe('what a round says of the findings filed before it', () => {
       ])
     },
   )
-
-  it('says nothing twice of one that is already reopened and still there', () => {
-    const round = { reproduced: [SIGNATURE], clean: [] }
-    expect(decideVerifications([before({ state: 'reopened' })], round)).toEqual([])
-  })
 })
 
 describe('a round past its limit', () => {

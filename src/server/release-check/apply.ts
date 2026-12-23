@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
 import {
+  failureSignature,
   releaseCheckFinding,
   releaseCheckJourney,
   releaseCheckRound,
@@ -28,7 +30,6 @@ import {
   type RoundState,
   type Severity,
   type Symptom,
-  type Verification,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
 import { filedBefore, roundFacts, roundProgress, type ReleaseSource, type RoundRead } from './facts'
@@ -270,7 +271,13 @@ async function moveFinding(
     .update(releaseCheckFinding)
     .set({ ...set, state: next, updatedAt: sql`now()` })
     .where(
-      and(eq(releaseCheckFinding.id, finding.id), eq(releaseCheckFinding.state, finding.state)),
+      and(
+        eq(releaseCheckFinding.id, finding.id),
+        eq(releaseCheckFinding.state, finding.state),
+        event === 'still_there'
+          ? sql`${releaseCheckFinding.checkedRoundId} is distinct from ${set.checkedRoundId}`
+          : undefined,
+      ),
     )
     .returning({ id: releaseCheckFinding.id })
   return moved.length === 1
@@ -313,6 +320,12 @@ export type SettleDeps = {
   issueClosed: (repository: string, issueNumber: number) => Promise<boolean>
   ensureLabels: (repository: string, labels: typeof RELEASE_CHECK_LABELS) => Promise<void>
   openIssue: (repository: string, issue: NewIssue) => Promise<CreatedIssue>
+  hasComment: (
+    repository: string,
+    issueNumber: number,
+    marker: string,
+    since: Date,
+  ) => Promise<boolean>
   comment: (repository: string, issueNumber: number, body: string) => Promise<void>
   reopenIssue: (repository: string, issueNumber: number) => Promise<void>
 }
@@ -371,6 +384,27 @@ export function findingIssue(round: RoundRead, group: FindingRow[], labels: stri
   return { title: `${finding.source}: ${finding.title}`, body, labels }
 }
 
+/** Serialize deliveries before checking for a previous report, even when exploration added fresh rows. */
+async function alreadyReported(db: Database, roundId: number, signature: string) {
+  await db
+    .select({ id: releaseCheckRound.id })
+    .from(releaseCheckRound)
+    .where(eq(releaseCheckRound.id, roundId))
+    .for('update')
+  const [settled] = await db
+    .select({ id: releaseCheckFinding.id })
+    .from(releaseCheckFinding)
+    .where(
+      and(
+        eq(releaseCheckFinding.roundId, roundId),
+        eq(releaseCheckFinding.signature, signature),
+        inArray(releaseCheckFinding.state, ['filed', 'duplicate']),
+      ),
+    )
+    .limit(1)
+  return settled !== undefined
+}
+
 /** Settle a signature together so a retry cannot leave some journeys behind. */
 async function applyFiling(
   deps: SettleDeps,
@@ -378,7 +412,7 @@ async function applyFiling(
   group: FindingRow[],
   filing: Filing,
   now: Date,
-  issueClosed: boolean,
+  reopen: FindingRow | undefined,
 ) {
   const [finding] = group
   let issueNumber: number | undefined
@@ -399,19 +433,55 @@ async function applyFiling(
     } else {
       if (done.already === null) return
       issueNumber = done.already
+      // fileOnce commits its claim before the finding rows. Recover that filing after a crash.
+      const [existing] = await deps.db
+        .select({ filedAt: failureSignature.filedAt })
+        .from(failureSignature)
+        .where(
+          and(
+            eq(failureSignature.repository, round.repository),
+            eq(failureSignature.signature, finding.signature),
+          ),
+        )
+      filed = existing && existing.filedAt >= round.startedAt
     }
   } else if (filing.action === 'duplicate') {
     issueNumber = filing.issueNumber
   }
 
+  // Commit a successful reopen independently. If its comment fails, only the comment needs a retry.
+  if (reopen && filing.action === 'duplicate') {
+    await deps.db.transaction(async (tx) => {
+      if (await alreadyReported(tx, round.id, finding.signature)) return
+      const moved = await moveFinding(tx, reopen, 'still_there', { checkedRoundId: round.id })
+      if (moved) await deps.reopenIssue(round.repository, filing.issueNumber)
+    })
+  }
+
   await deps.db.transaction(async (tx) => {
+    const settled = await alreadyReported(tx, round.id, finding.signature)
     for (const member of group) {
       const event =
-        issueNumber === undefined ? 'held' : filed && member === finding ? 'filed' : 'duplicate'
-      const moved = await moveFinding(tx, member, event, { issueNumber })
-      if (!moved) return
+        issueNumber === undefined
+          ? 'held'
+          : !settled && filed && member === finding
+            ? 'filed'
+            : 'duplicate'
+      await moveFinding(tx, member, event, { issueNumber })
     }
-    if (issueNumber !== undefined && !filed && !issueClosed && round.mode === 'auto') {
+    if (settled || issueNumber === undefined || filed || round.mode !== 'auto') return
+    // GitHub may have accepted the comment even when the transaction never committed.
+    const key = createHash('sha256')
+      .update(JSON.stringify([round.repository, round.id, finding.signature]))
+      .digest('hex')
+    const marker = `<!-- release-check:${key} -->`
+    const posted = await deps.hasComment(
+      round.repository,
+      issueNumber,
+      marker,
+      new Date(round.startedAt.getTime() - 60_000),
+    )
+    if (!posted) {
       await deps.comment(
         round.repository,
         issueNumber,
@@ -423,33 +493,15 @@ async function applyFiling(
           '```',
           evidenceOfGroup(group),
           '```',
+          marker,
         ].join('\n'),
       )
     }
   })
 }
 
-const STILL_THERE = (round: RoundRead) =>
-  `Release check round ${round.id} reproduced this again on ${round.tag} (\`${round.sha}\`), so it is reopened.`
 const GONE = (round: RoundRead) =>
   `Release check round ${round.id} went through this journey on ${round.tag} (\`${round.sha}\`) and no longer saw it.`
-
-/** Says on the issue what the round saw of an older finding, and reopens it when it is back. */
-async function applyVerification(
-  deps: SettleDeps,
-  round: RoundRead,
-  finding: FindingRow & { issueClosed: boolean },
-  verdict: Verification,
-) {
-  const moved = await moveFinding(deps.db, finding, verdict.event, { checkedRoundId: round.id })
-  if (!moved || finding.issueNumber === null) return
-  if (verdict.event === 'gone') {
-    await deps.comment(round.repository, finding.issueNumber, GONE(round))
-    return
-  }
-  if (finding.issueClosed) await deps.reopenIssue(round.repository, finding.issueNumber)
-  await deps.comment(round.repository, finding.issueNumber, STILL_THERE(round))
-}
 
 export type Settled = { state: RoundState; filed: number; held: number; duplicate: number }
 
@@ -471,42 +523,51 @@ export async function settleRound(
   const reproduced = read.findings.filter((f) => f.state === 'reproduced')
   const before = round.mode === 'auto' ? await filedBefore(deps, round) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
+  const issues = new Map(
+    [...before, ...read.findings].flatMap((f) =>
+      f.issueNumber === null ? [] : [[f.signature, f.issueNumber] as const],
+    ),
+  )
   const filings = decideFilings(
     round.mode,
     reproduced.map((f) => ({
       id: f.id,
       severity: f.severity,
       signature: f.signature,
-      ...(known.has(f.signature) ? { openIssue: known.get(f.signature)!.issueNumber! } : {}),
+      openIssue: issues.get(f.signature),
     })),
     read.findings.filter((f) => f.state === 'filed').length,
   )
+  const verdicts = decideVerifications(before, {
+    reproduced: read.findings
+      .filter((f) => f.state === 'reproduced' || f.state === 'duplicate' || f.state === 'filed')
+      .map((f) => f.signature),
+    clean: [
+      ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
+      ...(seen.cleanRoles ?? []),
+    ],
+  })
   for (const filing of filings) {
     const first = reproduced.find((f) => f.id === filing.id)!
     const others = reproduced.filter((f) => f.signature === first.signature && f.id !== first.id)
+    const previous = known.get(first.signature)
     await applyFiling(
       deps,
       round,
       [first, ...others],
       filing,
       now,
-      known.get(first.signature)?.issueClosed ?? false,
+      verdicts.some((v) => v.id === previous?.id && v.event === 'still_there')
+        ? previous
+        : undefined,
     )
   }
-  const verdicts = decideVerifications(before, {
-    reproduced: reproduced.map((f) => f.signature),
-    clean: [
-      ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
-      ...(seen.cleanRoles ?? []),
-    ],
-  })
   for (const verdict of verdicts) {
-    await applyVerification(
-      deps,
-      round,
-      before.find((b) => b.id === verdict.id)!,
-      verdict,
-    )
+    if (verdict.event !== 'gone') continue
+    const finding = before.find((b) => b.id === verdict.id)!
+    const moved = await moveFinding(db, finding, 'gone', { checkedRoundId: round.id })
+    if (moved && finding.issueNumber !== null)
+      await deps.comment(round.repository, finding.issueNumber, GONE(round))
   }
   const after = await roundProgress(db, roundId)
   const state = roundState({

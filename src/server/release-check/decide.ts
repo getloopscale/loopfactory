@@ -62,7 +62,7 @@ const FINDING_STEPS: Record<FindingState, Partial<Record<FindingEvent, FindingSt
   filed: { gone: 'verified', still_there: 'reopened' },
   duplicate: {},
   verified: { still_there: 'reopened' },
-  reopened: { gone: 'verified' },
+  reopened: { gone: 'verified', still_there: 'reopened' },
 }
 
 /** The state a finding moves to, or `undefined` when its state does not take the event. */
