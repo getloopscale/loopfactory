@@ -28,4 +28,16 @@ describe('the journeys of a release check round', () => {
     expect(pick).not.toMatch(/delivered/i)
     expect(journey.oracle).toMatch(/runs again with the note/)
   })
+
+  it('approve handed-over work it can make itself when the inbox has none', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'approve-handed-over-work')!
+    const [pick, read, approve] = journey.steps
+    expect(pick).toMatch(/handed over/)
+    expect(pick).toMatch(/pushed commit/)
+    expect(pick).toMatch(/When there is none/)
+    expect(pick).toMatch(/label it `factory`/)
+    expect(read).toMatch(/checks pass before approving/)
+    expect(approve).toMatch(/Approve/)
+    expect(journey.oracle).toMatch(/pull request is merged and the item leaves the inbox/)
+  })
 })
