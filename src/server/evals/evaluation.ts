@@ -5,7 +5,13 @@ import type { EvalCase } from './cases'
 import { answersBlocked, blockedIssues, currentSetup, caseSettings } from './check-inputs'
 import { fingerprintBlobs, receiptsFolder, recordPass, type Pass } from './check-receipt'
 import type { Baseline, CaseResult, Comparison } from './compare'
-import { candidate, credentials, type Delivery, type Environment } from './evaluation-sandbox'
+import {
+  candidate,
+  credentials,
+  deployedJudge,
+  type Delivery,
+  type Environment,
+} from './evaluation-sandbox'
 import { cost, usage } from './evaluation-usage'
 import { judgeCase, unmeasured } from './judge-case'
 import { checkWithRecord, SUITE_TIMEOUT_MS } from './suite'
@@ -23,6 +29,8 @@ export async function evaluate(
   sha: string,
   paths: string[],
   abort: AbortSignal,
+  base: string,
+  trial: boolean,
 ): Promise<Evaluation> {
   const started = Date.now()
   const signal = AbortSignal.any([abort, AbortSignal.timeout(SUITE_TIMEOUT_MS)])
@@ -70,6 +78,7 @@ export async function evaluate(
     candidateEnv,
     repo,
     sha,
+    { base, ...deployedJudge() },
     quick,
     caseSettings,
     async (c, deliver) => {
@@ -97,7 +106,7 @@ export async function evaluate(
     if (!delivery) continue
     const { costUsd, durationMs } = results[i]
     try {
-      const judged = await judgeCase(judgeEnv, c, delivery)
+      const judged = await judgeCase(judgeEnv, c, delivery, trial)
       results[i] = { ...judged, costUsd, durationMs }
     } catch {
       results[i] = unmeasured(c, 'Could not verify the delivered branch')

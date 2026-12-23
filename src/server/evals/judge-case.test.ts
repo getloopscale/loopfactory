@@ -22,7 +22,7 @@ it.each([0, 1, 124])(
     const provider = new FakeSandbox((cmd) => {
       if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/original.test.js\0' }
       if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
-      if (cmd.endsWith('npm test')) return { exitCode }
+      if (cmd.includes('&& npm test')) return { exitCode }
     })
     const env = {
       provider,
@@ -126,14 +126,48 @@ it.each([41, 42])(
 )
 
 it.each([
- ['test/setup.js','npm test'],
- ['test/hidden.test.js',"pnpm exec turbo run test --filter='[HEAD~1]'"],
- ['test/hidden.test.js','node custom-test-runner.js'],
- ['test/hidden.test.js','node --test'],
-])('rejects %s with no proof from %s',async(path,command)=>{
- const provider=new FakeSandbox(cmd=>{
- if(cmd.includes('--diff-filter=AM')) return {stdout:path+'\0'}
- if(cmd.includes('diff --no-renames')) return {stdout:'src/main.js\0'}
- })
- expect(await judgeCase({provider,github:{domain:'github.com'},agents:[],signal:new AbortController().signal},{...c, checks:[{name:'test',command}]},delivery)).toMatchObject({passed:false,cause:'environment'})
+  ['test/setup.js', 'npm test'],
+  ['test/hidden.test.js', "pnpm exec turbo run test --filter='[HEAD~1]'"],
+  ['test/hidden.test.js', 'node custom-test-runner.js'],
+  ['test/hidden.test.js', 'node --test'],
+])('rejects %s with no proof from %s', async (path, command) => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('--diff-filter=AM')) return { stdout: path + '\0' }
+    if (cmd.includes('diff --no-renames')) return { stdout: 'src/main.js\0' }
+  })
+  expect(
+    await judgeCase(
+      {
+        provider,
+        github: { domain: 'github.com' },
+        agents: [],
+        signal: new AbortController().signal,
+      },
+      { ...c, checks: [{ name: 'test', command }] },
+      delivery,
+    ),
+  ).toMatchObject({ passed: false, cause: 'environment' })
+})
+
+it('reports trial checks without credit when there is no historical merge', async () => {
+  const provider = new FakeSandbox((cmd) =>
+    cmd.includes('diff --no-renames') ? { stdout: 'src/helper.js\0' } : undefined,
+  )
+  const result = await judgeCase(
+    {
+      provider,
+      github: { domain: 'github.com' },
+      agents: [],
+      signal: new AbortController().signal,
+    },
+    { ...c, original: { ...c.original, mergedSha: '0'.repeat(40) } },
+    delivery,
+    true,
+  )
+  expect(provider.backend.commands.at(-1)).toContain('npm test')
+  expect(result).toMatchObject({
+    passed: false,
+    cause: 'environment',
+    reason: expect.stringContaining('Trial checks passed'),
+  })
 })

@@ -79,7 +79,9 @@ export function lensFor(
   return build(optionsFor(env, 'lens', name))
 }
 
-export function agentChoices(env: NodeJS.ProcessEnv): Pick<RunTaskDeps,'harness'|'reviewer'|'merger'|'security'|'planner'|'lens'> {
+export function agentChoices(
+  env: NodeJS.ProcessEnv,
+): Pick<RunTaskDeps, 'harness' | 'reviewer' | 'merger' | 'security' | 'planner' | 'lens'> {
   const registry = harnessRegistry(env)
   const fallback = env.FACTORY_HARNESS || DEFAULT_HARNESS
   const pick = (labels: string[]) =>

@@ -194,7 +194,7 @@ export const CHECK_IMPLEMENTATION = [
  * A path that ends in `/` names a folder.
  */
 // An already-built sandbox cannot prove a change to its own image.
-export const IMAGE_INPUTS = ['ops/sandbox/Dockerfile','src/server/factory/e2b-template.ts']
+export const IMAGE_INPUTS = ['ops/sandbox/Dockerfile', 'src/server/factory/e2b-template.ts']
 export const QUALITY_GATES = [
   ...IMAGE_INPUTS,
   '.github/workflows/',
@@ -300,11 +300,7 @@ export function isFactoryRepository(repository: string, own?: string): boolean {
  * evaluation pass. Another repository's files of the same name are
  * its own code, so nothing there is held. `own` is the factory's repository, another name for a fork.
  */
-export function heldForEvaluation(
-  repository: string,
-  changed: string[],
-  own?: string,
-): string[] {
+export function heldForEvaluation(repository: string, changed: string[], own?: string): string[] {
   return isFactoryRepository(repository, own) ? agentConfigurationChanged(changed) : []
 }
 

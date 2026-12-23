@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
+import { evaluationReply, judge } from './fake-evaluation'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import { evaluate } from './evaluation'
 import { recordPass } from './check-receipt'
@@ -6,6 +7,10 @@ import { answersBlocked } from './check-inputs'
 
 const state = vi.hoisted(() => ({ provider: undefined as FakeSandbox | undefined, agentUsd: 0 }))
 vi.mock('../factory/sandbox-provider', () => ({ sandboxProviderFromEnv: () => state.provider }))
+vi.mock('./evaluation-sandbox', async (original) => ({
+  ...(await original<typeof import('./evaluation-sandbox')>()),
+  deployedJudge: () => judge,
+}))
 vi.mock('./check-inputs', () => ({
   currentSetup: async () => ({}),
   caseSettings: async () => ({ timeouts: { sandboxMs: 50000 } }),
@@ -48,9 +53,6 @@ afterEach(() => {
 
 async function run(exitCode: number) {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
-    if (cmd.includes('ls-tree'))
-      return { stdout: '100644 blob ' + sha + '\tsrc/server/evals/cases.ts\0' }
-    if (cmd.includes('cat-file')) return { stdout: 'YQ==' }
     if (cmd.includes('candidate.ts 0')) {
       for (const name of ['result', 'comparison', 'receipt'])
         provider.backend.files.set('/tmp/' + name, '{"passed":true,"ok":true}')
@@ -58,7 +60,8 @@ async function run(exitCode: number) {
     }
     if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/held.test.js\0' }
     if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
-    if (cmd.endsWith('npm test')) return { exitCode }
+    if (cmd.includes('&& npm test')) return { exitCode }
+    return evaluationReply(cmd, provider.backend.downloads)
   })
   provider.backend.downloads.set('/tmp/delivery-0.bundle', Buffer.from('delivered work'))
   provider.backend.downloads.set(
@@ -71,6 +74,8 @@ async function run(exitCode: number) {
     sha,
     ['src/server/factory/review.ts'],
     new AbortController().signal,
+    judge.base,
+    false,
   )
   expect(provider.stopped).toBe(2)
   expect(result.cases?.[0].costUsd).toBe(1)
@@ -109,14 +114,19 @@ it('does not start the candidate without independent evaluation credentials', as
     sha,
     ['src/server/factory/review.ts'],
     new AbortController().signal,
+    judge.base,
+    false,
   )
   expect(result.reasons.join(' ')).toContain('credentials')
   expect(provider.specs).toHaveLength(0)
   expect(result.record).toBeUndefined()
 })
 
-it('cannot record a pass with a different deployed judge',async()=>{
- const {verifyJudge}=await import('./evaluation-sandbox')
- const tree=new Map([['src/server/evals/compare.ts','a'.repeat(40)]])
- expect(()=>verifyJudge(tree,tree,new Map([['src/server/evals/compare.ts','b'.repeat(40)]]))).toThrow(/judge/)
+it('cannot record a pass with a different deployed judge', async () => {
+  const { verifyJudge } = await import('./evaluation-sandbox')
+  const tree = judge.deployed
+  const changed = new Map(tree).set('src/server/evals/compare.ts', sha)
+  expect(() => verifyJudge(tree, tree, tree)).not.toThrow()
+  expect(() => verifyJudge(tree, tree, changed)).toThrow(/compare.ts/)
+  expect(() => verifyJudge(tree, changed, tree)).toThrow(/compare.ts/)
 })

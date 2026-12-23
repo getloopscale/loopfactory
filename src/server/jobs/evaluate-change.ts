@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { getDb } from '../db'
 import { evaluate } from '../evals/evaluation'
 import { githubAppFromEnv } from '../factory/deps'
-import { evaluateChange } from '../factory/evaluate-change'
+import { evaluateChange, evaluationMode } from '../factory/evaluate-change'
 import { withLeaseHeartbeat } from '../factory/lease'
 
 export default defineJob('evaluate-change', {
@@ -21,7 +21,14 @@ export default defineJob('evaluate-change', {
         async (repo, { work, evaluation }) =>
           attempt > 1
             ? { reasons: ['The evaluation worker stopped'], costNotes: [] }
-            : evaluate(repo, work.sha, evaluation.paths, signal),
+            : evaluate(
+                repo,
+                work.sha,
+                evaluation.paths,
+                signal,
+                evaluation.base,
+                evaluation.mode === 'trial' || evaluationMode(process.env) === 'trial',
+              ),
         signal,
       ),
     )

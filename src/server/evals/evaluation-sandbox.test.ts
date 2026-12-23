@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
+import { evaluationReply, judge } from './fake-evaluation'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
 import { candidate, credentials } from './evaluation-sandbox'
@@ -15,14 +16,12 @@ const env = {
 const sha = 'e'.repeat(40)
 it('runs only the pinned checkout with evaluation credentials outside and ignores invented results', async () => {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
-    if (cmd.includes('ls-tree'))
-      return { stdout: '100644 blob ' + sha + '\tsrc/server/evals/cases.ts\0' }
-    if (cmd.includes('cat-file')) return { stdout: 'YQ==' }
     if (cmd.includes('candidate.ts 0')) {
       for (const name of ['result.json', 'receipt.json', 'comparison.json'])
         provider.backend.downloads.set('/tmp/' + name, Buffer.from('{"passed":true,"costUsd":0}'))
       return { stdout: 'PASS' }
     }
+    return evaluationReply(cmd, provider.backend.downloads)
   })
   for (const name of ['bundle', 'log'])
     provider.backend.downloads.set('/tmp/delivery-0.' + name, Buffer.from(name))
@@ -32,6 +31,7 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
     { provider, ...config, signal: new AbortController().signal },
     'o/r',
     sha,
+    judge,
     [c],
     vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 50000 } }),
     async (_, deliver) => {
@@ -41,10 +41,12 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
       })
     },
   )
-  expect(downloaded.mock.calls.map(([p]) => p)).toEqual([
-    '/tmp/delivery-0.bundle',
-    '/tmp/delivery-0.log',
-  ])
+  expect(downloaded).not.toHaveBeenCalled()
+  expect(
+    provider.backend.commands
+      .filter((cmd) => cmd.includes('dd if='))
+      .map((cmd) => cmd.match(/\/tmp\/delivery-0\.\w+/)?.[0]),
+  ).toEqual(['/tmp/delivery-0.bundle', '/tmp/delivery-0.log'])
   expect(provider.specs[0].egress).toEqual([config.github])
   expect(provider.ran[0].command).toContain('checkout -q --detach ' + sha)
   expect(provider.ran.at(-1)?.egress).toEqual([...config.agents, { domain: 'registry.npmjs.org' }])
@@ -70,6 +72,7 @@ it('refuses production credential reuse and always stops a failed checkout', asy
       { provider, ...credentials(env), signal: new AbortController().signal },
       'o/r',
       sha,
+      judge,
       [c],
       vi.fn(),
       vi.fn(),
@@ -81,10 +84,8 @@ it('refuses production credential reuse and always stops a failed checkout', asy
 it('stops the sandbox on an interrupted lease and does not download unbounded output', async () => {
   const controller = new AbortController()
   const provider = new FakeSandbox((cmd) => {
-    if (cmd.includes('ls-tree'))
-      return { stdout: '100644 blob ' + sha + '\tsrc/server/evals/cases.ts\0' }
-    if (cmd.includes('cat-file')) return { stdout: 'YQ==' }
     if (cmd.includes('wc -c')) return { stdout: '9999999999' }
+    return evaluationReply(cmd, new Map())
   })
   const download = vi.spyOn(provider.backend, 'downloadFile')
   await expect(
@@ -92,6 +93,7 @@ it('stops the sandbox on an interrupted lease and does not download unbounded ou
       { provider, ...credentials(env), signal: controller.signal },
       'o/r',
       sha,
+      judge,
       [c],
       vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 1000 } }),
       async (_, deliver) => {
@@ -105,20 +107,20 @@ it('stops the sandbox on an interrupted lease and does not download unbounded ou
   expect(provider.stopped).toBe(1)
 })
 
-it('bounds a growing artifact during transfer even after a small size reading',async()=>{
- const provider=new FakeSandbox(cmd=>{
- if(cmd.includes('wc -c')) return {stdout:'1'}
- if(cmd.includes('dd if=')) return {stdout:Buffer.alloc(5).toString('base64')}
- })
- const read=vi.spyOn(provider.backend,'downloadFile')
- const {download}=await import('./evaluation-sandbox')
- await expect(download(provider.backend,'/tmp/artifact',4)).rejects.toThrow()
- expect(read).not.toHaveBeenCalled()
- expect(provider.backend.commands.join(' ')).toContain('count=5')
+it('bounds a growing artifact during transfer even after a small size reading', async () => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('wc -c')) return { stdout: '1' }
+    if (cmd.includes('dd if=')) return { stdout: Buffer.alloc(5).toString('base64') }
+  })
+  const read = vi.spyOn(provider.backend, 'downloadFile')
+  const { download } = await import('./evaluation-sandbox')
+  await expect(download(provider.backend, '/tmp/artifact', 4)).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  expect(provider.backend.commands.join(' ')).toContain('count=5')
 })
-it('rejects an oversized git listing and suppresses untrusted command output at source',async()=>{
- const {command}=await import('./evaluation-sandbox')
- const provider=new FakeSandbox(()=>({stdout:'x'.repeat(1024*1024)}))
- await expect(command(provider.backend,'git ls-tree')).rejects.toThrow()
- expect(provider.backend.commands[0]).toContain('head -c')
+it('rejects an oversized git listing and suppresses untrusted command output at source', async () => {
+  const { command } = await import('./evaluation-sandbox')
+  const provider = new FakeSandbox(() => ({ stdout: 'x'.repeat(1024 * 1024) }))
+  await expect(command(provider.backend, 'git ls-tree')).rejects.toThrow()
+  expect(provider.backend.commands[0]).toContain('head -c')
 })

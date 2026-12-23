@@ -18,7 +18,7 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
   const config = await loadRepoConfig(getDb(), repository)
   const labels = labelsWithRepoChoice(issueLabels, config)
-  const roles=choose(deps,labels)
+  const roles = choose(deps, labels)
   const knowledge: KnowledgeSource | undefined = deps.knowledge && {
     ...deps.knowledge,
     delivered: async () => {},
@@ -33,7 +33,7 @@ export async function evalDeps(repository: string, issueLabels: string[]) {
   }
 }
 
-function choose(deps:ReturnType<typeof agentChoices>,labels:string[]){
+function choose(deps: ReturnType<typeof agentChoices>, labels: string[]) {
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   const chosen =
     typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
@@ -54,24 +54,30 @@ function choose(deps:ReturnType<typeof agentChoices>,labels:string[]){
 
 // These are choices supplied by the owner, before the checkout applies role
 // defaults, label precedence, model tags or fallback rules.
-export function publicSettings(source:NodeJS.ProcessEnv){
- const settings:NodeJS.ProcessEnv={}
- for(const [key,value] of Object.entries(source)){
- if(/^FACTORY_(HARNESS|REVIEWER|SECURITY|PLANNER|MERGER|LENS|(MODEL|EFFORT)_(BUILDER|REVIEWER|SECURITY|PLANNER|MERGER|LENS))$/.test(key) && value) settings[key]=value
- }
- for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','OPENROUTER_API_KEY'])
- if(source['EVALUATION_'+key]) settings[key]='placeholder'
- return settings
+export function publicSettings(source: NodeJS.ProcessEnv) {
+  const settings: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      /^FACTORY_(HARNESS|REVIEWER|SECURITY|PLANNER|MERGER|LENS|(MODEL|EFFORT)_(BUILDER|REVIEWER|SECURITY|PLANNER|MERGER|LENS))$/.test(
+        key,
+      ) &&
+      value
+    )
+      settings[key] = value
+  }
+  for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY'])
+    if (source['EVALUATION_' + key]) settings[key] = 'placeholder'
+  return settings
 }
 
-export function resolveAgents(settings:NodeJS.ProcessEnv,labels:string[]){
- return choose(agentChoices(settings),labels)
+export function resolveAgents(settings: NodeJS.ProcessEnv, labels: string[]) {
+  return choose(agentChoices(settings), labels)
 }
 
 export async function caseSettings(c: EvalCase) {
- const settings=publicSettings(await effectiveEnv(getDb(),env))
- const {harness,reviewer,runLimitMs}=await loadRepoConfig(getDb(),c.repository)
- return {settings,harness,reviewer,timeouts:resolveTimeouts(DEFAULT_TIMEOUTS,runLimitMs)}
+  const settings = publicSettings(await effectiveEnv(getDb(), env))
+  const { harness, reviewer, runLimitMs } = await loadRepoConfig(getDb(), c.repository)
+  return { settings, harness, reviewer, timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, runLimitMs) }
 }
 export type CaseSettings = Awaited<ReturnType<typeof caseSettings>>
 
@@ -111,11 +117,7 @@ export const blockedIssues = [
     mentions: /@getloopscale\/loopzero-sdk/i,
   },
 ]
-export async function answersBlocked({
-  title,
-  body,
-  mentions,
-}: (typeof blockedIssues)[number]) {
+export async function answersBlocked({ title, body, mentions }: (typeof blockedIssues)[number]) {
   const answer = await modelReadinessJudge()(
     readinessMessage({ repository: 'o/app', issueNumber: 1, title, body }),
   )

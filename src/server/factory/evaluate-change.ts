@@ -18,7 +18,11 @@ export function evaluationMode(env: NodeJS.ProcessEnv): 'auto' | 'trial' | 'off'
 }
 
 type Input = { taskId: number; sha: string; eventId: number }
-type Approval = { work: MergeDetail; evaluation: PendingEvaluation; refused?: Omit<Evaluation,"record"> }
+type Approval = {
+  work: MergeDetail
+  evaluation: PendingEvaluation
+  refused?: Omit<Evaluation, 'record'>
+}
 
 export async function evaluateChange(
   deps: Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'evaluationMode'>,
@@ -49,7 +53,7 @@ export async function evaluateChange(
   const api = deps.githubApi ?? createGithubApi()
   const base = integrationBranch(await loadRepoConfig(db, row.repository))
   let result: Evaluation = { reasons: ['Evaluation is off'], costNotes: [] }
-  if (pending.refused) result=pending.refused
+  if (pending.refused) result = pending.refused
   else if (mode !== 'off') {
     try {
       result = await run(row.repository, pending)
@@ -63,7 +67,7 @@ export async function evaluateChange(
     result.reasons.push('No complete pass was available')
   if (automatic && result.record && !result.reasons.length) {
     try {
-      const {token}=await deps.github.installationToken(row.repository)
+      const { token } = await deps.github.installationToken(row.repository)
       const head = await api.branchHead(row.repository, token, work.branch)
       const integrated = await api.branchHead(row.repository, token, base)
       if (head === sha && integrated === evaluation.base && integrated) {
@@ -90,33 +94,52 @@ export async function evaluateChange(
   // The job may lose its lease during publication. Its next delivery must
   // resume this handover, even if the worker that judged the branch is gone.
   if (!pending.refused) {
-    const saved = await db.transaction(async tx=>{
-      await tx.select({id:task.id}).from(task).where(eq(task.id,taskId)).for('update')
+    const saved = await db.transaction(async (tx) => {
+      await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
       if (!(await current(tx))) return false
-      const {reasons,cases,comparison,costNotes}=result
-      await tx.update(stageEvent).set({detail:{...pending,refused:{reasons,cases,comparison,costNotes}}}).where(eq(stageEvent.id,eventId))
+      const { reasons, cases, comparison, costNotes } = result
+      await tx
+        .update(stageEvent)
+        .set({ detail: { ...pending, refused: { reasons, cases, comparison, costNotes } } })
+        .where(eq(stageEvent.id, eventId))
       return true
     })
     if (!saved || signal?.aborted) return
   }
-  let url=row.pullRequestUrl
-  let publicationError:string|undefined
-  let delivery:ReturnType<typeof describeDelivery>={preReleaseError:'No draft could be published'}
-  try {
-    const {token}=await deps.github.installationToken(row.repository)
-    const draft=await evaluationDraft(api, token, row, base, work, reason)
-    url=draft.url
-    publicationError=draft.publicationError
-    if(signal?.aborted || !(await current(db))) return
-    delivery=describeDelivery(await deliverPreRelease({db,api},{
-      taskId, repository:row.repository,token,issueNumber:row.issueNumber,item:itemRef(row),title:work.issueTitle,
-      sha,pullRequestUrl:draft.url,attempts:work.attempts,costUsd:work.costUsd,agentSummary:work.agentSummary
-    }))
-  } catch {
-    publicationError='Could not publish the evaluation handover or pre-release'
-    delivery={preReleaseError:publicationError}
+  let url = row.pullRequestUrl
+  let publicationError: string | undefined
+  let delivery: ReturnType<typeof describeDelivery> = {
+    preReleaseError: 'No draft could be published',
   }
-  if(signal?.aborted) return
+  try {
+    const { token } = await deps.github.installationToken(row.repository)
+    const draft = await evaluationDraft(api, token, row, base, work, reason)
+    url = draft.url
+    publicationError = draft.publicationError
+    if (signal?.aborted || !(await current(db))) return
+    delivery = describeDelivery(
+      await deliverPreRelease(
+        { db, api },
+        {
+          taskId,
+          repository: row.repository,
+          token,
+          issueNumber: row.issueNumber,
+          item: itemRef(row),
+          title: work.issueTitle,
+          sha,
+          pullRequestUrl: draft.url,
+          attempts: work.attempts,
+          costUsd: work.costUsd,
+          agentSummary: work.agentSummary,
+        },
+      ),
+    )
+  } catch {
+    publicationError = 'Could not publish the evaluation handover or pre-release'
+    delivery = { preReleaseError: publicationError }
+  }
+  if (signal?.aborted) return
   await db.transaction(async (tx) => {
     await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
     if (!(await current(tx))) return
