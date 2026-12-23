@@ -2489,6 +2489,9 @@ export const en = {
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
     queueIdle: 'No worker takes the queued runs',
     queueIdleAction: 'Check that the workers are running. Health has the details.',
+    queueProvider: 'The sandbox provider refuses new sandboxes',
+    queueProviderAction:
+      'Add credit or raise the spending limit on the sandbox provider. Queued runs start once it accepts. Health has the details.',
   },
   code: {
     heading: 'Code Mode',

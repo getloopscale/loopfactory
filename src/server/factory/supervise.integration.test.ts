@@ -31,7 +31,7 @@ import {
   type ProcessIdentity,
 } from './sandbox-lease'
 import { metadataFor } from './sandbox-reaper'
-import { pauseOnRefusal } from './provider-pause-store'
+import { deferWhilePaused, pauseOnRefusal } from './provider-pause-store'
 import { MAX_RUN_MINUTES } from '../../shared/panel'
 
 import { detect, supervise } from './supervise'
@@ -356,6 +356,49 @@ describe('due runs no worker takes (#1253)', () => {
     await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(5))
 
     expect(await keys()).not.toContain('stalled:queue:paulo/app')
+  })
+
+  it('flags the runs a provider pause keeps queueing again once it refused for the idle limit (#1356)', async () => {
+    await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(30))
+    await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(5))
+    // The probe a minute ago entered `sandbox` and was refused, and each run was queued again for after the pause.
+    await seed('sandbox', 1)
+    const enqueue = async (job: {
+      name: string
+      input: Record<string, unknown>
+      idempotencyKey: string
+      delaySeconds: number
+    }) =>
+      getPool().query(
+        `insert into loopzero_jobs (id, name, input, created_at, available_at, idempotency_key)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [
+          `j-${Math.random()}`,
+          job.name,
+          JSON.stringify(job.input),
+          minutesAgo(2),
+          new Date(minutesAgo(2).getTime() + job.delaySeconds * 1000),
+          job.idempotencyKey,
+        ],
+      )
+    for (const age of [90, 3]) {
+      const taskId = await seed('intake', age)
+      const job = { name: 'run-task', input: { taskId }, taskId }
+      expect(await deferWhilePaused(getDb(), job, { enqueue, now: minutesAgo(2) })).toBe(true)
+    }
+
+    await supervise({ db: getDb(), now })
+
+    const [open] = await getDb()
+      .select()
+      .from(finding)
+      .where(eq(finding.key, 'stalled:queue:paulo/app'))
+    expect(open.detail).toContain(
+      '2 queued runs of paulo/app wait for the sandbox provider, refused for 30 minutes',
+    )
+    expect(open.detail).toContain(
+      'the sandbox provider refused for credit or spending (403: team is blocked: credit_exhausted)',
+    )
   })
 
   it('waits the idle limit before flagging them', async () => {

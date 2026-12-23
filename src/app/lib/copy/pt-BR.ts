@@ -2806,6 +2806,9 @@ export const ptBR: Copy = {
       `${provider} recusa a chave dos assistentes que rodam nele, então eles falham até ela ser trocada.`,
     queueIdle: 'Nenhum worker pega as execuções na fila',
     queueIdleAction: 'Confira se os workers estão rodando. Saúde tem os detalhes.',
+    queueProvider: 'O provedor de sandbox recusa novas sandboxes',
+    queueProviderAction:
+      'Adicione crédito ou aumente o limite de gastos no provedor de sandbox. As execuções na fila começam quando ele aceitar. Saúde tem os detalhes.',
   },
   code: {
     heading: 'Modo Código',
