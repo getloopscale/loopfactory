@@ -259,7 +259,30 @@ export type WatchView = {
   acknowledged: boolean
 }
 
+export const SKILL_ROLES = ['builder', 'reviewer', 'planner', 'merger', 'security'] as const
+export type SkillRole = (typeof SKILL_ROLES)[number]
+export type SkillReceipt = { name: string; source: string; commit: string | null }
+export type SkillInfo = SkillReceipt & {
+  id: string
+  origin: 'factory' | 'checkout' | 'registered'
+  roles: SkillRole[]
+}
+export type SkillSource = { repository: string; ref: string; path: string; allowHooks: boolean }
+export type SkillChoice = {
+  id: string
+  repository: string | null
+  role: SkillRole
+  enabled: boolean | null
+}
+export type SkillsView = {
+  repositories: string[]
+  sources: (SkillSource & { commit: string; latest: string | null })[]
+  skills: (SkillInfo & { enabled: SkillRole[]; overrides: SkillChoice[] })[]
+  checkoutUnavailable: boolean
+}
+
 export type RunView = {
+  skills?: SkillReceipt[] | null
   id: number
   role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens' | 'code'
   harness: string

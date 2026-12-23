@@ -3,6 +3,36 @@ import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
+  skills: {
+    title: 'Skills',
+    intro:
+      'Choose the procedures available to each role. Select a repository to see its checkout and override global choices.',
+    back: 'Agents',
+    sources: 'Skill sources',
+    repository: 'GitHub repository (owner/name)',
+    ref: 'Branch, tag or commit',
+    path: 'Directory (blank for root)',
+    hooks: 'Allow this source to run hooks in the sandbox',
+    save: 'Save and pin commit',
+    update: 'Update available',
+    current: 'Up to date',
+    allowed: 'Hooks allowed',
+    edit: 'Edit',
+    catalog: 'Available skills',
+    scope: 'Scope',
+    global: 'All repositories',
+    refresh: 'Refresh',
+    unavailable: 'Could not read checkout skills',
+    factory: 'Factory',
+    checkout: 'Checkout',
+    registered: 'Registered',
+    inherit: 'Inherit',
+    on: 'On',
+    off: 'Off',
+    unknown: 'Unknown',
+    none: 'No skills',
+    absent: 'Skill history unavailable',
+  },
   layout: {
     loading: 'Loading…',
     ownerName: 'owner',

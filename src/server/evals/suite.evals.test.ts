@@ -9,6 +9,9 @@
 //   EVALS_CONCURRENCY   cases at a time (check: the quick set, bounded by the free sandbox slots; run: 2)
 //   EVALS_START_MARGIN_MIN  no case starts when less than this is left of the 4 hour test time (default: the longest sandbox limit + 10)
 //   EVALS_BASELINE=1    write the run as evals/baseline.json
+import { createHash } from 'node:crypto'
+import { readCatalog, type Catalog } from '../factory/skill-catalog'
+import { CHECKOUT_ROOTS, checkoutBundles, registeredBundles, readSkillTree } from '../factory/skill-source'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -37,7 +40,7 @@ import {
   receiptsFolder,
   recordPass,
 } from './check-receipt'
-import { markQuick, selectCandidates, type EvalCase } from './cases'
+import { FACTORY_REPOSITORY, isFactoryRepository, markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { runCase } from './run-case'
@@ -88,6 +91,7 @@ async function evalDeps(repository: string, issueLabels: string[]) {
     delivered: async () => {},
   }
   return {
+    ...(await evaluationSkills(await readCatalog(getDb()))),
     sandbox: deps.sandbox,
     builder,
     reviewer,
@@ -101,9 +105,34 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   }
 }
 
+// Read candidate blobs from Git, never through a symlink in the working tree.
+function candidateFiles(head: string, roots: string[]) {
+  const entries = git('ls-tree', '-rlz', head, '--', ...roots.filter(Boolean))
+  return readSkillTree(entries, async (id) => execFileSync('git', ['cat-file', 'blob', id]))
+}
+
+// Quick cases can be fixtures in other repositories. Measure proposed factory procedures there
+// without moving the owner's saved pin or reading a moving remote ref.
+async function evaluationSkills(skills: Catalog) {
+  const head = git('rev-parse', 'HEAD')
+  const files = await candidateFiles(head, CHECKOUT_ROOTS)
+  const factorySkills = await checkoutBundles(files, FACTORY_REPOSITORY, head)
+  for (const source of skills.sources.filter((s) => isFactoryRepository(s.repository))) {
+    source.bundles = await registeredBundles(source, head, await candidateFiles(head, [source.path]))
+  }
+  return { skills, factorySkills }
+}
+
 /** The agents each repository of the cases gets, with their models, keyed by repository. */
 async function currentSetup(cases: EvalCase[]) {
   const setup: Record<string, string> = {}
+  const catalog = await readCatalog(getDb())
+  if (catalog.sources.length || catalog.choices.length)
+    setup.skills = createHash('sha256').update(JSON.stringify(catalog)).digest('hex')
+  for (const source of catalog.sources.filter((s) => isFactoryRepository(s.repository))) {
+    const files = await candidateFiles('HEAD', [source.path])
+    setup['skill source ' + source.path] = createHash('sha256').update(JSON.stringify(files)).digest('hex')
+  }
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
     const { builder, reviewer, planner, security, lens } = await evalDeps(repository, [])
     const effective = await effectiveEnv(getDb(), env)

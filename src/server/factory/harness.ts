@@ -4,7 +4,8 @@ import { knowledgeRules, LEARNED_RULE } from '../knowledge/prompt'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { streams, type EgressRule, type ExecuteResult } from './sandbox'
-import type { CodingRole } from './agent-plugin'
+import type { SkillRole } from '../../shared/panel'
+import type { SkillBundle } from './skill-source'
 import type { CheckSpec } from './evidence'
 import type { AgentEvent } from './transcript'
 
@@ -30,7 +31,8 @@ export type HarnessInput = {
   /** Called with each step of the agent while it works, when the sandbox can stream its output. */
   onEvent?: (event: AgentEvent) => void
   /** The role this pass plays: its persona's plugin is loaded when the agent supports one. */
-  role?: CodingRole
+  role?: SkillRole
+  skills?: SkillBundle[]
   /** A conversation turn that may only read: the agent runs in its CLI's read-only mode and the factory pushes nothing. */
   ask?: boolean
   /**
@@ -178,7 +180,7 @@ export interface CodingHarness {
    * pseudo-terminal. The working directory is the terminal's, not the command's. The id is checked
    * (`assertSessionId`) before it is put in the command.
    */
-  interactive?(sessionId: string): string
+  interactive?(sessionId: string, skillFlags?: string): string
   /**
    * The hosts this agent's interactive CLI needs beyond `egress`, only for a terminal: never a headless pass. A rule
    * here carries no credential unless the CLI's start needs one.

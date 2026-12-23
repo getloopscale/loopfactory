@@ -1,3 +1,5 @@
+import { saveSource, saveChoice } from '../panel/skills'
+import { readCatalog } from './skill-catalog'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -2323,7 +2325,11 @@ describe('runTask review loop', () => {
     await runTask(deps(new FakeSandbox(changed()), { reviewer }), id)
 
     const rows = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
-    expect(rows.find((r) => r.role === 'reviewer')).toMatchObject({ model: null, effort: 'high' })
+    expect(rows.find((r) => r.role === 'reviewer')).toMatchObject({
+      model: null,
+      effort: 'high',
+      skills: [{ name: 'reviewer', source: 'factory' }],
+    })
   })
 
   it('records the model, the effort and the tokens of the reviewer pass on its agent_run row', async () => {
@@ -7956,7 +7962,8 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
     const capture: CodingHarness = {
       name: 'capture',
       egress: agentEgress,
-      run: async (_backend, { prompt }) => {
+      run: async (_backend, { prompt, skills }) => {
+        expect(skills).toMatchObject([{ name: 'builder', origin: 'factory' }])
         prompts.push(prompt)
         return { ok: true, summary: 'done' }
       },
@@ -9534,4 +9541,65 @@ describe('the docs lens over approved work', () => {
     expect(rows[0].reviewer).toBe('lens:docs (fake-reviewer)')
     expect(rows[0].findings).toEqual([])
   })
+})
+
+describe('pinned skills on a task', () => {
+  it.each(['enabled', 'disabled', 'untrusted'])(
+    'delivers and records only the effective builder skills when %s',
+    async (state) => {
+      const db = getDb()
+      const id = await seedTask()
+      const sha = 'a'.repeat(40)
+      await saveSource(
+        db,
+        {
+          resolve: async () => sha,
+          files: async () => ({
+            'skills/x/SKILL.md': '---\nname: x\ndescription: Run x\n---\nUse x',
+          }),
+        },
+        { repository: 'o/tools', ref: 'main', path: 'skills', allowHooks: false },
+      )
+      const skill = (await readCatalog(db)).sources[0].bundles[0]
+      const choice = { id: skill.id, role: 'builder' as const, enabled: true, repository: null }
+      await saveChoice(db, choice)
+      if (state === 'disabled')
+        await saveChoice(db, { ...choice, repository: 'paulo/app', enabled: false })
+      const sandbox = new FakeSandbox(changed())
+      const seen: string[][] = []
+      const harness: CodingHarness = {
+        ...okHarness,
+        run: async (backend, input) => {
+          seen.push(input.skills!.map((s) => s.name))
+          return okHarness.run(backend, input)
+        },
+      }
+      await db
+        .update(task)
+        .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
+        .where(eq(task.id, id))
+      await runOnly(
+        deps(sandbox, {
+          harness,
+          fetchRepositoryPrivate: async () => false,
+          fetchIssue: async () => ({
+            number: 7,
+            title: 'Add truncate',
+            body: 'Write truncate(text, max).',
+            labels: [],
+            authorAssociation: state === 'untrusted' ? 'NONE' : 'OWNER',
+          }),
+        }),
+        id,
+      )
+      expect(seen).toEqual([state === 'enabled' ? ['builder', 'x'] : ['builder']])
+      await saveChoice(db, { ...choice, enabled: false })
+      const rows = await db.select().from(agentRun).where(eq(agentRun.taskId, id))
+      const recorded = rows.find((r) => r.role === 'builder')!.skills!
+      expect(recorded.map((s) => s.name)).toEqual(seen[0])
+      if (state === 'enabled')
+        expect(recorded[1]).toEqual({ name: 'x', source: 'o/tools/skills', commit: sha })
+      expect(rows.find((r) => r.role === 'reviewer')?.skills).toMatchObject([{ name: 'reviewer' }])
+    },
+  )
 })

@@ -1,10 +1,11 @@
+import type { SkillRole } from '../../shared/panel'
 import { PERSONAS, type PersonaRole } from '../../shared/personas'
 
-/** The roles of a coding agent that run in a sandbox, each with a Claude Code plugin of its own. */
+/** The three roles with built-in procedure text. Every sandbox role can also receive owner skills. */
 export type CodingRole = Extract<PersonaRole, 'builder' | 'reviewer' | 'planner'>
 
 /** Where a role's plugin is in the sandbox. */
-export const pluginDir = (role: CodingRole): string => `/tmp/factory-plugin-${role}`
+export const pluginDir = (role: SkillRole): string => `/tmp/factory-plugin-${role}`
 
 /**
  * The guard of a role: a `PreToolUse` hook that denies what the role never does. It is a role guard, not a
@@ -41,7 +42,7 @@ function decide(call) {
     return undefined
   }
   if (EDITS.has(tool)) {
-    if (role !== 'builder') return 'the ' + role + ' changes no file'
+    if (role !== 'builder' && role !== 'merger') return 'the ' + role + ' changes no file'
     const file = String(input.file_path || input.notebook_path || '')
     if (/(^|\\/)\\.github\\//.test(file)) return 'nothing under .github/ may be edited'
   }
@@ -76,9 +77,25 @@ const SKILLS: Record<CodingRole, string> = {
 3. Write nothing. End with the JSON plan and nothing after it.`,
 }
 
-/** The files of a role's plugin, by path relative to its folder. */
-export function pluginFiles(role: CodingRole): Record<string, string> {
+export function builtinSkill(role: CodingRole): string {
   const persona = PERSONAS[role]
+  return `---
+name: ${role}
+description: How the ${role} of the aifactory works. Use it at the start of the pass.
+---
+
+You are ${persona.name}. Your one job: ${persona.job}.
+
+${SKILLS[role]}
+`
+}
+
+/** The files of a role's plugin, by path relative to its folder. */
+export function pluginFiles(
+  role: SkillRole,
+  skills?: Record<string, string>,
+): Record<string, string> {
+  const persona = PERSONAS[role === 'security' ? 'reviewer' : role]
   const command = `node "\${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs" ${role}`
   return {
     '.claude-plugin/plugin.json': JSON.stringify({
@@ -90,14 +107,9 @@ export function pluginFiles(role: CodingRole): Record<string, string> {
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command }] }] },
     }),
     'hooks/guard.mjs': GUARD_SCRIPT,
-    [`skills/${role}/SKILL.md`]: `---
-name: ${role}
-description: How the ${role} of the aifactory works. Use it at the start of the pass.
----
-
-You are ${persona.name}. Your one job: ${persona.job}.
-
-${SKILLS[role]}
-`,
+    ...(skills ??
+      (role === 'security' || role === 'merger'
+        ? {}
+        : { [`skills/${role}/SKILL.md`]: builtinSkill(role) })),
   }
 }

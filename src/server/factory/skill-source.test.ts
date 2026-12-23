@@ -1,0 +1,48 @@
+import { expect, it } from 'vitest'
+import { FakeBackend } from './fake-sandbox'
+import { discoverBundles, checkoutSkills, MAX_BYTES } from './skill-source'
+
+const manifest = '---\nname: x\ndescription: Do x\n---\nDo it.'
+const files = { 'x/SKILL.md': manifest, 'x/scripts/manual.sh': 'echo hello' }
+const load = (more: Record<string, string>, allow = false) =>
+  discoverBundles({ ...files, ...more }, 'org/source', 'sha', 'registered', allow)
+it('reads an SDK skill with its supporting files', async () => {
+  expect(await load({})).toMatchObject([
+    { name: 'x', files: { 'SKILL.md': manifest, 'scripts/manual.sh': 'echo hello' } },
+  ])
+})
+it.each(['hooks/hooks.json', 'x/hooks/start.sh', 'x/.claude/settings.json'])(
+  'requires permission for %s',
+  async (path) => {
+    await expect(load({ [path]: '{}' })).rejects.toThrow(/permission/)
+    await expect(load({ [path]: '{}' }, true)).resolves.toHaveLength(1)
+  },
+)
+it('checks front matter and package lifecycle scripts before saving', async () => {
+  await expect(
+    load({ 'x/SKILL.md': manifest.replace('name: x', 'name: x\nhooks: {}') }),
+  ).rejects.toThrow(/permission/)
+  await expect(load({ '.claude-plugin/plugin.json': '{"hooks":"./start.json"}' })).rejects.toThrow(
+    /permission/,
+  )
+  await expect(load({ '.claude-plugin/plugin.json': '{"name":"plain"}' })).resolves.toHaveLength(1)
+  await expect(
+    load({ 'x/package.json': '{"scripts":{"postinstall":"node setup"}}' }),
+  ).rejects.toThrow(/permission/)
+  await expect(load({ 'x/../y': 'hello' }, true)).rejects.toThrow(/Invalid/)
+  await expect(load({ 'x/SKILL.md': 'bad' })).rejects.toThrow()
+  await expect(load({ 'x/data': 'a'.repeat(MAX_BYTES) })).rejects.toThrow(/limit/)
+})
+it('reads checkout files by blob id and records HEAD', async () => {
+  const sha = 'a'.repeat(40)
+  const backend = new FakeBackend((cmd) => ({
+    stdout: cmd.includes('ls-tree')
+      ? '100644 blob ' + sha + '  ' + manifest.length + '\t.claude/skills/x/SKILL.md\0'
+      : cmd.includes('rev-parse')
+        ? sha
+        : Buffer.from(manifest).toString('base64'),
+  }))
+  expect(await checkoutSkills(backend, '/repo', 'o/r')).toMatchObject([
+    { name: 'x', commit: sha, origin: 'checkout', source: 'o/r/.claude/skills' },
+  ])
+})

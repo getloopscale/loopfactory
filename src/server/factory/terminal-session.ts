@@ -1,3 +1,5 @@
+import { passSkills } from './skill-catalog'
+import { installSkills } from './skill-install'
 import { fetchIssue as defaultFetchIssue } from '../github/issues'
 import { createGithubApi } from '../github/pulls'
 import { KnowledgeFeed } from '../knowledge/feed'
@@ -181,7 +183,17 @@ export async function openTerminalSession(
       sandbox = feed.attachTo(created)
     }
     sessionId = await restoreSession(db, backend, harness, { taskId: row.id, role: input.role })
-    terminal = await backend.openTerminal(harness.interactive(sessionId), {
+    const flags =
+      harness.name === 'claude-code' || harness.name === 'codex'
+        ? await installSkills(
+            backend,
+            harness.name,
+            input.role,
+            await passSkills(db, backend, repoDir, row.repository, input.role, knowledge),
+            repoDir,
+          )
+        : ''
+    terminal = await backend.openTerminal(harness.interactive(sessionId, flags), {
       cols: input.cols,
       rows: input.rows,
       cwd: repoDir,

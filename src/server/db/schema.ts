@@ -16,7 +16,13 @@ import {
 } from 'drizzle-orm/pg-core'
 
 import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../shared/code'
-import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
+import type {
+  SkillReceipt,
+  DoctorReport,
+  ProvenCheck,
+  ProviderProofs,
+  StoredProof,
+} from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
 import { ATTEMPT_OUTCOMES } from '../self-deploy/decide'
 
@@ -588,6 +594,7 @@ export const agentRun = pgTable(
     taskId: integer('task_id').references(() => task.id),
     /** The review of a pull request the pass was for, when it was not for a task. */
     externalReviewId: integer('external_review_id'),
+    skills: jsonb('skills').$type<SkillReceipt[]>(),
     role: text('role', {
       enum: ['builder', 'planner', 'reviewer', 'merger', 'security', 'lens', 'code'],
     }).notNull(),

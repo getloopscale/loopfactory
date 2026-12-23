@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, it, expect, vi } from 'vitest'
+import { SkillSettings } from './SkillSettings'
+
+vi.mock('../Assist', () => ({ Assist: () => <span>Assist</span> }))
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+it('shows pinned updates, edits sources and scopes a role switch to the selected repository', async () => {
+  const saved = { repository: 'o/tools', path: 'library', ref: 'main', allowHooks: false }
+  const view = {
+    repositories: ['o/app'],
+    sources: [{ ...saved, commit: 'aaa', latest: 'bbb' }],
+    skills: [
+      {
+        name: 'x',
+        id: 'x',
+        roles: ['builder'],
+        origin: 'registered',
+        source: 'o/tools/library',
+        commit: 'aaa',
+        enabled: [],
+        overrides: [],
+      },
+    ],
+  }
+  const calls: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (init.body) calls.push(JSON.parse(String(init.body)))
+      return Response.json(path.includes('?') ? { ...view, checkoutUnavailable: true } : view)
+    }),
+  )
+  render(<SkillSettings back={() => {}} />)
+  expect(await screen.findByText('Update available')).toBeDefined()
+  expect(screen.getAllByText('Assist')).toHaveLength(3)
+  fireEvent.click(screen.getByText('Edit'))
+  expect(screen.getByDisplayValue('o/tools')).toBeDefined()
+  fireEvent.click(screen.getByText('Save and pin commit'))
+  await waitFor(() => expect(calls).toEqual([saved]))
+  fireEvent.change(screen.getByLabelText(/Scope/), { target: { value: 'o/app' } })
+  await screen.findByText('Could not read checkout skills')
+  fireEvent.change(screen.getByLabelText('x Builder o/tools/library'), {
+    target: { value: 'false' },
+  })
+  await waitFor(() =>
+    expect(calls[1]).toEqual({ id: 'x', role: 'builder', enabled: false, repository: 'o/app' }),
+  )
+})

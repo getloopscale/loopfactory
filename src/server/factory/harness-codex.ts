@@ -1,3 +1,4 @@
+import { installSkills } from './skill-install'
 import { assertSafeName, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -143,7 +144,7 @@ export function codexHarness(
   }
 
   /** One `codex exec` process, started for `prompt`, continuing `resume` when it is given. */
-  function once(
+  async function once(
     backend: SandboxBackend,
     input: HarnessInput,
     prompt: string,
@@ -157,10 +158,14 @@ export function codexHarness(
     }
     // `cwd` is quoted, and `resume` is checked to be a UUID.
     if (resume) assertSessionId(resume)
+    const skillFlags =
+      input.role && input.skills
+        ? await installSkills(backend, 'codex', input.role, input.skills, input.cwd)
+        : ''
     return backend.uploadFile(PROMPT_FILE, prompt).then(() =>
       executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort}${skillFlags} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
         input,
         seen
           ? (line) => {
@@ -302,8 +307,8 @@ export function codexHarness(
 
     run: (backend, input) => invoke(backend, input, ''),
     resume: async (backend, sessionId, input) => invoke(backend, input, assertSessionId(sessionId)),
-    interactive: (sessionId) =>
-      `${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} resume ${assertSessionId(sessionId)}${model}${effort}`,
+    interactive: (sessionId, skillFlags = '') =>
+      `${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} resume ${assertSessionId(sessionId)}${model}${effort}${skillFlags}`,
   }
 }
 

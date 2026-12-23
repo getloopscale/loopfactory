@@ -1576,6 +1576,7 @@ describe('health', () => {
           {
             id: 1,
             role: 'builder',
+            skills: [{ name: 'deno', source: 'org/procedures', commit: 'abc123' }],
             harness: 'claude-code',
             model: null,
             effort: null,
@@ -1608,6 +1609,8 @@ describe('health', () => {
     })
     renderTask()
     await waitFor(() => expect(screen.getByRole('region', { name: 'Executions' })).toBeDefined())
+    expect(screen.getByText('abc123')).toBeDefined()
+    expect(screen.getByText('Skill history unavailable')).toBeDefined()
     expect(screen.getByText('$0.12')).toBeDefined()
     expect(screen.getByText('31.5 s')).toBeDefined()
     // The reviewer's cost, and the tokens of both passes.

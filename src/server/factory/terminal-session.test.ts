@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   feeds: 0,
 }))
 
+vi.mock('./skill-catalog', () => ({ passSkills: async () => [] }))
 vi.mock('./task-writer', () => ({
   reserveTerminal: async () => state.reserve,
   beatTerminal: async () => {
@@ -129,6 +130,9 @@ describe('openTerminalSession', () => {
     const backend = sandbox.backend as TerminalFakeBackend
     const [term] = backend.terminals
     expect(term?.command).toContain('--resume 019a0000-0000-7000-8000-000000000001')
+    expect(term?.command).toContain(
+      '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
+    )
     expect(term?.options).toEqual({ cols: 80, rows: 24, cwd: '/work/repo' })
     handle.write('echo hi\n')
     expect(seen).toEqual(['echo hi\n'])

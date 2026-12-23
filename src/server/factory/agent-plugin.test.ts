@@ -75,3 +75,9 @@ describe('the plugin of a role', () => {
     },
   )
 })
+
+it('keeps role guards when the factory skill is disabled', () => {
+  const files = pluginFiles('builder', {})
+  expect(files['skills/builder/SKILL.md']).toBeUndefined()
+  expect(files['hooks/guard.mjs']).toBe(GUARD_SCRIPT)
+})

@@ -1,0 +1,163 @@
+import { parseSkillFrontmatter } from 'loopzero-sdk/skills'
+import { parse } from 'yaml'
+import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
+
+import { SKILL_ROLES, type SkillInfo, type SkillSource } from '../../shared/panel'
+import { SKILL_FOLDERS as CHECKOUT_ROOTS } from '../evals/cases'
+
+export { CHECKOUT_ROOTS }
+export type SkillBundle = SkillInfo & { files: Record<string, string> }
+export const safePath = (path: string) =>
+  path.length <= 300 &&
+  path
+    .split('/')
+    .every(
+      (part) => /^[a-zA-Z0-9._-]+$/.test(part) && part !== '.' && part !== '..' && part !== '.git',
+    )
+export const MAX_FILES = 256
+export const MAX_BYTES = 1024 * 1024
+
+function automatic(path: string, content: string) {
+  if (/(^|\/)(hooks?)(\/|\.)|(^|\/)(settings(\.local)?\.json|\.envrc)$/i.test(path)) return true
+  if (path.endsWith('plugin.json')) {
+    const plugin = JSON.parse(content)
+    return !!(plugin.hooks || plugin.scripts)
+  }
+  if (path.endsWith('/SKILL.md') || path === 'SKILL.md') {
+    const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(content.trimStart())?.[1]
+    return !!header && !!parse(header, { merge: true })?.hooks
+  }
+  if (path.endsWith('package.json')) {
+    const scripts = JSON.parse(content).scripts ?? {}
+    return Object.keys(scripts).some((k) => /^(pre|post)?(install|prepare|publish|pack)$/.test(k))
+  }
+  return false
+}
+
+/** Only regular, bounded text files reach this adapter. Validate in-memory Git blobs with the same parser used by SDK folder discovery. */
+export async function discoverBundles(
+  files: Record<string, string>,
+  source: string,
+  commit: string,
+  origin: 'checkout' | 'registered',
+  allowHooks = false,
+): Promise<SkillBundle[]> {
+  const entries = Object.entries(files)
+  if (!entries.length) return []
+  if (
+    entries.length > MAX_FILES ||
+    entries.reduce((n, [, v]) => n + Buffer.byteLength(v), 0) > MAX_BYTES
+  )
+    throw new Error('Skill source exceeds the file or byte limit')
+  for (const [path, content] of entries) {
+    if (!safePath(path) || content.includes('\0')) throw new Error('Invalid skill file')
+    if (!allowHooks && automatic(path, content))
+      throw new Error('This source requires permission to run hooks')
+  }
+  const manifests = entries.filter(
+    ([path]) => /^(?:skills\/)?[^/]+\/SKILL\.md$/.test(path) || path === 'SKILL.md',
+  )
+  return manifests.map(([path, body]) => {
+    const prefix = path.slice(0, -'SKILL.md'.length)
+    const { name } = parseSkillFrontmatter(body, prefix.split('/').at(-2) ?? 'single')
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
+    return {
+      id: origin + ':' + source + '/' + prefix,
+      origin,
+      name,
+      source,
+      commit,
+      roles: [...SKILL_ROLES],
+      files: Object.fromEntries(
+        entries
+          .filter(([path]) => path.startsWith(prefix))
+          .map(([path, body]) => [path.slice(prefix.length), body]),
+      ),
+    }
+  })
+}
+
+/** Read committed blobs only. A checkout must never supply a host path or a shell fragment. */
+export async function checkoutSkills(
+  backend: SandboxBackend,
+  cwd: string,
+  repository: string,
+): Promise<SkillBundle[]> {
+  const git = 'git -C ' + shellEscapePosix(cwd)
+  const listed = await backend.execute(git + ' ls-tree -rlz HEAD -- ' + CHECKOUT_ROOTS.join(' '))
+  if (listed.exitCode !== 0) throw new Error('Cannot read checkout skills')
+  if (!listed.stdout) return []
+  const head = await backend.execute(git + ' rev-parse HEAD')
+  const sha = head.stdout.trim()
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Cannot identify checkout skills')
+  const files = await readSkillTree(listed.stdout, async (id) => {
+    const blob = await backend.execute(git + ' cat-file blob ' + id + ' | base64 -w0')
+    if (blob.exitCode !== 0) throw new Error('Cannot read checkout skill file')
+    return Buffer.from(blob.stdout, 'base64')
+  })
+  return checkoutBundles(files, repository, sha)
+}
+
+export async function checkoutBundles(
+  files: Record<string, string>,
+  repository: string,
+  sha: string,
+) {
+  return (
+    await Promise.all(
+      CHECKOUT_ROOTS.map((root) =>
+        discoverBundles(
+          Object.fromEntries(
+            Object.entries(files)
+              .filter(([path]) => path.startsWith(root + '/'))
+              .map(([path, text]) => [path.slice(root.length + 1), text]),
+          ),
+          repository + '/' + root,
+          sha,
+          'checkout',
+        ),
+      ),
+    )
+  ).flat()
+}
+
+/** Both the sandbox and the evaluation checkout use git ls-tree -rlz. */
+export async function readSkillTree(listing: string, readBlob: (id: string) => Promise<Buffer>) {
+  const files: Record<string, string> = {}
+  let bytes = 0
+  for (const line of listing.split('\0').filter(Boolean)) {
+    const match = /^100(?:644|755) blob ([a-f0-9]{40}) +([0-9]+)\t(.+)$/.exec(line)
+    if (
+      !match ||
+      !safePath(match[3]) ||
+      (bytes += Number(match[2])) > MAX_BYTES ||
+      Object.keys(files).length >= MAX_FILES
+    )
+      throw new Error('Invalid checkout skill tree')
+    const content = await readBlob(match[1])
+    if (content.length !== Number(match[2])) throw new Error('Incomplete skill file')
+    files[match[3]] = content.toString()
+  }
+  return files
+}
+
+/** The setting and the candidate measured by evals must use identical IDs and relative paths. */
+export function registeredBundles(
+  source: SkillSource,
+  commit: string,
+  tree: Record<string, string>,
+) {
+  const files = Object.fromEntries(
+    Object.entries(tree).map(([key, text]) => [
+      source.path ? key.slice(source.path.length + 1) : key,
+      text,
+    ]),
+  )
+  return discoverBundles(
+    files,
+    source.repository + '/' + source.path,
+    commit,
+    'registered',
+    source.allowHooks,
+  )
+}

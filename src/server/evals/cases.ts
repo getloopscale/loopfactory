@@ -138,6 +138,11 @@ export const AGENT_CONFIGURATION = [
   'src/server/factory/harness-codex.ts',
   'src/server/factory/harness-registry.ts',
   'src/server/factory/agent-plugin.ts',
+  'src/server/factory/skill-source.ts',
+  'src/server/factory/skill-install.ts',
+  'src/server/factory/skill-catalog.ts',
+  'src/server/github/skill-source.ts',
+  'src/server/panel/skills.ts',
   'src/shared/personas.ts',
   'src/server/factory/review.ts',
   'src/server/factory/lens-review.ts',
@@ -241,11 +246,14 @@ function describeManifest({ manifest, scripts, keys = [] }: ScriptChange): strin
   return `${manifest} (${parts.length > 0 ? parts.join('; ') : 'not read'})`
 }
 
+export const SKILL_FOLDERS = ['.claude/skills', '.agents/skills', '.codex/skills']
+
 /** The paths among `changed` that belong to the agents' configuration. */
-export function agentConfigurationChanged(changed: string[]): string[] {
+export function agentConfigurationChanged(changed: string[], sources: string[] = []): string[] {
   return changed.filter(
     (path) =>
-      !isTest(path) && (AGENT_CONFIGURATION.includes(path) || path.startsWith(AGENTS_FOLDER)),
+      [...SKILL_FOLDERS, ...sources].some((root) => !root || path.startsWith(root + '/')) ||
+      (!isTest(path) && (AGENT_CONFIGURATION.includes(path) || path.startsWith(AGENTS_FOLDER))),
   )
 }
 
@@ -281,8 +289,9 @@ export function heldForEvaluation(
   repository: string,
   changed: string[],
   own?: string,
+  sources: string[] = [],
 ): string[] {
-  return isFactoryRepository(repository, own) ? agentConfigurationChanged(changed) : []
+  return isFactoryRepository(repository, own) ? agentConfigurationChanged(changed, sources) : []
 }
 
 /**

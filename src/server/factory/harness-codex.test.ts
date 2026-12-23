@@ -629,3 +629,47 @@ describe('a login the provider refused', () => {
     expect(harness.markRefused).toBeUndefined()
   })
 })
+
+it.each([true, false])(
+  'installs only the selected builder skills on run and resume (enabled %s)',
+  async (enabled) => {
+    const sandbox = new FakeSandbox((cmd) => ({
+      stdout: cmd.includes('find -L')
+        ? '/repo/.agents/skills/x/SKILL.md\0'
+        : line({ type: 'turn.completed' }),
+    }))
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+    const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+    const input: import('./harness').HarnessInput = {
+      prompt: 'P',
+      cwd: '/repo',
+      timeoutMs: 5,
+      role: 'builder',
+      skills: enabled
+        ? [
+            {
+              id: 'x',
+              name: 'x',
+              origin: 'registered',
+              source: 'o/r',
+              commit: 'a',
+              roles: ['builder'],
+              files: { 'SKILL.md': 'hello', 'scripts/run.sh': 'echo x' },
+            },
+          ]
+        : [],
+    }
+    await harness.run(backend, input)
+    await harness.resume!(backend, '7db0be59-83ce-4961-a568-391f7b5c0327', input)
+    const commands = sandbox.backend.commands.filter((c) => c.includes('bin/codex exec'))
+    expect(commands).toHaveLength(2)
+    for (const command of commands) expect(command).toContain('/repo/.agents/skills/x/SKILL.md')
+    expect(sandbox.backend.files.has('/tmp/factory-codex/skills/x/SKILL.md')).toBe(enabled)
+    expect(sandbox.backend.files.has('/tmp/factory-codex/skills/x/scripts/run.sh')).toBe(enabled)
+    expect(
+      sandbox.backend.commands.some((c) =>
+        c.includes('ln -s /tmp/factory-codex/skills "$HOME/.agents/skills"'),
+      ),
+    ).toBe(true)
+  },
+)

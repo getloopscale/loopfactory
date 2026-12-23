@@ -114,3 +114,11 @@ describe('completePass', () => {
     expect(completePass({ ...ok, ...over })).toBe(false),
   )
 })
+
+it('invalidates an evaluation receipt when checkout skills change', () => {
+  const root = tree()
+  const before = base(root)
+  mkdirSync(join(root, '.agents/skills/x'), { recursive: true })
+  writeFileSync(join(root, '.agents/skills/x/SKILL.md'), 'new procedure')
+  expect(base(root)).not.toBe(before)
+})

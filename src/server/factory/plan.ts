@@ -1,3 +1,4 @@
+import { passSkills } from './skill-catalog'
 import { and, eq } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -170,6 +171,7 @@ export async function runPlanner(
       cwd: repoDir,
       timeoutMs: deps.timeoutMs ?? 15 * 60_000,
       role: 'planner',
+      skills: await passSkills(deps.db, sandbox.backend, repoDir, repository, 'planner'),
       // Read-only where the harness starts, not only in the prompt.
       ask: true,
       prompt: session.prompt(feed.dir),

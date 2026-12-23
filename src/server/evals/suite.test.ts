@@ -679,3 +679,14 @@ describe('checkWithRecord', () => {
     expect(checked.notRecorded).toMatch(/read-only/)
   })
 })
+
+it('runs the deploy evaluation when only a factory skill changed', async () => {
+  const checked = await checkBeforeDeploy({
+    baseline,
+    quickIds: baseline.results.map((r) => r.id),
+    setup: baseline.setup,
+    changedPaths: ['.agents/skills/x/SKILL.md'],
+    runQuick: async () => baseline.results,
+  })
+  expect(checked.ran).toBe(true)
+})

@@ -5,9 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentMessage, agentSession, ingress, task } from '../db/schema'
+import { agentRun, agentMessage, agentSession, ingress, task } from '../db/schema'
 
 import {
+  bookCost,
   CLAIM_STALE_MS,
   claimNext,
   keepSessionIfStopped,
@@ -187,4 +188,29 @@ describe('a message to a running pass', () => {
     const [row] = await getDb().select().from(agentMessage).where(eq(agentMessage.id, m.id))
     expect(row).toMatchObject({ delivery: 'pending', claimedAt: null })
   })
+})
+
+it('retains source and commit without bodies on a conversation pass', async () => {
+  const taskId = await seedTask()
+  await bookCost(
+    getDb(),
+    taskId,
+    { name: 'codex' } as CodingHarness,
+    { ok: true, summary: 'answered' },
+    20,
+    true,
+    [
+      {
+        id: 'x',
+        name: 'x',
+        roles: ['builder'],
+        origin: 'registered',
+        commit: 'aaa',
+        source: 'o/tools',
+        files: { 'SKILL.md': 'private' },
+      },
+    ],
+  )
+  const [row] = await getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId))
+  expect(row.skills).toEqual([{ name: 'x', source: 'o/tools', commit: 'aaa' }])
 })

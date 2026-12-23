@@ -464,3 +464,14 @@ describe('the check that gates a deploy', () => {
     ])
   })
 })
+
+it('holds checkout and registered factory source edits for evaluation', () => {
+  const paths = [
+    '.agents/skills/x/SKILL.md',
+    '.claude/skills/x/run.sh',
+    '.codex/skills/y/SKILL.md',
+    'procedures/x/docs.md',
+  ]
+  expect(heldForEvaluation(FACTORY_REPOSITORY, paths, undefined, ['procedures'])).toEqual(paths)
+  expect(heldForEvaluation('o/r', paths)).toEqual([])
+})

@@ -1,3 +1,5 @@
+import { runSkills, receipts, readCatalog } from './skill-catalog'
+import type { SkillBundle } from './skill-source'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
 
@@ -59,7 +61,7 @@ import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
-import { heldForEvaluation, heldForReview } from '../evals/cases'
+import { heldForEvaluation, heldForReview, isFactoryRepository } from '../evals/cases'
 import {
   DEFAULT_CHECKS,
   failingChecks,
@@ -869,15 +871,27 @@ export class Run {
     return listed.stdout.trim().split(/\s/)[0] ?? ''
   }
 
+  // Freeze the checkout and owner choices before the first agent edits the repository.
+  private skillsFor?: Awaited<ReturnType<typeof runSkills>>
+
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */
   private async settle(
     who: CodingHarness,
     role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens',
     attempt: number,
-    call: PassCall,
+    invoke: (...args: [...Parameters<PassCall>, SkillBundle[]]) => ReturnType<PassCall>,
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    this.skillsFor ??= await runSkills(
+      db,
+      this.backend,
+      this.repoDir,
+      this.c.row.repository,
+      this.c.knowledge !== false,
+    )
+    const skills = this.skillsFor(role === 'lens' ? 'reviewer' : role)
+    const call: PassCall = (onEvent, live) => invoke(onEvent, live, skills)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1
@@ -897,6 +911,7 @@ export class Run {
       // The agent did not come back (the sandbox died, say, or its login could not be renewed). It still ran,
       // and that is on record.
       await recordPass(db, {
+        skills: receipts(skills, who.name),
         taskId,
         role,
         harness: who.name,
@@ -915,6 +930,7 @@ export class Run {
     this.cost += result.costUsd ?? 0
     await db.update(task).set({ costUsd: this.cost }).where(eq(task.id, taskId))
     await recordPass(db, {
+      skills: receipts(skills, who.name),
       taskId,
       role,
       harness: who.name,
@@ -1387,8 +1403,9 @@ export class Run {
         resuming.answer ?? '',
         resuming.answeredBy ?? 'a person',
       )
-      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live) =>
+      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, skills) =>
         builder.resume!(backend, resuming.sessionId, {
+          skills,
           onEvent,
           live,
           cwd: repoDir,
@@ -1407,15 +1424,9 @@ export class Run {
     })
     if (this.plan && this.plannedBy) {
       const prompt = givenPlanPrompt(this.buildInput(), this.plan, this.plannedBy)
-      return this.settle(builder, 'builder', 1, (onEvent, live) =>
-        builder.run(backend, { onEvent, live, cwd: repoDir, timeoutMs, prompt, role: 'builder' }),
-      )
-    }
-    if (this.planned && this.sessionId) {
-      const prompt = implementPlanPrompt(this.planned)
-      const sessionId = this.sessionId
-      return this.settle(builder, 'builder', 1, (onEvent, live) =>
-        builder.resume!(backend, sessionId, {
+      return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+        builder.run(backend, {
+          skills,
           onEvent,
           live,
           cwd: repoDir,
@@ -1425,8 +1436,24 @@ export class Run {
         }),
       )
     }
-    return this.settle(builder, 'builder', 1, (onEvent, live) =>
+    if (this.planned && this.sessionId) {
+      const prompt = implementPlanPrompt(this.planned)
+      const sessionId = this.sessionId
+      return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+        builder.resume!(backend, sessionId, {
+          skills,
+          onEvent,
+          live,
+          cwd: repoDir,
+          timeoutMs,
+          prompt,
+          role: 'builder',
+        }),
+      )
+    }
+    return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
       builder.run(backend, {
+        skills,
         onEvent,
         live,
         cwd: repoDir,
@@ -1454,8 +1481,9 @@ export class Run {
       conversation: true,
     })
     const prompt = guidePrompt(text)
-    return this.settle(builder, 'builder', 1, (onEvent, live) =>
+    return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
       builder.resume!(backend, sessionId, {
+        skills,
         onEvent,
         live,
         cwd: repoDir,
@@ -1534,8 +1562,9 @@ export class Run {
     state.current = 'plan'
     await enterRunStage(deps.db, taskId, 'plan', agentFacts(planner))
     const prompt = changePlanPrompt(this.buildInput())
-    const first = await this.settle(planner, 'planner', 1, (onEvent) =>
+    const first = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
       planner.run(this.backend, {
+        skills,
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
@@ -1569,8 +1598,9 @@ export class Run {
   ): Promise<ChangePlan> {
     if (!sessionId)
       throw new StageFailure('the agent wrote no plan and gave no session to ask again')
-    const again = await this.settle(planner, 'planner', 1, (onEvent) =>
+    const again = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
       planner.resume!(this.backend, sessionId, {
+        skills,
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
@@ -1937,8 +1967,9 @@ export class Run {
       attempt: 1,
       refuted: true,
     })
-    const result = await this.settle(this.builder, 'builder', 1, (onEvent, live) =>
+    const result = await this.settle(this.builder, 'builder', 1, (onEvent, live, skills) =>
       this.builder.resume!(this.backend, this.sessionId!, {
+        skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -1970,8 +2001,9 @@ export class Run {
       reviewer: this.reviewer.name,
       resolved: true,
     })
-    const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live) =>
+    const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live, skills) =>
       this.reviewer.run(this.backend, {
+        skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2140,12 +2172,14 @@ export class Run {
       merger: true,
       files: files.slice(0, 50),
     })
-    const result = await this.settle(merger, 'merger', attempt, (onEvent, live) =>
+    const result = await this.settle(merger, 'merger', attempt, (onEvent, live, skills) =>
       merger.run(backend, {
+        skills,
         onEvent,
         live,
         cwd: this.repoDir,
         timeoutMs,
+        role: 'merger',
         prompt: mergerPrompt({
           repo: row.repository,
           issueNumber: row.issueNumber,
@@ -2193,10 +2227,15 @@ export class Run {
   }
 
   /** The hold of approved work over `paths` in this task's repository (#139), or nothing. */
-  private heldOver(paths: string[]): Held | undefined {
+  private async heldOver(paths: string[]): Promise<Held | undefined> {
     const { row, deps } = this.c
+    const roots = isFactoryRepository(row.repository, deps.ownRepository)
+      ? (await readCatalog(deps.db)).sources
+          .filter((s) => isFactoryRepository(s.repository, deps.ownRepository))
+          .map((s) => s.path)
+      : []
     return heldFor(
-      heldForEvaluation(row.repository, paths, deps.ownRepository),
+      heldForEvaluation(row.repository, paths, deps.ownRepository, roots),
       heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts),
     )
   }
@@ -2355,8 +2394,9 @@ export class Run {
       attempt,
       rework: true,
     })
-    const result = await this.settle(this.builder, 'builder', attempt, (onEvent, live) =>
+    const result = await this.settle(this.builder, 'builder', attempt, (onEvent, live, skills) =>
       this.builder.resume!(this.backend, this.sessionId!, {
+        skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2516,8 +2556,9 @@ export class Run {
     // own while the reviewer reads this one, and is joined before the verdict is read (#716).
     const proving = this.resolvedMerge ? Promise.resolve(undefined) : this.provesTests(sha)
     const result = await alongside(proving, () =>
-      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live) =>
+      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live, skills) =>
         this.reviewer.run(this.backend, {
+          skills,
           onEvent,
           live,
           cwd: this.repoDir,
@@ -2784,7 +2825,7 @@ export class Run {
     if (secured) return secured
     const lensed = await this.lensed(sha, attempt)
     if (lensed) return lensed
-    const held = this.heldOver(this.touched)
+    const held = await this.heldOver(this.touched)
     if (held) return this.handOver(sha, attempt, here, outcome, [], held)
     const empty = await this.reopenedOrEmpty(sha)
     if (empty) return empty
@@ -2795,7 +2836,8 @@ export class Run {
     }
     // What the merge agent wrote is held like the work (#867): the review of the resolution refreshed the facts.
     const resolved =
-      this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
+      this.resolvedMerge === sha &&
+      (await this.heldOver([...this.touched, ...this.resolutionPaths]))
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
     state.current = 'merge'
@@ -2926,11 +2968,13 @@ export class Run {
     } else {
       await this.roomFor('the security review', this.reviewMs)
       const diff = await securityDiff(this.backend, this.repoDir, base)
-      const result = await this.settle(agent, 'security', attempt, (onEvent) =>
+      const result = await this.settle(agent, 'security', attempt, (onEvent, _live, skills) =>
         agent.run(this.backend, {
+          skills,
           onEvent,
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
+          role: 'security',
           prompt: securityPrompt({
             repo: row.repository,
             issueNumber: row.issueNumber,
@@ -3023,8 +3067,9 @@ export class Run {
           ...agentFacts(agent),
         })
         const diff = await securityDiff(this.backend, this.repoDir, base)
-        const result = await this.settle(agent, 'lens', attempt, (onEvent) =>
+        const result = await this.settle(agent, 'lens', attempt, (onEvent, _live, skills) =>
           agent.run(this.backend, {
+            skills,
             onEvent,
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,

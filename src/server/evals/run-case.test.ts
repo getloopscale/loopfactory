@@ -2117,3 +2117,33 @@ describe('a security case the ordinary review blocks (#714)', () => {
     expect(result.reason).toContain('did not find the planted weakness')
   })
 })
+
+it('uses the selected procedures for each evaluation role', async () => {
+  const builder = agent('builder', planned(built()))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const seen: string[][] = []
+  const resume = builder.resume!
+  builder.resume = async (backend, id, input) => {
+    seen.push(input.skills!.map((s) => s.name))
+    return resume(backend, id, input)
+  }
+  const result = await runCase(
+    {
+      ...deps(sandbox(), builder, reviewer),
+      factorySkills: [
+        {
+          name: 'demo',
+          source: 'factory/.agents/skills',
+          commit: BASE,
+          id: 'demo',
+          origin: 'checkout',
+          roles: ['builder'],
+          files: { 'SKILL.md': 'example' },
+        },
+      ],
+    },
+    evalCase,
+  )
+  expect(result.passed).toBe(true)
+  expect(seen).toEqual([['builder', 'demo']])
+})

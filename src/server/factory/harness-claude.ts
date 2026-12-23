@@ -19,7 +19,7 @@ import {
   type HarnessResult,
   watched,
 } from './harness'
-import { pluginDir, type CodingRole, pluginFiles } from './agent-plugin'
+import { installSkills } from './skill-install'
 import { claudeEvents, type AgentEvent } from './transcript'
 
 /**
@@ -121,7 +121,9 @@ export function claudeCodeHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, flags: string) {
     const live = input.live && watched(backend, input) ? input.live : undefined
     if (!live) await backend.uploadFile(PROMPT_FILE, input.prompt)
-    const plugin = input.role ? await installPlugin(backend, input.role) : ''
+    const plugin = input.role
+      ? await installSkills(backend, 'claude-code', input.role, input.skills, input.cwd)
+      : ''
     // A watched run prints one event per line, and its last line is the same result `json` prints.
     const format = watched(backend, input) ? 'stream-json --verbose' : 'json'
     const inbox = live ? await openInbox(backend, input.prompt, live) : undefined
@@ -175,8 +177,8 @@ export function claudeCodeHarness(
     resume: async (backend, sessionId, input) =>
       invoke(backend, input, ` --resume ${assertSessionId(sessionId)}`),
     // A person is at the keyboard, so the permission prompts stay on.
-    interactive: (sessionId) =>
-      `${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} --resume ${assertSessionId(sessionId)}${model}${effort}`,
+    interactive: (sessionId, skillFlags = '') =>
+      `${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} --resume ${assertSessionId(sessionId)}${model}${effort}${skillFlags}`,
   }
 }
 
@@ -294,19 +296,6 @@ async function openInbox(
     },
     end: close,
   }
-}
-
-/** Puts the role's plugin in the sandbox and answers the flag that loads it. */
-async function installPlugin(backend: SandboxBackend, role: CodingRole): Promise<string> {
-  const dir = pluginDir(role)
-  const files = pluginFiles(role)
-  const folders = [
-    ...new Set(Object.keys(files).map((f) => `${dir}/${f.split('/').slice(0, -1).join('/')}`)),
-  ]
-  await backend.execute(`mkdir -p ${folders.join(' ')}`)
-  for (const [path, content] of Object.entries(files))
-    await backend.uploadFile(`${dir}/${path}`, content)
-  return ` --plugin-dir ${dir}`
 }
 
 /**

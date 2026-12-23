@@ -1,3 +1,6 @@
+import { selectedSkills, type Catalog } from '../factory/skill-catalog'
+import { checkoutSkills, type SkillBundle } from '../factory/skill-source'
+import type { SkillRole } from '../../shared/panel'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -116,6 +119,8 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  skills?: Catalog
+  factorySkills?: SkillBundle[]
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -326,9 +331,22 @@ class CaseRun {
     return this.limits.reviewMs ?? DEFAULT_REVIEW_MS
   }
 
+  private checkout: SkillBundle[] = []
+
+  async prepareSkills() {
+    const candidate = this.deps.factorySkills ?? []
+    const checkout = await checkoutSkills(this.backend, this.repoDir, this.c.repository)
+    this.checkout = [...candidate, ...checkout.filter(s => !candidate.some(c => c.id === s.id))]
+  }
+
+  private skills(role: SkillRole) {
+    const catalog = this.deps.skills ?? { sources: [], choices: [] }
+    return selectedSkills(catalog, this.checkout, this.c.repository, role, true)
+  }
+
   private agentInput(prompt: string, longest = Infinity, role?: CodingRole): HarnessInput {
     return {
-      ...(role ? { role } : {}),
+      ...(role ? { role, skills: this.skills(role) } : {}),
       cwd: this.repoDir,
       prompt,
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
@@ -406,6 +424,7 @@ class CaseRun {
         timeoutMs,
         prompt: planAgainPrompt(),
         role: 'planner',
+        skills: this.skills('planner'),
       }),
     )
     this.cost += again.costUsd ?? 0
@@ -604,6 +623,7 @@ class CaseRun {
       cwd: this.repoDir,
       timeoutMs: this.reviewMs,
       role: 'reviewer',
+      skills: this.skills('reviewer'),
       prompt: reviewPrompt({
         repo: c.repository,
         issueNumber: c.issueNumber,
@@ -671,6 +691,8 @@ class CaseRun {
         security.run(this.backend, {
           cwd: this.repoDir,
           timeoutMs: this.reviewMs,
+          role: 'security',
+          skills: this.skills('security'),
           prompt: securityPrompt({
             repo: this.c.repository,
             issueNumber: this.c.issueNumber,
@@ -751,6 +773,7 @@ class CaseRun {
             cwd: this.repoDir,
             timeoutMs: this.reviewMs,
             role: 'reviewer',
+            skills: this.skills('reviewer'),
             prompt: lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,
@@ -1108,6 +1131,7 @@ export async function runCase(
     live()
     const run = new CaseRun(deps, c, sandbox, repoDir, feed.dir, signal, clock)
     held.run = run
+    await run.prepareSkills()
     // Before the builder's first pass, so it can run the check it is told to run.
     await uploadChangesetCheck(sandbox.backend, c.checks)
     live()

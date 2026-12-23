@@ -1,4 +1,5 @@
-import { Alert, Input } from '@getloopscale/ui'
+import { SkillSettings } from '../components/agents/SkillSettings'
+import { Alert, Input, Button } from '@getloopscale/ui'
 import { Search } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -26,6 +27,7 @@ export default function AgentsPage() {
   const [params, setParams] = useSearchParams()
   const [query, setQuery] = useState('')
 
+  if (params.get('view') === 'skills') return <SkillSettings back={() => setParams({})} />
   const agents = data ? localizeAgents(data.agents, t.agents.catalog, t.guides.names) : []
   const shown = filterAgents(agents, query)
   const wanted = params.get('agent')
@@ -42,17 +44,20 @@ export default function AgentsPage() {
             title={t.agents.heading}
             lede={t.agents.intro}
             actions={
-              <label className="relative block w-72 max-w-full">
-                <span className="sr-only">{t.agents.searchLabel}</span>
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  aria-label={t.agents.searchLabel}
-                  placeholder={t.agents.searchLabel}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  className="pl-9"
-                />
-              </label>
+              <>
+                <Button onClick={() => setParams({ view: 'skills' })}>{t.skills.title}</Button>
+                <label className="relative block w-72 max-w-full">
+                  <span className="sr-only">{t.agents.searchLabel}</span>
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    aria-label={t.agents.searchLabel}
+                    placeholder={t.agents.searchLabel}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    className="pl-9"
+                  />
+                </label>
+              </>
             }
           />
           {error ? (

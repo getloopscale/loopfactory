@@ -45,6 +45,7 @@ function agent(result: HarnessResult | (() => never)) {
     prompts,
     labels: [],
     run: async (_b, input) => {
+      expect(input.skills).toMatchObject([{ origin: 'factory', name: 'planner' }])
       prompts.push(input.prompt)
       if (typeof result === 'function') return result()
       return result

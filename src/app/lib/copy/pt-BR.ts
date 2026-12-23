@@ -79,6 +79,36 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
 
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
+  skills: {
+    title: 'Habilidades',
+    intro:
+      'Escolha os procedimentos disponíveis para cada função. Selecione um repositório para ver suas habilidades e substituir as escolhas globais.',
+    back: 'Agentes',
+    sources: 'Fontes de habilidades',
+    repository: 'Repositório do GitHub (dono/nome)',
+    ref: 'Branch, tag ou commit',
+    path: 'Pasta (em branco para a raiz)',
+    hooks: 'Permitir que esta fonte execute hooks no sandbox',
+    save: 'Salvar e fixar commit',
+    update: 'Atualização disponível',
+    current: 'Atualizado',
+    allowed: 'Hooks permitidos',
+    edit: 'Editar',
+    catalog: 'Habilidades disponíveis',
+    scope: 'Escopo',
+    global: 'Todos os repositórios',
+    refresh: 'Atualizar',
+    unavailable: 'Não foi possível ler as habilidades do repositório',
+    factory: 'Fábrica',
+    checkout: 'Do repositório',
+    registered: 'Registrada',
+    inherit: 'Herdar',
+    on: 'Ativada',
+    off: 'Desativada',
+    unknown: 'Desconhecido',
+    none: 'Nenhuma habilidade',
+    absent: 'Habilidades não registradas',
+  },
   layout: {
     loading: 'Carregando…',
     ownerName: 'dono',
