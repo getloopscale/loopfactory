@@ -1620,6 +1620,8 @@ describe('the security agent in a case', () => {
     )
     expect(result.passed).toBe(true)
     expect(security.prompts).toHaveLength(1)
+    expect(security.prompts[0]).toContain('the flag works')
+    expect(security.prompts[0]).toContain('add the flag')
     expect(result.costByRole?.security).toBeGreaterThanOrEqual(0)
     expect(provider.backend.commands.some((c) => c.endsWith('clean -fdx -e node_modules'))).toBe(true)
   })

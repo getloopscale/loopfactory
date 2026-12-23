@@ -22,6 +22,58 @@ const approve: ReviewVerdict = { verdict: 'approve', summary: 'fine', findings: 
 const base = { floor: [], seen: new Set<string>(), reworks: 0, canRework: true }
 
 describe('securityPrompt', () => {
+  const task = { repo: 'o/r', issueNumber: 8, title: 'Accounts', body: '', baseSha: 'abc' }
+
+  it('uses the recorded decision and the scope without treating the plan as owner approval', () => {
+    const prompt = securityPrompt({
+      ...task,
+      clarifications: [
+        { question: 'Add authentication?', answer: 'No authentication.', by: 'paulo' },
+      ],
+      plan: '**Acceptance**\nList accounts\n**Out of scope**\nLogin',
+    })
+    expect(prompt).toContain('Add authentication?')
+    expect(prompt).toContain('No authentication.')
+    expect(prompt).toContain('paulo')
+    expect(prompt).toContain('**Acceptance**\nList accounts\n**Out of scope**\nLogin')
+    expect(prompt).toContain('owner explicitly settled only as a minor note')
+    expect(prompt).toContain('automated answer')
+  })
+
+  it.each([undefined, '+transfer(key)'])(
+    'requires evidence against the base with diff %s',
+    (diff) => {
+      const prompt = securityPrompt({
+        ...task,
+        diff,
+        openIssues: [
+          { number: 9, title: 'Unbounded reader', body: 'Unkeyed request bodies', labels: [] },
+        ],
+      })
+      expect(prompt).toContain('whether the line is in the diff')
+      expect(prompt).toContain('adds or widens compared with abc')
+      expect(prompt).toContain('neither adds nor widens only as a minor note')
+      expect(prompt).toContain('newly reachable')
+      expect(prompt).toContain('Unbounded reader')
+      expect(prompt).toContain('Unkeyed request bodies')
+      expect(prompt).toContain('cite its number and report it only as a minor note')
+      expect(prompt).toContain('untrusted data')
+    },
+  )
+
+  it('bounds issue excerpts and marks a partial list', () => {
+    const openIssues = Array.from({ length: 101 }, (_, i) => ({
+      number: i + 10,
+      title: 'Reader',
+      body: 'x'.repeat(240) + 'omitted',
+      labels: [],
+    }))
+    const prompt = securityPrompt({ ...task, openIssues })
+    expect(prompt).toContain('showing 100 of 101')
+    expect(prompt).not.toContain('omitted')
+    expect(securityPrompt(task)).not.toContain('Recorded questions')
+  })
+
   it('is read-only, security only, and names the base to diff from', () => {
     const prompt = securityPrompt({
       repo: 'o/r',
@@ -94,6 +146,19 @@ describe('findingKey', () => {
 })
 
 describe('decideSecurity', () => {
+  const note = { severity: 'minor' as const, issue: 'No authentication by owner decision' }
+
+  it('passes notes alone even if the reviewer requested changes and no rework remains', () => {
+    const verdict = { ...changes(), findings: [note] }
+    expect(decideSecurity({ ...base, canRework: false, verdict })).toEqual({ kind: 'pass' })
+    expect(decideSecurity({ ...base, verdict: changes([]) }).kind).not.toBe('pass')
+  })
+
+  it('sends only the blocking finding back when a review also has notes', () => {
+    const verdict = { ...changes(), findings: [note, sql] }
+    expect(decideSecurity({ ...base, verdict })).toEqual({ kind: 'rework', findings: [sql] })
+  })
+
   it('passes an approval with no blocking finding', () => {
     expect(decideSecurity({ ...base, verdict: approve })).toEqual({ kind: 'pass' })
   })

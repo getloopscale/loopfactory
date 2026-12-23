@@ -8999,6 +8999,73 @@ describe('the security review of approved work', () => {
     expectCredentialOnlyForNetworkSteps(sandbox)
   })
 
+  it('gives security readiness and resume answers and records notes without a send-back', async () => {
+    const id = await seedTask()
+    await getDb().insert(question).values({
+      taskId: id,
+      origin: 'readiness',
+      body: 'Which filter?',
+      answer: 'Filter by owner.',
+      answeredBy: 'paulo',
+      commentId: 'c1',
+      costUsd: 0,
+    })
+    const sandbox = touchingSurface()
+    const builder = askingBuilder({ question: 'Add authentication?' })
+    const note = {
+      severity: 'minor' as const,
+      file: 'src/run.js',
+      issue: 'Owner keeps the endpoint open',
+    }
+    const security = securitySaying(verdictJson('changes', [note]))
+    const run = deps(sandbox, {
+      harness: builder,
+      security: () => security,
+      listOpenIssues: async (repo) => {
+        expect(repo).toBe('paulo/app')
+        return [
+          { number: 7, title: 'Current issue', body: '', labels: [] },
+          { number: 9, title: 'Unbounded request reader', body: '', labels: [] },
+        ]
+      },
+    })
+    expect((await runOnly(run, id)).status).toBe('waiting')
+    replies(owner({ body: 'No authentication.' }))
+    const { answered } = await poll(sandbox)
+    expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
+    expect(builder.seen).toHaveLength(1)
+    expect(security.prompts).toHaveLength(1)
+    const prompt = security.prompts[0]!
+    expect(prompt).toMatch(
+      /Which filter.*Filter by owner.*Add authentication.*No authentication.*paulo/s,
+    )
+    expect(prompt).toContain('"number":9')
+    expect(prompt).toContain('Unbounded request reader')
+    expect(prompt).not.toContain('Current issue')
+    const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+    expect(events.map((e) => e.detail)).toContainEqual(
+      expect.objectContaining({
+        step: 'security',
+        outcome: 'pass',
+        verdict: 'approve',
+        findings: [note],
+      }),
+    )
+  })
+
+  it('reviews without assuming a tracking match when the issue read fails', async () => {
+    const id = await seedTask()
+    const security = securitySaying(verdictJson('approve'))
+    const run = deps(touchingSurface(), {
+      security: () => security,
+      listOpenIssues: async () => {
+        throw new Error('read failed')
+      },
+    })
+    expect((await runOnly(run, id)).status).toBe('merging')
+    expect(security.prompts[0]).toContain('Open issues could not be read')
+  })
+
   it('passes a clean change through the security step and merges as before', async () => {
     const id = await seedTask()
     const security = securitySaying(verdictJson('approve', [], 'nothing found'))

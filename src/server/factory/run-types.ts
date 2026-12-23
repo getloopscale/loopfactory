@@ -78,6 +78,8 @@ export type RunTaskDeps = {
   planner?: (labels: string[], builder: string) => CodingHarness | undefined
   /** The commit author, so the pull request shows who wrote it. */
   author: { name: string; email: string }
+  /** Other open GitHub issues, read on the host for the security reviewer. */
+  listOpenIssues?: (repo: string, token: string) => Promise<Issue[]>
   fetchIssue?: (repo: string, number: number, token: string, fetch?: FetchLike) => Promise<Issue>
   /** Whether a repository is private (`fetchRepositoryPrivate`); undefined when it could not be read. */
   fetchRepositoryPrivate?: (repo: string, token: string) => Promise<boolean | undefined>

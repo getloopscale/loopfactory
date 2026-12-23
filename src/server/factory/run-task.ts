@@ -8,7 +8,6 @@ import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
 import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
-import type { Clarification } from './harness'
 import { withRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
 
@@ -281,24 +280,24 @@ async function refuseWhileBlocked(
   if (open.length + relations.length > 0) throw new BlockedByOpenIssues([...open, ...relations])
 }
 
-/** The answers the owner gave to the scheduler's readiness questions on this task, oldest first. */
-async function clarificationsOf(deps: RunTaskDeps, taskId: number): Promise<Clarification[]> {
+/** All answered questions on this task, including the one that resumed a parked builder. */
+async function clarificationsOf(deps: RunTaskDeps, taskId: number) {
   const rows = await deps.db
     .select({
+      origin: questionTable.origin,
       question: questionTable.body,
       answer: questionTable.answer,
       by: questionTable.answeredBy,
     })
     .from(questionTable)
-    .where(
-      and(
-        eq(questionTable.taskId, taskId),
-        eq(questionTable.origin, 'readiness'),
-        isNotNull(questionTable.answer),
-      ),
-    )
+    .where(and(eq(questionTable.taskId, taskId), isNotNull(questionTable.answer)))
     .orderBy(asc(questionTable.id))
-  return rows.map((r) => ({ question: r.question, answer: r.answer ?? '', by: r.by ?? 'a person' }))
+  return rows.map((r) => ({
+    origin: r.origin,
+    question: r.question,
+    answer: r.answer ?? '',
+    by: r.by ?? 'a person',
+  }))
 }
 
 /**
