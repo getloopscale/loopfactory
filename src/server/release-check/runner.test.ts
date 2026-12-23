@@ -38,6 +38,7 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
       calls.push(`agent ${label}`)
       return { ok: true, answer: '{"passed":true,"observed":"ok","findings":[]}' }
     },
+    openIssues: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),

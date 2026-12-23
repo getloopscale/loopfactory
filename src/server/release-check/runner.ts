@@ -14,7 +14,7 @@ import {
   reportFinding,
   settleRound,
   startJourney,
-  type SettleDeps,
+  type BlockDeps,
   type Settled,
 } from './apply'
 import type { PreflightFailure } from './decide'
@@ -33,7 +33,7 @@ import { JOURNEYS, type Journey } from './journeys'
 export type AgentRun =
   { ok: true; answer: string; shots?: Shot[] } | { ok: false; reason: string; shots?: Shot[] }
 
-export type RoundDeps = SettleDeps & {
+export type RoundDeps = BlockDeps & {
   staging: Staging
   /** One agent pass on staging in a sandbox of its own, with nothing kept from another pass. */
   agent: (prompt: string, label: string) => Promise<AgentRun>

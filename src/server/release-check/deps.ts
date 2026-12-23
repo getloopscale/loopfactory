@@ -1,5 +1,5 @@
 import { planDeps } from '../factory/plan-deps'
-import { fetchIssue } from '../github/issues'
+import { fetchIssue, listOpenIssues } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { actionDeps } from '../panel/deps'
 
@@ -56,6 +56,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
       { url: staging.url, token: staging.token },
     ),
+    openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
     issueClosed: async (repository, number) => {
       const issue = await fetchIssue(repository, number, await token(repository))
       if (!issue.state) throw new Error(`${repository}#${number} did not say whether it is open`)

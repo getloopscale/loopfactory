@@ -2,6 +2,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
+import { UNFINISHED_CLAIM_MS } from '../coordinator/file-once'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
@@ -63,6 +64,7 @@ function deps(answers: Record<string, AgentRun | string>) {
       const answer = answers[label] ?? answers[label.split(':')[0]] ?? PASSED
       return typeof answer === 'string' ? { ok: true, answer } : answer
     },
+    openIssues: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async (_repo, issue) => {
@@ -181,12 +183,87 @@ describe('running a release check round', () => {
     expect(await findings()).toEqual([])
   })
 
+  it('recovers the open environment issue next round after GitHub lost the creation response', async () => {
+    const { round: d, passes } = deps({})
+    const signature = 'release-check:environment:canary'
+    const issues = [
+      { number: 12, body: signature + '-other' },
+      { number: 13, body: 'See ' + signature },
+    ]
+    const posts: string[][] = []
+    d.preflight = async () => ({ step: 'canary', reason: 'No worker reached sandbox.' })
+    d.openIssues = async () => issues
+    d.openIssue = async (_, issue) => {
+      posts.push(issue.labels ?? [])
+      issues.push({ number: 100, body: issue.body })
+      throw new Error('Lost response after GitHub created the issue')
+    }
+    expect((await runRound(d, await round())).state).toBe('blocked')
+    expect(await runRound(d, await round('auto', 'v1.0.1'))).toMatchObject({
+      state: 'blocked',
+      filed: 0,
+      duplicate: 1,
+    })
+    expect(posts).toEqual([['release-check']])
+    expect(await getDb().select().from(failureSignature)).toMatchObject([
+      { signature, issueNumber: 100 },
+    ])
+    const rows = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+    expect(rows[1].reason).toContain('Environment issue #100.')
+    expect(passes).toEqual([])
+    expect(await findings()).toEqual([])
+  })
+
+  it('names an open issue while its number is unrecorded and restores it when the claim expires', async () => {
+    const { round: d, opened } = deps({})
+    const signature = 'release-check:environment:setup'
+    const filedAt = new Date()
+    await getDb().insert(failureSignature).values({ repository: 'o/factory', signature, filedAt })
+    d.openIssues = async () => [
+      { number: 123, body: 'Earlier round.\r\n\r\n' + signature + '\r\n' },
+    ]
+    d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
+    for (const age of [0, UNFINISHED_CLAIM_MS + 1]) {
+      d.now = () => new Date(filedAt.getTime() + age)
+      expect(await runRound(d, await round('auto', 'v1.0.' + age))).toMatchObject({
+        state: 'blocked',
+        filed: 0,
+        duplicate: 1,
+      })
+    }
+    expect(opened).toEqual([])
+    const rows = await getDb().select().from(releaseCheckRound)
+    for (const row of rows) expect(row.reason).toContain('Environment issue #123.')
+    expect(await getDb().select().from(failureSignature)).toMatchObject([
+      { signature, issueNumber: 123 },
+    ])
+  })
+
+  it('does not create an environment issue when the open issues cannot be checked', async () => {
+    const { round: d, opened } = deps({})
+    d.openIssues = async () => {
+      throw new Error('GitHub unavailable')
+    }
+    d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
+    expect(await runRound(d, await round())).toMatchObject({ state: 'blocked', filed: 0 })
+    expect(opened).toEqual([])
+    const [row] = await getDb().select().from(releaseCheckRound)
+    expect(row.reason).toContain('Could not file or look up the environment issue.')
+  })
+
   it('records a failed setup in trial without filing', async () => {
     const { round: d, passes, opened } = deps({})
+    const lookups: string[] = []
+    d.openIssues = async (repository) => {
+      lookups.push(repository)
+      return []
+    }
     d.preflight = async () => ({ step: 'setup', reason: 'Webhook unavailable' })
     expect(await runRound(d, await round('trial'))).toMatchObject({ state: 'blocked', filed: 0 })
     expect(passes).toEqual([])
     expect(opened).toEqual([])
+    expect(lookups).toEqual([])
+    expect(await getDb().select().from(failureSignature)).toEqual([])
     expect(await getDb().select().from(releaseCheckRound)).toMatchObject([
       { reason: 'setup: Webhook unavailable' },
     ])
