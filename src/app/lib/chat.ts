@@ -65,16 +65,23 @@ export function issueRequest(messages: ChatMessageView[]) {
     if (message.role === 'assistant' && hasActionResult(message)) return
     if (message.role !== 'user') continue
     const prompt = textOf(message).trim()
-    if (
-      !/^(?:(?:please|por favor|can you|could you|pode)[, ]+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:an?|uma?|new|nova|github)\s+)*issue\b(?!\s*#?\d)/i.test(
-        prompt,
-      )
+    const request = prompt.replace(
+      /^(?:(?:please|por favor|can you|could you|pode|poderia)[,\s]+)+/i,
+      '',
     )
-      return
-    const repository = /(?:^|[\s`(]|github\.com\/)([\w-]+\/[\w.-]*[\w-])(?=$|[\s`),.:;!?/])/i.exec(
-      prompt,
-    )?.[1]
-    return { id: message.id, repository }
+    const creation =
+      /^(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:an?|uma?|new|nova|github)\s+)*issue\b/i.exec(
+        request,
+      )
+    if (!creation) return
+    // Opening a numbered issue to label it must never suggest creating another one.
+    const details = request.slice(creation[0].length)
+    if (/^\s*\d|#\s*\d|\/issues\/\d|\b(?:number|número)\s+\d/i.test(details)) return
+    // A path can also look like owner/name. The dialog can check each target against enabled repositories.
+    const targets = details.matchAll(
+      /(?:^\s*|\b(?:in|on|for|em|no|na|para|repo|repository|repositório)\s+|\bgithub\.com\/)[`(]?([\w-]+\/[\w.-]*[\w-])\/?(?=$|[\s`),.:;!?])/gi,
+    )
+    return { id: message.id, repositories: Array.from(targets, (match) => match[1]!) }
   }
 }
 

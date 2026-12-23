@@ -36,15 +36,29 @@ const summary = (id: string, title: string, pinned = false): ChatSummary => ({
 })
 
 describe('issue creation requests', () => {
+  it.each(['Create an issue about src/app', 'Open an issue about src/app/lib/chat.ts'])(
+    'does not take a file path for a repository in %s',
+    (prompt) => {
+      expect(issueRequest([say('user', prompt)])?.repositories).toEqual([])
+    },
+  )
+
   it.each([
+    'Can you please create an issue in getloopscale/factory-sandbox and add the factory label?',
+    'Pode, por favor, abrir uma issue em getloopscale/factory-sandbox?',
     'Please create an issue in getloopscale/factory-sandbox and add the factory label.',
     'Abra uma issue em `getloopscale/factory-sandbox` e adicione a etiqueta factory.',
   ])('recognizes the repository in %s', (prompt) => {
-    expect(issueRequest([say('user', prompt)])?.repository).toBe('getloopscale/factory-sandbox')
+    expect(issueRequest([say('user', prompt)])?.repositories).toEqual([
+      'getloopscale/factory-sandbox',
+    ])
   })
 
   it.each([
     'Add the factory label to issue #14',
+    'Open issue https://github.com/getloopscale/factory-sandbox/issues/14 and add the factory label',
+    'Open issue getloopscale/factory-sandbox#14 and add the factory label',
+    'Abra a issue no getloopscale/factory-sandbox de número 14',
     'Open issue #14 and add the factory label',
     'How many issues are open?',
     'Do not create an issue',

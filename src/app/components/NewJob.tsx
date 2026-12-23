@@ -18,15 +18,15 @@ export function NewJob({
   label,
 }: {
   onCreated: (job: CreatedJob) => void
-  /** The repository the form starts on, when it is not the first enabled one. */
-  repository?: string
+  /** The preferred repository, or possible names from chat in order of preference. */
+  repository?: string | string[]
   /** The text of the button that opens the form. */
   label?: string
 }) {
   const { t } = useCopy()
   const [open, setOpen] = useState(false)
   const [repos, setRepos] = useState<RepositoriesView>()
-  const [repository, setRepository] = useState(preferred)
+  const [repository, setRepository] = useState<string>()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [start, setStart] = useState(true)
@@ -48,9 +48,12 @@ export function NewJob({
 
   const enabled = repos?.repositories.filter((r) => r.enabled) ?? []
   // A remembered repository that is no longer enabled is not in the select, so it is not what is sent either.
-  const chosen = enabled.some((r) => r.fullName === repository)
-    ? repository
-    : (enabled[0]?.fullName ?? '')
+  const candidates = repository ? [repository] : Array.isArray(preferred) ? preferred : [preferred]
+  const names = new Map(enabled.map((r) => [r.fullName.toLowerCase(), r.fullName]))
+  const chosen =
+    candidates.map((name) => names.get(name.toLowerCase())).find(Boolean) ??
+    enabled[0]?.fullName ??
+    ''
 
   async function submit() {
     setBusy(true)

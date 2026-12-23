@@ -636,7 +636,13 @@ describe('the page a new conversation is taken to', () => {
   })
 
   it('offers the manual form in English after a generic error', () => {
-    agent.thread = [request]
+    agent.thread = [
+      text(
+        'u',
+        'user',
+        'Can you please create an issue in getloopscale/factory-sandbox and add the factory label?',
+      ),
+    ]
     agent.status = 'error'
     agent.error = new Error('An error occurred.')
     rtlRender(pages())
@@ -644,46 +650,54 @@ describe('the page a new conversation is taken to', () => {
     expect(screen.getByRole('button', { name: en.chat.createIssue })).toBeDefined()
   })
 
-  it('opens a reviewable issue form after a model error and confirms only a submitted issue', async () => {
-    const repository = 'getloopscale/factory-sandbox'
-    const url = `https://github.com/${repository}/issues/42`
-    routes['GET /api/panel/repositories'] = json({
-      repositories: [
-        { fullName: 'other/project', enabled: true },
-        { fullName: repository, enabled: true },
-      ],
-    })
-    routes['POST /api/panel/jobs'] = json({ number: 42, url, started: true })
-    agent.thread = [
-      text('u', 'user', `Create an issue in ${repository} and add the factory label.`),
-    ]
-    agent.status = 'error'
-    agent.error = new Error('An error occurred.')
-    render(pages())
-    expect(screen.queryByText(ptBR.chat.failedHint)).toBeNull()
-    expect(screen.getByText(ptBR.chat.issueRecovery)).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: ptBR.chat.createIssue }))
-    const select = await screen.findByLabelText(ptBR.newJob.repository)
-    expect((select as HTMLSelectElement).value).toBe(repository)
-    fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
-      target: { value: 'Test issue' },
-    })
-    const jobs = () => calls.filter((c) => c.url === '/api/panel/jobs')
-    expect(jobs()).toHaveLength(0)
-    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
-    expect((await screen.findByRole('link', { name: new RegExp(url) })).getAttribute('href')).toBe(
-      url,
-    )
-    expect(jobs()).toEqual([
-      {
-        method: 'POST',
-        url: '/api/panel/jobs',
-        body: { repository, title: 'Test issue', body: '', start: true },
-      },
-    ])
-    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
-    expect(screen.queryByText(ptBR.chat.failedTitle)).toBeNull()
-  })
+  it.each([
+    'Can you please create an issue in getloopscale/factory-sandbox and add the factory label?',
+    'Create an issue about src/app in getloopscale/factory-sandbox',
+    'Create an issue for src/app in getloopscale/factory-sandbox',
+    'Create an issue about a bug in src/app in getloopscale/factory-sandbox',
+    'Create an issue in GetLoopScale/Factory-Sandbox',
+    'Create an issue about src/app in https://github.com/GetLoopScale/Factory-Sandbox',
+  ])(
+    'selects the requested repository and confirms only a submitted issue for %s',
+    async (prompt) => {
+      const repository = 'getloopscale/factory-sandbox'
+      const url = `https://github.com/${repository}/issues/42`
+      routes['GET /api/panel/repositories'] = json({
+        repositories: [
+          { fullName: 'other/project', enabled: true },
+          { fullName: repository, enabled: true },
+        ],
+      })
+      routes['POST /api/panel/jobs'] = json({ number: 42, url, started: true })
+      agent.thread = [text('u', 'user', prompt)]
+      agent.status = 'error'
+      agent.error = new Error('An error occurred.')
+      render(pages())
+      expect(screen.queryByText(ptBR.chat.failedHint)).toBeNull()
+      expect(screen.getByText(ptBR.chat.issueRecovery)).toBeDefined()
+      fireEvent.click(screen.getByRole('button', { name: ptBR.chat.createIssue }))
+      const select = await screen.findByLabelText(ptBR.newJob.repository)
+      expect((select as HTMLSelectElement).value).toBe(repository)
+      fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
+        target: { value: 'Test issue' },
+      })
+      const jobs = () => calls.filter((c) => c.url === '/api/panel/jobs')
+      expect(jobs()).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+      expect(
+        (await screen.findByRole('link', { name: new RegExp(url) })).getAttribute('href'),
+      ).toBe(url)
+      expect(jobs()).toEqual([
+        {
+          method: 'POST',
+          url: '/api/panel/jobs',
+          body: { repository, title: 'Test issue', body: '', start: true },
+        },
+      ])
+      expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+      expect(screen.queryByText(ptBR.chat.failedTitle)).toBeNull()
+    },
+  )
 
   it.each(['output-available', 'output-denied'])(
     'does not repeat a %s action after a stream failure',
@@ -697,6 +711,17 @@ describe('the page a new conversation is taken to', () => {
       expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
     },
   )
+
+  it.each([
+    'https://github.com/getloopscale/factory-sandbox/issues/14',
+    'getloopscale/factory-sandbox#14',
+  ])('keeps the ordinary error for existing issue %s', (reference) => {
+    agent.thread = [text('u', 'user', `Open issue ${reference} and add the factory label`)]
+    agent.status = 'error'
+    render(pages())
+    expect(screen.queryByText(ptBR.chat.createIssue)).toBeNull()
+    expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
+  })
 
   it('offers recovery only for an unresolved creation request', () => {
     agent.thread = [text('u', 'user', 'Crie uma issue no GitHub')]

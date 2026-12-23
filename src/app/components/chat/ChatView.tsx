@@ -207,7 +207,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
           <NewJob
             key={recovery.id}
             label={t.chat.createIssue}
-            repository={recovery.repository}
+            repository={recovery.repositories}
             onCreated={({ url }) => setManualIssue({ id: recovery.id, url })}
           />
         </div>
