@@ -44,3 +44,39 @@ it('restricts untrusted issues before resolving conflicts and keeps the role gua
   expect(() => selectedSkills(catalog, [checkout], 'o/r', 'builder', true)).toThrow(/Multiple/)
   expect(selectedSkills(catalog, [], 'o/r', 'security', true)).toEqual([])
 })
+
+it('keeps a checkout hook visible but unavailable alongside safe and approved procedures', async () => {
+  const { checkoutBundles } = await import('./skill-source')
+  const manifest = (name: string) => '---\nname: ' + name + '\ndescription: Do work\n---\nWork'
+  const checkout = await checkoutBundles(
+    {
+      '.agents/skills/good/SKILL.md': manifest('good'),
+      '.agents/skills/good/x/SKILL.md': manifest('x'),
+      '.agents/skills/good/x/hooks/start.sh': 'echo start',
+      '.agents/skills/other/SKILL.md': manifest('other').replace(
+        '---\nWork',
+        'hooks: {}\n---\nWork',
+      ),
+    },
+    'o/r',
+    'sha',
+  )
+  expect(checkout).toHaveLength(3)
+  const blocked = checkout.find((s) => s.name === 'x')!
+  expect(blocked).toMatchObject({ blocked: true, files: {} })
+  expect(checkout.find((s) => s.name === 'other')).toMatchObject({ blocked: true })
+  const choice = { role: 'builder' as const, repository: null, enabled: true }
+  for (const enabled of [false, true]) {
+    const catalog = {
+      sources: [source],
+      choices: [
+        { ...choice, id: x.id },
+        { ...choice, repository: 'o/r', id: blocked.id, enabled },
+      ],
+    }
+    const selected = selectedSkills(catalog, checkout, 'o/r', 'builder', true)
+    expect(selected.map((s) => s.name)).toEqual(['builder', 'x', 'good'])
+    expect(selected[1]).toBe(x)
+    expect(Object.keys(selected[2].files)).toEqual(['SKILL.md'])
+  }
+})

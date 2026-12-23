@@ -137,6 +137,7 @@ export function claudeCodeHarness(
     }
     let lastSession: string | undefined
     try {
+      input.onSkillsReady?.()
       result = await executeAgent(
         backend,
         `cd ${shellEscapePosix(input.cwd)} && ${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}${inbox ? '' : ` < ${PROMPT_FILE}`}`,

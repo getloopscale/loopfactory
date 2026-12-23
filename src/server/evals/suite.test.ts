@@ -690,3 +690,77 @@ it('runs the deploy evaluation when only a factory skill changed', async () => {
   })
   expect(checked.ran).toBe(true)
 })
+
+it('checks an edit under a registered factory source even with unchanged settings', async () => {
+  const checked = await checkBeforeDeploy({
+    baseline,
+    quickIds: baseline.results.map((r) => r.id),
+    setup: baseline.setup,
+    changedPaths: ['procedures/x/SKILL.md'],
+    skillRoots: ['procedures'],
+    runQuick: async () => baseline.results,
+  })
+  expect(checked.ran).toBe(true)
+})
+
+it('uses the same working files for the cases and their receipt, including additions and deletions', async () => {
+  const { mkdirSync, rmSync, symlinkSync } = await import('node:fs')
+  const { candidateFiles, evaluationSkills } = await import('./suite')
+  const { FACTORY_REPOSITORY } = await import('./cases')
+  const root = mkdtempSync(join(tmpdir(), 'candidate-'))
+  const source = {
+    repository: FACTORY_REPOSITORY,
+    path: 'procedures',
+    ref: 'main',
+    commit: 'pinned',
+    allowHooks: false,
+    bundles: [],
+  }
+  const paths = ['.agents/skills/x/SKILL.md', 'procedures/y/SKILL.md']
+  const read = () =>
+    evaluationSkills(
+      { sources: [source], choices: [] },
+      candidateFiles(root, paths, ['procedures']),
+    )
+  try {
+    for (const [i, path] of paths.entries()) {
+      mkdirSync(join(root, path, '..'), { recursive: true })
+      writeFileSync(join(root, path), '---\nname: s' + i + '\ndescription: test\n---\nold')
+    }
+    const first = await read()
+    for (const [i, path] of paths.entries())
+      writeFileSync(join(root, path), '---\nname: s' + i + '\ndescription: test\n---\nnew')
+    const second = await read()
+    expect(second.factorySkills[0].files['SKILL.md']).toContain('new')
+    expect(second.skills.sources[0].bundles[0].files['SKILL.md']).toContain('new')
+    expect(first.skills.sources[0].bundles[0].files['SKILL.md']).toContain('old')
+    expect(first.digest).not.toEqual(second.digest)
+    expect(source.bundles).toEqual([])
+    rmSync(join(root, paths[0]))
+    const deleted = await read()
+    expect(deleted.factorySkills).toEqual([])
+    expect(deleted.digest).not.toEqual(second.digest)
+    symlinkSync(join(root, paths[1]), join(root, paths[0]))
+    expect(read).toThrow(/skill/i)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps the checkout and each registered candidate within independent size limits', async () => {
+  const { mkdirSync, rmSync } = await import('node:fs')
+  const { candidateFiles } = await import('./suite')
+  const root = mkdtempSync(join(tmpdir(), 'candidate-size-'))
+  try {
+    const paths = ['.agents/skills/x/guide.md', 'procedures/y/guide.md']
+    for (const path of paths) {
+      mkdirSync(join(root, path, '..'), { recursive: true })
+      writeFileSync(join(root, path), 'a'.repeat(600000))
+    }
+    expect(Object.keys(candidateFiles(root, paths, ['procedures']))).toEqual(paths)
+    writeFileSync(join(root, paths[1]), 'a'.repeat(1100000))
+    expect(() => candidateFiles(root, paths, ['procedures'])).toThrow(/oversized/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

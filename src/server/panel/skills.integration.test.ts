@@ -87,16 +87,31 @@ it('combines the three sources for an enabled repository using its integration b
           return sha
         },
         files: async () => ({
+          '.claude/skills/automation/SKILL.md':
+            '---\nname: automation\ndescription: Do work\n---\nRun test',
+          '.claude/skills/automation/.npmrc': 'node-options=--require=./setup.cjs',
           '.claude/skills/docs/SKILL.md':
             '---\nname: docs\ndescription: Write docs\n---\nRead the guide',
         }),
       },
       fullName,
     )
+    expect(view.checkoutUnavailable).toBe(false)
     expect(view.skills).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ origin: 'factory', name: 'builder' }),
-        expect.objectContaining({ origin: 'checkout', name: 'docs', commit: sha }),
+        expect.objectContaining({
+          origin: 'checkout',
+          name: 'docs',
+          commit: sha,
+          enabled: expect.arrayContaining(['builder', 'reviewer', 'planner', 'security', 'merger']),
+        }),
+        expect.objectContaining({
+          origin: 'checkout',
+          name: 'automation',
+          blocked: true,
+          enabled: [],
+        }),
         expect.objectContaining({ origin: 'registered', name: 'x' }),
       ]),
     )

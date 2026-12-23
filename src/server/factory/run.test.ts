@@ -18,6 +18,7 @@ import {
   withoutGithubCredential,
 } from './credential-renewal'
 import { FakeBackend, FakeSandbox } from './fake-sandbox'
+import { claudeCodeHarness } from './harness-claude'
 import { codexHarness } from './harness-codex'
 import { LocalBackend } from '../../test/local-backend'
 import { CONFLICT_NOTE_OPENING } from './merge-base'
@@ -96,8 +97,8 @@ function skillDb(paths: string[] = []) {
   return { select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }) }
 }
 
-/** A Run with only what `settle` touches, so the real settle runs against a real Codex harness. */
-function reviewerRun(answers: string[], fetchLike: typeof fetch) {
+/** A Run with only what `settle` touches, so the real settle runs against a real CLI harness. */
+function reviewerRun(answers: string[], fetchLike: typeof fetch, engine = 'codex') {
   const sandbox = new FakeSandbox((command) =>
     command.includes(' exec ') ? { stdout: answers.shift() ?? DONE } : {},
   )
@@ -146,17 +147,19 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
     rules,
   )
   run.transcript = { sink: () => () => {}, drain: async () => {}, flush: async () => {} }
-  const reviewer = codexHarness(
-    { kind: 'subscription', home },
-    { fetch: fetchLike, now: () => NOW },
-  )
+  const reviewer =
+    engine === 'claude-code'
+      ? claudeCodeHarness({ kind: 'api-key', secret: 'k' })
+      : codexHarness({ kind: 'subscription', home }, { fetch: fetchLike, now: () => NOW })
   const settle = () =>
     (
       run as unknown as {
         settle: (...a: unknown[]) => Promise<{ ok: boolean; summary: string }>
       }
-    ).settle(reviewer, 'reviewer', 1, (onEvent: unknown) =>
+    ).settle(reviewer, 'reviewer', 1, (onEvent: unknown, _live: unknown, skills: object) =>
       reviewer.run(sandbox.backend, {
+        role: 'reviewer',
+        ...skills,
         prompt: 'P',
         cwd: '/work/repo',
         timeoutMs: 5,
@@ -1638,4 +1641,30 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
       }),
     ).toEqual({ checkReworks: 2, securityReworks: 1, securitySeen: ['k'], lensReworks: 1 })
   })
+})
+
+describe.each(['codex', 'claude-code'])('the skills recorded on a failed %s pass', (engine) => {
+  it.each(['install', 'agent'])(
+    'records delivery only after installation (%s failure)',
+    async (failure) => {
+      const { settle, rows, sandbox } = reviewerRun([], refreshing(undefined), engine)
+      const execute = sandbox.backend.execute.bind(sandbox.backend)
+      sandbox.backend.execute = async (command) => {
+        if (
+          failure === 'install'
+            ? command.includes('rm -rf /tmp/factory-plugin-')
+            : /bin\/(codex exec|claude -p)/.test(command)
+        )
+          throw new Error(failure)
+        return execute(command)
+      }
+      await expect(settle()).rejects.toThrow(failure)
+      expect(rows).toMatchObject([
+        {
+          ok: false,
+          skills: failure === 'install' ? [] : [{ name: 'reviewer', source: 'factory' }],
+        },
+      ])
+    },
+  )
 })

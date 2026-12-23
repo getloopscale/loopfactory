@@ -9,9 +9,8 @@
 //   EVALS_CONCURRENCY   cases at a time (check: the quick set, bounded by the free sandbox slots; run: 2)
 //   EVALS_START_MARGIN_MIN  no case starts when less than this is left of the 4 hour test time (default: the longest sandbox limit + 10)
 //   EVALS_BASELINE=1    write the run as evals/baseline.json
-import { createHash } from 'node:crypto'
-import { readCatalog, type Catalog } from '../factory/skill-catalog'
-import { CHECKOUT_ROOTS, checkoutBundles, registeredBundles, readSkillTree } from '../factory/skill-source'
+import { readCatalog } from '../factory/skill-catalog'
+import { CHECKOUT_ROOTS } from '../factory/skill-source'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -40,7 +39,7 @@ import {
   receiptsFolder,
   recordPass,
 } from './check-receipt'
-import { FACTORY_REPOSITORY, isFactoryRepository, markQuick, selectCandidates, type EvalCase } from './cases'
+import { isFactoryRepository, markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { runCase } from './run-case'
@@ -49,6 +48,8 @@ import {
   SUITE_TIMEOUT_MS,
   agentSetup,
   baselineResultsFor,
+  candidateFiles,
+  evaluationSkills,
   checkConcurrency,
   checkWithRecord,
   fromTestStart,
@@ -91,7 +92,6 @@ async function evalDeps(repository: string, issueLabels: string[]) {
     delivered: async () => {},
   }
   return {
-    ...(await evaluationSkills(await readCatalog(getDb()))),
     sandbox: deps.sandbox,
     builder,
     reviewer,
@@ -105,34 +105,26 @@ async function evalDeps(repository: string, issueLabels: string[]) {
   }
 }
 
-// Read candidate blobs from Git, never through a symlink in the working tree.
-function candidateFiles(head: string, roots: string[]) {
-  const entries = git('ls-tree', '-rlz', head, '--', ...roots.filter(Boolean))
-  return readSkillTree(entries, async (id) => execFileSync('git', ['cat-file', 'blob', id]))
+// Git names the files, including untracked additions. The cases and receipt use their working bytes.
+async function snapshot() {
+  const catalog = await readCatalog(getDb())
+  const skillRoots = catalog.sources
+    .filter((s) => isFactoryRepository(s.repository))
+    .map((s) => s.path)
+  const roots = skillRoots.includes('') ? [] : [...CHECKOUT_ROOTS, ...skillRoots]
+  const paths = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots)
+    .split('\0')
+    .filter(Boolean)
+  const files = candidateFiles(process.cwd(), paths, skillRoots)
+  return { skillRoots, ...(await evaluationSkills(catalog, files)) }
 }
 
-// Quick cases can be fixtures in other repositories. Measure proposed factory procedures there
-// without moving the owner's saved pin or reading a moving remote ref.
-async function evaluationSkills(skills: Catalog) {
-  const head = git('rev-parse', 'HEAD')
-  const files = await candidateFiles(head, CHECKOUT_ROOTS)
-  const factorySkills = await checkoutBundles(files, FACTORY_REPOSITORY, head)
-  for (const source of skills.sources.filter((s) => isFactoryRepository(s.repository))) {
-    source.bundles = await registeredBundles(source, head, await candidateFiles(head, [source.path]))
-  }
-  return { skills, factorySkills }
-}
+type Candidate = Awaited<ReturnType<typeof snapshot>>
 
 /** The agents each repository of the cases gets, with their models, keyed by repository. */
-async function currentSetup(cases: EvalCase[]) {
+async function currentSetup(cases: EvalCase[], candidate: Candidate) {
   const setup: Record<string, string> = {}
-  const catalog = await readCatalog(getDb())
-  if (catalog.sources.length || catalog.choices.length)
-    setup.skills = createHash('sha256').update(JSON.stringify(catalog)).digest('hex')
-  for (const source of catalog.sources.filter((s) => isFactoryRepository(s.repository))) {
-    const files = await candidateFiles('HEAD', [source.path])
-    setup['skill source ' + source.path] = createHash('sha256').update(JSON.stringify(files)).digest('hex')
-  }
+  if (candidate.configured) setup.skills = candidate.digest
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
     const { builder, reviewer, planner, security, lens } = await evalDeps(repository, [])
     const effective = await effectiveEnv(getDb(), env)
@@ -177,7 +169,7 @@ async function freeSandboxSlots(cases: EvalCase[]): Promise<number | undefined> 
   }
 }
 
-async function runCases(cases: EvalCase[], testStartedAt: number) {
+async function runCases(cases: EvalCase[], testStartedAt: number, candidate: Candidate) {
   const concurrency =
     mode === 'check'
       ? checkConcurrency({
@@ -210,7 +202,11 @@ async function runCases(cases: EvalCase[], testStartedAt: number) {
     cases.map((c) => c.id),
     async (id, signal) => {
       const c = byId.get(id)!
-      const result = await runCase(await evalDeps(c.repository, c.labels), c, signal)
+      const result = await runCase({
+        ...await evalDeps(c.repository, c.labels),
+        skills: candidate.skills,
+        factorySkills: candidate.factorySkills,
+      }, c, signal)
       appendFileSync(partial, `${JSON.stringify(result)}\n`)
       console.log(
         JSON.stringify({ event: 'eval_case', ...result, environment: failedForEnvironment(result) }),
@@ -233,7 +229,7 @@ async function runCases(cases: EvalCase[], testStartedAt: number) {
   const record = {
     commit: git('rev-parse', 'HEAD'),
     ranAt: new Date().toISOString(),
-    setup: await currentSetup(cases),
+    setup: await currentSetup(cases, candidate),
     spentUsd: spentOn(ran.results, E2B_USD_PER_MS),
     summary: summarize(ran.results),
     skipped: ran.skipped,
@@ -289,7 +285,7 @@ describe.runIf(mode === 'cases')('the cases', () => {
 
 describe.runIf(mode === 'run')('a run of the suite', () => {
   it('runs the chosen cases and writes what each came to', async () => {
-    const record = await fromTestStart((testStartedAt) => runCases(chosenCases(), testStartedAt))
+    const record = await fromTestStart(async (testStartedAt) => runCases(chosenCases(), testStartedAt, await snapshot()))
     if (env.EVALS_BASELINE === '1' && record.skipped.length > 0) {
       // A baseline that lacks cases would let the deploy gate pass without them. The run is in .evals/.
       throw new Error(
@@ -318,22 +314,24 @@ const receipts = () =>
 describe.runIf(mode === 'check')('the agent configuration', () => {
   it('is no worse than the baseline when it changed since then', async () => {
     // The decisions (reuse, the judge, what is recorded) are in `checkWithRecord`, which suite.test.ts proves.
-    const checked = await fromTestStart((testStartedAt) => {
+    const checked = await fromTestStart(async (testStartedAt) => {
+      const candidate = await snapshot()
       const baseline = readJson<Baseline>(BASELINE)
       const changedPaths = [
-        ...git('diff', '--name-only', baseline.commit, 'HEAD').split('\n'),
-        ...git('diff', '--name-only', 'HEAD').split('\n'),
+        ...git('diff', '--no-renames', '--name-only', '-z', baseline.commit).split('\0'),
+        ...git('ls-files', '-z', '--others', '--exclude-standard').split('\0'),
       ].filter(Boolean)
       const quick = readJson<EvalCase[]>(CASES).filter((c) => c.quick)
       return checkWithRecord(testStartedAt, {
         baseline,
         quickIds: quick.map((c) => c.id),
         changedPaths,
+        skillRoots: candidate.skillRoots,
         quickCases: quick.length,
         judgeCases: blockedIssues.length,
-        readSetup: () => currentSetup(quick),
+        readSetup: () => currentSetup(quick, candidate),
         runQuick: async (startedAt) => {
-          const { results, skipped } = await runCases(quick, startedAt)
+          const { results, skipped } = await runCases(quick, startedAt, candidate)
           return { results, skipped }
         },
         runJudge: async () => {
@@ -344,9 +342,10 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             )
           return failures
         },
-        fingerprint: (setup) =>
+        fingerprint: async (setup, refresh) =>
           fingerprint({
             root: process.cwd(),
+            skillDigest: refresh ? (await snapshot()).digest : candidate.digest,
             setup,
             baseline: readFileSync(BASELINE, 'utf8'),
             cases: readFileSync(CASES, 'utf8'),

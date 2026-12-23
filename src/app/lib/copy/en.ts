@@ -4,6 +4,8 @@ import type { CalibrationSignal } from '../../../shared/panel'
 
 export const en = {
   skills: {
+    blockedChoice: 'Off (hooks blocked)',
+    blocked: 'Requires hook permission. Register this source separately to allow hooks.',
     title: 'Skills',
     intro:
       'Choose the procedures available to each role. Select a repository to see its checkout and override global choices.',

@@ -50,3 +50,34 @@ it('shows pinned updates, edits sources and scopes a role switch to the selected
     expect(calls[1]).toEqual({ id: 'x', role: 'builder', enabled: false, repository: 'o/app' }),
   )
 })
+
+it('explains why checkout hooks stay off while keeping role controls available', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        repositories: ['o/app'],
+        sources: [],
+        skills: [
+          {
+            id: 'checkout:x',
+            name: 'x',
+            roles: ['builder'],
+            origin: 'checkout',
+            source: 'o/app/.agents/skills',
+            commit: 'aaa',
+            blocked: true,
+            enabled: [],
+            overrides: [{ role: 'builder', enabled: true }],
+          },
+        ],
+      }),
+    ),
+  )
+  render(<SkillSettings back={() => {}} />)
+  expect(await screen.findByText(/requires hook permission/i)).toBeDefined()
+  const select = screen.getByLabelText('x Builder o/app/.agents/skills') as HTMLSelectElement
+  expect(select.selectedOptions[0].textContent).toContain('Off')
+  expect(select.querySelector('option[value="true"]')?.hasAttribute('disabled')).toBe(true)
+  expect(select.querySelector('option[value="false"]')?.hasAttribute('disabled')).toBe(false)
+})

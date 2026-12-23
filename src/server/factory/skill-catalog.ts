@@ -47,7 +47,7 @@ export function enabled(
   repository: string | null,
   role: SkillRole,
 ) {
-  if (!skill.roles.includes(role)) return false
+  if (skill.blocked || !skill.roles.includes(role)) return false
   const choice = (repo: string | null) =>
     choices.find((c) => c.id === skill.id && c.repository === repo && c.role === role)?.enabled
   return choice(repository) ?? choice(null) ?? skill.origin !== 'registered'

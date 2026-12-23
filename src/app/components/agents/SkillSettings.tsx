@@ -145,6 +145,7 @@ export function SkillSettings({ back }: { back: () => void }) {
                 <tr key={skill.id} className={TABLE.row}>
                   <td className={TABLE.td}>
                     <strong>{skill.name}</strong>
+                    {skill.blocked && <div>{t.blocked}</div>}
                     <div>
                       {t[skill.origin]} · {skill.source}
                     </div>
@@ -181,7 +182,9 @@ export function SkillSettings({ back }: { back: () => void }) {
                                 ? t.inherit
                                 : t.inherit + ' (' + (active ? t.on : t.off) + ')'}
                             </option>
-                            <option value="true">{t.on}</option>
+                            <option value="true" disabled={skill.blocked}>
+                              {skill.blocked ? t.blockedChoice : t.on}
+                            </option>
                             <option value="false">{t.off}</option>
                           </select>
                         ) : (

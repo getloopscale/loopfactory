@@ -22,15 +22,20 @@ function automatic(path: string, content: string, files: Record<string, string>)
   if (/(^|\/)(hooks?)(\/|\.)|(^|\/)(settings(\.local)?\.json|\.envrc)$/i.test(path)) return true
   const file = path.slice(path.lastIndexOf('/') + 1)
   if (file === '.pnpmfile.cjs' || file === '.pnpmfile.mjs') return true
-  if (file === '.npmrc') return /^\s*(?:global-)?pnpmfile(?:\[\])?\s*=/im.test(content)
+  if (file === '.npmrc')
+    return /^\s*["']?(?:(?:global-)?pnpmfile|node-options|script-shell|onload-script)["']?(?:\[\])?\s*=/im.test(
+      content,
+    )
   if (file === '.yarnrc') return /^\s*["']?yarn-path["']?\s+/im.test(content)
   if (file === '.yarnrc.yml') {
     const config = parse(content, { merge: true })
-    return !!(config?.yarnPath || config?.plugins?.length)
+    return !!(config?.scriptShell || config?.yarnPath || config?.plugins?.length)
   }
   if (file === 'pnpm-workspace.yaml') {
     const config = parse(content, { merge: true })
     return !!(
+      config?.nodeOptions ||
+      config?.scriptShell ||
       config?.pnpmfile ||
       config?.globalPnpmfile ||
       Object.keys(config?.configDependencies ?? {}).length
@@ -87,7 +92,7 @@ export async function discoverBundles(
     if (!safePath(path) || content.includes('\0')) throw new Error('Invalid skill file')
     if (/(^|\/)SKILL\.md$/i.test(path) && !path.endsWith('SKILL.md'))
       throw new Error('Skill manifest must be named SKILL.md')
-    if (!allowHooks && automatic(path, content, files))
+    if (origin === 'registered' && !allowHooks && automatic(path, content, files))
       throw new Error('This source requires permission to run hooks')
   }
   // Each file belongs to its nearest manifest, even when the source itself is a skill.
@@ -104,6 +109,18 @@ export async function discoverBundles(
     const body = files[prefix + 'SKILL.md']
     const { name } = parseSkillFrontmatter(body, prefix.split('/').at(-2) ?? 'single')
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
+    const contents = Object.fromEntries(owned.get(prefix)!)
+    // Checkout procedures are independent. Never install a blocked copy, even with a saved override.
+    const blocked =
+      origin === 'checkout' &&
+      Object.entries(contents).some(([file, text]) => {
+        try {
+          return automatic(prefix + file, text, files)
+        } catch {
+          // Unreadable package or hook configuration cannot be assumed safe.
+          return true
+        }
+      })
     return {
       // A colon cannot occur in a validated path. Keep overlapping registrations distinct across re-pins.
       id: origin + ':' + source + (origin === 'registered' ? ':' : '/') + prefix,
@@ -112,7 +129,8 @@ export async function discoverBundles(
       source,
       commit,
       roles: [...SKILL_ROLES],
-      files: Object.fromEntries(owned.get(prefix)!),
+      ...(blocked ? { blocked: true } : {}),
+      files: blocked ? {} : contents,
     }
   })
 }
@@ -161,8 +179,8 @@ export async function checkoutBundles(
   ).flat()
 }
 
-/** Both the sandbox and the evaluation checkout use git ls-tree -rlz. */
-export async function readSkillTree(listing: string, readBlob: (id: string) => Promise<Buffer>) {
+/** Read the bounded tree returned by git ls-tree -rlz in the sandbox. */
+async function readSkillTree(listing: string, readBlob: (id: string) => Promise<Buffer>) {
   const files: Record<string, string> = {}
   let bytes = 0
   for (const line of listing.split('\0').filter(Boolean)) {

@@ -14,7 +14,7 @@ import { AGENT_CONFIGURATION, SKILL_FOLDERS } from './cases'
  */
 
 /** Bump it when the way a fingerprint is made changes: every older record then stops matching. */
-export const RECEIPT_VERSION = 1
+export const RECEIPT_VERSION = 2
 
 /** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
 export const CHECK_IMPLEMENTATION = [
@@ -61,27 +61,29 @@ function walk(root: string, folder: string): string[] {
 }
 
 /** The agent configuration files of the working tree, tests left out, sorted. */
-export function configurationFiles(root: string): string[] {
+export function configurationFiles(root: string, includeSkills = true): string[] {
   const all = [...AGENT_CONFIGURATION, ...walk(root, AGENTS_FOLDER)].filter((p) => !isTest(p))
-  const skills = SKILL_FOLDERS.flatMap((folder) => walk(root, folder))
+  const skills = includeSkills ? SKILL_FOLDERS.flatMap((folder) => walk(root, folder)) : []
   return [...new Set([...all, ...skills, ...CHECK_IMPLEMENTATION])].sort()
 }
 
 /** What a pass measured: file contents and paths, the baseline, the quick cases and the effective agent setup. */
 export type FingerprintInput = {
   root: string
+  skillDigest?: string
   setup: Record<string, string>
   baseline: string
   cases: string
 }
 
 export function fingerprint(input: FingerprintInput): string {
-  const files = configurationFiles(input.root).map((p) => `${p}=${digestOf(input.root, p)}`)
+  const files = configurationFiles(input.root, input.skillDigest === undefined).map((p) => `${p}=${digestOf(input.root, p)}`)
   const setup = Object.keys(input.setup)
     .sort()
     .map((k) => `${k}=${input.setup[k]}`)
   return sha(
     `v${RECEIPT_VERSION}`,
+    input.skillDigest ?? '',
     files.join('\n'),
     setup.join('\n'),
     sha(input.baseline),

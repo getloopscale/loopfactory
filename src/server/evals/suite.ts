@@ -1,8 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { createHash } from 'node:crypto'
+import { lstatSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import { SECURITY_EFFORT_CEILING } from '../../shared/panel'
-import { agentConfigurationChanged } from './cases'
+import type { Catalog } from '../factory/skill-catalog'
+import { CHECKOUT_ROOTS, checkoutBundles, registeredBundles, safePath, MAX_BYTES, MAX_FILES } from '../factory/skill-source'
+import { FACTORY_REPOSITORY, isFactoryRepository, agentConfigurationChanged } from './cases'
 import { completePass, RECEIPT_VERSION, type Pass } from './check-receipt'
 import {
   compareWithBaseline,
@@ -11,6 +14,60 @@ import {
   type Baseline,
   type CaseResult,
 } from './compare'
+
+/** Read the working copies of Git's tracked and new paths. Deleted paths have no candidate. */
+export function candidateFiles(root: string, paths: string[], registered: string[]) {
+  const files: Record<string, string> = {}
+  const limits = [CHECKOUT_ROOTS, ...registered.map((path) => [path])].map((roots) => ({
+    roots,
+    bytes: 0,
+    count: 0,
+  }))
+  for (const path of [...new Set(paths)].sort()) {
+    if (!safePath(path)) throw new Error('Invalid skill path')
+    const target = join(root, path)
+    let location = root
+    for (const part of path.split('/')) {
+      location = join(location, part)
+      const stat = lstatSync(location, { throwIfNoEntry: false })
+      if (!stat) break
+      if (stat.isSymbolicLink()) throw new Error('Invalid skill symlink')
+      if (location !== target) continue
+      if (!stat.isFile()) throw new Error('Invalid skill file')
+      for (const limit of limits) {
+        if (!limit.roots.some((folder) => !folder || path.startsWith(folder + '/'))) continue
+        limit.bytes += stat.size
+        limit.count++
+        if (limit.bytes > MAX_BYTES || limit.count > MAX_FILES)
+          throw new Error('Invalid or oversized skill source')
+      }
+      files[path] = readFileSync(location, 'utf8')
+    }
+  }
+  return files
+}
+
+/** Freeze one catalog and one set of candidate bytes for all cases, without changing saved pins. */
+export async function evaluationSkills(catalog: Catalog, files: Record<string, string>) {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([catalog, files]))
+    .digest('hex')
+  const factorySkills = await checkoutBundles(files, FACTORY_REPOSITORY, digest)
+  const sources = await Promise.all(
+    catalog.sources.map(async (source) => {
+      if (!isFactoryRepository(source.repository)) return source
+      const tree = Object.fromEntries(
+        Object.entries(files).filter(
+          ([path]) => !source.path || path.startsWith(source.path + '/'),
+        ),
+      )
+      return { ...source, commit: digest, bundles: await registeredBundles(source, digest, tree) }
+    }),
+  )
+  const configured =
+    sources.length > 0 || catalog.choices.length > 0 || Object.keys(files).length > 0
+  return { skills: { sources, choices: catalog.choices }, factorySkills, digest, configured }
+}
 
 /**
  * What a second of an E2B sandbox of the factory's size costs: 4 vCPUs at US$ 0.000014 and 8 GiB at
@@ -335,13 +392,14 @@ export type DeployCheck = {
 export async function checkBeforeDeploy(input: {
   baseline: Baseline
   changedPaths: string[]
+  skillRoots?: string[]
   setup: AgentSetup
   runQuick: () => Promise<CaseResult[] | { results: CaseResult[]; skipped: string[] }>
   /** The quick set's ids. Given, each must have passed in the baseline, and one that fails now fails the gate. */
   quickIds: string[]
 }): Promise<DeployCheck> {
   const changed = [
-    ...agentConfigurationChanged(input.changedPaths),
+    ...agentConfigurationChanged(input.changedPaths, input.skillRoots),
     ...setupChanges(input.baseline.setup, input.setup),
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
@@ -435,7 +493,7 @@ export async function checkWithRecord(
     quickCases: number
     judgeCases: number
     runJudge: () => Promise<string[]>
-    fingerprint: (setup: AgentSetup) => string
+    fingerprint: (setup: AgentSetup, refresh: boolean) => string | Promise<string>
     find: (fingerprint: string) => Pass | undefined
     record: (pass: Pass) => void
     commit: () => string
@@ -443,7 +501,7 @@ export async function checkWithRecord(
 ): Promise<RecordedCheck> {
   const now = input.now ?? Date.now
   const setup = await readSetupInTime(testStartedAt, input.readSetup, now)
-  const start = input.fingerprint(setup)
+  const start = await input.fingerprint(setup, false)
   const found = input.find(start)
   if (found)
     return { ran: false, ok: true, reasons: [], changed: [], costNotes: [], accepted: found.fingerprint }
@@ -475,7 +533,7 @@ export async function checkWithRecord(
     judgePassed: input.judgeCases,
   })
   if (!complete) return { ...checked, recorded: false, notRecorded: 'the check was not complete' }
-  if (input.fingerprint(setup) !== start)
+  if ((await input.fingerprint(setup, true)) !== start)
     return { ...checked, recorded: false, notRecorded: 'the inputs changed during the run' }
   try {
     input.record({

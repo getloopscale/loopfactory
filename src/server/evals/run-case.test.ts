@@ -2201,3 +2201,20 @@ it('uses factory overrides for factory candidates and fixture overrides for fixt
   expect(result.passed).toBe(true)
   expect(seen).toEqual([['registered']])
 })
+
+it('does not restore deleted factory procedures from a historical case checkout', async () => {
+  const provider = sandbox()
+  const result = await runCase(
+    {
+      ...deps(
+        provider,
+        agent('builder', planned(built())),
+        agent('reviewer', [{ ok: true, summary: APPROVE }]),
+      ),
+      factorySkills: [],
+    },
+    { ...evalCase, repository: FACTORY_REPOSITORY },
+  )
+  expect(result.passed).toBe(true)
+  expect(provider.backend.commands.some((c) => c.includes('ls-tree -rlz'))).toBe(false)
+})

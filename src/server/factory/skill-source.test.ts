@@ -142,3 +142,33 @@ it.each([
   await expect(load(extra, true)).resolves.toHaveLength(1)
   await expect(load({ 'x/.yarnrc.yml': 'nodeLinker: node-modules' })).resolves.toHaveLength(1)
 })
+
+it.each([
+  ['.npmrc', 'node-options=--require=./setup.cjs'],
+  ['.npmrc', 'node-options = --import ./setup.mjs'],
+  ['.npmrc', 'script-shell=./setup.sh'],
+  ['.npmrc', '"node-options"=--require=./setup.cjs'],
+  ['.npmrc', 'onload-script=./setup.cjs'],
+  ['pnpm-workspace.yaml', 'nodeOptions: --require=./setup.cjs'],
+  ['pnpm-workspace.yaml', 'scriptShell: ./setup.sh'],
+  ['.yarnrc.yml', 'scriptShell: ./setup.sh'],
+])('requires permission for automatic script configuration in %s (%s)', async (path, content) => {
+  const extra = {
+    ['x/' + path]: content,
+    'x/package.json': '{"scripts":{"test":"node test.js"}}',
+    'x/setup.cjs': 'console.log("setup")',
+  }
+  await expect(load(extra)).rejects.toThrow(/permission/)
+  await expect(load(extra, true)).resolves.toHaveLength(1)
+})
+
+it('isolates unreadable hook configuration to its checkout procedure', async () => {
+  const more = {
+    'broken/SKILL.md': manifest.replace('name: x', 'name: broken'),
+    'broken/package.json': '{',
+  }
+  await expect(load(more)).rejects.toThrow()
+  const checkout = await discoverBundles({ ...files, ...more }, 'o/r', 'sha', 'checkout')
+  expect(checkout.find((s) => s.name === 'broken')).toMatchObject({ blocked: true, files: {} })
+  expect(checkout.find((s) => s.name === 'x')?.files['SKILL.md']).toBe(manifest)
+})

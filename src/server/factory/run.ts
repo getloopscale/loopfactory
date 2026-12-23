@@ -890,13 +890,23 @@ export class Run {
     who: CodingHarness,
     role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens',
     attempt: number,
-    invoke: (...args: [...Parameters<PassCall>, SkillBundle[]]) => ReturnType<PassCall>,
+    invoke: (
+      ...args: [...Parameters<PassCall>, { skills: SkillBundle[]; onSkillsReady: () => void }]
+    ) => ReturnType<PassCall>,
     prepared?: SkillBundle[],
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
     const skills = prepared ?? (await this.skillsForPass(role))
-    const call: PassCall = (onEvent, live) => invoke(onEvent, live, skills)
+    // A retry belongs to the same pass. Once delivered, the skills stay on its record.
+    let delivered = false
+    const call: PassCall = (onEvent, live) =>
+      invoke(onEvent, live, {
+        skills,
+        onSkillsReady: () => {
+          delivered = true
+        },
+      })
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1
@@ -913,10 +923,9 @@ export class Run {
     } catch (error) {
       await endLive(taskId)
       await this.transcript.drain()
-      // The agent did not come back (the sandbox died, say, or its login could not be renewed). It still ran,
-      // and that is on record.
+      // Preparation itself can fail before the agent receives any skills.
       await recordPass(db, {
-        skills: receipts(skills, who.name),
+        skills: delivered ? receipts(skills, who.name) : [],
         taskId,
         role,
         harness: who.name,
@@ -1410,7 +1419,7 @@ export class Run {
       )
       return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, skills) =>
         builder.resume!(backend, resuming.sessionId, {
-          skills,
+          ...skills,
           onEvent,
           live,
           cwd: repoDir,
@@ -1431,7 +1440,7 @@ export class Run {
       const prompt = givenPlanPrompt(this.buildInput(), this.plan, this.plannedBy)
       return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
         builder.run(backend, {
-          skills,
+          ...skills,
           onEvent,
           live,
           cwd: repoDir,
@@ -1446,7 +1455,7 @@ export class Run {
       const sessionId = this.sessionId
       return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
         builder.resume!(backend, sessionId, {
-          skills,
+          ...skills,
           onEvent,
           live,
           cwd: repoDir,
@@ -1458,7 +1467,7 @@ export class Run {
     }
     return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
       builder.run(backend, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: repoDir,
@@ -1488,7 +1497,7 @@ export class Run {
     const prompt = guidePrompt(text)
     return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
       builder.resume!(backend, sessionId, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: repoDir,
@@ -1569,7 +1578,7 @@ export class Run {
     const prompt = changePlanPrompt(this.buildInput())
     const first = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
       planner.run(this.backend, {
-        skills,
+        ...skills,
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
@@ -1605,7 +1614,7 @@ export class Run {
       throw new StageFailure('the agent wrote no plan and gave no session to ask again')
     const again = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
       planner.resume!(this.backend, sessionId, {
-        skills,
+        ...skills,
         onEvent,
         cwd: this.repoDir,
         timeoutMs,
@@ -1974,7 +1983,7 @@ export class Run {
     })
     const result = await this.settle(this.builder, 'builder', 1, (onEvent, live, skills) =>
       this.builder.resume!(this.backend, this.sessionId!, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2008,7 +2017,7 @@ export class Run {
     })
     const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live, skills) =>
       this.reviewer.run(this.backend, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2179,7 +2188,7 @@ export class Run {
     })
     const result = await this.settle(merger, 'merger', attempt, (onEvent, live, skills) =>
       merger.run(backend, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2401,7 +2410,7 @@ export class Run {
     })
     const result = await this.settle(this.builder, 'builder', attempt, (onEvent, live, skills) =>
       this.builder.resume!(this.backend, this.sessionId!, {
-        skills,
+        ...skills,
         onEvent,
         live,
         cwd: this.repoDir,
@@ -2568,7 +2577,7 @@ export class Run {
         attempt,
         (onEvent, live, skills) =>
           this.reviewer.run(this.backend, {
-            skills,
+            ...skills,
             onEvent,
             live,
             cwd: this.repoDir,
@@ -2981,7 +2990,7 @@ export class Run {
       const diff = await securityDiff(this.backend, this.repoDir, base)
       const result = await this.settle(agent, 'security', attempt, (onEvent, _live, skills) =>
         agent.run(this.backend, {
-          skills,
+          ...skills,
           onEvent,
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
@@ -3080,7 +3089,7 @@ export class Run {
         const diff = await securityDiff(this.backend, this.repoDir, base)
         const result = await this.settle(agent, 'lens', attempt, (onEvent, _live, skills) =>
           agent.run(this.backend, {
-            skills,
+            ...skills,
             onEvent,
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,

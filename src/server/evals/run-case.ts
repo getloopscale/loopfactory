@@ -335,8 +335,10 @@ class CaseRun {
 
   async prepareSkills() {
     const candidate = this.deps.factorySkills ?? []
-    const checkout = await checkoutSkills(this.backend, this.repoDir, this.c.repository)
-    this.checkout = [...candidate, ...checkout.filter(s => !candidate.some(c => c.id === s.id))]
+    // A historical factory checkout may still contain a skill the candidate deleted.
+    this.checkout = this.deps.factorySkills && isFactoryRepository(this.c.repository)
+      ? candidate
+      : [...candidate, ...await checkoutSkills(this.backend, this.repoDir, this.c.repository)]
   }
 
   private skills(role: SkillRole) {

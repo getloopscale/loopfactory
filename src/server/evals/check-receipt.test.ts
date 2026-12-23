@@ -122,3 +122,13 @@ it('invalidates an evaluation receipt when checkout skills change', () => {
   writeFileSync(join(root, '.agents/skills/x/SKILL.md'), 'new procedure')
   expect(base(root)).not.toBe(before)
 })
+
+it('binds the receipt to the captured candidate even when the checkout changes again', () => {
+  const root = tree()
+  const print = (skillDigest: string) => base(root, { skillDigest })
+  const before = print('one')
+  mkdirSync(join(root, '.agents/skills/x'), { recursive: true })
+  writeFileSync(join(root, '.agents/skills/x/SKILL.md'), 'edited')
+  expect(print('one')).toBe(before)
+  expect(print('two')).not.toBe(before)
+})

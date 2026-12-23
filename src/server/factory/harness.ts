@@ -33,6 +33,8 @@ export type HarnessInput = {
   /** The role this pass plays: its persona's plugin is loaded when the agent supports one. */
   role?: SkillRole
   skills?: SkillBundle[]
+  /** Called after preparation, just before the CLI is started. */
+  onSkillsReady?: () => void
   /** A conversation turn that may only read: the agent runs in its CLI's read-only mode and the factory pushes nothing. */
   ask?: boolean
   /**

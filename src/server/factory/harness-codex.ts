@@ -162,18 +162,18 @@ export function codexHarness(
       input.role && input.skills
         ? await installSkills(backend, 'codex', input.role, input.skills, input.cwd)
         : ''
-    return backend.uploadFile(PROMPT_FILE, prompt).then(() =>
-      executeAgent(
-        backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort}${skillFlags} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
-        input,
-        seen
-          ? (line) => {
-              seen(line)
-              return codexEvents(line)
-            }
-          : codexEvents,
-      ),
+    await backend.uploadFile(PROMPT_FILE, prompt)
+    input.onSkillsReady?.()
+    return executeAgent(
+      backend,
+      `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort}${skillFlags} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
+      input,
+      seen
+        ? (line) => {
+            seen(line)
+            return codexEvents(line)
+          }
+        : codexEvents,
     )
   }
 
