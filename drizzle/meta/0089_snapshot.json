@@ -1,5 +1,5 @@
 {
-  "id": "32db32b6-7d16-4fa8-8a79-b6928f72fd3b",
+  "id": "e3e6a598-839c-4710-8abc-04bb567a1bb4",
   "prevId": "1d8cac2b-caf3-498d-aa58-b7c72bc7e5d3",
   "version": "7",
   "dialect": "postgresql",
@@ -318,13 +318,6 @@
           "type": "real",
           "primaryKey": false,
           "notNull": false
-        },
-        "cost_estimated": {
-          "name": "cost_estimated",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "duration_ms": {
           "name": "duration_ms",
@@ -4016,6 +4009,19 @@
           "primaryKey": false,
           "notNull": true
         },
+        "person_id": {
+          "name": "person_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "all_requests": {
+          "name": "all_requests",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "p256dh": {
           "name": "p256dh",
           "type": "text",
@@ -4046,19 +4052,6 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
-        },
-        "person_id": {
-          "name": "person_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "all_requests": {
-          "name": "all_requests",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         }
       },
       "indexes": {},
@@ -4184,6 +4177,12 @@
         "answered_by": {
           "name": "answered_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answer_replies": {
+          "name": "answer_replies",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

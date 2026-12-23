@@ -1,3 +1,4 @@
+import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
 import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
@@ -65,6 +66,27 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     },
     openIssue: async (repository, issue) =>
       issues.createIssue(repository, await token(repository), issue),
+    readIssue: async (repo, number) => fetchIssue(repo, number, await token(repo)),
+    updateIssue: async (repo, number, body) =>
+      issues.updateIssueBody(repo, await token(repo), number, body),
+    updateComment: async (repo, number, id, body) =>
+      issues.updateIssueComment(repo, await token(repo), number, id, body),
+    findComment: async (repository, number, marker, since) => {
+      const comments = await api.listIssueComments(
+        repository,
+        await token(repository),
+        number,
+        since,
+      )
+      const matches = comments.filter((c) => c.body.trimEnd().endsWith(marker))
+      if (!matches.length) return undefined
+      // Release check opened the issue itself. Only edit a comment by the same App.
+      const bot =
+        appBotUserId(env) ??
+        (await fetchIssue(repository, number, await token(repository))).authorId
+      if (bot === undefined) throw new Error('Cannot identify the release check comment author')
+      return matches.find((c) => byFactory(c.authorId, bot))
+    },
     comment: async (repository, number, body) => {
       await api.commentOnIssue(repository, await token(repository), number, body)
     },

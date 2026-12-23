@@ -182,3 +182,21 @@ describe('a write refused for the rate limit', () => {
     ).rejects.toBeInstanceOf(RateLimited)
   })
 })
+
+describe('editing a release check comment', () => {
+  it('patches only the existing comment and propagates a refusal', async () => {
+    const { api, calls } = serve(200)
+    await api.updateIssueComment('o/r', 'tok', 9, '123', 'Updated')
+    expect(calls).toEqual([
+      {
+        url: 'https://api.github.com/repos/o/r/issues/comments/123',
+        method: 'PATCH',
+        auth: 'Bearer tok',
+        body: { body: 'Updated' },
+      },
+    ])
+    await expect(
+      serve(403).api.updateIssueComment('o/r', 'tok', 9, '123', 'Updated'),
+    ).rejects.toThrow('403')
+  })
+})
