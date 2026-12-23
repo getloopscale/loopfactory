@@ -1452,6 +1452,28 @@ describe('lists read past their first page', () => {
     published_at: published,
   })
 
+  it('reads every page of tag commits and refuses malformed tag evidence', async () => {
+    const sha = 'd'.repeat(40)
+    const { fetch, seen } = pages(
+      Array.from({ length: 100 }, (_, i) => ({ name: 'v' + i, commit: { sha } })),
+      [{ name: 'last', commit: { sha } }],
+    )
+    const tags = await createGithubApi(fetch).tagCommits('o/r', 't')
+    expect(tags.size).toBe(101)
+    expect(tags.get('last')).toBe(sha)
+    expect(seen.map((url) => new URL(url).pathname)).toEqual(['/repos/o/r/tags', '/repos/o/r/tags'])
+    const bad = createGithubApi(async () => Response.json([{ name: 'last', commit: { sha: '' } }]))
+    await expect(bad.tagCommits('o/r', 't')).rejects.toThrow()
+  })
+
+  it('never treats a malformed tag page as an empty or complete listing', async () => {
+    const api = createGithubApi(async () => Response.json(''))
+    await expect(api.tagCommits('o/r', 't')).rejects.toThrow()
+    const tag = { name: 'v1', commit: { sha: 'd'.repeat(40) } }
+    const duplicate = createGithubApi(async () => Response.json([tag, tag]))
+    await expect(duplicate.tagCommits('o/r', 't')).rejects.toThrow(/pagination/)
+  })
+
   it('rejects a malformed publication before it can advance discovery', async () => {
     const api = createGithubApi(async () => Response.json([release('v1', 'not-a-date')]))
     await expect(api.releasePage('o/r', 't', 1)).rejects.toThrow()

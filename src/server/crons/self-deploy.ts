@@ -28,6 +28,7 @@ const decide = githubPass(
         releases: async (repository, page) =>
           api.releasePage(repository, await token(repository), page),
         tagSnapshot: () => remoteTags(process.env),
+        githubTags: async (repository) => api.tagCommits(repository, await token(repository)),
         commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
         contains: async (repository, descendant, ancestor) =>
           api.contains(repository, await token(repository), descendant, ancestor),

@@ -318,6 +318,8 @@ export type GithubApi = {
    * a repository that publishes with changesets that is a package's tag (`@getloopscale/ui@1.13.0`).
    */
   versionTags(repo: string, token: string): Promise<string[]>
+  /** Current tag names and peeled commits for a single deployment pass. */
+  tagCommits(repo: string, token: string): Promise<Map<string, string>>
   /**
    * The files `head` changes since its merge base with `base`, each with its status. A change too large for
    * GitHub to list whole is an error, never a partial list.
@@ -643,6 +645,7 @@ export function createGithubApi(
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
       const response = await ensure(await call(repo, token, paged(path, page)), what, [200])
       const got = (await response.json()) as T[]
+      if (!Array.isArray(got)) throw new Error(`${what}: expected an array from GitHub`)
       const fresh = key ? got.filter((item) => !seen.has(key(item))) : got
       for (const item of fresh) if (key) seen.add(key(item))
       items.push(...fresh)
@@ -786,6 +789,20 @@ export function createGithubApi(
         await ensure(response, `creating release ${release.tag} on ${repo}`, [201])
       ).json()) as { id: number; tag_name: string; html_url: string }
       return { id: made.id, tag: made.tag_name, url: made.html_url }
+    },
+
+    async tagCommits(repo, token) {
+      const tags = await listPages<unknown>(repo, token, '/tags', `listing the tags of ${repo}`)
+      const entry = z.object({
+        name: z.string().min(1),
+        commit: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }),
+      })
+      const commits = new Map<string, string>()
+      for (const { name, commit } of entry.array().parse(tags)) {
+        if (commits.has(name)) throw new Error('The tag listing changed during pagination')
+        commits.set(name, commit.sha)
+      }
+      return commits
     },
 
     async versionTags(repo, token) {

@@ -800,6 +800,17 @@ export class FakeGithub implements GithubApi {
     )
   }
 
+  async tagCommits(repo: string, token: string) {
+    return this.call({ method: 'tagCommits', repo, token, args: [], failed: false }, (r) => {
+      const tags = new Map<string, string>()
+      for (const tag of r.tags) {
+        const sha = r.releases.find((release) => release.tag === tag)?.sha || r.heads.get(tag)
+        if (sha) tags.set(tag, sha)
+      }
+      return tags
+    })
+  }
+
   async versionTags(repo: string, token: string) {
     return this.call({ method: 'versionTags', repo, token, args: [], failed: false }, (r) =>
       [...r.tags].filter((tag) => tag.startsWith('v')),

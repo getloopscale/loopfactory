@@ -696,6 +696,114 @@ describe('selfDeployPass (#1188)', () => {
       )
     },
   )
+  it.each(['unchanged', 'offline', 'unavailable ref'])(
+    'rechecks the newest passing release after an interrupted recheck (%s)',
+    async (kind) => {
+      await backlog(13, true)
+      published.pop()
+      const newest = published.at(-1)!
+      let recovered = false
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: async () => {
+          if (kind === 'offline') throw new Error('offline')
+          return new Map(published.map((r) => [r.tag, r.sha]))
+        },
+        commitOf: async (repo, tag) => {
+          if (!recovered && kind === 'unavailable ref' && tag === newest.tag)
+            throw new Error('offline')
+          return source.commitOf(repo, tag)
+        },
+        contains: async (_, sha) => {
+          if (sha === published[0].sha || (recovered && sha === newest.sha)) return true
+          throw new Error('comparison unavailable')
+        },
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      for (let i = 0; i < 3; i++) await run()
+      expect(d.launch).not.toHaveBeenCalled()
+      recovered = true
+      expect(await run()).toMatchObject({ action: 'deploy', tag: newest.tag, commit: newest.sha })
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag: newest.tag }))
+    },
+  )
+
+  it.each(['missing', 'served', 'no listing', 'unchanged listing', 'bulk recovery'])(
+    'rechecks a restored publication before gating a later tag (%s)',
+    async (kind) => {
+      await backlog(19, false)
+      const oldest = published[0]
+      let restored = false
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot:
+          kind === 'no listing'
+            ? undefined
+            : async () => {
+                if (kind === 'unchanged listing')
+                  return new Map(published.map((r) => [r.tag, r.sha]))
+                throw new Error('offline')
+              },
+        githubTags:
+          kind === 'bulk recovery'
+            ? async () => new Map(restored ? [[oldest.tag, oldest.sha]] : [])
+            : undefined,
+        commitOf: async (repo, tag) => {
+          if (!tag.startsWith('prior') || (restored && tag === oldest.tag))
+            return source.commitOf(repo, tag)
+          if (kind === 'served') return SERVED
+          throw new MissingCommit()
+        },
+        contains: async () => true,
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      await run()
+      await run()
+      expect(d.gate).not.toHaveBeenCalled()
+      restored = true
+      await run()
+      expect(d.gate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tag: oldest.tag, commit: oldest.sha }),
+        expect.any(Function),
+      )
+      expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag: oldest.tag }))
+    },
+  )
+
+  it('preserves gate order across a rate limit and a failed bulk tag read', async () => {
+    await backlog(19, false)
+    const oldest = published[0]
+    const limit = new RateLimited(403, 'core', NOW, 'limit')
+    let restored = false
+    const changed: DeploySource = {
+      ...source,
+      tagSnapshot: async () => {
+        throw new Error('offline')
+      },
+      githubTags: async () => {
+        if (!restored) throw limit
+        throw new Error('incomplete catalogue')
+      },
+      commitOf: async (repo, tag) => {
+        if (tag.startsWith('prior') && (!restored || tag !== oldest.tag)) throw new MissingCommit()
+        return source.commitOf(repo, tag)
+      },
+      contains: async () => true,
+    }
+    const d = deps()
+    const run = () =>
+      selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+    await run()
+    await expect(run()).rejects.toBe(limit)
+    expect(d.gate).not.toHaveBeenCalled()
+    restored = true
+    expect(await run()).toMatchObject({ action: 'deploy', tag: oldest.tag })
+  })
+
   it.each([true, false])(
     'reaches a recovered seventh deferred tag with snapshot available %s',
     async (available) => {
@@ -804,13 +912,18 @@ describe('selfDeployPass (#1188)', () => {
       if (tag.startsWith('prior')) throw new MissingCommit()
       return source.commitOf(repo, tag)
     })
+    // The deployment remote still advertises removed refs. GitHub's tag
+    // list and its individual commit endpoint both report them missing.
+    const githubTags = vi.fn(async () => new Map([['v0.31.0', TARGET]]))
     const changed = {
+      githubTags,
       ...source,
       commitOf: lookup,
       tagSnapshot: async () => new Map(published.map((r) => [r.tag, r.sha])),
     }
     for (let n = 0; n < 12 && !d.launch.mock.calls.length; n++) {
       lookup.mockClear()
+      githubTags.mockClear()
       await selfDeployPass(
         getDb(),
         changed,
@@ -819,8 +932,11 @@ describe('selfDeployPass (#1188)', () => {
         d,
       )
       expect(lookup.mock.calls.length).toBeLessThanOrEqual(17)
+      expect(lookup.mock.calls.length + githubTags.mock.calls.length).toBeLessThanOrEqual(17)
     }
+    expect(githubTags).toHaveBeenCalledOnce()
     expect(d.launch).toHaveBeenCalledOnce()
+    expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ commit: TARGET }))
   })
 
   it('does not authorize an older release or starve new gates when the tag listing fails', async () => {
@@ -939,11 +1055,21 @@ describe('selfDeployPass (#1188)', () => {
         }
         return passed ? sha === published[0].sha : sha === TARGET
       })
+      // Revalidate completed lookups in one current GitHub listing.
+      const githubTags = vi.fn(
+        async () =>
+          new Map(
+            published.flatMap(({ tag, sha }) => {
+              if (passed || !tag.startsWith('prior')) return [[tag, sha] as const]
+              return kind === 'served' ? [[tag, SERVED] as const] : []
+            }),
+          ),
+      )
       const d = deps()
       const run = () =>
         selfDeployPass(
           getDb(),
-          { ...source, commitOf: lookup, contains: compare },
+          { ...source, commitOf: lookup, contains: compare, githubTags },
           REPO,
           { mode: 'auto', served: SERVED, stateDir: STATE },
           d,
@@ -953,9 +1079,14 @@ describe('selfDeployPass (#1188)', () => {
       for (let i = 0; i < 12 && !d.launch.mock.calls.length; i++) {
         lookup.mockClear()
         compare.mockClear()
+        githubTags.mockClear()
         await run()
         expect(lookup.mock.calls.map(([, tag]) => tag)).not.toContain(completed)
         expect(lookup.mock.calls.length + compare.mock.calls.length).toBeLessThan(30)
+        expect(
+          lookup.mock.calls.length + compare.mock.calls.length + githubTags.mock.calls.length,
+        ).toBeLessThan(30)
+        if (!passed) expect(githubTags).toHaveBeenCalledOnce()
       }
       expect(d.launch).toHaveBeenCalledWith(
         expect.objectContaining({ tag: passed ? 'prior0' : 'v0.31.0' }),

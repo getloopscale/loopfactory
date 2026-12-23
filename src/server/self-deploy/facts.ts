@@ -12,6 +12,7 @@ export type DeploySource = {
     page: number,
   ): Promise<Publication[] | { releases: Publication[]; more: boolean }>
   tagSnapshot?(): Promise<ReadonlyMap<string, string>>
+  githubTags?(repository: string): Promise<ReadonlyMap<string, string>>
   commitOf(repository: string, tag: string): Promise<string>
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
@@ -73,10 +74,9 @@ export async function deployFacts(
   const diverged = new Set(resolution?.diverged)
   const deferred = new Set(resolution?.deferred)
   const skipped = new Set(resolution?.skipped)
-  // Remember negative rechecks only for the duration of this sweep. The
-  // winner always needs a fresh tag and ancestry read, even on resumption.
-  const rechecked = new Map(resolution?.rechecked)
-  const revalidated = new Map(resolution?.revalidated)
+  // Progress allocates work. Only a successful comparison of immutable
+  // commits can eliminate a live candidate across passes.
+  const compared = new Set(resolution?.compared)
   const budget = 6
   let listing: Promise<ReadonlyMap<string, string> | undefined> | undefined
   function snapshot() {
@@ -134,14 +134,14 @@ export async function deployFacts(
       const live = newer.length > budget ? await snapshot() : undefined
       let checks = budget
       let winner = found
+      const confirm: string[] = []
       for (const name of newer) {
         const gated = passed.get(name)!
-        if (diverged.has(gated)) continue
-        if (live && live.get(name) !== gated) {
-          rechecked.delete(name)
+        if (diverged.has(gated) || (live && live.get(name) !== gated)) continue
+        if (compared.has(name)) {
+          confirm.push(name)
           continue
         }
-        if (rechecked.has(name) && (!live || rechecked.get(name) === gated)) continue
         if (checks === 0) {
           exhausted = true
           facts.unresolved = { tag: name, newerCount: 0 }
@@ -153,7 +153,18 @@ export async function deployFacts(
           winner = recovered
           break
         }
-        rechecked.set(name, live?.get(name) ?? recovered?.commit ?? null)
+        compared.add(name)
+      }
+      // Before admitting any winner, retry every higher-priority lookup
+      // deferred from an earlier pass, even if the tag SHA hasn't changed.
+      if (!exhausted) {
+        for (const name of confirm) {
+          const recovered = await candidate(name, passed.get(name)!)
+          if (recovered?.holds) {
+            winner = recovered
+            break
+          }
+        }
       }
       if (!exhausted) releases.unshift(winner)
       break
@@ -161,7 +172,7 @@ export async function deployFacts(
     if (!complete || (env.mode === 'auto' && releases.some((r) => r.holds))) {
       if (!exhausted) {
         deferred.clear()
-        rechecked.clear()
+        compared.clear()
       }
       return facts
     }
@@ -169,20 +180,28 @@ export async function deployFacts(
     // gates from consuming the budget for new publications.
     // Resume only an interrupted scan. After reaching a gate or the end,
     // retry missing earlier tags before accepting any later publication.
-    const live = skipped.size && source.tagSnapshot ? await snapshot() : undefined
+    const live = skipped.size ? await snapshot() : undefined
+    // A missing or served ref may have changed since the last batch.
+    // When the remote cannot exclude it, check GitHub in bulk before
+    // falling back to individual lookups in publication order.
+    let github: ReadonlyMap<string, string> | undefined
+    if (
+      source.githubTags &&
+      [...skipped].some((tag) => !live || (live.has(tag) && live.get(tag) !== env.served))
+    ) {
+      try {
+        github = await source.githubTags(repository)
+      } catch (error) {
+        if (error instanceof RateLimited) throw error
+        // An incomplete catalogue is never evidence that a tag is missing.
+      }
+    }
     let pendingBudget = 8
-    let retryBudget = 8
     for (const { tag, publishedAt } of published.slice().reverse()) {
       if (passed.has(tag)) continue
       if (skipped.has(tag)) {
-        if (!source.tagSnapshot) continue
-        if (live && (!live.has(tag) || live.get(tag) === env.served)) {
-          revalidated.delete(tag)
-          continue
-        }
-        if (revalidated.has(tag) && (!live || revalidated.get(tag) === live.get(tag))) continue
-        if (retryBudget === 0) break
-        retryBudget--
+        const refs = github ?? live
+        if (refs && (!refs.has(tag) || refs.get(tag) === env.served)) continue
       } else {
         if (pendingBudget === 0) break
         pendingBudget--
@@ -191,12 +210,10 @@ export async function deployFacts(
       if (commit === null || commit === env.served) {
         if (commit && !baseline)
           facts.current = { tag, commit, publishedAt: earliest ?? publishedAt }
-        if (skipped.has(tag)) revalidated.set(tag, live?.get(tag) ?? null)
         skipped.add(tag)
         continue
       }
       skipped.clear()
-      revalidated.clear()
       if (env.served) facts.publicationBaseline = earliest
       if (!commit) facts.unresolved = { tag, newerCount: 0 }
       else releases.push({ tag, commit, checked: false, attempted: false, holds: null })
@@ -204,11 +221,10 @@ export async function deployFacts(
     }
     if (published.every((r) => passed.has(r.tag) || skipped.has(r.tag))) {
       skipped.clear()
-      revalidated.clear()
     }
     if (!exhausted) {
       deferred.clear()
-      rechecked.clear()
+      compared.clear()
     }
     return facts
   } finally {
@@ -216,8 +232,7 @@ export async function deployFacts(
       resolution.diverged = [...diverged]
       resolution.deferred = [...deferred]
       resolution.skipped = [...skipped]
-      resolution.rechecked = [...rechecked]
-      resolution.revalidated = [...revalidated]
+      resolution.compared = [...compared]
       await saveResolution()
     }
   }
