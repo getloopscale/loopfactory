@@ -19,6 +19,7 @@ import {
   actorOf,
   stepRequest,
   CLAIM_WAIT_MS,
+  recordedRequestIssues,
   refusedByGithub,
   requestDigest,
   taskFor,
@@ -96,11 +97,7 @@ async function findSubmission(
   const [found] = matches
   if (found)
     return { number: found.number, url: `https://github.com/${repo}/issues/${found.number}` }
-  const known = await deps.db
-    .select({ number: businessRequest.issueNumber })
-    .from(businessRequest)
-    .where(sql`lower(${businessRequest.repository})=lower(${repo})`)
-  const recorded = new Set(known.map((r) => r.number))
+  const recorded = await recordedRequestIssues(deps.db, repo)
   if (
     ours.some(
       (i) =>
@@ -130,16 +127,7 @@ async function confirm(
       ),
     )
   if (issue.number === original) throw uncertain()
-  const [conflict] = await db
-    .select({ id: businessRequest.id })
-    .from(businessRequest)
-    .where(
-      and(
-        sql`lower(${businessRequest.repository})=lower(${repo})`,
-        eq(businessRequest.issueNumber, issue.number),
-      ),
-    )
-  if (conflict) throw uncertain()
+  if ((await recordedRequestIssues(db, repo)).has(issue.number)) throw uncertain()
   const kind = (source?.kind ?? 'feature') as RequestKind
   const [request] = await db
     .insert(businessRequest)

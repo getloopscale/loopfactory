@@ -15,6 +15,7 @@ import {
   CLAIM_WAIT_MS,
   createRequest,
   personOf,
+  recordedRequestIssues,
   refusedByGithub,
   requestDigest,
   requestMarker,
@@ -125,17 +126,15 @@ async function reconcileFiling(
   const ours = issues.filter((i) => byFactory(i.authorId, board.botUserId))
   const matches = ours.filter((i) => i.body.trimEnd().endsWith(marker))
   if (matches.length > 1) throw uncertain()
-  if (matches.length === 1) return matches[0].number
+  const recorded = await recordedRequestIssues(db, repository)
+  if (matches.length === 1) {
+    if (recorded.has(matches[0].number)) throw uncertain()
+    return matches[0].number
+  }
 
   // Wait out any in-flight write before trusting an empty listing.
   if (readAt.getTime() - claimedAt.getTime() < CLAIM_WAIT_MS)
     throw new ActionRefused('The previous issue creation is still pending. Try again later.')
-  const known = await db
-    .select({ issue: businessRequest.issueNumber, step: planItem.issueNumber })
-    .from(businessRequest)
-    .leftJoin(planItem, eq(planItem.planId, businessRequest.planId))
-    .where(sql`lower(${businessRequest.repository}) = lower(${repository})`)
-  const recorded = new Set(known.flatMap((r) => [r.issue, r.step]))
   if (
     issues.some(
       (i) =>

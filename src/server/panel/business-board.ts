@@ -729,6 +729,30 @@ const createdOf = (r: RequestRow): Created => ({
   url: r.url ?? issueUrl(r.repository, r.issueNumber!),
 })
 
+// Reconciliation must account for all issues filed through Requests, regardless of who
+// can see them on the board. A planned request stores its issue numbers on its steps.
+export async function recordedRequestIssues(
+  db: Database,
+  repository: string,
+  exceptRequestId?: number,
+) {
+  const known = await db
+    .select({
+      id: businessRequest.id,
+      issue: businessRequest.issueNumber,
+      step: planItem.issueNumber,
+    })
+    .from(businessRequest)
+    .leftJoin(planItem, eq(planItem.planId, businessRequest.planId))
+    .where(sql`lower(${businessRequest.repository}) = lower(${repository})`)
+  const recorded = new Set<number>()
+  for (const row of known) {
+    if (row.issue !== null && row.id !== exceptRequestId) recorded.add(row.issue)
+    if (row.step !== null) recorded.add(row.step)
+  }
+  return recorded
+}
+
 /** What GitHub says of a claim whose answer was lost: its issue, none, or something the factory cannot tell apart. */
 type Reconciled = { found: Created } | { none: true } | { unsure: string }
 
@@ -750,7 +774,11 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
   const ours = (await deps.listIssuesSince(r.repository, from, token)).filter(
     (issue) => byFactory(issue.authorId, deps.botUserId) && issue.createdAt >= from,
   )
-  const marked = ours.find((issue) => issue.body.includes(requestMarker(r.submissionId)))
+  // A step may quote this submission's marker. Never claim another request's issue.
+  const known = await recordedRequestIssues(deps.db, r.repository, r.id)
+  const marked = ours.find(
+    (issue) => !known.has(issue.number) && issue.body.includes(requestMarker(r.submissionId)),
+  )
   if (marked) {
     const url = issueUrl(r.repository, marked.number)
     await deps.db
@@ -760,14 +788,6 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
     return { found: { repository: r.repository, number: marked.number, url } }
   }
   const until = r.claimedAt.getTime() + CLAIM_WAIT_MS + CLOCK_SKEW_MS
-  const known = new Set(
-    (
-      await deps.db
-        .select({ n: businessRequest.issueNumber })
-        .from(businessRequest)
-        .where(sql`lower(${businessRequest.repository}) = lower(${r.repository})`)
-    ).map((row) => row.n),
-  )
   // Its title and body may both have been edited since: any issue the App opened while the claim was out that no
   // request records may be this one.
   const maybe = ours.find((issue) => issue.createdAt.getTime() <= until && !known.has(issue.number))

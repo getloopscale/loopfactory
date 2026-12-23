@@ -2009,6 +2009,92 @@ describe('planned requests', () => {
     ).toBe(cost)
   })
 
+  it.each(['retry', 'settle'])(
+    'recognizes a planned step filed during an ordinary request claim (%s)',
+    async (action) => {
+      const { work, deps, world, items, id } = await draft(false)
+      const input = request()
+      const submit = () =>
+        submitRequest(
+          deps,
+          inTransactionForPlan,
+          async () => ({ response: '{"verdict":"ready","missing":"","question":""}', cost: 0 }),
+          BOB,
+          input,
+        )
+      world.create = 'drop'
+      await expect(submit()).rejects.toThrow('fetch failed')
+      world.create = 'ok'
+      await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [items[0]] })
+      later(world)
+      if (action === 'settle')
+        expect(await settleRequest(deps, BOB, input.submissionId)).toEqual({ released: true })
+      expect(await submit()).toMatchObject({ number: 101 })
+      expect(await submit()).toMatchObject({ number: 101 })
+      expect(world.issues.map((i) => i.title)).toEqual(['One', input.title])
+    },
+  )
+
+  it('recognizes a planned step filed during a follow-up claim', async () => {
+    const { work, deps, world, items, id } = await draft(false)
+    const original = await createRequest(deps, BOB, request())
+    const taskId = await aTask(original.number, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const changes = { kind: 'changes', note: 'Revise export' } as const
+    world.create = 'drop'
+    await expect(reviewLive(deps, BOB, taskId, changes)).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [items[0]] })
+    later(world)
+    expect(await reviewLive(deps, BOB, taskId, changes)).toMatchObject({ number: 102 })
+    expect(await reviewLive(deps, BOB, taskId, changes)).toMatchObject({
+      number: 102,
+      reused: true,
+    })
+    expect(world.issues).toHaveLength(3)
+  })
+
+  it('does not assign a filed step quoting an ordinary submission marker to that request', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const input = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, BOB, input)).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    items[0].body += '\n' + requestMarker(input.submissionId)
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [items[0]] })
+    later(world)
+    expect(await createRequest(deps, BOB, input)).toMatchObject({ number: 101 })
+  })
+
+  it('refuses a follow-up marker on an issue already assigned to a plan', async () => {
+    const { work, deps, world, items, id } = await draft()
+    const original = await createRequest(deps, BOB, request())
+    const taskId = await aTask(original.number, [{ stage: 'released', detail: { tag: 'v1' } }])
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [items[0]] })
+    const changes = { kind: 'changes', note: 'Revise export' } as const
+    world.create = 'drop'
+    await expect(reviewLive(deps, BOB, taskId, changes)).rejects.toThrow('fetch failed')
+    const [review] = await getDb().select().from(businessReview)
+    world.issues[1].body += '\n\n<!-- aifactory:live-review:' + review.submissionId + ' -->'
+    later(world)
+    await expect(reviewLive(deps, BOB, taskId, changes)).rejects.toThrow(/Cannot tell/)
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('refuses a filing marker on an issue already assigned to another request', async () => {
+    const { work, deps, world, items, id } = await draft()
+    await createRequest(deps, BOB, request())
+    const confirm = { kind: 'confirm' as const, items: [items[0]] }
+    world.create = 'drop'
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/remaining/)
+    const { rows } = await getPool().query('select filing_id from plan_item where id=$1', [
+      items[0].id,
+    ])
+    world.issues[0].body += '\n\n' + requestMarker(rows[0].filing_id)
+    later(world)
+    await expect(actOnPlan(work, deps, ALICE, id, confirm)).rejects.toThrow(/Could not confirm/)
+    expect((await getPlan(getDb(), id))?.items[0].issueNumber).toBeNull()
+  })
+
   it('keeps ordinary requests on the single issue path', async () => {
     const { deps, world } = github()
     await submitRequest(
