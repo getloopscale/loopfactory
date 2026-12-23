@@ -2127,11 +2127,12 @@ export const en = {
       findings: 'Seen once, a second agent repeats it',
       issues: 'An issue, or held for you in trial',
     } as Record<string, string>,
-    unrun: (reason: string) => `Ended before any agent ran: ${reason}`,
+    unrun: (reason: string) => `Round stopped: ${reason}`,
     skipped: (tags: string[]) =>
       `Also covers ${tags.slice(0, 3).join(', ')}${tags.length > 3 ? ` and ${tags.length - 3} more` : ''}, released while an earlier round ran.`,
     modes: { off: 'Off', trial: 'Trial', auto: 'Auto' } as Record<string, string>,
     roundStates: {
+      blocked: 'Blocked',
       running: 'Running',
       passed: 'Passed',
       found: 'Found problems',

@@ -7,16 +7,17 @@ import {
 
 import { parseExploration, parseJourney, parseReproduction, type SeenFinding } from './answer'
 import {
+  blockRound,
   endJourney,
-  endRoundUnrun,
   keepShots,
   recordReproduction,
   reportFinding,
   settleRound,
   startJourney,
-  type SettleDeps,
+  type BlockDeps,
   type Settled,
 } from './apply'
+import type { PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
@@ -32,16 +33,13 @@ import { JOURNEYS, type Journey } from './journeys'
 export type AgentRun =
   { ok: true; answer: string; shots?: Shot[] } | { ok: false; reason: string; shots?: Shot[] }
 
-export type RoundDeps = SettleDeps & {
+export type RoundDeps = BlockDeps & {
   staging: Staging
   /** One agent pass on staging in a sandbox of its own, with nothing kept from another pass. */
   agent: (prompt: string, label: string) => Promise<AgentRun>
   journeys?: readonly Journey[]
-  /**
-   * Moves staging to the round's release and checks that it serves the tag's commit, before any agent (#1143).
-   * Returns why it does not, or nothing when it does. A round with no staging check runs as it is.
-   */
-  preflight?: (round: { tag: string; sha: string }) => Promise<string | undefined>
+  /** Every delivery must verify the release and see staging take a canary before any agent runs. */
+  preflight: (round: { tag: string; sha: string }) => Promise<PreflightFailure | undefined>
 }
 
 /** The role exploration findings are filed under. */
@@ -94,17 +92,20 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     })
     return
   }
-  const seen =
-    !answer.passed && answer.findings.length === 0
-      ? [ofJourney(journey, answer.observed)]
-      : answer.findings
-  await report(deps, roundId, journey.key, by, seen, kept)
+  const missing = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  if (!missing && answer.passed !== undefined) {
+    const seen =
+      !answer.passed && answer.findings.length === 0
+        ? [ofJourney(journey, answer.observed)]
+        : answer.findings
+    await report(deps, roundId, journey.key, by, seen, kept)
+  }
   const named = [...answer.evidence, ...answer.findings.flatMap((finding) => finding.evidence)]
   await endJourney(deps.db, roundId, journey.key, {
-    passed: answer.passed,
-    observed: answer.observed,
+    passed: missing ? undefined : answer.passed,
+    observed: missing ? 'no such task to work on' : answer.observed,
     evidence: [
-      ...evidenceOf(by, 'step', answer.evidence, kept),
+      ...evidenceOf(by, 'step', missing ? named : answer.evidence, kept),
       ...unnamedShots(by, 'step', kept, named),
     ],
   })
@@ -153,11 +154,13 @@ export async function runRound(deps: RoundDeps, roundId: number): Promise<Settle
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
   // Every delivery checks again: a redelivered job may find staging moved since the first.
-  const unrun = deps.preflight && (await deps.preflight({ tag: round.tag, sha: round.sha }))
-  if (unrun) {
-    await endRoundUnrun(deps.db, roundId, unrun, deps.now?.())
-    return { state: 'incomplete', filed: 0, held: 0, duplicate: 0 }
+  let failure: PreflightFailure | undefined
+  try {
+    failure = await deps.preflight({ tag: round.tag, sha: round.sha })
+  } catch (error) {
+    failure = { step: 'preflight', reason: error instanceof Error ? error.message : String(error) }
   }
+  if (failure) return blockRound(deps, round, failure)
   const open = new Set(
     rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
   )
