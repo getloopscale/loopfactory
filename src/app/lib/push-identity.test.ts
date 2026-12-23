@@ -36,10 +36,10 @@ it('closes stale notifications on sign-in and all on sign-out without trusting c
     'fetch',
     vi.fn(async () => Response.json({ subscribed: true, id: 2, allRequests: false })),
   )
-  await refreshPushIdentity()
+  await refreshPushIdentity([{ id: 2, allRequests: false }])
   expect(other.close).toHaveBeenCalled()
   expect(pm.close).toHaveBeenCalled()
-  expect(current.close).toHaveBeenCalledTimes(1)
+  expect(current.close).not.toHaveBeenCalled()
   await refreshPushIdentity()
   expect(current.close).toHaveBeenCalled()
   expect(postMessage).toHaveBeenCalledTimes(2)
@@ -107,6 +107,32 @@ it('continues closing old notifications if the browser fails to close one', asyn
     throw new Error('already gone')
   })
   await refreshPushIdentity()
+  expect(other.close).toHaveBeenCalled()
+  expect(pm.close).toHaveBeenCalled()
+})
+
+it('keeps unread owner messages when another window loads the same account', async () => {
+  const { current, other } = browser()
+  const bindings = [{ id: 2, allRequests: false }]
+  await refreshPushIdentity(bindings)
+  await refreshPushIdentity(bindings)
+  expect(current.close).not.toHaveBeenCalled()
+  expect(other.close).toHaveBeenCalled()
+})
+
+it('keeps PM notifications only while this binding has all-request access', async () => {
+  const { current, pm } = browser()
+  await refreshPushIdentity([{ id: 2, allRequests: true }])
+  expect(pm.close).not.toHaveBeenCalled()
+  await refreshPushIdentity([{ id: 2, allRequests: false }])
+  expect(pm.close).toHaveBeenCalled()
+  expect(current.close).not.toHaveBeenCalled()
+})
+
+it('treats malformed session bindings as unverified during cleanup', async () => {
+  const { current, other, pm } = browser()
+  await refreshPushIdentity([null, { id: 2, allRequests: 'false' }] as never)
+  expect(current.close).toHaveBeenCalled()
   expect(other.close).toHaveBeenCalled()
   expect(pm.close).toHaveBeenCalled()
 })

@@ -1,4 +1,4 @@
-import type { PushStatus } from '../../shared/push'
+import type { PushBinding, PushStatus } from '../../shared/push'
 import { post } from './api'
 
 /** Only a successful response can establish a binding. A failed check never revokes a device. */
@@ -33,18 +33,26 @@ export async function pushStatus(manager: PushManager): Promise<PushStatus> {
 }
 
 /** No cached identity can grant permission. Invalidate in-flight checks and close old notifications. */
-export async function refreshPushIdentity() {
+export async function refreshPushIdentity(bindings: PushBinding[] = []) {
   if (!('serviceWorker' in navigator)) return
+  const allowed = Array.isArray(bindings)
+    ? bindings.filter(
+        (b) => Number.isSafeInteger(b?.id) && b.id > 0 && typeof b.allRequests === 'boolean',
+      )
+    : []
   try {
     const registration = await navigator.serviceWorker.ready
     try {
-      registration.active?.postMessage({ type: 'push-session-changed' })
+      registration.active?.postMessage({ type: 'push-session-changed', bindings: allowed })
     } catch {
       // An outgoing worker may already be redundant. Still close its notifications.
     }
-    // No existing notification is verified for the new session. Never wait for a network
-    // or subscription lookup before hiding what the previous session displayed.
+    // Session and subscribe responses already identify the allowed bindings. Do not wait
+    // for a second status request before closing another account's notifications.
     for (const notification of await registration.getNotifications()) {
+      const data = notification.data
+      if (allowed.some((b) => b.id === data?.binding && (!data.requiresPm || b.allRequests)))
+        continue
       try {
         notification.close()
       } catch {

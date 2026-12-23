@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 
-import type { PushDevice, PushStatus, PushSubscribeBody } from '../../shared/push'
+import type { PushBinding, PushDevice, PushStatus, PushSubscribeBody } from '../../shared/push'
 import type { Database } from '../db'
 import { panelPerson, pushSent, pushSubscription } from '../db/schema'
 
@@ -77,6 +77,19 @@ export async function saveSubscription(
     await baseline?.(tx, row)
     return row
   })
+}
+
+// Session cleanup needs only the ids and scope, never another browser's address or keys.
+export async function sessionBindings(
+  db: Database,
+  personId: number | null,
+  pm: boolean,
+): Promise<PushBinding[]> {
+  const rows = await db
+    .select({ id: pushSubscription.id, allRequests: pushSubscription.allRequests })
+    .from(pushSubscription)
+    .where(ownedBy(personId))
+  return rows.map(({ id, allRequests }) => ({ id, allRequests: pm && allRequests }))
 }
 
 export async function subscriptionStatus(

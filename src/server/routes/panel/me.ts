@@ -3,6 +3,8 @@ import { route, type RouteSubject } from 'loopzero/server/define'
 import { getDb } from '../../db'
 import { githubAppFromEnv } from '../../factory/deps'
 import { readLanguage } from '../../panel/language'
+import { personOf } from '../../panel/business-board'
+import { sessionBindings } from '../../push/store'
 import { roleOf } from '../../panel/policy'
 
 let cached: { name: string | undefined; at: number } | undefined
@@ -29,17 +31,38 @@ async function savedLanguage() {
   }
 }
 
+// Include the current account's notification bindings in the authenticated session read.
+// A failed lookup must neither authorize old notifications nor prevent sign-in.
+async function pushBindings(subject: RouteSubject | undefined) {
+  const role = roleOf(subject)
+  if (role !== 'owner' && role !== 'pm' && role !== 'requester') return []
+  try {
+    return await sessionBindings(getDb(), personOf(subject), role === 'pm')
+  } catch {
+    console.warn('panel: could not verify notification bindings')
+    return []
+  }
+}
+
 /**
  * Whether this browser is signed in, so the interface knows whether to show the login, and who the owner is. A
- * person on the owner's list (#1192) is signed in but not the owner: the answer names only their role, so the
+ * person on the owner's list (#1192) is signed in but not the owner: the answer names their role, so the
  * interface shows them a page of their own and asks nothing the owner's pages need.
  */
 export const GET = route()
   .policy('public')
   .handler(async ({ ctx }) => {
-    const role = roleOf((ctx as { subject?: RouteSubject }).subject)
+    const subject = (ctx as { subject?: RouteSubject }).subject
+    const role = roleOf(subject)
     if (role === 'owner')
-      return { owner: true, name: await ownerName(), language: await savedLanguage() }
-    return role ? { owner: false, role } : { owner: false }
+      return {
+        owner: true,
+        name: await ownerName(),
+        language: await savedLanguage(),
+        pushBindings: await pushBindings(subject),
+      }
+    return role
+      ? { owner: false, role, pushBindings: await pushBindings(subject) }
+      : { owner: false }
   })
   .build()

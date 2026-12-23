@@ -788,3 +788,24 @@ describe('installing the panel', () => {
     Reflect.deleteProperty(navigator, 'serviceWorker')
   })
 })
+
+it('opening one task in a new owner window leaves the other unread owner notifications visible', async () => {
+  const owner = { data: { binding: 7 }, close: vi.fn() }
+  const previous = { data: { binding: 6 }, close: vi.fn() }
+  const registration = { getNotifications: async () => [owner, previous] }
+  Object.defineProperty(navigator, 'serviceWorker', {
+    value: { ready: Promise.resolve(registration), register: vi.fn(async () => registration) },
+    configurable: true,
+  })
+  try {
+    serve({
+      ...signedIn,
+      'GET /api/panel/me': { owner: true, pushBindings: [{ id: 7, allRequests: false }] },
+    })
+    renderAt('/tasks/4')
+    await waitFor(() => expect(previous.close).toHaveBeenCalled())
+    expect(owner.close).not.toHaveBeenCalled()
+  } finally {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
+})

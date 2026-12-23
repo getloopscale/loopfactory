@@ -27,5 +27,5 @@ export type PushPayload = {
 }
 
 /** A binding changes when the device changes hands or notification scope. */
-export type PushStatus =
-  { subscribed: false } | { subscribed: true; id: number; allRequests: boolean }
+export type PushBinding = { id: number; allRequests: boolean }
+export type PushStatus = { subscribed: false } | ({ subscribed: true } & PushBinding)

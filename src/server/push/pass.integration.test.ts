@@ -14,6 +14,7 @@ import {
   stageEvent,
   task,
 } from '../db/schema'
+import { GET as me } from '../routes/panel/me'
 import { POST as ownerSubscribe } from '../routes/panel/push/subscribe'
 import { POST as boardSubscribe } from '../routes/requests/push/subscribe'
 import { POST as boardStatus } from '../routes/requests/push/status'
@@ -502,4 +503,36 @@ it('a delayed disable can remove only the binding shown by status', async () => 
   expect(await disable(first.id)).toEqual({ ok: false })
   expect(await subscriptionStatus(db, browser(1), b.id)).toMatchObject({ id: next.id })
   expect(await disable(next.id)).toEqual({ ok: true })
+})
+
+it('returns only the signed-in account’s permitted push bindings with the session', async () => {
+  const db = getDb()
+  const [a, b, pm] = await people()
+  const owner = await subscribe(1)
+  const device = await saveSubscription(db, browser(2), undefined, a.id)
+  const manager = await saveSubscription(db, browser(3), undefined, pm.id, true)
+  const read = (subject: unknown) =>
+    (me.handler as unknown as (input: unknown) => Promise<{ pushBindings?: unknown }>)({
+      ctx: { subject },
+    })
+  vi.stubEnv('GITHUB_APP_ID', '')
+  try {
+    expect((await read({ id: 'owner' })).pushBindings).toEqual([
+      { id: owner.id, allRequests: false },
+    ])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  expect((await read({ id: 'person:' + a.id, role: 'requester' })).pushBindings).toEqual([
+    { id: device.id, allRequests: false },
+  ])
+  expect((await read({ id: 'person:' + b.id, role: 'requester' })).pushBindings).toEqual([])
+  expect((await read({ id: 'person:' + pm.id, role: 'pm' })).pushBindings).toEqual([
+    { id: manager.id, allRequests: true },
+  ])
+  expect((await read({ id: 'person:' + pm.id, role: 'requester' })).pushBindings).toEqual([
+    { id: manager.id, allRequests: false },
+  ])
+  expect((await read({ id: 'person:' + pm.id, role: 'viewer' })).pushBindings ?? []).toEqual([])
+  expect((await read(null)).pushBindings ?? []).toEqual([])
 })

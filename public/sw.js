@@ -8,12 +8,36 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim())
 })
 
-// Invalidate a pending check even when two people sign in with the same role.
-// Never trust a cached account, including one left behind by a failed cache write or deletion.
-let session = 0
+// Session updates can only revoke pending work. A matching page load leaves it alone.
+// Every push and click still needs a fresh status check, even after a worker restart.
+const pending = new Set()
 self.addEventListener('message', (event) => {
-  if (event.data?.type === 'push-session-changed') session++
+  if (event.data?.type !== 'push-session-changed') return
+  const bindings = Array.isArray(event.data.bindings) ? event.data.bindings : []
+  for (const check of pending) {
+    if (
+      !bindings.some(
+        (b) =>
+          b?.id === check.data?.binding &&
+          Number.isSafeInteger(b?.id) &&
+          b.id > 0 &&
+          typeof b.allRequests === 'boolean' &&
+          (!check.data.requiresPm || b.allRequests),
+      )
+    )
+      check.revoked = true
+  }
 })
+
+async function withSession(data, work) {
+  const check = { data, revoked: false }
+  pending.add(check)
+  try {
+    return await work(data, check)
+  } finally {
+    pending.delete(check)
+  }
+}
 
 async function authorized(data) {
   // Also bound a stalled browser lookup, including in workers without AbortSignal.timeout.
@@ -56,18 +80,17 @@ async function verify(data) {
   }
 }
 
-async function show(data) {
-  const before = session
+async function show(data, check) {
   const verified = await authorized(data)
   // Web Push requires a visible notification. Never use even a protected tag or link on failure.
-  const safe = verified && before === session ? data : {}
+  const safe = verified && !check.revoked ? data : {}
   await self.registration.showNotification(safe.title || 'LoopFactory', {
     body: safe.body || '',
     tag: safe.tag || 'aifactory',
     icon: '/icon-192.png',
     data: { url: safe.url || '/', binding: safe.binding, requiresPm: safe.requiresPm },
   })
-  if (verified && before !== session) {
+  if (verified && check.revoked) {
     for (const notification of await self.registration.getNotifications({ tag: data.tag })) {
       if (notification.data?.binding !== data.binding) continue
       try {
@@ -86,14 +109,13 @@ self.addEventListener('push', (event) => {
   } catch {
     data = {}
   }
-  event.waitUntil(show(data))
+  event.waitUntil(withSession(data, show))
 })
 
 // Focus a window already on the link, or open one. Never navigate a window holding a draft.
-async function openNotification(data) {
-  const before = session
+async function openNotification(data, check) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-  const url = (await authorized(data)) && before === session ? data.url : '/'
+  const url = (await authorized(data)) && !check.revoked ? data.url : '/'
   const target = new URL(url, self.location.origin).href
   for (const w of windows) {
     if (w.url === target && 'focus' in w) return w.focus()
@@ -103,5 +125,5 @@ async function openNotification(data) {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  event.waitUntil(openNotification(event.notification.data))
+  event.waitUntil(withSession(event.notification.data, openNotification))
 })

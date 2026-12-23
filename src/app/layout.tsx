@@ -18,6 +18,7 @@ import type {
   SetupReport,
 } from '../shared/panel'
 
+import type { PushBinding } from '../shared/push'
 import { GuidePanel } from './components/guide/GuidePanel'
 import { Rail } from './components/shell/Rail'
 import { setupAttention } from './components/shell/SetupCount'
@@ -273,6 +274,7 @@ function Shell() {
   const me = useResource<{
     owner: boolean
     role?: PersonRole
+    pushBindings?: PushBinding[]
     name?: string
     language?: string
   }>('/api/panel/me', {
@@ -282,10 +284,9 @@ function Shell() {
   const signedIn = me.data?.owner === true
   // A person on the owner's list (#1192): signed in, but none of the owner's pages or reads are theirs.
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
-  const sessionLoaded = !!me.data
   useEffect(() => {
-    if (sessionLoaded) void refreshPushIdentity()
-  }, [sessionLoaded, signedIn, person])
+    if (me.data) void refreshPushIdentity(me.data.pushBindings)
+  }, [me.data])
   useEffect(() => setOwner(signedIn), [signedIn])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
     '/api/panel/inbox',

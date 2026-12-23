@@ -110,6 +110,92 @@ describe('PushNotifications in a browser that receives them', () => {
     expect(posted).toEqual([{ path: '/api/panel/push/subscribe', body: subscription.toJSON() }])
   })
 
+  it.each(['owner', 'pm'] as const)(
+    'keeps notifications for the binding returned by %s opt-in',
+    async (account) => {
+      browser('granted')
+      const registration = await navigator.serviceWorker.ready
+      const currentMessage = { data: { binding: 7 }, close: vi.fn() }
+      const previous = { data: { binding: 5 }, close: vi.fn() }
+      Object.assign(registration, { getNotifications: async () => [currentMessage, previous] })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/subscribe')) return answer({ configured: true, id: 7 })
+          if (path.endsWith('/status'))
+            return answer({ subscribed: true, id: 7, allRequests: false })
+          return answer({ configured: true, publicKey: 'AQID', devices: [] })
+        }),
+      )
+      render(<PushNotifications role={account === 'owner' ? undefined : 'pm'} />)
+      fireEvent.click(await screen.findByText(en.setup.push.turnOn))
+      await waitFor(() => expect(previous.close).toHaveBeenCalled())
+      expect(currentMessage.close).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps a new PM notification when changing the scope', async () => {
+    browser('granted')
+    current = subscription
+    const registration = await navigator.serviceWorker.ready
+    const currentMessage = { data: { binding: 8, requiresPm: true }, close: vi.fn() }
+    const previous = { data: { binding: 7 }, close: vi.fn() }
+    Object.assign(registration, { getNotifications: async () => [currentMessage, previous] })
+    let id = 7
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path.endsWith('/subscribe')) {
+          id = 8
+          return answer({ configured: true, id })
+        }
+        if (path.endsWith('/status')) return answer({ subscribed: true, id, allRequests: id === 8 })
+        return answer({ configured: true, publicKey: 'AQID' })
+      }),
+    )
+    render(<PushNotifications role="pm" />)
+    await screen.findByText(en.setup.push.turnOff)
+    fireEvent.click(screen.getByLabelText(en.setup.push.allRequests))
+    await waitFor(() => expect(previous.close).toHaveBeenCalled())
+    expect(currentMessage.close).not.toHaveBeenCalled()
+  })
+
+  it.each(['owner', 'pm'] as const)(
+    'a late %s subscription response cannot dismiss a newer account’s notification',
+    async (account) => {
+      browser('granted')
+      current = account === 'pm' ? subscription : null
+      const registration = await navigator.serviceWorker.ready
+      const newer = { data: { binding: 9 }, close: vi.fn() }
+      Object.assign(registration, { getNotifications: async () => [newer] })
+      let id = 7
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/subscribe')) {
+            id = 9
+            return answer({ configured: true, id: 8 })
+          }
+          if (path.endsWith('/status')) return answer({ subscribed: true, id, allRequests: false })
+          return answer({ configured: true, publicKey: 'AQID', devices: [] })
+        }),
+      )
+      render(<PushNotifications role={account === 'owner' ? undefined : account} />)
+      fireEvent.click(
+        account === 'owner'
+          ? await screen.findByText(en.setup.push.turnOn)
+          : await screen.findByLabelText(en.setup.push.allRequests),
+      )
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: en.setup.push.turnOff }).hasAttribute('disabled'),
+        ).toBe(false),
+      )
+      expect(id).toBe(9)
+      expect(newer.close).not.toHaveBeenCalled()
+    },
+  )
+
   it('subscribes nothing when the owner refuses the permission', async () => {
     browser('default', 'denied')
     render(<PushNotifications />)
@@ -170,9 +256,10 @@ describe('PushNotifications in a browser that receives them', () => {
     },
   )
 
-  it.each([undefined, 'requester'] as const)(
-    'turns off the server binding for %s',
-    async (role) => {
+  it.each(['owner', 'requester'] as const)(
+    'turns off the %s device on the server and leaves the browser subscription available for reuse',
+    async (account) => {
+      const role = account === 'owner' ? undefined : account
       browser('granted')
       current = subscription
       let active = true

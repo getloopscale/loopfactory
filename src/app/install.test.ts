@@ -133,7 +133,8 @@ function worker(visible: { data: { binding: number }; close: () => void }[] = []
     push,
     unsubscribe,
     showNotification,
-    change: () => listeners.get('message')!({ data: { type: 'push-session-changed' } }),
+    change: (bindings: { id: number; allRequests: boolean }[] = []) =>
+      listeners.get('message')!({ data: { type: 'push-session-changed', bindings } }),
   }
 }
 
@@ -209,4 +210,33 @@ it('closes late worker notifications independently if the session changed during
   })
   await push()
   expect(close).toHaveBeenCalled()
+})
+
+it('keeps an owner push being verified while another owner window opens', async () => {
+  const { fetch, push, change } = worker()
+  fetch.mockImplementation(async () => {
+    change([{ id: 4, allRequests: false }])
+    return Response.json({ subscribed: true, id: 4, allRequests: false })
+  })
+  expect((await push())?.[0]).toBe('Private')
+})
+it('keeps an owner notification being displayed during an ordinary load', async () => {
+  const close = vi.fn()
+  const { fetch, push, change, showNotification } = worker([{ data: { binding: 4 }, close }])
+  fetch.mockResolvedValueOnce(Response.json({ subscribed: true, id: 4, allRequests: false }))
+  showNotification.mockImplementationOnce(async () => {
+    change([{ id: 4, allRequests: false }])
+    return undefined
+  })
+  await push()
+  expect(close).not.toHaveBeenCalled()
+})
+
+it('does not allow a malformed scope to preserve an in-flight PM notification', async () => {
+  const { fetch, push, change } = worker()
+  fetch.mockImplementation(async () => {
+    change([{ id: 4, allRequests: 'false' }] as never)
+    return Response.json({ subscribed: true, id: 4, allRequests: true })
+  })
+  expect((await push(true))?.[0]).toBe('LoopFactory')
 })
