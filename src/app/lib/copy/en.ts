@@ -2715,7 +2715,7 @@ export const en = {
     },
     back: '← Plans',
     loading: 'Loading…',
-    reading: 'An agent is reading the repository',
+    reading: 'An agent is drafting the steps',
     readingText: 'This takes a minute or two. The page updates on its own.',
     failedTitle: 'The plan did not come out',
     noReason: 'No reason was recorded.',

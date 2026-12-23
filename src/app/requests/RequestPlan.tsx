@@ -58,7 +58,8 @@ export function RequestPlan({
         {plan.error && <p>{plan.error}</p>}
       </>
     )
-  const reviewing = editable && (plan.status === 'ready' || pending.length > 0)
+  const reviewing =
+    editable && plan.canConfirm !== false && (plan.status === 'ready' || pending.length > 0)
   const partiallyFiled =
     plan.steps.some((s) => s.issueNumber !== null && s.selected) && pending.some((s) => s.selected)
   const finishing = plan.status === 'ready' && allSelectedFiled(plan.steps)

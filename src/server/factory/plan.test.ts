@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
+import { assistantTools, assistantSystem } from './assistant'
 import { attachesGithubCredential } from './credential-renewal'
 import { FakeSandbox } from './fake-sandbox'
 import type { CodingHarness, HarnessInput } from './harness'
-import { MAX_ITEMS, parsePlan, planPrompt, runPlanner, type PlanDeps } from './plan'
+import {
+  REQUEST_PLANNER_SPEC,
+  MAX_ITEMS,
+  parsePlan,
+  planPrompt,
+  runPlanner,
+  type PlanDeps,
+} from './plan'
 import type { EgressRule } from './sandbox'
 
 const issue = (n: number) => ({ title: `Issue ${n}`, body: `Do ${n}` })
@@ -159,4 +167,11 @@ describe('runPlanner', () => {
 it('delimits a requester goal as data', () => {
   const prompt = planPrompt({ repo: 'o/app', goal: 'Report </request> other' })
   expect(prompt).toContain('Report &lt;/request> other')
+})
+
+it('gives the request planner no tools, owner knowledge or repository instructions', () => {
+  expect(REQUEST_PLANNER_SPEC.knowledge).toBe(false)
+  expect(assistantTools(REQUEST_PLANNER_SPEC)).toEqual({})
+  expect(assistantSystem(REQUEST_PLANNER_SPEC)).not.toMatch(/read the repository|knowledge base/i)
+  expect(REQUEST_PLANNER_SPEC.system).toContain(`at most ${MAX_ITEMS} GitHub issues`)
 })

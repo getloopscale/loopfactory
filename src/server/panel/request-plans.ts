@@ -171,6 +171,8 @@ export async function actOnPlan(
       await startPlanItem(deps, id, action.itemId)
       return { ok: true }
     }
+    if (request.personId === null && role !== 'owner')
+      throw new ActionRefused('Only the owner can confirm this plan')
     const current = await getPlan(deps.db, id)
     if (current?.status !== 'ready' && current?.status !== 'created')
       throw new ActionRefused('The proposal is not ready')

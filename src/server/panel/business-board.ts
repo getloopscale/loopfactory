@@ -464,6 +464,8 @@ export async function businessBoard(
   }
   for (const p of plans) {
     const r = parents.get(p.id)!
+    // Only the owner can read drafts produced with private repository and knowledge access.
+    const privateDraft = r.personId === null && role !== 'owner'
     const steps: RequestPlan['steps'] = (byPlan.get(p.id) ?? []).map((item) => ({
       id: item.id,
       title: item.title,
@@ -517,11 +519,12 @@ export async function businessBoard(
       releaseCheck: null,
       plan: {
         id: p.id,
-        goal: p.goal,
+        goal: privateDraft ? r.title : p.goal,
         status: p.status,
-        summary: p.summary,
+        summary: privateDraft ? '' : p.summary,
+        ...(privateDraft ? { canConfirm: false } : {}),
         ...(p.error ? { error: p.error } : {}),
-        steps,
+        steps: privateDraft ? issued.map((step) => ({ ...step, body: '' })) : steps,
         live: live.length,
       },
       review:

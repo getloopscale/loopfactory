@@ -687,9 +687,10 @@ describe('reviewing plans on Requests', () => {
       </MemoryRouter>,
     )
   }
-  it('says an agent is reading the repository while it plans, with no buttons yet', async () => {
+  it('shows that steps are being drafted without promising repository access or offering confirmation', async () => {
     open({ status: 'planning', steps: [] })
     expect(await screen.findByText(en.plans.reading)).toBeDefined()
+    expect(en.plans.reading).not.toMatch(/repository/i)
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
   it('shows the requester a failed plan with no editing controls', async () => {
@@ -702,6 +703,11 @@ describe('reviewing plans on Requests', () => {
     expect((await screen.findByText('Reporting')).getAttribute('href')).toBe('/requests?plan=3')
     expect(screen.getByText('← Requests').getAttribute('href')).toBe('/requests')
     expect(calls.map((c) => c.url)).toEqual(['/api/requests?older=1'])
+  })
+  it('does not offer a PM confirmation of a private owner draft', async () => {
+    open({ canConfirm: false, steps: [], summary: '' }, 'pm')
+    expect(await screen.findByText('Reporting')).toBeDefined()
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
   it('shows the proposed steps read-only to a viewer', async () => {
     open({}, 'viewer')

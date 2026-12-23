@@ -304,6 +304,8 @@ export type BusinessRoundView = {
 }
 
 export type RequestPlan = {
+  /** False when only the owner may see and confirm the draft. */
+  canConfirm?: boolean
   /** Planner diagnostics are only supplied to the owner. */
   error?: string
   id: number

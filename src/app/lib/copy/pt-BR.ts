@@ -3034,7 +3034,7 @@ export const ptBR: Copy = {
     },
     back: '← Planos',
     loading: 'Carregando…',
-    reading: 'Um agente está lendo o repositório',
+    reading: 'Um agente está preparando as etapas',
     readingText: 'Isso leva um ou dois minutos. A página se atualiza sozinha.',
     failedTitle: 'O plano não saiu',
     noReason: 'Nenhum motivo foi registrado.',
