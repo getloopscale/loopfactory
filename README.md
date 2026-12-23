@@ -112,9 +112,9 @@ separate workers, so installing it alone can leave requests in intake.
 
 1. Set `@ROOT@` to the absolute staging checkout and `@NODE_BIN@` to the directory containing Node and pnpm.
    Install the resulting file as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
-2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. Set `PORT` if the staging proxy
-   uses a port other than 3100. The file overrides the unit defaults, so remove `FACTORY_SERVER_ONLY=1`,
-   `FACTORY_WORKER_ONLY=1` and `FACTORY_JOBS=off` if present.
+2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. The unit listens on loopback port 3100
+   by default. Set `PORT` if the staging proxy uses another port. The file overrides the unit defaults,
+   so remove `FACTORY_SERVER_ONLY=1`, `FACTORY_WORKER_ONLY=1` and `FACTORY_JOBS=off` if present.
 3. With staging built and its database migrated, run `systemctl --user daemon-reload`, then
    `systemctl --user enable aifactory-staging.service` and `systemctl --user restart aifactory-staging.service`.
    Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` in the factory running the round.
@@ -140,6 +140,11 @@ staging's panel. With a free sandbox and no earlier work, confirm the task leave
 stage in Cockpit. If the queue stays idle, check `journalctl --user -u aifactory-staging.service` for startup
 errors and the panel for a provider pause or a held queue. Setup counts the enabled repositories but does not
 name them, so check the test repository on the Repositories page itself.
+
+To verify job processing with a free sandbox and questions enabled, create work with **Start now** selected.
+Ask for a README welcome line whose exact wording the owner must choose. Within 20 minutes, check that the task
+leaves intake and the wording question appears on the issue and in the inbox. Reply on the issue, then verify
+that the inbox question clears and the pull request uses the supplied wording.
 
 The end to end tests, the evals and `pnpm e2b:template` read `.env.local` instead of `.env`.
 
