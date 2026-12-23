@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { reviewMarked } from './business-review'
 import { personOf, requestProblem } from './business-board'
 
 const base = {
@@ -42,4 +43,11 @@ describe('what tells a refusal of GitHub from an unknown outcome', () => {
     expect(refusedByGithub(new Error('fetch failed'))).toBe(false)
     expect(refusedByGithub('GitHub answered 404')).toBe(false)
   })
+})
+
+it('recognizes only a unique final live review footer', () => {
+  const footer = '<!-- aifactory:live-review:abc -->'
+  expect(reviewMarked('note\n\n' + footer, 'abc')).toBe(true)
+  for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
+    expect(reviewMarked(body, 'abc')).toBe(false)
 })

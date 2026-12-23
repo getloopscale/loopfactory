@@ -51,6 +51,7 @@ const OPEN = new Set([
 const BUSINESS: Record<string, PersonRoleName[]> = {
   'requests.ts GET': ['pm', 'requester', 'viewer'],
   'requests.ts POST': ['pm', 'requester'],
+  'requests/[task]/review.ts POST': ['pm', 'requester'],
   'requests/[task]/answer.ts POST': ['pm', 'requester'],
   'requests/claims/[submission].ts POST': ['pm', 'requester'],
   'requests/[task]/priority.ts POST': ['pm'],

@@ -3,6 +3,7 @@ import {
   type BusinessMetrics,
   type ColumnEvent,
   type MetricPeriod,
+  type LiveReview,
 } from '../../shared/business-board'
 
 const DAY_MS = 86_400_000
@@ -12,6 +13,7 @@ const DAY_MS = 86_400_000
  * and the cost each of its agent passes reported (null for a pass that reported none). It reads nothing itself.
  */
 export type MetricTask = {
+  review?: LiveReview['kind']
   /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
   events: readonly ColumnEvent[]
@@ -150,6 +152,11 @@ export function businessMetrics(
   const metrics: BusinessMetrics = {
     periodDays,
     live: live.length,
+    reviews: {
+      accepted: live.filter(({ t }) => t.review === 'accepted').length,
+      changes: live.filter(({ t }) => t.review === 'changes').length,
+      unreviewed: live.filter(({ t, at }) => !t.review && now - at >= 7 * DAY_MS).length,
+    },
     open,
     requestToLive: leads.length
       ? { medianMs: quantile(leads, 0.5), p90Ms: quantile(leads, 0.9) }
