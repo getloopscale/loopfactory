@@ -226,7 +226,7 @@ class CaseRun {
   private earlier: EarlierReview | undefined
   /** What the builder said to the last review's findings, kept across a check rework. */
   private reviewAnswer: string | undefined
-  private cost = 0
+  cost = 0
   private costEvidence: NonNullable<CaseResult['costEvidence']> | null = {
     reportedUsd: 0,
     codex: [],
@@ -292,20 +292,28 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
-    const result = await this.clock.time(step, start, role)
+    const result = await this.clock.time(step, start, role).catch((error) => {
+      // A lens can throw and the case still pass. Only a refusal before launch spent nothing.
+      if (!(error instanceof NoTimeForAgent)) this.costEvidence = null
+      throw error
+    })
     ensureLive(this.signal)
-    this.bookCost(result)
+    const { costUsd } = result
+    if (costUsd === undefined || !Number.isFinite(costUsd) || costUsd < 0) {
+      this.costEvidence = null
+      return { ...result, costUsd: undefined }
+    }
+    this.bookCost(result, costUsd)
     return result
   }
 
   /** Keep known spend for the budget even if a single missing pass rules out comparison. */
-  private bookCost(result: HarnessResult) {
-    const { costUsd, costEstimated, model, tokensIn, tokensCached = 0, tokensOut } = result
-    this.cost += costUsd ?? 0
+  private bookCost(result: HarnessResult, costUsd: number) {
+    const { costEstimated, model, tokensIn, tokensCached = 0, tokensOut } = result
+    this.cost += costUsd
     const evidence = this.costEvidence
     if (!evidence) return
-    if (costUsd === undefined) this.costEvidence = null
-    else if (!costEstimated) evidence.reportedUsd += costUsd
+    if (!costEstimated) evidence.reportedUsd += costUsd
     else if (!model || tokensIn === undefined || tokensOut === undefined) this.costEvidence = null
     else {
       const usage = evidence.codex.find((u) => u.model === model)
@@ -1087,7 +1095,8 @@ export async function runCase(
   const stoppedAs = (reason: string, cause?: FailureCause): CaseResult => ({
     id: c.id,
     ...caseOutcome({ stopped: reason, ...(cause ? { cause } : {}) }),
-    costUsd: 0,
+    costUsd: held.run?.cost ?? 0,
+    costEvidence: null,
     ...clock.read(),
     attempts: 0,
     reviewRounds: 0,

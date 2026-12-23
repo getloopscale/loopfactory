@@ -29,16 +29,19 @@ export function validCounts(input: number | undefined, cached: number, output: n
 
 const warned = new Set<string>()
 
+export function codexPrice(model: string) {
+  const price = prices.get(model)
+  if (!price && !warned.has(model)) {
+    warned.add(model)
+    console.warn(`codex_price_missing model=${JSON.stringify(model)}`)
+  }
+  return price
+}
+
 export function codexCost(usage: CodexUsage): number | undefined {
   const { model, tokensIn, tokensCached, tokensOut } = usage
-  const price = prices.get(model)
-  if (!price) {
-    if (!warned.has(model)) {
-      warned.add(model)
-      console.warn(`codex_price_missing model=${JSON.stringify(model)}`)
-    }
-    return undefined
-  }
+  const price = codexPrice(model)
+  if (!price) return undefined
   if (!validCounts(tokensIn, tokensCached, tokensOut)) return undefined
   return (
     ((tokensIn - tokensCached) * price.input +

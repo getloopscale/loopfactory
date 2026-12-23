@@ -214,6 +214,7 @@ function comparableCost(result: CaseResult, setup?: AgentSetup): number | undefi
       : undefined
   }
   let total = evidence.reportedUsd
+  if (!Number.isFinite(total) || total < 0) return undefined
   for (const usage of evidence.codex) {
     const estimate = codexCost(usage)
     if (estimate === undefined) return undefined

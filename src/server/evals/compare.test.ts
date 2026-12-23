@@ -197,6 +197,13 @@ describe('compareWithBaseline', () => {
     expect(compared.before.meanCostUsd).toBe(1)
   })
 
+  it('excludes an invalid reported amount in saved cost evidence', () => {
+    const evidence = { reportedUsd: -1, codex: [] }
+    const bad = { ...result('a', true), costEvidence: evidence }
+    const compared = compareWithBaseline([result('a', true)], baseline([bad]))
+    expect(compared.costNotes[0]).toMatch(/cost could not be compared.*baseline/)
+  })
+
   it('reprices both sides with the same table while preserving reported costs', () => {
     const cases = (tokensIn: number, oldPrice: number) =>
       ['a', 'b', 'c'].map((id) => ({

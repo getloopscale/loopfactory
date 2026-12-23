@@ -556,6 +556,47 @@ describe('Codex pass cost', () => {
     expect(result.costEstimated).toBeUndefined()
   })
 
+  it('warns once for an unknown model even when usage is absent or incomplete', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const missing = line({ type: 'turn.completed' })
+      const partial = line({ type: 'turn.completed', usage: { input_tokens: 10 } })
+      const reported = line({ type: 'thread.started', model: 'unknown-reported' })
+      for (const stdout of [missing, partial]) {
+        const result = await run('unknown-configured', stdout)
+        expect(result.costUsd).toBeUndefined()
+        expect(result.costEstimated).toBeUndefined()
+      }
+      const result = await run('gpt-6.2-sol', [reported, turn, partial].join('\n'))
+      expect(result.costUsd).toBeUndefined()
+      expect(result.costEstimated).toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-configured'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-reported'))
+      await run('unknown-configured', turn)
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('warns for unpriced models even when the pass reports several models', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const stdout = ['unknown-first', 'gpt-6.2-sol', 'unknown-last'].map((model) =>
+        line({ type: 'turn.completed', model }),
+      )
+      const result = await run('gpt-6.2-sol', stdout.join('\n'))
+      expect(result.model).toBeNull()
+      expect(result.costUsd).toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-first'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown-last'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('warns just once for each unpriced model', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

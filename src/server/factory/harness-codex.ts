@@ -1,6 +1,6 @@
 import { assertSafeName, codexAuthPreference, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
-import { codexCost, validCounts } from './codex-cost'
+import { codexCost, codexPrice, validCounts } from './codex-cost'
 import { refreshCodexModels } from './codex-models'
 
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
@@ -535,13 +535,21 @@ type CodexResult = HarnessResult & { incomplete?: boolean }
 
 function combinedModel(a: HarnessResult['model'], b: HarnessResult['model']) {
   if (a === undefined) return b
-  return b === undefined || a === b ? a : null
+  if (b === undefined || a === b) return a
+  // Mixed passes have no single model to look up when the pass ends.
+  if (a) codexPrice(a)
+  if (b) codexPrice(b)
+  return null
 }
 
 function priced({ incomplete, ...result }: CodexResult, configured?: string): HarnessResult {
   const model = result.model === undefined ? configured : result.model
   const { tokensIn, tokensOut, tokensCached = 0 } = result
-  if (incomplete || !model || tokensIn === undefined || tokensOut === undefined) return result
+  if (!model) return result
+  if (incomplete || tokensIn === undefined || tokensOut === undefined) {
+    codexPrice(model)
+    return result
+  }
   const costUsd = codexCost({ model, tokensIn, tokensCached, tokensOut })
   return costUsd === undefined ? result : { ...result, model, costUsd, costEstimated: true }
 }
