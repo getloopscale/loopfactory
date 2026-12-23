@@ -17,6 +17,7 @@ type Agent = {
   error: Error | undefined
   pendingApprovals: { approvalId: string; toolName?: string; input?: unknown }[]
   send: ReturnType<typeof vi.fn>
+  reset: ReturnType<typeof vi.fn>
   abort: ReturnType<typeof vi.fn>
   approve: ReturnType<typeof vi.fn>
 }
@@ -47,6 +48,11 @@ const fresh = (): Agent => ({
   error: undefined,
   pendingApprovals: [],
   send: vi.fn(),
+  reset: vi.fn(() => {
+    agent.thread = []
+    agent.status = 'idle'
+    agent.error = undefined
+  }),
   abort: vi.fn(),
   approve: vi.fn(async () => {}),
 })
@@ -59,7 +65,7 @@ const text = (id: string, role: string, body: string) => ({
 
 type Call = { url: string; method: string; body?: unknown }
 let calls: Call[]
-let routes: Record<string, () => Response>
+let routes: Record<string, () => Response | Promise<Response>>
 
 beforeEach(() => {
   agent = fresh()
@@ -330,6 +336,24 @@ describe('the page a new conversation is taken to', () => {
     return render(pages())
   }
 
+  // AgentClient keeps completed turns but replaces the failed user message and partial answer.
+  function retry(id: string, body: string) {
+    agent.send.mockImplementationOnce(({ message }: { message: string }) => {
+      if (agent.status === 'error') {
+        const lastRequest = agent.thread.map((m) => m.role).lastIndexOf('user')
+        agent.thread = agent.thread.slice(0, lastRequest)
+      }
+      agent.thread = [...agent.thread, text(id, 'user', message)]
+      agent.status = 'streaming'
+      agent.error = undefined
+    })
+    const box = screen.getByLabelText(ptBR.composer.message)
+    fireEvent.change(box, { target: { value: body } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+  }
+
+  const lastSave = () => calls.filter((c) => c.method === 'PUT').at(-1)?.body
+
   it('keeps the first failed answer visible after saving the conversation', async () => {
     const view = firstTurn('failed')
     agent.status = 'error'
@@ -340,14 +364,71 @@ describe('the page a new conversation is taken to', () => {
     expect(screen.getByText(/sem chave/)).toBeDefined()
     expect(screen.getByText(/factory-sandbox/)).toBeDefined()
 
-    agent.status = 'streaming'
-    agent.error = undefined
-    view.rerender(pages())
+    retry('u2', 'Tente outra vez')
+    const answer = text('a', 'assistant', 'Pronto.')
     agent.status = 'done'
-    agent.thread = [request, text('a', 'assistant', 'Pronto.')]
-    view.rerender(pages())
-    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe('/chat/failed'))
+    agent.thread = [...agent.thread, answer]
+    await act(async () => view.rerender(pages()))
+    expect(lastSave()).toEqual({
+      messages: [request, text('u2', 'user', 'Tente outra vez'), answer],
+    })
+    expect(screen.getByLabelText('where').textContent).toBe('/chat/failed')
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    agent = fresh()
+    view.rerender(pages())
+    expect(screen.getAllByText(/factory-sandbox/)).toHaveLength(1)
+    expect(screen.getAllByText('Tente outra vez')).toHaveLength(1)
+  })
+
+  it('keeps previous turns and partial replies exactly once across consecutive failures', async () => {
+    const view = firstTurn('repeated')
+    const earlier = [text('old', 'user', 'Oi'), text('reply', 'assistant', 'Olá')]
+    const partial = text('partial', 'assistant', 'Vou verificar')
+    agent.thread = [...earlier, request, partial]
+    agent.status = 'error'
+    await act(async () => view.rerender(pages()))
+    retry('u2', 'Segunda tentativa')
+    agent.status = 'error'
+    await act(async () => view.rerender(pages()))
+    retry('u3', 'Terceira tentativa')
+    const answer = text('a', 'assistant', 'Pronto.')
+    agent.thread = [...agent.thread, answer]
+    agent.status = 'done'
+    await act(async () => view.rerender(pages()))
+    expect(lastSave()).toEqual({
+      messages: [
+        ...earlier,
+        request,
+        partial,
+        text('u2', 'user', 'Segunda tentativa'),
+        text('u3', 'user', 'Terceira tentativa'),
+        answer,
+      ],
+    })
+  })
+
+  it('finishes saving the failed turn before replacing the transcript with the retry', async () => {
+    const view = firstTurn('slow')
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+    routes['PUT /api/panel/chats/slow/messages'] = () => pending
+    agent.status = 'error'
+    await act(async () => view.rerender(pages()))
+    retry('u2', 'Outra tentativa')
+    const answer = text('a', 'assistant', 'Pronto.')
+    agent.thread = [...agent.thread, answer]
+    agent.status = 'done'
+    await act(async () => view.rerender(pages()))
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
+    routes['PUT /api/panel/chats/slow/messages'] = json({ id: 'slow' })
+    await act(async () => finish(json({ id: 'slow' })()))
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2)
+    expect(lastSave()).toEqual({
+      messages: [request, text('u2', 'user', 'Outra tentativa'), answer],
+    })
+    expect(screen.getByLabelText('where').textContent).toBe('/chat/slow')
   })
 
   it('explains a completed turn with no visible answer', async () => {

@@ -100,18 +100,19 @@ export function ChatView({ chatId }: { chatId?: string }) {
    * A request that fails leaves the answer on the page with a message; the next answer tries again.
    */
   const keep = useCallback(
-    async (open: boolean) => {
+    async (snapshot: ChatMessageView[], open: boolean) => {
       try {
         let target = chatId ?? created.current
         if (!target) {
           target = (await chatApi.create(model)).id
           created.current = target
         }
-        await chatApi.save(target, latest.current)
+        await chatApi.save(target, snapshot)
         setUnsaved(false)
-        handOver(target, latest.current, model)
+        handOver(target, snapshot, model)
         reload()
-        if (!chatId && open) void navigate(`/chat/${target}`, { replace: true })
+        if (!chatId && open && latest.current === snapshot)
+          void navigate(`/chat/${target}`, { replace: true })
       } catch {
         setUnsaved(true)
       }
@@ -121,6 +122,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
 
   const pending = agent.pendingApprovals.length > 0
   const unanswered = agent.status === 'done' && !pending && !stopped && !hasAnswer(messages)
+  const saving = useRef(Promise.resolve())
   const before = useRef(agent.status)
   useEffect(() => {
     const was = before.current
@@ -131,13 +133,22 @@ export function ChatView({ chatId }: { chatId?: string }) {
       latest.current.length > 0
     ) {
       // Navigating remounts useAgent and drops its live error or approval card.
-      void keep(agent.status === 'done' && !pending && !unanswered)
+      const open = agent.status === 'done' && !pending && !unanswered
+      const snapshot = latest.current
+      // Each PUT replaces the transcript. A slow failed turn must land before its retry.
+      saving.current = saving.current.then(() => keep(snapshot, open))
     }
   }, [agent.status, keep, pending, unanswered])
 
   function send(text: string) {
     const trimmed = text.trim()
     if (trimmed === '' || agent.status === 'streaming') return
+    // LoopZero drops a failed turn on send. Keep the whole thread here and clear
+    // the client's committed prefix so earlier successful turns appear only once.
+    if (agent.status === 'error') {
+      setRestored(latest.current)
+      agent.reset()
+    }
     setStopped(false)
     agent.send({ message: promptWith(latest.current, trimmed) })
     setValue('')
