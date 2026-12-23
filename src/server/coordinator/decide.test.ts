@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { readOf } from '../factory/doctor'
 import { conflictNote } from '../panel/actions'
 
 import {
@@ -10,7 +11,7 @@ import {
   UNKNOWN_LIMIT_MS,
   type RecordedAction,
 } from './decide'
-import type { TaskException } from './exceptions'
+import { recognise, type TaskException } from './exceptions'
 
 const exception = (over: Partial<TaskException> = {}): TaskException => ({
   kind: 'checks_unchanged',
@@ -571,6 +572,42 @@ describe('a security exception that waits for a fix upstream', () => {
   it('leaves the wait of an unreadable fact free for its next pass', () => {
     const unknown = exception({ kind: 'unknown', head: 'abc1234def', evidence: 'e' })
     expect(seen(unknown, [waitedOn({ exceptionKind: 'unknown' })], 'auto')).toBe(false)
+  })
+})
+
+describe('work held for evaluation', () => {
+  const held = (conflicting: boolean, base = 'integration') =>
+    recognise({
+      taskId: 7,
+      stage: 'handoff',
+      headSha: 'abc1234def',
+      last: readOf({ stage: 'handoff', id: 12, detail: { cause: 'agent_configuration' } }),
+      automaticRuns: readOf(0),
+      findings: [],
+      repository: { fullName: 'paulo/app', integrationBranch: 'integration' },
+      pullRequest: readOf({ conflicting, base }),
+    })[0]!
+
+  it('merges the base into conflicting work held for evaluation', () => {
+    const decision = decide(held(true), [])
+    expect(decision.action).toBe('merge_base')
+    expect(decision.note).toContain('integration')
+  })
+
+  it('escalates a conflict with a different base without spending a merge attempt', () => {
+    expect(decide(held(true, 'workspace'), []).action).toBe('escalate')
+  })
+
+  it('escalates mergeable work held for evaluation', () => {
+    expect(decide(held(false), []).action).toBe('escalate')
+  })
+
+  it('limits evaluation-hold merges to MAX_APPLIED', () => {
+    const merges = ['first', 'second'].map((headSha) =>
+      recorded({ exceptionKind: 'pull_conflict', action: 'merge_base', headSha }),
+    )
+    expect(decide(held(true), merges.slice(0, 1)).action).toBe('merge_base')
+    expect(decide(held(true), merges)).toMatchObject({ action: 'escalate', limit: 'family' })
   })
 })
 

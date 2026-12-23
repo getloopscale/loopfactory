@@ -4601,11 +4601,14 @@ describe('runTask merging an integration branch that passes the checks again', (
     })
 
   /** `mergingSandbox`, whose patch of the task is `before` at the approved commit and `after` at the merge. */
-  function patchedSandbox(before: string, after: string) {
+  function patchedSandbox(before: string, after: string, path?: string) {
     const inner = mergingSandbox()
     const answer = inner.backend
     const original = answer.execute.bind(answer)
     answer.execute = async (command: string) => {
+      if (path && command.includes('diff --name-status')) {
+        return { ...(await original(command)), stdout: `M\t${path}\n` }
+      }
       if (command.includes('merge-base FETCH_HEAD')) {
         await original(command)
         return { stdout: `${'d'.repeat(40)}\n`, stderr: '', exitCode: 0, timedOut: false }
@@ -4901,15 +4904,18 @@ describe('runTask merging an integration branch that passes the checks again', (
     expect(pushesOf(world.sandbox)).toEqual([])
   })
 
-  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+  async function handedOverTask() {
     const id = await seedTask()
     branchPushed()
     await getDb()
       .update(task)
       .set({ stage: 'handoff', headSha: verified, pullRequestUrl: PR_URL })
       .where(eq(task.id, id))
-    const queued: Queued[] = []
+    return id
+  }
 
+  async function queueBaseMerge(id: number) {
+    const queued: Queued[] = []
     await mergeBaseByCoordinator(
       {
         db: getDb(),
@@ -4924,9 +4930,59 @@ describe('runTask merging an integration branch that passes the checks again', (
       'merges workspace',
     )
 
+    return queued
+  }
+
+  it('queues the same run for a handed-over task the coordinator merges the base of', async () => {
+    const id = await handedOverTask()
+    const queued = await queueBaseMerge(id)
+
     expect(queued).toEqual([{ taskId: id, mergeBase: true }])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row!.stage).toBe('intake')
+  })
+
+  it('returns an approved draft to its evaluation hold after the base merge without integrating it', async () => {
+    const id = await handedOverTask()
+    const pull = repo().pullRequest({
+      number: 12,
+      headRef: 'factory/7',
+      baseRef: 'workspace',
+      draft: true,
+    })
+    await approvedEarlier(id)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: id,
+        stage: 'handoff',
+        detail: { cause: 'agent_configuration', reason: 'held for evaluation' },
+      })
+    const queued = await queueBaseMerge(id)
+    const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
+    const reviewer = reviewerSaying(verdictJson('approve'))
+    const result = await runTask(
+      deps(sandbox, { ownRepository: 'paulo/app', reviewer }),
+      id,
+      undefined,
+      runContinuation(undefined, undefined, undefined, queued[0]!.mergeBase),
+    )
+
+    expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
+    expect(reviewer.prompts).toEqual([])
+    expect((await reviewsOf(id)).at(-1)).toMatchObject({ sha: merge, verdict: 'approve' })
+    const [latest] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    expect(latest).toMatchObject({ stage: 'handoff', detail: { cause: 'agent_configuration' } })
+    const [held] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(held).toMatchObject({ stage: 'handoff', headSha: merge, mergedSha: null })
+    expect(pull.draft).toBe(true)
+    expect(seen.merges).toEqual([])
+    expect(seen.autoMerges).toEqual([])
   })
 
   it('has the merge agent resolve the conflict of a handed-over task the owner asked to merge, with no builder session', async () => {

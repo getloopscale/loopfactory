@@ -1757,6 +1757,7 @@ describe('what integrating through the repository CI needs', () => {
           merged: false,
           merge_commit_sha: 'test-merge',
           head: { sha: 'h1' },
+          base: { ref: 'integration' },
           auto_merge: null,
           mergeable_state: 'dirty',
         },
@@ -1769,6 +1770,7 @@ describe('what integrating through the repository CI needs', () => {
       mergedAt: undefined,
       autoMerge: false,
       mergeableState: 'dirty',
+      baseRef: 'integration',
     })
   })
 
