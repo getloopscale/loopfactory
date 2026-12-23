@@ -15,23 +15,27 @@ import {
   releaseWait,
   repository,
   task,
+  type TaskStage,
   watch,
 } from '../db/schema'
+import { adoptMergedHandoffs } from '../factory/await-ci'
 import { pollAwaitingReleases } from '../factory/await-release'
 import { CI_SILENCE_MS } from '../factory/ci-wait'
+import { jobBackend } from '../factory/job-backend'
 import { type ReleaseMode } from '../factory/deliver'
 import { FakeGithub, githubAnswered } from '../../test/fake-github'
 
 import { coordinate, type CoordinatorDeps } from './coordinate'
-import { PUBLICATION_STALL_MS, RELEASE_MAX_WAIT_MINUTES } from './release-train'
+import { PUBLICATION_STALL_MS } from './release-train'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table coordinator_action, release_wait, publication, watch, delivery, decision, evidence, stage_event, task, ingress, repository restart identity cascade',
+    'truncate table loopzero_jobs, coordinator_action, release_wait, publication, watch, delivery, decision, evidence, stage_event, task, ingress, repository restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -66,8 +70,7 @@ async function enable(releaseMode: ReleaseMode | null) {
 }
 
 let seeded = 0
-/** A task whose work is integrated and has a pre-release and green checks: what a release takes. */
-async function integrated(labels: string[] = ['factory'], stage = 'done') {
+async function seedTask(labels: string[], stage: TaskStage) {
   const n = ++seeded
   const db = getDb()
   repo().issue(n, { title: `Issue ${n}`, labels })
@@ -90,20 +93,12 @@ async function integrated(labels: string[] = ['factory'], stage = 'done') {
       repository: REPO,
       issueNumber: n,
       issueTitle: `Issue ${n}`,
-      stage: stage as never,
+      stage,
       headSha: head,
       mergedSha: stage === 'done' ? `merge${n}`.padEnd(40, '0') : null,
       pullRequestUrl: `https://github.com/${REPO}/pull/${100 + n}`,
     })
     .returning({ id: task.id })
-  await db.insert(delivery).values({
-    taskId: t.id,
-    kind: 'prerelease',
-    tag: `pre/${n}-develop`,
-    url: `https://github.com/${REPO}/releases/pre-${n}`,
-    sha: DEVELOP,
-    actor: 'factory',
-  })
   await db.insert(evidence).values({
     taskId: t.id,
     name: 'test',
@@ -115,6 +110,23 @@ async function integrated(labels: string[] = ['factory'], stage = 'done') {
     output: '',
     durationMs: 1,
   })
+  return { id: t.id, issueNumber: n, head }
+}
+
+/** A task whose work is integrated and has a pre-release and green checks: what a release takes. */
+async function integrated(labels: string[] = ['factory'], stage: 'done' | 'released' = 'done') {
+  const t = await seedTask(labels, stage)
+  const n = t.issueNumber
+  await getDb()
+    .insert(delivery)
+    .values({
+      taskId: t.id,
+      kind: 'prerelease',
+      tag: `pre/${n}-develop`,
+      url: `https://github.com/${REPO}/releases/pre-${n}`,
+      sha: DEVELOP,
+      actor: 'factory',
+    })
   return t.id
 }
 
@@ -214,15 +226,32 @@ describe('the release train in a repository in auto', () => {
     expect(merges()).toHaveLength(1)
   })
 
-  it('releases nothing while a task of the repository is still working', async () => {
-    await enable('auto')
-    await integrated()
-    await integrated(['factory'], 'build')
+  it('releases an adopted handoff and closes its issue with the version on the next pass', async () => {
+    await enable(null)
+    const { id, issueNumber, head } = await seedTask(['factory'], 'handoff')
+    const running = await seedTask(['factory'], 'build')
+    repo().pullRequest({
+      number: 100 + issueNumber,
+      baseRef: 'workspace',
+      headSha: head,
+      state: 'closed',
+      merged: true,
+      mergeCommitSha: 'merge0002',
+    })
+    const auto = deps('auto')
+    expect(await adoptMergedHandoffs(auto)).toEqual({ adopted: [id], errors: [] })
+    expect(await stageOf(id)).toBe('done')
 
-    await coordinate(deps(), 'auto')
+    await coordinate(auto, 'auto')
 
-    expect(promotions()).toEqual([])
-    expect(await actions()).toEqual([])
+    expect(await stageOf(id)).toBe('released')
+    expect(await stageOf(running.id)).toBe('build')
+    expect(promotions()).toHaveLength(1)
+    expect(api.callsTo('commentOnIssue')).toContainEqual([
+      issueNumber,
+      expect.stringContaining('v1.2.4'),
+    ])
+    expect(api.callsTo('closeIssue')).toEqual([[issueNumber]])
   })
 })
 
@@ -280,22 +309,26 @@ describe('the release train while the repository keeps working', () => {
   it('releases while a task of the repository only waits in the queue', async () => {
     await enable('auto')
     await integrated()
-    await integrated(['factory'], 'intake')
+    await seedTask(['factory'], 'intake')
 
     await coordinate(deps(), 'auto')
 
     expect(promotions()).toHaveLength(1)
   })
 
-  it('releases once the oldest integrated work waited an hour, while a task still works', async () => {
+  it('releases while another task waits for integration checks', async () => {
     await enable('auto')
-    await integrated()
-    await integrated(['factory'], 'build')
-    const later = new Date(Date.now() + (RELEASE_MAX_WAIT_MINUTES + 1) * 60_000)
+    const ready = await integrated()
+    const waiting = await seedTask(['factory'], 'done')
+    await getDb()
+      .update(task)
+      .set({ mergedSha: null, awaitingCiSha: waiting.head })
+      .where(eq(task.id, waiting.id))
 
-    await coordinate({ ...deps(), now: () => later }, 'auto')
+    await coordinate(deps(), 'auto')
 
-    expect(promotions()).toHaveLength(1)
+    expect(await stageOf(ready)).toBe('released')
+    expect(await stageOf(waiting.id)).toBe('done')
   })
 })
 
@@ -555,6 +588,21 @@ describe('a release that waited for the release branch checks and was refused', 
       now: () => new Date(Date.now() + CI_SILENCE_MS + 60_000),
     })
   const waits = () => getDb().select().from(releaseWait).orderBy(releaseWait.id)
+
+  it('holds a new head while the previous release waits for checks', async () => {
+    await enable('auto')
+    await integrated()
+    repo().required.set('main', ['CI'])
+    await coordinate(deps(), 'auto')
+    expect(await waits()).toMatchObject([{ status: 'waiting' }])
+
+    repo().heads.set('develop', 'd'.repeat(40))
+    await integrated()
+    await coordinate(deps(), 'auto')
+
+    expect(promotions()).toHaveLength(1)
+    expect(await actions()).toHaveLength(1)
+  })
 
   it('is retried once on the same head when the checks never reported, and a second refusal is not', async () => {
     await enable('auto')
