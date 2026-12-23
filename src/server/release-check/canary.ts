@@ -57,10 +57,12 @@ export async function runCanary(
         start: true,
       }),
     )
-    if (created.repository !== repository)
+    // GitHub's current spelling, the saved job and the webhook can differ in case.
+    const expectedRepository = repository.toLowerCase()
+    if (created.repository.toLowerCase() !== expectedRepository)
       return 'Staging returned a job on a different repository.'
     const matches = (row: z.infer<typeof task>) =>
-      row.repository === repository && row.issueNumber === created.number
+      row.repository.toLowerCase() === expectedRepository && row.issueNumber === created.number
     const name = `${repository}#${created.number}`
     waiting = `see the task for ${name} on the board`
     let id: number | undefined
