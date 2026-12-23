@@ -105,6 +105,8 @@ export async function deployFacts(
           b.publishedAt.getTime() - a.publishedAt.getTime() ||
           b.tag.localeCompare(a.tag, 'en', { numeric: true }),
       )
+      // A page boundary that moves between two requests lists a release twice: it counts once.
+      .filter((r, i, all) => all.findIndex((other) => other.tag === r.tag) === i)
       .slice(0, SELF_DEPLOY_WINDOW)
     facts.listed = published.length > 0
     const window: { tag: string; commit: string }[] = []

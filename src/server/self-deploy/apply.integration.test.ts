@@ -297,6 +297,31 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).toHaveBeenCalledOnce()
   })
 
+  it('counts a release the listing repeats once, so a repeat never pushes a release out of the window', async () => {
+    await pass('trial')
+    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = false
+    // A page boundary that moved between two requests lists the same release again and again.
+    const repeating: DeploySource = {
+      ...source,
+      releases: async () => [
+        ...Array.from({ length: SELF_DEPLOY_WINDOW }, () => ({
+          tag: 'v0.32.0',
+          publishedAt: new Date('2026-12-22T10:00:00Z'),
+        })),
+        ...(await source.releases(REPO)),
+      ],
+    }
+    const d = deps()
+    const env = { mode: 'auto' as const, served: SERVED, stateDir: STATE }
+    expect(await selfDeployPass(getDb(), repeating, REPO, env, d)).toMatchObject({
+      action: 'deploy',
+      tag: 'v0.31.0',
+    })
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+
   it('changes nothing while production does not say which commit it serves', async () => {
     const d = deps()
     const env = { mode: 'auto' as const, served: null, stateDir: STATE }
