@@ -1919,3 +1919,29 @@ export const selfDeployAttempt = pgTable(
       .where(sql`${t.outcome} = 'deploying'`),
   ],
 )
+
+/** Live reviews in submission order. A note without a request is a durable, unconfirmed GitHub write. */
+export const businessReview = pgTable(
+  'business_review',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id, { onDelete: 'cascade' }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** Null for acceptance. Retries always use the original submission. */
+    note: text('note'),
+    title: text('title'),
+    submissionId: text('submission_id'),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    /** The writer returned without a definitive answer. A waiter must now read GitHub again. */
+    responseLost: boolean('response_lost').notNull().default(false),
+    requestId: integer('request_id').references(() => businessRequest.id),
+  },
+  (t) => [
+    index('business_review_task').on(t.taskId, t.id),
+    uniqueIndex('business_review_submission').on(t.submissionId),
+    uniqueIndex('business_review_request').on(t.requestId),
+  ],
+)

@@ -7,6 +7,8 @@ import type { Database } from '../db'
 import {
   agentRun,
   businessRequest,
+  businessReview,
+  panelPerson,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -20,7 +22,7 @@ import {
 import { byFactory } from '../factory/issue-trust'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
-import type { ListedIssue } from '../github/issues'
+import type { Issue, ListedIssue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
@@ -40,6 +42,7 @@ import {
   type BusinessRoundView,
   type ColumnEvent,
   type MetricPeriod,
+  type LiveReview,
   type RequestKind,
 } from '../../shared/business-board'
 import type { TaskCard } from '../../shared/panel'
@@ -55,6 +58,7 @@ export type BusinessDeps = {
   github: Pick<GithubApp, 'installationToken'>
   issues: Pick<IssuesApi, 'createIssue' | 'ensureLabel' | 'addLabels' | 'removeLabel'>
   api: Pick<GithubApi, 'commentOnIssue' | 'listIssueComments'>
+  readIssue: (repo: string, issueNumber: number, token: string) => Promise<Issue>
   /** The labels the issue carries now. */
   readLabels: (repo: string, issueNumber: number, token: string) => Promise<string[]>
   /** Every issue of a repository updated since a time, open or closed, with their authors (`listIssuesSince`). */
@@ -120,7 +124,7 @@ export function personOf(subject: RouteSubject | null | undefined): number | nul
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
-const actorOf = (subject: RouteSubject | null | undefined) =>
+export const actorOf = (subject: RouteSubject | null | undefined) =>
   String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
 
 /**
@@ -225,6 +229,40 @@ export async function businessBoard(
   )
   const ids = tasks.map((card) => card.id)
 
+  const enabled = await db
+    .select({ fullName: repository.fullName })
+    .from(repository)
+    .where(eq(repository.enabled, true))
+    .orderBy(asc(repository.fullName))
+  const enabledNames = new Set(enabled.map((r) => r.fullName.toLowerCase()))
+  // Read the actual source even when a Linear task has no display identifier.
+  const sources = ids.length
+    ? await db.select({ id: task.id, source: task.source }).from(task).where(inArray(task.id, ids))
+    : []
+  const githubTasks = new Set(sources.filter((r) => r.source === 'github').map((r) => r.id))
+  const reviews = new Map<number, LiveReview>()
+  const decisions = ids.length
+    ? await db
+        .select({
+          taskId: businessReview.taskId,
+          actor: sql<string>`coalesce(nullif(${panelPerson.label}, ''), ${businessReview.actor})`,
+          at: businessReview.at,
+          accepted: isNull(businessReview.note),
+          number: businessRequest.issueNumber,
+          url: businessRequest.url,
+        })
+        .from(businessReview)
+        .leftJoin(panelPerson, sql`${businessReview.actor} = 'person:' || ${panelPerson.id}`)
+        .leftJoin(businessRequest, eq(businessRequest.id, businessReview.requestId))
+        .where(inArray(businessReview.taskId, ids))
+        .orderBy(asc(businessReview.id))
+    : []
+  for (const r of decisions) {
+    if (r.accepted)
+      reviews.set(r.taskId, { kind: 'accepted', actor: r.actor, at: r.at.toISOString() })
+    else if (r.number !== null && r.url)
+      reviews.set(r.taskId, { kind: 'changes', number: r.number, url: r.url })
+  }
   const events = ids.length
     ? await db
         .select({
@@ -328,6 +366,11 @@ export async function businessBoard(
     const unpostedQuestion = unpostedOf.get(card.id)
     return {
       taskId: card.id,
+      review: reviews.get(card.id),
+      canAskForChanges:
+        column === 'live' &&
+        githubTasks.has(card.id) &&
+        enabledNames.has(card.repository.toLowerCase()),
       repository: card.repository,
       issueNumber: card.issueNumber,
       opening: null,
@@ -382,11 +425,6 @@ export async function businessBoard(
     })
   }
 
-  const enabled = await db
-    .select({ fullName: repository.fullName })
-    .from(repository)
-    .where(eq(repository.enabled, true))
-    .orderBy(asc(repository.fullName))
   // Every request on the board is measured: a task by its history, from its first intake, and a request whose issue
   // the factory has not taken yet, shown above as queued, as open from its submission. Once its task exists it is that
   // task, never both.
@@ -395,7 +433,7 @@ export async function businessBoard(
     .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
   const withCost = role === 'owner' || role === 'pm'
   const metrics = businessMetrics(
-    [...(await metricTasks(db, tasks, history, withCost)), ...waitingForDelivery],
+    [...(await metricTasks(db, tasks, history, reviews, withCost)), ...waitingForDelivery],
     { now, periodDays: period, withCost },
   )
   return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
@@ -409,6 +447,7 @@ async function metricTasks(
   db: Database,
   tasks: readonly TaskCard[],
   history: ReadonlyMap<number, ColumnEvent[]>,
+  reviews: ReadonlyMap<number, LiveReview>,
   withCost: boolean,
 ): Promise<MetricTask[]> {
   const ids = tasks.map((card) => card.id)
@@ -447,6 +486,7 @@ async function metricTasks(
   }
   return tasks.map((card) => ({
     createdAt: card.createdAt,
+    review: reviews.get(card.id)?.kind,
     events: history.get(card.id) ?? [],
     questions: questions.get(card.id) ?? [],
     ...(withCost ? { costs: costs.get(card.id) ?? [] } : {}),
@@ -730,7 +770,11 @@ export async function createRequest(
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
-async function taskFor(db: Database, subject: RouteSubject | null | undefined, taskId: number) {
+export async function taskFor(
+  db: Database,
+  subject: RouteSubject | null | undefined,
+  taskId: number,
+) {
   const [row] = await db.select().from(task).where(eq(task.id, taskId))
   if (!row) throw new ActionRefused('there is no such request')
   const scope = creatorScope(subject)

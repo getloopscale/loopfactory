@@ -224,6 +224,9 @@ export function Measures({
       label: m.sentBack,
       value: metrics.sentBack === null ? none : percent(metrics.sentBack),
     },
+    { label: m.accepted, value: metrics.reviews.accepted },
+    { label: m.changes, value: metrics.reviews.changes },
+    { label: m.unreviewed, value: metrics.reviews.unreviewed },
     ...(metrics.costPerRequest === undefined
       ? []
       : [
@@ -327,7 +330,12 @@ export function RequestCard({
       {card.mayTakeMoreRounds && card.column !== 'live' ? (
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
-      {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
+      {card.column === 'live' ? (
+        <>
+          <Live card={card} role={role} now={now} />
+          <LiveActions card={card} role={role} onChange={onChange} />
+        </>
+      ) : null}
       {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
@@ -453,6 +461,112 @@ function Live({
           ))}
         </ul>
       ) : null}
+    </div>
+  )
+}
+
+function LiveActions({
+  card,
+  role,
+  onChange,
+}: {
+  card: BusinessCard
+  role: BusinessBoardView['role']
+  onChange: () => void
+}) {
+  const { t } = useCopy()
+  const copy = t.requests
+  const [editing, setEditing] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [reused, setReused] = useState<number>()
+  const review = card.review
+  if (review?.kind === 'accepted')
+    return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
+  const allowed =
+    card.taskId !== null &&
+    (role === 'pm' || role === 'owner' || (role === 'requester' && card.mine))
+  async function send(kind: 'accept' | 'changes') {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const result = await post<NonNullable<BusinessCard['review']>>(
+        `/api/requests/${card.taskId}/review`,
+        kind === 'accept' ? { kind } : { kind, note },
+      )
+      setReused(
+        result.kind === 'changes' && review?.kind === 'changes' && result.number === review.number
+          ? result.number
+          : undefined,
+      )
+      setEditing(false)
+      setNote('')
+      onChange()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2">
+      {review ? (
+        <a className="underline" href={review.url}>
+          {copy.followUp(review.number)}
+        </a>
+      ) : null}
+      {review && reused === review.number ? (
+        <p role="status">{copy.alreadyOpen(review.number)}</p>
+      ) : null}
+      {allowed ? (
+        <div className="flex flex-wrap gap-2">
+          {!review && !editing ? (
+            <Button size="sm" disabled={busy} onClick={() => void send('accept')}>
+              {copy.acceptLive}
+            </Button>
+          ) : null}
+          {card.canAskForChanges ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              aria-expanded={editing}
+              onClick={() => setEditing(!editing)}
+            >
+              {copy.askChanges}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {allowed && card.canAskForChanges && editing ? (
+        <>
+          <label className="block">
+            {copy.changeNote}
+            <Textarea
+              rows={3}
+              maxLength={2000}
+              disabled={busy}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+          <Assist
+            kind="answer"
+            text={note}
+            context={`${copy.changeNote} ${card.title} (${card.versions.join(', ')})`}
+            onUse={(p) => setNote(p.text)}
+          />
+          <Button
+            size="sm"
+            disabled={busy || !note.trim() || note.length > 2000}
+            onClick={() => void send('changes')}
+          >
+            {copy.submitChanges}
+          </Button>
+        </>
+      ) : null}
+      {error ? <p role="alert">{error}</p> : null}
     </div>
   )
 }

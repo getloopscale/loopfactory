@@ -192,8 +192,14 @@ export function mayTakeMoreRounds(labels: readonly string[]): boolean {
 /** The priorities a PM may give a request: `priority:1` goes first. */
 export const PRIORITIES = [1, 2, 3, 4, 5] as const
 
+/** A confirmed decision on a shipped request. */
+export type LiveReview =
+  { kind: 'accepted'; actor: string; at: string } | { kind: 'changes'; number: number; url: string }
+
 /** One request on the business board. */
 export type BusinessCard = {
+  review?: LiveReview
+  canAskForChanges?: boolean
   /** The task, or null for a request whose issue the factory has not taken yet. */
   taskId: number | null
   repository: string
@@ -256,6 +262,7 @@ export type BusinessMetrics = {
   periodDays: MetricPeriod
   /** Requests that went live in the period. */
   live: number
+  reviews: { accepted: number; changes: number; unreviewed: number }
   /** Requests labelled in the period that are not live. */
   open: number
   /** From the issue being labelled to the release that shipped it, in milliseconds. */
