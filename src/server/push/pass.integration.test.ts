@@ -293,13 +293,11 @@ describe('board delivery', () => {
       await db.insert(stageEvent).values({ taskId: first, stage: 'released', detail })
       expect((await pass())?.sent).toBe(0)
     }
-    await db
-      .insert(stageEvent)
-      .values({
-        taskId: first,
-        stage: 'released',
-        detail: { tag: 'app@1.2.3, other@2', versions: ['app@1.2.3'] },
-      })
+    await db.insert(stageEvent).values({
+      taskId: first,
+      stage: 'released',
+      detail: { tag: 'app@1.2.3, other@2', versions: ['app@1.2.3'] },
+    })
     expect((await pass())?.sent).toBe(2)
     expect(await pushAction(db, alice, { ...show, identity: 'request:1:live' })).toMatchObject({
       title: 'Live',
