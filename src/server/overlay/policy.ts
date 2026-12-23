@@ -46,9 +46,12 @@ export function needsEvaluation(name: string, change: Proposal['change']) {
   return isFactoryRepository(name) && ('instructions' in change || 'skills' in change)
 }
 
-// Supplemental checks run after the configured, recipe or default list. A replacement
-// list is accepted only when its entire existing prefix is identical.
-export function adjust(before: Overlay, change: Proposal['change']): Overlay | string {
+// The configured checks are protected even when the owner applies a proposal.
+export function adjust(
+  before: Overlay,
+  change: Proposal['change'],
+  authority: 'automatic' | 'owner' = 'automatic',
+): Overlay | string {
   const patch = { ...change }
   const base = before.checks?.length ? before.checks : DEFAULT_CHECKS
   const checks = [...base, ...before.extraChecks]
@@ -66,8 +69,17 @@ export function adjust(before: Overlay, change: Proposal['change']): Overlay | s
   const parsed = allowed.safeParse(patch)
   if (!parsed.success) return 'Invalid adjustment or protected gate or review setting'
   const p = parsed.data
-  if (p.extraChecks && !same(p.extraChecks.slice(0, before.extraChecks.length), before.extraChecks))
-    return 'An adjustment cannot remove or change a check'
+  if (authority === 'automatic') {
+    for (const key of ['fixes', 'extraChecks'] as const) {
+      if (p[key] && !same(p[key].slice(0, before[key].length), before[key]))
+        return 'Only the owner can remove or replace commands in ' + key
+    }
+    for (const key of ['runLimitMinutes', 'costLimitUsd'] as const) {
+      const limit = before[key]
+      if (limit !== null && p[key] !== undefined && p[key] < limit)
+        return 'Only the owner can lower ' + key
+    }
+  }
   const names = [...base, ...(p.extraChecks ?? before.extraChecks)].map((c) => c.name)
   if (new Set(names).size !== names.length || names.includes('changeset'))
     return 'Duplicate or reserved check name'

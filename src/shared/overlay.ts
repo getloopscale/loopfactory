@@ -1,13 +1,6 @@
-export const OVERLAY_ROLES = [
-  'builder',
-  'planner',
-  'reviewer',
-  'merger',
-  'security',
-  'lens',
-] as const
+export const OVERLAY_ROLES = ['builder', 'planner', 'merger'] as const
 export type OverlayRole = (typeof OVERLAY_ROLES)[number]
-export const PROJECT_SKILLS = ['builder', 'planner', 'reviewer'] as const
+export const PROJECT_SKILLS = ['builder', 'planner'] as const
 export type ProjectSkill = (typeof PROJECT_SKILLS)[number]
 export type ProjectCheck = { name: string; command: string; artifacts?: string[] }
 export type Extras = {

@@ -50,7 +50,9 @@ async function apply(db: Database, project: Project, row: Row, automatic: boolea
     throw new ActionRefused('Another adjustment is being measured')
   }
   const before = current(project)
-  const after = adjust(before, row.proposal.change)
+  const after = adjust(before, row.proposal.change, automatic ? 'automatic' : 'owner')
+  // The proposal already passed owner validation under this repository lock.
+  if (automatic && typeof after === 'string') return row
   if (typeof after === 'string' || !same(before, row.before) || !same(after, row.after))
     throw new ActionRefused('The overlay changed. Propose the adjustment again.')
   if (
@@ -77,7 +79,7 @@ export function propose(db: Database, name: string, proposal: Proposal) {
   return db.transaction(async (tx) => {
     const project = await locked(tx, name)
     const before = current(project)
-    const after = adjust(before, proposal.change)
+    const after = adjust(before, proposal.change, 'owner')
     const refused = typeof after === 'string'
     const [row] = await tx
       .insert(changes)

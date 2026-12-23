@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { OVERLAY_ROLES } from '../../shared/overlay'
 import { optionsFor } from '../factory/engine-models'
 import { effectiveEnv } from '../factory/settings'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
@@ -42,9 +41,13 @@ export function requireCoverage(
   exercised: ReadonlySet<string>,
 ) {
   const { before, after } = row
-  const required: string[] = OVERLAY_ROLES.filter(
+  // Include roles present in older stored candidates, even if no longer selectable.
+  const previous = new Map(Object.entries(before.instructions))
+  const next = new Map(Object.entries(after.instructions))
+  const roles = new Set([...previous.keys(), ...next.keys(), ...before.skills, ...after.skills])
+  const required = [...roles].filter(
     (role) =>
-      before.instructions[role] !== after.instructions[role] ||
+      previous.get(role) !== next.get(role) ||
       before.skills.some((skill) => skill === role) !==
         after.skills.some((skill) => skill === role),
   )

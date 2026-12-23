@@ -46,3 +46,26 @@ it('preserves a later explicit choice even if it repeats the regressed value', (
   ]
   expect(reverse(after, before, after, [], later).restored).toEqual(after)
 })
+
+it('allows automatic increases within the limit schema and reserves reductions for the owner', () => {
+  const before = { ...base, runLimitMinutes: 80, costLimitUsd: 5 }
+  const increase = { runLimitMinutes: 100, costLimitUsd: 6 }
+  expect(adjust(before, increase)).toEqual({ ...before, ...increase })
+  for (const change of [{ runLimitMinutes: 60 }, { costLimitUsd: 4 }]) {
+    expect(adjust(before, change)).toMatch(/owner/)
+    expect(adjust(before, change, 'owner')).toEqual({ ...before, ...change })
+  }
+  for (const change of [{ runLimitMinutes: 241 }, { costLimitUsd: Infinity }, { costLimitUsd: 0 }])
+    expect(adjust(before, change, 'owner')).toBeTypeOf('string')
+})
+
+it('allows appending commands while preserving their order and multiplicity', () => {
+  const lint = { name: 'lint', command: 'npm run lint' }
+  const before = { ...base, fixes: ['format', 'format'], extraChecks: [lint] }
+  const change = {
+    fixes: [...before.fixes, 'sort'],
+    extraChecks: [lint, { name: 'types', command: 'npm run types' }],
+  }
+  expect(adjust(before, change)).toEqual({ ...before, ...change })
+  expect(adjust(before, { fixes: ['format'] })).toMatch(/owner/)
+})

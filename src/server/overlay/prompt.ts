@@ -1,10 +1,17 @@
-import type { Extras, OverlayRole } from '../../shared/overlay'
+import { OVERLAY_ROLES, type Extras, type OverlayRole } from '../../shared/overlay'
 import { SKILLS } from '../factory/agent-plugin'
 import type { CodingHarness, HarnessInput } from '../factory/harness'
 
-export function forRole(agent: CodingHarness, role: OverlayRole, overlay?: Extras): CodingHarness {
+export function forRole(
+  agent: CodingHarness,
+  role: OverlayRole | 'reviewer' | 'security' | 'lens',
+  overlay?: Extras,
+): CodingHarness {
+  // Stored overlays may predate the policy. Gate prompts never receive project text or skills.
+  const allowed = OVERLAY_ROLES.find((candidate) => candidate === role)
+  if (!allowed) return agent
   const skill = overlay?.skills.find((s) => s === role)
-  const parts = [skill && SKILLS[skill], overlay?.instructions[role]].filter(Boolean)
+  const parts = [skill && SKILLS[skill], overlay?.instructions[allowed]].filter(Boolean)
   if (!parts.length) return agent
   const append = (input: HarnessInput) => ({
     ...input,
