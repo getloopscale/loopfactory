@@ -1,4 +1,4 @@
-import { addUsd, micros } from '../../shared/overlay'
+import { sumUsd } from '../../shared/overlay'
 import { forRole } from '../overlay/prompt'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
@@ -207,7 +207,7 @@ export type RunContext = {
   row: typeof task.$inferSelect
   issue: Issue
   /** Spending already recorded for this task, including earlier runs. */
-  priorSpend?: number
+  priorCharges?: number[]
   /** What the owner set for this repository. */
   repo: RepoConfig
   token: string
@@ -319,6 +319,7 @@ const withoutCredential = (spec: SandboxSpec): SandboxSpec => ({
  */
 export class Run {
   cost: number
+  private charges?: number[]
   summary = ''
   /** What the builder said to the findings of the last review, kept while checks rework the same commit. */
   reviewAnswer: string | undefined
@@ -893,11 +894,9 @@ export class Run {
     const { db } = this.c.deps
     const { taskId } = this.c
     const cap = this.c.repo.overlay?.costLimitUsd
-    if (
-      cap != null &&
-      micros(this.c.priorSpend ?? 0) + micros(this.cost) - micros(this.c.resuming?.costUsd ?? 0) >=
-        micros(cap)
-    )
+    const charges = (this.charges ??= [])
+    // Earlier charges already include the interrupted pass on a resume.
+    if (cap != null && sumUsd([...(this.c.priorCharges ?? []), ...charges, -cap]) >= 0)
       throw new StageFailure('The task reached its cost limit of $' + cap)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
@@ -933,7 +932,8 @@ export class Run {
     }
     await endLive(taskId)
     await this.transcript.flush()
-    this.cost = addUsd(this.cost, result.costUsd ?? 0)
+    charges.push(result.costUsd ?? 0)
+    this.cost = sumUsd([this.c.resuming?.costUsd ?? 0, ...charges])
     await db.update(task).set({ costUsd: this.cost }).where(eq(task.id, taskId))
     await recordPass(db, {
       taskId,

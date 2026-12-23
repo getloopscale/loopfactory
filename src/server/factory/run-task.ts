@@ -1,4 +1,3 @@
-import { addUsd } from '../../shared/overlay'
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm'
 
 import { agentRun, question as questionTable, task } from '../db/schema'
@@ -148,9 +147,8 @@ async function execute(
             .select({ cost: agentRun.costUsd })
             .from(agentRun)
             .where(eq(agentRun.taskId, taskId))
-    const priorSpend = charges.reduce((spent, row) => addUsd(spent, row.cost ?? 0), 0)
     const run = await Run.open({
-      priorSpend,
+      priorCharges: charges.map((row) => row.cost ?? 0),
       deps: { ...deps, timeouts },
       taskId,
       row,

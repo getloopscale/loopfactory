@@ -214,3 +214,45 @@ it('settles a regression around a newer owner edit and frees the next adjustment
   })
   expect((await propose(db, name, proposal)).state).toBe('applied')
 })
+
+it('sums the recorded charges before calculating cost per task', async () => {
+  const db = getDb()
+  const id = await seedTask(name)
+  await db.insert(agentRun).values(Array.from({ length: 3 }, () => pass(id, 0.3333334)))
+  await db.update(task).set({ stage: 'failed' }).where(eq(task.id, id))
+  expect((await sample(db, name)).costUsd).toBe(1.0000002)
+})
+
+it.each([
+  ['owner', { requestedBy: 'owner' }, 0],
+  ['legacy owner', { note: 'The owner asked for the integration branch to be merged.' }, 0],
+  ['coordinator', { note: 'merges workspace' }, 1],
+  ['CI conflict', { note: 'merge a conflicting branch' }, 1],
+  ['fixed base', { note: 'base is green' }, 1],
+  ['automatic retry', { note: 'merge the base' }, 1],
+] as const)(
+  'classifies a merge-only intake from %s without counting builder rework',
+  async (_, detail, autonomous) => {
+    const db = getDb()
+    const taskId = await seedTask(name)
+    await db
+      .insert(delivery)
+      .values({
+        taskId,
+        kind: 'release',
+        actor: 'agent:release',
+        sha: 'ab',
+        tag: 'v1',
+        url: 'test',
+      })
+    await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+    await db
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'intake',
+        detail: { decision: 'request_changes', automatic: true, mergeBase: true, ...detail },
+      })
+    expect(await sample(db, name)).toMatchObject({ autonomous, sentBack: 0 })
+  },
+)

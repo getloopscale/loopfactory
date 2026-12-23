@@ -32,3 +32,11 @@ it('does not undo an equal mean cost because of floating point summation', () =>
   expect(after.costUsd).toBe(0.4)
   expect(compare(first, after)?.state).toBe('kept')
 })
+
+it('retains changes smaller than a millionth of a dollar in the mean', () => {
+  const after = summarize(
+    Array.from({ length: WINDOW }, (_, id) => ({ ...good, id, cost: 1.0000002 })),
+  )
+  expect(after.costUsd).toBe(1.0000002)
+  expect(compare(before, after)?.state).toBe('undone')
+})

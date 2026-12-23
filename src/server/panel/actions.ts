@@ -196,7 +196,9 @@ async function requeue(
             ...(rework?.preAgent ? { kept: true } : {}),
             ...(rework?.decisionId ? { decisionId: rework.decisionId } : {}),
             // A run that only merges the base is left out of the allowance of automatic runs (`panel/queries.ts`).
-            ...(rework?.mergeBase ? { mergeBase: true } : {}),
+            ...(rework?.mergeBase
+              ? { mergeBase: true, requestedBy: rework.requestedBy ?? 'factory' }
+              : {}),
           },
         })
         .returning({ id: stageEvent.id })
@@ -316,6 +318,7 @@ type Rework = {
   plain?: boolean
   /** The run merges the integration branch into the work branch itself, and no agent is given the note. */
   mergeBase?: boolean
+  requestedBy?: 'owner'
   /** The note is the coordinator's decision on a review, not what failed checks reported. */
   fromReview?: boolean
   /** The run that failed never started an agent (its sandbox failed), so it was no attempt of the work. */
@@ -798,7 +801,7 @@ export async function mergeBaseByOwner(deps: ActionDeps, taskId: number) {
     'automatic_changes',
     note,
     row.headSha,
-    { note, mergeBase: true, preAgent: false },
+    { note, mergeBase: true, requestedBy: 'owner', preAgent: false },
     true,
   )
   return { queued: true }

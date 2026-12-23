@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { micros, type Measures } from '../../shared/overlay'
+import { sumUsd, type Measures } from '../../shared/overlay'
 import type { Database } from '../db'
 
 export const WINDOW = 10
@@ -20,9 +20,7 @@ export function summarize(rows: Outcome[]): Measures {
     autonomous: rate('autonomous'),
     sentBack: rate('sent_back'),
     red: rate('red'),
-    costUsd: costs.length
-      ? costs.reduce((sum, c) => sum + micros(c), 0) / (costs.length * 1_000_000)
-      : null,
+    costUsd: costs.length ? sumUsd(costs, costs.length) : null,
     unknownCosts: rows.length - costs.length,
   }
 }
@@ -57,16 +55,21 @@ export async function sample(db: Database, name: string, since?: Date) {
         and not(d.kind='request_changes' and exists(select 1 from stage_event e where e.task_id=t.id
           and e.detail->>'withdrawn'='true' and e.detail->>'decisionId'=d.id::text)))
       and not exists(select 1 from stage_event where task_id=t.id and detail->>'integratedBy'='person')
+      and not exists(select 1 from stage_event where task_id=t.id and stage='intake'
+        and detail->>'mergeBase'='true' and detail->>'withdrawn' is distinct from 'true'
+        and (detail->>'requestedBy'='owner' or (detail->>'requestedBy' is null
+          and detail->>'note'='The owner asked for the integration branch to be merged.')))
       and not exists(select 1 from question q, unnest(string_to_array(q.answered_by,',')) author
         where q.task_id=t.id and trim(author)<>'' and trim(author) not like '%[bot]')
       and not exists(select 1 from agent_message where task_id=t.id and mode='guide' and delivery='delivered')
     ) as autonomous,
-    exists(select 1 from stage_event where task_id=t.id and stage='intake' and detail->>'decision'='request_changes' and detail->>'withdrawn' is distinct from 'true') as sent_back,
+    exists(select 1 from stage_event where task_id=t.id and stage='intake' and detail->>'decision'='request_changes'
+      and detail->>'mergeBase' is distinct from 'true' and detail->>'withdrawn' is distinct from 'true') as sent_back,
     (exists(select 1 from evidence where task_id=t.id and not passed)
       or exists(select 1 from stage_event where task_id=t.id and
         ((stage='handoff' and detail->>'cause'='ci_red') or
          (detail->>'withdrawn' is distinct from 'true' and detail->>'note' like 'The repository''s required checks failed on%')))) as red,
-    (select case when count(*)=count(cost_usd) then sum(round(cost_usd::text::numeric,6))::float8 end from agent_run where task_id=t.id) as cost
+    (select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id=t.id) as cost
     from cohort t`)
   return summarize(result.rows)
 }

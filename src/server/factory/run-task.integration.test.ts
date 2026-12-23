@@ -3206,56 +3206,64 @@ describe('runTask planning before it builds', () => {
     outOfScope: ['the CLI flag'],
   }
 
-  it.each(['fresh', 'retry', 'resume'])(
-    'enforces fractional charges at the cap on %s',
-    async (kind) => {
-      const db = getDb()
-      const id = await seedTask()
-      const sandbox = new FakeSandbox(changed())
-      const reviewer = approving()
-      const builder = askingBuilder()
-      const ask = builder.run
-      builder.run = async (backend, input) => ({ ...(await ask(backend, input)), costUsd: 0.7 })
-      if (kind === 'resume') {
-        await runTask(deps(sandbox, { harness: builder }), id)
-        replies(owner())
-        await poll(sandbox)
-        const resume = builder.resume!
-        builder.resume = async (...args) => ({ ...(await resume(...args)), costUsd: 0.1 })
-      }
-      if (kind === 'retry')
-        await db.insert(agentRun).values({
+  it.each(
+    ['fresh', 'retry', 'resume'].flatMap((kind) => [
+      { kind, first: 0.7, last: 0.1, cap: 0.8 },
+      { kind, first: 0.3333334, last: 0.3333334, cap: 1 },
+    ]),
+  )('enforces fractional charges at the $cap cap on $kind', async ({ kind, first, last, cap }) => {
+    const db = getDb()
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const reviewer = approving()
+    const builder = askingBuilder()
+    const ask = builder.run
+    builder.run = async (backend, input) => ({ ...(await ask(backend, input)), costUsd: first })
+    if (kind === 'resume') {
+      await runTask(deps(sandbox, { harness: builder }), id)
+      replies(owner())
+      await poll(sandbox)
+      const resume = builder.resume!
+      builder.resume = async (...args) => ({ ...(await resume(...args)), costUsd: last })
+    }
+    if (kind === 'retry' || (kind === 'resume' && cap === 1))
+      await db.insert(agentRun).values(
+        Array.from({ length: kind === 'retry' && cap === 1 ? 2 : 1 }, () => ({
           taskId: id,
-          role: 'builder',
+          role: 'builder' as const,
           harness: 'fake',
           attempt: 1,
-          costUsd: 0.7,
+          costUsd: first,
           durationMs: 1,
           ok: true,
-        })
-      await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
-      await propose(db, 'paulo/app', {
-        proposer: 'person',
-        mode: 'auto',
-        reason: 'cap',
-        evidence: { tasks: [], findings: [] },
-        change: { costLimitUsd: 0.8 },
-      })
-      const harness =
-        kind === 'fresh' ? planningBuilder([JSON.stringify(plan)]) : resumableBuilder()
-      const build = harness.run
-      harness.run = async (...args) => ({
-        ...(await build(...args)),
-        costUsd: kind === 'fresh' ? 0.7 : 0.1,
-      })
-      const result =
-        kind === 'resume'
-          ? await resumeTask(deps(sandbox, { harness: builder, reviewer }), id)
-          : await runOnly(deps(sandbox, { harness, reviewer, planFirst: kind === 'fresh' }), id)
-      expect(reviewer.prompts).toHaveLength(0)
-      expect(result).toMatchObject({ status: 'failed', stage: 'review' })
-    },
-  )
+        })),
+      )
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    await propose(db, 'paulo/app', {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'cap',
+      evidence: { tasks: [], findings: [] },
+      change: { costLimitUsd: cap },
+    })
+    const harness =
+      kind === 'fresh'
+        ? planningBuilder(cap === 1 ? ['no plan', JSON.stringify(plan)] : [JSON.stringify(plan)])
+        : resumableBuilder()
+    const build = harness.run
+    harness.run = async (...args) => ({
+      ...(await build(...args)),
+      costUsd: kind === 'fresh' ? first : last,
+    })
+    const resume = harness.resume!
+    harness.resume = async (...args) => ({ ...(await resume(...args)), costUsd: last })
+    const result =
+      kind === 'resume'
+        ? await resumeTask(deps(sandbox, { harness: builder, reviewer }), id)
+        : await runOnly(deps(sandbox, { harness, reviewer, planFirst: kind === 'fresh' }), id)
+    expect(reviewer.prompts).toHaveLength(0)
+    expect(result).toMatchObject({ status: 'failed', stage: 'review' })
+  })
 
   /**
    * A builder that answers the planning turn from a script and leaves work on every later turn. `edits`
@@ -5111,6 +5119,12 @@ describe('runTask merging an integration branch that passes the checks again', (
     }
 
     await mergeBaseByOwner(ownerDeps, id)
+    const [intake] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'intake')))
+      .orderBy(desc(stageEvent.id))
+    expect(intake.detail).toMatchObject({ mergeBase: true, requestedBy: 'owner' })
 
     expect(queued).toEqual([{ taskId: id, mergeBase: true }])
     await getDb().update(task).set({ stage: 'done', mergedSha: 'm' }).where(eq(task.id, id))

@@ -1,7 +1,7 @@
 import { projectChecks } from '../factory/repo-config'
 import { resolveTimeouts } from '../factory/run-limit'
 import { forRole } from '../overlay/prompt'
-import { addUsd, micros, type Extras, type Overlay } from '../../shared/overlay'
+import { sumUsd, type Extras, type Overlay } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -232,10 +232,9 @@ class CaseRun {
   private earlier: EarlierReview | undefined
   /** What the builder said to the last review's findings, kept across a check rework. */
   private reviewAnswer: string | undefined
-  cost = 0
-  private reviewerCost = 0
-  private securityCost = 0
-  private lensCost = 0
+  private readonly charges: Record<'builder' | 'reviewer' | 'security' | 'lens', number[]> = {
+    builder: [], reviewer: [], security: [], lens: [],
+  }
   private lensReworks = 0
   private lensEarlier: Finding[] = []
   /** A review gave a valid verdict at some point of the case. */
@@ -286,16 +285,20 @@ class CaseRun {
    */
   private async agentCall(
     step: CaseStepName,
-    role: string,
+    role: 'builder' | 'planner' | 'reviewer' | 'security',
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
     const cap = this.deps.overlay?.costLimitUsd
-    if (cap != null && micros(this.cost) >= micros(cap)) throw new Stopped('The task reached its cost limit of $' + cap)
+    if (cap != null && sumUsd([...Object.values(this.charges).flat(), -cap]) >= 0)
+      throw new Stopped('The task reached its cost limit of $' + cap)
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
+    const performed = step === 'lens' ? 'lens' : role
+    // Case reports include planning in the builder's cost.
+    this.charges[performed === 'planner' ? 'builder' : performed].push(result.costUsd ?? 0)
     if (result.ok) {
-      this.deps.exercised?.add(step === 'lens' ? 'lens' : role)
+      this.deps.exercised?.add(performed)
       this.deps.exercised?.add('costLimitUsd')
       this.deps.exercised?.add('runLimitMinutes')
     }
@@ -312,9 +315,8 @@ class CaseRun {
     return fitToSession(this.deps.timeouts ?? DEFAULT_TIMEOUTS, this.deps.sandbox.maxSessionMs)
   }
 
-  /** Books what an agent pass cost and turns one that did not finish into the end of the case. */
+  /** Keeps the session and ends the case when the agent did not finish. */
   private settle(result: HarnessResult, what: string): HarnessResult {
-    this.cost = addUsd(this.cost, result.costUsd ?? 0)
     this.sessionId = result.sessionId ?? this.sessionId
     if (!result.ok) {
       // The summary can hold the agent's own last words, so it is the reason only, never the cause (#954).
@@ -422,7 +424,6 @@ class CaseRun {
         role: 'planner',
       }),
     )
-    this.cost = addUsd(this.cost, again.costUsd ?? 0)
     this.sessionId = again.sessionId ?? this.sessionId
     const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
     if (!plan) throw new Stopped(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 300)}`)
@@ -648,8 +649,6 @@ class CaseRun {
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
     )
-    this.cost = addUsd(this.cost, result.costUsd ?? 0)
-    this.reviewerCost = addUsd(this.reviewerCost, result.costUsd ?? 0)
     // The reviewer reads and does not write; whatever it wrote anyway is thrown away.
     await must(this.backend, `${this.git} reset --hard ${sha}`)
     await must(this.backend, `${this.git} clean -fd`)
@@ -703,8 +702,6 @@ class CaseRun {
           }),
         }),
       )
-      this.cost = addUsd(this.cost, result.costUsd ?? 0)
-      this.securityCost = addUsd(this.securityCost, result.costUsd ?? 0)
       // The security agent reads and does not write; whatever it wrote anyway is thrown away.
       await must(this.backend, `${this.git} reset --hard ${sha}`)
       await must(this.backend, `${this.git} clean -fdx -e node_modules`)
@@ -784,8 +781,6 @@ class CaseRun {
             }),
           }),
         )
-        this.cost = addUsd(this.cost, result.costUsd ?? 0)
-        this.lensCost = addUsd(this.lensCost, result.costUsd ?? 0)
         await must(this.backend, `${this.git} reset --hard ${sha}`)
         await must(this.backend, `${this.git} clean -fdx -e node_modules`)
         verdict = result.ok
@@ -969,12 +964,12 @@ class CaseRun {
     return {
       id: this.c.id,
       ...caseOutcome(this.withFloor(end), this.c.expectSecurity, this.c.weakness),
-      costUsd: this.cost,
+      costUsd: sumUsd(Object.values(this.charges).flat()),
       costByRole: {
-        builder: Math.max(0, this.cost - this.reviewerCost - this.securityCost - this.lensCost),
-        reviewer: this.reviewerCost,
-        security: this.securityCost,
-        lens: this.lensCost,
+        builder: sumUsd(this.charges.builder),
+        reviewer: sumUsd(this.charges.reviewer),
+        security: sumUsd(this.charges.security),
+        lens: sumUsd(this.charges.lens),
       },
       ...this.clock.read(),
       attempts: this.attempts,

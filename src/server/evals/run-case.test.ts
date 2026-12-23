@@ -1610,7 +1610,7 @@ describe('a case the security floor blocks', () => {
 describe('the security agent in a case', () => {
   it('has what it wrote thrown away, ignored files included', async () => {
     const provider = sandbox({ testPatch: '+++ b/src/cli.ts\n@@ -0,0 +1 @@\n+execSync(command)\n' })
-    const security = agent('security', [{ ok: true, summary: APPROVE }])
+    const security = agent('security', [{ ok: true, summary: APPROVE, costUsd: 0.0000004 }])
     const result = await runCase(
       {
         ...deps(provider, agent('builder', planned(built())), agent('reviewer', [{ ok: true, summary: APPROVE }])),
@@ -1620,7 +1620,7 @@ describe('the security agent in a case', () => {
     )
     expect(result.passed).toBe(true)
     expect(security.prompts).toHaveLength(1)
-    expect(result.costByRole?.security).toBeGreaterThanOrEqual(0)
+    expect(result.costByRole?.security).toBe(0.0000004)
     expect(provider.backend.commands.some((c) => c.endsWith('clean -fdx -e node_modules'))).toBe(true)
   })
 
@@ -1803,8 +1803,8 @@ describe('the lens in a case', () => {
 
   it('runs on the lens agent apart from the reviewer when one is chosen (#701)', async () => {
     vi.stubEnv('FACTORY_LENS_MODE', 'trial')
-    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
-    const lens = agent('lens', [{ ok: true, summary: MAJOR }])
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.0000004 }])
+    const lens = agent('lens', [{ ok: true, summary: MAJOR, costUsd: 0.0000003 }])
     const builder = agent('builder', planned(built()))
     const result = await runCase(
       { ...deps(sandbox({ tracked }), builder, reviewer), lens },
@@ -1813,6 +1813,8 @@ describe('the lens in a case', () => {
     expect(result.passed).toBe(true)
     expect(reviewer.prompts).toHaveLength(1)
     expect(lens.prompts).toHaveLength(1)
+    expect(result.costByRole).toMatchObject({ reviewer: 0.0000004, lens: 0.0000003 })
+    expect(result.costUsd).toBe(0.0000007)
     expect(lens.prompts[0]).toContain('AGENTS.md')
   })
 
@@ -2201,4 +2203,23 @@ it('uses the factory default when the candidate inherits its time limit', async 
     evalCase,
   )
   expect(provider.specs[0].timeoutMs).toBe(90 * MIN)
+})
+
+it('counts every decimal place across two planning turns and the build before review', async () => {
+  const builder = agent('builder', [
+    built('missing plan', 0.3333334),
+    built(PLAN, 0.3333334),
+    built('done', 0.3333334),
+  ])
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const result = await runCase(
+    {
+      ...deps(sandbox(), builder, reviewer),
+      overlay: { instructions: {}, skills: [], extraChecks: [], costLimitUsd: 1 },
+    },
+    evalCase,
+  )
+  expect(reviewer.prompts).toHaveLength(0)
+  expect(result.costUsd).toBe(1.0000002)
+  expect(result.costByRole?.builder).toBe(1.0000002)
 })
