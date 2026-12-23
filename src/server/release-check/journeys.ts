@@ -62,9 +62,10 @@ export const JOURNEYS: readonly Journey[] = [
   {
     key: 'approve-handed-over-work',
     title: 'Approve work that was handed over',
+    // Staging may hold no handed-over task, so the journey makes its own when the inbox has none.
     steps: [
-      'Open the inbox and pick a task handed over to the owner.',
-      'Read why it was handed over and what it changes.',
+      'Open the inbox and pick a task handed over to the owner that has a pushed commit to approve. When there is none, open an issue on a test repository that asks for a small change the factory hands over instead of merging (its checks pass, but the change needs a person to decide, such as one the review cannot settle on its own), label it `factory`, and follow it until it waits in the inbox as handed over with a pushed commit.',
+      'Read why it was handed over and what it changes, and check that its commit is pushed and its checks pass before approving.',
       'Approve it from the panel.',
     ],
     oracle:
