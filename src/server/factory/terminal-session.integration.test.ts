@@ -50,7 +50,7 @@ beforeEach(async () => {
   deliverPending.mockClear()
   vi.spyOn(console, 'log').mockImplementation(() => {})
   await getPool().query(
-    'truncate table terminal_session, agent_message, stage_event, task, ingress restart identity cascade',
+    'truncate table setting, terminal_session, agent_message, stage_event, task, ingress restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -196,7 +196,13 @@ describe('the jobs of a task while its terminal is open', () => {
 
       await handler(`../jobs/${name}`, input(taskId))
       expect(run).not.toHaveBeenCalled()
-      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name, input: input(taskId) }))
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name,
+          input: input(taskId),
+          delaySeconds: TERMINAL_WAIT_SECONDS,
+        }),
+      )
 
       await closeTerminalRow(getDb(), id, { reason: 'closed' })
       run.mockResolvedValue({ status: 'failed', stage: 'sandbox', error: 'x' })
@@ -211,7 +217,9 @@ describe('the jobs of a task while its terminal is open', () => {
 
     await handler('../jobs/conversation', { taskId })
     expect(deliverPending).not.toHaveBeenCalled()
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: 'conversation' }))
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'conversation', delaySeconds: TERMINAL_WAIT_SECONDS }),
+    )
 
     await closeTerminalRow(getDb(), id, { reason: 'closed' })
     await handler('../jobs/conversation', { taskId })
