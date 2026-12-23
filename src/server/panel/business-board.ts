@@ -767,7 +767,9 @@ async function postAnswer(
 ): Promise<string> {
   const [rec] = await deps.db.select().from(requestAnswer).where(eq(requestAnswer.questionId, q.id))
   if (!rec) throw new ActionRefused('this question was not answered from the board')
-  if (rec.commentId !== null) return rec.commentId
+  // Another pass recorded the comment since this one read the answer: the same refusal as when it is read recorded.
+  if (rec.commentId !== null)
+    throw new ActionRefused('this question was already answered from the board')
   const at = nowOf(deps)
   const busy = () =>
     new ActionRefused('this answer is being posted on the issue: check again in a few minutes')
