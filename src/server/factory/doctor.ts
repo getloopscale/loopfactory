@@ -87,6 +87,7 @@ export const DOCTOR_ITEMS = [
   'recipe',
   'sandbox',
   'provider_checks',
+  'security_model',
   'agent_guide',
   'lockfile',
   'test_entry',
@@ -174,6 +175,7 @@ export type DoctorFacts = {
   provider?: SandboxProviderName
   /** The latest request and saved checks alongside the last result on each provider. */
   providerProofs: Read<ProviderChecksFacts>
+  securityPass: Read<{ model: string | null } | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -745,6 +747,21 @@ export function testEntryItem(
   return problem('test_entry', 'warn', 'test_entry_missing', { repo, ref })
 }
 
+export function securityModelItem(pass: DoctorFacts['securityPass']): DoctorItem {
+  if (!pass.read) return unknownItem('security_model', pass)
+  if (!pass.value) return fine('security_model', 'ok_no_security_pass')
+  if (!pass.value.model?.trim() || pass.value.model.trim() === 'default') {
+    return problem(
+      'security_model',
+      'blocked',
+      'security_model_missing',
+      {},
+      { link: '/agents?agent=security' },
+    )
+  }
+  return fine('security_model', 'ok_security_model', { model: pass.value.model })
+}
+
 const CODEBASE_ITEMS: readonly DoctorItemId[] = ['agent_guide', 'lockfile', 'test_entry']
 const familyOf = (id: DoctorItemId): DoctorFamily =>
   CODEBASE_ITEMS.includes(id) ? 'codebase' : 'operation'
@@ -765,6 +782,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     recipeItem(facts.recipe),
     sandboxItem(facts.sandbox),
     providerChecksItem(facts.providerProofs, facts.provider),
+    securityModelItem(facts.securityPass),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -786,6 +804,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   publish_mode: 'the version a release carries is decided in the repository, by a commit',
   recipe: 'the recipe changes by a commit on the default branch, and a domain by your approval',
   sandbox: 'the credit and the key of the sandbox provider are outside the factory',
+  security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:
     "which provider a recipe runs on is the owner's choice, and a proof is asked for in the panel",
   agent_guide: 'the GitHub App cannot write files outside a task',

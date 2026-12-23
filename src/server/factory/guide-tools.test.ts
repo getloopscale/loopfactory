@@ -261,6 +261,14 @@ describe('what the agents guide reads', () => {
         lens: 'codex',
       },
       repositoriesWithOwn: [],
+      effectiveModel: {
+        builder: null,
+        planner: null,
+        reviewer: null,
+        merger: null,
+        security: 'gpt-6.1-sol',
+        lens: null,
+      },
       chosenModel: {
         builder: null,
         planner: null,
@@ -446,6 +454,14 @@ describe('what the agents guide reads about the coding agents', () => {
           lens: 'codex',
         },
         repositoriesWithOwn: [{ repository: 'o/r', builder: 'codex', reviewer: null }],
+        effectiveModel: {
+          builder: 'gpt-6-luna',
+          planner: 'gpt-6-luna',
+          reviewer: 'gpt-6-luna',
+          merger: 'gpt-6-luna',
+          security: 'gpt-6.1-sol',
+          lens: 'gpt-6-luna',
+        },
         chosenModel: {
           builder: 'gpt-6-luna',
           planner: null,
@@ -518,11 +534,11 @@ describe('what the agents guide reads about the coding agents', () => {
       },
       modelInUse: {
         builder: 'gpt-6-luna',
-        planner: null,
-        reviewer: null,
-        merger: null,
-        security: null,
-        lens: null,
+        planner: 'gpt-6-luna',
+        reviewer: 'gpt-6-luna',
+        merger: 'gpt-6-luna',
+        security: 'gpt-6.1-sol',
+        lens: 'gpt-6-luna',
       },
       effortInUse: {
         builder: 'medium',

@@ -1443,6 +1443,13 @@ export const en = {
     model: 'Model',
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
+    automatic: 'Automatic',
+    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
+    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
+    automaticEngine: (engine: string) => `Automatic (${engine})`,
+    automaticModel: (model: string) => `Automatic (${model})`,
+    modelUnavailable: (engine: string, model: string) =>
+      `Security cannot run until ${engine} lists ${model} with a supported effort level.`,
     agentDefaultToday: (model: string) => `Agent's default (today: ${model})`,
     agentDefaultUnknown: "Agent's default (model not known yet)",
     summaryDefault: (model?: string) =>
