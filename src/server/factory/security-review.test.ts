@@ -147,6 +147,35 @@ describe('parseSecurityVerdict', () => {
   const note = { severity: 'minor', issue: 'Already tracked by #9' }
 
   it.each([
+    'The opening bracket is: [',
+    'The opening brace is: {',
+    'Checked range [0, size()):',
+    'Bounds [start(), end() + 1[',
+    'Checked [0, min(size(), limit)):',
+    'Bounds [offset(a, b), max(size(), limit)[',
+  ])('retains notes and enforces each security decision after %s', (prefix) => {
+    const read = (findings: ReviewVerdict['findings']) =>
+      parseSecurityVerdict(prefix + '\n' + JSON.stringify({ ...approve, findings }))
+    const verdict = read([note])
+    expect(verdict.findings).toEqual([note])
+    expect(decideSecurity({ ...base, verdict, canRework: false })).toEqual({ kind: 'pass' })
+    expect(decideSecurity({ ...base, verdict, floor: [sql] })).toMatchObject({
+      kind: 'handoff',
+      findings: [sql, note],
+    })
+    const major = { severity: 'major' as const, issue: 'Newly exposed reader' }
+    const mixed = parseSecurityVerdict(
+      prefix + '\n' + JSON.stringify({ ...changes(), findings: [note, major] }),
+    )
+    expect(mixed.findings).toEqual([note, major])
+    expect(decideSecurity({ ...base, verdict: mixed })).toEqual({
+      kind: 'rework',
+      findings: [major],
+    })
+    expect(decideSecurity({ ...base, verdict: read([note, major]) }).kind).toBe('handoff')
+  })
+
+  it.each([
     'Reviewed GET /accounts/{owner}.',
     'Checked {owner} and {id}. A literal { starts the template.',
     'The input begins with "{".',
@@ -248,6 +277,14 @@ describe('parseSecurityVerdict', () => {
     '[undefined, {"issue":"example"} \n,',
     '[false, NaN, [] \n,',
     'Result: [null, undefined,',
+    'Final answer follows [',
+    'Here is the verdict {',
+    'Review below [',
+    'Response begins {',
+    '[not a valid value,',
+    'Result: [broken value',
+    'Here is the verdict [null, false,',
+    'The opening bracket is: [{"severity":"major","issue":"new risk"},',
     'Result: [',
     'Final verdict: \t[',
     'Security review: [',

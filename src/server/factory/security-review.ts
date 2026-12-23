@@ -108,14 +108,38 @@ const securityAnswer = z.object({
   ),
 })
 
+/** Match [lower, upper) and [lower, upper[ without treating a comma or closing
+ * parenthesis inside a bound such as min(size(), limit) as a delimiter. */
+function rangeEnd(text: string, start: number): number | undefined {
+  let depth = 0
+  let comma = -1
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i]
+    if (c === '(') depth++
+    else if (c === ')' && depth > 0) depth--
+    else if (c === ',' && depth === 0) {
+      if (comma !== -1 || !text.slice(start + 1, i).trim()) return
+      comma = i
+    } else if (c === ')' || c === '[') {
+      if (!depth && comma !== -1 && text.slice(comma + 1, i).trim()) return i + 1
+      return
+    } else if (/[\]{}"\r\n]/.test(c)) return
+  }
+}
+
 /** An unfinished JSON container can make a nested approval look like the final answer.
  * Inspect only the prefix, so quotes and brackets in commentary cannot consume the verdict. */
 function insideSecurityAnswer(prefix: string): boolean {
   const stack: number[] = []
-  // Treat quoted examples and half-open ranges such as [0, 10) and [0, 10[ as text.
-  const tokens =
-    /"(?:[^"\\\r\n]|\\.)*"|\[[^,[\]{}"\r\n]+,[ \t]*[^\s,()[\]{}"][^,()[\]{}"\r\n]*[)[]|[{}[\]]/g
-  for (const token of prefix.matchAll(tokens)) {
+  const tokens = /"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
+  for (let token = tokens.exec(prefix); token; token = tokens.exec(prefix)) {
+    if (token[0] === '[') {
+      const end = rangeEnd(prefix, token.index)
+      if (end !== undefined) {
+        tokens.lastIndex = end
+        continue
+      }
+    }
     if (token[0] === '{' || token[0] === '[') stack.push(token.index)
     else if (token[0] === '}' || token[0] === ']') {
       const parent = stack.at(-1)
@@ -123,14 +147,17 @@ function insideSecurityAnswer(prefix: string): boolean {
     }
   }
   for (const [index, start] of stack.entries()) {
-    const line = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
+    const intro = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
     const rest = prefix.slice(start + 1, stack[index + 1]).trim()
+    // An explicitly named literal is text. Otherwise a bare opener encloses the
+    // answer regardless of how the reviewer introduced it.
+    if (!rest || /^\d+$/.test(rest)) {
+      if (/\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro)) continue
+      return true
+    }
     if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(rest)) return true
-    if (/\bliteral(?:\s+is)?\s*:?$/i.test(line) && !/[,{}:]/.test(rest)) continue
     if (/^(?:"[^"]+"\s*:\s*)?[^,{}[\]"]+\.$/.test(rest)) continue
-    // Standalone and labelled containers may contain malformed values. In running
-    // prose look for a JSON member or array element rather than a bare bracket.
-    if (!line || /[:[{,]$/.test(line)) return true
+    if (!intro || intro.endsWith(':')) return true
     if (/^"[^"]*"\s*:|^[{[,]|:$/.test(rest)) return true
     if (rest.endsWith(',') && !/^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)) return true
     if (/^(?:null|true|false|undefined|NaN|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*")\s*(?:,|$)/.test(rest))
