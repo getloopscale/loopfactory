@@ -4,6 +4,7 @@ import { REDESIGN_INSTRUCTIONS } from '../agents/prompts/redesign'
 
 import {
   parseRedesignDraft,
+  redesignedPlan,
   redesignMessage,
   redesignNote,
   redesignRefusal,
@@ -56,6 +57,10 @@ describe("the drafter's answer", () => {
       error: expect.stringContaining('not one JSON object'),
     })
   })
+})
+
+it('does not turn a declared file into a wildcard covering unrelated changes in the review plan', () => {
+  expect(redesignedPlan(undefined, redesignDraft({ files: ['src/**'] }))).toBeUndefined()
 })
 
 describe('what a design change may never touch', () => {

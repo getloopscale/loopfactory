@@ -1,7 +1,8 @@
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { coordinatorAction, repository, task } from '../db/schema'
+import { changePlan, coordinatorAction, repository, task } from '../db/schema'
+import type { ChangePlan } from '../factory/change-plan'
 import { declaredBlockers } from '../factory/blockers'
 import { integrationBranch } from '../factory/branches'
 import { release, ReleaseRefused } from '../factory/deliver'
@@ -24,13 +25,19 @@ import { FACTORY_LABEL, FACTORY_LABEL_SPEC } from '../panel/work'
 
 import { baseFixIssue, baseSignature } from './base-fix'
 import { rerunDone, type CoordinatorOutcome, type Decision } from './decide'
-import type { ReadIssue } from './draft'
+import { latestPlan, type ReadIssue } from './draft'
 import type { RedBase, TaskException } from './exceptions'
 import { fileOnce } from './file-once'
 import type { CoordinatorMode } from './mode'
 import { HOLD_LOCK, moveAhead } from './queue-apply'
 import { readHeldTests } from './queue-facts'
-import { redesignNote, redesignRefusal, redesignSection, type RedesignDraft } from './redesign'
+import {
+  redesignedPlan,
+  redesignNote,
+  redesignRefusal,
+  redesignSection,
+  type RedesignDraft,
+} from './redesign'
 import { COORDINATOR_ACTOR } from './release-train'
 import {
   followUpIssue,
@@ -261,15 +268,33 @@ async function redesign(
     throw new ActionRefused('the task no longer matches the issue used for the redesign')
   }
   const { token } = await deps.github.installationToken(row.repository)
-  const read = await deps.readIssue(row.repository, row.issueNumber, token)
-  if (issueTextHash(read.title, read.body) !== before.hash) {
-    throw new ActionRefused('the issue changed after the redesign was drafted')
-  }
   const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
   const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
-  await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
-  await recordFactoryEdit(deps.db, taskId, before, textWritten(before, updated))
-  await sendBackByCoordinator(deps, taskId, redesignNote(draft), { fromReview: true })
+  await sendBackByCoordinator(deps, taskId, redesignNote(draft), {
+    fromReview: true,
+    // Run.storedPlan reads the latest row on every continuation. Commit it with the queued job.
+    afterClaim: async (tx) => {
+      const [locked] = await tx.select().from(task).where(eq(task.id, taskId))
+      if (locked?.issueTextHash !== before.hash || locked.headSha !== before.headSha) {
+        throw new ActionRefused('the task changed during redesign')
+      }
+      const latest = await latestPlan(tx, taskId)
+      if (latest?.id !== before.planId) throw new ActionRefused('the plan changed during redesign')
+      const plan = redesignedPlan(latest?.plan as ChangePlan | undefined, draft)
+      if (!plan)
+        throw new ActionRefused(
+          'the redesign does not identify valid acceptance entries to replace',
+        )
+      const baseSha = latest?.baseSha ?? before.headSha
+      await tx.insert(changePlan).values({ taskId, baseSha, harness: 'coordinator', plan })
+      const read = await deps.readIssue(row.repository, row.issueNumber, token)
+      if (issueTextHash(read.title, read.body) !== before.hash) {
+        throw new ActionRefused('the issue changed after the redesign was drafted')
+      }
+      await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
+      await recordFactoryEdit(tx, taskId, before, textWritten(before, updated))
+    },
+  })
   return { done: 'wrote the design decision into the issue' }
 }
 

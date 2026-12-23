@@ -117,7 +117,7 @@ async function requeue(
    * An external effect that must follow the claim of the stage (retry's deletion of the branch): it runs only
    * once the conditional update moved the task, and before its run is queued, so a refusal leaves it undone.
    */
-  afterClaim?: () => Promise<void>,
+  afterClaim?: (tx: Database) => Promise<void>,
 ): Promise<number | null> {
   return deps.inTransaction(async (tx, enqueueRun) => {
     // What a person's send-back clears is kept on its intake, so withdrawing it can give it back. It is read
@@ -178,7 +178,7 @@ async function requeue(
     // Before the run is queued, in this transaction: a run that starts with auto-merge still on pushes a commit
     // GitHub merges once its checks pass, before the factory verifies or holds it (#1073).
     const stopped = waiting?.awaitingCiSha ? await stopAutoMerge(deps, waiting) : false
-    if (afterClaim) await afterClaim()
+    if (afterClaim) await afterClaim(tx)
     if (kind === 'automatic_retry' || kind === 'automatic_changes') {
       // Nobody decided this one, so no decision is recorded in anybody's name: the intake says it was the
       // factory's own, and the count of these is what stops it after a few. Changes carry their note to
@@ -738,7 +738,10 @@ export async function sendBackByCoordinator(
   deps: ActionDeps,
   taskId: number,
   note: string,
-  { fromReview = false }: { fromReview?: boolean } = {},
+  {
+    fromReview = false,
+    afterClaim,
+  }: { fromReview?: boolean; afterClaim?: (tx: Database) => Promise<void> } = {},
 ) {
   const row = await load(deps.db, taskId)
   mustAllow(row, 'coordinator_send_back')
@@ -753,7 +756,18 @@ export async function sendBackByCoordinator(
     return
   }
   const rework = fromReview ? { note: text, fromReview, preAgent: false } : undefined
-  await requeue(deps, taskId, from, 'automatic_changes', text, row.headSha, rework)
+  await requeue(
+    deps,
+    taskId,
+    from,
+    'automatic_changes',
+    text,
+    row.headSha,
+    rework,
+    false,
+    undefined,
+    afterClaim,
+  )
 }
 
 /**

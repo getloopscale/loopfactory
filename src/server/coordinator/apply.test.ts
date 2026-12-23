@@ -2,13 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PgDialect } from 'drizzle-orm/pg-core'
 
-import { coordinatorAction, repository, task } from '../db/schema'
+import { changePlan, coordinatorAction, repository, task } from '../db/schema'
 import { issueTextHash } from '../factory/issue-trust'
 
 const sendBack = vi.hoisted(() => vi.fn())
 vi.mock('../panel/actions', async (original) => ({
   ...(await original<typeof import('../panel/actions')>()),
-  sendBackByCoordinator: sendBack,
+  sendBackByCoordinator: async (
+    ...args: Parameters<typeof import('../panel/actions').sendBackByCoordinator>
+  ) => {
+    await args[3]?.afterClaim?.(args[0].db)
+    return sendBack(...args)
+  },
 }))
 
 import { applyDecision, type ApplyDeps } from './apply'
@@ -40,6 +45,7 @@ function setup(
   } = {},
 ) {
   const inserted: Record<string, unknown>[] = []
+  const plans: unknown[] = []
   const bodies: string[] = []
   const hashes: { set: unknown; where: unknown }[] = []
   const earlier: { reference: string }[] = []
@@ -81,9 +87,10 @@ function setup(
         },
       }),
     }),
-    insert: () => ({
+    insert: (table: unknown) => ({
       values: (v: Record<string, unknown>) => {
-        inserted.push(v)
+        if (table === changePlan) plans.push(v)
+        else inserted.push(v)
         return { onConflictDoNothing: async () => {} }
       },
     }),
@@ -118,7 +125,7 @@ function setup(
       state: 'open' as const,
     }),
   } as unknown as ApplyDeps
-  return { deps, inserted, tokens, created, earlier, bodies, hashes }
+  return { deps, plans, inserted, tokens, created, earlier, bodies, hashes }
 }
 
 beforeEach(() => {
@@ -267,7 +274,7 @@ describe('applying a redesign (#1354)', () => {
   const redesigned = (over: Partial<RedesignDraft> = {}): Decision => ({
     action: 'redesign',
     reason: 'one defect class',
-    redesignIssue: { title: 't', body: 'Do it.', hash: before },
+    redesignIssue: { title: 't', body: 'Do it.', hash: before, headSha: 'abc' },
     redesign: {
       defect: 'the parser misreads prose',
       remove: ['the heuristic parser'],
@@ -282,7 +289,7 @@ describe('applying a redesign (#1354)', () => {
   const sameDefect = { ...exception, kind: 'review_same_defect' } as TaskException
 
   it('appends the section, records the edit over the hash it started from, then sends the task back with the note', async () => {
-    const { deps, bodies, hashes, inserted } = setup()
+    const { deps, bodies, hashes, inserted, plans } = setup()
     sendBack.mockImplementation(async () => {
       expect(hashes).toHaveLength(1)
     })
@@ -298,7 +305,13 @@ describe('applying a redesign (#1354)', () => {
     expect(taskId).toBe(1)
     expect(note).toContain("Factory's design decision")
     expect(note).toContain('Remove the heuristic and parse the block.')
-    expect(opts).toEqual({ fromReview: true })
+    expect(opts).toEqual({ fromReview: true, afterClaim: expect.any(Function) })
+    expect(plans).toMatchObject([
+      {
+        taskId: 1,
+        plan: { acceptance: [{ statement: 'The verdict is a fenced `verdict` block.' }] },
+      },
+    ])
     expect(inserted[0]).toMatchObject({
       exceptionKind: 'review_same_defect',
       action: 'redesign',

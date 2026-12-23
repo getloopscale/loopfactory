@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import { CHECK_IMPLEMENTATION } from '../evals/check-receipt'
 import { AGENT_CONFIGURATION, QUALITY_GATES } from '../evals/cases'
+import type { Acceptance, ChangePlan } from '../factory/change-plan'
 import { dataBlock } from '../factory/prompt-data'
 import type { Finding } from '../factory/review'
 
@@ -28,6 +29,8 @@ export const redesignDraftSchema = z
     rule: text,
     /** The acceptance lines that change, as they now read: a redesign that changes none keeps the old design. */
     acceptance: z.array(text).min(1),
+    /** Only these plan entries are superseded. Older answers without a plan need no IDs. */
+    replaces: z.array(text).optional(),
     /** The tests that replace the ones the removed code had. */
     tests: z.array(text).min(1),
     /** What the builder does next. */
@@ -92,6 +95,8 @@ export function normalisedPath(
   const trimmed = path.trim().replace(/\\/g, '/')
   if (win32.isAbsolute(trimmed))
     return { ok: false, error: `${path} is not a path of the repository` }
+  // The review plan interprets '*' as a pattern covering multiple files.
+  if (trimmed.includes('*')) return { ok: false, error: `${path} is a pattern, not a file` }
   const segments = trimmed.split('/')
   if (segments.includes('..')) return { ok: false, error: `${path} leaves its folder` }
   if (!trimmed || trimmed.endsWith('/') || segments.at(-1) === '.')
@@ -139,6 +144,7 @@ export type RedesignInput = {
   body: string
   defect: string
   rounds: ReviewRound[]
+  acceptance?: Acceptance[]
   diffSummary: string
 }
 
@@ -182,12 +188,51 @@ export function redesignMessage(input: RedesignInput): string {
     '',
     dataBlock('issue-body', bodyOf(input.body)),
     '',
+    dataBlock('plan-acceptance', JSON.stringify(input.acceptance ?? [])),
+    '',
     dataBlock('defect', input.defect),
     '',
     dataBlock('review-rounds', rounds),
     '',
     dataBlock('diff-summary', input.diffSummary),
   ].join('\n')
+}
+
+/** Preserve unrelated requirements, including those checked only after publication. Never reuse an old ID. */
+export function redesignedPlan(
+  plan: ChangePlan | undefined,
+  draft: RedesignDraft,
+): ChangePlan | undefined {
+  const entries = plan?.acceptance ?? []
+  const replaced = new Set(draft.replaces)
+  if (replaced.size !== (draft.replaces?.length ?? 0)) return undefined
+  if (entries.some((entry) => entry.where !== 'after_publish') && !replaced.size) return undefined
+  for (const id of replaced) {
+    const matches = entries.filter((entry) => entry.id === id)
+    if (matches.length !== 1 || matches[0].where === 'after_publish') return undefined
+  }
+  const acceptance = entries.filter((entry) => !replaced.has(entry.id))
+  const evidence = draft.tests.join('; ')
+  let next = 1
+  for (const statement of draft.acceptance) {
+    while (entries.some((entry) => entry.id === 'R' + next)) next++
+    acceptance.push({ id: 'R' + next++, statement, evidence })
+  }
+  const files = [...(plan?.files ?? [])]
+  for (const declared of draft.files) {
+    const file = normalisedPath(declared)
+    if (!file.ok) return undefined
+    if (!files.some((f) => f.path === file.path)) files.push({ path: file.path, why: draft.rule })
+  }
+  return {
+    order: [],
+    risks: [],
+    outOfScope: [],
+    ...plan,
+    files,
+    acceptance,
+    proof: draft.tests,
+  }
 }
 
 /** How the section starts, so a builder and a person find it. */
@@ -208,7 +253,9 @@ export function redesignSection(draft: RedesignDraft, date: string): string {
     '',
     `The rule that replaces it: ${draft.rule}`,
     '',
-    'Acceptance lines that change:',
+    draft.replaces?.length
+      ? `Acceptance lines replacing ${draft.replaces.join(', ')}:`
+      : 'Acceptance lines that change:',
     '',
     list(draft.acceptance),
     '',

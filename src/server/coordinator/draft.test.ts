@@ -178,7 +178,7 @@ describe('drafting a redesign (#1354)', () => {
     expect(await out).toEqual({
       ...decision,
       redesign: draft,
-      redesignIssue: { ...issue, hash },
+      redesignIssue: { ...issue, hash, headSha: 'head123' },
       costUsd: 0.2,
     })
     expect(compared).toEqual([['main', 'head123']])

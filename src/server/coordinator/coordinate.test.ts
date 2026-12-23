@@ -214,6 +214,7 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
     )
   const db = {
     select: () => ({ from: (t: unknown) => chain(rowsOf(t)) }),
+    update: () => chain([{ id: 7 }]),
     insert: () => ({
       values: (row: RecordedAction & { taskId: number }) => ({
         onConflictDoNothing: async () => {
@@ -243,6 +244,7 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
       github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
       readIssue: async () => ({ number: 5, title: 'T', body: 'Parse the verdict.' }),
       issues: { updateIssueBody: vi.fn() },
+      inTransaction: (work: (tx: typeof db) => Promise<unknown>) => work(db),
       api: {
         changedFiles: async () => {
           if (!compare) throw new Error('GitHub answered 502')

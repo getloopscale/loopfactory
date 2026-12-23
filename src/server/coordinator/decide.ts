@@ -45,7 +45,7 @@ export type Decision = {
   /** What the drafter wrote for a `redesign`, filled by `draft.ts` after the decision. */
   redesign?: RedesignDraft
   /** Verified input kept only until apply, separate from the model answer recorded in the action. */
-  redesignIssue?: { title: string; body: string; hash: string }
+  redesignIssue?: { title: string; body: string; hash: string; headSha: string; planId?: number }
   /** The drafter's answer when it did not parse, kept for a person to read. */
   answer?: string
   /** What drafting cost, in USD. */
