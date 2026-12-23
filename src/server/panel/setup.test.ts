@@ -1,3 +1,4 @@
+import { basename, dirname } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import type { AppEvents, AppHooks, AppRepos, HookDelivery } from '../github/app'
@@ -21,6 +22,7 @@ const full = {
   VERCEL_TEAM_ID: 'team',
   VERCEL_PROJECT_ID: 'prj',
   CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
+  FACTORY_CLAUDE_BIN: process.execPath,
   FACTORY_CODEX_HOME: '/nonexistent',
 }
 
@@ -88,6 +90,33 @@ describe('the setup report', () => {
     expect(item(report, 'github').link?.href).toBe('https://github.com/settings/installations/1')
     expect(item(report, 'claude').detail).toBe('Paid by your subscription.')
     expect(item(report, 'repositories').detail).toBe('2 enabled.')
+  })
+
+  it('warns when the Claude Code CLI for account changes is missing', async () => {
+    const report = await setupReport({
+      env: { ...full, FACTORY_CLAUDE_BIN: '/nonexistent/bin/claude' },
+      github: app(),
+      enabledRepositories: 1,
+    })
+    const claude = item(report, 'claude')
+    expect(claude.status).toBe('warn')
+    expect(claude.detail).toContain('Claude Code CLI')
+    expect(claude.detail).toContain('pnpm claude:install')
+    expect(claude.detail).toContain('FACTORY_CLAUDE_BIN')
+    expect(report.ready).toBe(true)
+  })
+
+  it('looks up a bare Claude command on the service PATH', async () => {
+    const report = await setupReport({
+      env: {
+        ...full,
+        FACTORY_CLAUDE_BIN: basename(process.execPath),
+        PATH: dirname(process.execPath),
+      },
+      github: app(),
+      enabledRepositories: 1,
+    })
+    expect(item(report, 'claude').status).toBe('ok')
   })
 
   it('says the App is missing when its credentials are not there, and what to run', async () => {
