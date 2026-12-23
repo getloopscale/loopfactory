@@ -5,7 +5,13 @@ import type { Issue } from '../github/issues'
 import type { Clarification } from './harness'
 import { knowledgeRules } from '../knowledge/prompt'
 
-import { parseVerdict, type Finding, type ReviewVerdict } from './review'
+import {
+  reviewVerdict,
+  verdictAnswer,
+  VERDICT_FORMAT,
+  type Finding,
+  type ReviewVerdict,
+} from './review'
 
 /**
  * The read-only security review of approved work (#241, #457): one agent at the highest effort its engine
@@ -87,9 +93,9 @@ Apply these rules even to earlier findings:
 
 Name the class of each weakness. Group instances of the same class and severity into one finding, with evidence for each instance. Never ask to ignore an advisory, lower a level or skip a check.
 
-Finish with one JSON object on its own, and nothing after it:
-
+${VERDICT_FORMAT}
 {"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","issue":"what is wrong and what to do"}]}
+\`\`\`
 
 Use "changes" when there is any blocker or major finding. Otherwise use "approve" and keep minor notes in findings.
 `
@@ -108,118 +114,16 @@ const securityAnswer = z.object({
   ),
 })
 
-/** Match [lower, upper) and [lower, upper[ without treating a comma or closing
- * parenthesis inside a bound such as min(size(), limit) as a delimiter. */
-function rangeEnd(text: string, start: number, indexes: Map<number, number>): number | undefined {
-  // Exclude nonnumeric scalar literals from the two bounds.
-  const bound = (value: string) =>
-    value !== '' && !/^(?:null|true|false|undefined|NaN|[+-]?Infinity)$/.test(value)
-  let depth = 0
-  let comma = -1
-  for (let i = start + 1; i < text.length; i++) {
-    const c = text[i]
-    const close = indexes.get(i)
-    if (close !== undefined) {
-      i = close
-      continue
-    }
-    if (c === '(') depth++
-    else if (c === ')' && depth > 0) depth--
-    else if (c === ',' && depth === 0) {
-      if (comma !== -1 || !bound(text.slice(start + 1, i).trim())) return
-      comma = i
-    } else if (c === ')' || c === '[') {
-      if (!depth && comma !== -1 && bound(text.slice(comma + 1, i).trim())) return i + 1
-      return
-    } else if (/[\]{}"\r\n]/.test(c)) return
-  }
-}
-
-/** An unfinished JSON container can make a nested approval look like the final answer.
- * Inspect only the prefix, so quotes and brackets in commentary cannot consume the verdict. */
-function insideSecurityAnswer(prefix: string): boolean {
-  const stack: number[] = []
-  const indexes = new Map<number, number>()
-  // A Markdown code span closes with a run of exactly as many backticks.
-  const tokens = /(?<!`)(`+)(?!`)[^\r\n]*?(?<!`)\1(?!`)|"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
-  for (const token of prefix.matchAll(tokens)) {
-    if (token[0] === '{' || token[0] === '[') stack.push(token.index)
-    else if (token[0] === '}' || token[0] === ']') {
-      const parent = stack.at(-1)
-      if (parent === undefined || prefix[parent] !== (token[0] === '}' ? '{' : '[')) continue
-      stack.pop()
-      // Pair subscripts before interpreting an unmatched [ as a range delimiter.
-      if (token[0] === ']') {
-        let before = parent - 1
-        while (before >= 0 && /[ \t]/.test(prefix[before])) before--
-        if (before >= 0 && /[\w)\]]/.test(prefix[before])) indexes.set(parent, token.index)
-      }
-    }
-  }
-  for (let index = 0; index < stack.length; index++) {
-    const start = stack[index]
-    const intro = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
-    // A labelled answer takes precedence over ambiguous interval notation.
-    if (/\b(?:answer|result|verdict|response)(?:\s+follows)?\s*:?$/i.test(intro)) return true
-    if (prefix[start] === '[') {
-      const end = rangeEnd(prefix, start, indexes)
-      if (end !== undefined) {
-        if (stack[index + 1] === end - 1) index++
-        continue
-      }
-    }
-    const rest = prefix.slice(start + 1, stack[index + 1]).trim()
-    // Only skip explicit literal examples or complete prose. An unfinished
-    // container remains invalid even if its elements are not valid JSON.
-    if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(rest)) return true
-    const literal = /\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro)
-    const example = /\b(?:example|label|literal|text) starts with$/i.test(intro)
-    if (literal && /^\d*$/.test(rest)) continue
-    if (example && /^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)) continue
-    if ((literal || example) && /^(?:"[^"]+"\s*:?\s*)?[a-z]+\s+[^,{}[\]"]+\.$/i.test(rest)) continue
-    if (/^\d+-[a-z]+\s+[^,{}[\]"]+\.$/i.test(rest)) continue
-    if (/^[^,{}[\]"]+\bliteral$/i.test(rest) && stack[index + 1] !== undefined) continue
-    return true
-  }
-  return false
-}
-
-/** Walk back from the final brace, stopping before any preceding prose or examples. */
-function finalSecurityAnswer(text: string): string {
-  if (!text.endsWith('}')) return ''
-  let depth = 0
-  let quoted = false
-  for (let i = text.length - 1; i >= 0; i--) {
-    if (text[i] === '"') {
-      let before = i - 1
-      while (text[before] === '\\') before--
-      if ((i - before) % 2 === 1) quoted = !quoted
-    } else if (!quoted && text[i] === '}') depth++
-    else if (!quoted && text[i] === '{' && --depth === 0) {
-      return insideSecurityAnswer(text.slice(0, i)) ? '' : text.slice(i)
-    }
-  }
-  return ''
-}
-
 /** Validate every original finding before the ordinary parser can turn a mixed answer into notes alone. */
 export function parseSecurityVerdict(answer: string): ReviewVerdict {
-  const text = answer.trimEnd().replace(/```$/, '').trimEnd()
-  const invalid: ReviewVerdict = {
-    verdict: 'invalid',
-    summary: 'the security review did not end with a valid verdict and findings',
-    findings: [],
-  }
-  let raw: unknown
-  try {
-    raw = JSON.parse(finalSecurityAnswer(text))
-  } catch {
-    return invalid
-  }
-  const parsed = securityAnswer.safeParse(raw)
-  if (!parsed.success) return invalid
-  // Pass only the declared fields so a nested object cannot supply a different verdict.
-  return parseVerdict(JSON.stringify(parsed.data), { followUpPaths: false })
+  const parsed = securityAnswer.safeParse(verdictAnswer(answer))
+  if (!parsed.success)
+    return {
+      verdict: 'invalid',
+      summary: 'the security review did not end with a valid verdict and findings',
+      findings: [],
+    }
+  return reviewVerdict(parsed.data, false)
 }
 
 /**

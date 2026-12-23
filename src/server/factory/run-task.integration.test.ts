@@ -310,7 +310,7 @@ const okHarness: CodingHarness = {
 }
 
 const verdictJson = (verdict: 'approve' | 'changes', findings: object[] = [], summary = 'ok') =>
-  `Looked at it.\n${JSON.stringify({ verdict, summary, findings })}`
+  `Looked at it.\n\`\`\`verdict\n${JSON.stringify({ verdict, summary, findings })}\n\`\`\``
 
 /** A reviewer that answers from a script, one answer per review, and remembers its prompts. */
 function reviewerSaying(...answers: string[]): CodingHarness & { prompts: string[] } {
@@ -3137,7 +3137,7 @@ describe('runTask planning before it builds', () => {
   /** An approval that answers for the one acceptance entry of the plan below. */
   const approvingPlan = () =>
     reviewerSaying(
-      `Looked at it.\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}`,
+      `Looked at it.\n\`\`\`verdict\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}\n\`\`\``,
     )
 
   const plan = {
