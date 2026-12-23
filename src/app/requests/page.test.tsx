@@ -46,6 +46,9 @@ const card = (over: Partial<BusinessCard>): BusinessCard => ({
   queuePosition: null,
   question: null,
   versions: [],
+  canAskChanges: true,
+  accepted: null,
+  followUp: null,
   releaseCheck: null,
   mayTakeMoreRounds: false,
   priority: null,
@@ -92,6 +95,7 @@ const HOURS = (n: number) => n * HOUR
 const metrics = (over: Partial<BusinessMetrics> = {}): BusinessMetrics => ({
   periodDays: 30,
   live: 4,
+  reviews: { accepted: 1, changes: 1, unreviewed: 2 },
   open: 2,
   requestToLive: { medianMs: HOURS(26), p90Ms: HOURS(50) },
   waitingOnBusiness: { medianMs: HOURS(3), share: 0.25 },
@@ -631,5 +635,64 @@ describe('the business board', () => {
     expect((first.body as { submissionId: string }).submissionId).not.toBe(
       (second.body as { submissionId: string }).submissionId,
     )
+  })
+})
+
+describe('Live reviews', () => {
+  const live = card({ column: 'live', versions: ['v2'] })
+  it('sends a note with business Assist and identifies the existing issue', async () => {
+    const calls = serve({ cards: [live] }, { 'POST /api/requests/1/review': { number: 34 } })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByLabelText(en.requests.missing), {
+      target: { value: 'Include dates' },
+    })
+    expect(agents).toContain('/api/agents/assist-business')
+    fireEvent.click(screen.getByRole('button', { name: en.requests.sendChanges }))
+    await screen.findByText('Follow-up #34')
+    expect(calls).toContainEqual({
+      method: 'POST',
+      url: '/api/requests/1/review',
+      body: { action: 'changes', note: 'Include dates' },
+    })
+  })
+
+  it('lets a PM accept another person’s Live card, including on unsupported follow-up sources', async () => {
+    const calls = serve({ role: 'pm', cards: [{ ...live, mine: false, canAskChanges: false }] })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+    expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/1/review',
+        body: { action: 'accept' },
+      }),
+    )
+  })
+
+  it('shows the actor, time and link without controls to a viewer or another requester', async () => {
+    const at = '2026-12-21T10:00:00Z'
+    for (const role of ['viewer', 'requester'] as const) {
+      serve({
+        role,
+        cards: [
+          {
+            ...live,
+            mine: false,
+            accepted: { actor: 'Alice', at },
+            followUp: { number: 12, url: 'https://github.com/paulo/app/issues/12' },
+          },
+        ],
+      })
+      render(<Page />)
+      expect((await screen.findByText(/Accepted by Alice/)).getAttribute('datetime')).toBe(at)
+      expect(screen.getByRole('link', { name: 'Follow-up #12' }).getAttribute('href')).toBe(
+        'https://github.com/paulo/app/issues/12',
+      )
+      expect(screen.queryByText(en.requests.askChanges)).toBeNull()
+      expect(screen.queryByText(en.requests.accept)).toBeNull()
+      cleanup()
+    }
   })
 })

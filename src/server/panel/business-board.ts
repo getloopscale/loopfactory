@@ -7,6 +7,7 @@ import type { Database } from '../db'
 import {
   agentRun,
   businessRequest,
+  businessReview,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -74,7 +75,7 @@ export type BusinessDeps = {
  */
 export const CLAIM_WAIT_MS = 10 * 60_000
 /** How far the clocks of the factory and GitHub may disagree, when an issue's opening is compared with a claim. */
-const CLOCK_SKEW_MS = 5 * 60_000
+export const CLOCK_SKEW_MS = 5 * 60_000
 
 /** What a submission asks, so a retry of the same submission that asks something else is refused. */
 export const requestDigest = (
@@ -120,7 +121,7 @@ export function personOf(subject: RouteSubject | null | undefined): number | nul
   return Number((subject as RouteSubject).id.slice('person:'.length))
 }
 
-const actorOf = (subject: RouteSubject | null | undefined) =>
+export const actorOf = (subject: RouteSubject | null | undefined) =>
   String((subject as { actor?: string } | null | undefined)?.actor ?? subject?.id)
 
 /**
@@ -276,6 +277,39 @@ export async function businessBoard(
   const unpostedOf = new Map(unposted.map((u) => [u.taskId, u.questionId]))
 
   const observed = await observedPriorities(db, ids)
+  const reviews = ids.length
+    ? await db
+        .select({
+          taskId: businessReview.taskId,
+          actor: businessReview.actor,
+          at: businessReview.at,
+          action: businessReview.action,
+          issueNumber: businessReview.issueNumber,
+        })
+        .from(businessReview)
+        .where(inArray(businessReview.taskId, ids))
+        .orderBy(asc(businessReview.id))
+    : []
+  const decisions = new Map<number, (typeof reviews)[number]>()
+  const followUps = new Map<number, number>()
+  for (const review of reviews) {
+    if (review.issueNumber !== null) followUps.set(review.taskId, review.issueNumber)
+    if (review.action === 'accept' || review.issueNumber !== null)
+      decisions.set(review.taskId, review)
+  }
+  const githubTasks = new Set(
+    ids.length
+      ? (
+          await db
+            .select({ id: task.id })
+            .from(task)
+            .innerJoin(repository, sql`lower(${repository.fullName}) = lower(${task.repository})`)
+            .where(
+              and(inArray(task.id, ids), eq(task.source, 'github'), eq(repository.enabled, true)),
+            )
+        ).map((r) => r.id)
+      : [],
+  )
 
   const placed = tasks.map((card) => {
     const list = history.get(card.id) ?? []
@@ -326,6 +360,8 @@ export async function businessBoard(
       .find((found) => found !== undefined)
     const labels = [...(card.labels ?? []), ...(request ? [request.kind] : [])]
     const unpostedQuestion = unpostedOf.get(card.id)
+    const decision = decisions.get(card.id)
+    const number = followUps.get(card.id)
     return {
       taskId: card.id,
       repository: card.repository,
@@ -341,6 +377,12 @@ export async function businessBoard(
       question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
       unpostedAnswer: unpostedQuestion === undefined ? null : { questionId: unpostedQuestion },
       versions,
+      canAskChanges: column === 'live' && githubTasks.has(card.id),
+      accepted:
+        decision?.action === 'accept'
+          ? { actor: decision.actor, at: decision.at.toISOString() }
+          : null,
+      followUp: number === undefined ? null : { number, url: issueUrl(card.repository, number) },
       releaseCheck: round ?? null,
       mayTakeMoreRounds: mayTakeMoreRounds(labels),
       priority: currentPriority(card, observed),
@@ -375,6 +417,9 @@ export async function businessBoard(
       question: null,
       unpostedAnswer: null,
       versions: [],
+      canAskChanges: false,
+      accepted: null,
+      followUp: null,
       releaseCheck: null,
       mayTakeMoreRounds: mayTakeMoreRounds([r.kind]),
       priority: null,
@@ -395,7 +440,7 @@ export async function businessBoard(
     .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
   const withCost = role === 'owner' || role === 'pm'
   const metrics = businessMetrics(
-    [...(await metricTasks(db, tasks, history, withCost)), ...waitingForDelivery],
+    [...(await metricTasks(db, tasks, history, withCost, decisions)), ...waitingForDelivery],
     { now, periodDays: period, withCost },
   )
   return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
@@ -410,6 +455,7 @@ async function metricTasks(
   tasks: readonly TaskCard[],
   history: ReadonlyMap<number, ColumnEvent[]>,
   withCost: boolean,
+  decisions: ReadonlyMap<number, { action: 'accept' | 'changes' }>,
 ): Promise<MetricTask[]> {
   const ids = tasks.map((card) => card.id)
   const asked = ids.length
@@ -447,6 +493,7 @@ async function metricTasks(
   }
   return tasks.map((card) => ({
     createdAt: card.createdAt,
+    review: decisions.get(card.id)?.action,
     events: history.get(card.id) ?? [],
     questions: questions.get(card.id) ?? [],
     ...(withCost ? { costs: costs.get(card.id) ?? [] } : {}),
@@ -730,7 +777,11 @@ export async function createRequest(
 }
 
 /** The task, when the subject may act on it: a requester only on a request they created. */
-async function taskFor(db: Database, subject: RouteSubject | null | undefined, taskId: number) {
+export async function taskFor(
+  db: Database,
+  subject: RouteSubject | null | undefined,
+  taskId: number,
+) {
   const [row] = await db.select().from(task).where(eq(task.id, taskId))
   if (!row) throw new ActionRefused('there is no such request')
   const scope = creatorScope(subject)

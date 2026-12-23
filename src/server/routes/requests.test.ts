@@ -33,6 +33,14 @@ vi.mock('../panel/business-board', () => ({
   businessRound: async (_db: unknown, id: number) => (id === 1 ? { id, journeys: [] } : undefined),
 }))
 
+vi.mock('../panel/business-review', () => ({
+  reviewRequest: async (...args: unknown[]) => {
+    calls.list.push(['review', ...args])
+    const { ActionRefused } = await import('../panel/actions')
+    throw new ActionRefused('this request is not live')
+  },
+}))
+const review = await import('./requests/[task]/review')
 const { GET, POST } = await import('./requests')
 const answer = await import('./requests/[task]/answer')
 const priority = await import('./requests/[task]/priority')
@@ -129,4 +137,24 @@ describe('the business board routes', () => {
     })
     expect(calls.list).toEqual([['settle', 'deps', ALICE, submission]])
   })
+})
+
+it('validates Live decisions and passes the authenticated reviewer to the action', async () => {
+  for (const subject of [ALICE, PM]) expect(await allowed(review.POST, subject)).toBe(true)
+  for (const subject of [null, { id: 'person:9', role: 'viewer' }])
+    expect(await allowed(review.POST, subject)).toBe(false)
+  const schema = (
+    review.POST as unknown as { body: { safeParse: (v: unknown) => { success: boolean } } }
+  ).body
+  expect(schema.safeParse({ action: 'changes', note: ' ' }).success).toBe(false)
+  expect(schema.safeParse({ action: 'accept' }).success).toBe(true)
+  const body = { action: 'changes', note: 'Add dates' }
+  expect(schema.safeParse(body).success).toBe(true)
+  const response = (await run(review.POST, {
+    ctx: { subject: ALICE },
+    params: { task: 3 },
+    body,
+  })) as Response
+  expect(response.status).toBe(409)
+  expect(calls.list).toEqual([['review', 'deps', ALICE, 3, body]])
 })

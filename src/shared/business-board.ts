@@ -223,6 +223,9 @@ export type BusinessCard = {
   unpostedAnswer: { questionId: number } | null
   /** The versions it shipped in, in "Live", from the release that shipped it. */
   versions: string[]
+  canAskChanges: boolean
+  accepted: { actor: string; at: string } | null
+  followUp: { number: number; url: string } | null
   /** A passed Release check round of the same repository and one of those versions, if one passed. */
   releaseCheck: { roundId: number; tag: string; passedAt: string } | null
   mayTakeMoreRounds: boolean
@@ -256,6 +259,7 @@ export type BusinessMetrics = {
   periodDays: MetricPeriod
   /** Requests that went live in the period. */
   live: number
+  reviews: { accepted: number; changes: number; unreviewed: number }
   /** Requests labelled in the period that are not live. */
   open: number
   /** From the issue being labelled to the release that shipped it, in milliseconds. */

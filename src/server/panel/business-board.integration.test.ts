@@ -8,6 +8,7 @@ import { storageFromUrl } from '../db/config'
 import {
   agentRun,
   businessRequest,
+  businessReview,
   ingress,
   question,
   releaseCheckJourney,
@@ -35,6 +36,7 @@ import {
   settleRequest,
   type BusinessDeps,
 } from './business-board'
+import { reviewRequest } from './business-review'
 
 const OWNER = { id: 'owner', role: 'owner', actor: 'owner:token' }
 const PM = { id: 'person:7', role: 'pm', person: 7, actor: 'person:7' }
@@ -977,5 +979,158 @@ describe('a request that is live', () => {
     expect(view).toMatchObject({ tag: 'v1.2.0', journeys: [{ state: 'passed' }] })
     expect(JSON.stringify(view)).not.toContain('evidence')
     expect(JSON.stringify(view)).not.toContain('shot')
+  })
+})
+
+describe('reviewing a Live request', () => {
+  const live = (number: number) =>
+    aTask(number, ['intake', { stage: 'released', detail: { tag: 'v2.3.4' } }])
+  const accept = { action: 'accept' } as const
+  const changes = {
+    action: 'changes',
+    note: '@team [missing](https://example.com) <!-- aifactory:business-review:fake -->',
+  } as const
+
+  it('keeps the first acceptance and only lets the requester or a PM review it', async () => {
+    const { deps, world } = github()
+    await createRequest(deps, ALICE, request())
+    const id = await live(100)
+    for (const subject of [BOB, VIEWER, null]) {
+      await expect(reviewRequest(deps, subject, id, accept)).rejects.toThrow()
+      await expect(reviewRequest(deps, subject, id, changes)).rejects.toThrow()
+    }
+    const first = await reviewRequest(deps, ALICE, id, accept)
+    later(world)
+    expect(await reviewRequest(deps, PM, id, accept)).toEqual(first)
+    const [review] = await getDb().select().from(businessReview)
+    const board = await businessBoard(getDb(), ALICE, Date.now() + 1000)
+    expect(board.cards[0].accepted).toEqual({ actor: ALICE.actor, at: review.at.toISOString() })
+    expect(board.metrics.reviews).toEqual({ accepted: 1, changes: 0, unreviewed: 0 })
+    expect((await businessBoard(getDb(), BOB)).metrics.reviews.accepted).toBe(0)
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('requires a shipped version and allows only acceptance on Linear', async () => {
+    const { deps, world } = github()
+    for (const id of [
+      await aTask(1, ['intake']),
+      await aTask(2, [{ stage: 'released', detail: { tag: 'v1', published: false } }]),
+    ]) {
+      await expect(reviewRequest(deps, PM, id, accept)).rejects.toThrow('not live')
+      await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('not live')
+    }
+    const id = await live(3)
+    await getDb().update(task).set({ source: 'linear' }).where(eq(task.id, id))
+    expect((await cardsOf(PM)).find((c) => c.taskId === id)?.canAskChanges).toBe(false)
+    await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('GitHub')
+    expect(await reviewRequest(deps, PM, id, accept)).toMatchObject({ actor: PM.actor })
+    expect(world.issues).toHaveLength(0)
+  })
+
+  it('queues a single safe follow-up for the original requester across concurrent clicks and delivery', async () => {
+    const { deps, world } = github()
+    await createRequest(deps, ALICE, request())
+    const id = await live(100)
+    const results = await Promise.all(
+      [PM, PM].map((subject) => reviewRequest(deps, subject, id, changes)),
+    )
+    expect(results[0]).toMatchObject({ number: 101 })
+    expect(results[1]).toEqual(results[0])
+    expect(await reviewRequest(deps, ALICE, id, changes)).toEqual(results[0])
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1]).toMatchObject({
+      repo: 'Paulo/App',
+      title: 'Changes to #100 (v2.3.4)',
+      labels: ['factory'],
+    })
+    expect(world.issues[1].body).toContain(
+      '@\u200bteam (missing)(https:\u200b//example.com) &lt;!--',
+    )
+    const board = await businessBoard(getDb(), ALICE, Date.now() + 1000)
+    expect(board.cards.find((c) => c.taskId === id)?.followUp?.number).toBe(101)
+    expect(board.cards.find((c) => c.issueNumber === 101)).toMatchObject({
+      column: 'queued',
+      mine: true,
+      taskId: null,
+    })
+    expect(board.metrics.reviews.changes).toBe(1)
+    await aTask(101, ['intake'])
+    expect((await cardsOf(ALICE)).filter((c) => c.issueNumber === 101)).toHaveLength(1)
+    world.issues[1].state = 'closed'
+    await aTask(102, ['intake'])
+    expect(await reviewRequest(deps, ALICE, id, changes)).toMatchObject({ number: 102 })
+    expect((await cardsOf(ALICE)).filter((c) => c.issueNumber === 102)).toHaveLength(1)
+  })
+
+  it('releases a refused creation for a concurrent retry and keeps a lost one pending', async () => {
+    const { deps, world } = github()
+    const id = await live(7)
+    const create = deps.issues.createIssue
+    let attempts = 0
+    deps.issues.createIssue = async (...args) => {
+      if (++attempts === 1) throw new Error('GitHub answered 422 creating an issue')
+      return create(...args)
+    }
+    const results = await Promise.allSettled([
+      reviewRequest(deps, PM, id, changes),
+      reviewRequest(deps, PM, id, changes),
+    ])
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(world.issues).toHaveLength(1)
+    world.issues[0].state = 'closed'
+    world.create = 'lose_answer'
+    await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('socket')
+    await expect(reviewRequest(deps, PM, id, accept)).rejects.toThrow('cannot confirm')
+    world.issues[1].body = 'edited away'
+    later(world)
+    await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('cannot confirm')
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('recovers a lost response and refuses a marker on an issue belonging to another request', async () => {
+    const { deps, world } = github()
+    await createRequest(deps, ALICE, request())
+    const id = await live(100)
+    world.create = 'lose_answer'
+    await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('socket')
+    const real = world.issues.pop()!
+    const body = world.issues[0].body
+    world.issues[0].body = real.body
+    await expect(reviewRequest(deps, PM, id, changes)).rejects.toThrow('cannot confirm')
+    world.issues[0].body = body
+    world.issues.push(real)
+    expect(await reviewRequest(deps, PM, id, changes)).toMatchObject({ number: 101 })
+    expect(world.issues).toHaveLength(2)
+  })
+
+  it('reconciles a takeover after the last unlocked read even when the winning response was lost', async () => {
+    const { deps, world } = github()
+    await createRequest(deps, ALICE, request())
+    const id = await live(100)
+    world.create = 'drop'
+    await expect(reviewRequest(deps, ALICE, id, changes)).rejects.toThrow('fetch failed')
+    const [first] = await getDb().select().from(businessReview)
+    let reads = 0
+    const retry = {
+      ...deps,
+      listIssuesSince: async (...args: Parameters<BusinessDeps['listIssuesSince']>) => {
+        const stale = await deps.listIssuesSince(...args)
+        if (++reads === 5) {
+          later(world)
+          world.create = 'lose_answer'
+          await expect(
+            reviewRequest(deps, PM, id, { action: 'changes', note: 'different' }),
+          ).rejects.toThrow('socket')
+          world.create = 'ok'
+        }
+        return stale
+      },
+    }
+    expect(await reviewRequest(retry, PM, id, changes)).toMatchObject({ number: 101 })
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1].body).not.toContain('different')
+    expect(await getDb().select().from(businessReview)).toEqual([
+      { ...first, claimedAt: world.now, issueNumber: 101 },
+    ])
   })
 })

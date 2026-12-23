@@ -237,7 +237,18 @@ export function Measures({
   return (
     <Surface
       title={m.title}
-      lede={current ? m.counts(metrics.live, metrics.open) : undefined}
+      lede={
+        current
+          ? [
+              m.counts(metrics.live, metrics.open),
+              t.requests.reviewCounts(
+                metrics.reviews.accepted,
+                metrics.reviews.changes,
+                metrics.reviews.unreviewed,
+              ),
+            ].join(' · ')
+          : undefined
+      }
       action={
         <select
           aria-label={m.period}
@@ -327,7 +338,9 @@ export function RequestCard({
       {card.mayTakeMoreRounds && card.column !== 'live' ? (
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
-      {card.column === 'live' ? <Live card={card} role={role} now={now} /> : null}
+      {card.column === 'live' ? (
+        <Live card={card} role={role} now={now} onChange={onChange} />
+      ) : null}
       {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
@@ -400,7 +413,88 @@ function Retry({
   )
 }
 
+function ReviewActions({ card, onChange }: { card: BusinessCard; onChange: () => void }) {
+  const {
+    t: { requests: copy },
+  } = useCopy()
+  const [editing, setEditing] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [result, setResult] = useState<number>()
+  async function submit(action: 'accept' | 'changes') {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const response = await post<{ number?: number }>(
+        `/api/requests/${card.taskId}/review`,
+        action === 'accept' ? { action } : { action, note },
+      )
+      setResult(response.number)
+      setEditing(false)
+      setNote('')
+      onChange()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        {!card.accepted && (
+          <Button size="sm" disabled={busy} onClick={() => void submit('accept')}>
+            {copy.accept}
+          </Button>
+        )}
+        {card.canAskChanges && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            aria-expanded={editing}
+            onClick={() => setEditing(!editing)}
+          >
+            {copy.askChanges}
+          </Button>
+        )}
+      </div>
+      {card.canAskChanges && editing && (
+        <div className="space-y-2">
+          <label className="block">
+            {copy.missing}
+            <Textarea
+              rows={3}
+              maxLength={2000}
+              className="mt-1 w-full"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+          <Assist
+            kind="request_feature"
+            text={note}
+            context={card.title}
+            onUse={(p) => setNote(p.text)}
+          />
+          <Button
+            size="sm"
+            disabled={busy || !note.trim() || note.length > 2000}
+            onClick={() => void submit('changes')}
+          >
+            {copy.sendChanges}
+          </Button>
+        </div>
+      )}
+      {result && result !== card.followUp?.number && <p role="status">{copy.followUp(result)}</p>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}
+
 function Live({
+  onChange,
   card,
   role,
   now,
@@ -408,6 +502,7 @@ function Live({
   card: BusinessCard
   role: BusinessBoardView['role']
   now: number
+  onChange: () => void
 }) {
   const { t } = useCopy()
   const [round, setRound] = useState<BusinessRoundView | null>(null)
@@ -416,6 +511,22 @@ function Live({
   return (
     <div className="space-y-1">
       <p>{t.requests.version(card.versions.join(', '))}</p>
+      {card.accepted && (
+        <p>
+          <time dateTime={card.accepted.at}>
+            {t.requests.accepted(card.accepted.actor, new Date(card.accepted.at).toLocaleString())}
+          </time>
+        </p>
+      )}
+      {card.followUp && (
+        <a className="underline" href={card.followUp.url} target="_blank" rel="noreferrer">
+          {t.requests.followUp(card.followUp.number)}
+        </a>
+      )}
+      {card.taskId !== null &&
+        (role === 'owner' || role === 'pm' || (role === 'requester' && card.mine)) && (
+          <ReviewActions card={card} onChange={onChange} />
+        )}
       {check ? (
         <p className="flex flex-wrap items-center gap-2 text-xs">
           <span aria-hidden className="size-2 rounded-full bg-success" />

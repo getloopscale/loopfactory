@@ -1919,3 +1919,29 @@ export const selfDeployAttempt = pgTable(
       .where(sql`${t.outcome} = 'deploying'`),
   ],
 )
+
+/** A Live decision. A changes submission is durable before GitHub is called and counts only once linked. */
+export const businessReview = pgTable(
+  'business_review',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id, { onDelete: 'cascade' }),
+    actor: text('actor').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    action: text('action', { enum: ['accept', 'changes'] }).notNull(),
+    note: text('note'),
+    submissionId: text('submission_id').unique(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    title: text('title'),
+    personId: integer('person_id'),
+    issueNumber: integer('issue_number'),
+  },
+  (t) => [
+    index('business_review_task').on(t.taskId, t.id),
+    uniqueIndex('business_review_pending')
+      .on(t.taskId)
+      .where(sql`${t.action} = 'changes' and ${t.issueNumber} is null`),
+  ],
+)

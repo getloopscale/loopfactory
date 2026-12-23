@@ -14,6 +14,8 @@ const DAY_MS = 86_400_000
 export type MetricTask = {
   /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
+  /** Latest confirmed Live decision. A pending follow-up is not a decision yet. */
+  review?: 'accept' | 'changes'
   events: readonly ColumnEvent[]
   questions: readonly {
     askedAt: string
@@ -150,6 +152,11 @@ export function businessMetrics(
   const metrics: BusinessMetrics = {
     periodDays,
     live: live.length,
+    reviews: {
+      accepted: live.filter(({ t }) => t.review === 'accept').length,
+      changes: live.filter(({ t }) => t.review === 'changes').length,
+      unreviewed: live.filter(({ t, at }) => !t.review && now - at >= 7 * DAY_MS).length,
+    },
     open,
     requestToLive: leads.length
       ? { medianMs: quantile(leads, 0.5), p90Ms: quantile(leads, 0.9) }

@@ -46,6 +46,18 @@ const measure = (tasks: MetricTask[], withCost = true, periodDays: 30 | 90 | 365
   businessMetrics(tasks, { now: NOW, periodDays, withCost })
 
 describe('request to live', () => {
+  it('counts explicit decisions and treats silence as unreviewed from exactly seven days', () => {
+    expect(
+      measure([
+        liveTask(7, 1),
+        liveTask(7, 0),
+        liveTask(10, 2),
+        liveTask(12, 1, [], { review: 'accept' }),
+        liveTask(11, 1, [], { review: 'changes' }),
+      ]).reviews,
+    ).toEqual({ accepted: 1, changes: 1, unreviewed: 2 })
+  })
+
   it('is the median and 90th percentile from the label to the release that shipped', () => {
     const tasks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((h) => liveTask(10, h))
     const metrics = measure(tasks)
@@ -121,6 +133,7 @@ describe('request to live', () => {
       requestToLive: null,
       waitingOnBusiness: null,
       liveWithoutPerson: null,
+      reviews: { accepted: 0, changes: 0, unreviewed: 0 },
       sentBack: null,
       costPerRequest: null,
     })
