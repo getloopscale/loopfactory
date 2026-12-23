@@ -148,3 +148,17 @@ it('accepts only boolean preparation results', () => {
     expect(answer?.prepared).toBe(typeof prepared === 'boolean' ? prepared : undefined)
   }
 })
+
+it('does not use an unavailable environment to confirm or clear product findings', () => {
+  const outage = JSON.stringify({
+    environmentUnavailable: true,
+    observed: 'Staging stopped answering.',
+    findings: [seen],
+    reproduced: true,
+  })
+  expect(parseExploration(`{"findings":[]}\n${outage}`)).toBeUndefined()
+  expect(parseReproduction(outage)).toMatchObject({
+    reproduced: false,
+    observed: 'Staging stopped answering.',
+  })
+})

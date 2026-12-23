@@ -34,7 +34,7 @@ export type SeenFinding = {
 
 export type JourneyAnswer = {
   prepared?: boolean
-  passed: boolean
+  passed: boolean | undefined
   observed: string
   findings: SeenFinding[]
   evidence: SeenEvidence[]
@@ -104,6 +104,14 @@ const findings = (value: unknown): SeenFinding[] =>
 export function parseJourney(answer: string): JourneyAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
+    if (parsed.environmentUnavailable === true) {
+      return {
+        passed: undefined,
+        observed: observed || 'Staging was unavailable.',
+        findings: [],
+        evidence: evidence(parsed.evidence),
+      }
+    }
     if (typeof parsed.passed !== 'boolean' || observed === '') return undefined
     return {
       ...(typeof parsed.prepared === 'boolean' && { prepared: parsed.prepared }),
@@ -117,15 +125,25 @@ export function parseJourney(answer: string): JourneyAnswer | undefined {
 
 /** `{"findings":[...]}`: what an agent that explored on its own saw go wrong, which may be nothing. */
 export function parseExploration(answer: string): SeenFinding[] | undefined {
-  return last(answer, (parsed) =>
-    Array.isArray(parsed.findings) ? findings(parsed.findings) : undefined,
-  )
+  // An outage is a final answer, but cannot vouch for earlier findings being gone.
+  const result = last(answer, (parsed) => {
+    if (parsed.environmentUnavailable === true) return null
+    return Array.isArray(parsed.findings) ? findings(parsed.findings) : undefined
+  })
+  return result ?? undefined
 }
 
 /** `{"reproduced":bool,"observed":"..."}`: the second agent's verdict over one finding. */
 export function parseReproduction(answer: string): ReproductionAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
+    if (parsed.environmentUnavailable === true) {
+      return {
+        reproduced: false,
+        observed: observed || 'Staging was unavailable.',
+        evidence: evidence(parsed.evidence),
+      }
+    }
     if (typeof parsed.reproduced !== 'boolean' || observed === '') return undefined
     return { reproduced: parsed.reproduced, observed, evidence: evidence(parsed.evidence) }
   })

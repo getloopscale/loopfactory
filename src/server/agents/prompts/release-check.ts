@@ -27,7 +27,7 @@ ${staging.repositories.length ? `The test repositories are ${staging.repositorie
 Rules:
 - Use only what a user has: the panel in the browser, and GitHub through the panel or its pages. Do not read the factory's source code, its database or its logs.
 - Change nothing outside the test repositories. Merge nothing by hand and release nothing by hand unless a step says so.
-- An unavailable staging environment or missing test data is not a product finding.
+- If staging becomes unavailable and prevents a verdict, stop and return {"environmentUnavailable":true,"observed":"what prevented the check","evidence":[]} with any evidence you kept. Use this only for an observed outage. A single failed action or a slow task alone does not prove an outage. Never report missing test data as a product finding.
 - Say only what you saw. A guess is not a finding. Quote what the screen said, and keep the address of the page.
 - Keep the evidence. After each step, and whenever the screen shows something you will report, save a screenshot of the page as a PNG in /tmp/release-check/shots (a 1280 by 800 window, the visible part only), with a short name in order such as 01-repositories.png. Keep at most twelve. Each piece of evidence in your answer says what you did, what the screen said, the address of the page and the file name of its screenshot. A statement with no evidence is not believed.
 - Severity is the harm to the person using it: blocker (cannot go on), high (a main flow is wrong and the way around is ugly), medium (a real nuisance), low (cosmetic).`

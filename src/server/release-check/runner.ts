@@ -92,8 +92,8 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     })
     return
   }
-  const missing = journey.requiresTask && !answer.prepared
-  if (!missing) {
+  const missing = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  if (!missing && answer.passed !== undefined) {
     const seen =
       !answer.passed && answer.findings.length === 0
         ? [ofJourney(journey, answer.observed)]

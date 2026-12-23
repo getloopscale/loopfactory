@@ -119,3 +119,11 @@ it('requires eligible test work before judging approval, send-back or release', 
     expect(prompt).toContain('no such task to work on')
   }
 })
+
+it('gives every journey a way to report a staging outage after preflight', () => {
+  for (const journey of JOURNEYS) {
+    expect(
+      journeyPrompt({ url: 'https://staging.example', repositories: ['o/test'] }, journey),
+    ).toContain('"environmentUnavailable":true')
+  }
+})

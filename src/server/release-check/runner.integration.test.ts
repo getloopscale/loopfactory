@@ -238,6 +238,46 @@ describe('running a release check round', () => {
     expect(opened).toEqual([])
   })
 
+  it('records a staging outage after preflight as unknown without explicit or fallback findings', async () => {
+    const outage = {
+      environmentUnavailable: true,
+      observed: 'Staging stopped answering.',
+      evidence: [{ saw: 'Connection refused' }],
+    }
+    const {
+      round: d,
+      passes,
+      opened,
+    } = deps({
+      'journey:release': JSON.stringify({
+        ...outage,
+        passed: false,
+        prepared: true,
+        findings: [SEEN],
+      }),
+      'journey:send-work-back': JSON.stringify(outage),
+      'journey:issue-to-pull-request': JSON.stringify({ ...outage, passed: false, findings: [] }),
+      explorer: NOTHING,
+      reproduce: '{"reproduced":true,"observed":"Same outage."}',
+    })
+    const selected = catalogue.filter((journey) =>
+      ['release', 'send-work-back', 'issue-to-pull-request'].includes(journey.key),
+    )
+    d.journeys = selected
+    const id = await round('auto', 'v1.0.0', selected)
+    expect((await runRound(d, id)).state).toBe('incomplete')
+    const rows = await getDb().select().from(releaseCheckJourney)
+    expect(rows).toHaveLength(3)
+    for (const row of rows) {
+      expect(row.state).toBe('unknown')
+      expect(row.observed).toBe(outage.observed)
+      expect(row.evidence).toMatchObject(outage.evidence)
+    }
+    expect(await findings()).toEqual([])
+    expect(passes).toEqual([...selected.map((journey) => `journey:${journey.key}`), 'explorer'])
+    expect(opened).toEqual([])
+  })
+
   it('runs the round when staging serves the tag', async () => {
     const id = await round()
     const { round: d, passes } = deps({ explorer: NOTHING })
