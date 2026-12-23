@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { desc, eq, inArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -13,6 +15,7 @@ import {
   type DeployFacts,
   type SelfDeployMode,
 } from './decide'
+import { deployRemote } from './deploy'
 
 /** Reads what `decide.ts` decides over, and decides nothing. Nothing it reads comes from an earlier pass's progress. */
 
@@ -36,25 +39,57 @@ export function versionWindow(tags: string[]): string[] {
 }
 
 export type DeploySource = {
-  /** Every version tag of the repository (`refs/tags/v*`), in one read. */
-  tags(repository: string): Promise<string[]>
-  /** The commit a tag points at, an annotated tag peeled. */
-  commitOf(repository: string, tag: string): Promise<string>
+  /** Tag names and peeled commits from the same advertisement. */
+  tags(): Promise<ReadonlyMap<string, string>>
   /** Whether `ancestor` is in the history of `descendant`. */
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
-/**
- * The source the cron reads: the version tags of the repository in one request to the git matching-refs API, which
- * answers every match at once and is never paged. No release object is read: the factory publishes its release with the tag.
- */
+const git = promisify(execFile)
+
+async function runGit(args: string[]) {
+  try {
+    const { stdout } = await git('git', args, {
+      timeout: 30_000,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    })
+    return stdout
+  } catch (error) {
+    // The command and stderr can include the remote URL. Keep them out of the attempt.
+    throw new Error(
+      `git ls-remote failed (${(error as NodeJS.ErrnoException).code ?? 'interrupted'})`,
+    )
+  }
+}
+
+/** Without --refs, ls-remote includes a second, peeled line for each annotated tag. */
+export async function remoteTags(remote: string, run = runGit) {
+  const output = await run(['ls-remote', '--tags', '--', remote, 'refs/tags/v*'])
+  const tags = new Map<string, string>()
+  const peeled = new Map<string, string>()
+  for (const line of output.split('\n')) {
+    if (!line) continue
+    const match = /^([a-f0-9]{40})\trefs\/tags\/(v[^\s^]*)(\^\{\})?$/.exec(line)
+    if (!match) throw new Error('invalid tag advertisement from git ls-remote')
+    const [, sha, tag, annotated] = match
+    const refs = annotated ? peeled : tags
+    if (refs.has(tag)) throw new Error(`duplicate ref for ${tag}`)
+    refs.set(tag, sha)
+  }
+  for (const [tag, sha] of peeled) {
+    if (!tags.has(tag)) throw new Error(`missing tag for peeled ref ${tag}`)
+    tags.set(tag, sha)
+  }
+  return tags
+}
+
 export function githubDeploySource(
-  api: Pick<GithubApi, 'versionTagsOnce' | 'commitOf' | 'contains'>,
+  api: Pick<GithubApi, 'contains'>,
   token: (repository: string) => Promise<string>,
 ): DeploySource {
   return {
-    tags: async (repository) => api.versionTagsOnce(repository, await token(repository)),
-    commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
+    tags: () => remoteTags(deployRemote(process.env)),
     contains: async (repository, descendant, ancestor) =>
       api.contains(repository, await token(repository), descendant, ancestor),
   }
@@ -107,13 +142,13 @@ export async function deployFacts(
   const { served } = env
   if (!served) return { ...facts, unread: 'production does not say which commit it serves' }
   try {
-    const published = versionWindow(
-      await read('list the version tags', () => source.tags(repository)),
-    )
+    const tags = await read('list the version tags', () => source.tags())
+    const published = versionWindow([...tags.keys()])
     facts.listed = published.length > 0
     const window: { tag: string; commit: string }[] = []
     for (const tag of published) {
-      const commit = await read(`read the commit of ${tag}`, () => source.commitOf(repository, tag))
+      const commit = tags.get(tag)
+      if (!commit) throw new Unread(`could not read the commit of ${tag} in the tag listing`)
       // A release on the served commit is no candidate, and version order says nothing of ancestry: the older
       // ones are still read, and the comparisons decide.
       if (commit !== served) window.push({ tag, commit })

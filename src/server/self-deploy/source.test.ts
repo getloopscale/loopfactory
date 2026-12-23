@@ -1,10 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { createGithubApi } from '../github/pulls'
 import { SELF_DEPLOY_WINDOW } from './decide'
-import { githubDeploySource, versionWindow } from './facts'
+import { remoteTags, versionWindow } from './facts'
 
-const noWait = async () => {}
+const sha = 'a'.repeat(40)
 
 describe('the window of releases the self-deploy cron reads (#1306)', () => {
   it('orders version tags by semver, highest first', () => {
@@ -29,31 +28,31 @@ describe('the window of releases the self-deploy cron reads (#1306)', () => {
     expect(window).not.toContain('v0.26.0')
   })
 
-  it('reads 150 tags in exactly one matching-refs request, never paged, and no release object', async () => {
-    const seen: string[] = []
-    const refs = Array.from({ length: 150 }, (_, i) => ({ ref: `refs/tags/v0.26.${i}` }))
-    const api = createGithubApi(async (url) => {
-      seen.push(url)
-      return Response.json(refs)
-    }, noWait)
-    const source = githubDeploySource(api, async () => 'token')
-    const tags = await source.tags('o/r')
-    expect(tags).toHaveLength(150)
-    expect(seen).toHaveLength(1)
-    expect(new URL(seen[0]).pathname).toBe('/repos/o/r/git/matching-refs/tags/v')
-    expect(new URL(seen[0]).search).toBe('')
-    expect(versionWindow(tags)[0]).toBe('v0.26.149')
+  it('reads all tags and peels annotated tags in one remote advertisement', async () => {
+    const lines = Array.from({ length: 150 }, (_, i) => `${sha}\trefs/tags/v0.26.${i}`)
+    const commit = 'b'.repeat(40)
+    lines.push(`${commit}\trefs/tags/v0.26.149^{}`)
+    const run = vi.fn(async () => lines.join('\n') + '\n')
+    const tags = await remoteTags('origin', run)
+    expect(run).toHaveBeenCalledOnce()
+    expect(run).toHaveBeenCalledWith(['ls-remote', '--tags', '--', 'origin', 'refs/tags/v*'])
+    expect(tags.size).toBe(150)
+    expect(tags.get('v0.26.0')).toBe(sha)
+    expect(tags.get('v0.26.149')).toBe(commit)
+    expect(versionWindow([...tags.keys()])[0]).toBe('v0.26.149')
   })
 
-  it('fails the read when GitHub answers something that is not a list of tags', async () => {
-    for (const body of [{ message: 'x' }, [{ ref: 'refs/heads/v1' }]]) {
-      const api = createGithubApi(async () => Response.json(body), noWait)
-      await expect(githubDeploySource(api, async () => 'token').tags('o/r')).rejects.toThrow()
+  it('rejects a malformed or incomplete advertisement in full', async () => {
+    for (const line of ['invalid', `${sha}\trefs/heads/v1`, `${sha}\trefs/tags/v1.0.0^{}`]) {
+      await expect(
+        remoteTags('origin', async () => `${sha}\trefs/tags/v0.26.9\n${line}`),
+      ).rejects.toThrow()
     }
   })
 
-  it('fails the read when GitHub refuses the tags', async () => {
-    const api = createGithubApi(async () => new Response('Bad Gateway', { status: 502 }), noWait)
-    await expect(githubDeploySource(api, async () => 'token').tags('o/r')).rejects.toThrow()
+  it('reports a failed git read without exposing the remote', async () => {
+    await expect(remoteTags('/dev/null/missing')).rejects.toThrow(
+      /^git ls-remote failed \([^)]+\)$/,
+    )
   })
 })

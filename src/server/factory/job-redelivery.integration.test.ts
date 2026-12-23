@@ -104,8 +104,7 @@ describe('a run-task delivered a second time', () => {
     const decision = await selfDeployPass(
       getDb(),
       {
-        tags: async () => ['v1.0.0'],
-        commitOf: async () => commit,
+        tags: async () => new Map([['v1.0.0', commit]]),
         contains: async () => true,
       },
       'o/factory',

@@ -49,12 +49,7 @@ beforeEach(async () => {
 })
 
 const source: DeploySource = {
-  tags: async () => published.map((r) => r.tag),
-  commitOf: async (_repository, tag) => {
-    const found = published.find((r) => r.tag === tag)
-    if (!found) throw new Error(`no tag ${tag}`)
-    return found.sha
-  },
+  tags: async () => new Map(published.map(({ tag, sha }) => [tag, sha])),
   contains: async (_repository, descendant, ancestor) => {
     await duringRead?.()
     const known = history[`${descendant}>${ancestor}`]
@@ -285,22 +280,19 @@ describe('selfDeployPass (#1188)', () => {
       new RateLimited(403, 'core', new Date(+NOW + 3_600_000), 'API rate limit exceeded'),
   }
   it.each(
-    (['failure', 'rate limit'] as const).flatMap((refusal) => [
-      ['the tag listing', 'list the version tags', refusal],
-      ['the commit of a tag', 'read the commit of v0.31.0', refusal],
-      ['a comparison', 'compare v0.31.0 with the served commit', refusal],
-    ]),
+    (['failure', 'rate limit'] as const).flatMap<[string, string, keyof typeof refusals]>(
+      (refusal) => [
+        ['the tag listing', 'list the version tags', refusal],
+        ['a comparison', 'compare v0.31.0 with the served commit', refusal],
+      ],
+    ),
   )('changes nothing when %s cannot be read (%s, a %s)', async (_what, said, refusal) => {
     await pass('trial')
     const refuse = refusals[refusal]
     const broken: DeploySource = {
       tags: async () => {
         if (said === 'list the version tags') throw refuse()
-        return source.tags(REPO)
-      },
-      commitOf: async (repository, tag) => {
-        if (said.startsWith('read the commit')) throw refuse()
-        return source.commitOf(repository, tag)
+        return source.tags()
       },
       contains: async () => {
         throw refuse()
@@ -319,9 +311,21 @@ describe('selfDeployPass (#1188)', () => {
     // One row says why; the next pass reads everything again.
     expect(await rows()).toMatchObject([
       ...before.map((r) => ({ outcome: r.outcome })),
-      { outcome: 'blocked', tag: '' },
+      { outcome: 'blocked', tag: '', reason: expect.stringContaining(refuse().message) },
     ])
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
+  })
+
+  it('does nothing when the listing lacks a commit for a version tag', async () => {
+    await pass('trial')
+    published[0].sha = ''
+    const d = deps()
+    expect(await pass('auto', d)).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringContaining('could not read the commit of v0.31.0'),
+    })
+    expect(d.launch).not.toHaveBeenCalled()
+    expect(d.gate).not.toHaveBeenCalled()
   })
 
   it('reads the whole window: a newer tag moved back to the served commit hides no older eligible release', async () => {

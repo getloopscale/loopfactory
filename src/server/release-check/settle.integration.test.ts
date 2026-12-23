@@ -184,8 +184,7 @@ describe('settling a round', () => {
     const { sha } = await roundRow(id)
     const launches: string[] = []
     const source = {
-      tags: async () => [tag],
-      commitOf: async () => sha,
+      tags: async () => new Map([[tag, sha]]),
       contains: async () => true,
     }
     const deploy: PassDeps = {
