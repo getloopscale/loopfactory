@@ -325,11 +325,12 @@ reads that file, not a convention.
   around it.
   The release train is the `release_ready` playbook: `release-facts.ts` reads each enabled repository,
   `release-train.ts` decides over it and reads nothing. A repository in `auto` (its `release_mode`, or
-  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no task queued, running or
-  waiting for CI, no release or publication in flight (a publication stalled on a failed check of its Version
+  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no release or
+  publication in flight (a publication stalled on a failed check of its Version
   Packages pull request does not count) and its release branch not red or still watched by
   `watch-main` gets one `release()` call per head of `develop`, as `agent:coordinator`, so `personDecisions` does
-  not count it. The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
+  not count it. Queued tasks, running tasks and tasks waiting for integration checks do not delay the release.
+  The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
   `bumpFor`: `major` only for an issue labelled `breaking`, `minor` for one labelled `enhancement` or `feature`,
   `patch` otherwise; a changesets repository follows its changesets. A red release branch is a `release_blocked`
   exception, escalated, and nothing is called; the one retry of a passing refusal is a `release_retry` exception on
@@ -430,10 +431,11 @@ reads that file, not a convention.
   a journey says what a user does and must see, never how the code does it. A finding (`release_check_finding`) moves only
   as `nextFindingState` allows, and only a `reproduced` one may become an issue: `settleRound` asks `decideFilings`,
   which files the worst first, at most `MAX_ISSUES_PER_ROUND` (5) a round, through `fileOnce` as
-  `release-check:<source>:<what broke>`, labelled `release-check`, `bug` and `factory`, and names the issue a signature already
-  has instead of filing a second. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
+  `release-check:<symptom>:<surface>`, labelled `release-check`, `bug` and `factory`, and lists every affected journey in one issue per
+  signature. The second agent classifies the symptom from `SYMPTOMS` and gives the page route. A later round that
+  reproduces it comments on the open issue with its evidence. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
-  is `verified` only when its journey passed in this round, and one reproduced again is `reopened`, its issue opened
+  is `verified` only when its journey passed in this round, and a closed one reproduced again is `reopened`, its issue opened
   again with a comment. What an agent wrote is stored through `redactSecrets`. No file under `release-check/` merges or opens
   a pull request. The panel's Release check page reads `panel/release-check-board.ts` and changes
   nothing. The cron queues the `release-check-round` job, and `runRound` (`release-check/runner.ts`) gives each journey that has

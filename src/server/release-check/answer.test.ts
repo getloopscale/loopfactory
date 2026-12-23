@@ -79,7 +79,37 @@ describe("reading the second agent's verdict", () => {
     expect(parseReproduction('{"reproduced":true,"observed":"Same: no tag."}')).toEqual({
       reproduced: true,
       observed: 'Same: no tag.',
+      symptom: 'other',
+      surface: 'unknown',
       evidence: [],
+    })
+  })
+
+  it('reads the symptom and the affected route from the second pass', () => {
+    const answer = JSON.stringify({
+      reproduced: true,
+      observed: 'queued',
+      symptom: 'task_never_starts',
+      surface: '/tasks/42?tab=work',
+    })
+    expect(parseReproduction(answer)).toMatchObject({
+      symptom: 'task_never_starts',
+      surface: '/tasks/[id]',
+    })
+  })
+
+  it('keeps an unknown symptom as other and falls back to the evidence page', () => {
+    const answer = JSON.stringify({
+      reproduced: true,
+      observed: 'blank',
+      symptom: 'blank_screen',
+      surface: 'a journey',
+      evidence: [{ saw: 'blank', url: 'https://staging.example/inbox/?token=x#here' }],
+    })
+    expect(parseReproduction(answer)).toMatchObject({
+      reproduced: true,
+      symptom: 'other',
+      surface: '/inbox',
     })
   })
 

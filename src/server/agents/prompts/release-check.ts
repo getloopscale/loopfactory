@@ -1,3 +1,4 @@
+import { SYMPTOMS } from '../../release-check/decide'
 import type { Journey } from '../../release-check/journeys'
 
 /**
@@ -81,8 +82,11 @@ Reported: ${finding.actual}
 
 It is reproduced only when you see what was reported, or the same failure in other words. When the steps cannot be followed, or you see what was expected, it is not.
 
+Choose the symptom you observed from ${SYMPTOMS.join(', ')}. Use other if none fits. For a task that stays queued without running, use task_never_starts.
+Give the pathname of the page where the failure occurred as surface, without a query or fragment. Use the page where you saw the failure, even if the journey began elsewhere.
+
 Finish with one JSON object on its own, and nothing after it:
 
-{"reproduced":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
+{"symptom":"one of the listed symptoms","surface":"/path","reproduced":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
 `
 }

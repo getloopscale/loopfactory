@@ -41,6 +41,10 @@ function deps(preflight?: RoundDeps['preflight']): RoundDeps {
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),
+    readIssue: async () => ({ title: '', body: '' }),
+    updateIssue: async () => {},
+    findComment: async () => undefined,
+    updateComment: async () => {},
     comment: async () => {},
     reopenIssue: async () => {},
   }
