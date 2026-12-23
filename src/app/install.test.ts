@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it, vi } from 'vitest'
+import { refreshPushIdentity } from './lib/push-identity'
 
 const root = join(__dirname, '..', '..')
 const read = (file: string) => readFileSync(join(root, file), 'utf8')
@@ -30,15 +31,28 @@ async function click(url: string, windows: ReturnType<typeof windowAt>[]) {
 }
 
 describe('push recipient verification', () => {
-  function worker() {
+  function delayedResponse() {
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+    return { pending, finish }
+  }
+
+  function worker(channel?: unknown) {
     const listeners = new Map<string, (event: unknown) => void>()
     const visible: { data: unknown; close: () => void }[] = []
     const showNotification = vi.fn(async (_title: string, options: NotificationOptions) => {
       visible.push({ data: options.data, close: vi.fn() })
     })
-    const fetch = vi.fn(async () => Response.json({ id: 7, allRequests: false }))
+    const status = vi.fn(async () => Response.json({ id: 7, allRequests: false }))
+    const network = vi.fn(async (_request: Request) => new Response('session response'))
+    const fetch = (request: string | Request) =>
+      typeof request === 'string' ? status() : network(request)
     const getNotifications = vi.fn(async () => visible)
     const self = {
+      location: { origin: 'https://panel.test' },
+      BroadcastChannel: channel,
       addEventListener: (type: string, listener: (event: unknown) => void) =>
         listeners.set(type, listener),
       registration: {
@@ -62,7 +76,28 @@ describe('push recipient verification', () => {
       return done
     }
     const change = () => listeners.get('message')!({ data: { type: 'push-session-changed' } })
-    return { push, change, showNotification, fetch, caches, visible, getNotifications }
+    function request(method: string, path: string) {
+      const request = new Request(new URL(path, self.location.origin), { method })
+      let response: Promise<Response> | undefined
+      listeners.get('fetch')?.({
+        request,
+        respondWith: (result: Promise<Response>) => {
+          response = result
+        },
+      })
+      return response ?? network(request)
+    }
+    return {
+      push,
+      change,
+      showNotification,
+      fetch: status,
+      caches,
+      visible,
+      getNotifications,
+      request,
+      network,
+    }
   }
 
   it('shows a verified push without a title as LoopFactory, grouped by its tag', async () => {
@@ -120,6 +155,134 @@ describe('push recipient verification', () => {
     await w.push({ subscriptionId: 7, body: 'old account' })
     expect(w.visible[0].close).toHaveBeenCalledOnce()
   })
+
+  it.each(['logout', 'account switch', 'offline'])(
+    'never displays the first response while confirmation is pending after a missed message (%s)',
+    async (reason) => {
+      const w = worker()
+      const { pending, finish } = delayedResponse()
+      w.fetch.mockReturnValueOnce(pending)
+      const done = w.push({ subscriptionId: 7, body: 'previous account' })
+      await vi.waitFor(() => expect(w.fetch).toHaveBeenCalledOnce())
+      // The page could not signal the worker, and its cleanup snapshot was empty.
+      expect(await w.getNotifications()).toEqual([])
+      const confirmation = delayedResponse()
+      w.fetch.mockReturnValueOnce(confirmation.pending)
+      finish(Response.json({ id: 7, allRequests: false }))
+      await vi.waitFor(() => expect(w.fetch).toHaveBeenCalledTimes(2))
+      expect(w.showNotification).not.toHaveBeenCalled()
+      confirmation.finish(
+        reason === 'offline'
+          ? new Response(null, { status: 503 })
+          : Response.json({ id: reason === 'logout' ? null : 8, allRequests: false }),
+      )
+      await done
+      expect(w.showNotification).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['POST', '/api/panel/push/subscribe'],
+    ['POST', '/api/panel/push/unsubscribe'],
+    ['POST', '/api/requests/push/subscribe'],
+    ['POST', '/api/requests/push/unsubscribe'],
+    ['POST', '/api/panel/logout'],
+    ['POST', '/api/panel/login'],
+    ['GET', '/api/panel/auth/github/callback?code=example'],
+    ['GET', '/api/panel/auth/google/callback?code=example'],
+  ])(
+    'invalidates even the last pending check on %s %s without a page message',
+    async (method, path) => {
+      const w = worker()
+      const { pending, finish } = delayedResponse()
+      w.fetch
+        .mockResolvedValueOnce(Response.json({ id: 7, allRequests: false }))
+        .mockReturnValueOnce(pending)
+      const old = w.push({ subscriptionId: 7, body: 'previous account' })
+      await vi.waitFor(() => expect(w.fetch).toHaveBeenCalledTimes(2))
+      const response = await w.request(method, path)
+      expect(await response.text()).toBe('session response')
+      expect(w.network).toHaveBeenCalledOnce()
+      finish(Response.json({ id: 7, allRequests: false }))
+      await old
+      expect(w.showNotification).not.toHaveBeenCalled()
+    },
+  )
+
+  it('leaves ordinary requests and other origins alone during verification', async () => {
+    const w = worker()
+    w.fetch.mockImplementationOnce(async () => {
+      await w.request('GET', '/api/panel/login')
+      await w.request('POST', '/api/requests/push/status')
+      await w.request('POST', 'https://other.example/api/panel/logout')
+      return Response.json({ id: 7, allRequests: false })
+    })
+    await w.push({ subscriptionId: 7, body: 'verified' })
+    expect(w.showNotification).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the display blocked until overlapping session requests settle, including failures', async () => {
+    const w = worker()
+    const { pending, finish } = delayedResponse()
+    w.network.mockReturnValueOnce(pending).mockRejectedValueOnce(new Error('offline'))
+    const logout = w.request('POST', '/api/panel/logout')
+    await expect(w.request('POST', '/api/panel/login')).rejects.toThrow('offline')
+    await w.push({ subscriptionId: 7, body: 'previous account' })
+    expect(w.showNotification).not.toHaveBeenCalled()
+    finish(new Response(null))
+    await logout
+    await w.push({ subscriptionId: 7, body: 'verified' })
+    expect(w.showNotification).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, true])(
+    'invalidates the final check from an uncontrolled tab when direct messaging fails (signed in %s)',
+    async (signedIn) => {
+      const channels = new Set<Channel>()
+      class Channel {
+        onmessage: ((event: { data: unknown }) => void) | null = null
+        constructor(readonly name: string) {
+          channels.add(this)
+        }
+        postMessage(data: unknown) {
+          for (const other of channels)
+            if (other !== this && other.name === this.name) other.onmessage?.({ data })
+        }
+        close() {
+          channels.delete(this)
+        }
+      }
+      const w = worker(Channel)
+      const postMessage = vi.fn(() => {
+        throw new Error('direct message unavailable')
+      })
+      vi.stubGlobal('BroadcastChannel', Channel)
+      vi.stubGlobal('navigator', {
+        serviceWorker: {
+          getRegistration: async () => ({
+            active: { postMessage },
+            getNotifications: w.getNotifications,
+          }),
+        },
+      })
+      try {
+        const { pending, finish } = delayedResponse()
+        w.fetch
+          .mockResolvedValueOnce(Response.json({ id: 7, allRequests: false }))
+          .mockReturnValueOnce(pending)
+        const old = w.push({ subscriptionId: 7, body: 'previous account' })
+        await vi.waitFor(() => expect(w.fetch).toHaveBeenCalledTimes(2))
+        await refreshPushIdentity(signedIn)
+        expect(postMessage).toHaveBeenCalledOnce()
+        expect(w.visible).toEqual([])
+        finish(Response.json({ id: 7, allRequests: false }))
+        await old
+        expect(w.showNotification).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 
   it('discards a successful status response overtaken by an account change', async () => {
     const w = worker()
