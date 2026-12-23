@@ -41,31 +41,65 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
 export function issueDraft(request: string) {
   const text = request.trim()
-  if (
-    !/^(?:(?:please|por favor|can you|could you|você pode|pode),?\s+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:a|an|uma|um|small|simple|new|github|pequena|simples|nova)\s+)*issue\b/i.test(
+  const starter =
+    /^(?:(?:please|por favor|can you|could you|você pode|pode|i want to|quero),?\s+)?(?:create|open|file|crie|criar|abra|abrir)\s+(?:(?:a|an|uma|um|small|simple|new|github|pequena|simples|nova)\s+)*issue\b/i.exec(
       text,
+    )
+  if (!starter) return
+  const details = text.slice(starter[0].length).trim()
+  // Opening an existing issue is navigation, even when the owner uses the creation starter.
+  if (
+    /^(?:(?:for|para|in|em)\s+)?(?:[\w-]+\/[\w.-]+\s*#|https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/|(?:nº|número|number)?\s*#?)\s*\d+\b/i.test(
+      details,
     )
   )
     return
 
-  const repositories: string[] = text.match(/\b[\w-]+\/[\w.-]*[\w-]\b/g) ?? []
+  // Keep clause boundaries outside quoted titles, even if they contain words like "body".
+  const fields = details.replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, (value) =>
+    /^[\w-]+\/[\w.-]+$/.test(value.slice(1, -1)) ? value : ' '.repeat(value.length),
+  )
+  const body =
+    /\b(?:with|com)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/i.exec(
+      fields,
+    )
+  const header = fields.slice(0, body?.index)
+  const markers = [
+    ...header.matchAll(/\b(?:(?:titled|called|com o título|intitulada)\b|(?:title|título)\s*:)/gi),
+  ]
+  const marker = markers[0]
+  const start = marker ? marker.index + marker[0].length : header.length
+  const destination = /\b(?:in|em|no|na|for|para)\s+["'`“]?[\w-]+\//i.exec(header.slice(start))
+  const end = destination ? start + destination.index : header.length
+
+  // A path in the title isn't a repository, even if it looks like owner/name.
+  const outside = header.slice(0, start) + ' ' + header.slice(end)
+  const repositories = outside.match(/\b[\w-]+\/[\w.-]*[\w-]\b/g) ?? []
   const repository = repositories.length === 1 ? repositories[0]! : ''
-  // A repository in backticks is common in chat. Don't mistake it for a quoted title.
-  const quoted = [...text.matchAll(/["“`]([^"”`\n]+)["”`]|'([^'\n]+)'/g)]
-    .map((match) => (match[1] ?? match[2])!.trim())
-    .filter((value) => !repositories.includes(value))
-  const trailing = /\b(?:titled|called|com o título|intitulada)\s+([^/\n]+)$/i.exec(text)?.[1]
-  const title = quoted.length === 0 ? trailing?.trim() : quoted.length === 1 ? quoted[0] : ''
+  if (markers.length !== 1) return { repository, title: '' }
+
+  const value = details
+    .slice(start, end)
+    .trim()
+    .replace(/[,;.]$/, '')
+    .trim()
+  const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|`([^`]+)`)$/.exec(value)
+  const title = quoted
+    ? quoted.slice(1).find(Boolean)?.trim()
+    : /["“”`\n/]|^'/.test(value)
+      ? ''
+      : value
   return { repository, title: title ?? '' }
 }
 
 /** Only the latest request counts. Looking something up alone is not an answer. */
-export function hasReply(messages: ChatMessageView[]): boolean {
+export function hasReply(messages: ChatMessageView[], status: 'done' | 'error' = 'done'): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'user') break
     if (message.role !== 'assistant') continue
-    if (textOf(message).trim()) return true
+    // A failed stream may have printed progress before reaching an approval.
+    if (status === 'done' && textOf(message).trim()) return true
     if (
       message.parts.some(
         (part) =>

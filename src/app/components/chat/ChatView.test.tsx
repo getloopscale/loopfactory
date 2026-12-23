@@ -36,6 +36,7 @@ import { ChatsProvider } from '../../lib/chats'
 
 import { ChatView } from './ChatView'
 import { CopyProvider, LANGUAGE_KEY } from '../../lib/copy'
+import { en } from '../../lib/copy/en'
 import { ptBR } from '../../lib/copy/pt-BR'
 // The owner's language is Portuguese here; the dictionary keys say what is on the screen.
 window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
@@ -732,6 +733,20 @@ describe('creating an issue when the model cannot answer', () => {
   const recover = () => screen.queryByRole('button', { name: ptBR.chat.createManually })
   const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
 
+  it.each([
+    ['en', en],
+    ['pt-BR', ptBR],
+  ] as const)('offers recovery for the %s composer starter', (language, copy) => {
+    window.localStorage.setItem(LANGUAGE_KEY, language)
+    try {
+      agent.thread = [text('u', 'user', copy.composer.startIssue.text + repository)]
+      render(tree())
+      expect(screen.getByRole('button', { name: copy.chat.createManually })).toBeDefined()
+    } finally {
+      window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    }
+  })
+
   it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
     agent.status = status
     routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
@@ -757,6 +772,37 @@ describe('creating an issue when the model cannot answer', () => {
     expect(recover()).toBeNull()
     expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
   })
+
+  it('offers recovery when a stream fails after partial text', async () => {
+    agent.status = 'streaming'
+    agent.thread = [request, text('a', 'assistant', 'Checking...')]
+    const view = render(tree())
+    expect(recover()).toBeNull()
+    agent.status = 'error'
+    view.rerender(tree())
+    expect(recover()).toBeTruthy()
+    expect(await screen.findByText(/Checking/)).toBeDefined()
+    agent.status = 'done'
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+  })
+
+  it.each(['output-denied', 'output-available'])(
+    'respects a terminal action after partial text (%s)',
+    (state) => {
+      agent.thread = [
+        request,
+        text('a', 'assistant', 'Checking...'),
+        {
+          id: 'tool',
+          role: 'assistant',
+          parts: [{ type: 'dynamic-tool', toolName: 'start_job', state }],
+        },
+      ]
+      render(tree())
+      expect(recover()).toBeNull()
+    },
+  )
 
   it('keeps the draft on a failed write without claiming success', async () => {
     routes['POST /api/panel/jobs'] = () =>

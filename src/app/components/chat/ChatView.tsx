@@ -182,7 +182,10 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const running = agent.status === 'streaming'
 
   const draft =
-    request && !locked && (finished || agent.status === 'error') && !hasReply(messages)
+    request &&
+    !locked &&
+    (agent.status === 'done' || agent.status === 'error') &&
+    !hasReply(messages, agent.status)
       ? issueDraft(textOf(request))
       : undefined
   const createdIssue = draft && recovered?.requestId === request?.id ? recovered?.job : undefined

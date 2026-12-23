@@ -13,6 +13,7 @@ import {
   promptWith,
   textOf,
 } from './chat'
+import { en } from './copy/en'
 import { ptBR } from './copy/pt-BR'
 
 // The words under test are those of the Portuguese dictionary.
@@ -304,10 +305,41 @@ describe('issue creation recovery', () => {
     })
   })
 
+  it.each([en, ptBR])('recognizes the composer starter $composer.startIssue.text', (copy) => {
+    expect(issueDraft(copy.composer.startIssue.text + 'o/repo')?.repository).toBe('o/repo')
+  })
+
   it('preserves apostrophes within a quoted title', () => {
     expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
       "Update the owner's guide",
     )
+  })
+
+  it.each([
+    'Create an issue in o/repo titled Improve README welcome with body "Update the introduction"',
+    'Create an issue titled Improve README welcome in o/repo',
+    'Create an issue titled "Improve README welcome" in o/repo with description "See docs/intro"',
+    'Crie uma issue com o título Improve README welcome em o/repo com a descrição "Atualize a introdução"',
+    'Create an issue in o/repo, title: Improve README welcome, body: "Update the introduction"',
+  ])('separates the title, repository and body in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: 'Improve README welcome' })
+  })
+
+  it.each([
+    'Create an issue in o/repo with body "Update the introduction"',
+    'Open an issue in o/repo about "a regression"',
+    'Create an issue in o/repo titled "A" or "B"',
+    'Create an issue in o/repo titled "unfinished',
+    'Open an issue in o/repo titled A or titled B',
+  ])('does not guess an uncertain title in %s', (request) => {
+    expect(issueDraft(request)?.title).toBe('')
+  })
+
+  it('does not use a path in the title as the destination', () => {
+    expect(issueDraft('Create an issue titled "docs/intro" in o/repo')).toEqual({
+      title: 'docs/intro',
+      repository: 'o/repo',
+    })
   })
 
   it('leaves ambiguous defaults for the owner', () => {
@@ -318,6 +350,13 @@ describe('issue creation recovery', () => {
   })
 
   it.each([
+    'Open issue #42 in o/repo',
+    'Abra a issue nº 42 em o/repo',
+    'Open issue o/repo#42',
+    'Open issue 42',
+    'Open issue number #42 in o/repo',
+    'Open issue in o/repo #42',
+    'Abra a issue #42 em o/repo',
     'Show open issues',
     'Do not create an issue',
     'Add the factory label',
