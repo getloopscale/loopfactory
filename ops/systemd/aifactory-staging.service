@@ -1,5 +1,5 @@
 [Unit]
-Description=aifactory staging (panel, crons and one worker)
+Description=aifactory staging (panel, crons and one job worker)
 After=network-online.target
 
 [Service]
@@ -7,19 +7,20 @@ WorkingDirectory=@ROOT@
 Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
-Environment=PORT=3100
+Environment=PORT=@STAGING_PORT@
 # A single staging process queues and consumes jobs and polls for answers.
 Environment=FACTORY_SERVER_ONLY=0
 Environment=FACTORY_WORKER_ONLY=0
 Environment=FACTORY_JOBS=on
-# Require staging's own database even if the user manager inherited a production URL.
+# Require the staging file to supply its own database, even when the user manager has one.
 Environment=DATABASE_URL=
 EnvironmentFile=@ROOT@/.env.local
 ExecStartPre=@NODE_BIN@/pnpm run db:check
-ExecStart=@ROOT@/node_modules/.bin/loopzero start
+# This is the only unit deployStaging restarts. Override split-process flags even from .env.local.
+ExecStart=/usr/bin/env FACTORY_SERVER_ONLY=0 FACTORY_WORKER_ONLY=0 @ROOT@/node_modules/.bin/loopzero start
 Restart=always
 RestartSec=5
-# Let LoopZero drain the active run before systemd stops its children.
+# Let the worker drain its current run before stopping the sandbox's child processes.
 KillMode=mixed
 TimeoutStopSec=243min
 
