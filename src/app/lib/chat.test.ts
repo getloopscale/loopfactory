@@ -325,6 +325,53 @@ describe('issue creation recovery', () => {
     expect(issueDraft(request)?.repository).toBe('o/repo')
   })
 
+  it.each([
+    'Open an issue 404 page missing in o/repo',
+    'Open an issue 502 on startup in o/repo',
+    'Abra uma issue 500 ao salvar em o/repo',
+  ])('recognizes a numeric problem description in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: '' })
+  })
+
+  it.each([
+    'Fix src/auth/login.ts',
+    'Update docs/intro in other/project',
+    'Fix the function called login',
+    'Keep the final period.',
+    '500 on GET /api/jobs',
+  ])('preserves the explicit title "%s" after a destination', (title) => {
+    expect(
+      issueDraft(`Create an issue in o/repo titled ${title} with body: See other/project`),
+    ).toEqual({ repository: 'o/repo', title })
+  })
+
+  it.each([
+    'Repository: o/repo\nTitle: Fix login\nBody: Compare in other/project',
+    'Body: See other/project\nRepository: o/repo\nTitle: Fix login',
+    'Title: Fix login\nDescription: See other/project\nRepo: o/repo',
+    'with body "Compare in other/project" in o/repo titled "Fix login"',
+    'in o/repo with body: See the example, called "login" in other/project, title: Fix login',
+  ])('reads only explicit fields from %s', (fields) => {
+    expect(issueDraft('Create an issue ' + fields)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix login',
+    })
+  })
+
+  it.each([
+    'Compare the button, called "Sign in" in other/project',
+    'See the note "title: Fix login in other/project" in other/project',
+    'Check the repository: other/project',
+  ])('never treats body prose as a destination or title in %s', (body) => {
+    expect(issueDraft('Create an issue with body: ' + body)).toEqual({ repository: '', title: '' })
+  })
+
+  it('keeps the entire title when the explicit repository field comes last', () => {
+    expect(
+      issueDraft('Create an issue\nTitle: Fix docs/intro in other/project\nRepository: o/repo'),
+    ).toEqual({ repository: 'o/repo', title: 'Fix docs/intro in other/project' })
+  })
+
   it('preserves apostrophes within a quoted title', () => {
     expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
       "Update the owner's guide",

@@ -42,18 +42,15 @@ const locationPrefix =
   /(?:in|on|em|no|na|for|para)\s+(?:(?:the|o|a)\s+)?(?:(?:repository|repo|repositório)\s+)?/i
 const leadingLocation = new RegExp('^' + locationPrefix.source, 'i')
 
-// Both ends must be token boundaries. Never take two segments out of a longer path or URL.
-const repositoryToken = new RegExp(
-  String.raw`(?<!\S)(${locationPrefix.source}|(?:or|ou)\s+)?` +
-    /["'`“<]?(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?[.,;:!?]?(?=\s|$)/.source,
-  'gi',
-)
-
 function existingIssue(starter: string, details: string) {
-  // "Open issue 42" navigates, but a number after an explicit creation request
-  // can start the problem description. An explicit reference (#42, URL) still wins.
-  const creating = /\b(?:create|file|crie|criar|new|nova)\b/i.test(starter)
-  if (!creating && /^\d+\b/.test(details)) return !/^\d+\s+(?:errors?|erros?)\b/i.test(details)
+  // A bare number can identify an issue to open. A numeric description can
+  // start with any number, including an HTTP status.
+  const bare = /^\d+\b[.,!?;:]?\s*/.exec(details)
+  if (bare && !/\b(?:create|file|crie|criar|new|nova)\b/i.test(starter)) {
+    const rest = details.slice(bare[0].length)
+    if (!rest || /^(?:and|e|please|por favor)\b/i.test(rest) || leadingRepository.test(rest))
+      return true
+  }
   const reference = details.replace(leadingLocation, '').replace(/^["'`“<]/, '')
   if (/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/\d+\b/i.test(reference)) return true
   const number = reference.replace(
@@ -63,66 +60,44 @@ function existingIssue(starter: string, details: string) {
   return /^(?:#|(?:nº|número|number)\s*#?)\s*\d+\b/i.test(number)
 }
 
+const quoted = /"[^"]*"|“[^”]*”|(?<!\w)'[^']*'|`[^`]*`/
+const quotedValue = new RegExp('^(?:' + quoted.source + ')')
 const titleMarker =
-  /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi
-const separatedTitle = new RegExp(
-  String.raw`(?:[,;\n]|\b(?:and|e)\s)\s*` + titleMarker.source,
+  /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/
+const bodyMarker =
+  /\b(?:(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b\s*:?|(?:body|description|descrição|corpo)\s*:)/
+const repositoryMarker = /(?<!\S)(?:repository|repo|repositório)\s*:/
+// Quoted values are atomic. Only field markers outside them can start a new field.
+const fieldToken = new RegExp(
+  `(?:${quoted.source})|(${bodyMarker.source})|(${titleMarker.source})|(${repositoryMarker.source})`,
   'gi',
 )
-const leadingTitle = new RegExp(String.raw`^(?:(?:and|e)\s+)?` + titleMarker.source, 'i')
-const hasTitle = new RegExp(titleMarker.source, 'i')
-const leadingRepository = new RegExp('^' + repositoryToken.source, 'i')
+const repoName = /["'`“<]?(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]*[\w-])\/?["'`”>]?/
+const leadingRepository = new RegExp(
+  `^(?:${locationPrefix.source})?${repoName.source}(?=[,;.?!]?(?:\\s|$))`,
+  'i',
+)
+const destination = new RegExp(
+  `(?:^|\\s)${locationPrefix.source}${repoName.source}(?:\\s+(?:or|ou)\\s+${repoName.source})?[.,;:!?]?$`,
+  'i',
+)
+const closedBody = new RegExp(
+  `^(?:${quoted.source})(?:\\s+${locationPrefix.source}${repoName.source})?[.,;!?]?$`,
+  'i',
+)
 
-/** A quoted term can start a longer sentence. Require a complete destination
- * or a title field immediately after the quote before leaving the body. */
-function followsQuotedBody(suffix: string, allowTitle: boolean) {
-  const after = suffix.replace(/^[,;.\s]+/, '').replace(/^(?:and|e)\s+/i, '')
-  const title = allowTitle && leadingTitle.exec(after)
-  if (
-    title &&
-    (/\b(?:titled|intitulada)$/i.test(title[0]) ||
-      title[0].endsWith(':') ||
-      /^\s*["“'`]/.test(after.slice(title[0].length)))
-  )
+type IssueField = 'request' | 'body' | 'title' | 'repository'
+
+/** Prose ends only at a separate field. A quoted body can also be followed
+ * directly by a destination or a title, without a separator. */
+function endsBody(before: string, marker: string, after: string) {
+  const separated = /(?:[,;\n]|\b(?:and|e)\s)\s*$/i.test(before)
+  const closed = closedBody.test(before.trim())
+  if (!closed && !separated) return false
+  if (marker.endsWith(':')) return true
+  if (/^(?:titled|intitulada|with|com)\b/i.test(marker) && quotedValue.test(after.trimStart()))
     return true
-  const destination = leadingRepository.exec(after)
-  if (!destination?.[1]) return false
-  const rest = after.slice(destination[0].length).trim()
-  return !rest || (allowTitle && leadingTitle.test(rest))
-}
-
-/** Keep field offsets into the original request. Only a closing quote or a separate
- * title field ends body prose, even when it mentions a repository or another issue. */
-function withoutBodyText(details: string, fields: string, bodies: RegExpExecArray[]) {
-  let result = ''
-  let cursor = 0
-  for (const body of bodies) {
-    if (body.index < cursor) continue
-    const start = body.index + body[0].length
-    const quoted = /^\s*:?\s*(?:"[^"]*"|“[^”]*”|'[^']*'|`[^`]*`)/.exec(details.slice(start))
-    // When the request already supplied a title, words like "called" inside the
-    // description cannot introduce a second title or expose a repository in its prose.
-    const allowTitle = !hasTitle.test(result + fields.slice(cursor, body.index))
-    const complete =
-      quoted && followsQuotedBody(details.slice(start + quoted[0].length), allowTitle)
-    let end = fields.length
-    if (quoted && complete) {
-      end = start + quoted[0].length
-    } else if (allowTitle) {
-      // In prose, "called" can describe something else. Look for a quoted
-      // value or an explicit title label, skipping ambiguous mentions.
-      for (const next of fields.slice(start).matchAll(separatedTitle)) {
-        const value = details.slice(start + next.index + next[0].length)
-        if (/\b(?:title|título)\b/i.test(next[0]) || /^\s*["“'`]/.test(value)) {
-          end = start + next.index
-          break
-        }
-      }
-    }
-    result += fields.slice(cursor, start) + ' '.repeat(end - start)
-    cursor = end
-  }
-  return result + fields.slice(cursor)
+  return closed ? /^(?:titled|intitulada)$/i.test(marker) : /^(?:with|com)\s/i.test(marker)
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
@@ -136,49 +111,65 @@ export function issueDraft(request: string) {
   const details = text.slice(starter[0].length).trim()
   if (existingIssue(starter[0], details)) return
 
-  // Keep clause boundaries outside quoted titles, even if they contain words like "body".
-  const fields = details.replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, (value) =>
-    /^(?:https:\/\/github\.com\/)?[\w-]+\/[\w.-]+\/?$/i.test(value.slice(1, -1))
-      ? value
-      : ' '.repeat(value.length),
-  )
-  const bodies = [
-    ...fields.matchAll(
-      /\b(?:with|com|and|e)\s+(?:(?:the|a|o)\s+)?(?:body|description|descrição|corpo)\b|\b(?:body|description|descrição|corpo)\s*:/gi,
-    ),
-  ]
-  const requestFields = withoutBodyText(details, fields, bodies)
-  const titles = [...requestFields.matchAll(titleMarker)]
-  const first = Math.min(titles[0]?.index ?? fields.length, bodies[0]?.index ?? fields.length)
-  const repositories = new Set<string>()
-  const destinations: number[] = []
-  for (const match of requestFields.matchAll(repositoryToken)) {
-    const [, location, name] = match
-    if (match.index >= first && !location) continue
-    if (location) destinations.push(match.index)
-    repositories.add(name)
-  }
-  const repository = repositories.size === 1 ? [...repositories][0]! : ''
-  if (titles.length !== 1) return { repository, title: '' }
+  let repository = ''
+  let titleField = ''
+  let field: IssueField = 'request'
+  let start = 0
 
-  const marker = titles[0]!
-  const start = marker.index + marker[0].length
-  const end = Math.min(
-    bodies.find((part) => part.index >= start)?.index ?? fields.length,
-    destinations.find((index) => index >= start) ?? fields.length,
-  )
-  const raw = details.slice(start, end).trim()
-  const value = (end < fields.length ? raw.replace(/\s+(?:and|e)$/i, '') : raw)
-    .replace(/[,;.]$/, '')
-    .trim()
-  // A quoted title has a clear end even if the following destination is invalid.
-  const quoted = /^(?:"[^"]+"|“[^”]+”|'[^']+'|`[^`]+`)/.exec(value)
-  if (quoted) {
-    const rest = value.slice(quoted[0].length).trim()
-    const title = !rest || leadingLocation.test(rest) ? quoted[0].slice(1, -1).trim() : ''
+  function readField(raw: string, kind: IssueField) {
+    const value = raw.trim()
+    if (kind === 'body') {
+      repository ||= closedBody.exec(value)?.[1] ?? ''
+      return
+    }
+    if (kind === 'repository') {
+      repository = leadingRepository.exec(value)?.[1] ?? ''
+      return
+    }
+    if (kind === 'request') {
+      if (!/\s(?:or|ou)\s/i.test(value))
+        repository = leadingRepository.exec(value)?.[1] ?? destination.exec(value)?.[1] ?? ''
+      return
+    }
+
+    titleField = value
+  }
+
+  for (const token of details.matchAll(fieldToken)) {
+    const [, body, heading, repo] = token
+    if (!body && !heading && !repo) continue
+    const before = details.slice(start, token.index)
+    const next = token.index + token[0].length
+    if (field === 'body') {
+      if (body || (heading && titleField) || (repo && repository)) continue
+      if (!endsBody(before, token[0], details.slice(next))) continue
+    }
+    if (field === 'title' && heading) {
+      if (/\b(?:or|ou)\s*$/i.test(before)) return { repository, title: '' }
+      continue
+    }
+    const value = before
+      .trimEnd()
+      .replace(/\s+(?:and|e)$/i, '')
+      .replace(/[,;]$/, '')
+    readField(value, field)
+    field = body ? 'body' : heading ? 'title' : 'repository'
+    start = next
+  }
+  readField(details.slice(start), field)
+
+  // Resolve the title last. An explicit destination anywhere in the request
+  // leaves a phrase like "in owner/repo" inside the title intact.
+  const literal = quotedValue.exec(titleField)?.[0]
+  const rest = titleField.slice(literal?.length ?? 0).trim()
+  const suffix = !repository && destination.exec(rest)
+  if (suffix && !suffix[2] && (!literal || suffix.index === 0)) repository = suffix[1]
+  if (literal) {
+    const title = /^(?:or|ou)\b/i.test(rest) ? '' : literal.slice(1, -1)
     return { repository, title }
   }
-  return { repository, title: /["“”`\n/]|^'/.test(value) ? '' : value }
+  const title = suffix ? titleField.slice(0, suffix.index).trim() : titleField
+  return { repository, title: /^["“'`]|\n/.test(title) ? '' : title }
 }
 
 /** Only the latest request counts. Looking something up alone is not an answer. */
