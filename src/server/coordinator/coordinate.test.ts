@@ -221,13 +221,13 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
     note: 'Remove the heuristic.',
     files: ['src/server/factory/verdict.ts'],
   }
-  const depsWith = (sameDefect: string, compare = true) => {
+  const depsWith = (sameDefect: string, compare = true, redesign: object = draft) => {
     const sameDefectJudge = vi.fn(async () => ({ response: sameDefect, cost: 0.01 }))
     const drafter = vi.fn(async () => ({
       response: JSON.stringify({ inScope: ['a'], outOfScope: [], followUp: null, note: 'n' }),
       cost: 0.01,
     }))
-    const redesigner = vi.fn(async () => ({ response: JSON.stringify(draft), cost: 0.02 }))
+    const redesigner = vi.fn(async () => ({ response: JSON.stringify(redesign), cost: 0.02 }))
     const deps = {
       db,
       github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
@@ -277,6 +277,34 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
       action: 'redesign',
       outcome: 'failed',
     })
+  })
+
+  it.each(['auto', 'trial'] as const)(
+    'records a draft declaring a protected file as a refused redesign in %s, and writes nothing',
+    async (mode) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const gate = { ...draft, files: ['src/server/factory/test-weakening.ts'] }
+      const { deps } = depsWith('{"same":true,"defect":"the parser misreads prose"}', true, gate)
+      await coordinate(deps, mode)
+      expect(deps.issues.updateIssueBody).not.toHaveBeenCalled()
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        exceptionKind: 'review_same_defect',
+        action: 'redesign',
+        outcome: 'refused',
+        draft: { files: ['src/server/factory/test-weakening.ts'] },
+      })
+      expect(String((rows[0] as { reason?: unknown }).reason)).toContain('quality gate')
+    },
+  )
+
+  it('escalates a draft that declares no files', async () => {
+    const noFiles: Record<string, unknown> = { ...draft }
+    delete noFiles.files
+    const { deps } = depsWith('{"same":true,"defect":"the parser misreads prose"}', true, noFiles)
+    await coordinate(deps, 'auto')
+    expect(deps.issues.updateIssueBody).not.toHaveBeenCalled()
+    expect(rows[0]).toMatchObject({ exceptionKind: 'review_same_defect', action: 'escalate' })
   })
 
   it('scopes it as before when the judge finds different things', async () => {

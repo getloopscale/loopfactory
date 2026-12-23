@@ -15,7 +15,7 @@ import type { GithubApi } from '../github/pulls'
 
 import type { Decision } from './decide'
 import type { TaskException } from './exceptions'
-import { parseRedesignDraft, redesignMessage, redesignRefusal } from './redesign'
+import { parseRedesignDraft, redesignMessage } from './redesign'
 import { lastRounds, reviewsOf as reviewRoundsOf } from './review-same-defect'
 import {
   gapTargetAllowed,
@@ -245,9 +245,9 @@ async function redesignMessageFor(deps: DraftDeps, exception: TaskException): Pr
 }
 
 /**
- * Fills a `redesign` decision with its draft. No drafter, an answer that does not parse, or a draft that touches what
- * a design change may never touch is an `escalate`; a read or a model call that throws is the decision's `failure`.
- * Any other decision passes through unchanged.
+ * Fills a `redesign` decision with its draft. No drafter, or an answer that does not parse (a draft with no `files`
+ * among them), is an `escalate`; a read or a model call that throws is the decision's `failure`. A draft that declares
+ * a protected file is filled in all the same, for `apply.ts` to refuse. Any other decision passes through unchanged.
  */
 export async function draftRedesign(
   deps: DraftDeps,
@@ -265,15 +265,12 @@ export async function draftRedesign(
     return { ...decision, failure: error instanceof Error ? error.message : String(error) }
   }
   const parsed = parseRedesignDraft(answer.response)
-  const refusal = parsed.ok
-    ? redesignRefusal(parsed.draft)
-    : `the drafter's answer could not be used: ${parsed.error}`
-  if (refusal === undefined && parsed.ok) {
-    return { ...decision, redesign: parsed.draft, costUsd: answer.cost }
-  }
+  // A draft that parses is kept even when it declares a protected file: `apply.ts` refuses it (`redesignRefusal`) in
+  // every mode, so the row records the draft and the refusal, and the task stays with a person.
+  if (parsed.ok) return { ...decision, redesign: parsed.draft, costUsd: answer.cost }
   return {
     action: 'escalate',
-    reason: `${decision.reason}, but it was refused: ${refusal}`,
+    reason: `${decision.reason}, but the drafter's answer could not be used: ${parsed.error}`,
     answer: answer.response.slice(0, ANSWER_MAX),
     costUsd: answer.cost,
   }

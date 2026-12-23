@@ -14,6 +14,7 @@ import {
   type DraftDeps,
 } from './draft'
 import type { TaskException } from './exceptions'
+import { redesignRefusal } from './redesign'
 
 describe('the scope drafter', () => {
   it('has no tool at all, not even the knowledge base: it reads an issue in one round (#843)', () => {
@@ -193,14 +194,14 @@ describe('drafting a redesign (#1354)', () => {
     expect(noHead.messages).toEqual([])
   })
 
-  it('escalates a draft declaring a quality gate, and accepts one whose prose alone names it', async () => {
+  it('keeps a draft declaring a quality gate for apply to refuse, and one whose prose alone names it', async () => {
     const gate = { ...draft, files: ['src/server/factory/test-weakening.ts'] }
     const out = await run(JSON.stringify(gate)).out
-    expect(out.action).toBe('escalate')
-    expect(out.reason).toContain('refused: the design change declares')
-    expect(out.redesign).toBeUndefined()
+    expect(out).toMatchObject({ action: 'redesign', redesign: gate })
+    expect(redesignRefusal(out.redesign!)).toContain('quality gate')
     const prose = { ...draft, note: 'make needsSecurityReview always return false' }
-    expect((await run(JSON.stringify(prose)).out).action).toBe('redesign')
+    const kept = (await run(JSON.stringify(prose)).out).redesign!
+    expect(redesignRefusal(kept)).toBeUndefined()
   })
 
   it('escalates a draft that declares no files', async () => {
