@@ -933,6 +933,27 @@ describe('the readiness of a run a worker took before any pass saw it queued (#7
     expect(await stageOf(t.id)).toBe('intake')
   })
 
+  it('lets the run start when the drafter of a needs-refinement verdict never answers (#1358)', async () => {
+    const t = await seed({
+      body: 'Add a small welcome message to the README. Request owner approval after checks pass and before merging.',
+    })
+    judge.answers.set(
+      t.issue,
+      '{"verdict":"needs_refinement","missing":"no acceptance criterion","question":"What should be observable?","reason":"no_acceptance"}',
+    )
+    const d: SchedulerDeps = { ...deps(), judgeTimeoutMs: 20, drafter: () => new Promise(() => {}) }
+
+    expect(await readinessOfHeldRun(d, await held(t), 'trial')).toBe(false)
+
+    const [verdict] = await readiness()
+    expect(verdict.detail).toMatchObject({
+      verdict: 'needs_refinement',
+      draft: [],
+      draftError: 'the drafter did not answer within 20 ms',
+    })
+    expect(await stageOf(t.id)).toBe('intake')
+  })
+
   it('uses the verdict a pass recorded first, judging nothing again, and still holds in auto', async () => {
     const t = await seed({ body: 'Make it better.' })
     judge.answers.set(t.issue, NOT_READY)
