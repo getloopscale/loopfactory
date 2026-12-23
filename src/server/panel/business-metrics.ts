@@ -95,13 +95,18 @@ export function personStepped(t: MetricTask, until: number): boolean {
   return handedOver || answered
 }
 
-/** Whether a person sent the work back with "Ask for changes" before `until`; the factory's own send-backs do not count. */
+/**
+ * Whether a person sent the work back with "Ask for changes" before `until`; the factory's own send-backs do not count,
+ * and neither does one withdrawn before its run started (`withdrawSendBack` marks its intake `withdrawn`), as in
+ * `metrics/history.ts`.
+ */
 export function sentBack(t: MetricTask, until: number): boolean {
   return t.events.some(
     (e) =>
       e.stage === 'intake' &&
       e.detail?.decision === 'request_changes' &&
       e.detail.automatic !== true &&
+      e.detail.withdrawn !== true &&
       time(e.at) <= until,
   )
 }

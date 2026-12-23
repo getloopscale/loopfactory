@@ -212,6 +212,28 @@ describe('sent back', () => {
     expect(sentBack(automatic, NOW)).toBe(false)
     expect(measure([asked, automatic, retried, liveTask(5, 1)]).sentBack).toBe(0.25)
   })
+
+  it('leaves out a send-back withdrawn before its run, but not another that stood', () => {
+    const handoff = event('handoff', at(5, 1))
+    const withdrawn = event('intake', at(5, 2), {
+      decision: 'request_changes',
+      note: 'bigger button',
+      decisionId: 1,
+      withdrawn: true,
+    })
+    // withdrawSendBack writes the stage the send-back left again, with its time.
+    const restored = event('handoff', at(5, 1), { withdrawnDecisionId: 2 })
+    const onlyWithdrawn = liveTask(5, 6, [handoff, withdrawn, restored])
+    const another = liveTask(5, 6, [
+      handoff,
+      withdrawn,
+      restored,
+      event('intake', at(5, 3), { decision: 'request_changes', note: 'red', decisionId: 3 }),
+    ])
+    expect(sentBack(onlyWithdrawn, NOW)).toBe(false)
+    expect(sentBack(another, NOW)).toBe(true)
+    expect(measure([onlyWithdrawn, another]).sentBack).toBe(0.5)
+  })
 })
 
 describe('cost per request', () => {

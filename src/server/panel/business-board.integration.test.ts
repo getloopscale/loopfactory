@@ -515,6 +515,22 @@ describe('who sees what', () => {
     expect(metrics.requestToLive!.medianMs).toBeLessThan(60_000)
   })
 
+  it('counts as sent back a request a person asked changes of, never one whose send-back was withdrawn', async () => {
+    const released = { stage: 'released', detail: { tag: 'v1.0.0' } }
+    const asked = { stage: 'intake', detail: { decision: 'request_changes', note: 'red' } }
+    const withdrawn = { ...asked, detail: { ...asked.detail, withdrawn: true } }
+    await aTask(100, ['intake', 'handoff', asked, 'build', released])
+    await aTask(101, [
+      'intake',
+      'handoff',
+      withdrawn,
+      { stage: 'handoff', detail: { withdrawnDecisionId: 1 } },
+      released,
+    ])
+    const metrics = (await businessBoard(getDb(), PM as never, Date.now() + 1000)).metrics
+    expect(metrics).toMatchObject({ live: 2, sentBack: 0.5, liveWithoutPerson: 0 })
+  })
+
   it('does not count the coordinator answering a question as a person stepping in', async () => {
     const live = ['intake', 'waiting', 'build', { stage: 'released', detail: { tag: 'v1.0.0' } }]
     const byBot = await aTask(100, live)
