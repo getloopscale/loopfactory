@@ -16,7 +16,8 @@ Environment=FACTORY_JOBS=on
 Environment=DATABASE_URL=
 EnvironmentFile=@ROOT@/.env.local
 ExecStartPre=@NODE_BIN@/pnpm run db:check
-# This is the only unit deployStaging restarts. Override the worker and split-process flags even from .env.local.
+# deployStaging restarts this unit and its aifactory-staging-worker@ instances. Override the worker and split-process
+# flags even from .env.local.
 ExecStart=/usr/bin/env FACTORY_JOBS=on FACTORY_SERVER_ONLY=0 FACTORY_WORKER_ONLY=0 @ROOT@/node_modules/.bin/loopzero start
 Restart=always
 RestartSec=5

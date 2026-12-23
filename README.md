@@ -134,6 +134,27 @@ journalctl --user -u aifactory-staging.service -n 50
 
 Look for `worker polling` in the latest startup log. A restart waits for active work to finish.
 
+Staging shares the sandbox account with production, so its `.env.local` must set `FACTORY_INSTANCE=staging`. Each
+sandbox records the instance that made it, and the supervisor of one instance never stops the other's.
+
+The service takes one job at a time, so one long run, or one waiting for a free sandbox, leaves every other
+queued task behind it with nothing working. Add staging workers with `ops/systemd/aifactory-staging-worker@.service`,
+filled in like the service and installed as `~/.config/systemd/user/aifactory-staging-worker@.service`. Each
+instance takes one more job from staging's own queue (the `DATABASE_URL` of the checkout's `.env.local`), runs no
+cron and serves on port `311<n>`. Two are a modest start; the sandbox provider's limit still applies to all of them.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now aifactory-staging-worker@1.service aifactory-staging-worker@2.service
+journalctl --user -u 'aifactory-staging-worker@*' -n 50
+```
+
+After the migrations, a release check round's deploy restarts every `<service>-worker@<n>.service` instance that is
+loaded or enabled (wanted by `default.target`, as `enable` above makes it), starting one that was stopped, without
+waiting for their runs, then the service itself; it never restarts a production unit. If
+staging shows queued tasks and nothing working, check these logs and the panel for a run waiting for a sandbox
+slot before adding instances.
+
 Before running a round, check that staging's own Setup page is ready. Two items need the staging host itself.
 
 - **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
