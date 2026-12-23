@@ -1774,17 +1774,15 @@ describe('planned requests', () => {
       const taskId = await aTask(n, [
         { stage: 'released', detail: { tag: 'v1' }, at: new Date(now - (101 - n) * 10000) },
       ])
-      await getDb()
-        .insert(agentRun)
-        .values({
-          taskId,
-          role: 'builder',
-          harness: 'h',
-          attempt: 1,
-          durationMs: 1,
-          ok: true,
-          costUsd: 2,
-        })
+      await getDb().insert(agentRun).values({
+        taskId,
+        role: 'builder',
+        harness: 'h',
+        attempt: 1,
+        durationMs: 1,
+        ok: true,
+        costUsd: 2,
+      })
     }
     const { metrics } = await businessBoard(getDb(), PM, now)
     expect(metrics.live).toBe(1)
