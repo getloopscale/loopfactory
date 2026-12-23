@@ -45,6 +45,17 @@ function liveTask(
 const measure = (tasks: MetricTask[], withCost = true, periodDays: 30 | 90 | 365 = 30) =>
   businessMetrics(tasks, { now: NOW, periodDays, withCost })
 
+it('counts silence only after seven days and never accepts it', () => {
+  expect(
+    measure([
+      liveTask(7, 0),
+      liveTask(7, 1),
+      liveTask(9, 1, [], { review: 'changes' }),
+      liveTask(1, 1, [], { review: 'accepted' }),
+    ]).reviews,
+  ).toEqual({ accepted: 1, changes: 1, unreviewed: 1 })
+})
+
 describe('request to live', () => {
   it('is the median and 90th percentile from the label to the release that shipped', () => {
     const tasks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((h) => liveTask(10, h))
@@ -122,6 +133,7 @@ describe('request to live', () => {
       waitingOnBusiness: null,
       liveWithoutPerson: null,
       sentBack: null,
+      reviews: { accepted: 0, changes: 0, unreviewed: 0 },
       costPerRequest: null,
     })
     expect(measure([]).requestToLive).toBeNull()

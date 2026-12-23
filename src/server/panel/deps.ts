@@ -165,6 +165,7 @@ export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps
     github: githubAppFromEnv(env),
     issues: createIssuesApi(),
     api: createGithubApi(),
+    readIssue: fetchIssue,
     readLabels: async (repo, issueNumber, token) =>
       (await fetchIssue(repo, issueNumber, token)).labels,
     listIssuesSince: (repo, since, token) => listIssuesSince(repo, since, token),
