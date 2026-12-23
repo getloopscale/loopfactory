@@ -114,6 +114,7 @@ export const ACTING = new Set([
   'retry_task',
   'request_changes',
   'start_job',
+  'create_issue',
   'approve_task',
   'update_repository',
   'create_plan',

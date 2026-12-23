@@ -58,6 +58,9 @@ describe('the latest chat outcome', () => {
     expect(hasReply([request, say('assistant', 'Done')])).toBe(true)
     expect(hasReply([request, tool('start_job', 'output-available')])).toBe(true)
     expect(hasReply([request, tool('start_job', 'output-denied')])).toBe(true)
+    expect(hasReply([request, tool('create_issue', 'output-available')])).toBe(true)
+    expect(hasReply([request, tool('create_issue', 'output-denied')])).toBe(true)
+    expect(hasReply([request, tool('create_issue', 'output-error')])).toBe(false)
   })
 
   it('only extracts an issue from a successful start_job confirmation', () => {
@@ -74,6 +77,24 @@ describe('the latest chat outcome', () => {
       openedIssue({ ...part, output: part.output.replace('github.com', 'github.com.example') }),
     ).toBeUndefined()
     expect(openedIssue({ ...part, output: { url } })).toBeUndefined()
+  })
+
+  it('extracts the issue create_issue opened, only from its own confirmation', () => {
+    const url = 'https://github.com/org/repo/issues/7'
+    const part = {
+      type: 'tool-create_issue',
+      state: 'output-available',
+      output: `Opened ${url} without the factory label.`,
+    }
+    expect(openedIssue(part)).toBe(url)
+    expect(openedIssue({ ...part, state: 'output-error' })).toBeUndefined()
+    expect(openedIssue({ ...part, state: 'output-denied' })).toBeUndefined()
+    expect(
+      openedIssue({ ...part, output: `Opened ${url} and started the factory on it.` }),
+    ).toBeUndefined()
+    expect(
+      openedIssue({ ...part, output: `Opened ${url}/x without the factory label.` }),
+    ).toBeUndefined()
   })
 })
 
@@ -160,6 +181,16 @@ describe('describeApproval', () => {
     })
     expect(job.request).toContain('o/r: T')
     expect(job.request.length).toBeLessThan(700)
+    const issue = describeApproval('create_issue', {
+      repository: 'o/r',
+      title: 'Saudação',
+      body: 'Adicionar hello.txt\n\nDone when:\n- o arquivo existe',
+    })
+    expect(issue.title).toBe(ptBR.approvals.createIssue.title)
+    expect(issue.request).toContain('o/r')
+    expect(issue.request).toContain('Saudação')
+    expect(issue.request).toContain('Done when:')
+    expect(issue.request).toContain('sem o rótulo factory')
   })
 
   it('shows the raw input for a tool it does not know, and copes with no input', () => {

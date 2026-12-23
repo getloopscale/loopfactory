@@ -111,6 +111,39 @@ describe('a conversation as the owner reads it', () => {
     expect(await screen.findAllByText(/issues\/42/)).toHaveLength(1)
   })
 
+  const opened = (state: string) => (
+    <Messages
+      running={false}
+      model="OpenRouter"
+      messages={[
+        {
+          id: 'a',
+          role: 'assistant',
+          parts: [
+            { ...call('create_issue', state), output: `Opened ${url} without the factory label.` },
+          ],
+        },
+      ]}
+    />
+  )
+
+  it('links the issue opened without the factory label, with no reply from the model', () => {
+    render(opened('output-available'))
+    expect(
+      screen.getByRole('link', { name: `${en.chat.issueCreated} ${url}` }).getAttribute('href'),
+    ).toBe(url)
+    expect(screen.getByText(new RegExp(en.activity.changes.create_issue))).toBeDefined()
+  })
+
+  it.each(['output-error', 'output-denied'])(
+    'does not claim an issue was opened for a %s call',
+    (state) => {
+      render(opened(state))
+      expect(screen.queryByRole('link')).toBeNull()
+      expect(screen.queryByText(en.chat.issueCreated, { exact: false })).toBeNull()
+    },
+  )
+
   it('shows that an answer is coming', () => {
     render(
       <Messages

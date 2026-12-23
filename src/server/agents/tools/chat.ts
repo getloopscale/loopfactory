@@ -98,3 +98,20 @@ export const startJobTool = tool('start_job')
     return `Opened ${made.url} and started the factory on it.`
   })
   .build()
+
+export const createIssueTool = tool('create_issue')
+  .describe(
+    'Open an issue in an enabled repository without starting the factory on it: no `factory` label, so nothing runs until someone labels it. Use it when the owner asks only to open, create or file an issue; use start_job only when they ask for the factory to start on it.',
+  )
+  .input(
+    z.object({
+      repository: z.string().max(200).describe('owner/name of an enabled repository'),
+      title: z.string().min(3).max(200),
+      body: z.string().min(10).max(9000),
+    }),
+  )
+  .execute(async (input) => {
+    const made = await createJob(workDeps(), { ...input, start: false })
+    return `Opened ${made.url} without the factory label.`
+  })
+  .build()

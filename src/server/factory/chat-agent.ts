@@ -1,6 +1,7 @@
 import { CHAT_INSTRUCTIONS } from '../agents/prompts/chat'
 import {
   backlogProgressTool,
+  createIssueTool,
   factoryStatusTool,
   listTasksTool,
   requestChangesTool,
@@ -22,12 +23,14 @@ export const CHAT_SPEC: AssistantSpec = {
     retry_task: retryTaskTool,
     request_changes: requestChangesTool,
     start_job: startJobTool,
+    create_issue: createIssueTool,
     ...HISTORY_TOOLS,
   },
   asks: {
     retry_task: 'Start this task again from the beginning?',
     request_changes: 'Send this work back to the agent with this note?',
     start_job: 'Open this issue and start the factory on it?',
+    create_issue: 'Open this issue, without starting the factory on it?',
   },
 }
 
