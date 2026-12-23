@@ -117,6 +117,8 @@ export type TaskException = {
   conflictFiles?: string[]
   /** The integration branch that is red, for the issue that fixes it. */
   base?: RedBase
+  /** The defect class the last three review rounds all found instances of (`review_same_defect`). */
+  defect?: string
   /** What the security agent judged of a `security` exception, from a closed set (`security-judge.ts`). */
   security?: SecurityJudgement
 }

@@ -1205,11 +1205,13 @@ export const metricSignal = pgTable(
  * (`base_conflict`); any other is a `failure`. A handoff of integrated work after its automatic runs is its own kind
  * too: a pull request that still conflicts with its base (`pull_conflict`), a base that passes the checks blamed on
  * it again (`base_fixed`) and required checks that still fail (`ci_red`). A red security check, or anything that
- * would ignore an advisory, lower a level or skip a check, is a `security` exception (#241).
+ * would ignore an advisory, lower a level or skip a check, is a `security` exception (#241). A `review_plateau`
+ * whose last three rounds a judge found to be instances of one defect class is a `review_same_defect` (#1354).
  */
 export const EXCEPTION_KINDS = [
   'checks_unchanged',
   'review_plateau',
+  'review_same_defect',
   'review_unusable',
   'handoff',
   'stalled',
@@ -1239,13 +1241,15 @@ export const EXCEPTION_KINDS = [
 /**
  * The closed set of actions the coordinator decides between (`coordinator/decide.ts`). `fix_base` files the
  * fix of a red integration branch as an issue of its repository; `merge_base` queues the run that merges the
- * integration branch into the task's branch with no agent; `wait` reads a fact again on the next passes.
+ * integration branch into the task's branch with no agent; `redesign` writes a design change into the issue that
+ * removes a defect class the review keeps finding; `wait` reads a fact again on the next passes.
  */
 export const COORDINATOR_ACTIONS = [
   'send_back',
   'review_again',
   'retry_from_finding',
   'scope',
+  'redesign',
   'release',
   'prioritise',
   'fix_base',

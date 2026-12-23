@@ -3,7 +3,8 @@ import { defineCron } from 'loopzero/server/cron'
 import { coordinate } from '../coordinator/coordinate'
 import { maintainHolds } from '../coordinator/queue-hold'
 import { modelUnblocker } from '../coordinator/unblocker'
-import { modelScopeDrafter } from '../coordinator/draft'
+import { modelRedesignDrafter, modelScopeDrafter } from '../coordinator/draft'
+import { modelSameDefectJudge } from '../coordinator/review-same-defect'
 import { modelSecurityJudge } from '../coordinator/security-judgement'
 import { evolveLog } from '../coordinator/evolve'
 import { evolve, evolveDeps } from '../coordinator/evolve-apply'
@@ -55,6 +56,8 @@ export default defineCron('coordinate', {
           listOpenIssues: (repo: string, label: string | null, token: string) =>
             listOpenIssues(repo, label, token),
           drafter: modelScopeDrafter(),
+          redesigner: modelRedesignDrafter(),
+          sameDefectJudge: modelSameDefectJudge(),
           judge: modelSecurityJudge(),
           unblocker: modelUnblocker(),
           releaseMode: releaseModeFromEnv(process.env),

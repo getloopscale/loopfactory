@@ -30,6 +30,7 @@ import { fileOnce } from './file-once'
 import type { CoordinatorMode } from './mode'
 import { HOLD_LOCK, moveAhead } from './queue-apply'
 import { readHeldTests } from './queue-facts'
+import { redesignNote, redesignRefusal, redesignSection, type RedesignDraft } from './redesign'
 import { COORDINATOR_ACTOR } from './release-train'
 import {
   followUpIssue,
@@ -49,7 +50,7 @@ import {
  * The only module of the coordinator with side effects. It applies a decision through the panel's own
  * actions, each of which asks `factory/transitions.ts` first, and records it in `coordinator_action`,
  * applied or not. Its only writes of its own are on GitHub: the issue body and the follow-up issue a `scope`
- * needs, and the issue a `fix_base` files on a repository whose integration branch is red, which changes no
+ * needs, the design decision a `redesign` appends to the issue body, and the issue a `fix_base` files on a repository whose integration branch is red, which changes no
  * task; an edit of a task's issue body also records the text it left as the task's (`recordFactoryEdit`). It merges nothing itself: a release goes through `release()` and every refusal of it.
  */
 
@@ -241,6 +242,27 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
 }
 
 /**
+ * Changes the design of the task's issue (#1354): asks the transition table before anything reaches GitHub, appends
+ * the factory's design decision to the issue body, records the text it left as the factory's, and sends the task back
+ * on its branch with a note pointing at the section.
+ */
+async function redesign(deps: ApplyDeps, taskId: number, draft: RedesignDraft): Promise<Performed> {
+  const [row] = await deps.db.select().from(task).where(eq(task.id, taskId))
+  if (!row) throw new ActionRefused(`task ${taskId} does not exist`)
+  const allowed = transition(row, 'coordinator_send_back')
+  if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
+  refuseLinear(row, 'redesign')
+  const { token } = await deps.github.installationToken(row.repository)
+  const read = await deps.readIssue(row.repository, row.issueNumber, token)
+  const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
+  const updated = [read.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
+  await recordFactoryEdit(deps.db, taskId, read, textWritten(read, updated))
+  await sendBackByCoordinator(deps, taskId, redesignNote(draft), { fromReview: true })
+  return { done: 'wrote the design decision into the issue' }
+}
+
+/**
  * Files the fix of a red integration branch, once per repository, branch and set of checks (`fileOnce`): an
  * issue whose earlier one was closed is filed again. Answers what became of it, for the record.
  */
@@ -428,6 +450,8 @@ const APPLIERS: Partial<Record<Decision['action'], Applier>> = {
   },
   scope: async (deps, exception, decision) =>
     decision.draft ? await scope(deps, exception.taskId, decision.draft) : undefined,
+  redesign: async (deps, exception, decision) =>
+    decision.redesign ? await redesign(deps, exception.taskId, decision.redesign) : undefined,
   release: async (deps, exception, decision) => {
     if (!decision.bump) return undefined
     await release(deps, exception.taskId, {
@@ -498,6 +522,7 @@ function notCarried(
 
 /** Why a decision may not be applied at all, whatever the mode, or nothing. */
 function forbidden(decision: Decision): string | undefined {
+  if (decision.redesign) return redesignRefusal(decision.redesign)
   if (!decision.draft) return undefined
   const named = qualityConfigurationNamed(decision.draft)
   if (named)
@@ -570,6 +595,7 @@ function recordedDraft(decision: Decision, carried: Carried) {
       ...(carried.followUpIssue === undefined ? {} : { followUpIssue: carried.followUpIssue }),
     }
   }
+  if (decision.redesign) return { ...decision.redesign, ...extra }
   if (decision.answer !== undefined) return { answer: decision.answer, ...extra }
   return Object.keys(extra).length > 0 ? extra : null
 }

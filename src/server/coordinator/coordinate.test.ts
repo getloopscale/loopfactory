@@ -1,5 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { repository, review, task } from '../db/schema'
+
 import { coordinate, recordedNow, type CoordinatorDeps } from './coordinate'
 import type { RecordedAction } from './decide'
 import type { TaskException } from './exceptions'
@@ -32,10 +34,21 @@ vi.mock('./exception-facts', () => ({
       ),
   ),
 }))
+const recognised = vi.hoisted(() => ({
+  exceptions: [] as { taskId: number; kind: string; head: string; evidence: string }[],
+}))
 vi.mock('./exceptions', () => ({
-  recognise: (): TaskException[] => [
-    { taskId: 7, kind: 'security', head: 'abc1234@3', evidence: 'the audit of workspace is red' },
-  ],
+  recognise: (): TaskException[] =>
+    recognised.exceptions.length > 0
+      ? (recognised.exceptions as TaskException[])
+      : [
+          {
+            taskId: 7,
+            kind: 'security',
+            head: 'abc1234@3',
+            evidence: 'the audit of workspace is red',
+          },
+        ],
 }))
 vi.mock('./release-facts', () => ({ readReleaseFacts: async () => [] }))
 vi.mock('./queue-facts', () => ({
@@ -50,6 +63,7 @@ vi.mock('../panel/deps', () => ({
   },
 }))
 afterEach(() => {
+  recognised.exceptions = []
   calls.length = 0
   read.fails = true
   vi.unstubAllEnvs()
@@ -154,4 +168,103 @@ describe('the holds of a pass', () => {
       expect(calls).toEqual(['maintainHolds'])
     },
   )
+})
+
+describe('a review plateau whose rounds keep finding one defect class (#1354)', () => {
+  beforeEach(() => {
+    rows.length = 0
+    read.fails = false
+    recognised.exceptions = [
+      { taskId: 7, kind: 'review_plateau', head: 'abc1234@3', evidence: 'after 4 attempts' },
+    ]
+  })
+
+  const rounds = [1, 2, 3].map((n) => ({
+    round: n,
+    sha: `sha${n}`,
+    verdict: 'changes',
+    summary: 's',
+    findings: [{ severity: 'major', issue: `the parser misreads prose ${n}` }],
+  }))
+  const rowsOf = (table: unknown) =>
+    table === task
+      ? [{ id: 7, repository: 'o/r', issueNumber: 5, headSha: 'abc1234' }]
+      : table === review
+        ? rounds
+        : table === repository
+          ? [{ baseBranch: 'workspace' }]
+          : []
+  const chain = (rows: unknown[]): unknown =>
+    new Proxy(
+      {},
+      {
+        get: (_, key) =>
+          key === 'then' ? (done: (v: unknown) => void) => done(rows) : () => chain(rows),
+      },
+    )
+  const db = {
+    select: () => ({ from: (t: unknown) => chain(rowsOf(t)) }),
+    insert: () => ({
+      values: (row: RecordedAction & { taskId: number }) => ({
+        onConflictDoNothing: async () => {
+          rows.push(row)
+        },
+      }),
+    }),
+  }
+  const draft = {
+    defect: 'the parser misreads prose',
+    remove: ['the heuristic parser'],
+    rule: 'a fenced verdict block parsed with JSON.parse',
+    acceptance: ['The verdict is a fenced block.'],
+    tests: ['a block among prose is read whole'],
+    note: 'Remove the heuristic.',
+  }
+  const depsWith = (sameDefect: string) => {
+    const sameDefectJudge = vi.fn(async () => ({ response: sameDefect, cost: 0.01 }))
+    const drafter = vi.fn(async () => ({
+      response: JSON.stringify({ inScope: ['a'], outOfScope: [], followUp: null, note: 'n' }),
+      cost: 0.01,
+    }))
+    const redesigner = vi.fn(async () => ({ response: JSON.stringify(draft), cost: 0.02 }))
+    const deps = {
+      db,
+      github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
+      readIssue: async () => ({ number: 5, title: 'T', body: 'Parse the verdict.' }),
+      sameDefectJudge,
+      drafter,
+      redesigner,
+      now: () => at,
+    } as unknown as CoordinatorDeps
+    return { deps, sameDefectJudge, drafter, redesigner }
+  }
+
+  it('records a redesign draft in trial once, judging the rounds once over three passes', async () => {
+    const { deps, sameDefectJudge, redesigner, drafter } = depsWith(
+      '{"same":true,"defect":"the parser misreads prose"}',
+    )
+    for (let pass = 0; pass < 3; pass++) await coordinate(deps, 'trial')
+    expect(sameDefectJudge).toHaveBeenCalledTimes(1)
+    expect(redesigner).toHaveBeenCalledTimes(1)
+    expect(drafter).not.toHaveBeenCalled()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      exceptionKind: 'review_same_defect',
+      action: 'redesign',
+      outcome: 'trial',
+      draft: { rule: 'a fenced verdict block parsed with JSON.parse' },
+    })
+  })
+
+  it('scopes it as before when the judge finds different things', async () => {
+    const { deps, redesigner, drafter } = depsWith('{"same":false,"defect":""}')
+    await coordinate(deps, 'trial')
+    expect(redesigner).not.toHaveBeenCalled()
+    expect(drafter).toHaveBeenCalledTimes(1)
+    expect(rows[0]).toMatchObject({
+      exceptionKind: 'review_plateau',
+      action: 'scope',
+      outcome: 'trial',
+    })
+  })
 })

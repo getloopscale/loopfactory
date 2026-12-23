@@ -14,6 +14,7 @@ vi.mock('../panel/actions', async (original) => ({
 import { applyDecision, type ApplyDeps } from './apply'
 import type { Decision } from './decide'
 import type { TaskException } from './exceptions'
+import type { RedesignDraft } from './redesign'
 import type { ScopeDraft } from './scope'
 
 const gap = { repository: 'o/framework', title: 'The router lacks X', body: 'It cannot do X.' }
@@ -255,5 +256,80 @@ describe("an edit of the task's issue body records the text it left (#932)", () 
     await applyDecision(trial.deps, exception, scoped, 'trial')
     expect([...refused.hashes, ...trial.hashes]).toEqual([])
     expect(sendBack).not.toHaveBeenCalled()
+  })
+})
+
+describe('applying a redesign (#1354)', () => {
+  const before = issueTextHash('t', 'Do it.')
+  const guard = (where: unknown) => new PgDialect().sqlToQuery(where as never).params
+  const redesigned = (over: Partial<RedesignDraft> = {}): Decision => ({
+    action: 'redesign',
+    reason: 'one defect class',
+    redesign: {
+      defect: 'the parser misreads prose',
+      remove: ['the heuristic parser'],
+      rule: 'a fenced verdict block parsed with JSON.parse',
+      acceptance: ['The verdict is a fenced `verdict` block.'],
+      tests: ['a verdict block with prose around it is read whole'],
+      note: 'Remove the heuristic and parse the block.',
+      ...over,
+    },
+  })
+  const sameDefect = { ...exception, kind: 'review_same_defect' } as TaskException
+
+  it('appends the section, records the edit over the hash it started from, then sends the task back with the note', async () => {
+    const { deps, bodies, hashes, inserted } = setup()
+    sendBack.mockImplementation(async () => {
+      expect(hashes).toHaveLength(1)
+    })
+    expect(await applyDecision(deps, sameDefect, redesigned(), 'auto')).toBe('applied')
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].startsWith('Do it.\n\n## Factory')).toBe(true)
+    expect(bodies[0]).toContain("This is the factory's design decision")
+    expect(bodies[0]).toContain('a fenced verdict block parsed with JSON.parse')
+    expect(hashes[0].set).toEqual({ issueTextHash: issueTextHash('t', bodies[0]) })
+    expect(guard(hashes[0].where)).toEqual([1, before])
+    expect(sendBack).toHaveBeenCalledTimes(1)
+    const [, taskId, note, opts] = sendBack.mock.calls[0]
+    expect(taskId).toBe(1)
+    expect(note).toContain("Factory's design decision")
+    expect(note).toContain('Remove the heuristic and parse the block.')
+    expect(opts).toEqual({ fromReview: true })
+    expect(inserted[0]).toMatchObject({
+      exceptionKind: 'review_same_defect',
+      action: 'redesign',
+      outcome: 'applied',
+      draft: { defect: 'the parser misreads prose', rule: expect.any(String) },
+    })
+  })
+
+  it('refuses a draft that names a quality gate, and changes nothing', async () => {
+    const { deps, bodies, hashes, inserted } = setup()
+    const gate = redesigned({ remove: ['the guard in src/server/factory/test-weakening.ts'] })
+    for (const mode of ['auto', 'trial'] as const) {
+      expect(await applyDecision(deps, sameDefect, gate, mode)).toBe('refused')
+    }
+    expect(bodies).toEqual([])
+    expect(hashes).toEqual([])
+    expect(sendBack).not.toHaveBeenCalled()
+    expect(inserted[0]).toMatchObject({ outcome: 'refused' })
+    expect(String(inserted[0].reason)).toContain('quality gate')
+  })
+
+  it('only records the draft in trial', async () => {
+    const { deps, bodies, inserted } = setup()
+    expect(await applyDecision(deps, sameDefect, redesigned(), 'trial')).toBe('trial')
+    expect(bodies).toEqual([])
+    expect(sendBack).not.toHaveBeenCalled()
+    expect(inserted[0]).toMatchObject({
+      outcome: 'trial',
+      draft: { note: 'Remove the heuristic and parse the block.' },
+    })
+  })
+
+  it('is refused for a task the transition table does not let the coordinator send back', async () => {
+    const { deps, bodies } = setup({ stage: 'build' })
+    expect(await applyDecision(deps, sameDefect, redesigned(), 'auto')).toBe('refused')
+    expect(bodies).toEqual([])
   })
 })

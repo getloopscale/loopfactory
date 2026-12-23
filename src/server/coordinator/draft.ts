@@ -1,17 +1,22 @@
 import { and, asc, desc, eq } from 'drizzle-orm'
 
+import { REDESIGN_INSTRUCTIONS } from '../agents/prompts/redesign'
 import { SCOPE_INSTRUCTIONS } from '../agents/prompts/scope'
 import type { Database } from '../db'
 import { changePlan, repository, review, stageEvent, task } from '../db/schema'
 import { oneShotAssistant, type AssistantSpec } from '../factory/assistant'
+import { integrationBranch } from '../factory/branches'
 import { renderChangePlan, type ChangePlan } from '../factory/change-plan'
 import { coordinatorModel } from '../factory/models'
 import { roundsNote, type Finding } from '../factory/review'
 import type { GithubApp } from '../github/app'
 import type { Issue } from '../github/issues'
+import type { GithubApi } from '../github/pulls'
 
 import type { Decision } from './decide'
 import type { TaskException } from './exceptions'
+import { parseRedesignDraft, redesignMessage, redesignRefusal } from './redesign'
+import { lastRounds, reviewsOf as reviewRoundsOf } from './review-same-defect'
 import {
   gapTargetAllowed,
   gapTargetNamed,
@@ -39,6 +44,10 @@ export type DraftDeps = {
   github: GithubApp
   readIssue: ReadIssue
   drafter: ScopeDrafter
+  /** The redesign drafter (#1354); without one a `redesign` is escalated. */
+  redesigner?: ScopeDrafter
+  /** Where the diff summary a redesign reads comes from. */
+  api?: Pick<GithubApi, 'changedFiles'>
 }
 
 /**
@@ -47,6 +56,14 @@ export type DraftDeps = {
  */
 export const SCOPE_DRAFTER_SPEC: AssistantSpec = {
   system: SCOPE_INSTRUCTIONS,
+  tools: {},
+  asks: {},
+  knowledge: false,
+}
+
+/** The redesign drafter: no tools at all, for the same reasons as the scope drafter. */
+export const REDESIGN_DRAFTER_SPEC: AssistantSpec = {
+  system: REDESIGN_INSTRUCTIONS,
   tools: {},
   asks: {},
   knowledge: false,
@@ -61,6 +78,10 @@ const DRAFT_BUDGET_USD = 1
  */
 export function modelScopeDrafter(model: string = coordinatorModel()): ScopeDrafter {
   return oneShotAssistant('scope-drafter', model, SCOPE_DRAFTER_SPEC, DRAFT_BUDGET_USD)
+}
+
+export function modelRedesignDrafter(model: string = coordinatorModel()): ScopeDrafter {
+  return oneShotAssistant('redesign-drafter', model, REDESIGN_DRAFTER_SPEC, DRAFT_BUDGET_USD)
 }
 
 async function lastHandoff(db: Database, taskId: number) {
@@ -173,6 +194,86 @@ export async function draftScope(
   return {
     action: 'escalate',
     reason: `${decision.reason}, but the drafter's answer could not be used: ${parsed.error}`,
+    answer: answer.response.slice(0, ANSWER_MAX),
+    costUsd: answer.cost,
+  }
+}
+
+/** How many changed files the diff summary lists. */
+const DIFF_FILES_MAX = 80
+
+/** What the branch changes since the integration branch, one file a line; a read that fails says why instead. */
+async function diffSummary(
+  deps: DraftDeps,
+  row: typeof task.$inferSelect,
+  token: string,
+): Promise<string> {
+  if (!deps.api || !row.headSha) return 'No summary of the diff could be read.'
+  try {
+    const [config] = await deps.db
+      .select({ baseBranch: repository.baseBranch })
+      .from(repository)
+      .where(eq(repository.fullName, row.repository))
+    const base = integrationBranch(config ?? {})
+    const files = await deps.api.changedFiles(row.repository, token, base, row.headSha)
+    const listed = files.slice(0, DIFF_FILES_MAX).map((f) => `${f.status} ${f.path}`)
+    const more = files.length > DIFF_FILES_MAX ? [`and ${files.length - DIFF_FILES_MAX} more`] : []
+    return [`The branch changes ${files.length} files since ${base}:`, ...listed, ...more].join(
+      '\n',
+    )
+  } catch (error) {
+    return `No summary of the diff could be read: ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
+/** The message for the redesign drafter: the issue as GitHub holds it now, the rounds that found the defect, the diff. */
+async function redesignMessageFor(deps: DraftDeps, exception: TaskException): Promise<string> {
+  const [row] = await deps.db.select().from(task).where(eq(task.id, exception.taskId))
+  if (!row) throw new Error(`task ${exception.taskId} does not exist`)
+  const { token } = await deps.github.installationToken(row.repository)
+  const issue = await deps.readIssue(row.repository, row.issueNumber, token)
+  const rounds = lastRounds(await reviewRoundsOf(deps.db, exception.taskId))
+  if (!rounds) throw new Error('the last three review rounds no longer all asked for changes')
+  return redesignMessage({
+    reference: `${row.repository}#${row.issueNumber}`,
+    title: issue.title,
+    body: issue.body,
+    defect: exception.defect ?? '',
+    rounds,
+    diffSummary: await diffSummary(deps, row, token),
+  })
+}
+
+/**
+ * Fills a `redesign` decision with its draft. No drafter, an answer that does not parse, or a draft that touches what
+ * a design change may never touch is an `escalate`; a read or a model call that throws is the decision's `failure`.
+ * Any other decision passes through unchanged.
+ */
+export async function draftRedesign(
+  deps: DraftDeps,
+  exception: TaskException,
+  decision: Decision,
+): Promise<Decision> {
+  if (decision.action !== 'redesign') return decision
+  if (!deps.redesigner) {
+    return { action: 'escalate', reason: `${decision.reason}, but no redesign drafter is set up` }
+  }
+  let answer: { response: string; cost: number }
+  try {
+    answer = await deps.redesigner(await redesignMessageFor(deps, exception))
+  } catch (error) {
+    return { ...decision, failure: error instanceof Error ? error.message : String(error) }
+  }
+  const parsed = parseRedesignDraft(answer.response)
+  const refusal = parsed.ok
+    ? redesignRefusal(parsed.draft)
+    : `the drafter's answer could not be used: ${parsed.error}`
+  if (refusal === undefined && parsed.ok) {
+    return { ...decision, redesign: parsed.draft, costUsd: answer.cost }
+  }
+  return {
+    action: 'escalate',
+    reason: `${decision.reason}, but it was refused: ${refusal}`,
     answer: answer.response.slice(0, ANSWER_MAX),
     costUsd: answer.cost,
   }
