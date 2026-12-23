@@ -82,12 +82,15 @@ const jobs = async () =>
     .rows
 
 describe('a delivery and its job', () => {
-  it('queues exactly one run-task job for the task it created', async () => {
+  it('queues exactly one immediately leasable run-task job for the task it created', async () => {
     const result = await record(delivery('d-1'), queue)
 
     expect(result.status).toBe('task_created')
     const [{ id }] = await getDb().select().from(task)
     expect(await jobs()).toEqual([{ name: 'run-task', input: { taskId: id } }])
+    expect(await backend.dequeue({})).toMatchObject([
+      { name: 'run-task', input: { taskId: id }, attempts: 1 },
+    ])
   })
 
   it('queues nothing for a redelivery', async () => {
