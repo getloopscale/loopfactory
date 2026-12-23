@@ -300,6 +300,11 @@ export type GithubApi = {
    */
   versionTags(repo: string, token: string): Promise<string[]>
   /**
+   * Every tag under `refs/tags/v` in one request, never paged: the git matching-refs API answers every match at
+   * once, so no two answers ever contribute to one list.
+   */
+  versionTagsOnce(repo: string, token: string): Promise<string[]>
+  /**
    * The files `head` changes since its merge base with `base`, each with its status. A change too large for
    * GitHub to list whole is an error, never a partial list.
    */
@@ -774,6 +779,19 @@ export function createGithubApi(
         (r) => r.ref,
       )
       return refs.map((r) => r.ref.slice('refs/tags/'.length))
+    },
+
+    async versionTagsOnce(repo, token) {
+      const what = `listing the version tags of ${repo}`
+      const refs: unknown = await (
+        await ensure(await call(repo, token, '/git/matching-refs/tags/v'), what, [200])
+      ).json()
+      if (!Array.isArray(refs)) throw new Error(`${what}: expected an array from GitHub`)
+      return refs.map((r: { ref?: unknown }) => {
+        if (typeof r?.ref !== 'string' || !r.ref.startsWith('refs/tags/'))
+          throw new Error(`${what}: GitHub named a ref that is not a tag`)
+        return r.ref.slice('refs/tags/'.length)
+      })
     },
 
     async changedFiles(repo, token, base, head) {

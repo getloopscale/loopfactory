@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
 import {
+  drainEvidence,
   PENDING_LIMIT_MS,
   readResult,
   readDrain,
@@ -106,4 +107,25 @@ it('keeps the drain durable and separate from the final result', () => {
   expect(readResult(path)).toEqual({ kind: 'missing' })
   writeResult(path, RESULT)
   expect(readDrain(path)).toBe('drained')
+})
+
+describe('drainEvidence (#1306)', () => {
+  const broken = () => {
+    throw new Error('not JSON')
+  }
+  it('takes the drain a result carries without reading the sidecar', () => {
+    const read = { kind: 'result' as const, result: { ...RESULT, drain: 'drained' } }
+    expect(drainEvidence(read, 'p', broken)).toEqual({ drain: 'drained' })
+  })
+  it('says why an unreadable sidecar was not read instead of throwing, with or without a result', () => {
+    for (const read of [{ kind: 'result' as const, result: RESULT }, { kind: 'missing' as const }])
+      expect(drainEvidence(read, 'p', broken)).toEqual({
+        error: expect.stringContaining('p.drain could not be read'),
+      })
+  })
+  it('reads a malformed sidecar on disk as an error', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'drain-')), 'result')
+    writeFileSync(path + '.drain', '{')
+    expect(drainEvidence({ kind: 'missing' }, path).error).toMatch(/could not be read/)
+  })
 })

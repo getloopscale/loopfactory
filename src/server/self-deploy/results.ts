@@ -87,6 +87,22 @@ export function readDrain(path: string): string | undefined {
     throw error
   }
 }
+/**
+ * The drain an attempt recorded: the one its result carries, else its sidecar. A sidecar that cannot be read is an
+ * `error` beside the settlement, never a reason to keep the attempt pending: the result or the gone unit settles it.
+ */
+export function drainEvidence(
+  read: ResultRead,
+  path: string,
+  sidecar: (path: string) => string | undefined = readDrain,
+): { drain?: string; error?: string } {
+  if (read.kind === 'result' && read.result.drain) return { drain: read.result.drain }
+  try {
+    return { drain: sidecar(path) }
+  } catch (error) {
+    return { error: `the drain record ${path}.drain could not be read: ${String(error)}` }
+  }
+}
 function writeAtomic(path: string, result: DeployResult | string) {
   const partial = `${path}.partial`
   writeFileSync(partial, JSON.stringify(result) + '\n', { mode: 0o600 })

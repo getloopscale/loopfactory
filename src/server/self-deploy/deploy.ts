@@ -96,6 +96,21 @@ export function workerUnits(output: string): string[] {
     .filter((unit) => /^aifactory-worker@[^\s]+\.service$/.test(unit))
 }
 
+/** The worker instances already stopping (`deactivating` in the ACTIVE column): drained, never started again. */
+export function stoppingUnits(output: string): string[] {
+  return output
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([unit, , active]) =>
+        /^aifactory-worker@[^\s]+\.service$/.test(unit ?? '') && active === 'deactivating',
+    )
+    .map(([unit]) => unit!)
+}
+
+/** Every state in which a worker instance may still hold or run a job. */
+const LIVE_STATES = '--state=active,activating,reloading,deactivating'
+
 /** Runs the deploy the plan describes and says how it ended. Never throws: a failure is the result. */
 export async function runDeploy(
   plan: DeployPlan,
@@ -111,7 +126,10 @@ export async function runDeploy(
       throw new Error(`${failure}: ${message(error)}`)
     }
   }
+  /** The instances that were running: started again at the end, whatever happened. */
   let workers: string[] = []
+  /** Every instance the drain stops: the running ones and those already stopping, which may still hold a job. */
+  let drained: string[] = []
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
   }
@@ -187,21 +205,16 @@ export async function runDeploy(
   }
 
   // Before the checkout moves nothing has changed, so a failure there needs no rollback.
-  try {
-    workers = workerUnits(
-      await step(
-        [
-          'systemctl',
-          '--user',
-          'list-units',
-          '--plain',
-          '--no-legend',
-          '--state=active,activating,reloading',
-          WORKER_PATTERN,
-        ],
-        'could not list the workers',
-      ),
+  const liveWorkers = (failure: string) =>
+    step(
+      ['systemctl', '--user', 'list-units', '--plain', '--no-legend', LIVE_STATES, WORKER_PATTERN],
+      failure,
     )
+  try {
+    const listed = await liveWorkers('could not list the workers')
+    drained = workerUnits(listed)
+    const stopping = stoppingUnits(listed)
+    workers = drained.filter((unit) => !stopping.includes(unit))
     const moved = await verifyTag()
     if (moved) return moved
     const changed = await productionChanged()
@@ -213,11 +226,17 @@ export async function runDeploy(
   // A stop sends SIGTERM to LoopZero first. Only instances still stopping at
   // the deadline are killed. The queued stop survives the systemctl client.
   const drain = async () => {
-    if (!workers.length) return 'no workers were active'
+    const evidence = drained.length ? await stopWithin() : 'no workers were active'
+    // Nothing is replaced while a worker may still write: any instance left, whatever its state, fails the deploy.
+    const left = workerUnits(await liveWorkers('could not read the workers after the drain'))
+    if (left.length) throw new Error(`workers still running after the drain: ${left.join(', ')}`)
+    return evidence
+  }
+  const stopWithin = async () => {
     const started = now()
     try {
       await step(
-        ['timeout', `${DRAIN_MS / 1000}s`, 'systemctl', '--user', 'stop', ...workers],
+        ['timeout', `${DRAIN_MS / 1000}s`, 'systemctl', '--user', 'stop', ...drained],
         'could not drain workers',
       )
       return 'workers drained within two minutes'
@@ -232,7 +251,7 @@ export async function runDeploy(
             '--plain',
             '--no-legend',
             '--state=deactivating',
-            ...workers,
+            ...drained,
           ],
           'could not read draining workers',
         ),
@@ -243,7 +262,7 @@ export async function runDeploy(
           'could not stop remaining workers',
         )
       await step(
-        ['timeout', '15s', 'systemctl', '--user', 'stop', ...workers],
+        ['timeout', '15s', 'systemctl', '--user', 'stop', ...drained],
         'workers did not stop',
       )
       return `drain limit reached, stopped ${remaining.length} workers for lease redelivery`

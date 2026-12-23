@@ -199,6 +199,46 @@ describe('selfDeployPass (#1188)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+  it.each([
+    ['its unit is gone past the limit', undefined, 'failed'],
+    ['it wrote a result without drain evidence', 'deployed', 'deployed'],
+  ] as const)(
+    'settles an attempt whose drain record is unreadable when %s, and records why',
+    async (_when, written, outcome) => {
+      const dir = mkdtempSync(join(tmpdir(), 'drain-'))
+      try {
+        await pass('auto')
+        writeFileSync(resultPath(dir, 2) + '.drain', '{')
+        const results: Record<string, ResultRead> = written
+          ? {
+              [resultPath(dir, 2)]: {
+                kind: 'result',
+                result: {
+                  outcome: written,
+                  reason: 'healthy',
+                  commitAfter: TARGET,
+                  migrated: false,
+                  backup: null,
+                },
+              },
+            }
+          : {}
+        await selfDeployPass(
+          getDb(),
+          source,
+          REPO,
+          { mode: 'off', served: SERVED, stateDir: dir },
+          { ...deps(results, false), now: () => new Date(+NOW + PENDING_LIMIT_MS + 1) },
+        )
+        expect(await rows()).toMatchObject([
+          { outcome: 'gate_passed' },
+          { outcome, reason: expect.stringContaining('drain record') },
+        ])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
   it('deploys the newest release whose gate passed when three come out during a gate, never an older one or one that does not hold the served commit', async () => {
     const d = deps()
     const gated: string[] = []

@@ -45,15 +45,15 @@ export type DeploySource = {
 }
 
 /**
- * The source the cron reads: the version tags of the repository from the git matching-refs API, which answers
- * every match at once. No release object is read: the factory publishes its release with the tag.
+ * The source the cron reads: the version tags of the repository in one request to the git matching-refs API, which
+ * answers every match at once and is never paged. No release object is read: the factory publishes its release with the tag.
  */
 export function githubDeploySource(
-  api: Pick<GithubApi, 'versionTags' | 'commitOf' | 'contains'>,
+  api: Pick<GithubApi, 'versionTagsOnce' | 'commitOf' | 'contains'>,
   token: (repository: string) => Promise<string>,
 ): DeploySource {
   return {
-    tags: async (repository) => api.versionTags(repository, await token(repository)),
+    tags: async (repository) => api.versionTagsOnce(repository, await token(repository)),
     commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
     contains: async (repository, descendant, ancestor) =>
       api.contains(repository, await token(repository), descendant, ancestor),

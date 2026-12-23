@@ -806,6 +806,12 @@ export class FakeGithub implements GithubApi {
     )
   }
 
+  async versionTagsOnce(repo: string, token: string) {
+    return this.call({ method: 'versionTagsOnce', repo, token, args: [], failed: false }, (r) =>
+      [...r.tags].filter((tag) => tag.startsWith('v')),
+    )
+  }
+
   async changedFiles(repo: string, token: string, base: string, head: string) {
     return this.call(
       { method: 'changedFiles', repo, token, args: [base, head], failed: false },

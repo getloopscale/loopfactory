@@ -16,7 +16,7 @@ import {
 } from './decide'
 import { GATE_MS, type Gate } from '../release-check/gate'
 import { deployFacts, newestAttempt, type DeploySource } from './facts'
-import { readDrain, readResult, resultPath, settlePending, type ResultRead } from './results'
+import { drainEvidence, readResult, resultPath, settlePending, type ResultRead } from './results'
 
 /** The only module of `self-deploy/` with side effects: it records the decisions and starts the deploys. */
 
@@ -69,7 +69,15 @@ export async function settleAttempts(
     // The unit is asked only when nothing else would settle the attempt.
     const active = read.kind === 'missing' ? await deps.unitActive(unitName(attempt.tag)) : null
     const settlement = settlePending(read, attempt.createdAt, now, active)
-    const drain = (read.kind === 'result' && read.result.drain) || readDrain(path)
+    const { drain, error: drainError } = drainEvidence(read, path)
+    if (drainError)
+      console.error(
+        JSON.stringify({
+          event: 'self_deploy_drain_unread',
+          attemptId: attempt.id,
+          error: drainError,
+        }),
+      )
     if (drain) {
       await db
         .insert(selfDeployAttempt)
@@ -102,7 +110,7 @@ export async function settleAttempts(
       .update(selfDeployAttempt)
       .set({
         outcome: result.outcome,
-        reason: result.reason,
+        reason: drainError ? `${result.reason}; ${drainError}` : result.reason,
         commitAfter: result.commitAfter,
         migrated: result.migrated,
         backup: result.backup,

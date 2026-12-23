@@ -29,16 +29,27 @@ describe('the window of releases the self-deploy cron reads (#1306)', () => {
     expect(window).not.toContain('v0.26.0')
   })
 
-  it('reads the tags in one matching-refs read and no release object', async () => {
+  it('reads 150 tags in exactly one matching-refs request, never paged, and no release object', async () => {
     const seen: string[] = []
+    const refs = Array.from({ length: 150 }, (_, i) => ({ ref: `refs/tags/v0.26.${i}` }))
     const api = createGithubApi(async (url) => {
-      seen.push(new URL(url).pathname)
-      return Response.json([{ ref: 'refs/tags/v0.26.9' }, { ref: 'refs/tags/v0.27.0' }])
+      seen.push(url)
+      return Response.json(refs)
     }, noWait)
     const source = githubDeploySource(api, async () => 'token')
-    expect(await source.tags('o/r')).toEqual(['v0.26.9', 'v0.27.0'])
-    expect(seen.every((path) => path.endsWith('/git/matching-refs/tags/v'))).toBe(true)
-    expect(seen.some((path) => path.includes('/releases'))).toBe(false)
+    const tags = await source.tags('o/r')
+    expect(tags).toHaveLength(150)
+    expect(seen).toHaveLength(1)
+    expect(new URL(seen[0]).pathname).toBe('/repos/o/r/git/matching-refs/tags/v')
+    expect(new URL(seen[0]).search).toBe('')
+    expect(versionWindow(tags)[0]).toBe('v0.26.149')
+  })
+
+  it('fails the read when GitHub answers something that is not a list of tags', async () => {
+    for (const body of [{ message: 'x' }, [{ ref: 'refs/heads/v1' }]]) {
+      const api = createGithubApi(async () => Response.json(body), noWait)
+      await expect(githubDeploySource(api, async () => 'token').tags('o/r')).rejects.toThrow()
+    }
   })
 
   it('fails the read when GitHub refuses the tags', async () => {

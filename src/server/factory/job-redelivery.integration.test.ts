@@ -100,6 +100,7 @@ describe('a run-task delivered a second time', () => {
     let clock = 0
     let live = before
     let deployed = false
+    let killed = false
     const decision = await selfDeployPass(
       getDb(),
       {
@@ -131,13 +132,14 @@ describe('a run-task delivered a second time', () => {
                 throw new Error('unexpected restore')
               },
               run: async (command, args) => {
-                if (args.includes('list-units')) return worker
+                if (args.includes('list-units')) return killed ? '' : worker
                 if (args.includes('rev-parse')) return commit
                 if (command === 'timeout' && args[0] === '120s') {
                   clock += DRAIN_MS
                   throw new Error('stop timed out')
                 }
                 if (args.includes('kill')) {
+                  killed = true
                   expect(args).toContain(worker)
                   await getPool().query(
                     "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",

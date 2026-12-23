@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import {
   backupPath,
+  stoppingUnits,
   launchDeploy,
   parseCount,
   restoreDump,
@@ -46,6 +47,10 @@ type Setup = {
   /** A command that fails: its words, joined by spaces, start with this. */
   drainExpired?: boolean
   fails?: string
+  /** What the first listing of the workers answers. */
+  listed?: string
+  /** What the listing after the drain answers: an instance still running. */
+  left?: string
   /** What the tag points at once fetched. */
   remoteAfterDrain?: string | null
   tagged?: string
@@ -75,7 +80,12 @@ function deploy(setup: Setup) {
         throw new Error('timeout')
       }
       if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
-      if (line.startsWith('systemctl --user list-units')) return WORKERS
+      if (line.startsWith('systemctl --user list-units --plain --no-legend --state=deactivating '))
+        return WORKERS
+      if (line.startsWith('systemctl --user list-units'))
+        return steps.filter((s) => s.startsWith(LIST)).length > 1
+          ? (setup.left ?? '')
+          : (setup.listed ?? WORKERS)
       if (drains.length && setup.remoteAfterDrain !== undefined) {
         if (line.startsWith('git fetch') && setup.remoteAfterDrain === null)
           throw new Error('deleted')
@@ -110,11 +120,14 @@ function deploy(setup: Setup) {
 const START = 'systemctl --user start aifactory-worker@1.service aifactory-worker@2.service'
 const RESTART = ['systemctl --user restart aifactory.service']
 
+const LIST =
+  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating aifactory-worker@*.service'
 const DEPLOY_STEPS = [
-  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading aifactory-worker@*.service',
+  LIST,
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
   'timeout 120s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
+  LIST,
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
   `git checkout --detach ${TARGET}`,
@@ -173,6 +186,41 @@ describe('runDeploy (#1188)', () => {
     expect(kill).toBeGreaterThan(0)
     expect(kill).toBeLessThan(run.steps.indexOf('pnpm backup'))
     expect(run.steps.at(-1)).toBe(START)
+  })
+  it('drains a worker that was already stopping with a job, and starts again only the running ones', async () => {
+    const run = deploy({
+      listed: WORKERS + 'aifactory-worker@3.service loaded deactivating stop-sigterm w\n',
+      served: [{ commit: TARGET }],
+      drainExpired: true,
+    })
+    expect(await run.result).toMatchObject({ outcome: 'deployed' })
+    const stop = run.steps.indexOf(
+      'timeout 120s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service aifactory-worker@3.service',
+    )
+    expect(stop).toBeGreaterThan(0)
+    expect(run.steps).toContain(
+      'timeout 15s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service aifactory-worker@3.service',
+    )
+    expect(stop).toBeLessThan(run.steps.indexOf('pnpm backup'))
+    expect(run.steps.at(-1)).toBe(START)
+  })
+  it('replaces nothing while a worker is still running after the drain', async () => {
+    const run = deploy({
+      left: 'aifactory-worker@3.service loaded deactivating stop-sigterm w\n',
+      served: [{ commit: TARGET }],
+    })
+    expect(await run.result).toMatchObject({
+      outcome: 'failed',
+      commitAfter: BEFORE,
+      reason: expect.stringContaining('aifactory-worker@3.service'),
+    })
+    expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
+    expect(run.steps.at(-1)).toBe(START)
+  })
+  it('replaces nothing when no worker was listed but one runs at the check', async () => {
+    const run = deploy({ listed: '', left: WORKERS, served: [{ commit: TARGET }] })
+    expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
+    expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
   })
   it('recovers workers without moving the checkout when drain fails early', async () => {
     const run = deploy({ served: [], fails: 'timeout 120s' })
@@ -357,6 +405,10 @@ describe('backupPath and workerUnits', () => {
       'aifactory-worker@2.service',
     ])
     expect(workerUnits('')).toEqual([])
+    expect(stoppingUnits(WORKERS)).toEqual([])
+    expect(
+      stoppingUnits(WORKERS + 'aifactory-worker@3.service loaded deactivating stop-sigterm w'),
+    ).toEqual(['aifactory-worker@3.service'])
   })
 })
 
