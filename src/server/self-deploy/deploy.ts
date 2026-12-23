@@ -444,7 +444,8 @@ export async function runDeploy(
         now() + WORKER_CONTROL_MS,
       )
     } catch (error) {
-      return { ...result, outcome: 'failed', reason: `${result.reason}. ${message(error)}` }
+      // Worker recovery cannot change what production serves or whether a refusal is retryable.
+      return { ...result, reason: `${result.reason}. ${message(error)}` }
     }
   }
   return result

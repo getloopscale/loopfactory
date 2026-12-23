@@ -44,8 +44,9 @@ type Setup = {
   served: Served[]
   /** The counts of applied migrations, read before and after `db:migrate`; an Error is a read that fails. */
   migrations?: (number | Error)[]
-  /** A command that fails: its words, joined by spaces, start with this. */
+  workerStartMs?: number
   drainExpired?: boolean
+  /** A command that fails: its words, joined by spaces, start with this. */
   fails?: string
   failureMessage?: string
   failAfterStop?: string
@@ -77,6 +78,7 @@ function deploy(setup: Setup) {
     run: async (command, args) => {
       const line = [command, ...args].join(' ')
       steps.push(line)
+      if (line === START) clock += setup.workerStartMs ?? 0
       if (
         setup.drainExpired &&
         line.startsWith('systemctl --user stop aifactory-worker') &&
@@ -363,6 +365,45 @@ describe('runDeploy (#1188)', () => {
     })
     expect(run.drains).toEqual([])
     expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
+  })
+
+  it('keeps a verified rollback when workers take 16 seconds to start', async () => {
+    const run = deploy({
+      served: [
+        ...Array.from({ length: 6 }, () => ({ error: 'connection refused' })),
+        { commit: BEFORE },
+      ],
+      workerStartMs: 16_000,
+    })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'rolled_back', commitAfter: BEFORE })
+    expect(result.reason).toContain('connection refused')
+    expect(result.reason).toContain(
+      'production is back at aaaaaaaaaaaa. could not start workers: timed out',
+    )
+    expect(run.steps).toContain(`git checkout --detach ${BEFORE}`)
+    expect(run.steps.filter((step) => step === RESTART[0])).toHaveLength(2)
+  })
+
+  it('keeps a verified deployment when systemd rejects worker startup', async () => {
+    const run = deploy({
+      served: [{ commit: TARGET }],
+      fails: START,
+      failureMessage: 'unit unavailable',
+    })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
+    expect(result.reason).toContain('production serves v0.31.0')
+    expect(result.reason).toContain('could not start workers: unit unavailable')
+  })
+
+  it('keeps a post-drain read failure retryable when worker startup times out', async () => {
+    const run = deploy({ served: [], afterDrain: { error: 'offline' }, workerStartMs: 16_000 })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'blocked', commitAfter: null })
+    expect(result.reason).toContain('could not read production health: offline')
+    expect(result.reason).toContain('could not start workers: timed out')
+    expect(run.steps.join(' ')).not.toContain('checkout')
   })
 
   it('rolls back to the commit served before when the health check never reports the tag, with no restore when nothing migrated', async () => {
