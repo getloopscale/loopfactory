@@ -32,7 +32,7 @@ const OLDER = 'c'.repeat(40)
 const STATE = '/state'
 const NOW = new Date('2026-12-22T12:00:00Z')
 
-type Published = { tag: string; at: string; sha: string }
+type Published = { tag: string; sha: string }
 let published: Published[]
 /** Whether the first commit holds the second, by pair; anything else throws. */
 let history: Record<string, boolean>
@@ -43,7 +43,7 @@ beforeEach(async () => {
   await getPool().query(
     'truncate table self_deploy_attempt, release_check_finding, release_check_journey, release_check_round, stage_event, task, ingress restart identity cascade',
   )
-  published = [{ tag: 'v0.31.0', at: '2026-12-22T09:00:00Z', sha: TARGET }]
+  published = [{ tag: 'v0.31.0', sha: TARGET }]
   history = { [`${TARGET}>${SERVED}`]: true }
   duringRead = undefined
 })
@@ -244,7 +244,6 @@ describe('selfDeployPass (#1188)', () => {
         published.push(
           ...['d', 'e', 'f'].map((letter, i) => ({
             tag: `v0.3${i + 2}.0`,
-            at: `2026-12-22T1${i}:00:00Z`,
             sha: letter.repeat(40),
           })),
         )
@@ -266,7 +265,7 @@ describe('selfDeployPass (#1188)', () => {
 
   it('chooses the newest passing descendant over a newer release whose gate is pending', async () => {
     await pass('trial')
-    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    published.push({ tag: 'v0.32.0', sha: OLDER })
     history[OLDER + '>' + SERVED] = true
     const d = deps()
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
@@ -316,6 +315,26 @@ describe('selfDeployPass (#1188)', () => {
     expect(await pass('auto', d)).toMatchObject({ action: 'deploy', tag: 'v0.31.0' })
   })
 
+  it('records a failed tag refresh after a gate and waits for a fresh read before deploying', async () => {
+    const d = deps()
+    const tags = vi
+      .fn(source.tags)
+      .mockResolvedValueOnce(await source.tags())
+      .mockRejectedValueOnce(new Error('git ls-remote failed (128)'))
+    const env = { mode: 'auto' as const, served: SERVED, stateDir: STATE }
+    const run = () => selfDeployPass(getDb(), { ...source, tags }, REPO, env, d)
+    expect(await run()).toMatchObject({ action: 'blocked' })
+    expect(tags).toHaveBeenCalledTimes(2)
+    expect(d.launch).not.toHaveBeenCalled()
+    expect(await rows()).toMatchObject([
+      { outcome: 'gate_passed', commitTarget: TARGET },
+      { outcome: 'blocked', reason: expect.stringContaining('git ls-remote failed (128)') },
+    ])
+    expect(await run()).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(d.gate).toHaveBeenCalledOnce()
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+
   it('does nothing when the listing lacks a commit for a version tag', async () => {
     await pass('trial')
     published[0].sha = ''
@@ -330,7 +349,7 @@ describe('selfDeployPass (#1188)', () => {
 
   it('reads the whole window: a newer tag moved back to the served commit hides no older eligible release', async () => {
     await pass('trial')
-    published.push({ tag: 'v0.32.0', at: '2026-12-22T10:00:00Z', sha: SERVED })
+    published.push({ tag: 'v0.32.0', sha: SERVED })
     const d = deps()
     expect(await pass('auto', d)).toMatchObject({
       action: 'deploy',
@@ -368,11 +387,26 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).not.toHaveBeenCalled()
   })
 
+  it('never deploys a passing release that left the window during its gate', async () => {
+    const d = deps()
+    d.gate = async () => {
+      for (let i = 0; i < SELF_DEPLOY_WINDOW; i++) {
+        const sha = (i + 1).toString(16).padStart(40, '0')
+        published.push({ tag: `v1.0.${i}`, sha })
+        history[sha + '>' + SERVED] = true
+      }
+      return { ok: true, reason: 'passed' }
+    }
+    expect(await pass('auto', d)).toEqual({ action: 'none', reason: 'pending' })
+    expect(await rows()).toMatchObject([{ outcome: 'gate_passed', commitTarget: TARGET }])
+    expect(d.launch).not.toHaveBeenCalled()
+  })
+
   it('never gates a release outside the window', async () => {
     published = Array.from({ length: SELF_DEPLOY_WINDOW + 1 }, (_, i) => {
       const sha = (i + 1).toString(16).padStart(40, '0')
       history[sha + '>' + SERVED] = true
-      return { tag: `v1.${i}.0`, at: `2026-12-22T${String(i).padStart(2, '0')}:00:00Z`, sha }
+      return { tag: `v1.${i}.0`, sha }
     })
     const d = deps()
     const gate = vi.fn(async (_release: { tag: string }) => ({ ok: false, reason: 'failed' }))
@@ -384,16 +418,10 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).not.toHaveBeenCalled()
   })
   it('never gates older history, a pre-release or the served tag', async () => {
-    published.unshift(
-      { tag: 'v0.29.0', at: '2026-12-20T01:00:00Z', sha: OLDER },
-      { tag: 'v0.30.0', at: '2026-12-21T02:00:00Z', sha: SERVED },
-    )
+    published.unshift({ tag: 'v0.29.0', sha: OLDER }, { tag: 'v0.30.0', sha: SERVED })
     history[OLDER + '>' + SERVED] = false
     history[SERVED + '>' + OLDER] = true
-    published.push(
-      { tag: 'pre/build', at: '2026-12-23T00:00:00Z', sha: OLDER },
-      { tag: 'v1.0.0-rc.1', at: '2026-12-23T01:00:00Z', sha: OLDER },
-    )
+    published.push({ tag: 'pre/build', sha: OLDER }, { tag: 'v1.0.0-rc.1', sha: OLDER })
     const d = deps()
     await pass('trial', d)
     await pass('trial', d)

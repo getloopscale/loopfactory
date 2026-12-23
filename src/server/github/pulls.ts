@@ -618,7 +618,6 @@ export function createGithubApi(
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
       const response = await ensure(await call(repo, token, paged(path, page)), what, [200])
       const got = (await response.json()) as T[]
-      if (!Array.isArray(got)) throw new Error(`${what}: expected an array from GitHub`)
       const fresh = key ? got.filter((item) => !seen.has(key(item))) : got
       for (const item of fresh) if (key) seen.add(key(item))
       items.push(...fresh)

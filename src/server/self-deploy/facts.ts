@@ -29,11 +29,12 @@ const VERSION_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function versionWindow(tags: string[]): string[] {
   const parsed = tags.flatMap((tag) => {
     const m = VERSION_TAG.exec(tag)
-    return m ? [{ tag, version: [Number(m[1]), Number(m[2]), Number(m[3])] }] : []
+    return m ? [{ tag, version: m.slice(1).map(BigInt) }] : []
   })
-  parsed.sort(
-    (a, b) =>
+  parsed.sort((a, b) =>
+    Number(
       b.version[0] - a.version[0] || b.version[1] - a.version[1] || b.version[2] - a.version[2],
+    ),
   )
   return [...new Set(parsed.map((r) => r.tag))].slice(0, SELF_DEPLOY_WINDOW)
 }

@@ -14,6 +14,12 @@ describe('the window of releases the self-deploy cron reads (#1306)', () => {
     ])
   })
 
+  it('orders adjacent version numbers beyond the safe integer range', () => {
+    const lower = 'v1.0.9007199254740992'
+    const higher = 'v1.0.9007199254740993'
+    expect(versionWindow([lower, higher])).toEqual([higher, lower])
+  })
+
   it('ignores a pre-release tag and a suffixed version', () => {
     expect(versionWindow(['pre/0.27.0-1', 'v1.0.0-rc.1', 'v0.26.9', 'v1', 'v01.0.0'])).toEqual([
       'v0.26.9',
