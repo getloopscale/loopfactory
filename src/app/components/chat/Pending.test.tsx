@@ -41,6 +41,45 @@ describe('what waits for the owner', () => {
     expect(c.approve).toHaveBeenCalledWith('a1', { approved: false })
   })
 
+  it('asks to open an issue without starting, naming the repository, title and description', () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    const c = conversation({
+      pendingApprovals: [
+        {
+          approvalId: 'i1',
+          toolName: 'create_issue',
+          input: {
+            repository: 'getloopscale/factory-sandbox',
+            title: 'Add a greeting file',
+            body: 'Add hello.txt.\n\nDone when:\n- hello.txt exists',
+          },
+        },
+      ],
+    })
+    render(
+      <CopyProvider>
+        <Pending conversation={c} />
+      </CopyProvider>,
+    )
+    expect(screen.getByText(en.approvals.createIssue.title)).toBeDefined()
+    const request = screen.getByText(/getloopscale\/factory-sandbox/).textContent ?? ''
+    expect(request).toContain('Add a greeting file')
+    expect(request).toContain('hello.txt exists')
+    expect(request).toContain('without the factory label')
+    fireEvent.click(screen.getByRole('button', { name: en.chat.approve }))
+    expect(c.approve).toHaveBeenCalledWith('i1', { approved: true })
+  })
+
+  it('shows the entire 9,000-character body before opening an unlabeled issue', () => {
+    const body = 'x'.repeat(8990) + '\nLast line'
+    const input = { repository: 'o/r', title: 'Add a greeting', body }
+    const c = conversation({
+      pendingApprovals: [{ approvalId: 'i2', toolName: 'create_issue', input }],
+    })
+    render(<Pending conversation={c} />)
+    expect(screen.getByText(/Add a greeting/).textContent).toContain(body)
+  })
+
   it('says the same in English when that is the language', () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     const c = conversation({

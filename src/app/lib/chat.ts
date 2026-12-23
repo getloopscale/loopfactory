@@ -57,17 +57,20 @@ export function hasReply(messages: ChatMessageView[]): boolean {
   return false
 }
 
-/** Extract only the GitHub link from startJobTool's confirmation, never arbitrary tool output. */
+const ISSUE_URL = String.raw`(https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/[1-9]\d*)`
+
+/** The confirmation each tool that opens an issue ends with, written by the tool and never by the model. */
+const OPENED: Record<string, RegExp> = {
+  start_job: new RegExp(`^Opened ${ISSUE_URL} and started the factory on it\\.$`),
+  create_issue: new RegExp(`^Opened ${ISSUE_URL} without the factory label\\.$`),
+}
+
+/** Extract only the GitHub link from a tool's confirmation that it opened an issue, never arbitrary tool output. */
 export function openedIssue(part: Record<string, unknown>): string | undefined {
-  if (
-    toolNameOf(part) !== 'start_job' ||
-    part.state !== 'output-available' ||
-    typeof part.output !== 'string'
-  )
+  const pattern = OPENED[toolNameOf(part) ?? '']
+  if (!pattern || part.state !== 'output-available' || typeof part.output !== 'string')
     return undefined
-  return /^Opened (https:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/[1-9]\d*) and started the factory on it\.$/.exec(
-    part.output,
-  )?.[1]
+  return pattern.exec(part.output)?.[1]
 }
 
 /**
@@ -183,6 +186,10 @@ const APPROVALS: Record<string, (a: Args, t: Approvals, repo?: RepositoryView) =
   start_job: (a, t) => ({
     title: t.startJob.title,
     request: t.startJob.request(String(a.repository), String(a.title), text(a.body).slice(0, 600)),
+  }),
+  create_issue: (a, t) => ({
+    title: t.createIssue.title,
+    request: t.createIssue.request(String(a.repository), String(a.title), text(a.body)),
   }),
   approve_task: (a, t) => ({
     title: t.approveTask.title,
