@@ -75,12 +75,9 @@ async function deliver(
   signal: AbortSignal,
   extendLease: (seconds?: number) => Promise<void>,
 ): Promise<void> {
-  // While the sandbox provider refuses for credit, the run waits in the queue instead of failing.
-  if (await deferJobWhilePaused({ name: 'run-task', input, taskId: input.taskId })) return
   // A terminal is the task's one writer: the job waits in the queue until it closes.
   if (await deferJobWhileTerminal(getDb(), { name: 'run-task', input, taskId: input.taskId }))
     return
-  const deps = await jobDeps(input.taskId)
 
   // The lease is two minutes and a run up to half an hour: renew it while the run is alive.
   await withLeaseHeartbeat(extendLease, async () => {
@@ -90,6 +87,9 @@ async function deliver(
       console.log(JSON.stringify({ event: 'task_held', taskId: input.taskId, why: 'readiness' }))
       return
     }
+    // Asking the owner needs no sandbox. Only a run that can proceed should claim the provider probe.
+    if (await deferJobWhilePaused({ name: 'run-task', input, taskId: input.taskId })) return
+    const deps = await jobDeps(input.taskId)
     const [decided] = input.decisionId
       ? await getDb().select().from(decision).where(eq(decision.id, input.decisionId))
       : []

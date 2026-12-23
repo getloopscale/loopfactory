@@ -32,6 +32,7 @@ import {
   releaseWait,
   repository,
   review,
+  schedulerDecision,
   stageEvent,
   task,
   testProof,
@@ -99,6 +100,11 @@ import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
 import * as jobDeps from './job-deps'
+import * as panelDeps from '../panel/deps'
+import * as githubIssues from '../github/issues'
+import * as readinessModels from '../scheduler/judge'
+import { JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
+import type { OneShot } from './assistant'
 import { jobBackend } from './job-backend'
 import { inTransactionForRun } from './resume-queue'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
@@ -5472,6 +5478,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
     request: { title: string; body: string },
     sandbox: FakeSandbox,
     harness: CodingHarness,
+    worker: { readiness?: Readiness; overrides?: Partial<RunTaskDeps> } = {},
   ) {
     const db = getDb()
     await getPool().query('truncate table loopzero_jobs')
@@ -5499,10 +5506,13 @@ describe('run-task delivery for a newly opened factory issue', () => {
     expect(await stagesOf(taskId)).toEqual(['intake'])
     expect(await inbox(db)).toEqual([])
 
-    const worker = vi
+    const took = vi
       .spyOn(jobDeps, 'jobDeps')
-      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
-    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+      .mockResolvedValueOnce(
+        deps(sandbox, { harness, fetchIssue: async () => issue, ...worker.overrides }),
+      )
+    vi.stubEnv('FACTORY_READINESS_MODE', worker.readiness ? 'trial' : 'off')
+    if (worker.readiness) judgedByWorker(worker.readiness, issue)
     try {
       await runJob.handler({
         input,
@@ -5515,11 +5525,28 @@ describe('run-task delivery for a newly opened factory issue', () => {
       })
       await jobBackend().ack(lease.jobId, lease)
     } finally {
-      worker.mockRestore()
+      took.mockRestore()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
       vi.unstubAllEnvs()
     }
 
     return taskId
+  }
+
+  /** The readiness judge and acceptance drafter the worker asks before any sandbox starts. */
+  type Readiness = { judge: OneShot; drafter: OneShot }
+
+  /** Gives the worker's readiness step (`startReadiness`) these models and the fake GitHub, reading `issue`. */
+  function judgedByWorker(readiness: Readiness, issue: githubIssues.Issue) {
+    vi.spyOn(panelDeps, 'actionDeps').mockReturnValue({
+      db: getDb(),
+      github,
+      api: githubApi,
+    } as never)
+    vi.spyOn(githubIssues, 'fetchIssue').mockResolvedValue(issue)
+    vi.spyOn(readinessModels, 'modelReadinessJudge').mockReturnValue(readiness.judge)
+    vi.spyOn(readinessModels, 'modelAcceptanceDrafter').mockReturnValue(readiness.drafter)
   }
 
   it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
@@ -5589,6 +5616,76 @@ describe('run-task delivery for a newly opened factory issue', () => {
     const [next] = await jobBackend().dequeue({})
     expect(next).toMatchObject({ name: runJob.name, input: { taskId, decisionId } })
     await jobBackend().ack(next.jobId, next)
+  })
+
+  it('takes a Start now request past a drafter that never answers to pushed, checked work awaiting the owner (#1358)', async () => {
+    const db = getDb()
+    const request = {
+      title: 'Add a welcome message to the README',
+      body: 'Add a small welcome message to the README. Run the checks and request owner approval after checks pass and before merging.',
+    }
+    // The change touches the factory's own agents, so approved work waits for the owner instead of merging.
+    const sandbox = new FakeSandbox(
+      changed((c) =>
+        c.includes('diff --name-status') ? { stdout: 'M\tsrc/server/agents/chat.ts\n' } : undefined,
+      ),
+    )
+    const judged: string[] = []
+    const judge: OneShot = async (message) => {
+      judged.push(message)
+      // Once the judge's own timer is cleared and before the drafter's is set, time turns fake, so the drafter's
+      // wait can be run out without waiting a minute and a half.
+      setImmediate(() =>
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }),
+      )
+      return {
+        response:
+          '{"verdict":"needs_refinement","missing":"no acceptance criterion","question":"What should be observable?","reason":"no_acceptance"}',
+        cost: 0.01,
+      }
+    }
+    let drafted = 0
+    const drafter: OneShot = () => {
+      drafted += 1
+      setImmediate(() => {
+        vi.advanceTimersByTime(JUDGE_TIMEOUT_MS)
+        vi.useRealTimers()
+      })
+      return new Promise(() => {})
+    }
+
+    const taskId = await deliverIssue(request, sandbox, okHarness, {
+      readiness: { judge, drafter },
+      overrides: { ownRepository: 'paulo/app' },
+    })
+
+    expect(judged).toEqual([expect.stringContaining(request.body)])
+    expect(drafted).toBe(1)
+    const [verdict] = await db
+      .select()
+      .from(schedulerDecision)
+      .where(eq(schedulerDecision.taskId, taskId))
+    expect(verdict).toMatchObject({ kind: 'readiness', mode: 'trial' })
+    expect(verdict.detail).toMatchObject({
+      verdict: 'needs_refinement',
+      draft: [],
+      draftError: `the drafter did not answer within ${JUDGE_TIMEOUT_MS} ms`,
+    })
+    const stages = await stagesOf(taskId)
+    expect(stages.slice(0, 5)).toEqual(['intake', 'sandbox', 'build', 'push', 'verify'])
+    expect(stages.at(-1)).toBe('handoff')
+    expect(pushesOf(sandbox).at(-1)).toContain('factory/7')
+    const checks = await db.select().from(evidence).where(eq(evidence.taskId, taskId))
+    expect(checks.length).toBeGreaterThan(0)
+    expect(checks.every((c) => c.exitCode === 0)).toBe(true)
+    expect(seen.merges).toEqual([])
+    expect(await inbox(db)).toMatchObject([
+      {
+        task: { id: taskId, stage: 'handoff' },
+        kind: 'handoff',
+        summary: expect.stringContaining('src/server/agents/chat.ts'),
+      },
+    ])
   })
 })
 
