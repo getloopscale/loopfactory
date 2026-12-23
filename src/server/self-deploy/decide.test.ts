@@ -49,6 +49,18 @@ describe('production selection', () => {
     })
     expect(decideDeploy(facts(release('v2', over))).action).not.toBe('deploy')
   })
+  it('gates earlier releases and keeps passed commits eligible while an intermediate tag is unresolved', () => {
+    const pending = (tag: string) => release(tag, { checked: false, passed: undefined })
+    const f = {
+      ...facts(pending('v4'), pending('v2'), release('v1')),
+      unresolved: { tag: 'v3', newerCount: 1 },
+    }
+    expect(nextGate(f)?.tag).toBe('v2')
+    expect(decideDeploy(f)).toMatchObject({ action: 'deploy', tag: 'v1' })
+    const waiting = { ...f, releases: [pending('v4')] }
+    expect(nextGate(waiting)).toBeUndefined()
+    expect(decideDeploy(waiting)).toEqual({ action: 'none', reason: 'unresolved' })
+  })
   it('gates the oldest untested tag first', () => {
     expect(
       nextGate(

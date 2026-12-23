@@ -3,6 +3,9 @@ import { gated } from './rate-limit'
 import { retryRead } from './retry-read'
 import { trackerFor } from '../work-source/tracker'
 
+/** A ref the commit endpoint explicitly reports missing, distinct from a failed read. */
+export class MissingCommit extends Error {}
+
 export type CheckRun = {
   name: string
   headSha: string
@@ -1181,14 +1184,19 @@ export function createGithubApi(
 
     async commitOf(repo, token, ref) {
       // The commit endpoint peels an annotated tag to its commit, where `git/ref` would answer the tag object.
-      const commit = (await (
-        await ensure(
-          await call(repo, token, `/commits/${encodeURIComponent(ref)}`),
-          `reading the commit of ${ref} on ${repo}`,
-          [200],
-        )
-      ).json()) as { sha?: string }
-      if (!commit.sha) throw new Error(`GitHub named no commit for ${ref} on ${repo}`)
+      const response = await call(repo, token, `/commits/${encodeURIComponent(ref)}`)
+      const action = `reading the commit of ${ref} on ${repo}`
+      if (response.status === 404 || response.status === 422) {
+        const detail = await response.text()
+        const reason = `GitHub answered ${response.status} ${action}: ${detail.slice(0, 300)}`
+        if (response.status === 404) throw new MissingCommit(reason)
+        const body = JSON.parse(detail) as { message?: unknown } | null
+        if (body?.message === `No commit found for SHA: ${ref}`) throw new MissingCommit(reason)
+        throw new Error(reason)
+      }
+      const commit = (await (await ensure(response, action, [200])).json()) as { sha?: string }
+      if (typeof commit.sha !== 'string' || !commit.sha.trim())
+        throw new Error(`GitHub named no commit for ${ref} on ${repo}`)
       return commit.sha
     },
 

@@ -58,17 +58,23 @@ export type DeployFacts = {
   gating: boolean
   // Publication order, newest first.
   releases: Candidate[]
+  /** Newer pending releases wait for this older publication to resolve. */
+  unresolved?: { tag: string; newerCount: number }
   publicationBaseline?: Date
   lastId: number
 }
 
 export type DeployDecision =
-  | { action: 'none'; reason: 'off' | 'deploying' | 'gating' | 'no_release' | 'served' }
+  | {
+      action: 'none'
+      reason: 'off' | 'deploying' | 'gating' | 'no_release' | 'served' | 'unresolved'
+    }
   | (Release & { action: 'blocked' | 'trial' | 'deploy'; reason: string })
 
 export function nextGate(facts: DeployFacts) {
   if (facts.mode === 'off' || facts.deploying || facts.gating || !facts.served) return
-  return [...facts.releases]
+  return facts.releases
+    .slice(facts.unresolved?.newerCount ?? 0)
     .reverse()
     .find((r) => !r.checked && !r.attempted && r.commit !== facts.served)
 }
@@ -95,7 +101,9 @@ export function decideDeploy(facts: DeployFacts): DeployDecision {
       ? { action: 'trial', tag, commit, reason: `trial: ${tag} would be deployed` }
       : { action: 'deploy', tag, commit, reason: `the staging gate of ${tag} passed` }
   }
-  return refused ?? { action: 'none', reason: facts.releases.length ? 'served' : 'no_release' }
+  if (refused) return refused
+  if (facts.unresolved) return { action: 'none', reason: 'unresolved' }
+  return { action: 'none', reason: facts.releases.length ? 'served' : 'no_release' }
 }
 
 /** A systemd unit name for the tag's deploy: what a unit name cannot hold becomes `_`. */

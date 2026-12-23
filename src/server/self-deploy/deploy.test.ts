@@ -119,6 +119,8 @@ describe('runDeploy (#1188)', () => {
     const run = deploy({ initial: { commit: TARGET }, served: [] })
     expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: TARGET })
     expect(run.steps.some((step) => step.includes(' stop '))).toBe(false)
+    expect(run.drains).toEqual([])
+    expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
   })
   it('stops remaining workers after the drain deadline before backup and restarts them after health', async () => {
     const run = deploy({ served: [{ commit: TARGET }], drainExpired: true })
@@ -138,6 +140,7 @@ describe('runDeploy (#1188)', () => {
     expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
     expect(run.steps.at(-1)).toBe(START)
     expect(run.steps).not.toContain('pnpm backup')
+    expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
   })
   it('fetches, checks out the verified commit, installs, builds, backs up, migrates, restarts and sees it served', async () => {
     const run = deploy({ served: [{ commit: BEFORE }, { commit: TARGET }] })

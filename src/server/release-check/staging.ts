@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { domainToASCII } from 'node:url'
 import { parseEnv } from 'node:util'
 
 import { z } from 'zod'
@@ -20,14 +21,21 @@ import { stagingCookie, type StagingAccess } from './session'
 export function databaseIdentity(url: string) {
   const db = new URL(readDatabaseUrl({ DATABASE_URL: url }))
   const name = decodeURIComponent(db.pathname.slice(1))
+  // postgres: URLs leave numeric host spellings intact. The WHATWG host
+  // parser canonicalizes abbreviated, octal, hexadecimal and integer IPv4.
+  const host = domainToASCII(db.hostname)
+    .replace(/\.$/, '')
+    .replace(/^(localhost|\[::1\])$/, '127.0.0.1')
   if (
+    !host ||
+    host === '0.0.0.0' ||
+    host === '[::]' ||
+    db.port === '0' ||
+    host.startsWith('[::ffff:') ||
     !name ||
     ['host', 'hostaddr', 'port', 'database', 'dbname'].some((k) => db.searchParams.has(k))
   )
     throw new StagingDeployError('ambiguous staging database address')
-  const host = decodeURIComponent(db.hostname)
-    .toLowerCase()
-    .replace(/^(localhost|\[::1\])$/, '127.0.0.1')
   return JSON.stringify([host, db.port || '5432', name])
 }
 

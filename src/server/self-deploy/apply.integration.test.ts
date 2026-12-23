@@ -12,6 +12,8 @@ import { storageFromUrl } from '../db/config'
 import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } from '../db/schema'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
+import { nextGate } from './decide'
+import { createGithubApi } from '../github/pulls'
 import { selfDeployPass, type PassDeps } from './apply'
 import { deployFacts, type DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
@@ -109,6 +111,7 @@ describe('selfDeployPass (#1188)', () => {
     const d = deps()
     expect(await pass('trial', d)).toMatchObject({ action: 'trial', tag: 'v0.31.0' })
     await pass('trial', d)
+    expect(d.gate).toHaveBeenCalledOnce()
     expect(d.launch).not.toHaveBeenCalled()
     expect(await rows()).toMatchObject([
       { outcome: 'gate_passed' },
@@ -231,6 +234,81 @@ describe('selfDeployPass (#1188)', () => {
       expect(d.gate).not.toHaveBeenCalled()
     },
   )
+  it('holds newer gates behind a transient tag failure and retries in publication order', async () => {
+    published.push({ tag: 'v2', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    history[OLDER + '>' + SERVED] = true
+    const env = { mode: 'trial' as const, served: SERVED, stateDir: STATE }
+    const d = deps()
+    let unavailable = true
+    const changed = {
+      ...source,
+      commitOf: async (repo: string, tag: string) => {
+        if (unavailable && tag === published[0].tag) throw new Error('GitHub answered 502')
+        return source.commitOf(repo, tag)
+      },
+    }
+    const run = () => selfDeployPass(getDb(), changed, REPO, env, d)
+    expect(nextGate(await deployFacts(getDb(), changed, REPO, env))).toBeUndefined()
+    await run()
+    expect(d.gate).not.toHaveBeenCalled()
+    unavailable = false
+    await run()
+    await run()
+    expect(vi.mocked(d.gate!).mock.calls.map(([r]) => r.tag)).toEqual(['v0.31.0', 'v2'])
+  })
+  it('lets older gates proceed up to a transient failure during a gate', async () => {
+    const env = { mode: 'trial' as const, served: SERVED, stateDir: STATE }
+    const d = deps()
+    const gated: string[] = []
+    d.gate = async ({ tag }) => {
+      gated.push(tag)
+      if (gated.length === 1)
+        published.push(
+          { tag: 'v2', at: '2026-12-22T10:00:00Z', sha: OLDER },
+          { tag: 'v3', at: '2026-12-22T11:00:00Z', sha: 'd'.repeat(40) },
+        )
+      return { ok: true, reason: 'passed' }
+    }
+    const changed = {
+      ...source,
+      commitOf: async (repo: string, tag: string) => {
+        if (tag === 'v2') throw new Error('connection reset')
+        return source.commitOf(repo, tag)
+      },
+    }
+    await selfDeployPass(getDb(), changed, REPO, env, d)
+    await selfDeployPass(getDb(), changed, REPO, env, d)
+    expect(gated).toEqual(['v0.31.0'])
+    await pass('trial', d)
+    await pass('trial', d)
+    expect(gated).toEqual(['v0.31.0', 'v2', 'v3'])
+  })
+  it('skips a confirmed missing tag without blocking the next gate', async () => {
+    published.push({ tag: 'v2', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    const api = createGithubApi(async () => new Response('{}', { status: 404 }))
+    const changed = {
+      ...source,
+      commitOf: (repo: string, tag: string) =>
+        tag === 'v2' ? source.commitOf(repo, tag) : api.commitOf(repo, 'test', tag),
+    }
+    const env = { mode: 'trial' as const, served: SERVED, stateDir: STATE }
+    const d = deps()
+    await selfDeployPass(getDb(), changed, REPO, env, d)
+    expect(d.gate).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: 'v2' }),
+      expect.any(Function),
+    )
+  })
+  it('does not use a newer strict ancestor as a publication boundary on first activation', async () => {
+    published.push({ tag: 'v2', at: '2026-12-22T10:00:00Z', sha: OLDER })
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const facts = await deployFacts(getDb(), source, REPO, { mode: 'auto', served: SERVED })
+    expect(nextGate(facts)?.commit).toBe(TARGET)
+    const d = deps()
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
   it('propagates a rate limit while resolving releases', async () => {
     const limited = new RateLimited(403, 'core', NOW, 'limit')
     const changed = {

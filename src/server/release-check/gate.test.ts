@@ -118,7 +118,23 @@ it('deploys the pinned tag and opens the task linked on the authenticated board 
     )
     vi.stubGlobal('fetch', fetcher)
     const gate = stagingGate({})!
-    const result = await gate({ tag: 'v1', commit }, async () => {})
+    const steps: string[] = []
+    const result = await gate({ tag: 'v1', commit }, async (reason) => {
+      steps.push(reason)
+    })
+    expect(steps).toEqual([
+      'staging deployed and migrations verified',
+      'staging serves the gated commit',
+      'owner signed in',
+      'the board lists a task',
+      'the queue shows its list or empty state',
+      'the selected task opens with its title and detail layout',
+    ])
+    expect(fetcher.mock.calls.map(([url]) => url.pathname)).toEqual([
+      '/api/health',
+      '/api/panel/login',
+      '/api/health',
+    ])
     expect(result.ok).toBe(true)
     expect(deploy).toHaveBeenCalledWith(
       'v1',

@@ -1,4 +1,5 @@
 import { desc, eq } from 'drizzle-orm'
+import { MissingCommit } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
@@ -45,15 +46,8 @@ export async function deployFacts(
   // A tag is mutable. Keep the initial publication window even if its first tag
   // vanishes, or a later publication happens to point at the served commit.
   const baseline = rows.find((r) => r.publicationBaseline)?.publicationBaseline
-  const known = new Set(
-    rows
-      .filter((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
-      .map((r) => r.tag),
-  )
-  let remainingKnown = published.filter((r) => known.has(r.tag)).length
   for (const { tag, publishedAt } of published) {
     if (baseline && publishedAt < baseline) break
-    if (known.has(tag)) remainingKnown--
     const attempts = rows.filter((r) => r.tag === tag)
     const gate = attempts.find((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
     if (gate?.outcome === 'gate_failed' || attempts.some((r) => ENDED_OUTCOMES.includes(r.outcome)))
@@ -63,6 +57,10 @@ export async function deployFacts(
       commit = await source.commitOf(repository, tag)
     } catch (error) {
       if (error instanceof RateLimited) throw error
+      if (error instanceof MissingCommit) continue
+      // We scan newest first. Only an untested release can hold later gates.
+      // Already passed releases remain eligible for production independently.
+      if (!gate) facts.unresolved = { tag, newerCount: releases.length }
       console.warn(JSON.stringify({ event: 'self_deploy_tag_unresolved', tag }))
       facts.publicationBaseline = baseline ?? publishedAt
       continue
@@ -73,15 +71,10 @@ export async function deployFacts(
     if (env.served && (!gate || passed === commit)) {
       try {
         holds = await source.contains(repository, commit, env.served)
-        // Only bootstrap uses a strict ancestor as the end of release history.
-        if (
-          !baseline &&
-          !remainingKnown &&
-          !gate &&
-          !holds &&
-          (await source.contains(repository, env.served, commit))
-        )
-          break
+        // During bootstrap exclude each historical commit individually. A newly
+        // published tag can point backwards without dating any other release.
+        if (!baseline && !gate && !holds && (await source.contains(repository, env.served, commit)))
+          continue
       } catch (error) {
         if (error instanceof RateLimited) throw error
         holds = null

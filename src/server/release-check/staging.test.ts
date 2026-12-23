@@ -697,6 +697,42 @@ describe('deployStaging', () => {
     await expect(deployStaging('v1', env, here, run, SHA, here)).rejects.toThrow('share a database')
     expect(calls).toEqual([])
   })
+  it.each([
+    '127.1',
+    '127.0.1',
+    '2130706433',
+    '0177.0.0.1',
+    '0x7f000001',
+    '[::ffff:7f00:1]',
+    'localhost.',
+  ])('rejects production and peer aliases at %s before any command', async (host) => {
+    const { here, run, env, calls } = setup()
+    const DATABASE_URL = `postgres://other@${host}:54329/staging`
+    await expect(deployStaging('v1', { ...env, DATABASE_URL }, here, run)).rejects.toThrow(
+      'database',
+    )
+    writeFileSync(join(here, '.env.local'), 'DATABASE_URL=' + DATABASE_URL)
+    await expect(deployStaging('v1', env, here, run, SHA, here)).rejects.toThrow('database')
+    await expect(
+      deployStaging('v1', { ...env, FACTORY_GATE_DIR: here }, here, run),
+    ).rejects.toThrow('database')
+    expect(calls).toEqual([])
+  })
+  it.each(['0:54329', '[::]:54329', 'localhost:0'])(
+    'rejects an ambiguous database endpoint %s before any command',
+    async (address) => {
+      const { here, run, env, calls } = setup()
+      await expect(
+        deployStaging(
+          'v1',
+          { ...env, DATABASE_URL: 'postgres://user@' + address + '/staging' },
+          here,
+          run,
+        ),
+      ).rejects.toThrow('ambiguous staging database')
+      expect(calls).toEqual([])
+    },
+  )
   it('never migrates the caller’s database', async () => {
     const encoded = setup({ envFile: 'DATABASE_URL=postgres://other@127.0.0.1:54329/%66actory' })
     await expect(deployStaging('v1.0.0', encoded.env, encoded.here, encoded.run)).rejects.toThrow(

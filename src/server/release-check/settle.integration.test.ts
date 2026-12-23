@@ -22,6 +22,7 @@ import {
   type NewFinding,
   type SettleDeps,
 } from './apply'
+import { selfDeployPass, type PassDeps } from '../self-deploy/apply'
 import { MAX_ISSUES_PER_ROUND, type Severity } from './decide'
 import type { Journey } from './journeys'
 
@@ -175,6 +176,57 @@ describe('settling a round', () => {
     expect((await settleRound(deps, id, { explored: true })).state).toBe('passed')
     expect((await roundRow(id)).state).toBe('passed')
     expect(writes).toEqual([])
+  })
+
+  it('deploys while the long round runs and files its later finding without redeploying', async () => {
+    const tag = 'v1.0.0'
+    const id = await round(tag)
+    const { sha } = await roundRow(id)
+    const launches: string[] = []
+    const source = {
+      releases: async () => [{ tag, publishedAt: new Date() }],
+      commitOf: async () => sha,
+      contains: async () => true,
+    }
+    const deploy: PassDeps = {
+      gate: async () => ({ ok: true, reason: 'passed' }),
+      launch: async ({ commit }) => {
+        launches.push(commit)
+      },
+      unitActive: async () => false,
+      read: () => ({
+        kind: 'result',
+        result: {
+          outcome: 'deployed',
+          commitAfter: sha,
+          reason: 'healthy',
+          backup: null,
+          migrated: false,
+        },
+      }),
+    }
+    const pass = (served: string) =>
+      selfDeployPass(getDb(), source, REPO, { mode: 'auto', served, stateDir: '/state' }, deploy)
+    expect(await pass('base')).toMatchObject({ action: 'deploy', commit: sha })
+    await pass(sha)
+    const attempts = () => getDb().select().from(selfDeployAttempt).orderBy(selfDeployAttempt.id)
+    const before = await attempts()
+    expect(before).toMatchObject([
+      { outcome: 'gate_passed' },
+      { outcome: 'deployed', commitAfter: sha },
+    ])
+    expect((await roundRow(id)).state).toBe('running')
+    await passAll(id, ['release'])
+    await reproduced(id, 'The tag is missing')
+    const { deps, opened } = github()
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      state: 'found',
+      filed: 1,
+    })
+    expect(opened.map((issue) => issue.title)).toEqual(['release: The tag is missing'])
+    await pass(sha)
+    expect(await attempts()).toEqual(before)
+    expect(launches).toEqual([sha])
   })
 
   it('files a reproduced finding in auto, with the factory label and the release it was seen on', async () => {
