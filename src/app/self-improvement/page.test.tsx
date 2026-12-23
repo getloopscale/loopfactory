@@ -285,6 +285,47 @@ describe('the self-improvement page', () => {
     expect(screen.getByText(c.noVerdictsFiltered)).toBeDefined()
   })
 
+  it('shows a verdict of the rework scorer, on a whole task, under its own card (#1236)', async () => {
+    answer(
+      board({
+        rules: [
+          {
+            scorer: 'rework',
+            title: 'Rework',
+            roles: ['builder'],
+            needsIssue: true,
+            labels: [
+              { label: 'significant_avoidable_rework', score: 0.25, judged: true, passes: false },
+            ],
+            enabled: true,
+            sample: 10,
+            model: 'judge/model',
+            modelChosen: false,
+          },
+        ],
+        rates: [rate(), rate({ scorer: 'rework', title: 'Rework' })],
+        verdicts: [
+          verdict(),
+          verdict({
+            id: 5,
+            scorer: 'rework',
+            title: 'Rework',
+            label: 'significant_avoidable_rework',
+            score: 0.25,
+            reason: 'The missing test is raised in [review 1] and again in [review 2].',
+          }),
+        ],
+      }),
+    )
+    render(<Page />)
+    await screen.findByRole('table')
+    fireEvent.click(card(c.scorers.rework ?? '').button)
+    const rows = rowsOfTable()
+    expect(rows).toHaveLength(2)
+    expect(rows[1]?.textContent).toContain(c.labels.significant_avoidable_rework)
+    expect(rows[1]?.textContent).toContain(c.results.failed)
+  })
+
   it('says nothing was judged yet when there is no verdict at all', async () => {
     answer(board({ lastVerdictAt: null }))
     render(<Page />)
