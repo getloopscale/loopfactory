@@ -111,6 +111,9 @@ const securityAnswer = z.object({
 /** Match [lower, upper) and [lower, upper[ without treating a comma or closing
  * parenthesis inside a bound such as min(size(), limit) as a delimiter. */
 function rangeEnd(text: string, start: number, indexes: Map<number, number>): number | undefined {
+  // Exclude nonnumeric scalar literals from the two bounds.
+  const bound = (value: string) =>
+    value !== '' && !/^(?:null|true|false|undefined|NaN|[+-]?Infinity)$/.test(value)
   let depth = 0
   let comma = -1
   for (let i = start + 1; i < text.length; i++) {
@@ -123,10 +126,10 @@ function rangeEnd(text: string, start: number, indexes: Map<number, number>): nu
     if (c === '(') depth++
     else if (c === ')' && depth > 0) depth--
     else if (c === ',' && depth === 0) {
-      if (comma !== -1 || !text.slice(start + 1, i).trim()) return
+      if (comma !== -1 || !bound(text.slice(start + 1, i).trim())) return
       comma = i
     } else if (c === ')' || c === '[') {
-      if (!depth && comma !== -1 && text.slice(comma + 1, i).trim()) return i + 1
+      if (!depth && comma !== -1 && bound(text.slice(comma + 1, i).trim())) return i + 1
       return
     } else if (/[\]{}"\r\n]/.test(c)) return
   }
@@ -137,7 +140,8 @@ function rangeEnd(text: string, start: number, indexes: Map<number, number>): nu
 function insideSecurityAnswer(prefix: string): boolean {
   const stack: number[] = []
   const indexes = new Map<number, number>()
-  const tokens = /"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
+  // A Markdown code span closes with a run of exactly as many backticks.
+  const tokens = /(?<!`)(`+)(?!`)[^\r\n]*?(?<!`)\1(?!`)|"(?:[^"\\\r\n]|\\.)*"|[{}[\]]/g
   for (const token of prefix.matchAll(tokens)) {
     if (token[0] === '{' || token[0] === '[') stack.push(token.index)
     else if (token[0] === '}' || token[0] === ']') {
@@ -154,6 +158,9 @@ function insideSecurityAnswer(prefix: string): boolean {
   }
   for (let index = 0; index < stack.length; index++) {
     const start = stack[index]
+    const intro = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
+    // A labelled answer takes precedence over ambiguous interval notation.
+    if (/\b(?:answer|result|verdict|response)(?:\s+follows)?\s*:?$/i.test(intro)) return true
     if (prefix[start] === '[') {
       const end = rangeEnd(prefix, start, indexes)
       if (end !== undefined) {
@@ -161,19 +168,16 @@ function insideSecurityAnswer(prefix: string): boolean {
         continue
       }
     }
-    const intro = prefix.slice(prefix.lastIndexOf('\n', start) + 1, start).trim()
     const rest = prefix.slice(start + 1, stack[index + 1]).trim()
     // Only skip explicit literal examples or complete prose. An unfinished
     // container remains invalid even if its elements are not valid JSON.
     if (/"(?:verdict|summary|findings|severity|issue)"\s*:/.test(rest)) return true
-    if (/\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro) && /^\d*$/.test(rest))
-      continue
-    if (
-      /\b(?:label|literal|text) starts with$/i.test(intro) &&
-      /^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)
-    )
-      continue
-    if (/^(?:"[^"]+"\s*:?\s*)?[^,{}[\]"]+\.$/.test(rest)) continue
+    const literal = /\b(?:literal|bracket|brace)(?:[ \t]+is)?[ \t]*:?$/i.test(intro)
+    const example = /\b(?:example|label|literal|text) starts with$/i.test(intro)
+    if (literal && /^\d*$/.test(rest)) continue
+    if (example && /^[\w-]+(?:[ \t]+[\w-]+)+,$/.test(rest)) continue
+    if ((literal || example) && /^(?:"[^"]+"\s*:?\s*)?[a-z]+\s+[^,{}[\]"]+\.$/i.test(rest)) continue
+    if (/^\d+-[a-z]+\s+[^,{}[\]"]+\.$/i.test(rest)) continue
     if (/^[^,{}[\]"]+\bliteral$/i.test(rest) && stack[index + 1] !== undefined) continue
     return true
   }
