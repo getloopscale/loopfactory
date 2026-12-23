@@ -63,7 +63,7 @@ function existingIssue(starter: string, details: string) {
   return /^(?:#|(?:nº|número|number)\s*#?)\s*\d+\b/i.test(number)
 }
 
-const quoted = /"[^"]*"|“[^”]*”|(?<!\w)'[^']*'|`[^`]*`/
+const quoted = /"(?:\\.|[^"\\])*"|“[^”]*”|(?<!\w)'(?:\\.|[^'\\]|(?<=\w)'(?=\w))*'|`[^`]*`/
 const completeQuote = new RegExp('^(?:' + quoted.source + ')$')
 const quotedValue = new RegExp('^(?:' + quoted.source + ')')
 const titleMarker =
@@ -113,7 +113,7 @@ function* labelledFields(line: string) {
 // After prose, a separator alone cannot turn "with title text missing" into
 // a field. Require a label, a complete quoted value, or a joined title clause.
 function endsBody(before: string, marker: string, after: string) {
-  const closed = closedBody.test(before.trim())
+  const closed = closedBody.test(before.replace(/\s+(?:and|e)\s*$/i, '').trim())
   const joined = /\b(?:and|e)\s+$/i.test(before)
   if (!closed && !joined && !/[,;]\s*$/.test(before)) return false
   if (marker.endsWith(':')) return true
@@ -122,9 +122,33 @@ function endsBody(before: string, marker: string, after: string) {
   if (!/^(?:with|com)\s/i.test(marker)) return false
   const value = after.trim()
   const literal = quotedValue.exec(value)?.[0]
-  if (!literal) return joined && !destination.test(value)
+  if (!literal) return joined && (closed || !destination.test(value))
   const tail = value.slice(literal.length).trim()
-  return /^[.!?]?$/.test(tail) || destination.exec(tail)?.index === 0
+  return (
+    /^[.!?]?$/.test(tail) ||
+    destination.exec(tail)?.index === 0 ||
+    (/^[,;]/.test(tail) && fieldLabel.test(tail.slice(1).trimStart()))
+  )
+}
+
+// Keep the body marker and its quoted value on one logical line so that
+// embedded labels never reach the line parser.
+function requestLines(text: string) {
+  let result = ''
+  let cursor = 0
+  for (const token of text.matchAll(fieldToken)) {
+    if (!token[1]) continue
+    const start = token.index + token[0].length
+    const value = text.slice(start).trimStart()
+    if (!/^["“'`]/.test(value) || value.startsWith('```')) continue
+    const literal = quotedValue.exec(value)?.[0]
+    result += text.slice(cursor, start)
+    // An unfinished quote owns the rest of the request.
+    if (!literal) return result.split(/\r?\n/)
+    cursor = text.length - value.length + literal.length
+    result += text.slice(start, cursor).replace(/\r?\n/g, ' ')
+  }
+  return (result + text.slice(cursor)).split(/\r?\n/)
 }
 
 /** A failed request is a draft for review. Leave uncertain fields for the owner. */
@@ -139,9 +163,7 @@ export function issueDraft(request: string) {
   const details = remainder.trim()
   if (existingIssue(starter[0], details)) return
 
-  // A labelled value is opaque. Only a top-level label can start the next
-  // field. Stop at body continuation lines so examples never become fields.
-  const lines = remainder.split(/\r?\n/)
+  const lines = requestLines(remainder)
   const inline: string[] = []
   const fence = /^(?:```|~~~)/
   const explicit = { repository: '', title: '' }
@@ -181,14 +203,15 @@ export function issueDraft(request: string) {
     }
     if (bodyIndent !== undefined && /```|~~~/.test(line)) break
   }
-  const draft = inlineDraft(inline.join(' '), explicit.repository)
+  const draft = inlineDraft(inline.join(' '), explicit.repository, afterBody.repository)
   return {
-    repository: explicit.repository || draft.repository || afterBody.repository,
+    repository: explicit.repository || draft.repository,
     title: explicit.title || draft.title || afterBody.title,
   }
 }
 
-function inlineDraft(details: string, repository: string) {
+function inlineDraft(details: string, repository: string, labelledRepository: string) {
+  let bodyDestination = ''
   let ambiguousTitle = false
   let titleField = ''
   let field: IssueField = 'request'
@@ -197,7 +220,7 @@ function inlineDraft(details: string, repository: string) {
   function readField(raw: string, kind: IssueField) {
     const value = raw.trim()
     if (kind === 'body') {
-      repository ||= closedBody.exec(value)?.[1] ?? ''
+      bodyDestination = closedBody.exec(value)?.[1] ?? ''
       return
     }
     if (kind === 'repository') {
@@ -241,6 +264,7 @@ function inlineDraft(details: string, repository: string) {
   const literal = quotedValue.exec(titleField)?.[0]
   const rest = titleField.slice(literal?.length ?? 0).trim()
   if (literal && /^(?:or|ou)\b/i.test(rest)) ambiguousTitle = true
+  repository ||= labelledRepository || bodyDestination
   const suffix = !repository && destination.exec(rest)
   if (suffix && !suffix[2] && (!literal || ambiguousTitle || suffix.index === 0))
     repository = suffix[1]

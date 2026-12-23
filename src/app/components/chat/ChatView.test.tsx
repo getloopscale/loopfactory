@@ -961,6 +961,27 @@ describe('creating an issue when the model cannot answer', () => {
     expect(writes()).toHaveLength(0)
   })
 
+  it('keeps the full title when the owner names the repository after a quoted body', async () => {
+    agent.thread = [
+      text(
+        'u',
+        'user',
+        'Create an issue titled Fix docs in getloopscale/factory-sandbox\nBody: "Paste this\nTitle: Example\nRepository: getloopscale/factory-sandbox\ninto the editor"\nRepository: o/other',
+      ),
+    ]
+    render(tree())
+    fireEvent.click(recover()!)
+    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+    expect(select.value).toBe('o/other')
+    const title = screen.getByDisplayValue('Fix docs in getloopscale/factory-sandbox')
+    fireEvent.change(title, { target: { value: 'Reviewed docs' } })
+    expect(screen.getByDisplayValue('Reviewed docs')).toBeDefined()
+    expect(
+      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
+    ).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
   it('offers recovery when a stream fails after partial text', async () => {
     agent.status = 'streaming'
     agent.thread = [request, text('a', 'assistant', 'Checking...')]

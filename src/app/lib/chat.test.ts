@@ -544,6 +544,67 @@ describe('issue creation recovery', () => {
     ).toEqual({ repository: 'o/repo', title: 'Fix login' })
   })
 
+  it.each([
+    'Create an issue titled Fix docs in other/project\nBody: Check links\nRepository: o/repo',
+    'Create an issue titled Fix docs in other/project\nBody: Check links, Repo: o/repo',
+    'Crie uma issue intitulada Fix docs in other/project\nDescrição: Testar\nRepositório: o/repo',
+  ])('resolves a repository after the body before splitting the title in %s', (request) => {
+    expect(issueDraft(request)).toEqual({
+      repository: 'o/repo',
+      title: 'Fix docs in other/project',
+    })
+  })
+
+  it.each([
+    'Body:\n"Copy these lines\nRepository: other/project\nTitle: Example\ninto the editor"',
+    'Body: "Copy these lines\nRepository: other/project\nTitle: Example\ninto the editor"',
+    'with description “Copy these lines\nRepository: other/project\nTitle: Example\ninto the editor”',
+    "Body: 'Copy these lines\r\nRepo: other/project\r\nTitle: Example\r\ninto the editor'",
+    'Corpo: `Copie\nRepositório: other/project\nTítulo: Example\nno editor`',
+  ])('keeps multiline quoted body values opaque in %s', (body) => {
+    expect(issueDraft('Create an issue\n' + body)).toEqual({ repository: '', title: '' })
+    expect(
+      issueDraft('Create an issue\n' + body + '\nRepository: o/repo\nTitle: Fix login'),
+    ).toEqual({
+      repository: 'o/repo',
+      title: 'Fix login',
+    })
+  })
+
+  it.each([
+    'Create an issue with body "Check links" and with title Fix login in o/repo',
+    'Crie uma issue com descrição "Testar" e com o título Fix login em o/repo',
+    'Create an issue with body: Check links, with title "Fix login", Repository: o/repo',
+  ])('retains a title and destination following a complete field in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: 'Fix login' })
+  })
+
+  it.each([
+    'Body: "Copy the \\"login\\" example\nRepository: other/project\nTitle: Example\ninto the editor"',
+    "Body: 'Copy the owner's example\nRepository: other/project\nTitle: Example\ninto the editor'",
+    'Body: "Copy the example\nRepository: other/project\nTitle: Example',
+    'Body: "Copy the example, Repository: other/project, Title: Example',
+    'with body: "Copy the example, title: Example in other/project',
+  ])(
+    'does not expose labels inside a quoted body with embedded or missing quotes in %s',
+    (body) => {
+      expect(issueDraft('Create an issue\n' + body)).toEqual({ repository: '', title: '' })
+    },
+  )
+
+  it.each([
+    'Create an issue titled "Fix docs" in other/project\nBody: Check links\nRepository: o/repo',
+    'Create an issue titled Fix docs\nBody: "Check links" in other/project\nRepository: o/repo',
+  ])('prefers a repository field over a location suffix in %s', (request) => {
+    expect(issueDraft(request)).toEqual({ repository: 'o/repo', title: 'Fix docs' })
+  })
+
+  it('preserves a labelled title containing a quoted body phrase', () => {
+    expect(
+      issueDraft('Create an issue\nTitle: Fix preview with body "Hello"\nRepository: o/repo'),
+    ).toEqual({ repository: 'o/repo', title: 'Fix preview with body "Hello"' })
+  })
+
   it('preserves apostrophes within a quoted title', () => {
     expect(issueDraft(`Open an issue titled "Update the owner's guide"`)?.title).toBe(
       "Update the owner's guide",
