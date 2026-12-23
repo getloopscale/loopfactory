@@ -224,8 +224,8 @@ describe('the changes that add a scorer written on the page (#1102)', () => {
     const taken = {
       ...before,
       scorers: before.scorers.replace(
-        "'verbosity'] as const",
-        "'verbosity', 'test_discipline'] as const",
+        /(export const SCORER_KEYS = \[[^\]]*)\]/,
+        "$1, 'test_discipline']",
       ),
     }
     expect(() => scorerChanges(form(), taken)).toThrow(ScorerFormRefused)

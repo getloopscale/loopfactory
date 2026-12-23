@@ -219,8 +219,8 @@ export type RunContext = {
    * from the integration branch as a first run does, and only the builder's prompt knows it was sent back.
    */
   startingOver?: Continuation
-  /** The owner's answers to the questions the scheduler asked on the issue before any run. */
-  clarifications?: Clarification[]
+  /** The builder starts with readiness answers. Security also needs answers given during the build. */
+  clarifications?: (Clarification & { origin: 'readiness' | 'agent' })[]
   /** Times the steps of `Run.open` for the `sandbox_prepared` log line; untimed when absent. */
   preparation?: Preparation
   /**
@@ -371,6 +371,7 @@ export class Run {
   private readonly securitySeen = new Set<string>()
   private securityReworks = 0
   private securityEarlier: Finding[] = []
+  private securityIssues?: Issue[] | null
   private readonly codeHistory = new ReviewHistory('code')
   private readonly securityHistory = new ReviewHistory('security')
   /** The lenses' send-backs so far, what they found before, and the blocking findings left for the pull request (#548). */
@@ -1517,7 +1518,7 @@ export class Run {
       askQuestions: this.c.repo.askQuestions,
       knowledgeDir: this.feed?.dir,
       checks: this.checks,
-      clarifications: this.c.clarifications,
+      clarifications: this.c.clarifications?.filter((c) => c.origin === 'readiness'),
       installFailed: failedInstall(this.installed),
     }
   }
@@ -2951,6 +2952,12 @@ export class Run {
     } else if (!agent) {
       verdict = stopped('no security agent could start: its highest effort is not known')
     } else {
+      // Only the agent needs this context. A failed read supplies no evidence for a tracking issue.
+      if (deps.listOpenIssues && this.securityIssues === undefined) {
+        this.securityIssues = await deps
+          .listOpenIssues(row.repository, this.c.token)
+          .catch(() => null)
+      }
       await this.roomFor('the security review', this.reviewMs)
       const diff = await securityDiff(this.backend, this.repoDir, base)
       const result = await this.settle(agent, 'security', attempt, (onEvent) =>
@@ -2967,6 +2974,9 @@ export class Run {
             diff,
             knowledgeDir: this.feed?.dir,
             earlier: this.securityEarlier,
+            plan: this.renderedPlan,
+            clarifications: this.c.clarifications,
+            openIssues: this.securityIssues,
             codeHistory: this.codeHistory.prompt(),
           }),
         }),

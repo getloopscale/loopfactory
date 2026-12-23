@@ -4,6 +4,7 @@ import { knowledgeRoot, knowledgeSource } from '../knowledge/source'
 import { readRecipe } from './recipe'
 import { getDb } from '../db'
 import { createGithubApp } from '../github/app'
+import { listOpenIssues } from '../github/issues'
 import { botAuthor } from '../github/bot-author'
 
 import type { ReleaseMode } from './deliver'
@@ -143,6 +144,7 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     merger: pickMerger,
     lens: (reviewer) => lensFor(registry, env, reviewer),
     security: () => securityFor(registry, env),
+    listOpenIssues: (repo, token) => listOpenIssues(repo, null, token),
     planner: pickPlanner,
     author,
     knowledge: knowledgeSource(getDb(), knowledgeRoot(env)),

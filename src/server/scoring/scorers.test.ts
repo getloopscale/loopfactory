@@ -22,6 +22,20 @@ describe('the scorers', () => {
     expect(scorerOf('charm')).toBeUndefined()
   })
 
+  it('list a scorer of rework that judges a whole task, uncalibrated so it files nothing (#1236)', () => {
+    const rework = scorerOf('rework')!
+    expect(SCORER_KEYS).toContain('rework')
+    expect(rework.subject).toBe('task')
+    expect(rework.roles).toEqual(['builder'])
+    expect(rework.needsIssue).toBe(true)
+    expect(rework.calibrated).toBe(false)
+    expect(failed(labelOf(rework, 'no_avoidable_rework')!)).toBe(false)
+    expect(failed(labelOf(rework, 'significant_avoidable_rework')!)).toBe(true)
+    const system = scorerInstructions(rework)
+    expect(system).toContain('<task-history>')
+    expect(system).not.toContain('<transcript>')
+  })
+
   it('judge only roles that keep a transcript', () => {
     for (const scorer of SCORERS) {
       expect(scorer.roles.length).toBeGreaterThan(0)
@@ -31,7 +45,7 @@ describe('the scorers', () => {
   })
 
   it('give the scorers written first four graded labels and one that says the judge could not tell', () => {
-    for (const key of ['efficiency', 'task_compliance', 'verbosity']) {
+    for (const key of ['efficiency', 'task_compliance', 'verbosity', 'rework']) {
       const scorer = scorerOf(key)!
       expect(scorer.labels.map((l) => l.score)).toEqual([1, 0.75, 0.25, 0, 0])
       expect(scorer.labels.map((l) => l.judged)).toEqual([true, true, true, true, false])

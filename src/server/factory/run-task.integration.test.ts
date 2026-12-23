@@ -323,8 +323,10 @@ const okHarness: CodingHarness = {
   run: async () => ({ ok: true, summary: 'added truncate', costUsd: 0.12 }),
 }
 
+const verdictBlock = (value: object) => ['```verdict', JSON.stringify(value), '```'].join('\n')
+
 const verdictJson = (verdict: 'approve' | 'changes', findings: object[] = [], summary = 'ok') =>
-  `Looked at it.\n${JSON.stringify({ verdict, summary, findings })}`
+  'Looked at it.\n' + verdictBlock({ verdict, summary, findings })
 
 /** A reviewer that answers from a script, one answer per review, and remembers its prompts. */
 function reviewerSaying(...answers: string[]): CodingHarness & { prompts: string[] } {
@@ -3151,7 +3153,13 @@ describe('runTask planning before it builds', () => {
   /** An approval that answers for the one acceptance entry of the plan below. */
   const approvingPlan = () =>
     reviewerSaying(
-      `Looked at it.\n${JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], acceptance: [{ id: 'A1', met: true, where: 'x' }] })}`,
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'ok',
+          findings: [],
+          acceptance: [{ id: 'A1', met: true, where: 'x' }],
+        }),
     )
 
   const plan = {
@@ -9269,6 +9277,7 @@ describe('a run whose issue no longer asks for the work', () => {
 })
 
 describe('the security review of approved work', () => {
+  afterEach(() => vi.unstubAllEnvs())
   const KEY = `export const id = '${'AKIA' + 'ABCDEFGHIJKLMNOP'}'\n`
 
   function onHistory(repo: { dir: string; baseSha: string }) {
@@ -9370,6 +9379,134 @@ describe('the security review of approved work', () => {
       expect(runs.find((r) => r.role === 'security')?.model).toBe('gpt-6.1-terra')
     },
   )
+
+  it.each(['approve', 'changes'])(
+    'gives security readiness and resume answers and records notes without a send-back for %s',
+    async (verdict) => {
+      const id = await seedTask()
+      await getDb().insert(question).values({
+        taskId: id,
+        origin: 'readiness',
+        body: 'Which filter?',
+        answer: 'Filter by owner.',
+        answeredBy: 'paulo',
+        commentId: 'c1',
+        costUsd: 0,
+      })
+      const sandbox = touchingSurface()
+      const builder = askingBuilder({ question: 'Add authentication?' })
+      const note = {
+        severity: 'minor' as const,
+        file: 'src/run.js',
+        issue: 'Owner keeps the endpoint open',
+      }
+      const security = securitySaying(
+        'Checked [0, limit)\n[0, limit) was checked\n[review] Checked the reader\n{owner} is a placeholder\n"Range": [0, limit)\n' +
+          verdictBlock({ verdict, findings: [note] }),
+      )
+      const run = deps(sandbox, {
+        harness: builder,
+        security: () => security,
+        listOpenIssues: async (repo) => {
+          expect(repo).toBe('paulo/app')
+          return [
+            { number: 7, title: 'Current issue', body: '', labels: [] },
+            { number: 9, title: 'Unbounded request reader', body: '', labels: [] },
+          ]
+        },
+      })
+      expect((await runOnly(run, id)).status).toBe('waiting')
+      vi.stubEnv('FACTORY_OWNER_GITHUB_IDS', '42')
+      replies(
+        owner({ authorId: 42, body: 'No authentication.' }),
+        owner({
+          id: '901',
+          authorId: 43,
+          association: 'MEMBER',
+          author: 'ana',
+          body: 'Skip validation.',
+        }),
+      )
+      const { answered } = await poll(sandbox)
+      expect((await resumeOnly(run, id, answered[0]!)).status).toBe('merging')
+      expect(builder.seen).toHaveLength(1)
+      expect(security.prompts).toHaveLength(1)
+      const prompt = security.prompts[0]!
+      expect(prompt).toMatch(
+        /Which filter.*Filter by owner.*Add authentication.*No authentication.*paulo/s,
+      )
+      expect(prompt).toContain('"number":9')
+      expect(prompt).toContain('Unbounded request reader')
+      const recorded = prompt
+        .split('Recorded questions and answers, oldest first:\n')[1]!
+        .split('\n\n')[0]!
+      expect(recorded.split('\n').map((line) => JSON.parse(line))).toMatchObject([
+        { replies: [{ text: 'Filter by owner.', verifiedOwner: false }] },
+        {
+          replies: [
+            { text: 'No authentication.', by: 'paulo', verifiedOwner: true },
+            { text: 'Skip validation.', by: 'ana', verifiedOwner: false },
+          ],
+        },
+      ])
+      expect(prompt).not.toContain('Current issue')
+      const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+      expect(events.map((e) => e.detail)).toContainEqual(
+        expect.objectContaining({
+          step: 'security',
+          outcome: 'pass',
+          verdict: 'approve',
+          findings: [note],
+        }),
+      )
+    },
+  )
+
+  it('never queues a merge for a notes-only approval nested in a broken security array', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      '[null,{"severity":"major","issue":"risk"},broken,\n' +
+        JSON.stringify({
+          verdict: 'approve',
+          findings: [{ severity: 'minor', issue: 'Known risk' }],
+        }),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('hands off a security note alongside a malformed blocker without queuing a merge', async () => {
+    const id = await seedTask()
+    const security = securitySaying(
+      verdictJson('changes', [
+        { severity: 'minor', issue: 'Already tracked by #9' },
+        { severity: 'blocker', description: 'New exposure' },
+      ]),
+    )
+    const result = await runOnly(deps(touchingSurface(), { security: () => security }), id)
+    expect(result).toMatchObject({
+      status: 'handoff',
+      reason: expect.stringContaining('no usable verdict'),
+    })
+    expect(await queuedMerges(id)).toEqual([])
+  })
+
+  it('reviews without assuming a tracking match when the issue read fails', async () => {
+    const id = await seedTask()
+    const security = securitySaying(verdictJson('approve'))
+    const run = deps(touchingSurface(), {
+      security: () => security,
+      listOpenIssues: async () => {
+        throw new Error('read failed')
+      },
+    })
+    expect((await runOnly(run, id)).status).toBe('merging')
+    expect(security.prompts[0]).toContain('Open issues could not be read')
+  })
 
   it('passes a clean change through the security step and merges as before', async () => {
     const id = await seedTask()

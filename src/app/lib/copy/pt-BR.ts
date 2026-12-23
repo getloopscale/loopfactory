@@ -1965,6 +1965,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    startIssue: {
+      title: 'Iniciar uma issue existente',
+      request: (repository: string, issueNumber: string) =>
+        `Adicionar a etiqueta factory a ${repository}#${issueNumber} para iniciar o trabalho?`,
+    },
     startJob: {
       title: 'Abrir uma issue e começar',
       request: (repository: string, title: string, body: string) =>
@@ -2064,6 +2069,7 @@ export const ptBR: Copy = {
     changes: {
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
+      start_issue: 'adicionou a etiqueta factory',
       start_job: 'abriu uma issue e começou',
       approve_task: 'aprovou um pull request',
       update_repository: 'salvou as configurações de um repositório',
@@ -2187,6 +2193,8 @@ export const ptBR: Copy = {
           'Começa de novo, do início, uma tarefa que falhou ou foi entregue a uma pessoa. A branch e o pull request dela são apagados antes.',
         request_changes:
           'Devolve um pull request ao agente com uma nota precisa sobre o que mudar.',
+        start_issue:
+          'Adiciona a etiqueta factory a uma issue existente em um repositório habilitado.',
         start_job:
           'Abre uma issue num repositório habilitado e põe a fábrica nela. O texto precisa se sustentar sozinho e terminar com "Done when:" e uma lista do que pode ser conferido.',
         history_search:
@@ -2527,11 +2535,13 @@ export const ptBR: Copy = {
       efficiency: 'Eficiência',
       task_compliance: 'Conformidade com a tarefa',
       verbosity: 'Verbosidade',
+      rework: 'Retrabalho',
     } as Record<string, string>,
     about: {
       efficiency: 'O agente chegou ao resultado sem trabalho desperdiçado?',
       task_compliance: 'O agente fez o que a issue pede, tudo e nada além?',
       verbosity: 'O que o agente escreveu para pessoas tem o tamanho que o conteúdo pede?',
+      rework: 'A primeira passada do builder poderia ter evitado o retrabalho que a tarefa teve?',
     } as Record<string, string>,
     assesses: {
       efficiency:
@@ -2540,6 +2550,8 @@ export const ptBR: Copy = {
         'O juiz compara a issue com o que a transcrição mostra que o agente mudou e disse no fim: um comportamento pedido que ficou de fora, uma mudança que ninguém pediu, uma mensagem final que afirma trabalho que a transcrição não mostra.',
       verbosity:
         'O juiz lê as mensagens do próprio agente, sobretudo a última: repetir a tarefa, narrar cada passo, repetir um resumo, uma mensagem final em que o leitor precisa procurar o resultado.',
+      rework:
+        'O juiz lê uma tarefa terminada, não uma passada: as rodadas de revisão com seus achados, os retrabalhos por checks e as devoluções. Um achado levantado de novo numa rodada seguinte, ou um que a issue já pedia, é retrabalho evitável. Uma tarefa aprovada na primeira rodada passa sem juiz.',
     } as Record<string, string>,
     labels: {
       efficient: 'Eficiente',
@@ -2555,6 +2567,10 @@ export const ptBR: Copy = {
       significantly_verbose: 'Bem verboso',
       severely_verbose: 'Verboso demais',
       insufficient_evidence: 'Sem evidência suficiente',
+      no_avoidable_rework: 'Sem retrabalho evitável',
+      minor_avoidable_rework: 'Pouco retrabalho evitável',
+      significant_avoidable_rework: 'Retrabalho evitável relevante',
+      severe_avoidable_rework: 'Retrabalho evitável grave',
     } as Record<string, string>,
     roles: {
       builder: 'Builder',
