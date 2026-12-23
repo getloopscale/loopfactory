@@ -13,6 +13,7 @@ vi.mock('./evaluation-sandbox', async (original) => ({
 }))
 vi.mock('./check-inputs', () => ({
   currentSetup: async () => ({}),
+  setupForCases: () => ({}),
   caseSettings: async () => ({ timeouts: { sandboxMs: 50000 } }),
   blockedIssues: [{ name: 'workflow' }],
   answersBlocked: vi.fn(),
@@ -51,13 +52,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function run(exitCode: number) {
+async function run(exitCode: number, log?: string) {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
     if (cmd.includes('candidate.ts 0')) {
       for (const name of ['result', 'comparison', 'receipt'])
         provider.backend.files.set('/tmp/' + name, '{"passed":true,"ok":true}')
       return { stdout: '{"ok":true}' }
     }
+    if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
+    if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
     if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/held.test.js\0' }
     if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
     if (cmd.includes('&& npm test')) return { exitCode }
@@ -66,7 +69,10 @@ async function run(exitCode: number) {
   provider.backend.downloads.set('/tmp/delivery-0.bundle', Buffer.from('delivered work'))
   provider.backend.downloads.set(
     '/tmp/delivery-0.log',
-    Buffer.from('{"verdict":"approve","costUsd":9000}'),
+    Buffer.from(
+      log ??
+        '[{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
+    ),
   )
   state.provider = provider
   const result = await evaluate(
@@ -77,6 +83,7 @@ async function run(exitCode: number) {
     judge.base,
     false,
   )
+  if (log !== undefined) return result
   expect(provider.stopped).toBe(2)
   expect(result.cases?.[0].costUsd).toBe(1)
   return result
@@ -129,4 +136,27 @@ it('cannot record a pass with a different deployed judge', async () => {
   expect(() => verifyJudge(tree, tree, tree)).not.toThrow()
   expect(() => verifyJudge(tree, tree, changed)).toThrow(/compare.ts/)
   expect(() => verifyJudge(tree, changed, tree)).toThrow(/compare.ts/)
+})
+it.each([
+  '{',
+  '{"verdict":"approve"}',
+  '[]',
+  '[{"role":"builder","summary":"done"},{"role":"reviewer","summary":"changes"},{"role":"builder","summary":"reworked"}]',
+  '[{"role":"builder","summary":"done"}]',
+  '[{"role":"reviewer","summary":"approved"}]',
+  '[{"role":"builder","summary":"done"},{"role":"reviewer","summary":42}]',
+])('rejects malformed or incomplete transcripts %s', async (log) => {
+  const result = await run(0, log)
+  expect(result.record).toBeUndefined()
+  expect(result.cases?.[0].reason).toMatch(/transcript/i)
+  expect(state.provider?.stopped).toBe(1)
+})
+
+it('keeps the trusted comparison on a failed final setup read', async () => {
+  const inputs = await import('./check-inputs')
+  vi.spyOn(inputs, 'currentSetup').mockRejectedValueOnce(new Error('offline'))
+  const result = await run(0)
+  expect(result.comparison?.now.passed).toBe(1)
+  expect(result.record).toBeUndefined()
+  expect(result.reasons.join(' ')).toContain('setup')
 })

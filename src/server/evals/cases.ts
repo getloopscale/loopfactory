@@ -166,6 +166,13 @@ const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
 
 /** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
 export const CHECK_IMPLEMENTATION = [
+  'src/server/factory/guards.ts',
+  'src/server/factory/deps.ts',
+  'src/server/factory/harness-registry.ts',
+  'src/server/factory/engine-models.ts',
+  'src/server/factory/security-role.ts',
+  'src/server/factory/repo-config.ts',
+  'src/server/factory/settings.ts',
   'src/server/evals/candidate.ts',
   'src/server/evals/check-inputs.ts',
   'src/server/evals/evaluation.ts',

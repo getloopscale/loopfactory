@@ -23,8 +23,14 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
     }
     return evaluationReply(cmd, provider.backend.downloads)
   })
+  const transcript = Buffer.from(
+    '[{"role":"builder","summary":"built"},{"role":"reviewer","summary":"approved"}]',
+  )
   for (const name of ['bundle', 'log'])
-    provider.backend.downloads.set('/tmp/delivery-0.' + name, Buffer.from(name))
+    provider.backend.downloads.set(
+      '/tmp/delivery-0.' + name,
+      name === 'log' ? transcript : Buffer.from(name),
+    )
   const downloaded = vi.spyOn(provider.backend, 'downloadFile')
   const config = credentials(env)
   await candidate(
@@ -37,7 +43,7 @@ it('runs only the pinned checkout with evaluation credentials outside and ignore
     async (_, deliver) => {
       expect(await deliver()).toEqual({
         bundle: Buffer.from('bundle'),
-        transcript: Buffer.from('log'),
+        transcript,
       })
     },
   )

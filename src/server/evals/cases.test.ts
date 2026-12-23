@@ -472,6 +472,10 @@ it('protects the judge including the readiness prompt even in a mixed change', (
     'src/server/scheduler/readiness.ts',
     'src/server/agents/prompts/readiness.ts',
     'src/server/evals/judge-case.ts',
+    'src/server/factory/guards.ts',
+    'src/server/factory/deps.ts',
+    'src/server/factory/harness-registry.ts',
+    'src/server/factory/engine-models.ts',
     'src/server/jobs/evaluate-change.ts',
     'evals/baseline.json',
   ]

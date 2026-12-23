@@ -78,6 +78,7 @@ it('leases only one evaluation at a time and releases the second after completio
 
 it('records a complete automatic pass once and enters merge without a handoff', async () => {
   const { deps, input } = await queue()
+  await jobBackend().dequeue({})
   const record = vi.fn()
   const run = vi.fn(async () => ({ record, reasons: [], costNotes: ['cost note'] }))
   await evaluateChange(deps, input, run)
@@ -95,6 +96,7 @@ it.each(['trial', 'refused', 'startup', 'moved', 'receipt'])(
   'hands over %s with the comparison',
   async (kind) => {
     const { deps, input } = await queue(1, kind === 'trial' ? 'trial' : 'auto')
+    await jobBackend().dequeue({})
     const record = vi.fn(() => {
       if (kind === 'receipt') throw new Error('disk')
     })
@@ -116,6 +118,7 @@ it.each(['trial', 'refused', 'startup', 'moved', 'receipt'])(
 
 it('cannot publish a result after cancellation or a replacement review', async () => {
   const { deps, input } = await queue()
+  await jobBackend().dequeue({})
   const record = vi.fn()
   await evaluateChange(deps, input, async () => {
     await deps.db.insert(stageEvent).values({ taskId: input.taskId, stage: 'review' })
@@ -160,4 +163,48 @@ it('records the handover pre-release delivery', async () => {
   await evaluateChange(deps, input, async () => ({ reasons: ['regression'], costNotes: [] }))
   const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
   expect(event.detail).toMatchObject({ preRelease: expect.any(String) })
+})
+
+it('rejects a worker returning after recovery persisted its refusal', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  const record = vi.fn()
+  let pause!: () => void, release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    pause = resolve
+  })
+  const resume = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.spyOn(deps.githubApi, 'openPullRequest').mockImplementationOnce(async () => {
+    pause()
+    await resume
+    throw new Error('offline')
+  })
+  let recovery: Promise<void> | undefined
+  await evaluateChange(deps, input, async () => {
+    recovery = evaluateChange(deps, input, async () => ({
+      reasons: ['worker stopped'],
+      costNotes: [],
+    }))
+    await paused
+    return { record, reasons: [], costNotes: [] }
+  })
+  release()
+  await recovery
+  expect(record).not.toHaveBeenCalled()
+  expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+  expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
+})
+it('rejects a pass that lost its queue lease during the final head check', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  const record = vi.fn()
+  vi.spyOn(deps.githubApi, 'branchHead').mockImplementationOnce(async () => {
+    await getPool().query("update loopzero_jobs set locked_until=now()-interval '1 minute'")
+    return input.sha
+  })
+  await evaluateChange(deps, input, async () => ({ record, reasons: [], costNotes: [] }))
+  expect(record).not.toHaveBeenCalled()
+  expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
 })

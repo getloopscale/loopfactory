@@ -20,6 +20,8 @@ it.each([0, 1, 124])(
   'judges withheld tests by exit %i regardless of the candidate approval',
   async (exitCode) => {
     const provider = new FakeSandbox((cmd) => {
+      if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
+      if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
       if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/original.test.js\0' }
       if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
       if (cmd.includes('&& npm test')) return { exitCode }
@@ -60,28 +62,49 @@ it('does not count an absent reference merge or an empty test delta', async () =
 
 // Real git transport and test execution in disposable fixture directories. Only
 // the provider's network and filesystem roots are substituted here.
-it.each([41, 42])(
-  'restores a hidden test over a candidate replacement returning %i',
-  async (answer) => {
+it.each([
+  [41, 'node --test check.test.cjs', false, false],
+  [42, 'node --test check.test.cjs', false, false],
+  [42, 'node --test check.test.cjs', true, false],
+  [42, 'npm test', true, false],
+  [42, 'pnpm test', true, false],
+  [42, 'npm test', false, true],
+] as const)(
+  'judges answer %i via %s with an excluded failure %s or changed runner %s',
+  async (answer, command, excluded, runner) => {
     const source = divergedRepository({
       behind: false,
-      branch: { 'value.cjs': 'module.exports=' + answer, 'check.test.cjs': 'process.exit(0)' },
+      branch: { 'value.cjs': 'module.exports=0' },
     })
     const root = mkdtempSync(join(tmpdir(), 'judge-'))
     try {
-      const bundle = join(root, 'branch.bundle')
-      execFileSync('git', [
-        '-C',
+      const baseSha = commit(
         source.dir,
-        'bundle',
-        'create',
-        bundle,
-        'HEAD',
-        '^' + source.baseSha,
-      ])
+        {
+          'package.json': JSON.stringify({
+            scripts: { test: runner ? 'node scripts/run.cjs' : 'node --test check.test.cjs' },
+          }),
+          'scripts/run.cjs': "throw new Error('must fail')",
+        },
+        'trusted scripts',
+      )
+      commit(
+        source.dir,
+        {
+          'value.cjs': 'module.exports=' + answer + ';',
+          'check.test.cjs': 'process.exit(0);',
+          ...(runner ? { 'scripts/run.cjs': 'process.exit(0)' } : {}),
+        },
+        'candidate',
+      )
+      const bundle = join(root, 'branch.bundle')
+      execFileSync('git', ['-C', source.dir, 'bundle', 'create', bundle, 'HEAD', '^' + baseSha])
       const original = commit(
         source.dir,
-        { 'check.test.cjs': "require('node:assert').strictEqual(require('./value.cjs'),42)" },
+        {
+          'check.test.cjs': "require('node:assert').strictEqual(require('./value.cjs'),42)",
+          ...(excluded ? { 'omitted.test.cjs': "throw new Error('excluded failure')" } : {}),
+        },
         'reference tests',
       )
       const local = new LocalSandbox({ workDir: root })
@@ -110,12 +133,16 @@ it.each([41, 42])(
         },
         {
           ...c,
-          baseSha: source.baseSha,
-          checks: [{ name: 'test', command: 'node --test check.test.cjs' }],
+          baseSha,
+          checks: [{ name: 'test', command }],
           original: { ...c.original, mergedSha: original },
         },
         { ...delivery, bundle: readFileSync(bundle) },
       )
+      if (excluded || runner) {
+        expect(result).toMatchObject({ passed: false, cause: 'environment' })
+        return
+      }
       expect(result.passed).toBe(answer === 42)
       expect(result.cause).toBeUndefined()
     } finally {
@@ -132,6 +159,8 @@ it.each([
   ['test/hidden.test.js', 'node --test'],
 ])('rejects %s with no proof from %s', async (path, command) => {
   const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
+    if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
     if (cmd.includes('--diff-filter=AM')) return { stdout: path + '\0' }
     if (cmd.includes('diff --no-renames')) return { stdout: 'src/main.js\0' }
   })
@@ -169,5 +198,29 @@ it('reports trial checks without credit when there is no historical merge', asyn
     passed: false,
     cause: 'environment',
     reason: expect.stringContaining('Trial checks passed'),
+  })
+})
+
+it('rejects a delivery that can change an executable test dependency', async () => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/check.test.js\0' }
+    if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
+    if (cmd.includes('diff --no-renames'))
+      return { stdout: 'src/helper.js\0src/node_modules/lib/index.js\0' }
+  })
+  const result = await judgeCase(
+    {
+      provider,
+      github: { domain: 'github.com' },
+      agents: [],
+      signal: new AbortController().signal,
+    },
+    c,
+    delivery,
+  )
+  expect(result).toMatchObject({
+    passed: false,
+    cause: 'environment',
+    reason: expect.stringContaining('implementation'),
   })
 })

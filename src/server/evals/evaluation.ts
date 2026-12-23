@@ -2,10 +2,17 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { EvalCase } from './cases'
-import { answersBlocked, blockedIssues, currentSetup, caseSettings } from './check-inputs'
+import {
+  answersBlocked,
+  blockedIssues,
+  currentSetup,
+  caseSettings,
+  setupForCases,
+} from './check-inputs'
 import { fingerprintBlobs, receiptsFolder, recordPass, type Pass } from './check-receipt'
 import type { Baseline, CaseResult, Comparison } from './compare'
 import {
+  InvalidTranscript,
   candidate,
   credentials,
   deployedJudge,
@@ -38,7 +45,7 @@ export async function evaluate(
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const cases = readFileSync('evals/cases.json', 'utf8')
   const quick = (JSON.parse(cases) as EvalCase[]).filter((c) => c.quick)
-  const setup = await currentSetup(quick)
+
   let account: ReturnType<typeof credentials>
   try {
     account = credentials(env)
@@ -50,6 +57,8 @@ export async function evaluate(
       costNotes: [],
     }
   }
+  const inputs = await Promise.all(quick.map(caseSettings))
+  const setup = setupForCases(quick, inputs)
   const { key, github, agents } = account
   const candidateEnv: Environment = {
     provider: sandboxProviderFromEnv({
@@ -80,7 +89,7 @@ export async function evaluate(
     sha,
     { base, ...deployedJudge() },
     quick,
-    caseSettings,
+    async (c) => inputs[quick.indexOf(c)],
     async (c, deliver) => {
       const start = Date.now()
       try {
@@ -96,8 +105,15 @@ export async function evaluate(
           costUsd: spending.agentUsd,
           durationMs: Date.now() - start,
         })
-      } catch {
-        results.push(unmeasured(c, 'Missing delivery or provider usage'))
+      } catch (error) {
+        results.push(
+          unmeasured(
+            c,
+            error instanceof InvalidTranscript
+              ? 'Invalid or incomplete transcript'
+              : 'Missing delivery or provider usage',
+          ),
+        )
       }
     },
   )
@@ -147,8 +163,16 @@ export async function evaluate(
   const reasons = [...checked.reasons]
   if (!receipt || !checked.recorded || !checked.ok || !checked.ran)
     reasons.push(checked.notRecorded ?? 'No complete evaluation')
-  if (signal.aborted || JSON.stringify(await currentSetup(quick)) !== JSON.stringify(setup))
-    reasons.push('Evaluation expired or setup changed')
+  try {
+    if (
+      signal.aborted ||
+      JSON.stringify(await currentSetup(quick)) !== JSON.stringify(setup) ||
+      JSON.stringify(await Promise.all(quick.map(caseSettings))) !== JSON.stringify(inputs)
+    )
+      reasons.push('Evaluation expired or setup changed')
+  } catch {
+    reasons.push('Could not confirm the evaluation setup')
+  }
   const pass = receipt
   return {
     reasons,

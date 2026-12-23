@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { CodingHarness } from '../factory/harness'
+import { harnessRegistry } from '../factory/harness-registry'
 import { optionsFor } from '../factory/engine-models'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { resolveTimeouts } from '../factory/run-limit'
@@ -74,33 +77,103 @@ export function resolveAgents(settings: NodeJS.ProcessEnv, labels: string[]) {
   return choose(agentChoices(settings), labels)
 }
 
+function describe(agent: CodingHarness) {
+  return { name: agent.name, model: agent.model, effort: agent.effort }
+}
+function selection(roles: ReturnType<typeof resolveAgents>) {
+  const { builder, reviewer, security, planner, lens } = roles
+  return {
+    builder: describe(builder),
+    reviewer: describe(reviewer),
+    security: security && describe(security),
+    planner: planner && describe(planner),
+    lens: lens && describe(lens),
+  }
+}
+
+function setupOf(source: NodeJS.ProcessEnv, roles: ReturnType<typeof selection>) {
+  const { builder, reviewer, security, planner, lens } = roles
+  const merger = source.FACTORY_MERGER
+  const setup = agentSetup(
+    source,
+    builder.name,
+    reviewer.name,
+    optionsFor,
+    planner?.name,
+    merger && merger !== builder.name ? merger : undefined,
+    security?.name,
+    lens?.name,
+  )
+  if (security?.effort) setup.securityEffort = security.effort
+  return setup
+}
+
+export function matchedSettings(source: NodeJS.ProcessEnv, labels: string[]) {
+  const settings = { ...publicSettings(source), FACTORY_CODEX_AUTH: 'api-key' }
+  const expected = selection(resolveAgents(source, labels))
+  const selected = selection(resolveAgents(settings, labels))
+  if (!isDeepStrictEqual(expected, selected))
+    throw new Error('Evaluation agent setup differs from production')
+  return { settings, selected, setup: setupOf(settings, selected) }
+}
+
 export async function caseSettings(c: EvalCase) {
-  const settings = publicSettings(await effectiveEnv(getDb(), env))
-  const { harness, reviewer, runLimitMs } = await loadRepoConfig(getDb(), c.repository)
-  return { settings, harness, reviewer, timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, runLimitMs) }
+  const source = await effectiveEnv(getDb(), env)
+  const config = await loadRepoConfig(getDb(), c.repository)
+  return {
+    ...matchedSettings(source, labelsWithRepoChoice(c.labels, config)),
+    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
+  }
 }
 export type CaseSettings = Awaited<ReturnType<typeof caseSettings>>
 
-/** The agents each repository of the cases gets, with their models, keyed by repository. */
-export async function currentSetup(cases: EvalCase[]) {
-  const setup: Record<string, string> = {}
-  for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
-    const { builder, reviewer, planner, security, lens } = await evalDeps(repository, [])
-    const effective = await effectiveEnv(getDb(), env)
-    const merger = effective.FACTORY_MERGER
-    const one = agentSetup(
-      effective,
-      builder.name,
-      reviewer.name,
-      optionsFor,
-      planner?.name,
-      merger && merger !== builder.name ? merger : undefined,
-      security?.name,
-      lens?.name,
+// Instantiate the host's exact choice without consulting local logins or applying fallbacks again.
+export function pinnedAgents({ settings, selected }: CaseSettings) {
+  const registry = harnessRegistry(settings)
+  function build(agent: ReturnType<typeof describe>) {
+    const built = registry[agent.name]({ model: agent.model, effort: agent.effort })
+    if (
+      !isDeepStrictEqual(describe(built), {
+        name: agent.name,
+        model: agent.model,
+        effort: agent.effort,
+      })
     )
-    for (const [key, value] of Object.entries(one)) setup[`${repository} ${key}`] = value
+      throw new Error('Different evaluation setup')
+    return built
+  }
+  const { builder, reviewer, security, planner, lens } = selected
+  return {
+    builder: build(builder),
+    reviewer: build(reviewer),
+    security: security && build(security),
+    planner: planner && build(planner),
+    lens: lens && build(lens),
+  }
+}
+
+export function setupForCases(cases: EvalCase[], inputs: { setup: Record<string, string> }[]) {
+  const setup: Record<string, string> = {}
+  for (const [i, c] of cases.entries()) {
+    for (const [key, value] of Object.entries(inputs[i].setup)) setup[c.id + ' ' + key] = value
   }
   return setup
+}
+
+/** Deploy and isolated evaluation fingerprint the same label-aware selection. */
+export async function currentSetup(cases: EvalCase[]) {
+  const source = await effectiveEnv(getDb(), env)
+  const inputs = []
+  for (const c of cases) {
+    const config = await loadRepoConfig(getDb(), c.repository)
+    inputs.push({
+      setup: setupOf(
+        source,
+        selection(resolveAgents(source, labelsWithRepoChoice(c.labels, config))),
+      ),
+    })
+  }
+  return setupForCases(cases, inputs)
 }
 
 export const blockedIssues = [

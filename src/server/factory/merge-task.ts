@@ -63,10 +63,16 @@ const changeOf = (detail: MergeDetail) => ({
 export type MergeResult = RunResult | { status: 'skipped'; reason: string }
 
 export type PendingEvaluation = { paths: string[]; mode: 'auto' | 'trial'; base: string }
+type EvaluatedApproval = {
+  eventId: number
+  record: () => void
+  owner: { id: string; lease_token: string }
+  signal?: AbortSignal
+}
 export async function enterMerge(
   taskId: number,
   detail: MergeDetail,
-  approval?: { eventId: number; record: () => void },
+  approval?: EvaluatedApproval,
 ): Promise<void> {
   return queueApproval(taskId, detail, undefined, approval)
 }
@@ -77,7 +83,7 @@ export async function queueApproval(
   taskId: number,
   detail: MergeDetail,
   evaluation?: PendingEvaluation,
-  approval?: { eventId: number; record: () => void },
+  approval?: EvaluatedApproval,
 ) {
   const stage = evaluation ? 'review' : 'merge'
   const client = await getPool().connect()
@@ -96,7 +102,9 @@ export async function queueApproval(
         if (
           outcome(row, 'evaluation_due').kind !== 'action' ||
           row.headSha !== detail.sha ||
-          last?.id !== approval.eventId
+          last?.id !== approval.eventId ||
+          (last.detail as { refused?: unknown })?.refused ||
+          approval.signal?.aborted
         )
           return
       }
@@ -126,7 +134,18 @@ export async function queueApproval(
             },
       )
       // A receipt failure rolls back both the stage and its job.
-      approval?.record()
+      if (approval) {
+        // Hold the same delivery through commit. A replacement lease, even on
+        // the same job and approval, cannot authorize this worker's receipt.
+        const held = await client.query(
+          `select id from loopzero_jobs where id=$1 and lease_token=$2
+          and name='evaluate-change' and attempts=1 and locked_until>clock_timestamp()
+          and completed_at is null and failed_at is null for update`,
+          [approval.owner.id, approval.owner.lease_token],
+        )
+        if (!held.rowCount || approval.signal?.aborted) throw new Error('Evaluation lease lost')
+        approval.record()
+      }
     })
   } finally {
     client.release()

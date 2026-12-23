@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { stageEvent, task } from '../db/schema'
 import type { Evaluation } from '../evals/evaluation'
 import { createGithubApi } from '../github/pulls'
@@ -50,6 +50,12 @@ export async function evaluateChange(
   const { row, pending } = found
   const { evaluation, work } = pending
   const mode = deps.evaluationMode ?? evaluationMode(process.env)
+  // Only the original attempt may pass. Recovery can only finish a handover.
+  const lease = await db.execute<{ id: string; lease_token: string }>(sql`
+    select id, lease_token from loopzero_jobs where name='evaluate-change'
+    and idempotency_key=${'evaluate-' + eventId} and input=${JSON.stringify(input)}::jsonb
+    and attempts=1 and locked_until>clock_timestamp() and failed_at is null and completed_at is null`)
+  const owner = lease.rows[0]
   const api = deps.githubApi ?? createGithubApi()
   const base = integrationBranch(await loadRepoConfig(db, row.repository))
   let result: Evaluation = { reasons: ['Evaluation is off'], costNotes: [] }
@@ -61,11 +67,13 @@ export async function evaluateChange(
       result = { reasons: ['The evaluation could not start or complete'], costNotes: [] }
     }
   }
-  if (signal?.aborted || !(await current(db))) return
+  const latest = await current(db)
+  if (signal?.aborted || !latest || (!pending.refused && latest.pending.refused)) return
   const automatic = mode === 'auto' && evaluation.mode === 'auto'
   if (!pending.refused && !result.record && !result.reasons.length)
     result.reasons.push('No complete pass was available')
   if (automatic && result.record && !result.reasons.length) {
+    if (!owner) return
     try {
       const { token } = await deps.github.installationToken(row.repository)
       const head = await api.branchHead(row.repository, token, work.branch)
@@ -79,7 +87,7 @@ export async function evaluateChange(
             evaluationReport: report(result),
             pullRequestBody: work.pullRequestBody + '\n\n' + report(result),
           },
-          { eventId, record: result.record },
+          { eventId, record: result.record, owner, signal },
         )
         return
       }
@@ -96,7 +104,8 @@ export async function evaluateChange(
   if (!pending.refused) {
     const saved = await db.transaction(async (tx) => {
       await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
-      if (!(await current(tx))) return false
+      const active = await current(tx)
+      if (!active || active.pending.refused) return false
       const { reasons, cases, comparison, costNotes } = result
       await tx
         .update(stageEvent)

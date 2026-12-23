@@ -4,8 +4,7 @@ import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { LocalSandbox } from 'loopzero-agents/sandbox'
-import { labelsWithRepoChoice } from '../factory/repo-config'
-import { resolveAgents, type CaseSettings } from './check-inputs'
+import { pinnedAgents, type CaseSettings } from './check-inputs'
 import type { EvalCase } from './cases'
 import { runCase } from './run-case'
 
@@ -19,12 +18,7 @@ async function main() {
     c: EvalCase
     roles: CaseSettings
   }
-  const labels = labelsWithRepoChoice(c.labels, {
-    egress: [],
-    harness: roles.harness,
-    reviewer: roles.reviewer,
-  })
-  const agents = resolveAgents(roles.settings, labels)
+  const agents = pinnedAgents(roles)
   const preparedBase = '/tmp/base-' + index
   const backend = new LocalSandbox({
     workDir: preparedBase,

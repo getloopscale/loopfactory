@@ -62,17 +62,20 @@ export async function judgeCase(
           TEST_FILE.test(p),
         )
       : []
-    // A filtered workspace run can select no package containing a reference test.
-    // Keep its diagnostic result in trial, without counting it as a pass.
-    const specs = tests.filter((path) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(path))
+    // Only credit a known runner. Resolve package scripts from the trusted base before
+    // importing the bundle. A green wrapper or filtered run proves no coverage.
+    const specs = tests.filter((path) => /^[\w./-]+\.(test|spec)\.[cm]?js$/.test(path))
+    const explicit = new Set(checks.map((check) => check.command))
+    let whole = false
+    if (reference && specs.length && (explicit.has('npm test') || explicit.has('pnpm test'))) {
+      const manifest = await command(b, git + 'show ' + c.baseSha + ':package.json')
+      const scripts = manifest && JSON.parse(manifest)?.scripts
+      whole = scripts?.test === 'node --test' && !scripts.pretest && !scripts.posttest
+    }
     const covered =
       specs.length > 0 &&
-      checks.some(
-        ({ command }) =>
-          command === 'npm test' ||
-          command === 'pnpm test' ||
-          specs.some((path) => /^[\w./-]+$/.test(path) && command === 'node --test ' + path),
-      )
+      specs.length === tests.length &&
+      (whole || specs.every((path) => explicit.has('node --test ' + path)))
     const missing = !reference
       ? 'The case has no reference merge'
       : !specs.length
@@ -92,6 +95,30 @@ export async function judgeCase(
     const changed = await paths(c.baseSha + ' FETCH_HEAD')
     if (!changed.length || changed.some((p) => controls.test(p)))
       return unmeasured(c, 'Empty delivery or changed test infrastructure')
+    if (covered) {
+      // Restrict the candidate to implementation paths from the reference change.
+      // Helpers, scripts, configuration, dependencies and unrelated files stay on the base.
+      const referencePaths = new Set(await paths(c.baseSha + ' ' + original))
+      const implementation = changed.filter((path) => !TEST_FILE.test(path))
+      if (
+        !implementation.length ||
+        implementation.some(
+          (path) =>
+            !referencePaths.has(path) ||
+            path.split('/').includes('node_modules') ||
+            !/^(?:src\/(?:[\w-]+\/)*|)[\w-]+\.[cm]?js$/.test(path),
+        )
+      )
+        return unmeasured(c, 'Unverified changes outside the reference implementation')
+      const special = await paths('--diff-filter=DT ' + c.baseSha + ' FETCH_HEAD')
+      if (
+        special.length ||
+        (await command(b, git + 'ls-tree -rz FETCH_HEAD'))
+          .split('\0')
+          .some((entry) => /^(120000|160000) /.test(entry))
+      )
+        return unmeasured(c, 'Unsupported file type in the delivery')
+    }
     await command(
       b,
       git +
@@ -132,7 +159,12 @@ export async function judgeCase(
       reviewRounds: 0,
       reachedVerdict: true,
     }
-    for (const check of checks) {
+    // Each withheld spec gets its own explicit process before any package script
+    // can change the checkout. These exits, not a discovery summary, are evidence.
+    const proof = covered
+      ? specs.map((path) => ({ name: path, command: 'node --test ./' + path }))
+      : []
+    for (const check of [...proof, ...checks]) {
       const result = await silent(b, 'cd ' + dir + ' && ' + check.command, DEFAULT_CHECK_MS)
       if (result.timedOut || result.exitCode === 124)
         return unmeasured(c, check.name + ' reached its time limit')

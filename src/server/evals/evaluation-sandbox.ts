@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -12,6 +13,32 @@ import {
 import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION, IMAGE_INPUTS, type EvalCase } from './cases'
 import type { caseSettings } from './check-inputs'
 import { SUITE_TIMEOUT_MS } from './suite'
+
+export class InvalidTranscript extends Error {}
+const turns = z
+  .array(
+    z.strictObject({
+      role: z.enum(['builder', 'reviewer', 'planner', 'security']),
+      summary: z.string().trim().min(1),
+    }),
+  )
+  .min(2)
+  .max(1024)
+function validateTranscript(bytes: Buffer, planner: boolean) {
+  try {
+    const log = turns.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+    const built = log.map((t) => t.role).lastIndexOf('builder')
+    if (
+      built < 0 ||
+      !log.slice(built + 1).some((t) => t.role === 'reviewer') ||
+      (planner && !log.slice(0, built).some((t) => t.role === 'planner'))
+    )
+      throw new InvalidTranscript()
+    return bytes
+  } catch {
+    throw new InvalidTranscript()
+  }
+}
 
 export type Delivery = { bundle: Buffer; transcript: Buffer }
 export type Environment = {
@@ -293,7 +320,10 @@ export async function candidate(
         if (run.exitCode !== 0 || run.timedOut) throw new Error('Evaluation case failed')
         return {
           bundle: await download(b, prefix + '.bundle', 32 * 1024 * 1024),
-          transcript: await download(b, prefix + '.log', 4 * 1024 * 1024),
+          transcript: validateTranscript(
+            await download(b, prefix + '.log', 4 * 1024 * 1024),
+            Boolean(roles.selected?.planner),
+          ),
         }
       })
     }

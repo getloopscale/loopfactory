@@ -36,3 +36,40 @@ it('resolves role overrides and tagged models from public settings in the checko
     model: 'custom',
   })
 })
+
+it('refuses a fallback reviewer or planner when evaluation credentials differ', async () => {
+  const { matchedSettings } = await import('./check-inputs')
+  const prod = {
+    FACTORY_HARNESS: 'claude-code',
+    ANTHROPIC_API_KEY: 'prod',
+    OPENAI_API_KEY: 'prod-codex',
+    EVALUATION_ANTHROPIC_API_KEY: 'eval',
+  }
+  expect(() => matchedSettings(prod, [])).toThrow(/setup/)
+  expect(
+    matchedSettings({ ...prod, EVALUATION_OPENAI_API_KEY: 'eval-codex' }, []).setup,
+  ).toMatchObject({ builder: 'claude-code', reviewer: 'codex', planner: 'codex' })
+})
+
+it('binds the security effort actually exercised to the receipt', async () => {
+  const { matchedSettings } = await import('./check-inputs')
+  const { selected, setup } = matchedSettings(
+    { ANTHROPIC_API_KEY: 'prod', EVALUATION_ANTHROPIC_API_KEY: 'eval' },
+    [],
+  )
+  expect(selected.security?.effort).toBeTruthy()
+  expect(setup.securityEffort).toEqual(selected.security?.effort)
+})
+
+it('pins evaluation authentication even on a host with a subscription login', async () => {
+  const { matchedSettings } = await import('./check-inputs')
+  const plan = matchedSettings(
+    {
+      OPENAI_API_KEY: 'production',
+      EVALUATION_OPENAI_API_KEY: 'evaluation',
+      FACTORY_HARNESS: 'codex',
+    },
+    [],
+  )
+  expect(plan.settings.FACTORY_CODEX_AUTH).toBe('api-key')
+})
