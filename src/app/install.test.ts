@@ -24,6 +24,8 @@ async function click(url: string, windows: ReturnType<typeof windowAt>[], bindin
   runInNewContext(read('public/sw.js'), {
     self,
     URL,
+    setTimeout,
+    clearTimeout,
     fetch: async () => Response.json({ subscribed: true, id: 3, allRequests: false }),
   })
   let done: Promise<unknown> = Promise.resolve()
@@ -44,7 +46,7 @@ describe('a push without a title', () => {
         listeners.set(type, listener),
       registration: { showNotification },
     }
-    runInNewContext(read('public/sw.js'), { self, URL })
+    runInNewContext(read('public/sw.js'), { self, URL, setTimeout, clearTimeout })
     let done: Promise<unknown> = Promise.resolve()
     listeners.get('push')!({
       data: { json: () => ({ body: 'b', url: '/' }) },
@@ -85,7 +87,7 @@ it('opens only the root for a stale notification', async () => {
   expect(openWindow).toHaveBeenCalledWith('/')
 })
 
-function worker() {
+function worker(visible: { data: { binding: number }; close: () => void }[] = []) {
   const listeners = new Map<string, (event: unknown) => void>()
   const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => undefined)
   const fetch = vi.fn()
@@ -95,7 +97,7 @@ function worker() {
       listeners.set(type, listener),
     registration: {
       showNotification,
-      getNotifications: async () => [],
+      getNotifications: async () => visible,
       pushManager: {
         getSubscription: async () => ({ toJSON: () => ({ endpoint: 'device' }), unsubscribe }),
       },
@@ -105,7 +107,7 @@ function worker() {
     open: vi.fn().mockRejectedValue(new Error('cannot replace')),
     delete: vi.fn().mockRejectedValue(new Error('cannot delete')),
   }
-  runInNewContext(read('public/sw.js'), { self, URL, fetch, caches })
+  runInNewContext(read('public/sw.js'), { self, URL, fetch, caches, setTimeout, clearTimeout })
   const push = async (requiresPm = false) => {
     let done = Promise.resolve()
     listeners.get('push')!({
@@ -130,6 +132,7 @@ function worker() {
     fetch,
     push,
     unsubscribe,
+    showNotification,
     change: () => listeners.get('message')!({ data: { type: 'push-session-changed' } }),
   }
 }
@@ -169,4 +172,41 @@ it('invalidates a successful check that was in flight at sign-out', async () => 
     return Response.json({ subscribed: true, id: 4, allRequests: false })
   })
   expect((await push())?.[0]).toBe('LoopFactory')
+})
+
+it('falls back to a generic notification when status never resolves and recovers on the next push', async () => {
+  vi.useFakeTimers()
+  try {
+    const { fetch, push } = worker()
+    fetch
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ subscribed: true, id: 4, allRequests: false }))
+    const shown = vi.fn()
+    void push().then(shown)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(shown).toHaveBeenCalledWith(['LoopFactory', expect.objectContaining({ body: '' })])
+    expect((await push())?.[0]).toBe('Private')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closes late worker notifications independently if the session changed during display', async () => {
+  const close = vi.fn()
+  const { showNotification, change, fetch, push } = worker([
+    {
+      data: { binding: 4 },
+      close: () => {
+        throw new Error('gone')
+      },
+    },
+    { data: { binding: 4 }, close },
+  ])
+  fetch.mockResolvedValueOnce(Response.json({ subscribed: true, id: 4, allRequests: false }))
+  showNotification.mockImplementationOnce(async () => {
+    change()
+    return undefined
+  })
+  await push()
+  expect(close).toHaveBeenCalled()
 })

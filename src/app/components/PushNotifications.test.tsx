@@ -136,16 +136,73 @@ describe('PushNotifications in a browser that receives them', () => {
     expect((await screen.findByRole('status')).textContent).toBe(en.setup.push.testResult(1))
   })
 
-  it('turns a subscribed device off on the server and in the browser', async () => {
-    browser('granted')
-    current = subscription
-    render(<PushNotifications />)
-    fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOff }))
-    await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalledTimes(1))
-    expect(posted).toEqual([
-      { path: '/api/panel/push/unsubscribe', body: { endpoint: subscription.endpoint } },
-    ])
-  })
+  it.each([undefined, 'requester'] as const)(
+    'disables delivery without revoking a browser that another account claimed during the response for %s',
+    async (role) => {
+      browser('granted')
+      current = subscription
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>((resolve) => {
+        finish = resolve
+      })
+      let binding = 7
+      const removed = vi.fn(() => pending)
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string) => {
+          if (path.endsWith('/status'))
+            return answer({ subscribed: true, id: binding, allRequests: false })
+          if (path.endsWith('/unsubscribe')) return removed()
+          return answer({ configured: true, publicKey: 'AQID', devices: [device] })
+        }),
+      )
+      render(<PushNotifications role={role} />)
+      fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOff }))
+      await waitFor(() => expect(removed).toHaveBeenCalled())
+      binding = 8
+      finish(answer({ ok: true }))
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: en.setup.push.turnOff }).hasAttribute('disabled'),
+        ).toBe(false),
+      )
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([undefined, 'requester'] as const)(
+    'turns off the server binding for %s',
+    async (role) => {
+      browser('granted')
+      current = subscription
+      let active = true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string, init?: RequestInit) => {
+          if (path.endsWith('/status'))
+            return answer(
+              active ? { subscribed: true, id: 7, allRequests: false } : { subscribed: false },
+            )
+          if (path.endsWith('/unsubscribe')) {
+            posted.push({ path, body: JSON.parse(String(init?.body)) })
+            active = false
+            return answer({ ok: true })
+          }
+          return answer({ configured: true, publicKey: 'AQID', devices: [device] })
+        }),
+      )
+      render(<PushNotifications role={role} />)
+      fireEvent.click(await screen.findByRole('button', { name: en.setup.push.turnOff }))
+      await screen.findByRole('button', { name: en.setup.push.turnOn })
+      expect(posted).toEqual([
+        {
+          path: role ? '/api/requests/push/unsubscribe' : '/api/panel/push/unsubscribe',
+          body: { id: 7 },
+        },
+      ])
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    },
+  )
 
   it('removes a device of the list by its id', async () => {
     browser('granted')

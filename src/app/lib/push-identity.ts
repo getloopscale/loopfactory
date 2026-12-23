@@ -2,7 +2,9 @@ import type { PushStatus } from '../../shared/push'
 import { post } from './api'
 
 /** Only a successful response can establish a binding. A failed check never revokes a device. */
-export async function pushStatus(sub: PushSubscription): Promise<PushStatus> {
+async function verify(manager: PushManager): Promise<PushStatus> {
+  const sub = await manager.getSubscription()
+  if (!sub) return { subscribed: false }
   const result = await post<PushStatus>('/api/requests/push/status', sub.toJSON())
   if (result?.subscribed === false) return result
   if (
@@ -15,8 +17,23 @@ export async function pushStatus(sub: PushSubscription): Promise<PushStatus> {
   throw new Error('Invalid subscription status')
 }
 
+// Bound the whole check, including the browser lookup and reading the response body.
+export async function pushStatus(manager: PushManager): Promise<PushStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      verify(manager),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Notification verification timed out')), 5000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** No cached identity can grant permission. Invalidate in-flight checks and close old notifications. */
-export async function refreshPushIdentity(signedIn: boolean) {
+export async function refreshPushIdentity() {
   if (!('serviceWorker' in navigator)) return
   try {
     const registration = await navigator.serviceWorker.ready
@@ -25,17 +42,14 @@ export async function refreshPushIdentity(signedIn: boolean) {
     } catch {
       // An outgoing worker may already be redundant. Still close its notifications.
     }
-    const notifications = await registration.getNotifications()
-    if (!notifications.length) return
-    const sub = signedIn ? await registration.pushManager.getSubscription().catch(() => null) : null
-    const status = sub ? await pushStatus(sub).catch(() => null) : null
-    for (const notification of notifications) {
-      if (
-        !status?.subscribed ||
-        notification.data?.binding !== status.id ||
-        (notification.data.requiresPm && !status.allRequests)
-      )
+    // No existing notification is verified for the new session. Never wait for a network
+    // or subscription lookup before hiding what the previous session displayed.
+    for (const notification of await registration.getNotifications()) {
+      try {
         notification.close()
+      } catch {
+        // One notification may have disappeared. Still close the rest.
+      }
     }
   } catch {
     // Notification management may be unavailable. Future pushes still require a fresh check.

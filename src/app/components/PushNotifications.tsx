@@ -32,6 +32,7 @@ const registration = () => navigator.serviceWorker.ready
  */
 export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) {
   const base = role ? '/api/requests/push' : '/api/panel/push'
+  const [binding, setBinding] = useState<number>()
   const [allRequests, setAllRequests] = useState(false)
   const { t } = useCopy()
   const c = t.setup.push
@@ -51,10 +52,10 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
       if (!k.configured) return setState('not_configured')
       if (!supported()) return setState('unsupported')
       if (Notification.permission === 'denied') return setState('denied')
-      const existing = await (await registration()).pushManager.getSubscription()
-      const status = existing ? await pushStatus(existing) : null
-      setAllRequests(status?.subscribed ? status.allRequests : false)
-      setState(status?.subscribed ? 'on' : 'off')
+      const status = await pushStatus((await registration()).pushManager)
+      setBinding(status.subscribed ? status.id : undefined)
+      setAllRequests(status.subscribed ? status.allRequests : false)
+      setState(status.subscribed ? 'on' : 'off')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
       setState(supported() ? 'unknown' : 'unsupported')
@@ -89,23 +90,21 @@ export function PushNotifications({ role }: { role?: 'requester' | 'pm' } = {}) 
         applicationServerKey: keyBytes(key.publicKey) as BufferSource,
       })
       await post(base + '/subscribe', role ? { ...sub.toJSON(), allRequests } : sub.toJSON())
-      void refreshPushIdentity(true)
+      void refreshPushIdentity()
     })
 
   const turnOff = () =>
     run(async () => {
-      const sub = await (await registration()).pushManager.getSubscription()
-      if (!sub) return
-      const result = await post<{ ok: boolean }>(base + '/unsubscribe', { endpoint: sub.endpoint })
-      if (result.ok) await sub.unsubscribe()
-      void refreshPushIdentity(true)
+      // Remove exactly the binding we verified. The browser subscription can already
+      // belong to a new session by the time this request or its response arrives.
+      if (binding !== undefined) await post(base + '/unsubscribe', { id: binding })
     })
 
   const changeScope = (allRequests: boolean) =>
     run(async () => {
       const sub = await (await registration()).pushManager.getSubscription()
       if (sub) await post(base + '/subscribe', { ...sub.toJSON(), allRequests })
-      void refreshPushIdentity(true)
+      void refreshPushIdentity()
     })
 
   const test = () =>

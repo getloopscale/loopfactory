@@ -284,8 +284,7 @@ function Shell() {
   const person = me.data && !me.data.owner && me.data.role ? me.data.role : undefined
   const sessionLoaded = !!me.data
   useEffect(() => {
-    if (sessionLoaded)
-      void refreshPushIdentity(signedIn || person === 'pm' || person === 'requester')
+    if (sessionLoaded) void refreshPushIdentity()
   }, [sessionLoaded, signedIn, person])
   useEffect(() => setOwner(signedIn), [signedIn])
   const inbox = useResource<{ items: InboxItem[]; alerts?: unknown[]; queues?: unknown[] }>(
@@ -354,7 +353,7 @@ function Shell() {
   const pulseNow = pulse.data ?? undefined
   const signOut = () =>
     void post('/api/panel/logout').then(() => {
-      void refreshPushIdentity(false)
+      void refreshPushIdentity()
       me.reload()
       void navigate('/login')
     })

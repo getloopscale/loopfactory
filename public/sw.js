@@ -16,6 +16,21 @@ self.addEventListener('message', (event) => {
 })
 
 async function authorized(data) {
+  // Also bound a stalled browser lookup, including in workers without AbortSignal.timeout.
+  let timer
+  try {
+    return await Promise.race([
+      verify(data),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), 5000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function verify(data) {
   if (!Number.isSafeInteger(data?.binding) || data.binding <= 0) return false
   try {
     const sub = await self.registration.pushManager.getSubscription()
@@ -54,7 +69,12 @@ async function show(data) {
   })
   if (verified && before !== session) {
     for (const notification of await self.registration.getNotifications({ tag: data.tag })) {
-      if (notification.data?.binding === data.binding) notification.close()
+      if (notification.data?.binding !== data.binding) continue
+      try {
+        notification.close()
+      } catch {
+        // The page may already have closed this one. Still close the rest.
+      }
     }
   }
 }

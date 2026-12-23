@@ -52,9 +52,12 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
     try {
       const subscriptions = await listSubscriptions(db)
       if (subscriptions.length === 0) return result
-      const deliver = async (sub: StoredSubscription, messages: PushMessage[]) => {
+      const deliver = async (
+        sub: StoredSubscription,
+        messages: PushMessage[],
+        present: Set<string>,
+      ) => {
         const delivered = await deliveredTo(db, sub.id)
-        const present = new Set(messages.map((m) => m.identity))
         await forgetDelivered(
           db,
           sub.id,
@@ -88,15 +91,19 @@ export async function pushPass(deps: PushPassDeps): Promise<PushPassResult | und
       const owners = subscriptions.filter(({ device }) => device.personId === null)
       if (owners.length) {
         const messages = newMessages(await inbox(db), [], config.origin, await inboxAlerts(db))
-        for (const { device } of owners) await deliver(device, messages)
+        const present = new Set(messages.map((m) => m.identity))
+        for (const { device } of owners) await deliver(device, messages, present)
       }
       if (subscriptions.length > owners.length) {
         const board = await boardMessages(db, config.origin)
+        // A change of role limits delivery. Only leaving the board ends an item's history.
+        const present = new Set(board.map((m) => m.identity))
         for (const { device, role } of subscriptions) {
           if (device.personId === null || (role !== 'pm' && role !== 'requester')) continue
           await deliver(
             device,
             forPerson(board, device.personId, role === 'pm' && device.allRequests),
+            present,
           )
         }
       }

@@ -6,6 +6,7 @@ const sub = {
   toJSON: () => ({ endpoint: 'device' }),
   unsubscribe: vi.fn(),
 } as unknown as PushSubscription
+const manager = { getSubscription: async () => sub } as PushManager
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -35,11 +36,11 @@ it('closes stale notifications on sign-in and all on sign-out without trusting c
     'fetch',
     vi.fn(async () => Response.json({ subscribed: true, id: 2, allRequests: false })),
   )
-  await refreshPushIdentity(true)
+  await refreshPushIdentity()
   expect(other.close).toHaveBeenCalled()
   expect(pm.close).toHaveBeenCalled()
-  expect(current.close).not.toHaveBeenCalled()
-  await refreshPushIdentity(false)
+  expect(current.close).toHaveBeenCalledTimes(1)
+  await refreshPushIdentity()
   expect(current.close).toHaveBeenCalled()
   expect(postMessage).toHaveBeenCalledTimes(2)
   expect(sub.unsubscribe).not.toHaveBeenCalled()
@@ -55,10 +56,11 @@ it('keeps the subscription across failed and malformed checks and recovers', asy
       .mockResolvedValueOnce(Response.json({ subscribed: true }))
       .mockResolvedValueOnce(Response.json({ subscribed: true, id: 2, allRequests: false })),
   )
-  await refreshPushIdentity(true)
+  await refreshPushIdentity()
   expect(current.close).toHaveBeenCalled()
-  await expect(pushStatus(sub)).rejects.toThrow()
-  expect(await pushStatus(sub)).toMatchObject({ id: 2 })
+  await expect(pushStatus(manager)).rejects.toThrow('offline')
+  await expect(pushStatus(manager)).rejects.toThrow('Invalid subscription status')
+  expect(await pushStatus(manager)).toMatchObject({ id: 2 })
   expect(sub.unsubscribe).not.toHaveBeenCalled()
 })
 
@@ -67,7 +69,44 @@ it('still removes visible notifications if the outgoing worker cannot receive me
   postMessage.mockImplementation(() => {
     throw new Error('redundant worker')
   })
-  await refreshPushIdentity(false)
+  await refreshPushIdentity()
   expect(current.close).toHaveBeenCalled()
   expect(other.close).toHaveBeenCalled()
+})
+
+it('closes already-visible notifications immediately while verification stalls and allows a retry', async () => {
+  vi.useFakeTimers()
+  try {
+    const { other } = browser()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => {})),
+    )
+    const check = pushStatus(manager)
+    const rejected = expect(check).rejects.toThrow(/timed out/)
+    const cleanup = refreshPushIdentity()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other.close).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    await rejected
+    await cleanup
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ subscribed: true, id: 2, allRequests: false })),
+    )
+    await expect(pushStatus(manager)).resolves.toMatchObject({ id: 2 })
+    expect(sub.unsubscribe).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('continues closing old notifications if the browser fails to close one', async () => {
+  const { current, other, pm } = browser()
+  current.close.mockImplementation(() => {
+    throw new Error('already gone')
+  })
+  await refreshPushIdentity()
+  expect(other.close).toHaveBeenCalled()
+  expect(pm.close).toHaveBeenCalled()
 })

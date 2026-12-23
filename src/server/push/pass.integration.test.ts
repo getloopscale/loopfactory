@@ -14,15 +14,18 @@ import {
   stageEvent,
   task,
 } from '../db/schema'
+import { POST as ownerSubscribe } from '../routes/panel/push/subscribe'
 import { POST as boardSubscribe } from '../routes/requests/push/subscribe'
 import { POST as boardStatus } from '../routes/requests/push/status'
 import { POST as boardUnsubscribe } from '../routes/requests/push/unsubscribe'
+import { AUTH_REFUSALS_IN_FORCE, settingStore } from '../factory/assist-provider'
 import { jobBackend } from '../factory/job-backend'
 
 import { pushConfig } from './config'
 import { baselineDevice, baselineSubscription, pushPass, sendTest } from './pass'
 import type { PushSender } from './send'
 import {
+  deliveredTo,
   listDevices,
   removeSubscription,
   removeSubscriptionById,
@@ -361,12 +364,12 @@ it('limits a PM to their own requests until opt-in and restores that limit on op
 
 it('binds the board routes to the authenticated subject when the same browser signs in again', async () => {
   const [a, b] = await people()
-  const call = (route: { handler: unknown }, id: number) => {
+  const call = (route: { handler: unknown }, id: number, binding?: number) => {
     const handler = route.handler as (input: unknown) => Promise<unknown>
     return handler({
       ctx: { subject: { id: 'person:' + id, role: 'requester' } },
       request: new Request('https://panel.example'),
-      body: { ...browser(1), allRequests: false },
+      body: binding === undefined ? { ...browser(1), allRequests: false } : { id: binding },
     })
   }
   vi.stubEnv('FACTORY_PUSH_PUBLIC_KEY', 'pub')
@@ -376,13 +379,127 @@ it('binds the board routes to the authenticated subject when the same browser si
     await call(boardSubscribe, a.id)
     expect(await call(boardStatus, a.id)).toMatchObject({ subscribed: true })
     expect(await call(boardStatus, b.id)).toEqual({ subscribed: false })
-    await call(boardSubscribe, b.id)
+    const { id } = (await call(boardSubscribe, b.id)) as { id: number }
     expect(await call(boardStatus, a.id)).toEqual({ subscribed: false })
-    expect(await call(boardUnsubscribe, a.id)).toEqual({ ok: false })
+    expect(await call(boardUnsubscribe, a.id, id)).toEqual({ ok: false })
     expect(await call(boardStatus, b.id)).toMatchObject({ subscribed: true })
-    expect(await call(boardUnsubscribe, b.id)).toEqual({ ok: true })
+    expect(await call(boardUnsubscribe, b.id, id)).toEqual({ ok: true })
     expect(await call(boardStatus, b.id)).toEqual({ subscribed: false })
   } finally {
     vi.unstubAllEnvs()
   }
+})
+
+it.each(['owner to person', 'person to person', 'person to owner'])(
+  'requires both existing keys for %s transfer',
+  async (direction) => {
+    const db = getDb()
+    const [a, b] = await people()
+    const from = direction.startsWith('owner') ? null : a.id
+    const to = direction.endsWith('owner') ? null : b.id
+    const original = await saveSubscription(db, browser(1), undefined, from)
+    await requestFor(1, a.id)
+    await pushPass({ db, pool: pool(), config, sender: ok })
+    const history = await deliveredTo(db, original.id)
+    expect(history).toHaveLength(1)
+    const route = to === null ? ownerSubscribe : boardSubscribe
+    const handler = route.handler as unknown as (input: unknown) => Promise<unknown>
+    const claim = (keys: ReturnType<typeof browser>['keys']) =>
+      handler({
+        ctx: { subject: to === null ? { id: 'owner' } : { id: 'person:' + to, role: 'requester' } },
+        request: new Request('https://panel.example'),
+        body: { ...browser(1), keys, allRequests: false },
+      })
+    vi.stubEnv('FACTORY_PUSH_PUBLIC_KEY', 'pub')
+    vi.stubEnv('FACTORY_PUSH_PRIVATE_KEY', SECRET)
+    vi.stubEnv('FACTORY_PANEL_ORIGIN', 'https://panel.example')
+    try {
+      for (const key of ['auth', 'p256dh']) {
+        const rejection = await claim({ ...browser(1).keys, [key]: 'unrelated' })
+        expect(await db.select().from(pushSubscription)).toMatchObject([
+          { id: original.id, personId: from, ...browser(1).keys },
+        ])
+        expect(await deliveredTo(db, original.id)).toEqual(history)
+        expect(rejection).toMatchObject({ status: 409 })
+        expect(await (rejection as Response).json()).toEqual({
+          error: 'Subscription could not be verified',
+        })
+      }
+      await claim(browser(1).keys)
+      expect(await subscriptionStatus(db, browser(1), to)).toMatchObject({ subscribed: true })
+      expect(await subscriptionStatus(db, browser(1), from)).toEqual({ subscribed: false })
+      expect(await deliveredTo(db, original.id)).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  },
+)
+
+it('keeps a PM baseline and delivered questions through demotion and restoration', async () => {
+  const db = getDb()
+  const [a, , pm] = await people()
+  const live = await requestFor(1, a.id)
+  await db.update(task).set({ stage: 'released' }).where(eq(task.id, live))
+  await db.insert(stageEvent).values({ taskId: live, stage: 'released', detail: { tag: 'v1.0.0' } })
+  const device = await saveSubscription(db, browser(1), undefined, pm.id, true, baselineDevice)
+  const waiting = await requestFor(2, a.id)
+  const sender = vi.fn(ok)
+  const deps = { db, pool: pool(), config, sender }
+  await pushPass(deps)
+  expect(sender.mock.calls.map(([, p]) => p.body)).toEqual(['request 2'])
+  const before = await deliveredTo(db, device.id)
+  expect(before).toHaveLength(2)
+  await db.update(panelPerson).set({ role: 'requester' }).where(eq(panelPerson.id, pm.id))
+  await pushPass(deps)
+  await db.update(panelPerson).set({ role: 'pm' }).where(eq(panelPerson.id, pm.id))
+  await pushPass(deps)
+  expect(sender).toHaveBeenCalledTimes(1)
+  expect((await deliveredTo(db, device.id)).sort()).toEqual(before.sort())
+  await db.update(question).set({ answer: 'yes' }).where(eq(question.taskId, waiting))
+  await pushPass(deps)
+  expect(await deliveredTo(db, device.id)).toHaveLength(1)
+  await db
+    .insert(question)
+    .values({ taskId: waiting, body: 'Another?', commentId: '3', costUsd: 0 })
+  await pushPass(deps)
+  expect(sender).toHaveBeenCalledTimes(2)
+})
+
+it('keeps provider alerts and device removal scoped to the owner alongside a board subscription', async () => {
+  const db = getDb()
+  const [a] = await people()
+  const owner = await subscribe(1)
+  const person = await saveSubscription(db, browser(2), undefined, a.id)
+  await removeSubscription(db, person.endpoint)
+  await removeSubscriptionById(db, person.id)
+  await removeSubscription(db, owner.endpoint, a.id)
+  expect(await subscriptionStatus(db, browser(2), a.id)).toMatchObject({ id: person.id })
+  expect((await listDevices(db)).map((d) => d.id)).toEqual([owner.id])
+  const refusals = settingStore(() => db)
+  const at = new Date()
+  try {
+    for (let i = 0; i < AUTH_REFUSALS_IN_FORCE; i++) await refusals.refused('anthropic', at, 'auth')
+    const sender = vi.fn(ok)
+    const deps = { db, pool: pool(), config, sender }
+    await pushPass(deps)
+    await pushPass(deps)
+    expect(sender).toHaveBeenCalledTimes(1)
+    expect(sender.mock.calls[0][0].endpoint).toBe(owner.endpoint)
+    expect(sender.mock.calls[0][1]).toMatchObject({ tag: 'assist-anthropic', binding: owner.id })
+  } finally {
+    await refusals.accepted('anthropic', new Date(at.getTime() + 1))
+  }
+})
+
+it('a delayed disable can remove only the binding shown by status', async () => {
+  const db = getDb()
+  const [a, b] = await people()
+  const first = await saveSubscription(db, browser(1), undefined, a.id)
+  const next = await saveSubscription(db, browser(1), undefined, b.id)
+  const remove = boardUnsubscribe.handler as unknown as (input: unknown) => Promise<unknown>
+  const disable = (id: number) =>
+    remove({ ctx: { subject: { id: 'person:' + b.id, role: 'requester' } }, body: { id } })
+  expect(await disable(first.id)).toEqual({ ok: false })
+  expect(await subscriptionStatus(db, browser(1), b.id)).toMatchObject({ id: next.id })
+  expect(await disable(next.id)).toEqual({ ok: true })
 })

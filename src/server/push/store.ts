@@ -35,6 +35,8 @@ export function labelFromUserAgent(ua: string | undefined): string {
 const ownedBy = (personId: number | null) =>
   personId === null ? isNull(pushSubscription.personId) : eq(pushSubscription.personId, personId)
 
+export class SubscriptionConflict extends Error {}
+
 /** Serialize claims even for a new endpoint. A different binding starts with a fresh id and baseline. */
 export async function saveSubscription(
   db: Database,
@@ -54,13 +56,10 @@ export async function saveSubscription(
       .where(eq(pushSubscription.endpoint, body.endpoint))
       .for('update')
     const label = labelFromUserAgent(userAgent)
-    if (
-      old &&
-      old.personId === personId &&
-      old.allRequests === allRequests &&
-      old.auth === body.keys.auth &&
-      old.p256dh === body.keys.p256dh
-    ) {
+    // Knowing the endpoint alone is never enough to take another account's device.
+    const sameKeys = old && old.auth === body.keys.auth && old.p256dh === body.keys.p256dh
+    if (old && old.personId !== personId && !sameKeys) throw new SubscriptionConflict()
+    if (sameKeys && old.personId === personId && old.allRequests === allRequests) {
       await tx.update(pushSubscription).set({ label }).where(eq(pushSubscription.id, old.id))
       return { ...old, label }
     }
@@ -117,7 +116,10 @@ export const removeSubscription = (
     .returning({ id: pushSubscription.id })
 
 export const removeSubscriptionById = (db: Database, id: number, personId: number | null = null) =>
-  db.delete(pushSubscription).where(and(ownedBy(personId), eq(pushSubscription.id, id)))
+  db
+    .delete(pushSubscription)
+    .where(and(ownedBy(personId), eq(pushSubscription.id, id)))
+    .returning({ id: pushSubscription.id })
 
 export const listSubscriptions = (db: Database) =>
   db
