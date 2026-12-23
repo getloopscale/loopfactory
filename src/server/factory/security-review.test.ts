@@ -22,6 +22,30 @@ const approve: ReviewVerdict = { verdict: 'approve', summary: 'fine', findings: 
 const base = { floor: [], seen: new Set<string>(), reworks: 0, canRework: true }
 
 describe('securityPrompt', () => {
+  it('shows the code review history and reads a disagreement with it', () => {
+    const codeHistory = 'code-1-1 remove the restriction'
+    expect(
+      securityPrompt({
+        repo: 'o/r',
+        issueNumber: 3,
+        title: 'T',
+        body: '',
+        baseSha: 'abc',
+        codeHistory,
+      }),
+    ).toContain(codeHistory)
+    const cited = { ...sql, conflictsWith: 'code-1-1', why: 'the input would be unchecked' }
+    const verdict = parseSecurityVerdict(JSON.stringify(changes([cited])))
+    expect(verdict.findings).toEqual([cited])
+    expect(decideSecurity({ ...base, verdict, disagreement: 'opposite requests' })).toMatchObject({
+      kind: 'handoff',
+      reason: 'opposite requests',
+    })
+    expect(
+      decideSecurity({ ...base, floor: [sql], verdict, disagreement: 'opposite requests' }),
+    ).toMatchObject({ kind: 'handoff', reason: expect.stringContaining('no agent may waive') })
+  })
+
   it('is read-only, security only, and names the base to diff from', () => {
     const prompt = securityPrompt({
       repo: 'o/r',
