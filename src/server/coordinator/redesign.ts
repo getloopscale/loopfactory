@@ -92,11 +92,10 @@ export function normalisedPath(
     return { ok: false, error: `${path} is not a path of the repository` }
   const segments = trimmed.split('/')
   if (segments.includes('..')) return { ok: false, error: `${path} leaves its folder` }
-  // A folder keeps its closing `/`, so it is compared as a folder.
-  const normal = segments
-    .filter((s, i) => s !== '.' && (s !== '' || i === segments.length - 1))
-    .join('/')
-  return normal === '' ? { ok: false, error: `${path} names no file` } : { ok: true, path: normal }
+  if (!trimmed || trimmed.endsWith('/') || segments.at(-1) === '.')
+    return { ok: false, error: `${path} names no file` }
+  const normal = segments.filter((s) => s !== '.' && s !== '').join('/')
+  return { ok: true, path: normal }
 }
 
 /** A path of a protected list: equal to a file, or under a folder (an entry that ends in `/`). */

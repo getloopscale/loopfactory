@@ -95,6 +95,23 @@ describe('what a design change may never touch', () => {
     }
   })
 
+  it('accepts similar names outside the protected paths', () => {
+    const files = [
+      'src/server/factory/run.ts.bak',
+      'src/server/factory/security-review.test.ts',
+      'src/server/evals-local/compare.ts',
+      '.github-local/workflows/ci.yml',
+    ]
+    expect(redesignRefusal(redesignDraft({ files }))).toBeUndefined()
+  })
+
+  it.each(['.', './', 'src/', 'src/.', 'src/server/factory/run.ts/'])(
+    'refuses a directory in place of a file (%s)',
+    (file) => {
+      expect(redesignRefusal(redesignDraft({ files: [file] }))).toContain('names no file')
+    },
+  )
+
   it('compares paths after dropping ./ and refuses a path that leaves its folder', () => {
     const later = redesignDraft({ files: ['src/a.ts', './/src/server/factory/./run.ts'] })
     expect(redesignRefusal(later)).toContain('src/server/factory/run.ts is a quality gate')
