@@ -733,6 +733,11 @@ describe('reviewing plans on Requests', () => {
     expect(await screen.findByText('Reporting')).toBeDefined()
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
+  it('hides the start button for a PM viewing an unstarted owner step', async () => {
+    open({ status: 'created', canConfirm: false, steps: [{ ...issued, started: false }] }, 'pm')
+    expect(await screen.findByText('#55')).toBeDefined()
+    expect(screen.queryByText(en.plans.startThis)).toBeNull()
+  })
   it('shows the proposed steps read-only to a viewer', async () => {
     open({}, 'viewer')
     expect(await screen.findByText(step.title)).toBeDefined()

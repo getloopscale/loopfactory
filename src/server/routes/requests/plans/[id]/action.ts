@@ -2,7 +2,7 @@ import { route, type RouteSubject } from 'loopzero/server/define'
 import { z } from 'zod'
 import { businessDeps, workDeps, refusal } from '../../../../panel/deps'
 import { roles } from '../../../../panel/policy'
-import { actOnPlan } from '../../../../panel/request-plans'
+import { actOnPlan, PlanStartForbidden } from '../../../../panel/request-plans'
 
 export const POST = route()
   .policy(roles('requester', 'pm'))
@@ -37,6 +37,8 @@ export const POST = route()
         body,
       )
     } catch (error) {
+      if (error instanceof PlanStartForbidden)
+        return Response.json({ error: 'forbidden', message: error.message }, { status: 403 })
       return refusal(error)
     }
   })

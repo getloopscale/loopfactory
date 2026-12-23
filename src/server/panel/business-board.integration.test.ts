@@ -3,6 +3,8 @@ import { FakeGithub } from '../../test/fake-github'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { CodingHarness } from '../factory/harness'
 import { runPlan } from '../factory/plan'
+import { POST as planAction } from '../routes/requests/plans/[id]/action'
+import * as panelDeps from './deps'
 import { submitRequest, actOnPlan } from './request-plans'
 import {
   createPlan,
@@ -15,7 +17,7 @@ import {
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl, type Database } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -1713,6 +1715,36 @@ describe('planned requests', () => {
       }),
     ).rejects.toThrow(/owner/)
     expect((await getPlan(getDb(), 1))?.items[0].title).toBe('Private title')
+  })
+
+  it('returns 403 for a PM starting an owner step and lets the PM start their own', async () => {
+    const { deps, world } = github()
+    const pool = getPool()
+    await pool.query(`insert into plan(repository, goal, status) values
+      ('Paulo/App', 'Owner goal', 'created'), ('Paulo/App', 'PM goal', 'created');
+      insert into plan_item(plan_id,position,title,body,issue_number) values
+      (1,0,'Owner step','First',100), (2,0,'PM step','Second',101)`)
+    const migration = await readFile('drizzle/0090_request_plans.sql', 'utf8')
+    await pool.query(migration.split('--> statement-breakpoint').at(-1)!)
+    await pool.query('update business_request set person_id = $1 where plan_id = 2', [PM.person])
+    const work = vi.spyOn(panelDeps, 'workDeps').mockReturnValue(deps as unknown as WorkDeps)
+    const board = vi.spyOn(panelDeps, 'businessDeps').mockReturnValue(deps)
+    const start = (subject: typeof PM | typeof OWNER, id: number) =>
+      (planAction as unknown as { handler: (input: unknown) => Promise<unknown> }).handler({
+        ctx: { subject },
+        params: { id },
+        body: { kind: 'start', itemId: id },
+      })
+    try {
+      expect(await start(PM, 1)).toMatchObject({ status: 403 })
+      expect(world.labels).toEqual([])
+      expect(await start(PM, 2)).toEqual({ ok: true })
+      expect(await start(OWNER, 1)).toEqual({ ok: true })
+      expect(world.labels).toEqual(['factory', 'factory'])
+    } finally {
+      work.mockRestore()
+      board.mockRestore()
+    }
   })
 
   it('counts selected private steps awaiting filing without exposing drafts', async () => {

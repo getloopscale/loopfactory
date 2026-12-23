@@ -147,6 +147,8 @@ async function reconcileFiling(
   return undefined
 }
 
+export class PlanStartForbidden extends ActionRefused {}
+
 export async function actOnPlan(
   work: WorkDeps,
   board: BusinessDeps,
@@ -160,8 +162,11 @@ export async function actOnPlan(
     const [request] = await db.select().from(businessRequest).where(eq(businessRequest.planId, id))
     if (!request || (role === 'requester' && request.personId !== personOf(subject)))
       throw new ActionRefused('There is no such request')
-    if (action.kind === 'confirm' && request.personId === null && role !== 'owner')
-      throw new ActionRefused('Only the owner can confirm this plan')
+    if (request.personId === null && role !== 'owner') {
+      if (action.kind === 'confirm') throw new ActionRefused('Only the owner can confirm this plan')
+      if (action.kind === 'start')
+        throw new PlanStartForbidden('Only the owner can start this step')
+    }
     return request
   }
 

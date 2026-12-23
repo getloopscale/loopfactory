@@ -59,8 +59,8 @@ export function RequestPlan({
         {plan.error && <p>{plan.error}</p>}
       </>
     )
-  const reviewing =
-    editable && plan.canConfirm !== false && (plan.status === 'ready' || pending.length > 0)
+  const canManageSteps = editable && plan.canConfirm !== false
+  const reviewing = canManageSteps && (plan.status === 'ready' || pending.length > 0)
   const partiallyFiled =
     plan.steps.some((s) => s.issueNumber !== null && s.selected) && pending.some((s) => s.selected)
   const finishing = plan.status === 'ready' && allSelectedFiled(plan.steps)
@@ -97,7 +97,7 @@ export function RequestPlan({
                 <p className="text-xs">{t.requests.columns[step.card?.column ?? 'queued']}</p>
               )}
               {step.card && actions(step.card)}
-              {editable && !step.started && step.issueNumber !== null && !step.card && (
+              {canManageSteps && !step.started && step.issueNumber !== null && !step.card && (
                 <Button
                   size="sm"
                   disabled={busy}
