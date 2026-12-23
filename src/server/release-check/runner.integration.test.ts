@@ -263,6 +263,27 @@ describe('running a release check round', () => {
     expect(opened).toEqual([])
   })
 
+  it('files a finding only after a second agent reproduced it', async () => {
+    const id = await round()
+    const {
+      round: d,
+      passes,
+      opened,
+    } = deps({
+      'journey:release': JSON.stringify({ passed: false, observed: 'No tag.', findings: [SEEN] }),
+      explorer: NOTHING,
+      reproduce: '{"reproduced":true,"observed":"Same: no tag."}',
+    })
+
+    const settled = await runRound(d, id)
+
+    expect(settled).toMatchObject({ state: 'found', filed: 1 })
+    expect(passes.at(-1)).toBe('reproduce:1')
+    expect(opened).toEqual(['release: The tag is missing'])
+    const [row] = await getDb().select().from(releaseCheckFinding)
+    expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
+  })
+
   it('files a prepared journey failure only after a second agent reproduced it', async () => {
     const prepared = catalogue.filter((j) => j.key === 'release')
     const id = await round('auto', 'v1.0.0', prepared)

@@ -74,6 +74,18 @@ describe('runRound and staging', () => {
     expect(calls).toEqual(['end 7: staging serves commit ab40351b0000, not v0.24.0 (bbbbbbbbbbbb)'])
   })
 
+  it('runs all passes in order when preflight succeeds', async () => {
+    const settled = await runRound(deps(async () => undefined), 7)
+    expect(calls).toEqual([
+      'start journey',
+      'agent journey:release',
+      'end journey',
+      'agent explorer',
+      'settle',
+    ])
+    expect(settled.state).toBe('passed')
+  })
+
   it('does not start an agent if preflight throws', async () => {
     await runRound(
       deps(async () => {

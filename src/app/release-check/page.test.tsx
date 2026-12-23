@@ -93,6 +93,14 @@ describe('the release check board', () => {
     expect(await screen.findByText(text)).toBeTruthy()
   })
 
+  it('says why a round ended before any agent ran', async () => {
+    const why = 'staging serves commit ab40351b0000, not v1.0.0 (abc)'
+    serve({ rounds: [round({ state: 'incomplete', reason: why })] })
+    render(<Page />)
+
+    expect(await screen.findByText(c.unrun(why))).toBeTruthy()
+  })
+
   it.each([
     ['blocked', 'canary: No worker reached sandbox. Environment issue #100.'],
     ['incomplete', 'The round exceeded its six-hour time limit.'],

@@ -150,8 +150,22 @@ const UNCONFIGURED: SetupRead = {
 }
 
 describe('setupReason', () => {
-  it('requires a ready App, webhook, secret and sandbox', () => {
+  it('is nothing when the App, the webhook secret and the sandbox are there', () => {
     expect(setupReason(READY)).toBeUndefined()
+  })
+
+  it('blocks when Setup only warns about the webhook secret', () => {
+    const items = READY.report.items.map((item) =>
+      item.id === 'secret'
+        ? { ...item, status: 'warn' as const, detail: 'Check the secret.' }
+        : item,
+    )
+    expect(setupReason({ report: { ready: false, items } })).toBe(
+      'staging is not set up for a journey: Webhook secret: Check the secret.',
+    )
+  })
+
+  it('blocks on a webhook delivery warning even with the secret configured', () => {
     const warned: SetupRead = {
       report: {
         ready: false,
@@ -368,20 +382,57 @@ const LISTED = {
 }
 
 describe('selectRepository', () => {
-  it('selects the canonical name only when an enabled, reachable test repository is configured', () => {
-    expect(selectRepository(LISTED, ['O/Test-Repo'])).toEqual({ repository: 'o/test-repo' })
-    for (const names of [[], ['o/gone'], ['o/other']]) {
-      expect(selectRepository(LISTED, names)).toHaveProperty('error')
-    }
+  it('selects a configured test repository by its canonical name regardless of case', () => {
+    expect(selectRepository(LISTED, ['o/test-repo'])).toEqual({ repository: 'o/test-repo' })
+    expect(selectRepository(LISTED, ['O/Test-Repo', 'o/other'])).toEqual({
+      repository: 'o/test-repo',
+    })
+  })
+
+  it('refuses to start a canary on an arbitrary reachable repository without a test list', async () => {
+    const calls: string[] = []
+    const result = await stagingPreflight(
+      {
+        ...clock([{ commit: SHA }]),
+        testRepositories: [],
+        canary: async (repository) => (calls.push(repository), undefined),
+      },
+      ROUND,
+    )
+    expect(result).toEqual({
+      step: 'repositories',
+      reason: 'No test repository is configured for the staging canary.',
+    })
+    expect(calls).toEqual([])
+  })
+
+  it('names the test repositories when none of them is reachable', () => {
+    expect(selectRepository(LISTED, ['o/gone', 'o/other'])).toEqual({
+      error: 'Staging has no enabled, reachable test repository among o/gone, o/other.',
+    })
+  })
+
+  it('refuses an empty or unreachable list, and a list that could not be read', () => {
+    const unavailable = { error: 'Staging has no enabled, reachable test repository among o/gone.' }
+    expect(selectRepository({ repositories: [] }, ['o/gone'])).toEqual(unavailable)
+    expect(
+      selectRepository(
+        { repositories: [{ fullName: 'o/gone', reachable: false, enabled: true }] },
+        ['o/gone'],
+      ),
+    ).toEqual(unavailable)
+    expect(selectRepository({ error: 'fetch failed' }, ['o/test-repo'])).toEqual({
+      error: "staging's repositories could not be read: fetch failed",
+    })
+  })
+
+  it('refuses a reachable test repository that is disabled', () => {
     expect(
       selectRepository(
         { repositories: [{ fullName: 'o/test-repo', reachable: true, enabled: false }] },
         ['o/test-repo'],
       ),
-    ).toHaveProperty('error')
-    expect(selectRepository({ error: 'fetch failed' }, ['o/test-repo'])).toEqual({
-      error: "staging's repositories could not be read: fetch failed",
-    })
+    ).toEqual({ error: 'Staging has no enabled, reachable test repository among o/test-repo.' })
   })
 })
 
