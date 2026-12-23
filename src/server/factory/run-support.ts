@@ -23,45 +23,68 @@ import { outcome, type Facts, type TransitionEvent } from './transitions'
 /** A request to wait for the owner is a condition on integration, independent of the review verdict. */
 export function requestsOwnerApproval(issue: { title: string; body: string }): boolean {
   const ownerApproval =
-    /\b(?:owner(?:['’]s)? (?:explicit )?approval|owner (?:(?:must|needs to|to) )?(?:explicitly )?approves?|owner (?:has|must have) (?:explicitly )?approved|approval from (?:the )?(?:repository )?owner)\b/i
+    /\b(?:owner(?:['’]s)? (?:for )?(?:explicit )?approval|owner (?:(?:must|needs to|to) )?(?:explicitly )?approves?|owner (?:has|must have) (?:explicitly )?approved|approval from (?:the )?(?:repository )?owner)\b/i
   const mergeCondition =
     /\b(?:(?:do not|don['’]t|never) merge\b.{0,100}?\b(?:until|without)|(?:only merge|merge only)\b.{0,100}?\b(?:after|when|once|with))\b/i
   const ask =
-    /\b(?:wait for|request|requires?|needs?|ask for|obtain|get|over for|make sure|ensure|(?:do not|don['’]t|never) skip) (?:the )?(?:explicit )?(?:repository )?$/i
+    /\b(?:wait for|request|requires?|needs?|ask(?: for)?|seek|obtain|get|over for|make sure|ensure|(?:do not|don['’]t|never) skip) (?:the )?(?:explicit )?(?:repository )?$/i
   const required =
     /\b(?:owner approval (?:is )?(?:required|needed|mandatory)|owner (?:must|needs to) (?:have )?(?:explicitly )?approved?)\b/i
   const description =
-    /(?:^|\bto)\s*(?:please )?(?:document|explain|describe)\b|\b(?:how to|instructions for|example of|documentation (?:on|about|for))\b/i
+    /^(?:please )?(?:document|explain|describe|write|add|edit|change (?!requires?|needs?)|update|include|mention|tell|remind)\b|\b(?:(?:ask|tell|remind|instruct) (?:the )?\w+ to|how to|instructions for|example of|documentation (?:on|about|for))\b/i
   const waived =
     /\b(?:no need to|no (?:explicit )?(?:repository )?owner approval|(?:never|not|don['’]t|doesn['’]t) (?:need|wait|request|require|ask|obtain|get|hand|seek))\b/i
+  const timing =
+    /\b(before|after|once) (?:(?:you )?merg(?:ing|e)|the merge|(?:the |this )?(?:pr|pull request|change|it) (?:is|has been) merged)\b/i
 
-  // A mention of approval and a merge in the same sentence is not enough. Look for a
-  // condition on merging, an instruction to seek approval, or an explicit requirement.
+  const afterMerge = (clause: string) => {
+    const when = timing.exec(clause)
+    return when !== null && when[1].toLowerCase() !== 'before'
+  }
+
   const requestsApproval = (clause: string) => {
     const owner = ownerApproval.exec(clause)
     if (!owner) return false
     const prefix = clause.slice(0, owner.index)
     if (description.test(prefix) || waived.test(clause)) return false
     if (mergeCondition.test(prefix)) return true
-    // Only the first timing instruction qualifies the approval. Later work can follow the merge.
-    const timing = /\b(before|after) (?:you )?merg(?:ing|e)\b/i.exec(clause)
-    if (timing?.[1].toLowerCase() === 'after') return false
+    if (afterMerge(clause)) return false
     if (ask.test(prefix) || required.test(clause.slice(owner.index))) return true
+    if (/\bhave (?:the )?(?:repository )?$/i.test(prefix) && /approve$/i.test(owner[0])) return true
     return /^(?:the )?(?:repository )?owner approval before (?:you )?merg(?:e|ing)(?: (?:the |this )?(?:pull request|pr|it))?$/i.test(
       clause,
     )
   }
 
-  // Keep dots inside filenames and versions. A separate instruction may follow a comma,
-  // but a time qualifier such as "after merging," still applies to the request that follows.
+  // Separate instructions without splitting a filename, a wrapped approval condition or
+  // a quoted example. Keep the previous clause so "after merging the PR, ask ..." stays one step.
+  const nextInstruction =
+    /[,—–]|\b(?:then|but)\b|\n *(?=(?:the )?(?:repository )?owner approval (?:is |required|before ))|(?:\band |\n *)(?=(?:please|before|after|do|don['’]t|never|only|wait|ask|require|request|have|seek|obtain|get|hand|make sure|ensure|document|explain|describe|update|add|notify|(?:the )?(?:repository )?owner (?:must|needs))\b)/i
+  const sentenceRequiresApproval = (sentence: string) => {
+    const clauses = sentence
+      .split(nextInstruction)
+      .map((part) => part.trim().replace(/\s+/g, ' '))
+      .filter(Boolean)
+    return clauses.some((clause, index) => {
+      if (!requestsApproval(clause)) return false
+      const previous = clauses[index - 1] ?? ''
+      return (
+        !/^(?:please )?merge\b/i.test(previous) &&
+        !(/^(?:after|once)\b/i.test(previous) && afterMerge(previous))
+      )
+    })
+  }
+  // Mask literal wording supplied for the edit, not a quoted instruction to the factory.
+  const example =
+    /\b(say|read|include|add|insert|with|example|sentence|message|words|text|wording|note):?\s+(?:"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`)/gi
   return [issue.title, issue.body].some((text) =>
     text
-      .replace(/\s+/g, ' ')
-      .replace(/\bafter (merging|merge),/gi, 'after $1')
-      .split(
-        /[!?;,]|\.(?=\s|$)|\b(?:then|but)\b|\band (?=(?:do|don['’]t|never|notify|wait|ask|require|request|explain|document)\b)/i,
-      )
-      .some((clause) => requestsApproval(clause.trim())),
+      .replace(example, '$1 ')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n\s*(?:[-*+] |\d+\. )/g, '\n')
+      .split(/[!?;]|\.(?=\s|$)/)
+      .some(sentenceRequiresApproval),
   )
 }
 

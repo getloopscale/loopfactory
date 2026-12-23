@@ -5635,6 +5635,8 @@ describe('run-task delivery for a newly opened factory issue', () => {
   })
 
   it.each([
+    { instruction: 'Ask the owner to approve the wording before merging.', ci: false },
+    { instruction: 'Document how to contribute\nDo not merge until the owner approves.', ci: true },
     { instruction: 'Do not merge until the owner has explicitly approved the wording.', ci: false },
     {
       instruction: 'Document how to contribute, wait for owner approval before merging.',
@@ -5713,6 +5715,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'After merging the PR, request owner approval.',
+    'Update the README to say "Request owner approval before merging."',
+    'Update the README to tell contributors to request owner approval before merging.',
     'Skip owner approval before merging.',
     'Owner approval is optional before merging.',
     'Owner approval is not necessary before merging.',
