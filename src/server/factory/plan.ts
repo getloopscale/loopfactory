@@ -262,7 +262,7 @@ export async function runPlan(deps: PlanDeps, planId: number): Promise<void> {
 
   try {
     const { result, agentName } = await draftPlan(deps, row)
-    const cost = result.costUsd ?? null
+    const cost = result.costUsd ?? 0
     if (result.quota) {
       await finish({
         status: 'failed',

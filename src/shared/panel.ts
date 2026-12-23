@@ -1059,7 +1059,7 @@ export type PlanView = {
   status: 'planning' | 'ready' | 'failed' | 'created'
   summary: string
   error: string | null
-  costUsd: number | null
+  costUsd: number
   milestoneNumber: number | null
   createdAt: string
   items: PlanItemView[]

@@ -882,8 +882,7 @@ export const plan = pgTable('plan', {
     .default('planning'),
   summary: text('summary').notNull().default(''),
   error: text('error'),
-  /** Null when the planner did not report its cost. */
-  costUsd: real('cost_usd'),
+  costUsd: real('cost_usd').notNull().default(0),
   /** The GitHub milestone the issues were gathered under, once created. */
   milestoneNumber: integer('milestone_number'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

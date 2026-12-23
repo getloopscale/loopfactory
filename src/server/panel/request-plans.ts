@@ -165,9 +165,9 @@ export async function actOnPlan(
     return request
   }
 
-  // Do not reveal contention to an unauthorized caller. Recheck under the lock for a fresh claim.
+  // An unauthorized caller is refused without waiting for the lock. Recheck under the lock for a fresh claim.
   await authorizedRequest(work.db)
-  return withPlanLock(id, apply, 'refuse')
+  return withPlanLock(id, apply)
 
   async function apply(db: Database) {
     const deps = { ...work, db }

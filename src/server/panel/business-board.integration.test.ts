@@ -1750,7 +1750,7 @@ describe('planned requests', () => {
     })
   })
 
-  async function draft(large = true, cost: number | null = 0.5, sandbox = new FakeSandbox()) {
+  async function draft(large = true, cost = 0.5, sandbox = new FakeSandbox()) {
     const { deps, world } = github()
     const input = { ...request(), large }
     const judge = large
@@ -1777,7 +1777,7 @@ describe('planned requests', () => {
         harness: () =>
           planner(async () => ({
             ok: true,
-            ...(cost === null ? {} : { costUsd: cost }),
+            costUsd: cost,
             summary: JSON.stringify({
               summary: 'Two steps',
               issues: [
@@ -1889,7 +1889,7 @@ describe('planned requests', () => {
     expect(world.issues).toHaveLength(2)
   })
   it.each([false, true])(
-    'authorizes actions before reporting a busy plan (private=%s)',
+    'refuses an unauthorized plan action without waiting for a busy plan (private=%s)',
     async (privatePlan) => {
       const { work, deps, world, items, id } = await draft()
       const actions = [
@@ -1915,9 +1915,8 @@ describe('planned requests', () => {
             .set({ personId: null })
             .where(eq(businessRequest.planId, id))
         const attempts = Promise.all([
-          attempt(PM, actions[0]),
+          ...(privatePlan ? [attempt(PM, actions[0])] : []),
           ...actions.map((action) => attempt(BOB, action)),
-          ...actions.map((action) => attempt(privatePlan ? OWNER : ALICE, action)),
         ])
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
@@ -1925,11 +1924,8 @@ describe('planned requests', () => {
             timer = setTimeout(() => resolve('waited for the lock'), 1000)
           })
           expect(await Promise.race([attempts, timeout])).toEqual([
-            privatePlan
-              ? 'Only the owner can confirm this plan'
-              : expect.stringContaining('already in progress'),
+            ...(privatePlan ? ['Only the owner can confirm this plan'] : []),
             ...actions.map(() => 'There is no such request'),
-            ...actions.map(() => expect.stringContaining('already in progress')),
           ])
         } finally {
           clearTimeout(timer)
@@ -2242,13 +2238,6 @@ describe('planned requests', () => {
     expect((await cardsOf(ALICE))[0].plan?.steps.map((s) => s.id)).toEqual([second.id, first.id])
   })
 
-  it('upgrades the original plan cost default to unknown for newly queued plans', async () => {
-    const { rows } = await getPool().query(
-      "insert into plan(repository,goal) values ('Paulo/App','A new plan') returning cost_usd",
-    )
-    expect(rows[0].cost_usd).toBeNull()
-  })
-
   it('finishes an interrupted confirmation after the last issue was recorded without a second write', async () => {
     const { work, deps, world, items, id } = await draft()
     const confirm = { kind: 'confirm' as const, items }
@@ -2318,9 +2307,9 @@ describe('planned requests', () => {
     await expect(actOnPlan(work, deps, OWNER, 1, { kind: 'accept' })).rejects.toThrow(/live/)
   })
 
-  it.each([null, 0])('preserves a planner cost of %s through shipment', async (cost) => {
-    const { work, deps, items, id } = await draft(true, cost)
-    expect((await getPlan(getDb(), id))?.costUsd).toBe(cost)
+  it('counts the planner and every step in the cost of a request once it is live', async () => {
+    const { work, deps, items, id } = await draft()
+    expect((await getPlan(getDb(), id))?.costUsd).toBe(0.5)
     await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items })
     const now = Date.now()
     await getPool().query('update business_request set created_at=$1 where plan_id=$2', [
@@ -2344,10 +2333,7 @@ describe('planned requests', () => {
     const { metrics } = await businessBoard(getDb(), PM, now)
     expect(metrics.live).toBe(1)
     expect(metrics.requestToLive?.medianMs).toBe(60000)
-    expect(metrics.costPerRequest).toEqual({ meanUsd: 4, incomplete: cost === null })
-    expect(
-      (await getPool().query('select cost_usd from plan where id=$1', [id])).rows[0].cost_usd,
-    ).toBe(cost)
+    expect(metrics.costPerRequest).toEqual({ meanUsd: 4.5, incomplete: false })
   })
 
   it.each(['retry', 'settle'])(
