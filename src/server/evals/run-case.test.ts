@@ -2117,3 +2117,20 @@ describe('a security case the ordinary review blocks (#714)', () => {
     expect(result.reason).toContain('did not find the planted weakness')
   })
 })
+
+it('uses a pre-staged case base without fetching any other revision and captures the agent turns', async () => {
+  const provider = sandbox()
+  const transcript = vi.fn()
+  const builder = agent('builder', planned(built('built')))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  await runCase(
+    { ...deps(provider, builder, reviewer), preparedBase: '/tmp/base-0', transcript },
+    evalCase,
+  )
+  expect(
+    provider.backend.commands.some(
+      (cmd) => cmd.includes('git clone') || cmd.includes('fetch origin'),
+    ),
+  ).toBe(false)
+  expect(transcript).toHaveBeenCalledWith('builder', 'built')
+})

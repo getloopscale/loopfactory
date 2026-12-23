@@ -699,3 +699,10 @@ describe('rerunning the checks that passed on the own run of the factory', () =>
     expect(decide(asked, [])).toMatchObject({ action: 'escalate' })
   })
 })
+
+it('escalates an agent configuration handoff even with a failing comparison', () => {
+  expect(
+    decide(exception({ kind: 'handoff', evidence: 'Agent configuration evaluation refused' }), [])
+      .action,
+  ).toBe('escalate')
+})

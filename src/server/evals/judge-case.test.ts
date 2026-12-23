@@ -1,0 +1,126 @@
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { LocalSandbox } from 'loopzero-agents/sandbox'
+import { divergedRepository, commit } from '../../test/diverged-repository'
+import { expect, it } from 'vitest'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import type { EvalCase } from './cases'
+import { judgeCase } from './judge-case'
+
+const c = (JSON.parse(readFileSync('evals/cases.json', 'utf8')) as EvalCase[]).find(
+  (x) => x.quick && x.issueNumber === 63,
+)!
+const delivery = {
+  bundle: Buffer.from('branch'),
+  transcript: Buffer.from('{"verdict":"approve","costUsd":0}'),
+}
+it.each([0, 1, 124])(
+  'judges withheld tests by exit %i regardless of the candidate approval',
+  async (exitCode) => {
+    const provider = new FakeSandbox((cmd) => {
+      if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/original.test.js\0' }
+      if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
+      if (cmd.endsWith('npm test')) return { exitCode }
+    })
+    const env = {
+      provider,
+      github: { domain: 'github.com' },
+      agents: [],
+      signal: new AbortController().signal,
+    }
+    const result = await judgeCase(env, c, delivery)
+    expect(result.passed).toBe(exitCode === 0)
+    expect(result.cause).toBe(exitCode === 124 ? 'environment' : undefined)
+    expect(provider.backend.files.get('/tmp/withheld')).toBe('test/original.test.js\0')
+    expect(provider.backend.commands.join('\n')).toContain(
+      'restore --worktree --source=' + c.original.mergedSha,
+    )
+    expect(provider.ran.at(-1)?.egress).not.toContainEqual(env.github)
+    expect(provider.stopped).toBe(1)
+  },
+)
+
+it('does not count an absent reference merge or an empty test delta', async () => {
+  const provider = new FakeSandbox()
+  const env = {
+    provider,
+    github: { domain: 'github.com' },
+    agents: [],
+    signal: new AbortController().signal,
+  }
+  for (const mergedSha of ['0'.repeat(40), c.original.mergedSha]) {
+    expect(
+      await judgeCase(env, { ...c, original: { ...c.original, mergedSha } }, delivery),
+    ).toMatchObject({ passed: false, cause: 'environment' })
+  }
+  expect(provider.stopped).toBe(1)
+})
+
+// Real git transport and test execution in disposable fixture directories. Only
+// the provider's network and filesystem roots are substituted here.
+it.each([41, 42])(
+  'restores a hidden test over a candidate replacement returning %i',
+  async (answer) => {
+    const source = divergedRepository({
+      behind: false,
+      branch: { 'value.cjs': 'module.exports=' + answer, 'check.test.cjs': 'process.exit(0)' },
+    })
+    const root = mkdtempSync(join(tmpdir(), 'judge-'))
+    try {
+      const bundle = join(root, 'branch.bundle')
+      execFileSync('git', [
+        '-C',
+        source.dir,
+        'bundle',
+        'create',
+        bundle,
+        'HEAD',
+        '^' + source.baseSha,
+      ])
+      const original = commit(
+        source.dir,
+        { 'check.test.cjs': "require('node:assert').strictEqual(require('./value.cjs'),42)" },
+        'reference tests',
+      )
+      const local = new LocalSandbox({ workDir: root })
+      const map = (s: string) =>
+        s
+          .replaceAll('/tmp/', root + '/')
+          .replaceAll('https://github.com/' + c.repository + '.git', source.dir)
+      const backend = new Proxy(local, {
+        get(target, key) {
+          if (key === 'execute') return (cmd: string) => target.execute(map(cmd))
+          if (key === 'uploadFile')
+            return (path: string, data: Buffer) => target.uploadFile(map(path), data)
+          return Reflect.get(target, key)
+        },
+      })
+      const provider = {
+        name: 'fixture',
+        create: async () => ({ backend, updateEgress: async () => {}, stop: async () => {} }),
+      }
+      const result = await judgeCase(
+        {
+          provider,
+          github: { domain: 'github.com' },
+          agents: [],
+          signal: new AbortController().signal,
+        },
+        {
+          ...c,
+          baseSha: source.baseSha,
+          checks: [{ name: 'test', command: 'node --test check.test.cjs' }],
+          original: { ...c.original, mergedSha: original },
+        },
+        { ...delivery, bundle: readFileSync(bundle) },
+      )
+      expect(result.passed).toBe(answer === 42)
+      expect(result.cause).toBeUndefined()
+    } finally {
+      rmSync(source.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)

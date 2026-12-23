@@ -105,30 +105,31 @@ async function queuedJobs(db: Database, name: string, field: string) {
 }
 
 /**
- * The jobs that run a task. Only a lock on one of them says its run is alive: a `conversation` or an
- * `export-trace` job of the same task is held for reasons of its own (#879).
+ * The jobs that run a task. An evaluation may be queued behind another one. A lock on a `conversation` or
+ * `export-trace` job says nothing about the run (#879).
  */
-export const RUN_JOBS = ['run-task', 'resume-task', 'merge-task'] as const
+export const RUN_JOBS = ['run-task', 'resume-task', 'merge-task', 'evaluate-change'] as const
 
 /**
  * The tasks whose run a worker holds at `now`: the worker renews the lock while the run lives, so a run
  * waiting a long time inside a step (for a sandbox slot, say) is alive. Empty when there is no queue table.
  */
-async function heldTasks(db: Database, now: Date): Promise<Set<number>> {
+async function heldTasks(db: Database, now: Date): Promise<Map<number, boolean>> {
   try {
     const names = sql.join(
       RUN_JOBS.map((n) => sql`${n}`),
       sql`, `,
     )
-    const rows = await db.execute<{ id: string }>(
-      sql`select distinct (input->>'taskId') as id from loopzero_jobs
+    const rows = await db.execute<{ id: string; evaluating: boolean }>(
+      sql`select (input->>'taskId') as id, bool_or(name='evaluate-change') as evaluating from loopzero_jobs
           where name in (${names})
-            and locked_until > ${now.toISOString()}::timestamptz and failed_at is null`,
+            and (locked_until > ${now.toISOString()}::timestamptz or
+                 (name = 'evaluate-change' and locked_until is null and completed_at is null)) and failed_at is null group by (input->>'taskId')`,
     )
-    return new Set(rows.rows.map((r) => Number(r.id)))
+    return new Map(rows.rows.map((r) => [Number(r.id), r.evaluating]))
   } catch {
     // The table is made when the worker first starts. Without it no worker holds anything.
-    return new Set()
+    return new Map()
   }
 }
 
@@ -324,7 +325,7 @@ export async function detect(deps: SuperviseDeps): Promise<Detected> {
     const idle = now.getTime() - new Date(t.last).getTime()
     // A run whose worker still holds its job is alive, and a retry now would run the task twice
     // (getloopscale/loopfactory#422); past the longest a run may take it is stalled all the same.
-    const alive = held.has(t.id) && idle <= MAX_RUN_MS
+    const alive = held.has(t.id) && (held.get(t.id) || idle <= MAX_RUN_MS)
     if (idle > limits.stallMs && !alive) {
       found.push({
         key: `stalled:run:${t.id}`,

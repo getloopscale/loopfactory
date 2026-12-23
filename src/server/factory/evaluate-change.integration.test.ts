@@ -1,0 +1,137 @@
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { eq } from 'drizzle-orm'
+import { getStorageManager } from 'loopzero/server/storage'
+import { beforeAll, beforeEach, afterAll, expect, it, vi } from 'vitest'
+import { FakeGithub } from '../../test/fake-github'
+import { getDb, getPool, readDatabaseUrl } from '../db'
+import { storageFromUrl } from '../db/config'
+import { ingress, task, stageEvent } from '../db/schema'
+import { jobBackend } from './job-backend'
+import { queueApproval, mergeDetailOf } from './merge-task'
+import { evaluateChange } from './evaluate-change'
+
+beforeAll(async () => {
+  getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
+  await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
+})
+beforeEach(async () => {
+  await getPool().query('truncate task,ingress,loopzero_jobs,repository restart identity cascade')
+})
+afterAll(() => getStorageManager().dispose())
+
+async function queue(n = 1, mode: 'trial' | 'auto' = 'auto') {
+  const db = getDb()
+  const [source] = await db
+    .insert(ingress)
+    .values({
+      deliveryId: 'evaluation-' + n,
+      event: 'issues',
+      payload: {},
+      outcome: 'task_created',
+      code: 'issue_labeled',
+      reason: 'test',
+    })
+    .returning()
+  const repository = 'o/repo'
+  const [row] = await db
+    .insert(task)
+    .values({ repository, issueNumber: n, issueTitle: 'Test', ingressId: source.id })
+    .returning()
+  const sha = 'a'.repeat(40),
+    branch = 'factory/' + n,
+    base = 'b'.repeat(40)
+  const githubApi = new FakeGithub()
+  githubApi.repo(repository).prepare()
+  githubApi.repo(repository).heads.set(branch, sha)
+  const github = { installationToken: async () => ({ token: 'token', expiresAt: new Date() }) }
+  const deps = { db, github, githubApi, evaluationMode: 'auto' as const }
+  await queueApproval(
+    row.id,
+    {
+      sha,
+      branch,
+      attempts: 1,
+      costUsd: 1,
+      agentSummary: 'test',
+      reviewer: 'test',
+      issueTitle: 'test',
+      title: 'test',
+      pullRequestBody: 'Approved',
+    },
+    { base, mode, paths: ['src/server/factory/review.ts'] },
+  )
+  const [event] = await db.select().from(stageEvent).where(eq(stageEvent.taskId, row.id))
+  return { input: { taskId: row.id, eventId: event.id, sha }, deps }
+}
+
+it('leases only one evaluation at a time and releases the second after completion', async () => {
+  const first = await queue(),
+    second = await queue(2)
+  const backend = jobBackend()
+  const [job] = await backend.dequeue({})
+  expect(job.input).toEqual(first.input)
+  expect(await backend.dequeue({})).toEqual([])
+  await backend.ack(job.jobId, job)
+  expect((await backend.dequeue({}))[0].input).toEqual(second.input)
+})
+
+it('records a complete automatic pass once and enters merge without a handoff', async () => {
+  const { deps, input } = await queue()
+  const record = vi.fn()
+  const run = vi.fn(async () => ({ record, reasons: [], costNotes: ['cost note'] }))
+  await evaluateChange(deps, input, run)
+  await evaluateChange(deps, input, run)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(record).toHaveBeenCalledTimes(1)
+  expect((await mergeDetailOf(deps.db, input.taskId))?.pullRequestBody).toContain('cost note')
+  expect(
+    (await getPool().query("select input from loopzero_jobs where name='merge-task'")).rows,
+  ).toEqual([{ input: { taskId: input.taskId, sha: input.sha } }])
+  expect(await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))).toEqual([])
+})
+
+it.each(['trial', 'refused', 'startup', 'moved', 'receipt'])(
+  'hands over %s with the comparison',
+  async (kind) => {
+    const { deps, input } = await queue(1, kind === 'trial' ? 'trial' : 'auto')
+    const record = vi.fn(() => {
+      if (kind === 'receipt') throw new Error('disk')
+    })
+    if (kind === 'moved') deps.githubApi.repo('o/repo').heads.set('factory/1', 'different')
+    await evaluateChange(deps, input, async () => {
+      if (kind === 'startup') throw new Error('no sandbox')
+      return { record, reasons: kind === 'refused' ? ['regression'] : [], costNotes: ['reported'] }
+    })
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      comparison: { reasons: kind === 'refused' ? ['regression'] : expect.any(Array) },
+    })
+    expect(deps.githubApi.callsTo('openPullRequest')[0][0]).toMatchObject({ draft: true })
+    expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+    if (kind !== 'receipt') expect(record).not.toHaveBeenCalled()
+  },
+)
+
+it('cannot publish a result after cancellation or a replacement review', async () => {
+  const { deps, input } = await queue()
+  const record = vi.fn()
+  await evaluateChange(deps, input, async () => {
+    await deps.db.insert(stageEvent).values({ taskId: input.taskId, stage: 'review' })
+    return { record, reasons: [], costNotes: [] }
+  })
+  await deps.db.update(task).set({ stage: 'cancelled' })
+  await evaluateChange(deps, input, async () => ({ record, reasons: [], costNotes: [] }))
+  expect(record).not.toHaveBeenCalled()
+  expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+})
+
+it('turning evaluation off while queued prevents running or merging the approval', async () => {
+  const { deps, input } = await queue()
+  const run = vi.fn()
+  await evaluateChange({ ...deps, evaluationMode: 'off' }, input, run)
+  expect(run).not.toHaveBeenCalled()
+  const [row] = await deps.db.select().from(task)
+  expect(row.stage).toBe('handoff')
+})

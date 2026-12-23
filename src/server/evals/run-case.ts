@@ -117,6 +117,9 @@ import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
   sandbox: IsolatedSandboxProvider
+  /** Only inside the isolated candidate process. The host staged this base before removing GitHub access. */
+  preparedBase?: string
+  transcript?: (role: string, summary: string) => void
   builder: CodingHarness
   reviewer: CodingHarness
   /** The agent that writes the plan when it is not the builder, as `Run.planChange` uses it. */
@@ -284,6 +287,7 @@ class CaseRun {
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
     const result = await this.clock.time(step, start, role)
+    this.deps.transcript?.(role, result.summary)
     ensureLive(this.signal)
     return result
   }
@@ -1094,7 +1098,8 @@ export async function runCase(
     live()
     const created = sandbox
     const { repoDir, feed } = await clock.time('clone', async () => {
-      const repoDir = await checkout(created.backend, c)
+      const repoDir = deps.preparedBase ?? (await checkout(created.backend, c))
+      if (deps.preparedBase) await prepareDeclaredPackageManager(created.backend, repoDir)
       live()
       for (const agent of caseAgents(deps)) {
         await agent.prepare?.(created.backend)

@@ -115,7 +115,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   // No worker runs here: a test takes the merge-task job its run queued, and none is left for the next.
-  await getPool().query(`delete from loopzero_jobs where name = 'merge-task'`)
+  await getPool().query(`delete from loopzero_jobs where name in ('merge-task','evaluate-change')`)
   await getPool().query(
     'truncate table setting, promotion_wait, agent_event, agent_run, watch, delivery, decision, question, review, evidence, stage_event, task, ingress, repository restart identity cascade',
   )
@@ -6234,6 +6234,29 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
+  it.each([
+    ['src/server/agents/prompts/new.ts', 'evaluating'],
+    ['src/server/evals/compare.ts', 'handoff'],
+  ])('routes approved configuration touching %s before merge', async (path, status) => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(
+      changed((c) =>
+        c.includes('diff --name-status')
+          ? { stdout: 'M\tsrc/server/factory/review.ts\nM\t' + path + '\n' }
+          : undefined,
+      ),
+    )
+    const result = await runOnly(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    expect(result.status).toBe(status)
+    const jobs = await getPool().query(
+      "select input from loopzero_jobs where name='evaluate-change'",
+    )
+    expect(jobs.rows).toHaveLength(status === 'evaluating' ? 1 : 0)
+    if (status === 'evaluating')
+      expect(jobs.rows[0].input).toMatchObject({ taskId: id, sha: 'abc123def' })
+    expect(seen.merges).toEqual([])
+  })
+
   it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(
@@ -6244,7 +6267,10 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    const result = await runTask(
+      deps(sandbox, { ownRepository: 'paulo/app', evaluationMode: 'off' }),
+      id,
+    )
 
     expect(result).toMatchObject({ status: 'handoff' })
     expect(seen.merges).toEqual([])
@@ -6280,7 +6306,10 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    const result = await runTask(
+      deps(sandbox, { ownRepository: 'paulo/app', evaluationMode: 'off' }),
+      id,
+    )
 
     expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
     expect(earlier).toMatchObject({
@@ -6314,7 +6343,9 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id).catch(() => undefined)
+    await runTask(deps(sandbox, { ownRepository: 'paulo/app', evaluationMode: 'off' }), id).catch(
+      () => undefined,
+    )
 
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).not.toBe('handoff')

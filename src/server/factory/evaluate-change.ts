@@ -1,0 +1,128 @@
+import { desc, eq } from 'drizzle-orm'
+import { stageEvent, task } from '../db/schema'
+import type { Evaluation } from '../evals/evaluation'
+import { createGithubApi } from '../github/pulls'
+import { evaluationDraft } from './approval-handoff'
+import { integrationBranch } from './branches'
+import { HELD_FOR_A_PERSON } from './failure-reasons'
+import { enterMerge, type MergeDetail, type PendingEvaluation } from './merge-task'
+import { loadRepoConfig } from './repo-config'
+import type { RunTaskDeps } from './run-types'
+import { outcome } from './transitions'
+
+export function evaluationMode(env: NodeJS.ProcessEnv): 'auto' | 'trial' | 'off' {
+  const mode = env.FACTORY_EVALUATION_MODE
+  return mode === 'auto' || mode === 'off' ? mode : 'trial'
+}
+
+type Input = { taskId: number; sha: string; eventId: number }
+type Approval = { work: MergeDetail; evaluation: PendingEvaluation }
+
+export async function evaluateChange(
+  deps: Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'evaluationMode'>,
+  input: Input,
+  run: (repo: string, approval: Approval) => Promise<Evaluation>,
+  signal?: AbortSignal,
+) {
+  const { taskId, sha, eventId } = input
+  const { db } = deps
+  async function current(tx: Pick<typeof db, 'select'>) {
+    const [row] = await tx.select().from(task).where(eq(task.id, taskId))
+    if (!row || outcome(row, 'evaluation_due').kind !== 'action' || row.headSha !== sha) return
+    const [event] = await tx
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, taskId))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    const pending = event?.detail as Approval | undefined
+    if (event?.id !== eventId || !pending?.evaluation || pending.work?.sha !== sha) return
+    return { row, pending }
+  }
+  const found = await current(db)
+  if (!found) return
+  const { row, pending } = found
+  const { evaluation, work } = pending
+  const mode = deps.evaluationMode ?? evaluationMode(process.env)
+  const api = deps.githubApi ?? createGithubApi()
+  const base = integrationBranch(await loadRepoConfig(db, row.repository))
+  let result: Evaluation = { reasons: ['Evaluation is off'], costNotes: [] }
+  if (mode !== 'off') {
+    try {
+      result = await run(row.repository, pending)
+    } catch {
+      result = { reasons: ['The evaluation could not start or complete'], costNotes: [] }
+    }
+  }
+  if (signal?.aborted || !(await current(db))) return
+  const { token } = await deps.github.installationToken(row.repository)
+  const automatic = mode === 'auto' && evaluation.mode === 'auto'
+  if (!result.record && !result.reasons.length)
+    result.reasons.push('No complete pass was available')
+  if (automatic && result.record && !result.reasons.length) {
+    try {
+      const head = await api.branchHead(row.repository, token, work.branch)
+      const integrated = await api.branchHead(row.repository, token, base)
+      if (head === sha && integrated === evaluation.base && integrated) {
+        if (signal?.aborted) return
+        await enterMerge(
+          taskId,
+          {
+            ...work,
+            evaluationReport: report(result),
+            pullRequestBody: work.pullRequestBody + '\n\n' + report(result),
+          },
+          { eventId, record: result.record },
+        )
+        return
+      }
+      result.reasons.push('The work or integration branch moved')
+    } catch {
+      result.reasons.push('Could not verify or record the evaluation pass')
+    }
+  }
+  if (signal?.aborted || !(await current(db))) return
+  const reason =
+    HELD_FOR_A_PERSON + ' — ' + (automatic ? '' : 'Manual review required. ') + report(result)
+  const url = await evaluationDraft(api, token, row, base, work, reason)
+  await db.transaction(async (tx) => {
+    await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
+    if (!(await current(tx))) return
+    const detail = {
+      branch: work.branch,
+      sha,
+      cause: 'agent_configuration',
+      reason,
+      pullRequestUrl: url,
+      attempts: work.attempts,
+      costUsd: work.costUsd,
+      change: work.change,
+      risk: work.risk,
+      comparison: {
+        ...result.comparison,
+        ok: result.reasons.length === 0,
+        reasons: result.reasons,
+        costNotes: result.costNotes,
+        cases: result.cases,
+      },
+    }
+    await tx.insert(stageEvent).values({ taskId, stage: 'handoff', detail })
+    await tx.update(task).set({ stage: 'handoff', pullRequestUrl: url }).where(eq(task.id, taskId))
+  })
+}
+
+function report(result: Evaluation) {
+  const compared = result.comparison
+  const summary = compared
+    ? [
+        `Baseline ${compared.before.passed}/${compared.before.cases} passed. Evaluation ${compared.now.passed}/${compared.now.cases} passed.`,
+      ]
+    : []
+  return [
+    'Agent configuration evaluation',
+    ...summary,
+    ...(result.reasons.length ? result.reasons : ['Passed the quick set and readiness checks']),
+    ...(result.cases ?? []).map((c) => c.id + ' — ' + c.reason),
+    ...result.costNotes,
+  ].join('\n\n')
+}

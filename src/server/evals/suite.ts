@@ -10,6 +10,7 @@ import {
   type AgentSetup,
   type Baseline,
   type CaseResult,
+  type Comparison,
 } from './compare'
 
 /**
@@ -339,6 +340,7 @@ export async function checkBeforeDeploy(input: {
   runQuick: () => Promise<CaseResult[] | { results: CaseResult[]; skipped: string[] }>
   /** The quick set's ids. Given, each must have passed in the baseline, and one that fails now fails the gate. */
   quickIds: string[]
+  onComparison?: (comparison: Comparison) => void
 }): Promise<DeployCheck> {
   const changed = [
     ...agentConfigurationChanged(input.changedPaths),
@@ -346,8 +348,11 @@ export async function checkBeforeDeploy(input: {
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
   const ran = await input.runQuick()
-  const { results, skipped } = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const { results, skipped: left } = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const missing = input.quickIds.filter((id) => !results.some((r) => r.id === id))
+  const skipped = [...new Set([...left, ...missing])]
   const compared = compareWithBaseline(results, input.baseline)
+  input.onComparison?.(compared)
   // A quick case the run left is not measured, so the gate cannot say it did not regress.
   const unmeasured = `the run left ${skipped.length} quick case(s) unmeasured: ${skipped.join(', ')}`
   // A case the environment failed ("[unavailable]", a killed sandbox) says nothing about the agents, and the

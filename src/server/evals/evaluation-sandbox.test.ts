@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs'
+import { expect, it, vi } from 'vitest'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import type { EvalCase } from './cases'
+import { candidate, credentials } from './evaluation-sandbox'
+
+const c = (JSON.parse(readFileSync('evals/cases.json', 'utf8')) as EvalCase[]).find((x) => x.quick)!
+const env = {
+  EVALUATION_E2B_API_KEY: 'limit-key',
+  EVALUATION_GITHUB_TOKEN: 'read-only',
+  EVALUATION_OPENAI_API_KEY: 'agent-key',
+  DATABASE_URL: 'private-db',
+  GITHUB_APP_PRIVATE_KEY_PATH: 'private-key',
+}
+const sha = 'e'.repeat(40)
+it('runs only the pinned checkout with evaluation credentials outside and ignores invented results', async () => {
+  const provider: FakeSandbox = new FakeSandbox((cmd) => {
+    if (cmd.includes('ls-tree'))
+      return { stdout: '100644 blob ' + sha + '\tsrc/server/evals/cases.ts\0' }
+    if (cmd.includes('cat-file')) return { stdout: 'YQ==' }
+    if (cmd.includes('candidate.ts 0')) {
+      for (const name of ['result.json', 'receipt.json', 'comparison.json'])
+        provider.backend.downloads.set('/tmp/' + name, Buffer.from('{"passed":true,"costUsd":0}'))
+      return { stdout: 'PASS' }
+    }
+  })
+  for (const name of ['bundle', 'log'])
+    provider.backend.downloads.set('/tmp/delivery-0.' + name, Buffer.from(name))
+  const downloaded = vi.spyOn(provider.backend, 'downloadFile')
+  const config = credentials(env)
+  await candidate(
+    { provider, ...config, signal: new AbortController().signal },
+    'o/r',
+    sha,
+    [c],
+    vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 50000 } }),
+    async (_, deliver) => {
+      expect(await deliver()).toEqual({
+        bundle: Buffer.from('bundle'),
+        transcript: Buffer.from('log'),
+      })
+    },
+  )
+  expect(downloaded.mock.calls.map(([p]) => p)).toEqual([
+    '/tmp/delivery-0.bundle',
+    '/tmp/delivery-0.log',
+  ])
+  expect(provider.specs[0].egress).toEqual([config.github])
+  expect(provider.ran[0].command).toContain('checkout -q --detach ' + sha)
+  expect(provider.ran.at(-1)?.egress).toEqual([...config.agents, { domain: 'registry.npmjs.org' }])
+  expect(JSON.stringify(config.agents)).toContain('limit-key')
+  expect(JSON.stringify(config.agents)).toContain('agent-key')
+  const inside = JSON.stringify([provider.backend.commands, [...provider.backend.files]])
+  for (const secret of [
+    ...Object.values(env),
+    '.env.local',
+    '.state/knowledge',
+    'aifactory-evals/passes',
+    c.original.mergedSha,
+  ])
+    expect(inside).not.toContain(secret)
+  expect(provider.stopped).toBe(1)
+})
+
+it('refuses production credential reuse and always stops a failed checkout', async () => {
+  expect(() => credentials({ ...env, OPENAI_API_KEY: 'agent-key' })).toThrow('separate')
+  const provider = new FakeSandbox(() => ({ exitCode: 1 }))
+  await expect(
+    candidate(
+      { provider, ...credentials(env), signal: new AbortController().signal },
+      'o/r',
+      sha,
+      [c],
+      vi.fn(),
+      vi.fn(),
+    ),
+  ).rejects.toThrow()
+  expect(provider.stopped).toBe(1)
+})
+
+it('stops the sandbox on an interrupted lease and does not download unbounded output', async () => {
+  const controller = new AbortController()
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('ls-tree'))
+      return { stdout: '100644 blob ' + sha + '\tsrc/server/evals/cases.ts\0' }
+    if (cmd.includes('cat-file')) return { stdout: 'YQ==' }
+    if (cmd.includes('wc -c')) return { stdout: '9999999999' }
+  })
+  const download = vi.spyOn(provider.backend, 'downloadFile')
+  await expect(
+    candidate(
+      { provider, ...credentials(env), signal: controller.signal },
+      'o/r',
+      sha,
+      [c],
+      vi.fn().mockResolvedValue({ timeouts: { sandboxMs: 1000 } }),
+      async (_, deliver) => {
+        await expect(deliver()).rejects.toThrow('Invalid artifact size')
+        controller.abort()
+        controller.signal.throwIfAborted()
+      },
+    ),
+  ).rejects.toThrow()
+  expect(download).not.toHaveBeenCalled()
+  expect(provider.stopped).toBe(1)
+})

@@ -56,7 +56,8 @@ import {
 } from './credential-renewal'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
-import { enterMerge } from './merge-task'
+import { enterMerge, queueApproval, type MergeDetail } from './merge-task'
+import { evaluationMode } from './evaluate-change'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
@@ -2784,22 +2785,28 @@ export class Run {
     if (secured) return secured
     const lensed = await this.lensed(sha, attempt)
     if (lensed) return lensed
-    const held = this.heldOver(this.touched)
-    if (held) return this.handOver(sha, attempt, here, outcome, [], held)
+    const mode = this.c.deps.evaluationMode ?? evaluationMode(process.env)
+    const original = [...this.touched]
+    const held = this.heldOver(original)
+    const protectedPaths = (paths: string[]) =>
+      heldForReview(row.repository, paths, this.c.deps.ownRepository, this.gateScripts)
+    if (held && (mode === 'off' || protectedPaths(original).length))
+      return this.handOver(sha, attempt, here, outcome, [], held)
     const empty = await this.reopenedOrEmpty(sha)
     if (empty) return empty
+    if (held) await this.holdForPerson(row.pullRequestUrl)
     const merged = await this.mergedBeforeIntegration(sha, attempt)
     if (merged !== sha) {
       here = await this.checksAt(merged)
       sha = merged
     }
     // What the merge agent wrote is held like the work (#867): the review of the resolution refreshed the facts.
-    const resolved =
-      this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
-    if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
+    const paths = [...new Set([...original, ...this.touched, ...this.resolutionPaths])]
+    const resolved = this.resolvedMerge === sha && this.heldOver(paths)
+    if (resolved && (mode === 'off' || protectedPaths(paths).length))
+      return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
-    state.current = 'merge'
-    await enterMerge(taskId, {
+    const detail: MergeDetail = {
       branch,
       sha,
       attempts: attempt,
@@ -2831,7 +2838,20 @@ export class Run {
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
-    })
+    }
+    const evaluated = heldForEvaluation(row.repository, paths, this.c.deps.ownRepository)
+    if (mode !== 'off' && evaluated.length) {
+      if (!held) await this.holdForPerson(row.pullRequestUrl)
+      state.current = 'review'
+      await queueApproval(taskId, detail, {
+        paths: evaluated,
+        mode,
+        base: this.integrationHead ?? '',
+      })
+      return { status: 'evaluating', branch, sha, summary: this.summary }
+    }
+    state.current = 'merge'
+    await enterMerge(taskId, detail)
     return { status: 'merging', branch, sha, summary: this.summary }
   }
 

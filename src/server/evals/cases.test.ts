@@ -464,3 +464,18 @@ describe('the check that gates a deploy', () => {
     ])
   })
 })
+
+it('protects the judge including the readiness prompt even in a mixed change', () => {
+  const paths = [
+    'src/server/evals/compare.ts',
+    'src/server/evals/cases.ts',
+    'src/server/scheduler/readiness.ts',
+    'src/server/agents/prompts/readiness.ts',
+    'src/server/evals/judge-case.ts',
+    'src/server/jobs/evaluate-change.ts',
+    'evals/baseline.json',
+  ]
+  expect(heldForReview(FACTORY_REPOSITORY, [...paths, 'src/server/factory/review.ts'])).toEqual(
+    paths,
+  )
+})

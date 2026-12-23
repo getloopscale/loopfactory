@@ -44,6 +44,7 @@ export type MergeDetail = {
   /** The issue's title as the run read it, which names the pre-release. */
   issueTitle: string
   pullRequestBody: string
+  evaluationReport?: string
   /** The review to record on the pull request in GitHub (#1180); a task from before it was kept has none. */
   reviewRecord?: string
   /** The size of the change at the reviewed commit; a task from before it was measured has none. */
@@ -61,28 +62,71 @@ const changeOf = (detail: MergeDetail) => ({
 /** What the job did: the run's own result once it got that far, or why the task was not its to merge. */
 export type MergeResult = RunResult | { status: 'skipped'; reason: string }
 
-/**
- * Moves the task to `merge` and queues its `merge-task` job, in one transaction: a task never waits in
- * `merge` with no job to take it, and a job never exists for a stage that rolled back. The job's key is the
- * stage event, so approving the same commit again after a send-back queues a new job.
- */
-export async function enterMerge(taskId: number, detail: MergeDetail): Promise<void> {
+export type PendingEvaluation = { paths: string[]; mode: 'auto' | 'trial'; base: string }
+export async function enterMerge(
+  taskId: number,
+  detail: MergeDetail,
+  approval?: { eventId: number; record: () => void },
+): Promise<void> {
+  return queueApproval(taskId, detail, undefined, approval)
+}
+
+/** Write the waiting stage and its job together. A new approval of the same
+ * commit gets a new event so an old delivery cannot take its place. */
+export async function queueApproval(
+  taskId: number,
+  detail: MergeDetail,
+  evaluation?: PendingEvaluation,
+  approval?: { eventId: number; record: () => void },
+) {
+  const stage = evaluation ? 'review' : 'merge'
   const client = await getPool().connect()
   try {
     await drizzle(client, { schema }).transaction(async (tx) => {
       // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
       await refuseUnlessRunMayRecord(tx as never, taskId)
+      if (approval) {
+        const [row] = await tx.select().from(task).where(eq(task.id, taskId))
+        const [last] = await tx
+          .select()
+          .from(stageEvent)
+          .where(eq(stageEvent.taskId, taskId))
+          .orderBy(desc(stageEvent.id))
+          .limit(1)
+        if (
+          outcome(row, 'evaluation_due').kind !== 'action' ||
+          row.headSha !== detail.sha ||
+          last?.id !== approval.eventId
+        )
+          return
+      }
       const [event] = await tx
         .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
+        .values({ taskId, stage, detail: evaluation ? { evaluation, work: detail } : detail })
         .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await tx
+        .update(task)
+        .set({ stage, ...(evaluation ? { headSha: detail.sha } : {}) })
+        .where(eq(task.id, taskId))
+      await jobBackend().enqueueInTransaction(
+        client,
+        evaluation
+          ? {
+              name: 'evaluate-change',
+              input: { taskId, sha: detail.sha, eventId: event.id },
+              concurrencyKey: 'factory-evaluation',
+              idempotencyKey: 'evaluate-' + event.id,
+              maxAttempts: 2,
+            }
+          : {
+              name: 'merge-task',
+              input: { taskId, sha: detail.sha },
+              idempotencyKey: `merge-${event.id}`,
+              ...AHEAD_OF_RUNS,
+            },
+      )
+      // A receipt failure rolls back both the stage and its job.
+      approval?.record()
     })
   } finally {
     client.release()
@@ -243,6 +287,8 @@ async function openAndIntegrate(
     body: detail.pullRequestBody,
   })
   state.pullRequestUrl = pull.url
+  if (detail.evaluationReport && pull.draft !== undefined)
+    await api.commentOnIssue(row.repository, token, pull.number, detail.evaluationReport)
   if (detail.reviewRecord) {
     await recordReview(api, {
       ...work,

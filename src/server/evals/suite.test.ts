@@ -679,3 +679,15 @@ describe('checkWithRecord', () => {
     expect(checked.notRecorded).toMatch(/read-only/)
   })
 })
+
+it('refuses a missing quick case even when the runner omitted it from skipped', async () => {
+  const checked = await checkBeforeDeploy({
+    quickIds: ['a', 'b'],
+    baseline,
+    setup: baseline.setup,
+    changedPaths: ['src/server/factory/review.ts'],
+    runQuick: async () => [result('a', 1)],
+  })
+  expect(checked.ok).toBe(false)
+  expect(checked.reasons.join(' ')).toContain('unmeasured: b')
+})

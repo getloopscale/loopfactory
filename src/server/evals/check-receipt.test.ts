@@ -8,6 +8,7 @@ import {
   completePass,
   findPass,
   fingerprint,
+  fingerprintBlobs,
   receiptsFolder,
   recordPass,
   RECEIPT_VERSION,
@@ -113,4 +114,13 @@ describe('completePass', () => {
   ] as [string, Partial<Completed>][])('refuses a check %s', (_n, over) =>
     expect(completePass({ ...ok, ...over })).toBe(false),
   )
+})
+
+it('fingerprints raw approved blobs identically to a deploy checkout', () => {
+  const root = tree()
+  const blobs = new Map([['src/server/agents/prompts/a.ts', Buffer.from('one')]])
+  const input = { setup: { b: 'x' }, baseline: 'B', cases: 'C' }
+  expect(fingerprintBlobs(input, blobs)).toBe(base(root))
+  blobs.delete('src/server/agents/prompts/a.ts')
+  expect(fingerprintBlobs(input, blobs)).not.toBe(base(root))
 })
