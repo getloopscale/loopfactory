@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import {
   backupPath,
+  remoteTags,
   launchDeploy,
   parseCount,
   restoreDump,
@@ -510,4 +511,24 @@ describe('launchDeploy', () => {
       resultFile: join(state, 'attempt-9.result.json'),
     })
   })
+})
+
+it('reads lightweight and peeled annotated tags from the deployment remote and rejects malformed output', async () => {
+  const run = vi.fn(
+    async () =>
+      BEFORE + '\trefs/tags/v1\n' + BEFORE + '\trefs/tags/v2\n' + TARGET + '\trefs/tags/v2^{}\n',
+  )
+  const tags = await remoteTags({ FACTORY_SELF_DEPLOY_REMOTE: 'upstream' }, run)
+  expect(tags).toEqual(
+    new Map([
+      ['v1', BEFORE],
+      ['v2', TARGET],
+    ]),
+  )
+  expect(run).toHaveBeenCalledWith(
+    'git',
+    ['ls-remote', '--tags', '--', 'upstream'],
+    expect.anything(),
+  )
+  await expect(remoteTags({}, async () => 'bad data')).rejects.toThrow()
 })

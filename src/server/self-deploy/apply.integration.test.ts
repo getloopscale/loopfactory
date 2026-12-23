@@ -550,6 +550,174 @@ describe('selfDeployPass (#1188)', () => {
         })),
       )
   }
+  it.each(['failed', 'passed'])(
+    'keeps an initially missing publication when the next gate %s',
+    async (result) => {
+      const first = published[0]
+      published.push({ tag: 'v2', at: NOW.toISOString(), sha: OLDER })
+      const d = deps()
+      const gated: string[] = []
+      d.gate = async ({ tag }) => {
+        gated.push(tag)
+        return { ok: result === 'passed', reason: result }
+      }
+      const missing: DeploySource = {
+        ...source,
+        commitOf: async (repo, tag) => {
+          if (tag === first.tag) throw new MissingCommit()
+          return source.commitOf(repo, tag)
+        },
+      }
+      await selfDeployPass(
+        getDb(),
+        missing,
+        REPO,
+        { mode: 'trial', served: SERVED, stateDir: STATE },
+        d,
+      )
+      expect(gated).toEqual(['v2'])
+      published.push({ tag: 'v3', at: new Date(+NOW + 1000).toISOString(), sha: 'd'.repeat(40) })
+      expect((await rows())[0].publicationBaseline).toEqual(new Date(first.at))
+      await pass('trial', d)
+      expect(gated).toEqual(['v2', first.tag])
+    },
+  )
+  it.each(['missing', 'moved', 'served', 'unreadable', 'comparison', 'rate limit'])(
+    'rechecks a newer passed tag after a bounded sweep (%s)',
+    async (failure) => {
+      await backlog(7, true)
+      published.pop()
+      const newest = published[6]
+      let recovered = false
+      const limited = new RateLimited(403, 'core', NOW, 'limit')
+      const changed: DeploySource = {
+        ...source,
+        commitOf: async (repo, tag) => {
+          if (!recovered && tag === newest.tag) {
+            if (failure === 'moved') return OLDER
+            if (failure === 'served') return SERVED
+            if (failure === 'unreadable') throw new Error('offline')
+            if (failure !== 'comparison') throw new MissingCommit()
+          }
+          if (!recovered && tag === 'prior4' && failure === 'rate limit') throw limited
+          return source.commitOf(repo, tag)
+        },
+        contains: async (_, sha) => {
+          if (!recovered && sha === newest.sha) throw new Error('comparison unavailable')
+          return sha === newest.sha || sha === published[0].sha
+        },
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+      if (failure === 'rate limit') await expect(run()).rejects.toBe(limited)
+      else await run()
+      expect(d.launch).not.toHaveBeenCalled()
+      recovered = true
+      expect(await run()).toMatchObject({ action: 'deploy', tag: newest.tag, commit: newest.sha })
+      expect(d.launch).toHaveBeenCalledOnce()
+    },
+  )
+  it.each([true, false])(
+    'checks a large deferred set in one live snapshot before choosing an older release (recovered %s)',
+    async (recovered) => {
+      await backlog(25, true)
+      published.pop()
+      const d = deps()
+      const newest = published.at(-1)!
+      const oldest = published[0]
+      let first = true
+      const snapshot = vi.fn(
+        async () => new Map((recovered ? [newest, oldest] : [oldest]).map((r) => [r.tag, r.sha])),
+      )
+      const lookup = vi.fn(async (repo: string, tag: string) => {
+        if (tag !== oldest.tag && (first || !recovered || tag !== newest.tag))
+          throw new MissingCommit()
+        return source.commitOf(repo, tag)
+      })
+      const changed = {
+        ...source,
+        commitOf: lookup,
+        contains: async () => true,
+        tagSnapshot: snapshot,
+      }
+      for (let i = 0; i < 8 && !d.launch.mock.calls.length; i++) {
+        lookup.mockClear()
+        await selfDeployPass(
+          getDb(),
+          changed,
+          REPO,
+          { mode: 'auto', served: SERVED, stateDir: STATE },
+          d,
+        )
+        expect(lookup.mock.calls.length).toBeLessThan(14)
+        first = false
+      }
+      expect(snapshot).toHaveBeenCalledOnce()
+      expect(d.launch).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: recovered ? newest.tag : oldest.tag }),
+      )
+    },
+  )
+  it.each([true, false])(
+    'checks for restored earlier publications when resuming an interrupted pending scan (listing available %s)',
+    async (available) => {
+      await backlog(2, false)
+      let resumed = false
+      const limit = new RateLimited(403, 'core', NOW, 'limit')
+      const changed: DeploySource = {
+        ...source,
+        tagSnapshot: async () => {
+          if (!available) throw new Error('listing unavailable')
+          return new Map(published.map((r) => [r.tag, r.sha]))
+        },
+        commitOf: async (repo, tag) => {
+          if (!resumed && tag === 'prior0') throw new MissingCommit()
+          if (!resumed && tag === 'prior1') throw limit
+          return source.commitOf(repo, tag)
+        },
+      }
+      const d = deps()
+      const run = () =>
+        selfDeployPass(
+          getDb(),
+          changed,
+          REPO,
+          { mode: 'trial', served: SERVED, stateDir: STATE },
+          d,
+        )
+      await expect(run()).rejects.toBe(limit)
+      resumed = true
+      await run()
+      expect(d.gate).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: 'prior0' }),
+        expect.any(Function),
+      )
+    },
+  )
+  it('does not authorize an older release or starve new gates when the tag listing fails', async () => {
+    await backlog(13, true)
+    published.pop()
+    const d = deps()
+    const changed: DeploySource = {
+      ...source,
+      tagSnapshot: async () => {
+        throw new Error('offline')
+      },
+      commitOf: async (repo, tag) => {
+        if (tag !== 'prior0' && tag !== 'next') throw new MissingCommit()
+        return source.commitOf(repo, tag)
+      },
+      contains: async () => true,
+    }
+    const run = () =>
+      selfDeployPass(getDb(), changed, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+    await run()
+    await run()
+    published.push({ tag: 'next', at: NOW.toISOString(), sha: TARGET })
+    expect(await run()).toMatchObject({ action: 'deploy', tag: 'next' })
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
   it('reconsiders a missing publication when its tag becomes available', async () => {
     await backlog(1, false)
     published.shift()

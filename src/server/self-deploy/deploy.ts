@@ -533,6 +533,24 @@ export function productionEnv(dir: string, env: NodeJS.ProcessEnv): NodeJS.Proce
   }
 }
 
+const deployRemote = (env: NodeJS.ProcessEnv) => env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin'
+
+/** List the same remote the unit fetches. For annotated tags use the peeled commit. */
+export async function remoteTags(env: NodeJS.ProcessEnv, run: DeployCommand = runCommand) {
+  const output = await run('git', ['ls-remote', '--tags', '--', deployRemote(env)], {
+    cwd: process.cwd(),
+    env,
+  })
+  const tags = new Map<string, string>()
+  for (const line of output.trimEnd().split('\n')) {
+    const match = /^([0-9a-f]{40})\trefs\/tags\/([^\s^]+)(\^\{\})?$/.exec(line)
+    if (!match) throw new Error('could not read deployment tags')
+    const [, sha, tag, peeled] = match
+    if (peeled || !tags.has(tag)) tags.set(tag, sha)
+  }
+  return tags
+}
+
 /**
  * Starts the deploy in a transient unit (`aifactory-self-deploy-<tag>`): the plan is written next to where the
  * result will be, and the unit runs `runner.ts` of this checkout, which loads all it needs before the checkout
@@ -548,7 +566,7 @@ export async function launchDeploy(
   const plan: DeployPlan = {
     ...input,
     dir,
-    remote: options.env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin',
+    remote: deployRemote(options.env),
     healthUrl: options.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL,
     waitMs: HEALTH_WAIT_MS,
     resultFile: resultPath(options.stateDir, input.attemptId),

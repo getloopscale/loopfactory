@@ -10,7 +10,7 @@ import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
 import { stagingGate } from '../release-check/gate'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
-import { launchDeploy, unitActive } from '../self-deploy/deploy'
+import { launchDeploy, remoteTags, unitActive } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
@@ -27,6 +27,7 @@ const decide = githubPass(
       source = {
         releases: async (repository, page) =>
           api.releasePage(repository, await token(repository), page),
+        tagSnapshot: () => remoteTags(process.env),
         commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
         contains: async (repository, descendant, ancestor) =>
           api.contains(repository, await token(repository), descendant, ancestor),
