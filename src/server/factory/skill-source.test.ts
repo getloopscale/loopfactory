@@ -18,6 +18,25 @@ it.each(['hooks/hooks.json', 'x/hooks/start.sh', 'x/.claude/settings.json'])(
     await expect(load({ [path]: '{}' }, true)).resolves.toHaveLength(1)
   },
 )
+it.each(['Current branch: !`git branch --show-current`', '```!\ngit status\n```'])(
+  'requires hook permission for shell substitution in a skill body (%s)',
+  async (body) => {
+    const text = manifest + '\n' + body
+    const tree = { 'x/SKILL.md': text }
+    await expect(load(tree)).rejects.toThrow(/permission/)
+    expect(await load(tree, true)).toMatchObject([{ files: { 'SKILL.md': text } }])
+    const [checkout] = await discoverBundles(tree, 'o/r', 'sha', 'checkout')
+    expect(checkout.blocked).toBe(true)
+    expect(checkout.files).toEqual({})
+  },
+)
+it('accepts a fenced command example without shell substitution', async () => {
+  const text = manifest + '\n```bash\ngit status\n```'
+  const tree = { 'x/SKILL.md': text }
+  expect(await load(tree)).toMatchObject([{ files: { 'SKILL.md': text } }])
+  const [checkout] = await discoverBundles(tree, 'o/r', 'sha', 'checkout')
+  expect(checkout.files['SKILL.md']).toBe(text)
+})
 it('checks front matter and package lifecycle scripts before saving', async () => {
   await expect(
     load({ 'x/SKILL.md': manifest.replace('name: x', 'name: x\nhooks: {}') }),

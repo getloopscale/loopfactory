@@ -11,7 +11,7 @@ import type { Database } from '../db'
 import { setting } from '../db/schema'
 import { builtinSkill } from './agent-plugin'
 import { buildCommit } from './build-identity'
-import { checkoutSkills, type SkillBundle } from './skill-source'
+import { checkoutSkills, hasShellSubstitution, type SkillBundle } from './skill-source'
 
 export type PinnedSource = SkillSource & { commit: string; bundles: SkillBundle[] }
 export type Catalog = { sources: PinnedSource[]; choices: SkillChoice[] }
@@ -23,7 +23,17 @@ export async function readCatalog(db: Database): Promise<Catalog> {
     .orderBy(setting.key)
   const catalog: Catalog = { sources: [], choices: [] }
   for (const row of rows) {
-    if (row.key.startsWith('skill:source:')) catalog.sources.push(JSON.parse(row.value))
+    if (row.key.startsWith('skill:source:')) {
+      const source: PinnedSource = JSON.parse(row.value)
+      // Older pins were saved before discovery checked for shell substitutions.
+      for (const bundle of source.bundles) {
+        if (!source.allowHooks && hasShellSubstitution(bundle.files['SKILL.md'])) {
+          bundle.blocked = true
+          bundle.files = {}
+        }
+      }
+      catalog.sources.push(source)
+    }
     if (row.key.startsWith('skill:choice:')) catalog.choices.push(JSON.parse(row.value))
   }
   return catalog

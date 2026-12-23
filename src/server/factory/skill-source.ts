@@ -18,6 +18,11 @@ export const safePath = (path: string) =>
 export const MAX_FILES = 256
 export const MAX_BYTES = 1024 * 1024
 
+// Claude Code runs inline substitutions and executable fences when a skill is invoked.
+export function hasShellSubstitution(content: string) {
+  return content.includes('!`') || content.includes('```!')
+}
+
 function automatic(path: string, content: string, files: Record<string, string>) {
   if (/(^|\/)(hooks?)(\/|\.)|(^|\/)(settings(\.local)?\.json|\.envrc)$/i.test(path)) return true
   const file = path.slice(path.lastIndexOf('/') + 1)
@@ -46,6 +51,7 @@ function automatic(path: string, content: string, files: Record<string, string>)
     return !!(plugin.hooks || plugin.scripts)
   }
   if (path.endsWith('/SKILL.md') || path === 'SKILL.md') {
+    if (hasShellSubstitution(content)) return true
     // Match the SDK's whole-line fences. A YAML key can itself start with three dashes.
     const lines = content.split('\n')
     const end = lines.findIndex((line, i) => i > 0 && line.trimEnd() === '---')

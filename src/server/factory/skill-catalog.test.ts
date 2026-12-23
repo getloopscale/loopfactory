@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { SKILL_ROLES } from '../../shared/panel'
-import { factorySkills, selectedSkills, receipts, type Catalog } from './skill-catalog'
+import { factorySkills, readCatalog, selectedSkills, receipts, type Catalog } from './skill-catalog'
 import type { SkillBundle } from './skill-source'
 
 const x: SkillBundle = {
@@ -20,6 +20,19 @@ const source = {
   commit: 'sha',
   bundles: [x],
 }
+it('blocks shell substitutions in previously saved pins unless hooks were allowed', async () => {
+  const files = { 'SKILL.md': 'Status: !`git status`' }
+  const rows = [false, true].map((allowHooks) => ({
+    key: 'skill:source:' + allowHooks,
+    value: JSON.stringify({ ...source, allowHooks, bundles: [{ ...x, files }] }),
+  }))
+  const db = { select: () => ({ from: () => ({ where: () => ({ orderBy: () => rows }) }) }) }
+  const { sources } = await readCatalog(db as unknown as Parameters<typeof readCatalog>[0])
+  expect(sources[0].bundles[0].blocked).toBe(true)
+  expect(sources[0].bundles[0].files).toEqual({})
+  expect(sources[1].bundles[0]).toEqual({ ...x, files })
+})
+
 it.each(SKILL_ROLES)('resolves global and local choices for %s', (role) => {
   const global = { id: x.id, repository: null, role, enabled: true }
   const catalog: Catalog = { sources: [source], choices: [] }
