@@ -13,6 +13,7 @@ import {
 
 import { endJourney, startRound } from './apply'
 import type { Journey } from './journeys'
+import { ROUND_LIMIT_MS } from './decide'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 
 beforeAll(async () => {
@@ -155,6 +156,47 @@ describe('running a release check round', () => {
     expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
   })
 
+  it('resumes filing after an interrupted worker’s signature claim expires without rerunning agents', async () => {
+    const id = await round()
+    const {
+      round: d,
+      opened,
+      passes,
+    } = deps({
+      explorer: JSON.stringify({ findings: [SEEN] }),
+      reproduce: '{"reproduced":true,"observed":"Same."}',
+    })
+    const [row] = await getDb().select().from(releaseCheckRound)
+    // The claim expires with one minute of the round left.
+    const started = +row.startedAt + ROUND_LIMIT_MS - 6 * 60_000
+    let clock = started + 120_000
+    d.now = () => new Date(clock)
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('reproduce:')) {
+        await getPool().query(
+          "insert into failure_signature (signature,repository,filed_at) select signature,'o/factory',$1 from release_check_finding",
+          [new Date(started)],
+        )
+      }
+      return agent(prompt, label)
+    }
+    d.wait = async () => {
+      throw new Error('worker stopped')
+    }
+    await expect(runRound(d, id)).rejects.toThrow('worker stopped')
+    d.preflight = async () => 'staging has moved since the last agent'
+    let waits = 0
+    d.wait = async (ms) => {
+      expect(opened).toEqual([])
+      expect(++waits).toBe(1)
+      clock += ms
+    }
+    expect(await runRound(d, id)).toMatchObject({ state: 'found', filed: 1 })
+    expect(waits).toBe(1)
+    expect(opened).toHaveLength(1)
+    expect(passes).toHaveLength(4)
+  })
   it('files nothing for a finding the second agent did not see', async () => {
     const id = await round()
     const { round: d, opened } = deps({

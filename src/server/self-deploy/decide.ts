@@ -31,6 +31,7 @@ export const ATTEMPT_OUTCOMES = [
   'gate_passed',
   'gate_failed',
   'drained',
+  'current',
   'blocked',
   'waiting',
   'trial',
@@ -60,6 +61,7 @@ export type DeployFacts = {
   releases: Candidate[]
   /** Newer pending releases wait for this older publication to resolve. */
   unresolved?: { tag: string; newerCount: number }
+  current?: Release & { publishedAt: Date }
   publicationBaseline?: Date
   lastId: number
 }

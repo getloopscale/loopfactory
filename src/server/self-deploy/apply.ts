@@ -207,15 +207,58 @@ export async function selfDeployPass(
       decision = decideDeploy(facts)
     }
   }
-  if (decision.action === 'none') return decision
+  const mode = env.mode
+  if (decision.action !== 'deploy' && facts.unresolved && !nextGate(facts)) {
+    const { tag } = facts.unresolved
+    decision = {
+      action: 'blocked',
+      tag,
+      commit: '',
+      reason: `could not resolve the commit of ${tag}. The next pass will retry.`,
+    }
+  }
+  if (decision.action === 'none') {
+    if (facts.current && !facts.publicationBaseline) {
+      const { tag, commit, publishedAt } = facts.current
+      await claim(db, facts.lastId, async (tx) => {
+        const [row] = await tx
+          .insert(selfDeployAttempt)
+          .values({
+            tag,
+            mode,
+            commitBefore: commit,
+            commitTarget: commit,
+            outcome: 'current',
+            reason: 'production already serves this release',
+            publicationBaseline: publishedAt,
+            createdAt: now(),
+            endedAt: now(),
+          })
+          .returning({ id: selfDeployAttempt.id })
+        return row.id
+      })
+    }
+    return decision
+  }
   const { tag, commit, reason } = decision
   const base = { tag, commitBefore: env.served, commitTarget: commit, reason, createdAt: now() }
   if (decision.action !== 'deploy') {
     const last = await newestAttempt(db, tag)
     if (recordable(decision, last)) {
-      await db
-        .insert(selfDeployAttempt)
-        .values({ ...base, mode: env.mode, outcome: decision.action, endedAt: now() })
+      const outcome = decision.action
+      await claim(db, facts.lastId, async (tx) => {
+        const [row] = await tx
+          .insert(selfDeployAttempt)
+          .values({
+            ...base,
+            mode,
+            outcome,
+            publicationBaseline: facts.publicationBaseline,
+            endedAt: now(),
+          })
+          .returning({ id: selfDeployAttempt.id })
+        return row.id
+      })
     }
     return decision
   }

@@ -853,6 +853,11 @@ export class FakeGithub implements GithubApi {
     )
   }
 
+  async releasePage(repo: string, token: string, page: number) {
+    const all = await this.releasesSince(repo, token, new Date(0))
+    return { releases: all.slice((page - 1) * 100, page * 100), more: all.length > page * 100 }
+  }
+
   async releasesSince(repo: string, token: string, since: Date) {
     return this.call({ method: 'releasesSince', repo, token, args: [since], failed: false }, (r) =>
       r.releases

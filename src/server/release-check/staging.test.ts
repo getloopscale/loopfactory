@@ -685,6 +685,26 @@ describe('deployStaging', () => {
     expect(calls).toEqual([])
   })
 
+  it.each([true, false])(
+    'deploys with an unavailable peer using its independent database identity (gate %s)',
+    async (gate) => {
+      const { here, run, env, calls } = setup()
+      const peer = join(here, 'offline')
+      const key = gate ? 'FACTORY_RELEASE_CHECK_STAGING_DATABASE' : 'FACTORY_GATE_DATABASE'
+      const deploy = (database: string) =>
+        deployStaging(
+          'v1',
+          { ...env, FACTORY_GATE_DIR: peer, [key]: database },
+          here,
+          run,
+          gate ? SHA : undefined,
+          gate ? peer : undefined,
+        )
+      await expect(deploy(STAGING_DB)).rejects.toThrow(/database/)
+      expect(calls).toEqual([])
+      await expect(deploy('postgres://localhost/other')).resolves.toBe(SHA)
+    },
+  )
   it('checks the peer staging database again before running either deployment', async () => {
     const { here, run, env, calls } = setup()
     writeFileSync(

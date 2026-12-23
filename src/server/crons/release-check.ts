@@ -4,7 +4,7 @@ import { modeFromEnv } from '../coordinator/mode'
 import { getDb } from '../db'
 import { releaseCheckPass } from '../release-check/apply'
 import { stagingFromEnv } from '../release-check/deps'
-import type { ReleaseSource } from '../release-check/facts'
+import { RELEASES_READ, type ReleaseSource } from '../release-check/facts'
 import { FACTORY_REPOSITORY } from '../evals/cases'
 import { jobBackend } from '../factory/job-backend'
 import { effectiveEnv } from '../factory/settings'
@@ -34,8 +34,15 @@ export default defineCron('release-check', {
           const token = async (repository: string) =>
             (await github.installationToken(repository)).token
           source = {
-            releases: async (repository) =>
-              api.releasesSince(repository, await token(repository), new Date(0)),
+            releases: async (repository) => {
+              const releases = []
+              const access = await token(repository)
+              for (let page = 1; ; page++) {
+                const batch = await api.releasePage(repository, access, page)
+                releases.push(...batch.releases.filter((r) => !r.tag.startsWith('pre/')))
+                if (!batch.more || releases.length >= RELEASES_READ) return releases
+              }
+            },
             commitOf: async (repository, tag) =>
               api.commitOf(repository, await token(repository), tag),
           }

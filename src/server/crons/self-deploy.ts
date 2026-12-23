@@ -25,8 +25,8 @@ const decide = githubPass(
       const { github, api } = actionDeps()
       const token = async (repository: string) => (await github.installationToken(repository)).token
       source = {
-        releases: async (repository) =>
-          api.releasesSince(repository, await token(repository), new Date(0)),
+        releases: async (repository, page) =>
+          api.releasePage(repository, await token(repository), page),
         commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
         contains: async (repository, descendant, ancestor) =>
           api.contains(repository, await token(repository), descendant, ancestor),

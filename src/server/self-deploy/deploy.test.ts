@@ -47,6 +47,7 @@ type Setup = {
   drainExpired?: boolean
   fails?: string
   /** What the tag points at once fetched. */
+  remoteAfterDrain?: string | null
   tagged?: string
   /** Why the restore fails, when it does. */
   restoreFails?: string
@@ -75,6 +76,11 @@ function deploy(setup: Setup) {
       }
       if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
       if (line.startsWith('systemctl --user list-units')) return WORKERS
+      if (drains.length && setup.remoteAfterDrain !== undefined) {
+        if (line.startsWith('git fetch') && setup.remoteAfterDrain === null)
+          throw new Error('deleted')
+        if (line.startsWith('git rev-parse')) return String(setup.remoteAfterDrain)
+      }
       if (line.startsWith('git rev-parse')) return `${setup.tagged ?? TARGET}\n`
       if (line === 'pnpm backup')
         return `> aifactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
@@ -109,6 +115,8 @@ const DEPLOY_STEPS = [
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
   'timeout 120s systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
+  'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
+  'git rev-parse refs/tags/v0.31.0^{commit}',
   `git checkout --detach ${TARGET}`,
   'pnpm install --frozen-lockfile',
   'pnpm build',
@@ -138,6 +146,19 @@ describe('runDeploy (#1188)', () => {
       })
       expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
       expect(run.steps.at(-1)).toBe(START)
+    },
+  )
+  it.each(['d'.repeat(40), null])(
+    'recovers workers without checkout when the remote tag becomes %s during drain',
+    async (remoteAfterDrain) => {
+      const run = deploy({ remoteAfterDrain, served: [{ commit: TARGET }] })
+      expect(await run.result).toMatchObject({
+        outcome: 'failed',
+        commitAfter: BEFORE,
+        drain: expect.any(String),
+      })
+      expect(run.steps.at(-1)).toBe(START)
+      expect(run.steps.join(' ')).not.toMatch(/checkout|backup|restart/)
     },
   )
   it('stops remaining workers after the drain deadline before backup and restarts them after health', async () => {

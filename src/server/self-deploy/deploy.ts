@@ -162,6 +162,21 @@ export async function runDeploy(
     backup,
   })
 
+  const verifyTag = async () => {
+    await step(
+      ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
+      `could not fetch ${plan.tag} from ${plan.remote}`,
+    )
+    const tagged = (
+      await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
+    ).trim()
+    if (tagged !== plan.commit)
+      return failed(
+        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
+        plan.before,
+      )
+  }
+
   const productionChanged = async () => {
     const live = await deps.served()
     if ('error' in live || live.commit !== plan.before)
@@ -187,18 +202,8 @@ export async function runDeploy(
         'could not list the workers',
       ),
     )
-    await step(
-      ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
-      `could not fetch ${plan.tag} from ${plan.remote}`,
-    )
-    const tagged = (
-      await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
-    ).trim()
-    if (tagged !== plan.commit)
-      return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
-        plan.before,
-      )
+    const moved = await verifyTag()
+    if (moved) return moved
     const changed = await productionChanged()
     if (changed) return changed
   } catch (error) {
@@ -356,7 +361,8 @@ export async function runDeploy(
     const evidence = await drain()
     deps.recordDrain(evidence)
     // A manual deployment during the drain invalidates both ancestry and the rollback target.
-    const changed = workers.length ? await productionChanged() : undefined
+    const moved = await verifyTag().catch((error) => failed(message(error), plan.before))
+    const changed = moved ?? (await productionChanged())
     result = { ...(changed ?? (await replace())), drain: evidence }
   } catch (error) {
     result = failed(message(error), plan.before)

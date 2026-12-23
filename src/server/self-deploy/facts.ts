@@ -3,10 +3,15 @@ import { MissingCommit } from '../github/pulls'
 import { RateLimited } from '../github/rate-limit'
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
-import type { ReleaseSource } from '../release-check/facts'
+import { discover, type Publication } from './discovery'
 import { ENDED_OUTCOMES, type DeployFacts, type SelfDeployMode, type Candidate } from './decide'
 
-export type DeploySource = ReleaseSource & {
+export type DeploySource = {
+  releases(
+    repository: string,
+    page: number,
+  ): Promise<Publication[] | { releases: Publication[]; more: boolean }>
+  commitOf(repository: string, tag: string): Promise<string>
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
@@ -36,55 +41,77 @@ export async function deployFacts(
     gating: rows.some((r) => r.outcome === 'gating'),
   }
   if (facts.deploying || facts.gating) return facts
-  const published = (await source.releases(repository))
-    .filter((r) => !r.tag.startsWith('pre/'))
-    .sort(
-      (a, b) =>
-        b.publishedAt.getTime() - a.publishedAt.getTime() ||
-        b.tag.localeCompare(a.tag, 'en', { numeric: true }),
-    )
   // A tag is mutable. Keep the initial publication window even if its first tag
   // vanishes, or a later publication happens to point at the served commit.
   const baseline = rows.find((r) => r.publicationBaseline)?.publicationBaseline
-  for (const { tag, publishedAt } of published) {
-    if (baseline && publishedAt < baseline) break
-    const attempts = rows.filter((r) => r.tag === tag)
-    const gate = attempts.find((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
-    if (gate?.outcome === 'gate_failed' || attempts.some((r) => ENDED_OUTCOMES.includes(r.outcome)))
-      continue
-    let commit: string
-    try {
-      commit = await source.commitOf(repository, tag)
-    } catch (error) {
-      if (error instanceof RateLimited) throw error
-      if (error instanceof MissingCommit) continue
-      // We scan newest first. Only an untested release can hold later gates.
-      // Already passed releases remain eligible for production independently.
-      if (!gate) facts.unresolved = { tag, newerCount: releases.length }
-      console.warn(JSON.stringify({ event: 'self_deploy_tag_unresolved', tag }))
-      facts.publicationBaseline = baseline ?? publishedAt
+  const finished = new Set(
+    rows
+      .filter(
+        (r) =>
+          r.outcome === 'gate_failed' ||
+          r.outcome === 'current' ||
+          ENDED_OUTCOMES.includes(r.outcome),
+      )
+      .map((r) => r.tag),
+  )
+  const { window: published, complete } = await discover(
+    db,
+    source,
+    repository,
+    env.served,
+    baseline,
+    finished,
+  )
+  const passed = new Map(
+    rows.filter((r) => r.outcome === 'gate_passed').map((r) => [r.tag, r.commitTarget]),
+  )
+  // Only a passed gate can deploy. Stop at the newest eligible commit, then
+  // resolve just the first outstanding gate in publication order.
+  for (const { tag, publishedAt } of published.filter((r) => passed.has(r.tag))) {
+    const commit = await resolveTag(source, repository, tag)
+    if (commit === null || commit === env.served) continue
+    const tested = passed.get(tag)!
+    if (!commit) {
+      facts.unresolved = { tag, newerCount: 0 }
       continue
     }
-    if (commit === env.served) continue
-    const passed = gate?.commitTarget
     let holds: boolean | null = null
-    if (env.served && (!gate || passed === commit)) {
+    if (env.served && tested === commit) {
       try {
         holds = await source.contains(repository, commit, env.served)
-        // During bootstrap exclude each historical commit individually. A newly
-        // published tag can point backwards without dating any other release.
-        if (!baseline && !gate && !holds && (await source.contains(repository, env.served, commit)))
-          continue
       } catch (error) {
         if (error instanceof RateLimited) throw error
-        holds = null
       }
     }
-    facts.publicationBaseline = baseline ?? publishedAt
-    releases.push({ tag, commit, checked: !!gate, passed, attempted: false, holds })
-    if (!env.served) break
+    releases.push({ tag, commit, checked: true, passed: tested, attempted: false, holds })
+    if (env.served) facts.publicationBaseline = baseline ?? publishedAt
+    if (holds || !env.served) break
+  }
+  if (!complete || (env.mode === 'auto' && releases.some((r) => r.holds))) return facts
+  for (const { tag, publishedAt } of published.reverse()) {
+    if (passed.has(tag)) continue
+    const commit = await resolveTag(source, repository, tag)
+    if (commit === null) continue
+    if (commit === env.served) {
+      if (!baseline) facts.current = { tag, commit, publishedAt }
+      continue
+    }
+    if (env.served) facts.publicationBaseline = baseline ?? publishedAt
+    if (!commit) facts.unresolved = { tag, newerCount: 0 }
+    else releases.push({ tag, commit, checked: false, attempted: false, holds: null })
+    break
   }
   return facts
+}
+
+/** Only a confirmed missing tag may be skipped. An unreadable tag waits for another pass. */
+async function resolveTag(source: DeploySource, repository: string, tag: string) {
+  try {
+    return await source.commitOf(repository, tag)
+  } catch (error) {
+    if (error instanceof RateLimited) throw error
+    return error instanceof MissingCommit ? null : undefined
+  }
 }
 
 export async function newestAttempt(db: Database, tag: string) {

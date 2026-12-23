@@ -1,3 +1,6 @@
+import { setTimeout as pause } from 'node:timers/promises'
+import { UNFINISHED_CLAIM_MS } from '../coordinator/file-once'
+import { ROUND_LIMIT_MS } from './decide'
 import {
   explorationPrompt,
   journeyPrompt,
@@ -19,7 +22,7 @@ import {
   type Settled,
 } from './apply'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
-import { roundProgress } from './facts'
+import { lastFilingClaim, roundProgress } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
 
 /**
@@ -38,6 +41,7 @@ export type RoundDeps = SettleDeps & {
   /** One agent pass on staging in a sandbox of its own, with nothing kept from another pass. */
   agent: (prompt: string, label: string) => Promise<AgentRun>
   journeys?: readonly Journey[]
+  wait?: (ms: number) => Promise<void>
   /**
    * Moves staging to the round's release and checks that it serves the tag's commit, before any agent (#1143).
    * Returns why it does not, or nothing when it does. A round with no staging check runs as it is.
@@ -159,23 +163,50 @@ async function reproduce(deps: RoundDeps, roundId: number) {
  */
 export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
-  const { round, journeys: rows } = await roundProgress(deps.db, roundId)
+  const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
   if (round.state !== 'running') {
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
-  }
-  // Every delivery checks again: a redelivered job may find staging moved since the first.
-  const unrun = deps.preflight && (await deps.preflight({ tag: round.tag, sha: round.sha }))
-  if (unrun) {
-    await endRoundUnrun(deps.db, roundId, unrun, deps.now?.())
-    return { state: 'incomplete', filed: 0, held: 0, duplicate: 0 }
   }
   const open = new Set(
     rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
   )
+  // A worker may have stopped during filing. Only agent passes still need staging.
+  const needsStaging =
+    open.size > 0 || round.explorationAnswered === null || findings.some((f) => f.state === 'found')
+  const unrun =
+    needsStaging && deps.preflight && (await deps.preflight({ tag: round.tag, sha: round.sha }))
+  if (unrun) {
+    await endRoundUnrun(deps.db, roundId, unrun, deps.now?.())
+    return { state: 'incomplete', filed: 0, held: 0, duplicate: 0 }
+  }
   for (const journey of journeys.filter((j) => open.has(j.key))) {
     await runJourney(deps, roundId, journey)
   }
   const explored = round.explorationAnswered ?? (await explore(deps, roundId, journeys))
   await reproduce(deps, roundId)
-  return settleRound(deps, roundId, { explored: true, cleanRoles: explored ? [EXPLORER] : [] })
+  // Keep the job lease while a stopped worker's fileOnce claim expires. A
+  // restart during this wait resumes here without replaying the agents.
+  const seen = { explored: true, cleanRoles: explored ? [EXPLORER] : [] }
+  const now = () => (deps.now?.() ?? new Date()).getTime()
+  const deadline = round.startedAt.getTime() + ROUND_LIMIT_MS
+  let result = await settleRound(deps, roundId, seen)
+  while (result.state === 'running') {
+    const claim = await lastFilingClaim(deps.db, round)
+    const retryAt = claim ? claim.getTime() + UNFINISHED_CLAIM_MS + 1 : now() + 1000
+    const wait = Math.min(deadline, retryAt) - now()
+    if (wait > 0) await (deps.wait ?? pause)(wait)
+    if (now() >= deadline) {
+      await endRoundUnrun(
+        deps.db,
+        roundId,
+        'release check timed out during settlement',
+        deps.now?.(),
+      )
+      return { ...result, state: 'incomplete' }
+    }
+    const current = await roundProgress(deps.db, roundId)
+    if (current.round.state !== 'running') return { ...result, state: current.round.state }
+    result = await settleRound(deps, roundId, seen)
+  }
+  return result
 }

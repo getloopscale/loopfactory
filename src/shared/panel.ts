@@ -425,6 +425,7 @@ export type SelfDeployOutcome =
   | 'gate_passed'
   | 'gate_failed'
   | 'drained'
+  | 'current'
   | 'blocked'
   | 'waiting'
   | 'trial'

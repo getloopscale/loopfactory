@@ -123,6 +123,11 @@ reproduced findings independently.
    staging remote configured for release checks, defaulting to the checkout's origin.
 3. On production set `FACTORY_GATE_DIR`, `FACTORY_GATE_URL` and `FACTORY_GATE_TOKEN` from that
    checkout and panel. Leave the existing `FACTORY_RELEASE_CHECK_STAGING_*` values for long rounds.
+   On the production server and workers set `FACTORY_GATE_DATABASE` and
+   `FACTORY_RELEASE_CHECK_STAGING_DATABASE` to the corresponding staging URLs without credentials
+   (for example `postgres://localhost:54329/gate` and `postgres://localhost:54329/staging`).
+   Each deployment checks its own database against that identity. Without a peer identity,
+   isolation depends on reading the other checkout's `.env.local`.
    Use `FACTORY_SELF_DEPLOY_MODE=trial` to exercise staging without restarting production.
 4. After checks pass, install the updated production service template with its existing paths,
    run `systemctl --user daemon-reload` and restart the production server. Its default is `auto`.

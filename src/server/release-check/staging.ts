@@ -39,6 +39,35 @@ export function databaseIdentity(url: string) {
   return JSON.stringify([host, db.port || '5432', name])
 }
 
+/** Each staging service can pin its database in production configuration. A
+ * pin is checked against the checkout before that service can migrate anything.
+ * Without a pin we need the peer's configuration to establish isolation. */
+export function checkStagingDatabases(
+  env: NodeJS.ProcessEnv,
+  gate: boolean,
+  identity: string,
+  peerDir?: string,
+) {
+  const gateDatabase = env.FACTORY_GATE_DATABASE?.trim()
+  const roundDatabase = env.FACTORY_RELEASE_CHECK_STAGING_DATABASE?.trim()
+  const own = gate ? gateDatabase : roundDatabase
+  const peer = gate ? roundDatabase : gateDatabase
+  if (own && databaseIdentity(own) !== identity)
+    throw new StagingDeployError('the staging database differs from its configured identity')
+  if (peer && databaseIdentity(peer) === identity)
+    throw new StagingDeployError('gate and long round share a database')
+  if (!peerDir) return
+  let config: string
+  try {
+    config = readFileSync(join(peerDir, '.env.local'), 'utf8')
+  } catch (error) {
+    if (peer) return
+    throw error
+  }
+  if (identity === databaseIdentity(readDatabaseUrl(parseEnv(config))))
+    throw new StagingDeployError('gate and long round share a database')
+}
+
 /** How long staging has to answer with the tag's commit after a deploy restarted it. */
 export const HEALTH_WAIT_MS = 120_000
 /** One read of `/api/health`. */
@@ -369,11 +398,7 @@ export async function deployStaging(
   const identity = databaseIdentity(own.DATABASE_URL)
   if (env.DATABASE_URL && identity === databaseIdentity(env.DATABASE_URL))
     throw new StagingDeployError("the staging database is the caller's; nothing was changed")
-  if (peerDir) {
-    const peer = parseEnv(readFileSync(join(peerDir, '.env.local'), 'utf8'))
-    if (identity === databaseIdentity(readDatabaseUrl(peer)))
-      throw new StagingDeployError('gate and long round share a database')
-  }
+  checkStagingDatabases(env, !!expected, identity, peerDir)
   // The caller can be a dedicated worker or server. Only staging chooses its process roles.
   const inherited: NodeJS.ProcessEnv = expected
     ? {

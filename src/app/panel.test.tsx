@@ -1419,6 +1419,18 @@ describe('health', () => {
         servedCommit: 'e'.repeat(40),
         selfDeploys: [
           {
+            id: 3,
+            tag: 'v0.32.0',
+            mode: 'auto',
+            outcome: 'current',
+            reason: 'production already serves this release',
+            commitBefore: 'e'.repeat(40),
+            commitTarget: 'e'.repeat(40),
+            commitAfter: null,
+            at: '2026-12-23T10:00:00Z',
+            endedAt: '2026-12-23T10:00:00Z',
+          },
+          {
             id: 2,
             tag: 'v0.31.0',
             mode: 'auto',
@@ -1453,6 +1465,7 @@ describe('health', () => {
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
     expect(screen.getByText(d.served('eeeeeeeeeeee'))).toBeDefined()
+    expect(screen.getByText('v0.32.0 · already in production')).toBeDefined()
     expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()

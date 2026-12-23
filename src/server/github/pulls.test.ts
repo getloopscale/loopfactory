@@ -1451,6 +1451,26 @@ describe('lists read past their first page', () => {
     published_at: published,
   })
 
+  it('rejects a malformed publication before it can advance discovery', async () => {
+    const api = createGithubApi(async () => Response.json([release('v1', 'not-a-date')]))
+    await expect(api.releasePage('o/r', 't', 1)).rejects.toThrow()
+  })
+
+  it('reads a bounded release page even past the general catalogue limit', async () => {
+    const seen: string[] = []
+    const api = createGithubApi(async (url) => {
+      seen.push(url)
+      return Response.json(
+        Array.from({ length: 100 }, (_, i) => release('v' + i, '2026-11-12T00:00:00Z')),
+      )
+    })
+    const page = await api.releasePage('o/r', 't', 21)
+    expect(page.releases).toHaveLength(100)
+    expect(page.more).toBe(true)
+    expect(seen).toHaveLength(1)
+    expect(new URL(seen[0]).searchParams.get('page')).toBe('21')
+  })
+
   it('finds a release on the second page and keeps the filter', async () => {
     const { fetch } = pages(
       Array.from({ length: 100 }, (_, i) => release(`old${i}`, '2026-01-01T00:00:00Z')),

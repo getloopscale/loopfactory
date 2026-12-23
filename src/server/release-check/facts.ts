@@ -1,14 +1,19 @@
-import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
+import {
+  failureSignature,
+  releaseCheckFinding,
+  releaseCheckJourney,
+  releaseCheckRound,
+} from '../db/schema'
 
 import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
 
 /** Reads what `decide.ts` decides over, and decides nothing. */
 
 /** How many of the newest releases are read: a round names the untested ones among them. */
-const RELEASES_READ = 20
+export const RELEASES_READ = 20
 
 /** What a pass reads of the repository on GitHub. A read that fails fails the pass: no round from part of it. */
 export type ReleaseSource = {
@@ -105,4 +110,23 @@ export async function filedBefore(
     })
   }
   return filed
+}
+
+/** A stopped worker may still own a filing claim when the round is redelivered. */
+export async function lastFilingClaim(db: Database, round: RoundRead) {
+  const [claim] = await db
+    .select({ at: failureSignature.filedAt })
+    .from(failureSignature)
+    .innerJoin(releaseCheckFinding, eq(failureSignature.signature, releaseCheckFinding.signature))
+    .where(
+      and(
+        eq(releaseCheckFinding.roundId, round.id),
+        eq(releaseCheckFinding.state, 'reproduced'),
+        eq(failureSignature.repository, round.repository),
+        isNull(failureSignature.issueNumber),
+      ),
+    )
+    .orderBy(desc(failureSignature.filedAt))
+    .limit(1)
+  return claim?.at
 }

@@ -43,6 +43,7 @@ beforeEach(async () => {
   await getPool().query(
     'truncate table self_deploy_attempt, release_check_finding, release_check_journey, release_check_round, stage_event, task, ingress restart identity cascade',
   )
+  await getPool().query("delete from setting where key='self-deploy:discovery:o/factory'")
   published = [{ tag: 'v0.31.0', at: '2026-12-22T09:00:00Z', sha: TARGET }]
   history = { [`${TARGET}>${SERVED}`]: true }
   duringRead = undefined
@@ -252,6 +253,10 @@ describe('selfDeployPass (#1188)', () => {
     expect(nextGate(await deployFacts(getDb(), changed, REPO, env))).toBeUndefined()
     await run()
     expect(d.gate).not.toHaveBeenCalled()
+    await Promise.all([run(), run()])
+    expect(await rows()).toMatchObject([
+      { tag: 'v0.31.0', outcome: 'blocked', reason: expect.stringMatching(/resolve/) },
+    ])
     unavailable = false
     await run()
     await run()
@@ -365,6 +370,217 @@ describe('selfDeployPass (#1188)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+  it('continues a bounded scan across cron passes and gates the oldest publication first', async () => {
+    const d = deps()
+    const calls: number[] = []
+    const releases = Array.from({ length: 105 }, (_, i) => ({
+      tag: 'v' + (105 - i),
+      publishedAt: new Date(+NOW - i * 1000),
+    }))
+    const paged: DeploySource = {
+      ...source,
+      releases: async (_repo, page = 1) => {
+        calls.push(page)
+        return { releases: releases.slice((page - 1) * 100, page * 100), more: page === 1 }
+      },
+      commitOf: async (_, tag) => (tag === 'v1' ? SERVED : TARGET),
+    }
+    const run = () =>
+      selfDeployPass(getDb(), paged, REPO, { mode: 'auto', served: SERVED, stateDir: STATE }, d)
+    for (let i = 0; i < 20 && !d.launch.mock.calls.length; i++) await run()
+    expect(calls).toContain(2)
+    expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ tag: 'v2' }))
+    expect(d.gate).toHaveBeenCalledOnce()
+  })
+  it('makes bounded progress without an exact served tag and does not rescan the ancestors', async () => {
+    published = Array.from({ length: 36 }, (_, i) => ({
+      tag: 'old' + i,
+      sha: OLDER,
+      at: new Date(+NOW - i * 1000).toISOString(),
+    }))
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const lookup = vi.fn(source.commitOf)
+    const d = deps()
+    const run = () =>
+      selfDeployPass(
+        getDb(),
+        { ...source, commitOf: lookup },
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      )
+    for (let i = 0; i < 5; i++) {
+      lookup.mockClear()
+      await run()
+      expect(lookup.mock.calls.length).toBeLessThan(25)
+    }
+    expect(lookup.mock.calls.length).toBeLessThan(2)
+    expect(d.gate).not.toHaveBeenCalled()
+    published.push({ tag: 'new', sha: TARGET, at: new Date(+NOW + 1).toISOString() })
+    expect(await run()).toMatchObject({ action: 'deploy', tag: 'new' })
+  })
+  it('does not spend an unbounded number of lookups on a backlog before admitting the oldest gate', async () => {
+    await pass('trial')
+    published.push(
+      ...Array.from({ length: 150 }, (_, i) => ({
+        tag: 'later' + i,
+        sha: OLDER,
+        at: new Date(+NOW + i * 1000).toISOString(),
+      })),
+    )
+    const lookup = vi.fn(source.commitOf)
+    const d = deps()
+    await selfDeployPass(
+      getDb(),
+      { ...source, commitOf: lookup },
+      REPO,
+      { mode: 'trial', served: SERVED, stateDir: STATE },
+      d,
+    )
+    expect(lookup.mock.calls.length).toBeLessThan(25)
+    expect(d.gate).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: 'later0' }),
+      expect.any(Function),
+    )
+  })
+  it('deploys the passed gate while paging through a burst of newer pending releases', async () => {
+    const d = deps()
+    let more = false
+    d.gate = async () => {
+      more = true
+      return { ok: true, reason: 'passed' }
+    }
+    const burst: DeploySource = {
+      ...source,
+      releases: async () =>
+        more
+          ? {
+              releases: Array.from({ length: 100 }, (_, i) => ({
+                tag: 'later' + i,
+                publishedAt: new Date(+NOW + i * 1000),
+              })),
+              more: true,
+            }
+          : source.releases(REPO, 1),
+    }
+    expect(
+      await selfDeployPass(
+        getDb(),
+        burst,
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      ),
+    ).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+  it('keeps an earlier descendant behind a new alias of production at activation', async () => {
+    published.push({ tag: 'alias', at: NOW.toISOString(), sha: SERVED })
+    expect(await pass('auto')).toMatchObject({ action: 'deploy', commit: TARGET })
+  })
+  it('never anchors discovery to the oldest release while production identity is missing', async () => {
+    published.unshift({ tag: 'history', at: new Date(+NOW - 86400000).toISOString(), sha: OLDER })
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const d = deps()
+    await selfDeployPass(getDb(), source, REPO, { mode: 'auto', served: null, stateDir: STATE }, d)
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+  })
+  it('persists completed lookups before a rate limit and resumes at the interrupted tag', async () => {
+    published.push({ tag: 'later', at: NOW.toISOString(), sha: OLDER })
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const limited = new RateLimited(403, 'core', NOW, 'limit')
+    const lookup = vi
+      .fn(source.commitOf)
+      .mockResolvedValueOnce(OLDER)
+      .mockRejectedValueOnce(limited)
+    const d = deps()
+    const run = () =>
+      selfDeployPass(
+        getDb(),
+        { ...source, commitOf: lookup },
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      )
+    await expect(run()).rejects.toBe(limited)
+    lookup.mockClear()
+    expect(await run()).toMatchObject({ action: 'deploy', commit: TARGET })
+    expect(lookup.mock.calls.some(([, tag]) => tag === 'later')).toBe(false)
+  })
+  it('does not gate the old production tag after restarting on a newer release', async () => {
+    published.unshift({ tag: 'base', at: '2026-12-20T00:00:00Z', sha: SERVED })
+    const d = deps()
+    expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: TARGET })
+    d.read = () => ({
+      kind: 'result',
+      result: {
+        outcome: 'deployed',
+        commitAfter: TARGET,
+        backup: null,
+        migrated: false,
+        reason: 'healthy',
+      },
+    })
+    await selfDeployPass(
+      getDb(),
+      source,
+      REPO,
+      { mode: 'auto', served: TARGET, stateDir: STATE },
+      d,
+    )
+    expect(d.gate).toHaveBeenCalledOnce()
+    expect(d.launch).toHaveBeenCalledOnce()
+  })
+  it('does not forget an intervening release first listed after a newer publication', async () => {
+    await pass('trial')
+    published.push({ tag: 'later', at: '2026-12-23T00:00:00Z', sha: OLDER })
+    await pass('trial')
+    published.push({ tag: 'middle', at: '2026-12-22T11:00:00Z', sha: 'd'.repeat(40) })
+    const d = deps()
+    await pass('trial', d)
+    expect(d.gate).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: 'middle' }),
+      expect.any(Function),
+    )
+  })
+  it('bounds discovery when current and remembers the publication boundary before the first gate', async () => {
+    published = Array.from({ length: 2100 }, (_, i) => ({
+      tag: 'old' + i,
+      sha: OLDER,
+      at: new Date(+NOW - (i + 1) * 60000).toISOString(),
+    }))
+    published.push({ tag: 'current', sha: SERVED, at: NOW.toISOString() })
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
+    const lookup = vi.fn(source.commitOf)
+    const d = deps()
+    const run = () =>
+      selfDeployPass(
+        getDb(),
+        { ...source, commitOf: lookup },
+        REPO,
+        { mode: 'auto', served: SERVED, stateDir: STATE },
+        d,
+      )
+    await run()
+    expect(lookup.mock.calls.length).toBeLessThan(25)
+    expect((await rows()).some((r) => r.publicationBaseline)).toBe(true)
+    expect(await rows()).toMatchObject([
+      { outcome: 'current', tag: 'current', commitTarget: SERVED },
+    ])
+    lookup.mockClear()
+    await run()
+    expect(lookup).not.toHaveBeenCalled()
+    published.pop()
+    await run()
+    expect(lookup).not.toHaveBeenCalled()
+    published.push({ tag: 'next', sha: TARGET, at: new Date(+NOW + 1).toISOString() })
+    expect(await run()).toMatchObject({ action: 'deploy', tag: 'next' })
   })
   it('never gates older history, a pre-release or the served tag', async () => {
     published.unshift(

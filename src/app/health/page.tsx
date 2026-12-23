@@ -201,6 +201,7 @@ const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
   gate_passed: 'success',
   gate_failed: 'destructive',
   drained: 'info',
+  current: 'success',
   blocked: 'neutral',
   waiting: 'info',
   trial: 'info',

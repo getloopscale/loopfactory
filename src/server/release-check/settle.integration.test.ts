@@ -31,6 +31,7 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 beforeEach(async () => {
+  await getPool().query("delete from setting where key='self-deploy:discovery:o/factory'")
   await getPool().query(
     'truncate table self_deploy_attempt,release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )

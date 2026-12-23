@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { readDatabaseUrl } from '../db/config'
@@ -10,6 +10,7 @@ import { actionDeps } from '../panel/deps'
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
 import {
+  checkStagingDatabases,
   databaseIdentity,
   deployFromEnv,
   readRepositories,
@@ -111,11 +112,10 @@ export function gateTarget(env: NodeJS.ProcessEnv): {
   const database = (root: string) =>
     readDatabaseUrl(parseEnv(readFileSync(join(root, '.env.local'), 'utf8')))
   const db = databaseIdentity(database(dir))
+  checkStagingDatabases(env, true, db, other)
   if (
     !env.DATABASE_URL ||
     databaseIdentity(env.DATABASE_URL) === db ||
-    (other &&
-      (realpathSync(dir) === realpathSync(other) || databaseIdentity(database(other)) === db)) ||
     (otherUrl && new URL(otherUrl).hostname === origin.hostname) ||
     env.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim().replace(/\.service$/, '') === 'aifactory-gate'
   )
