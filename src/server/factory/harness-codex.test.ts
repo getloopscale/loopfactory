@@ -11,11 +11,12 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { retryableFailure } from '../../shared/panel'
 
 import { codexAccount, saveCodexLogin } from './codex-auth'
+import { engineModels } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
 import { providerRefusal } from './harness'
 import {
@@ -376,10 +377,50 @@ describe('codexHarness', () => {
     expect(sandbox.backend.commands[0]).toContain(`@openai/codex@${CODEX_VERSION}`)
   })
 
+  it('populates engineModels after one subscription pass without a host CLI cache', async ({
+    onTestFinished,
+  }) => {
+    const home = loginDir(5 * 24 * 3600)
+    vi.stubEnv('HOME', home)
+    onTestFinished(() => {
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    })
+    const env = { FACTORY_CODEX_HOME: home }
+    expect(engineModels(env).codex.models).toEqual([])
+    const harness = codexHarness(
+      { kind: 'subscription', home },
+      {
+        now: () => NOW,
+        fetch: async () =>
+          Response.json({
+            models: [
+              {
+                slug: 'gpt-6.1-terra',
+                visibility: 'list',
+                supported_reasoning_levels: [{ effort: 'high' }],
+              },
+            ],
+          }),
+      },
+    )
+    const sandbox = new FakeSandbox(() => ({ stdout: done }))
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: await harness.egress() })
+    await harness.prepare?.(backend)
+    expect((await harness.run(backend, input)).ok).toBe(true)
+    expect(engineModels(env).codex).toMatchObject({
+      models: [{ id: 'gpt-6.1-terra', efforts: ['high'] }],
+      efforts: ['high'],
+    })
+  })
+
   it('signs the subscription access token at chatgpt.com and installs a placeholder login', async () => {
     const home = loginDir(5 * 24 * 3600)
     const access = JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8')).tokens.access_token
-    const harness = codexHarness({ kind: 'subscription', home }, { now: () => NOW })
+    const harness = codexHarness(
+      { kind: 'subscription', home },
+      { now: () => NOW, fetch: async () => new Response(null, { status: 503 }) },
+    )
     const sandbox = new FakeSandbox(() => ({ stdout: done }))
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
 

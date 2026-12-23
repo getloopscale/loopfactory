@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -9,6 +12,9 @@ import { repository, setting } from '../db/schema'
 import { ActionRefused } from '../panel/actions'
 import { changeAgentSettings } from '../panel/agent-settings'
 
+import { saveCodexLogin } from './codex-auth'
+import { refreshCodexModels } from './codex-models'
+import { CODEX_VERSION } from './harness-codex'
 import { agentsView } from './agent-view'
 import {
   agentSettings,
@@ -189,6 +195,36 @@ const cache = JSON.stringify({
 const read = () => cache
 
 describe("the security role's effort", () => {
+  it('accepts a discovered Codex security model and refuses an unlisted one', async ({
+    onTestFinished,
+  }) => {
+    const home = mkdtempSync(join(tmpdir(), 'settings-models-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const env = { FACTORY_CODEX_AUTH: 'subscription', FACTORY_CODEX_HOME: home }
+    await saveCodexLogin(
+      { access: 'test', refresh: 'test', idToken: 'test', expires: Date.now() + 9 * 86_400_000 },
+      env,
+    )
+    await refreshCodexModels(
+      home,
+      CODEX_VERSION,
+      async () => ({ accessToken: 'test', idToken: 'test' }),
+      async () => new Response(cache),
+    )
+    await saveChosen(getDb(), { security: 'codex', models: { security: 'gpt-6.1-sol' } }, env)
+    expect((await agentSettings(getDb(), env)).chosenModel.security).toBe('gpt-6.1-sol')
+    const switched = { ...ready, FACTORY_CODEX_HOME: home }
+    const readFactory = (path: string) =>
+      path.startsWith(home + '/') ? readFileSync(path, 'utf8') : ''
+    expect((await agentSettings(getDb(), switched, readFactory)).engines.codex.models).toEqual([])
+    await expect(
+      saveChosen(getDb(), { models: { security: 'gpt-6.1-sol' } }, switched, readFactory),
+    ).rejects.toThrow(/not a model codex offers/)
+    await expect(saveChosen(getDb(), { models: { security: 'unlisted' } }, env)).rejects.toThrow(
+      /not a model codex offers/,
+    )
+  })
+
   it('refuses an effort below the highest the agent offers, and stores none', async () => {
     await expect(
       saveChosen(getDb(), { efforts: { security: 'low' } }, ready, read),
