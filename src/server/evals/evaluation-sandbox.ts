@@ -14,7 +14,14 @@ import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION, IMAGE_INPUTS, type EvalCase 
 import type { caseSettings } from './check-inputs'
 import { SUITE_TIMEOUT_MS } from './suite'
 
-export class InvalidTranscript extends Error {}
+// Only these host-authored diagnostics may be shown in a handover.
+export class EvaluationTimeout extends Error {}
+export class DeliveryFailure extends Error {}
+export class InvalidTranscript extends DeliveryFailure {
+  constructor() {
+    super('Invalid or incomplete transcript')
+  }
+}
 const turns = z
   .array(
     z.strictObject({
@@ -97,12 +104,10 @@ export async function command(
     '/bin/bash -o pipefail -c ' + shellEscapePosix(pipeline) + ' 2>/dev/null',
     { timeoutMs },
   )
-  if (result.exitCode !== 0 || result.timedOut || Buffer.byteLength(result.stdout) > limit)
-    throw new Error(
-      result.timedOut
-        ? 'Evaluation timed out'
-        : 'Evaluation step failed or output exceeded its limit',
-    )
+  if (result.timedOut || result.exitCode === 124)
+    throw new EvaluationTimeout('Evaluation timed out')
+  if (result.exitCode !== 0 || Buffer.byteLength(result.stdout) > limit)
+    throw new Error('Evaluation step failed or output exceeded its limit')
   return result.stdout
 }
 
@@ -143,9 +148,11 @@ export async function isolated<T>(
   }
 }
 
+class InvalidArtifact extends Error {}
+
 function decoded(data: string) {
   const bytes = Buffer.from(data, 'base64')
-  if (bytes.toString('base64') !== data) throw new Error('Incomplete transfer')
+  if (bytes.toString('base64') !== data) throw new InvalidArtifact('Incomplete transfer')
   return bytes
 }
 
@@ -160,7 +167,7 @@ export async function download(b: SandboxBackend, path: string, limit: number) {
     ),
   )
   if (!Number.isSafeInteger(size) || size <= 0 || size > limit)
-    throw new Error('Invalid artifact size')
+    throw new InvalidArtifact('Invalid artifact size')
   const chunks: Buffer[] = []
   for (let offset = 0; offset < size;) {
     const count = Math.min(48 * 1024, limit - offset + 1)
@@ -172,7 +179,8 @@ export async function download(b: SandboxBackend, path: string, limit: number) {
         4 * Math.ceil(count / 3),
       ),
     )
-    if (chunk.length !== Math.min(count, size - offset)) throw new Error('Artifact changed')
+    if (chunk.length !== Math.min(count, size - offset))
+      throw new InvalidArtifact('Artifact changed')
     chunks.push(chunk)
     offset += chunk.length
   }
@@ -303,7 +311,9 @@ export async function candidate(
       cwd + 'corepack enable && pnpm install --frozen-lockfile',
       600000,
     )
-    if (install.exitCode !== 0 || install.timedOut) throw new Error('Evaluation install failed')
+    if (install.timedOut || install.exitCode === 124)
+      throw new EvaluationTimeout('Evaluation install timed out')
+    if (install.exitCode !== 0) throw new Error('Evaluation install failed')
     for (const [i, c] of cases.entries()) {
       env.signal.throwIfAborted()
       const prefix = '/tmp/delivery-' + i
@@ -321,18 +331,38 @@ export async function candidate(
           cwd + 'node --import tsx src/server/evals/candidate.ts ' + i,
           roles.timeouts.sandboxMs,
         )
-        if (run.exitCode !== 0 || run.timedOut) throw new Error('Evaluation case failed')
-        return {
-          bundle: await download(b, prefix + '.bundle', 32 * 1024 * 1024),
-          transcript: validateTranscript(
+        const readLog = async () =>
+          validateTranscript(
             await download(b, prefix + '.log', 4 * 1024 * 1024),
             roles.selected.builder.resumable ||
               Boolean(
                 roles.selected.planner &&
                 roles.selected.planner.name !== roles.selected.builder.name,
               ),
-          ),
+          )
+        if (run.timedOut || run.exitCode === 124) throw new EvaluationTimeout('Candidate timed out')
+        if (run.exitCode !== 0) {
+          // A refusal can leave a transcript but no bundle. Only report what
+          // the host could validate, never candidate summaries or verdicts.
+          const evidence = await readLog().then(
+            () => 'transcript received',
+            (error) =>
+              error instanceof InvalidTranscript
+                ? 'invalid or incomplete transcript'
+                : 'transcript unavailable',
+          )
+          throw new DeliveryFailure('No approved delivery, ' + evidence)
         }
+        const bundle = await download(b, prefix + '.bundle', 32 * 1024 * 1024).catch((error) => {
+          if (error instanceof InvalidArtifact)
+            throw new DeliveryFailure('Invalid delivery bundle: ' + error.message)
+          throw error
+        })
+        const transcript = await readLog().catch((error) => {
+          if (error instanceof EvaluationTimeout || error instanceof InvalidTranscript) throw error
+          throw new DeliveryFailure('Missing or unreadable transcript')
+        })
+        return { bundle, transcript }
       })
     }
     return blobs

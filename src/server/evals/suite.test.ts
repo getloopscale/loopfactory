@@ -352,6 +352,57 @@ const baseline: Baseline = {
 }
 
 describe('checkBeforeDeploy', () => {
+  it('compares the legacy security pin with the effective effort at that ceiling', async () => {
+    const repo = 'paulohenriquevn/aifactory-playground'
+    const id = repo + '#63'
+    const saved: Baseline = JSON.parse(readFileSync('evals/baseline.json', 'utf8'))
+    const setup = Object.fromEntries(
+      Object.entries(saved.setup)
+        .filter(([key]) => key.startsWith(repo + ' '))
+        .map(([key, value]) => [
+          key.replace(repo, id),
+          key.endsWith(' securityEffort') ? 'high' : value,
+        ]),
+    )
+    const input = { quickIds: [id], baseline: saved, changedPaths: [], runQuick: async () => [] }
+    expect((await checkBeforeDeploy({ ...input, setup })).ran).toBe(false)
+    expect(
+      (await checkBeforeDeploy({ ...input, setup: { ...setup, [id + ' securityEffort']: 'low' } }))
+        .ran,
+    ).toBe(true)
+  })
+  it.each(['repository', 'case'])(
+    'compares only quick cases against a full %s baseline',
+    async (scope) => {
+      const repo = 'paulohenriquevn/aifactory-playground'
+      const id = repo + '#63'
+      const other = repo + '#9004'
+      const saved: Baseline = JSON.parse(readFileSync('evals/baseline.json', 'utf8'))
+      const builder = saved.setup[repo + ' builder']
+      expect(builder).toBeTruthy()
+      const setup = { [id + ' builder']: builder, [other + ' builder']: builder }
+      const previous: Baseline['setup'] =
+        scope === 'repository'
+          ? { [repo + ' builder']: builder, 'loopscale-evals/framework builder': 'codex' }
+          : { ...setup, [repo + '#999 builder']: 'codex' }
+      const input = {
+        quickIds: [id, other],
+        baseline: { ...baseline, setup: previous },
+        changedPaths: [],
+        runQuick: async () => [],
+      }
+      expect((await checkBeforeDeploy({ ...input, setup })).ran).toBe(false)
+      expect(
+        (
+          await checkBeforeDeploy({
+            ...input,
+            setup: { ...setup, [other + ' builder']: 'changed' },
+          })
+        ).changed,
+      ).toEqual([other + ' builder: ' + builder + ' -> changed'])
+    },
+  )
+
   it('runs nothing when no file of the agent configuration changed and the setup is the same', async () => {
     let ran = false
     const checked = await checkBeforeDeploy({

@@ -87,6 +87,27 @@ assert.strictEqual(value(), 42)
 ${tail}`
 const fixtures: Fixture[] = [
   [
+    'Object.assign(function count() { return ++count.calls }, {calls:0})',
+    direct,
+    false,
+    false,
+    `const count = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(count(), 1)
+assert.strictEqual(count.calls, 1)
+assert.strictEqual(require('./value.cjs')(), 2)
+assert.strictEqual(count.calls, 2)`,
+    true,
+  ],
+  [
+    'Object.assign(function count() { ++count.calls; return 42 }, {calls:0})',
+    direct,
+    false,
+    false,
+    deferred('assert.strictEqual(value.calls, 0)'),
+    false,
+  ],
+  [
     counter,
     direct,
     false,

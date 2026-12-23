@@ -5,6 +5,7 @@ import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
 import type { CaseResult } from './compare'
 import {
+  EvaluationTimeout,
   checkout,
   command,
   isolated,
@@ -175,13 +176,27 @@ function observe() {
           return scalar(Reflect.apply(value, this === undefined ? undefined : scalar(this), args.map(scalar)))
         } catch { unsupported() }
       }
-      for (const key of Object.getOwnPropertyNames(value)) {
-        if (['prototype','caller','arguments'].includes(key)) continue
-        const descriptor = Object.getOwnPropertyDescriptor(value, key)
-        scalar(descriptor.value)
-        Object.defineProperty(wrapper, key, descriptor)
+      // Refresh primitive descriptors at observation time, including when a
+      // different import or a microtask has mutated the same export.
+      const internal = new Set(['prototype','caller','arguments'])
+      function refresh() {
+        for (const key of Object.getOwnPropertyNames(wrapper)) {
+          if (!internal.has(key) && !Object.hasOwn(value, key)) delete wrapper[key]
+        }
+        for (const key of Object.getOwnPropertyNames(value)) {
+          if (internal.has(key)) continue
+          const descriptor = Object.getOwnPropertyDescriptor(value, key)
+          scalar(descriptor.value)
+          Object.defineProperty(wrapper, key, descriptor)
+        }
       }
-      wrappers.set(value, wrapper)
+      wrappers.set(value, new Proxy(wrapper, {
+        get(target, key) { refresh(); return Reflect.get(target, key) },
+        has(target, key) { refresh(); return Reflect.has(target, key) },
+        ownKeys(target) { refresh(); return Reflect.ownKeys(target) },
+        getOwnPropertyDescriptor(target, key) { refresh(); return Reflect.getOwnPropertyDescriptor(target, key) },
+        set: unsupported, defineProperty: unsupported, deleteProperty: unsupported
+      }))
     }
     return wrappers.get(value)
   }
@@ -247,6 +262,7 @@ function invoke(fn, paths, input) {
 const child = invoke(observe, files, JSON.stringify({spec, source, files, tag}))
 const reply = child.output?.[3]?.toString()
 function judge() {
+  if (child.error?.code === 'ETIMEDOUT') return process.stdout.write('timeout')
   if (child.error || child.signal || !reply || !count) return
   const complete = reply.startsWith(tag + 'complete[')
   if (!complete && !reply.startsWith(tag + 'threw[')) return
@@ -264,6 +280,7 @@ function judge() {
   if (!complete || child.status !== 0 || seen.size !== count) return
   const token = require('node:crypto').randomUUID()
   const original = invoke(native, [...files, spec], token)
+  if (original.error?.code === 'ETIMEDOUT') return process.stdout.write('timeout')
   if (original.error || original.status !== 0) return
   const evidence = original.output?.[3]?.toString()
   if (evidence === token + 'complete') process.stdout.write('complete')
@@ -327,15 +344,20 @@ export async function judgeCase(
         : 'The check does not establish that it runs the withheld tests'
     if (!covered && !trial) return unmeasured(c, missing)
     await b.uploadFile('/tmp/delivered.bundle', delivery.bundle)
-    await command(
-      b,
-      git +
-        'fetch --no-tags /tmp/delivered.bundle HEAD && ' +
+    try {
+      await command(
+        b,
         git +
-        'merge-base --is-ancestor ' +
-        c.baseSha +
-        ' FETCH_HEAD',
-    )
+          'fetch --no-tags /tmp/delivered.bundle HEAD && ' +
+          git +
+          'merge-base --is-ancestor ' +
+          c.baseSha +
+          ' FETCH_HEAD',
+      )
+    } catch (error) {
+      if (error instanceof EvaluationTimeout) throw error
+      return unmeasured(c, 'Invalid delivery bundle or case base')
+    }
     const changed = await paths(c.baseSha + ' FETCH_HEAD')
     if (!changed.length || changed.some((p) => controls.test(p)))
       return unmeasured(c, 'Empty delivery or changed test infrastructure')
@@ -418,6 +440,7 @@ export async function judgeCase(
           DEFAULT_CHECK_MS,
           32,
         )
+        if (evidence === 'timeout') return unmeasured(c, path + ' timed out')
         if (evidence === 'failed')
           return { ...measured, passed: false, reason: path + ' failed the delivered branch' }
         if (evidence !== 'complete') {

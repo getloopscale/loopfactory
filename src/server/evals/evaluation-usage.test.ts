@@ -23,3 +23,13 @@ it('reads only the provider counters through the host billing connection', async
     ),
   ).rejects.toThrow('limit')
 })
+
+it('keeps the final provider counters on a spending limit refusal', async () => {
+  const final = { agentUsd: 3, sandboxUsd: 5, sandboxLimitUsd: 5 }
+  await expect(
+    usage(
+      { EVALUATION_USAGE_URL: 'https://billing.example.org', EVALUATION_USAGE_TOKEN: 'host' },
+      async () => Response.json(final),
+    ),
+  ).rejects.toMatchObject({ counters: final })
+})

@@ -10,18 +10,19 @@ import {
   setupForCases,
 } from './check-inputs'
 import { fingerprintBlobs, receiptsFolder, recordPass, type Pass } from './check-receipt'
-import type { Baseline, CaseResult, Comparison } from './compare'
+import { compareWithBaseline, type Baseline, type CaseResult, type Comparison } from './compare'
 import {
-  InvalidTranscript,
+  DeliveryFailure,
+  EvaluationTimeout,
   candidate,
   credentials,
   deployedJudge,
   type Delivery,
   type Environment,
 } from './evaluation-sandbox'
-import { cost, usage } from './evaluation-usage'
+import { cost, SpendingLimit, usage } from './evaluation-usage'
 import { judgeCase, unmeasured } from './judge-case'
-import { checkWithRecord, SUITE_TIMEOUT_MS } from './suite'
+import { checkWithRecord, SUITE_TIMEOUT_MS, suiteTimes } from './suite'
 
 export type Evaluation = {
   reasons: string[]
@@ -72,7 +73,8 @@ export async function evaluate(
   }
   // The candidate's evaluation account cannot list or control the judge sandboxes.
   const judgeEnv: Environment = { provider: sandboxProviderFromEnv(), github, agents: [], signal }
-  const results: CaseResult[] = []
+  const previous = JSON.parse(baseline) as Baseline
+  const results = quick.map((c) => unmeasured(c, 'Case did not start'))
   const deliveries = new Map<string, Delivery>()
   const notes: string[] = []
   try {
@@ -83,40 +85,67 @@ export async function evaluate(
       costNotes: [],
     }
   }
-  const blobs = await candidate(
-    candidateEnv,
-    repo,
-    sha,
-    { base, ...deployedJudge() },
-    quick,
-    async (c) => inputs[quick.indexOf(c)],
-    async (c, deliver) => {
-      const start = Date.now()
-      try {
-        const before = await usage(env)
-        const delivery = await deliver()
-        const spending = cost(before, await usage(env))
-        deliveries.set(c.id, delivery)
-        notes.push(
-          `${c.id} — provider reported $${spending.agentUsd.toFixed(3)} agent, $${spending.sandboxUsd.toFixed(3)} sandbox`,
-        )
-        results.push({
-          ...unmeasured(c, 'Awaiting checks'),
-          costUsd: spending.agentUsd,
-          durationMs: Date.now() - start,
-        })
-      } catch (error) {
-        results.push(
-          unmeasured(
-            c,
-            error instanceof InvalidTranscript
-              ? 'Invalid or incomplete transcript'
-              : 'Missing delivery or provider usage',
-          ),
-        )
-      }
-    },
-  )
+  let blobs: Map<string, Buffer>
+  try {
+    blobs = await candidate(
+      candidateEnv,
+      repo,
+      sha,
+      { base, ...deployedJudge() },
+      quick,
+      async (c) => inputs[quick.indexOf(c)],
+      async (c, deliver) => {
+        const start = Date.now()
+        const result = results[quick.indexOf(c)]
+        try {
+          const before = await usage(env)
+          let delivery: Delivery | undefined
+          try {
+            delivery = await deliver()
+            result.reason = 'Delivery received, judge did not start'
+          } catch (error) {
+            result.reason =
+              error instanceof EvaluationTimeout || signal.aborted
+                ? 'Candidate timed out'
+                : error instanceof DeliveryFailure
+                  ? error.message
+                  : 'Missing delivery or unreadable evidence'
+          }
+          // The provider meters failed passes too. A valid bundle alone cannot
+          // advance to judgement without both readings.
+          const after = await usage(env).catch((error) => {
+            if (error instanceof SpendingLimit) return error.counters
+            throw error
+          })
+          const spending = cost(before, after, true)
+          result.costUsd = spending.agentUsd
+          notes.push(
+            `${c.id} — provider reported $${spending.agentUsd.toFixed(3)} agent, $${spending.sandboxUsd.toFixed(3)} sandbox`,
+          )
+          if (after.sandboxUsd >= after.sandboxLimitUsd)
+            result.reason += '. Evaluation spending limit reached'
+          else if (!spending.agentUsd) result.reason += '. Missing agent usage'
+          else if (delivery) deliveries.set(c.id, delivery)
+        } catch {
+          result.reason += '. Could not verify provider usage'
+        } finally {
+          result.durationMs = Date.now() - start
+        }
+      },
+    )
+  } catch (error) {
+    const timedOut = signal.aborted || error instanceof EvaluationTimeout
+    return {
+      reasons: [
+        timedOut
+          ? 'Candidate evaluation timed out'
+          : 'Candidate evaluation could not start or complete',
+      ],
+      cases: results,
+      comparison: compareWithBaseline(results, previous),
+      costNotes: notes,
+    }
+  }
   for (const [i, c] of quick.entries()) {
     const delivery = deliveries.get(c.id)
     if (!delivery) continue
@@ -124,42 +153,59 @@ export async function evaluate(
     try {
       const judged = await judgeCase(judgeEnv, c, delivery, trial)
       results[i] = { ...judged, costUsd, durationMs }
-    } catch {
-      results[i] = unmeasured(c, 'Could not verify the delivered branch')
+    } catch (error) {
+      results[i].reason =
+        error instanceof EvaluationTimeout || signal.aborted
+          ? 'Judge timed out'
+          : 'Judge failed to verify the delivered branch'
     }
   }
   const print = () => fingerprintBlobs({ setup, baseline, cases }, blobs)
   let comparison: Comparison | undefined
   let receipt: Pass | undefined
-  const checked = await checkWithRecord(started, {
-    baseline: JSON.parse(baseline) as Baseline,
-    changedPaths: paths,
-    quickIds: quick.map((c) => c.id),
-    quickCases: quick.length,
-    judgeCases: blockedIssues.length,
-    onComparison: (value) => {
-      comparison = value
-    },
-    readSetup: async () => setup,
-    runQuick: async () => ({ results, skipped: [] }),
-    runJudge: async () => {
-      const failures: string[] = []
-      for (const issue of blockedIssues) {
-        try {
-          await answersBlocked(issue)
-        } catch {
-          failures.push(issue.name)
+  let checked: Awaited<ReturnType<typeof checkWithRecord>>
+  try {
+    checked = await checkWithRecord(started, {
+      baseline: previous,
+      changedPaths: paths,
+      quickIds: quick.map((c) => c.id),
+      quickCases: quick.length,
+      judgeCases: blockedIssues.length,
+      onComparison: (value) => {
+        comparison = value
+      },
+      readSetup: async () => setup,
+      runQuick: async () => ({ results, skipped: [] }),
+      runJudge: async () => {
+        const failures: string[] = []
+        for (const issue of blockedIssues) {
+          try {
+            await answersBlocked(issue)
+          } catch {
+            failures.push(issue.name)
+          }
         }
-      }
-      return failures
-    },
-    fingerprint: print,
-    find: () => undefined,
-    commit: () => sha,
-    record: (pass) => {
-      receipt = pass
-    },
-  })
+        return failures
+      },
+      fingerprint: print,
+      find: () => undefined,
+      commit: () => sha,
+      record: (pass) => {
+        receipt = pass
+      },
+    })
+  } catch {
+    const timedOut = signal.aborted || Date.now() >= suiteTimes(started).abandonAtMs
+    const available = comparison ?? compareWithBaseline(results, previous)
+    return {
+      reasons: [
+        timedOut ? 'Evaluation check timed out' : 'Could not complete the trusted evaluation check',
+      ],
+      cases: results,
+      comparison: available,
+      costNotes: [...available.costNotes, ...notes],
+    }
+  }
   const reasons = [...checked.reasons]
   if (!receipt || !checked.recorded || !checked.ok || !checked.ran)
     reasons.push(checked.notRecorded ?? 'No complete evaluation')

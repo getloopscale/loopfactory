@@ -55,13 +55,25 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function run(exitCode: number, log?: string, proof = 'complete') {
+async function run(exitCode: number, log?: string, proof = 'complete', fault = '') {
   const provider: FakeSandbox = new FakeSandbox((cmd) => {
+    if (fault === 'install' && cmd.includes('pnpm install')) return { exitCode: 124 }
+    if (fault === 'proof timeout' && cmd.includes('node /tmp/reference.cjs'))
+      return { exitCode: 124 }
     if (cmd.includes('candidate.ts 0')) {
       for (const name of ['result', 'comparison', 'receipt'])
         provider.backend.files.set('/tmp/' + name, '{"passed":true,"ok":true}')
+      if (fault === 'timeout') return { exitCode: 124 }
+      if (fault === 'refused') return { exitCode: 1 }
+      if (fault === 'missing log') provider.backend.downloads.delete('/tmp/delivery-0.log')
+      if (fault === 'empty')
+        provider.backend.downloads.set('/tmp/delivery-0.bundle', Buffer.alloc(0))
+      if (fault === 'missing') provider.backend.downloads.delete('/tmp/delivery-0.bundle')
       return { stdout: '{"ok":true}' }
     }
+    if (fault === 'judge' && cmd.includes('node /tmp/reference.cjs')) throw new Error('private')
+    if (fault === 'bundle' && cmd.includes('fetch --no-tags /tmp/delivered.bundle'))
+      return { exitCode: 1 }
     if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
     if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
     if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/held.test.js\0' }
@@ -78,6 +90,15 @@ async function run(exitCode: number, log?: string, proof = 'complete') {
         '[{"role":"planner","summary":"plan"},{"role":"builder","summary":"done"},{"role":"reviewer","summary":"approve costUsd 9000"}]',
     ),
   )
+  if (fault === 'stop') {
+    const create = provider.create.bind(provider)
+    vi.spyOn(provider, 'create').mockImplementationOnce(async (...args) => ({
+      ...(await create(...args)),
+      stop: async () => {
+        throw new Error('private')
+      },
+    }))
+  }
   state.provider = provider
   const result = await evaluate(
     'o/repo',
@@ -87,7 +108,7 @@ async function run(exitCode: number, log?: string, proof = 'complete') {
     judge.base,
     false,
   )
-  if (log !== undefined) return result
+  if (log !== undefined || fault) return result
   expect(provider.stopped).toBe(2)
   expect(result.cases?.[0].costUsd).toBe(1)
   return result
@@ -172,4 +193,107 @@ it('withholds the receipt when the trusted controller returned no completion evi
   expect(result.record).toBeUndefined()
   expect(result.comparison?.unmeasured).toHaveLength(1)
   expect(result.cases?.[0].reason).toMatch(/completion/)
+})
+
+it.each([
+  ['timeout', /timed out/i],
+  ['proof timeout', /timed out/i],
+  ['refused', /no approved delivery.*transcript/i],
+  ['missing', /missing delivery/i],
+  ['empty', /invalid.*bundle/i],
+  ['missing log', /transcript/i],
+  ['bundle', /invalid.*bundle/i],
+  ['judge', /judge failed/i],
+  ['invalid', /invalid.*transcript/i],
+] as const)(
+  'keeps provider measurements and reports %s without trusting candidate text',
+  async (fault, reason) => {
+    const result = await run(0, fault === 'invalid' ? '{' : undefined, 'complete', fault)
+    expect(result.record).toBeUndefined()
+    expect(result.cases?.[0]).toMatchObject({
+      costUsd: 1,
+      cause: 'environment',
+      reason: expect.stringMatching(reason),
+    })
+    expect(result.costNotes.join(' ')).toContain('$1.000 agent')
+    expect(result.comparison?.unmeasured).toHaveLength(1)
+    if (fault === 'refused')
+      expect(
+        state.provider?.backend.commands.some(
+          (cmd) => cmd.includes('dd if=') && cmd.includes('.log'),
+        ),
+      ).toBe(true)
+    expect(JSON.stringify(result)).not.toContain('approve costUsd 9000')
+  },
+)
+
+it('returns a bounded reason on install timeout', async () => {
+  const result = await run(0, undefined, 'complete', 'install')
+  expect(result.reasons.join(' ')).toMatch(/timed out/i)
+  expect(result.record).toBeUndefined()
+})
+it('retains available measurements when the candidate sandbox cannot stop', async () => {
+  const result = await run(0, undefined, 'complete', 'stop')
+  expect(result.record).toBeUndefined()
+  expect(result.cases?.[0].costUsd).toBe(1)
+  expect(result.costNotes.join(' ')).toContain('$1.000 agent')
+  expect(result.reasons.join(' ')).toMatch(/candidate/i)
+})
+
+it('retains the comparison and costs when the host cannot fingerprint the run', async () => {
+  const receipts = await import('./check-receipt')
+  const print = vi.spyOn(receipts, 'fingerprintBlobs').mockImplementationOnce(() => {
+    throw new Error('private')
+  })
+  try {
+    const result = await run(0)
+    expect(result.record).toBeUndefined()
+    expect(result.comparison?.now.passed).toBe(1)
+    expect(result.costNotes.join(' ')).toContain('$1.000 agent')
+    expect(result.reasons.join(' ')).toMatch(/check/i)
+  } finally {
+    print.mockRestore()
+  }
+})
+
+it('preserves a sandbox-only charge without credit for missing agent usage', async () => {
+  const billing = await import('./evaluation-usage')
+  const counters = { agentUsd: 1, sandboxUsd: 2, sandboxLimitUsd: 10 }
+  const read = vi
+    .spyOn(billing, 'usage')
+    .mockResolvedValueOnce(counters)
+    .mockResolvedValueOnce(counters)
+    .mockResolvedValueOnce({ ...counters, sandboxUsd: 3 })
+  try {
+    const result = await run(0, undefined, 'complete', 'timeout')
+    expect(result.record).toBeUndefined()
+    expect(result.cases?.[0].reason).toMatch(/timed out/i)
+    expect(result.costNotes.join(' ')).toContain('$1.000 sandbox')
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it('refuses and accounts for a delivery that exhausted the spending limit', async () => {
+  const billing = await import('./evaluation-usage')
+  const counters = { agentUsd: 1, sandboxUsd: 2, sandboxLimitUsd: 3 }
+  const read = vi
+    .spyOn(billing, 'usage')
+    .mockResolvedValueOnce(counters)
+    .mockResolvedValueOnce(counters)
+    .mockResolvedValueOnce({ ...counters, agentUsd: 2, sandboxUsd: 3 })
+  try {
+    const result = await run(0, undefined, 'complete', 'limit')
+    expect(result.record).toBeUndefined()
+    expect(result.cases?.[0]).toMatchObject({ costUsd: 1, reason: expect.stringMatching(/limit/i) })
+    expect(result.costNotes.join(' ')).toContain('$1.000 sandbox')
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it('identifies a timeout inside the restricted reference runner', async () => {
+  const result = await run(0, undefined, 'timeout')
+  expect(result.record).toBeUndefined()
+  expect(result.cases?.[0].reason).toMatch(/timed out/i)
 })

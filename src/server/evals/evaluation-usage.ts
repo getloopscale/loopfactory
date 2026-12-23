@@ -7,6 +7,13 @@ const counters = z.object({
   sandboxUsd: z.number().nonnegative().finite(),
   sandboxLimitUsd: z.number().positive().finite(),
 })
+type Counters = z.infer<typeof counters>
+
+export class SpendingLimit extends Error {
+  constructor(readonly counters: Counters) {
+    super('Evaluation spending limit reached')
+  }
+}
 export async function usage(env: NodeJS.ProcessEnv, request = fetch) {
   const url = new URL(env.EVALUATION_USAGE_URL ?? '')
   const token = env.EVALUATION_USAGE_TOKEN
@@ -19,14 +26,19 @@ export async function usage(env: NodeJS.ProcessEnv, request = fetch) {
   })
   if (!response.ok) throw new Error('Cannot read evaluation spending')
   const read = counters.parse(await response.json())
-  if (read.sandboxUsd >= read.sandboxLimitUsd) throw new Error('Evaluation spending limit reached')
+  if (read.sandboxUsd >= read.sandboxLimitUsd) throw new SpendingLimit(read)
   return read
 }
 
-export function cost(before: z.infer<typeof counters>, after: z.infer<typeof counters>) {
+export function cost(before: Counters, after: Counters, allowZero = false) {
   const agentUsd = after.agentUsd - before.agentUsd
   const sandboxUsd = after.sandboxUsd - before.sandboxUsd
-  if (agentUsd <= 0 || sandboxUsd < 0 || before.sandboxLimitUsd !== after.sandboxLimitUsd)
+  if (
+    agentUsd < 0 ||
+    (!allowZero && agentUsd === 0) ||
+    sandboxUsd < 0 ||
+    before.sandboxLimitUsd !== after.sandboxLimitUsd
+  )
     throw new Error('Incomplete usage')
   return { agentUsd, sandboxUsd }
 }

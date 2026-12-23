@@ -256,6 +256,31 @@ export async function runSuite(
   }
 }
 
+// Old baselines stored one selection per repository. Expand it for each
+// selected issue, retaining separate label overrides in case-keyed runs.
+function quickSetup(setup: AgentSetup, ids: string[]): AgentSetup {
+  const selected: AgentSetup = {}
+  for (const [key, value] of Object.entries(setup)) {
+    const space = key.lastIndexOf(' ')
+    if (space < 0) {
+      selected[key] = value
+      continue
+    }
+    const scope = key.slice(0, space)
+    const field = key.slice(space)
+    for (const id of ids) {
+      if (id === scope) selected[key] = value
+      else if (id.replace(/(?:#\d+| \(a Linear item\))$/, '') === scope) {
+        selected[id + field] ??=
+          field === ' securityEffort' && value === 'pinned, at most ' + SECURITY_EFFORT_CEILING
+            ? SECURITY_EFFORT_CEILING
+            : value
+      }
+    }
+  }
+  return selected
+}
+
 /** The settings that differ between the baseline's setup and this one, as `key: before -> now`. */
 function setupChanges(before: AgentSetup, now: AgentSetup): string[] {
   const keys = [...new Set([...Object.keys(before), ...Object.keys(now)])].sort()
@@ -344,7 +369,10 @@ export async function checkBeforeDeploy(input: {
 }): Promise<DeployCheck> {
   const changed = [
     ...agentConfigurationChanged(input.changedPaths),
-    ...setupChanges(input.baseline.setup, input.setup),
+    ...setupChanges(
+      quickSetup(input.baseline.setup, input.quickIds),
+      quickSetup(input.setup, input.quickIds),
+    ),
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
   const ran = await input.runQuick()
