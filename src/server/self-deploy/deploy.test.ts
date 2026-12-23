@@ -56,7 +56,11 @@ function deploy(setup: Setup) {
   let clock = 0
   const answers = [setup.initial ?? { commit: BEFORE }, ...setup.served]
   const counts = [...(setup.migrations ?? [80, 80])]
+  const drains: { reason: string; steps: string[] }[] = []
   const deps: DeployDeps = {
+    recordDrain: (reason: string) => {
+      drains.push({ reason, steps: [...steps] })
+    },
     run: async (command, args) => {
       const line = [command, ...args].join(' ')
       steps.push(line)
@@ -89,7 +93,7 @@ function deploy(setup: Setup) {
       clock += ms
     },
   }
-  return { steps, restore: deps.restore, result: runDeploy(PLAN, deps, {}) }
+  return { drains, steps, restore: deps.restore, result: runDeploy(PLAN, deps, {}) }
 }
 
 const START = 'systemctl --user start aifactory-worker@1.service aifactory-worker@2.service'
@@ -148,6 +152,14 @@ describe('runDeploy (#1188)', () => {
     expect(run.steps).toEqual([...DEPLOY_STEPS, START])
   })
 
+  it('persists the drain before backup or checkout, even when installation fails', async () => {
+    const run = deploy({ served: [{ commit: BEFORE }], fails: 'pnpm install' })
+    await run.result
+    expect(run.drains).toHaveLength(1)
+    expect(run.drains[0].reason).toContain('workers drained')
+    expect(run.drains[0].steps.join(' ')).not.toMatch(/backup|checkout/)
+    expect(run.steps.join(' ')).toContain('pnpm install')
+  })
   it('deploys nothing when the tag moved after its gate passed', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], tagged: 'c'.repeat(40) })
     expect(await run.result).toMatchObject({
@@ -155,6 +167,7 @@ describe('runDeploy (#1188)', () => {
       commitAfter: BEFORE,
       reason: 'v0.31.0 points at cccccccccccc, not at bbbbbbbbbbbb, the commit its gate passed on',
     })
+    expect(run.drains).toEqual([])
     expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
   })
 

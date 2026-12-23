@@ -7,6 +7,7 @@ import { claim } from './admission'
 import {
   decideDeploy,
   nextGate,
+  recordable,
   unitName,
   type Release,
   type DeployFacts,
@@ -15,7 +16,7 @@ import {
 } from './decide'
 import { GATE_MS, type Gate } from '../release-check/gate'
 import { deployFacts, newestAttempt, type DeploySource } from './facts'
-import { readResult, resultPath, settlePending, type ResultRead } from './results'
+import { readDrain, readResult, resultPath, settlePending, type ResultRead } from './results'
 
 /** The only module of `self-deploy/` with side effects: it records the decisions and starts the deploys. */
 
@@ -63,10 +64,28 @@ export async function settleAttempts(
     .from(selfDeployAttempt)
     .where(eq(selfDeployAttempt.outcome, 'deploying'))
   for (const attempt of pending) {
-    const read = deps.read(resultPath(stateDir, attempt.id))
+    const path = resultPath(stateDir, attempt.id)
+    const read = deps.read(path)
     // The unit is asked only when nothing else would settle the attempt.
     const active = read.kind === 'missing' ? await deps.unitActive(unitName(attempt.tag)) : null
     const settlement = settlePending(read, attempt.createdAt, now, active)
+    const drain = (read.kind === 'result' && read.result.drain) || readDrain(path)
+    if (drain) {
+      await db
+        .insert(selfDeployAttempt)
+        .values({
+          drainedAttemptId: attempt.id,
+          tag: attempt.tag,
+          mode: attempt.mode,
+          commitBefore: attempt.commitBefore,
+          commitTarget: attempt.commitTarget,
+          outcome: 'drained',
+          reason: drain,
+          createdAt: attempt.createdAt,
+          endedAt: now,
+        })
+        .onConflictDoNothing({ target: selfDeployAttempt.drainedAttemptId })
+    }
     if (settlement.action === 'keep') {
       if (settlement.error)
         console.error(
@@ -79,34 +98,19 @@ export async function settleAttempts(
       continue
     }
     const { result } = settlement
-    await db.transaction(async (tx) => {
-      const settled = await tx
-        .update(selfDeployAttempt)
-        .set({
-          outcome: result.outcome,
-          reason: result.reason,
-          commitAfter: result.commitAfter,
-          migrated: result.migrated,
-          backup: result.backup,
-          endedAt: now,
-        })
-        .where(
-          and(eq(selfDeployAttempt.id, attempt.id), eq(selfDeployAttempt.outcome, 'deploying')),
-        )
-        .returning({ id: selfDeployAttempt.id })
-      if (settled.length && result.drain) {
-        await tx.insert(selfDeployAttempt).values({
-          tag: attempt.tag,
-          mode: attempt.mode,
-          commitBefore: attempt.commitBefore,
-          commitTarget: attempt.commitTarget,
-          outcome: 'drained',
-          reason: result.drain,
-          createdAt: attempt.createdAt,
-          endedAt: now,
-        })
-      }
-    })
+    const settled = await db
+      .update(selfDeployAttempt)
+      .set({
+        outcome: result.outcome,
+        reason: result.reason,
+        commitAfter: result.commitAfter,
+        migrated: result.migrated,
+        backup: result.backup,
+        endedAt: now,
+      })
+      .where(and(eq(selfDeployAttempt.id, attempt.id), eq(selfDeployAttempt.outcome, 'deploying')))
+      .returning({ id: selfDeployAttempt.id })
+    if (!settled.length) continue
     console.log(
       JSON.stringify({
         event: 'self_deploy_settled',
@@ -136,7 +140,13 @@ async function check(
   const id = await claim(db, facts.lastId, async (tx) => {
     const [row] = await tx
       .insert(selfDeployAttempt)
-      .values({ ...base, outcome: 'gating', reason: 'checking staging', createdAt: now() })
+      .values({
+        ...base,
+        publicationBaseline: facts.publicationBaseline,
+        outcome: 'gating',
+        reason: 'checking staging',
+        createdAt: now(),
+      })
       .returning({ id: selfDeployAttempt.id })
     return row.id
   })
@@ -198,11 +208,7 @@ export async function selfDeployPass(
   const base = { tag, commitBefore: env.served, commitTarget: commit, reason, createdAt: now() }
   if (decision.action !== 'deploy') {
     const last = await newestAttempt(db, tag)
-    if (
-      last?.outcome !== decision.action ||
-      last.reason !== reason ||
-      last.commitTarget !== commit
-    ) {
+    if (recordable(decision, last)) {
       await db
         .insert(selfDeployAttempt)
         .values({ ...base, mode: env.mode, outcome: decision.action, endedAt: now() })

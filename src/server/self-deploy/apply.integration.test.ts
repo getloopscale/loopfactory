@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { RateLimited } from '../github/rate-limit'
 import { asc, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -9,7 +13,7 @@ import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } f
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
 import { selfDeployPass, type PassDeps } from './apply'
-import type { DeploySource } from './facts'
+import { deployFacts, type DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
 
 beforeAll(async () => {
@@ -146,7 +150,7 @@ describe('selfDeployPass (#1188)', () => {
     await enterRunStage(getDb(), id, 'sandbox')
   })
 
-  it('deploys during build even if another task starts during admission and a long round found issues', async () => {
+  it('deploys during build even if another task starts during the ancestry read and a long round found issues', async () => {
     await round('found')
     await taskIn('build')
     duringRead = async () => {
@@ -156,6 +160,10 @@ describe('selfDeployPass (#1188)', () => {
     const d = deps()
     expect((await pass('auto', d)).action).toBe('deploy')
     expect(d.launch).toHaveBeenCalledOnce()
+    expect(await getDb().select({ stage: task.stage }).from(task).orderBy(task.id)).toEqual([
+      { stage: 'build' },
+      { stage: 'sandbox' },
+    ])
   })
 
   it('retains releases published during a gate and selects the newest passing descendant', async () => {
@@ -197,11 +205,95 @@ describe('selfDeployPass (#1188)', () => {
     expect(d.launch).toHaveBeenCalledOnce()
   })
 
+  it.each(['deleted', 'served alias'])(
+    'keeps an earlier passing descendant behind a newer %s',
+    async (kind) => {
+      await pass('trial')
+      published.push({ tag: 'v2', at: '2026-12-22T10:00:00Z', sha: SERVED })
+      const changed = {
+        ...source,
+        commitOf: async (repo: string, tag: string) => {
+          if (tag === 'v2' && kind === 'deleted') throw new Error('deleted')
+          return source.commitOf(repo, tag)
+        },
+      }
+      const env = { mode: 'auto' as const, served: SERVED, stateDir: STATE }
+      const facts = await deployFacts(getDb(), changed, REPO, env)
+      expect(facts.releases).toContainEqual(
+        expect.objectContaining({ tag: 'v0.31.0', passed: TARGET }),
+      )
+      const d = deps()
+      expect(await selfDeployPass(getDb(), changed, REPO, env, d)).toMatchObject({
+        action: 'deploy',
+        commit: TARGET,
+      })
+      expect(d.launch).toHaveBeenCalledOnce()
+      expect(d.gate).not.toHaveBeenCalled()
+    },
+  )
+  it('propagates a rate limit while resolving releases', async () => {
+    const limited = new RateLimited(403, 'core', NOW, 'limit')
+    const changed = {
+      ...source,
+      commitOf: async () => {
+        throw limited
+      },
+    }
+    await expect(
+      deployFacts(getDb(), changed, REPO, { mode: 'auto', served: SERVED }),
+    ).rejects.toBe(limited)
+  })
+  it('remembers the publication baseline when both the served tag and first gated release disappear', async () => {
+    published.unshift({ tag: 'base', at: '2026-12-21T02:00:00Z', sha: SERVED })
+    await pass('trial')
+    published = [
+      { tag: 'old', at: '2026-12-20T01:00:00Z', sha: OLDER },
+      { tag: 'new', at: '2026-12-23T01:00:00Z', sha: TARGET },
+    ]
+    const d = deps()
+    await pass('trial', d)
+    expect(d.gate).toHaveBeenCalledWith(
+      expect.objectContaining({ tag: 'new' }),
+      expect.any(Function),
+    )
+  })
+  it('recovers a drain after database restore even if the unit never writes its result', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'drain-'))
+    try {
+      await pass('auto')
+      writeFileSync(resultPath(dir, 2) + '.drain', JSON.stringify('two workers drained'))
+      const settle = (active: boolean) =>
+        selfDeployPass(
+          getDb(),
+          source,
+          REPO,
+          { mode: 'off', served: SERVED, stateDir: dir },
+          { ...deps({}, active), now: () => new Date(+NOW + PENDING_LIMIT_MS + 1) },
+        )
+      await Promise.all([settle(true), settle(true)])
+      expect(await rows()).toMatchObject([
+        { outcome: 'gate_passed' },
+        { outcome: 'deploying' },
+        { outcome: 'drained', reason: 'two workers drained' },
+      ])
+      await getDb().delete(selfDeployAttempt).where(eq(selfDeployAttempt.outcome, 'drained'))
+      await Promise.all([settle(false), settle(false)])
+      expect(await rows()).toMatchObject([
+        { outcome: 'gate_passed' },
+        { outcome: 'failed' },
+        { outcome: 'drained', reason: 'two workers drained' },
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
   it('never gates older history, a pre-release or the served tag', async () => {
     published.unshift(
       { tag: 'old', at: '2026-12-20T01:00:00Z', sha: OLDER },
       { tag: 'base', at: '2026-12-21T02:00:00Z', sha: SERVED },
     )
+    history[OLDER + '>' + SERVED] = false
+    history[SERVED + '>' + OLDER] = true
     published.push({ tag: 'pre/build', at: '2026-12-23T00:00:00Z', sha: OLDER })
     const d = deps()
     await pass('trial', d)
@@ -211,6 +303,17 @@ describe('selfDeployPass (#1188)', () => {
       expect.objectContaining({ commit: TARGET }),
       expect.any(Function),
     )
+  })
+  it('does not deploy a release whose history diverged from, or is behind, the served commit', async () => {
+    history[TARGET + '>' + SERVED] = false
+    history[SERVED + '>' + TARGET] = false
+    const d = deps()
+    await pass('auto', d)
+    expect(d.launch).not.toHaveBeenCalled()
+    expect(await rows()).toMatchObject([
+      { outcome: 'gate_passed', commitTarget: TARGET },
+      { outcome: 'blocked', reason: expect.stringMatching(/older or its history diverged/) },
+    ])
   })
   it('rejects a tag moved during the gate', async () => {
     const d = deps()
@@ -223,6 +326,10 @@ describe('selfDeployPass (#1188)', () => {
       reason: expect.stringMatching(/moved/),
     })
     expect(d.launch).not.toHaveBeenCalled()
+    expect(await rows()).toMatchObject([
+      { outcome: 'gate_passed', commitTarget: TARGET },
+      { outcome: 'blocked', commitTarget: OLDER, reason: expect.stringMatching(/moved/) },
+    ])
   })
   it('can gate the same release once missing configuration is supplied', async () => {
     const d = deps()

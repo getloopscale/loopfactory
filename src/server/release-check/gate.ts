@@ -1,4 +1,5 @@
 import { setTimeout as pause } from 'node:timers/promises'
+import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { createIsolatedSandbox } from '../factory/sandbox'
 import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { Release } from '../self-deploy/decide'
@@ -13,22 +14,71 @@ export type Gate = (
   progress: Progress,
 ) => Promise<{ ok: boolean; reason: string }>
 
+type Element = DefaultTreeAdapterMap['element']
+type Parent = DefaultTreeAdapterMap['parentNode']
+const attr = (node: Element, key: string) => node.attrs.find((a) => a.name === key)?.value
+const children = (node: Parent) => node.childNodes.filter((n): n is Element => 'tagName' in n)
+function find(node: Parent, match: (e: Element) => boolean): Element | undefined {
+  for (const child of children(node)) {
+    if (match(child)) return child
+    const inner = find(child, match)
+    if (inner) return inner
+  }
+}
+function lanes(html: string) {
+  const board = find(parse(html), (e) => attr(e, 'data-engineering-board') !== undefined)
+  return board ? children(board).filter((e) => e.tagName === 'section') : []
+}
+function cardId(lane: Element) {
+  const [heading, list] = children(lane)
+  if (heading?.tagName !== 'h2' || list?.tagName !== 'ul') return
+  for (const item of children(list)) {
+    if (item.tagName !== 'li') continue
+    for (const link of children(item)) {
+      if (link.tagName !== 'a') continue
+      const id = attr(link, 'href')?.match(/^\/engineering\?task=([1-9]\d*)$/)?.[1]
+      if (id) return id
+    }
+  }
+}
+const taskOnBoard = (html: string) => lanes(html).map(cardId).find(Boolean)
+const text = (e: Element) =>
+  e.childNodes
+    .map((n) => ('value' in n ? n.value : ''))
+    .join('')
+    .trim()
 export const GATE_JOURNEYS = [
   {
     key: 'board',
     oracle: 'the board lists a task',
-    pass: (html: string) => /href="\/engineering\?task=\d+"/.test(html),
+    pass: (html: string) => !!taskOnBoard(html),
   },
   {
     key: 'queue',
     oracle: 'the queue shows its list or empty state',
     pass: (html: string) =>
-      /<section aria-label="(?:To do|A fazer)"[^>]*>[\s\S]*?<\/h2>\s*<(?:ul|p)\b/.test(html),
+      lanes(html).some((lane) => {
+        if (!['To do', 'A fazer'].includes(attr(lane, 'aria-label') ?? '')) return false
+        const [heading, empty] = children(lane)
+        return (
+          !!cardId(lane) ||
+          (heading?.tagName === 'h2' &&
+            empty?.tagName === 'p' &&
+            ['Nothing here.', 'Nada aqui.'].includes(text(empty)))
+        )
+      }),
   },
   {
     key: 'task',
-    oracle: 'the task opens with its title and detail layout',
-    pass: (html: string) => /<h1[^>]*>[^<]+<\/h1>/.test(html) && html.includes('data-layout='),
+    oracle: 'the selected task opens with its title and detail layout',
+    pass: (html: string, id?: string) => {
+      if (!id) return false
+      const detail = find(
+        parse(html),
+        (e) => attr(e, 'data-task-detail') === id && !!attr(e, 'data-layout'),
+      )
+      return !!detail && !!find(detail, (e) => e.tagName === 'h1' && !!text(e))
+    },
   },
 ] as const
 
@@ -64,12 +114,14 @@ export async function runGate(deps: Checks, progress: Progress, limit = GATE_MS)
     signal.throwIfAborted()
     step = 'browser journeys'
     const passed = new Set<string>()
+    let selected: string | undefined
     await deps.browse(cookie, signal, async (key, html) => {
       signal.throwIfAborted()
       const journey = GATE_JOURNEYS.find((j) => j.key === key)
       if (!journey) throw new Error()
       step = journey.oracle
-      if (!journey.pass(html)) throw new Error()
+      if (key === 'board') selected = taskOnBoard(html)
+      if (!journey.pass(html, selected)) throw new Error()
       await progress(journey.oracle)
       passed.add(key)
     })
@@ -119,6 +171,7 @@ export function stagingGate(env: NodeJS.ProcessEnv): Gate | undefined {
             process.cwd(),
             gateCommand(signal),
             release.commit,
+            env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim(),
           )
         },
         health: async (signal) => {
@@ -160,7 +213,7 @@ export function stagingGate(env: NodeJS.ProcessEnv): Gate | undefined {
             const board = await page('')
             await check('board', board)
             await check('queue', board)
-            const id = board.match(/href="\/engineering\?task=(\d+)"/)?.[1]
+            const id = taskOnBoard(board)
             if (!id) throw new Error()
             await check('task', await page(`?task=${id}&full=1`))
           } finally {

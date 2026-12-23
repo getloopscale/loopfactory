@@ -111,6 +111,11 @@ describe('board and list', () => {
     at('/engineering')
     await waitFor(() => expect(screen.getByText('Finished work')).toBeDefined())
     expect(screen.getAllByRole('region').length).toBeGreaterThan(0)
+    const board = document.querySelector('[data-engineering-board]')
+    expect(board?.querySelector('section > ul > li > a[href="/engineering?task=1"]')).toBeTruthy()
+    expect(board?.querySelector('section[aria-label="To do"] > h2 + p')?.textContent).toBe(
+      en.board.nothingHere,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: en.work.list }))
 
@@ -221,6 +226,9 @@ describe('a task in full', () => {
     at('/engineering?task=1&full=1')
     await waitFor(() => expect(screen.getByText('Detail of 1')).toBeDefined())
     expect(screen.queryByText('Finished work')).toBeNull()
+    expect(document.querySelector('[data-task-detail="1"][data-layout] h1')?.textContent).toBe(
+      'Detail of 1',
+    )
 
     fireEvent.keyDown(window, { key: 'Escape' })
 

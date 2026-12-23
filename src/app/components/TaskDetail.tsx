@@ -662,6 +662,7 @@ export function TaskDetailView({
 
   return (
     <div
+      data-task-detail={task.id}
       data-layout={layout}
       data-side={beside ? side : undefined}
       className={frameClass(layout, side)}

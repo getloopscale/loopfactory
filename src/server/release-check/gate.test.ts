@@ -5,10 +5,14 @@ import * as staging from './staging'
 import * as configuration from './deps'
 import { runGate, stagingGate, GATE_MS } from './gate'
 
+const card = '<li><a href="/engineering?task=5">Build</a></li>'
+const building = `<section aria-label="Building"><h2>Building</h2><ul>${card}</ul></section>`
+const board = (queue: string) =>
+  `<div data-engineering-board><section aria-label="To do"><h2>To do</h2>${queue}</section>${building}</div>`
 const pages = {
-  board: '<a href="/engineering?task=5">Build</a>',
-  queue: '<section aria-label="To do"><h2>To do</h2><ul><li>Build</li></ul></section>',
-  task: '<div data-layout="full"><h1>Build</h1></div>',
+  board: board('<p>Nothing here.</p>'),
+  queue: board(`<ul>${card}</ul>`),
+  task: '<div data-task-detail="5" data-layout="workbench"><h1>Build</h1></div>',
 }
 const checks = (broken = '') => ({
   deploy: vi.fn(async (_signal: AbortSignal) => {}),
@@ -26,6 +30,21 @@ const checks = (broken = '') => ({
   ),
 })
 describe('short staging gate', () => {
+  it.each([
+    ['queue', board('')],
+    ['queue', board('<p>Queue could not load.</p>')],
+    ['queue', board('<ul></ul>')],
+    ['board', `<nav>${card}</nav><div data-engineering-board></div>`],
+    ['task', '<div data-layout="workbench"><h1>Settings</h1></div>'],
+    ['task', pages.task.replace('"5"', '"6"')],
+    ['task', '<h1>Settings</h1><div data-layout="workbench" data-task-detail="5"></div>'],
+  ])('rejects unrelated markup for %s in %s', async (key, bad) => {
+    const d = checks()
+    d.browse.mockImplementationOnce(async (_, __, check) => {
+      for (const [name, html] of Object.entries(pages)) await check(name, name === key ? bad : html)
+    })
+    expect((await runGate(d, async () => {})).ok).toBe(false)
+  })
   it('requires all three journeys and rechecks the served commit', async () => {
     const deps = checks()
     const progress = vi.fn(async () => {})
@@ -77,7 +96,9 @@ it('deploys the pinned tag and opens the task linked on the authenticated board 
   const execute = vi.fn(async (command: string) => ({
     exitCode: 0,
     stderr: '',
-    stdout: command.includes('full=1') ? pages.task : pages.board + pages.queue,
+    stdout: command.includes('full=1')
+      ? pages.task
+      : '<a href="/engineering?task=99">Recent</a>' + pages.board,
   }))
   const create = vi.fn(async () => ({ backend: { execute }, stop }) as unknown as IsolatedSandbox)
   try {
@@ -105,6 +126,7 @@ it('deploys the pinned tag and opens the task linked on the authenticated board 
       process.cwd(),
       expect.any(Function),
       commit,
+      undefined,
     )
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({

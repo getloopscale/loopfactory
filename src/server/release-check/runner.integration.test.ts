@@ -232,6 +232,66 @@ describe('running a release check round', () => {
     expect(passes).toEqual(['journey:send-work-back', 'explorer'])
   })
 
+  it.each([1, 2])(
+    'resumes at reproduction %i without repeating exploration or filing twice',
+    async (stop) => {
+      const id = await round()
+      const {
+        round: d,
+        passes,
+        opened,
+      } = deps({
+        explorer: JSON.stringify({
+          findings: [
+            SEEN,
+            { ...SEEN, title: 'Wrong owner', actual: 'Wrong account', steps: 'Open settings' },
+          ],
+        }),
+        reproduce: '{"reproduced":true,"observed":"Same."}',
+      })
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (label === 'reproduce:' + stop) throw new Error('worker stopped')
+        return agent(prompt, label)
+      }
+      await expect(runRound(d, id)).rejects.toThrow('worker stopped')
+      expect(await findings()).toHaveLength(2)
+      d.agent = agent
+      const result = await runRound(d, id)
+      expect(passes).toEqual([
+        'journey:release',
+        'journey:send-work-back',
+        'explorer',
+        'reproduce:1',
+        'reproduce:2',
+      ])
+      expect(await findings()).toHaveLength(2)
+      expect(result).toMatchObject({ state: 'found', filed: 2 })
+      expect(opened).toHaveLength(2)
+    },
+  )
+  it.each([true, false])(
+    'remembers exploration with no findings on redelivery (answered %s)',
+    async (answered) => {
+      const id = await round()
+      const { round: d, passes } = deps({
+        'journey:release': JSON.stringify({ passed: false, observed: 'No tag', findings: [SEEN] }),
+        explorer: answered ? NOTHING : { ok: false, reason: 'no answer' },
+        reproduce: '{"reproduced":true,"observed":"Same."}',
+      })
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (label.startsWith('reproduce:')) throw new Error('interrupted')
+        return agent(prompt, label)
+      }
+      await expect(runRound(d, id)).rejects.toThrow('interrupted')
+      const [saved] = await getDb().select().from(releaseCheckRound)
+      expect(saved.explorationAnswered).toBe(answered)
+      d.agent = agent
+      expect(await runRound(d, id)).toMatchObject({ state: 'found', filed: 1 })
+      expect(passes.filter((label) => label === 'explorer')).toHaveLength(1)
+    },
+  )
   it('refuses a round that already ended', async () => {
     const id = await round()
     await getDb().update(releaseCheckRound).set({ state: 'passed', endedAt: new Date() })

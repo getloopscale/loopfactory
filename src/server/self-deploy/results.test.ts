@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest'
 import {
   PENDING_LIMIT_MS,
   readResult,
+  readDrain,
+  writeDrain,
   settlePending,
   writeResult,
   type DeployResult,
@@ -95,4 +97,13 @@ describe('settlePending', () => {
       result: { outcome: 'failed', reason: 'the deploy wrote no result and its unit is gone' },
     })
   })
+})
+it('keeps the drain durable and separate from the final result', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'drain-')), 'result')
+  expect(readDrain(path)).toBeUndefined()
+  writeDrain(path, 'drained')
+  expect(readDrain(path)).toBe('drained')
+  expect(readResult(path)).toEqual({ kind: 'missing' })
+  writeResult(path, RESULT)
+  expect(readDrain(path)).toBe('drained')
 })

@@ -54,6 +54,13 @@ it('keeps gate staging separate from the long round and production', () => {
     expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: other })).toThrow(
       /DATABASE_URL/,
     )
+    writeFileSync(join(other, '.env.local'), 'DATABASE_URL=postgresql://user@127.0.0.1:5432/%67ate')
+    expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: other })).toThrow(
+      /database/,
+    )
+    expect(() => gateTarget({ ...env, DATABASE_URL: 'postgres://localhost/%67ate' })).toThrow(
+      /database/,
+    )
     expect(gateTarget(env).env.FACTORY_RELEASE_CHECK_STAGING_SERVICE).toBe('aifactory-gate.service')
     expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: dir })).toThrow()
     expect(() =>

@@ -15,7 +15,7 @@ import {
 } from '../release-check/staging'
 
 import { unitName } from './decide'
-import { planPath, resultPath, type DeployResult } from './results'
+import { writeDrain, planPath, resultPath, type DeployResult } from './results'
 
 /**
  * Moves production to one release (#1188), from a transient systemd unit of its own, so restarting the server and
@@ -58,6 +58,7 @@ export const DEPLOY_PLAN = z.object({
 export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
 export type DeployDeps = {
+  recordDrain: (reason: string) => void
   run: DeployCommand
   served: () => Promise<Served>
   /** How many migrations the production database has applied. Throws when it cannot be read. */
@@ -348,6 +349,7 @@ export async function runDeploy(
   let result: DeployResult
   try {
     const evidence = await drain()
+    deps.recordDrain(evidence)
     result = { ...(await replace()), drain: evidence }
   } catch (error) {
     result = failed(message(error), plan.before)
@@ -561,6 +563,7 @@ export async function launchDeploy(
 
 /** The deps of a real deploy. */
 export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps => ({
+  recordDrain: (reason) => writeDrain(plan.resultFile, reason),
   run: runCommand,
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),

@@ -69,6 +69,25 @@ export function readResult(
 
 /** Writes a result whole or not at all: the cron never reads half of one. */
 export function writeResult(path: string, result: DeployResult) {
+  writeAtomic(path, result)
+}
+
+/** Keep this outside the checkout and the database that rollback may restore. */
+export function writeDrain(path: string, reason: string) {
+  writeAtomic(path + '.drain', reason)
+}
+export function readDrain(path: string): string | undefined {
+  try {
+    return z
+      .string()
+      .min(1)
+      .parse(JSON.parse(readFileSync(path + '.drain', 'utf8')))
+  } catch (error) {
+    if (code(error) === 'ENOENT') return
+    throw error
+  }
+}
+function writeAtomic(path: string, result: DeployResult | string) {
   const partial = `${path}.partial`
   writeFileSync(partial, JSON.stringify(result) + '\n', { mode: 0o600 })
   renameSync(partial, path)

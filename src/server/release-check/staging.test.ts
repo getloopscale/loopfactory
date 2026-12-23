@@ -685,7 +685,24 @@ describe('deployStaging', () => {
     expect(calls).toEqual([])
   })
 
+  it('checks the peer staging database again before running either deployment', async () => {
+    const { here, run, env, calls } = setup()
+    writeFileSync(
+      join(here, '.env.local'),
+      'DATABASE_URL=postgres://user@127.0.0.1:54329/%73taging',
+    )
+    await expect(
+      deployStaging('v1', { ...env, FACTORY_GATE_DIR: here }, here, run),
+    ).rejects.toThrow('share a database')
+    await expect(deployStaging('v1', env, here, run, SHA, here)).rejects.toThrow('share a database')
+    expect(calls).toEqual([])
+  })
   it('never migrates the caller’s database', async () => {
+    const encoded = setup({ envFile: 'DATABASE_URL=postgres://other@127.0.0.1:54329/%66actory' })
+    await expect(deployStaging('v1.0.0', encoded.env, encoded.here, encoded.run)).rejects.toThrow(
+      'the staging database is the caller',
+    )
+    expect(encoded.calls).toEqual([])
     const same = setup({ envFile: `DATABASE_URL=${CALLER_DB}\n` })
     await expect(deployStaging('v1.0.0', same.env, same.here, same.run)).rejects.toThrow(
       'the staging database is the caller',

@@ -58,6 +58,7 @@ export type DeployFacts = {
   gating: boolean
   // Publication order, newest first.
   releases: Candidate[]
+  publicationBaseline?: Date
   lastId: number
 }
 
@@ -78,7 +79,7 @@ export function decideDeploy(facts: DeployFacts): DeployDecision {
   if (facts.gating) return { action: 'none', reason: 'gating' }
   let refused: DeployDecision | undefined
   for (const { tag, commit, passed, holds, attempted } of facts.releases) {
-    if (commit === facts.served) break
+    if (commit === facts.served) continue
     if (attempted) continue
     if (facts.served && !passed) continue
     let reason: string | undefined
@@ -100,3 +101,17 @@ export function decideDeploy(facts: DeployFacts): DeployDecision {
 /** A systemd unit name for the tag's deploy: what a unit name cannot hold becomes `_`. */
 export const unitName = (tag: string) =>
   `aifactory-self-deploy-${tag.replace(/[^A-Za-z0-9:_.-]/g, '_')}`
+
+/** Launches have their own row. Repeat a refusal or trial only when its evidence changes. */
+export function recordable(
+  decision: DeployDecision,
+  last: { tag: string; outcome: string; reason: string; commitTarget: string } | undefined,
+) {
+  if (decision.action === 'none' || decision.action === 'deploy') return false
+  return (
+    last?.tag !== decision.tag ||
+    last.outcome !== decision.action ||
+    last.reason !== decision.reason ||
+    last.commitTarget !== decision.commit
+  )
+}

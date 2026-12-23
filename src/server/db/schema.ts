@@ -1531,6 +1531,8 @@ export const releaseCheckRound = pgTable(
     sha: text('sha').notNull(),
     mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
     state: text('state', { enum: ROUND_STATES }).notNull().default('running'),
+    /** Null until exploration and all of its findings commit together. */
+    explorationAnswered: boolean('exploration_answered'),
     /** The releases delivered since the last round and never tested: their changes are in this one. */
     skippedTags: jsonb('skipped_tags').$type<string[]>().notNull().default([]),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1901,6 +1903,10 @@ export const selfDeployAttempt = pgTable(
     mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
     outcome: text('outcome', { enum: ATTEMPT_OUTCOMES }).notNull(),
     reason: text('reason').notNull(),
+    /** Earliest publication in scope at activation, even if its tag later disappears. */
+    publicationBaseline: timestamp('publication_baseline', { withTimezone: true }),
+    /** At most one drain record per deployment, including after a database restore. */
+    drainedAttemptId: integer('drained_attempt_id').unique(),
     /** The commit production served when the decision was made, null when it did not say. */
     commitBefore: text('commit_before'),
     /** The commit the tag points at. */

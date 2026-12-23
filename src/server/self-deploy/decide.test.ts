@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { decideDeploy, nextGate, unitName, type DeployFacts, type Candidate } from './decide'
+import {
+  recordable,
+  decideDeploy,
+  nextGate,
+  unitName,
+  type DeployFacts,
+  type Candidate,
+} from './decide'
 
 const release = (tag: string, over: Partial<Candidate> = {}): Candidate => ({
   tag,
@@ -51,9 +58,9 @@ describe('production selection', () => {
       )?.tag,
     ).toBe('v1')
   })
-  it('never crosses the served release or deploys over an unknown build', () => {
+  it('skips a newer alias of the served release and blocks deployment over an unknown build', () => {
     const f = facts(release('base'), release('v1'))
-    expect(decideDeploy(f).action).toBe('none')
+    expect(decideDeploy(f)).toMatchObject({ action: 'deploy', tag: 'v1' })
     expect(decideDeploy({ ...f, served: null }).action).toBe('blocked')
   })
   it('respects modes and concurrent claims', () => {
@@ -65,4 +72,98 @@ describe('production selection', () => {
   })
   it('sanitizes the systemd unit', () =>
     expect(unitName('release/v1')).toBe('aifactory-self-deploy-release_v1'))
+})
+
+describe('release safeguards', () => {
+  const passing = facts(release('v1'))
+  const pending = release('v2', { passed: undefined, checked: false })
+  it('deploys the newest release once its gate passed on the commit its tag points at', () => {
+    expect(decideDeploy(facts(release('v2'), release('v1')))).toEqual({
+      action: 'deploy',
+      tag: 'v2',
+      commit: 'v2',
+      reason: 'the staging gate of v2 passed',
+    })
+    expect(nextGate(passing)).toBeUndefined()
+  })
+  it('never deploys a tag that moved after its gate passed', () => {
+    const moved = facts(release('v1', { commit: 'other' }))
+    expect(decideDeploy(moved)).toMatchObject({
+      action: 'blocked',
+      reason: 'the tag moved after its gate passed',
+    })
+    expect(nextGate(moved)).toBeUndefined()
+  })
+  it('never deploys a release that is older than, or diverged from, the commit production serves', () => {
+    expect(decideDeploy(facts(release('v1', { holds: false })))).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringContaining('diverged'),
+    })
+  })
+  it('blocks when the served commit or its history is unknown, instead of guessing', () => {
+    expect(decideDeploy({ ...passing, served: null })).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringContaining('does not say'),
+    })
+    expect(decideDeploy(facts(release('v1', { holds: null })))).toMatchObject({
+      action: 'blocked',
+      reason: expect.stringContaining('ancestry'),
+    })
+    expect(nextGate({ ...facts(pending), served: null })).toBeUndefined()
+  })
+  it('does nothing for a release production already serves', () => {
+    expect(decideDeploy(facts(release('base')))).toEqual({ action: 'none', reason: 'served' })
+    expect(nextGate(facts({ ...pending, commit: 'base' }))).toBeUndefined()
+  })
+  it('does not deploy again a tag whose deploy already ran', () => {
+    expect(decideDeploy(facts(release('v1', { attempted: true }))).action).toBe('none')
+    expect(nextGate(facts({ ...pending, attempted: true }))).toBeUndefined()
+  })
+  it('does not retry a failed gate or mistake it for a pending gate', () => {
+    const failed = facts({ ...pending, checked: true })
+    expect(nextGate(failed)).toBeUndefined()
+    expect(decideDeploy(failed).action).toBe('none')
+    expect(nextGate(facts(pending))).toEqual(pending)
+    expect(decideDeploy(facts(pending)).action).toBe('none')
+  })
+  it('does nothing without a release', () => {
+    expect(decideDeploy(facts())).toEqual({ action: 'none', reason: 'no_release' })
+    expect(nextGate(facts())).toBeUndefined()
+  })
+  it('records only in trial, does nothing when off, and nothing while a deploy runs', () => {
+    const f = facts(pending, release('v1'))
+    expect(decideDeploy({ ...f, mode: 'trial' })).toMatchObject({
+      action: 'trial',
+      tag: 'v1',
+      reason: 'trial: v1 would be deployed',
+    })
+    expect(nextGate({ ...f, mode: 'trial' })).toEqual(pending)
+    expect(decideDeploy({ ...f, mode: 'off' })).toEqual({ action: 'none', reason: 'off' })
+    expect(nextGate({ ...f, mode: 'off' })).toBeUndefined()
+    expect(decideDeploy({ ...f, deploying: true })).toEqual({ action: 'none', reason: 'deploying' })
+    expect(nextGate({ ...f, deploying: true })).toBeUndefined()
+  })
+  it('does not claim a second gate or deploy while another gate runs', () => {
+    const f = { ...facts(pending, release('v1')), gating: true }
+    expect(decideDeploy(f)).toEqual({ action: 'none', reason: 'gating' })
+    expect(nextGate(f)).toBeUndefined()
+  })
+  it('records a decision once, and again only when it changes', () => {
+    const d = decideDeploy(facts(release('v1', { holds: false })))
+    const last = { outcome: 'blocked', reason: d.reason, commitTarget: 'v1', tag: 'v1' }
+    expect(recordable(d, undefined)).toBe(true)
+    expect(recordable(d, last)).toBe(false)
+    expect(recordable(d, { ...last, reason: 'different' })).toBe(true)
+    expect(recordable(d, { ...last, commitTarget: 'different' })).toBe(true)
+    expect(recordable(d, { ...last, outcome: 'trial' })).toBe(true)
+    expect(recordable(d, { ...last, tag: 'v2' })).toBe(true)
+  })
+  it('records nothing for a deploy, which has a row of its own', () => {
+    expect(recordable(decideDeploy(passing), undefined)).toBe(false)
+    expect(recordable(decideDeploy(facts()), undefined)).toBe(false)
+  })
+  it('names the unit after the tag, with only what a unit name may hold', () => {
+    expect(unitName('v1.2.3')).toBe('aifactory-self-deploy-v1.2.3')
+    expect(unitName('owner/v1 @')).toBe('aifactory-self-deploy-owner_v1__')
+  })
 })

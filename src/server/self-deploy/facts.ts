@@ -18,6 +18,7 @@ export async function deployFacts(
   const rows = await db
     .select({
       id: selfDeployAttempt.id,
+      publicationBaseline: selfDeployAttempt.publicationBaseline,
       tag: selfDeployAttempt.tag,
       commitTarget: selfDeployAttempt.commitTarget,
       outcome: selfDeployAttempt.outcome,
@@ -25,7 +26,7 @@ export async function deployFacts(
     .from(selfDeployAttempt)
     .orderBy(desc(selfDeployAttempt.id))
   const releases: Candidate[] = []
-  const facts = {
+  const facts: DeployFacts = {
     mode: env.mode,
     served: env.served,
     releases,
@@ -41,26 +42,43 @@ export async function deployFacts(
         b.publishedAt.getTime() - a.publishedAt.getTime() ||
         b.tag.localeCompare(a.tag, 'en', { numeric: true }),
     )
-  // On first activation walk back to the served tag (or a release already contained in it).
-  // An earlier gate is a durable boundary for subsequent scans.
-  const firstGate = [...rows]
-    .reverse()
-    .find((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
-  for (const { tag } of published) {
-    const commit = await source.commitOf(repository, tag)
-    if (commit === env.served) break
+  // A tag is mutable. Keep the initial publication window even if its first tag
+  // vanishes, or a later publication happens to point at the served commit.
+  const baseline = rows.find((r) => r.publicationBaseline)?.publicationBaseline
+  const known = new Set(
+    rows
+      .filter((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
+      .map((r) => r.tag),
+  )
+  let remainingKnown = published.filter((r) => known.has(r.tag)).length
+  for (const { tag, publishedAt } of published) {
+    if (baseline && publishedAt < baseline) break
+    if (known.has(tag)) remainingKnown--
     const attempts = rows.filter((r) => r.tag === tag)
     const gate = attempts.find((r) => r.outcome === 'gate_passed' || r.outcome === 'gate_failed')
-    const attempted = attempts.some((r) => ENDED_OUTCOMES.includes(r.outcome))
-    const passed = gate?.outcome === 'gate_passed' ? gate.commitTarget : undefined
+    if (gate?.outcome === 'gate_failed' || attempts.some((r) => ENDED_OUTCOMES.includes(r.outcome)))
+      continue
+    let commit: string
+    try {
+      commit = await source.commitOf(repository, tag)
+    } catch (error) {
+      if (error instanceof RateLimited) throw error
+      console.warn(JSON.stringify({ event: 'self_deploy_tag_unresolved', tag }))
+      facts.publicationBaseline = baseline ?? publishedAt
+      continue
+    }
+    if (commit === env.served) continue
+    const passed = gate?.commitTarget
     let holds: boolean | null = null
-    if (env.served && !attempted && (!gate || passed === commit)) {
+    if (env.served && (!gate || passed === commit)) {
       try {
         holds = await source.contains(repository, commit, env.served)
+        // Only bootstrap uses a strict ancestor as the end of release history.
         if (
-          !holds &&
+          !baseline &&
+          !remainingKnown &&
           !gate &&
-          !firstGate &&
+          !holds &&
           (await source.contains(repository, env.served, commit))
         )
           break
@@ -69,8 +87,9 @@ export async function deployFacts(
         holds = null
       }
     }
-    releases.push({ tag, commit, checked: !!gate, passed, attempted, holds })
-    if (!env.served || tag === firstGate?.tag) break
+    facts.publicationBaseline = baseline ?? publishedAt
+    releases.push({ tag, commit, checked: !!gate, passed, attempted: false, holds })
+    if (!env.served) break
   }
   return facts
 }

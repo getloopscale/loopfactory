@@ -567,6 +567,7 @@ export function Board({
     >
       {/* The columns are as tall as the tallest: a title sticks only inside its own column, so a short one would let it go. */}
       <div
+        data-engineering-board=""
         className={`grid gap-2.5 ${fill ? 'h-full grid-rows-[minmax(0,1fr)]' : ''}`}
         style={{ gridTemplateColumns: `repeat(${LANES.length}, ${LANE_WIDTH})` }}
       >

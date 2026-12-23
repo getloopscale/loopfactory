@@ -9,7 +9,14 @@ import { actionDeps } from '../panel/deps'
 
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
-import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
+import {
+  databaseIdentity,
+  deployFromEnv,
+  readRepositories,
+  readServed,
+  readSetup,
+  stagingPreflight,
+} from './staging'
 
 /** What release check reads from the environment. A round runs only when the address and the token are both set. */
 export type StagingEnv = { url: string; token: string; repositories: string[] }
@@ -103,17 +110,12 @@ export function gateTarget(env: NodeJS.ProcessEnv): {
   const otherUrl = env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
   const database = (root: string) =>
     readDatabaseUrl(parseEnv(readFileSync(join(root, '.env.local'), 'utf8')))
-  const identity = (value: string) => {
-    const db = new URL(value)
-    return [db.hostname.replace(/^localhost$/, '127.0.0.1'), db.port || '5432', db.pathname].join(
-      '/',
-    )
-  }
-  const db = identity(database(dir))
+  const db = databaseIdentity(database(dir))
   if (
     !env.DATABASE_URL ||
-    identity(env.DATABASE_URL) === db ||
-    (other && (realpathSync(dir) === realpathSync(other) || identity(database(other)) === db)) ||
+    databaseIdentity(env.DATABASE_URL) === db ||
+    (other &&
+      (realpathSync(dir) === realpathSync(other) || databaseIdentity(database(other)) === db)) ||
     (otherUrl && new URL(otherUrl).hostname === origin.hostname) ||
     env.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim().replace(/\.service$/, '') === 'aifactory-gate'
   )

@@ -7,6 +7,7 @@ import { z } from 'zod'
 
 import type { SetupReport } from '../../shared/panel'
 
+import { readDatabaseUrl } from '../db/config'
 import { stagingCookie, type StagingAccess } from './session'
 
 /**
@@ -14,6 +15,21 @@ import { stagingCookie, type StagingAccess } from './session'
  * (#1143). A staging that serves another build, or will not say which, makes every finding describe code the
  * round is not about, so the round ends `incomplete` with the reason instead.
  */
+
+/** Compare the database names decoded by storageFromUrl, irrespective of credentials. */
+export function databaseIdentity(url: string) {
+  const db = new URL(readDatabaseUrl({ DATABASE_URL: url }))
+  const name = decodeURIComponent(db.pathname.slice(1))
+  if (
+    !name ||
+    ['host', 'hostaddr', 'port', 'database', 'dbname'].some((k) => db.searchParams.has(k))
+  )
+    throw new StagingDeployError('ambiguous staging database address')
+  const host = decodeURIComponent(db.hostname)
+    .toLowerCase()
+    .replace(/^(localhost|\[::1\])$/, '127.0.0.1')
+  return JSON.stringify([host, db.port || '5432', name])
+}
 
 /** How long staging has to answer with the tag's commit after a deploy restarted it. */
 export const HEALTH_WAIT_MS = 120_000
@@ -315,6 +331,7 @@ export async function deployStaging(
   root = process.cwd(),
   run: DeployCommand = runCommand,
   expected?: string,
+  peerDir = expected ? undefined : env.FACTORY_GATE_DIR?.trim(),
 ): Promise<string> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tag))
     throw new StagingDeployError(
@@ -341,8 +358,14 @@ export async function deployStaging(
   // Staging's own environment, and nothing of the caller's database.
   const own = parseEnv(readFileSync(envFile, 'utf8'))
   if (!own.DATABASE_URL) throw new StagingDeployError(`${envFile} names no DATABASE_URL`)
-  if (own.DATABASE_URL === env.DATABASE_URL)
+  const identity = databaseIdentity(own.DATABASE_URL)
+  if (env.DATABASE_URL && identity === databaseIdentity(env.DATABASE_URL))
     throw new StagingDeployError("the staging database is the caller's; nothing was changed")
+  if (peerDir) {
+    const peer = parseEnv(readFileSync(join(peerDir, '.env.local'), 'utf8'))
+    if (identity === databaseIdentity(readDatabaseUrl(peer)))
+      throw new StagingDeployError('gate and long round share a database')
+  }
   // The caller can be a dedicated worker or server. Only staging chooses its process roles.
   const inherited: NodeJS.ProcessEnv = expected
     ? {

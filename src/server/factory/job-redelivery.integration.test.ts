@@ -123,6 +123,7 @@ describe('a run-task delivered a second time', () => {
               resultFile: '/result',
             },
             {
+              recordDrain: (reason) => expect(reason).toContain('lease redelivery'),
               now: () => clock,
               served: async () => ({ commit: live }),
               migrations: async () => 1,

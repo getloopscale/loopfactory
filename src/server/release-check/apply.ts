@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -128,6 +128,35 @@ export async function releaseCheckPass(
   const release = { tag: decision.release.tag, sha }
   const started = await startRound(db, repository, env.mode, { ...decision, release })
   return started ? { started } : { started: null, reason: 'lost_race' }
+}
+
+/** No agent runs inside the transaction. A lost delivery leaves either the complete
+ * pass, including its screenshots and findings, or nothing for its successor. */
+export function savePass(
+  db: Database,
+  roundId: number,
+  save: (tx: Database) => Promise<void>,
+  explorationAnswered?: boolean,
+) {
+  return db.transaction(async (tx) => {
+    const [active] = await tx
+      .select({ id: releaseCheckRound.id })
+      .from(releaseCheckRound)
+      .where(and(eq(releaseCheckRound.id, roundId), eq(releaseCheckRound.state, 'running')))
+      .for('update')
+    if (!active) throw new Error(`release check round ${roundId} is no longer running`)
+    if (explorationAnswered !== undefined) {
+      const [claimed] = await tx
+        .update(releaseCheckRound)
+        .set({ explorationAnswered })
+        .where(
+          and(eq(releaseCheckRound.id, roundId), isNull(releaseCheckRound.explorationAnswered)),
+        )
+        .returning({ id: releaseCheckRound.id })
+      if (!claimed) throw new Error(`release check round ${roundId} already explored`)
+    }
+    await save(tx as unknown as Database)
+  })
 }
 
 type Evidence = Record<string, unknown>[]
