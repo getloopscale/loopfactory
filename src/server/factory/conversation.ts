@@ -208,12 +208,10 @@ export async function bookCost(
       .set({ costUsd: sql`${task.costUsd} + ${cost}` })
       .where(eq(task.id, taskId))
   }
-  await db
-    .insert(agentRun)
-    .values({
-      ...conversationRun(taskId, harness, result, durationMs, ok),
-      skills: skills ? receipts(skills, harness.name) : null,
-    })
+  await db.insert(agentRun).values({
+    ...conversationRun(taskId, harness, result, durationMs, ok),
+    skills: skills ? receipts(skills, harness.name) : null,
+  })
 }
 
 /** Saves the session only while the task's agent is still stopped; answers why not when it is not. */
