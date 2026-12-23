@@ -75,7 +75,10 @@ describe('runRound and staging', () => {
   })
 
   it('runs all passes in order when preflight succeeds', async () => {
-    const settled = await runRound(deps(async () => undefined), 7)
+    const settled = await runRound(
+      deps(async () => undefined),
+      7,
+    )
     expect(calls).toEqual([
       'start journey',
       'agent journey:release',
