@@ -3224,17 +3224,15 @@ describe('runTask planning before it builds', () => {
         builder.resume = async (...args) => ({ ...(await resume(...args)), costUsd: 0.1 })
       }
       if (kind === 'retry')
-        await db
-          .insert(agentRun)
-          .values({
-            taskId: id,
-            role: 'builder',
-            harness: 'fake',
-            attempt: 1,
-            costUsd: 0.7,
-            durationMs: 1,
-            ok: true,
-          })
+        await db.insert(agentRun).values({
+          taskId: id,
+          role: 'builder',
+          harness: 'fake',
+          attempt: 1,
+          costUsd: 0.7,
+          durationMs: 1,
+          ok: true,
+        })
       await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
       await propose(db, 'paulo/app', {
         proposer: 'person',

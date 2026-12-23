@@ -181,13 +181,11 @@ it('counts coordinator recovery as autonomous, ignores withdrawn work and detect
   expect(await sample(db, name)).toMatchObject({ autonomous: 1, red: 1, sentBack: 0 })
   const [change] = await db.insert(decision).values({ taskId, kind: 'request_changes' }).returning()
   await db.insert(decision).values({ taskId, kind: 'withdrawn' })
-  await db
-    .insert(stageEvent)
-    .values({
-      taskId,
-      stage: 'intake',
-      detail: { decision: 'request_changes', decisionId: change.id, withdrawn: true },
-    })
+  await db.insert(stageEvent).values({
+    taskId,
+    stage: 'intake',
+    detail: { decision: 'request_changes', decisionId: change.id, withdrawn: true },
+  })
   expect(await sample(db, name)).toMatchObject({ sentBack: 0, autonomous: 1 })
   await db
     .insert(stageEvent)
