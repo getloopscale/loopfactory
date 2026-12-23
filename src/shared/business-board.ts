@@ -236,6 +236,8 @@ export type BusinessBoardView = {
   cards: BusinessCard[]
   /** The repositories a request may go to: the enabled ones. */
   repositories: string[]
+  /** How many live requests shipped before the recent window (#1237); they are in `cards` only when asked for. */
+  olderLive: number
   /** The measures of the requests this viewer sees, over the period they picked (#1195). */
   metrics: BusinessMetrics
 }

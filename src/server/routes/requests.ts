@@ -27,10 +27,13 @@ const period = z
  */
 export const GET = route()
   .policy(roles('requester', 'pm', 'viewer'))
-  .query(z.object({ period }))
+  // `older=1` puts in Live the requests that shipped before the recent window too (#1237).
+  .query(z.object({ period, older: z.enum(['0', '1']).optional() }))
   .handler(async ({ ctx, query }) => {
     try {
-      return await businessBoard(getDb(), subjectOf(ctx), Date.now(), query.period)
+      return await businessBoard(getDb(), subjectOf(ctx), Date.now(), query.period, {
+        olderLive: query.older === '1',
+      })
     } catch (error) {
       return refusal(error)
     }

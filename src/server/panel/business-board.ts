@@ -188,15 +188,20 @@ function currentPriority(
   return seen.reduce((a, b) => (b.at >= a.at ? b : a)).priority
 }
 
+/** How long a request stays in Live after it shipped, unless older ones are asked for (#1237). */
+export const LIVE_RECENT_MS = 14 * 86_400_000
+
 /**
  * The board as `subject` may see it: every request for the owner and a PM, only their own for a requester. A request
- * whose issue the factory has not taken yet is queued with no task. It reads and asks GitHub nothing.
+ * whose issue the factory has not taken yet is queued with no task. Live holds what shipped in the last
+ * `LIVE_RECENT_MS`, newest first, and every shipped request with `olderLive`. It reads and asks GitHub nothing.
  */
 export async function businessBoard(
   db: Database,
   subject: RouteSubject | null | undefined,
   now = Date.now(),
   period: MetricPeriod = DEFAULT_METRIC_PERIOD,
+  { olderLive = false }: { olderLive?: boolean } = {},
 ): Promise<BusinessBoardView> {
   const role = roleOf(subject)
   const scope = creatorScope(subject)
@@ -272,15 +277,27 @@ export async function businessBoard(
 
   const observed = await observedPriorities(db, ids)
 
-  const shaped = tasks.map((card) => {
+  const placed = tasks.map((card) => {
     const list = history.get(card.id) ?? []
     const lastReleased = [...list].reverse().find((e) => e.stage === 'released')
     const shipment = shipmentOf(card.stage === 'released' ? lastReleased?.detail : null)
     const q = asked.get(card.id)
     const answered = q?.answer != null
     const column = businessColumn(card, { shipped: shipment.shipped, answered })
-    return { card, list, shipment, q, answered, column }
+    // When it went live: the release that shipped it.
+    const shippedAt = column === 'live' && lastReleased ? Date.parse(lastReleased.at) : null
+    return { card, list, shipment, q, answered, column, shippedAt }
   })
+  // Live is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
+  const recent = (s: (typeof placed)[number]) =>
+    s.shippedAt === null || now - s.shippedAt <= LIVE_RECENT_MS
+  const older = placed.filter((s) => s.column === 'live' && !recent(s)).length
+  const shaped = [
+    ...placed.filter((s) => s.column !== 'live'),
+    ...placed
+      .filter((s) => s.column === 'live' && (olderLive || recent(s)))
+      .sort((a, b) => (b.shippedAt ?? 0) - (a.shippedAt ?? 0)),
+  ]
   const places = await positions(
     db,
     shaped.filter((s) => s.column === 'queued').map((s) => s.card.id),
@@ -381,7 +398,7 @@ export async function businessBoard(
     [...(await metricTasks(db, tasks, history, withCost)), ...waitingForDelivery],
     { now, periodDays: period, withCost },
   )
-  return { role, cards, repositories: enabled.map((r) => r.fullName), metrics }
+  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
 }
 
 /**

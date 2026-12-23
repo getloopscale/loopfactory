@@ -74,7 +74,7 @@ describe('the business board routes', () => {
     }
     await run(POST, { ctx: { subject: ALICE }, body })
     expect(calls.list).toEqual([
-      ['board', 'db', ALICE, expect.any(Number), 90],
+      ['board', 'db', ALICE, expect.any(Number), 90, { olderLive: false }],
       ['create', 'deps', ALICE, body],
     ])
   })
@@ -89,6 +89,15 @@ describe('the business board routes', () => {
     expect(query.safeParse({ period: '365' }).data).toEqual({ period: 365 })
     expect(query.safeParse({ period: '7' }).success).toBe(false)
     expect(query.safeParse({ period: 'all' }).success).toBe(false)
+  })
+
+  it('asks the board for the older live requests only with older=1', async () => {
+    await run(GET, { ctx: { subject: PM }, query: { older: '1' } })
+    await run(GET, { ctx: { subject: PM }, query: { older: '0' } })
+    expect(calls.list).toEqual([
+      ['board', 'db', PM, expect.any(Number), undefined, { olderLive: true }],
+      ['board', 'db', PM, expect.any(Number), undefined, { olderLive: false }],
+    ])
   })
 
   it('answers a refused answer with 409, not an error', async () => {

@@ -176,7 +176,7 @@ function github(start: string[] = []) {
 }
 
 /** The `issues` delivery of an issue, then the task it made, with its stages in order. */
-type Event = { stage: string; detail?: Record<string, unknown> }
+type Event = { stage: string; detail?: Record<string, unknown>; at?: Date }
 async function aTask(issueNumber: number, events: (string | Event)[]) {
   const db = getDb()
   const [i] = await db
@@ -205,7 +205,7 @@ async function aTask(issueNumber: number, events: (string | Event)[]) {
   for (const e of list)
     await db
       .insert(stageEvent)
-      .values({ taskId: t.id, stage: e.stage as never, detail: e.detail ?? null })
+      .values({ taskId: t.id, stage: e.stage as never, detail: e.detail ?? null, at: e.at })
   return t.id
 }
 
@@ -898,6 +898,49 @@ describe('a request that is live', () => {
       versions: ['a@1.0.0'],
       releaseCheck: null,
     })
+  })
+
+  it('holds only what went live in the last 14 days, newest first, and the older ones when asked (#1237)', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    const shippedAgo = (days: number) => ({
+      stage: 'released',
+      detail: { tag: `v1.${days}.0` },
+      at: new Date(now - days * DAY),
+    })
+    await aTask(10, ['intake', merged, shippedAgo(40)])
+    await aTask(11, ['intake', merged, shippedAgo(3)])
+    await aTask(12, ['intake', merged, shippedAgo(1)])
+    await aTask(13, ['intake', merged, shippedAgo(14)])
+    await aTask(14, ['intake', 'build'])
+    const live = (view: { cards: { column: string; issueNumber: number | null }[] }) =>
+      view.cards.filter((c) => c.column === 'live').map((c) => c.issueNumber)
+
+    const recent = await businessBoard(getDb(), PM as never, now)
+    expect(live(recent)).toEqual([12, 11, 13])
+    expect(recent.olderLive).toBe(1)
+    expect(recent.cards.some((c) => c.issueNumber === 14)).toBe(true)
+
+    const all = await businessBoard(getDb(), PM as never, now, undefined, { olderLive: true })
+    expect(live(all)).toEqual([12, 11, 13, 10])
+    expect(all.olderLive).toBe(1)
+  })
+
+  it('shows a requester only their own older live requests', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    const old = { stage: 'released', detail: { tag: 'v1.0.0' }, at: new Date(now - 40 * DAY) }
+    const { deps } = github()
+    await createRequest(deps, ALICE, request())
+    await createRequest(deps, BOB, { ...request(), title: 'Bob' })
+    await aTask(100, ['intake', merged, old])
+    await aTask(101, ['intake', merged, old])
+    const view = await businessBoard(getDb(), ALICE as never, now, undefined, { olderLive: true })
+    expect(view.cards.map((c) => c.issueNumber)).toEqual([100])
+    expect(view.olderLive).toBe(1)
+    expect((await businessBoard(getDb(), ALICE as never, now)).cards).toEqual([])
   })
 
   it('gives a PM the journeys of a passed round, without its evidence', async () => {
