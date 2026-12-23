@@ -2,11 +2,14 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Stage, TimelineEvent } from '../../shared/panel'
-import { CopyProvider } from '../lib/copy'
+import { CopyProvider, DICTIONARIES, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { TaskTimeline } from './TaskTimeline'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  localStorage.removeItem(LANGUAGE_KEY)
+})
 
 const at = (day: number, hour: number, minute: number) =>
   new Date(2026, 10, day, hour, minute).toISOString()
@@ -25,6 +28,51 @@ const show = (events: TimelineEvent[], now: string) =>
 const c = en.task.timelineView
 
 describe('the timeline of a task', () => {
+  const pullRequestUrl = 'https://github.com/getloopscale/factory-sandbox/pull/68'
+  const done = (id: number, detail: Record<string, unknown>) => ({
+    ...ev(id, 'done', at(27, 10, id)),
+    detail: { pullRequestUrl, ...detail },
+  })
+
+  it.each(['en', 'pt-BR'] as const)('shows a recorded merge and its pull request in %s', (lang) => {
+    localStorage.setItem(LANGUAGE_KEY, lang)
+    show([done(1, { mergedSha: 'abc1234' })], at(27, 10, 2))
+
+    const { stages } = DICTIONARIES[lang]
+    expect(screen.getByText(stages.integrated)).toBeDefined()
+    expect(screen.queryByText(stages.done)).toBeNull()
+    expect(screen.getByText(pullRequestUrl)).toBeDefined()
+  })
+
+  it('distinguishes waiting for CI from a later integration', () => {
+    show(
+      [
+        done(1, { awaitingChecks: ['CI'] }),
+        done(2, { integratedBy: 'auto-merge', mergedSha: 'abc1234' }),
+      ],
+      at(27, 10, 3),
+    )
+
+    const timeline = within(screen.getByRole('list', { name: en.task.timeline }))
+    const steps = timeline.getAllByRole('listitem')
+    expect(steps[0]?.textContent).toContain(en.stages.waitingForChecks)
+    expect(steps[1]?.textContent).toContain(en.stages.integrated)
+  })
+
+  it('keeps a pull request open when only the work commit is recorded', () => {
+    show([done(1, { sha: 'abc1234' })], at(27, 10, 2))
+
+    expect(screen.getByText(en.stages.done)).toBeDefined()
+    expect(screen.queryByText(en.stages.integrated)).toBeNull()
+  })
+
+  it('identifies work already resolved without a pull request', () => {
+    const detail = { resolved: true, sha: 'abc1234' }
+    show([{ ...ev(1, 'done', at(27, 10, 1)), detail }], at(27, 10, 2))
+
+    expect(screen.getByText(en.stages.alreadyResolved)).toBeDefined()
+  })
+
   it('lists the stages oldest first, each with its name and how long the task stayed', () => {
     show(
       [
