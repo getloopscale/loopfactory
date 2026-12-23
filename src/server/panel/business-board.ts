@@ -258,7 +258,7 @@ export async function businessBoard(
         .select()
         .from(planItem)
         .where(inArray(planItem.planId, planIds))
-        .orderBy(asc(planItem.position))
+        .orderBy(asc(planItem.position), asc(planItem.id))
     : []
   const children = new Set<string>()
   const byPlan = new Map<number, typeof items>()

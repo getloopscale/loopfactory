@@ -897,6 +897,40 @@ describe('plans', () => {
     expect(items.map((i) => i.position)).toEqual([0, 1, 2])
   })
 
+  it('rejects duplicate or foreign step ids before replacing the ordered drafts', async () => {
+    const id = await ready(2)
+    const items = (await getPlan(getDb(), id))!.items
+    const other = (await getPlan(getDb(), await ready(1)))!.items[0]
+    for (const invalid of [items[0], other]) {
+      await expect(savePlanItems(getDb(), id, [items[0], invalid])).rejects.toThrow(
+        /Invalid proposal steps/,
+      )
+      expect((await getPlan(getDb(), id))!.items).toEqual(items)
+    }
+  })
+
+  it('compacts issued steps before reordered drafts even when the editor omits locked issues', async () => {
+    const id = await ready(4)
+    const [first, second, third, fourth] = (await getPlan(getDb(), id))!.items
+    await getDb().update(planItem).set({ issueNumber: 55 }).where(eq(planItem.id, third.id))
+    await savePlanItems(getDb(), id, [fourth, second, first])
+    expect(
+      (await getPlan(getDb(), id))!.items.map((i) => [i.position, i.id, i.issueNumber]),
+    ).toEqual([
+      [0, third.id, 55],
+      [1, fourth.id, null],
+      [2, second.id, null],
+      [3, first.id, null],
+    ])
+  })
+
+  it('reads historical position ties by item id before saving a new order', async () => {
+    const id = await ready(2)
+    const [first, second] = (await getPlan(getDb(), id))!.items
+    await getDb().update(planItem).set({ position: 1 }).where(eq(planItem.id, first.id))
+    expect((await getPlan(getDb(), id))!.items.map((i) => i.id)).toEqual([first.id, second.id])
+  })
+
   it('refuses edits to a plan still being made, to one that is missing, and to bad text', async () => {
     await enable()
     const { planId } = await createPlan(deps(), {

@@ -692,7 +692,7 @@ describe('reviewing plans on Requests', () => {
     expect(await screen.findByText(en.plans.reading)).toBeDefined()
     expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
   })
-  it('shows a failed plan without exposing the agent transcript', async () => {
+  it('shows the requester a failed plan with no editing controls', async () => {
     open({ status: 'failed', steps: [] })
     expect(await screen.findByText(en.plans.failedTitle)).toBeDefined()
     expect(screen.queryByRole('textbox')).toBeNull()
@@ -723,7 +723,7 @@ describe('reviewing plans on Requests', () => {
       expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ kind: 'start', itemId: 1 }),
     )
   })
-  it('keeps an edit while the board reads the plan again', async () => {
+  it('keeps a local edit across a board refresh', async () => {
     open()
     const field = await screen.findByLabelText(en.plans.titleOf(1))
     fireEvent.change(field, { target: { value: 'Edited locally' } })
@@ -771,6 +771,34 @@ describe('reviewing plans on Requests', () => {
     started: true,
     url: 'https://github.com/paulo/app/issues/55',
   }
+  it('shows one request with five issues in plan order and three live', async () => {
+    const numbers = [57, 55, 59, 58, 56]
+    open({
+      status: 'created',
+      live: 3,
+      steps: numbers.map((n, index) => ({
+        ...issued,
+        id: index + 1,
+        title: 'Step ' + n,
+        issueNumber: n,
+        url: 'https://github.com/paulo/app/issues/' + n,
+        card: {
+          ...card,
+          plan: undefined,
+          taskId: n,
+          issueNumber: n,
+          column: index < 3 ? 'live' : 'queued',
+        },
+      })),
+    })
+    expect(await screen.findByText('3 of 5 live')).toBeDefined()
+    expect(screen.getAllByText('Reporting')).toHaveLength(1)
+    expect(screen.getAllByRole('link', { name: /^#\d+$/ }).map((link) => link.textContent)).toEqual(
+      numbers.map((n) => '#' + n),
+    )
+    expect(screen.queryByText(en.requests.confirmSteps)).toBeNull()
+  })
+
   it('finishes confirmation after the final issue was recorded', async () => {
     open({ steps: [issued, { ...step, id: 2, title: 'Saved for later', selected: false }] })
     expect(await screen.findByText('Saved for later')).toBeDefined()

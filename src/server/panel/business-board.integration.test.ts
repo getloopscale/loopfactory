@@ -3,7 +3,7 @@ import { FakeGithub } from '../../test/fake-github'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import { runPlan } from '../factory/plan'
 import { submitRequest, actOnPlan } from './request-plans'
-import type { WorkDeps } from './work'
+import { getPlan, type WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -1691,6 +1691,49 @@ describe('planned requests', () => {
     )
     expect(world.issues).toHaveLength(0)
     expect((await cardsOf(ALICE))[0].plan?.steps[1].body).toBe('Second')
+  })
+
+  it('shows historical position ties in the same stable order as the plan editor', async () => {
+    const { items } = await draft()
+    await getPool().query('update plan_item set position=1 where id=$1', [items[0].id])
+    expect((await cardsOf(ALICE))[0].plan?.steps.map((s) => s.id)).toEqual(items.map((i) => i.id))
+  })
+
+  it('keeps one ordered card when an earlier draft is confirmed after a later issue', async () => {
+    const { work, deps, items, id } = await draft()
+    const [first, second] = items
+    await actOnPlan(work, deps, ALICE, id, {
+      kind: 'confirm',
+      items: [{ ...first, selected: false }, second],
+    })
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v1' } }])
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [first] })
+    expect(
+      (await getPlan(getDb(), id))?.items.map((i) => [i.position, i.id, i.issueNumber]),
+    ).toEqual([
+      [0, second.id, 100],
+      [1, first.id, 101],
+    ])
+    expect(await cardsOf(ALICE)).toMatchObject([
+      {
+        plan: {
+          live: 1,
+          steps: [
+            { id: second.id, issueNumber: 100 },
+            { id: first.id, issueNumber: 101 },
+          ],
+        },
+      },
+    ])
+    await actOnPlan(work, deps, ALICE, id, { kind: 'confirm', items: [first] })
+    expect((await cardsOf(ALICE))[0].plan?.steps.map((s) => s.id)).toEqual([second.id, first.id])
+  })
+
+  it('upgrades the original plan cost default to unknown for newly queued plans', async () => {
+    const { rows } = await getPool().query(
+      "insert into plan(repository,goal) values ('Paulo/App','A new plan') returning cost_usd",
+    )
+    expect(rows[0].cost_usd).toBeNull()
   })
 
   it('finishes an interrupted confirmation after the last issue was recorded without a second write', async () => {

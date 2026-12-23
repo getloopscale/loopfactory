@@ -563,7 +563,7 @@ export async function getPlan(db: Database, id: number): Promise<PlanView | unde
     .select()
     .from(planItem)
     .where(eq(planItem.planId, id))
-    .orderBy(asc(planItem.position))
+    .orderBy(asc(planItem.position), asc(planItem.id))
   return planView(p, items)
 }
 
@@ -595,7 +595,13 @@ export async function savePlanItemsLocked(db: Database, planId: number, edits: P
     .from(plan)
     .where(eq(plan.id, planId))
   if (row.acceptedAt) throw new ActionRefused('An accepted request cannot be edited')
+  const keep = new Set<number>()
   for (const edit of edits) {
+    if (edit.id !== undefined) {
+      if (keep.has(edit.id) || !current.items.some((item) => item.id === edit.id))
+        throw new ActionRefused('Invalid proposal steps')
+      keep.add(edit.id)
+    }
     if (edit.title.trim() === '' || edit.title.length > 200) {
       throw new ActionRefused('each title must be 1 to 200 characters')
     }
@@ -604,19 +610,25 @@ export async function savePlanItemsLocked(db: Database, planId: number, edits: P
   }
   await db.transaction(async (tx) => {
     const issued = new Set(current.items.filter((i) => i.issueNumber !== null).map((i) => i.id))
-    const keep = new Set(edits.flatMap((e) => (e.id !== undefined ? [e.id] : [])))
+    // The editor lists locked issues first, then drafts in the submitted order.
+    // Compact both groups together, even when the client omitted the locked rows.
+    let position = 0
     for (const item of current.items) {
-      if (!issued.has(item.id) && !keep.has(item.id)) {
+      if (issued.has(item.id)) {
+        if (item.position !== position)
+          await tx.update(planItem).set({ position }).where(eq(planItem.id, item.id))
+        position++
+      } else if (!keep.has(item.id)) {
         await tx.delete(planItem).where(eq(planItem.id, item.id))
       }
     }
-    for (const [position, edit] of edits.entries()) {
+    for (const edit of edits) {
       if (edit.id !== undefined && issued.has(edit.id)) continue
       const values = {
         title: edit.title.trim(),
         body: edit.body.trim(),
         selected: edit.selected,
-        position,
+        position: position++,
       }
       if (edit.id !== undefined) {
         await tx

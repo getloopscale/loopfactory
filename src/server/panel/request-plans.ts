@@ -154,7 +154,7 @@ export async function actOnPlan(
       if (!edit?.selected || edit.title !== row.title || edit.body !== row.body)
         throw new ActionRefused('Retry the outstanding step before changing it')
     }
-    await savePlanItemsLocked(deps.db, id, [...issued, ...edits])
+    await savePlanItemsLocked(deps.db, id, edits)
     const result = await createPlanIssuesLocked(deps, id, {
       start: true,
       file: async (item, create) => {
