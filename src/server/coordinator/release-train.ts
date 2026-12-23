@@ -41,10 +41,6 @@ export type RepositoryReleaseFacts = {
   releasable: { taskId: number; issueNumber: number; mergedSha?: string }[]
   /** Its tasks resolved with no change that no release holds, whether or not `develop` holds their commit. */
   resolvedCandidates?: ResolvedCandidate[]
-  /** Its tasks running or waiting for the integration branch's checks. */
-  working: number
-  /** Minutes since the oldest of `releasable` was delivered. */
-  waitedMinutes?: number
   /** A release of the repository that waits for the release branch's checks, said as a person reads it. */
   inFlight: string | undefined
   /**
@@ -97,12 +93,6 @@ export type WaitingPublication = {
  * within two hours, and the slowest that still published took under three.
  */
 export const PUBLICATION_STALL_MS = 3 * 60 * 60_000
-
-/**
- * How long integrated work waits for the repository's running tasks to join it in one release. A repository
- * that is never idle still releases: past this, a running task no longer holds the train.
- */
-export const RELEASE_MAX_WAIT_MINUTES = 60
 
 type CheckReport = { name: string; status: string; conclusion: string | null }
 
@@ -213,13 +203,12 @@ const publicationHolds = (p: WaitingPublication | undefined) =>
 
 /**
  * Whether the train leaves the repository alone without reading anything more: a `manual` repository, no
- * integrated work to release, a task still working on what would join it, a release or a publication still
- * in flight, or the last release still watched on the release branch.
+ * work to release, a release or publication still in flight, or the last release still watched on the
+ * release branch.
  */
 export const trainHolds = (f: RepositoryReleaseFacts): boolean =>
   f.mode === 'manual' ||
   (f.releasable.length === 0 && (f.resolvedCandidates ?? []).length === 0) ||
-  (f.working > 0 && (f.waitedMinutes ?? 0) < RELEASE_MAX_WAIT_MINUTES) ||
   f.inFlight !== undefined ||
   publicationHolds(f.publication) ||
   f.branch.state === 'watching'
