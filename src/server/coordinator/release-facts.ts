@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { coordinatorAction, publication, releaseWait, repository, task, watch } from '../db/schema'
@@ -6,7 +6,6 @@ import { PRE_RELEASE_BRANCH, releaseBranchOf } from '../factory/branches'
 import type { ReleaseMode } from '../factory/deliver'
 import { readOf, unread, type Read } from '../factory/doctor'
 import { stalledPublication, type VersionChecksApi } from '../factory/stalled-publication'
-import { WORKING } from '../factory/transitions'
 import type { GithubApp } from '../github/app'
 import type { GithubApi } from '../github/pulls'
 
@@ -27,7 +26,7 @@ import {
 
 /**
  * What the release train reads of each enabled repository, and nothing else: its release mode, its tasks
- * with integrated work, the ones still working, a release or a publication in flight (since when a publication
+ * with integrated work, a release or a publication in flight (since when a publication
  * waits and, for one whose Version Packages pull request is not merged, its checks), the last watch of its
  * release branch, then, only when the train does not hold it, the head of the pre-release branch, the
  * decisions already recorded on that head, the release that waited on it and the labels of the issues. It
@@ -47,12 +46,6 @@ export type ReleaseFactsDeps = {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/**
- * A task running, or waiting for the integration branch's checks: its work would join the release soon. A queued
- * task has not started, so it holds nothing.
- */
-const WORKING_STAGES = WORKING
 
 async function releasable(db: Database, repo: string) {
   const rows = await db
@@ -78,34 +71,6 @@ async function resolvedCandidates(db: Database, repo: string): Promise<ResolvedC
     )
     .orderBy(asc(task.id))
   return rows.map((r) => ({ ...r, resolvedSha: r.resolvedSha! }))
-}
-
-async function working(db: Database, repo: string) {
-  const [row] = await db
-    .select({ n: count() })
-    .from(task)
-    .where(
-      and(
-        eq(task.repository, repo),
-        or(inArray(task.stage, [...WORKING_STAGES]), isNotNull(task.awaitingCiSha)),
-      ),
-    )
-  return Number(row.n)
-}
-
-/** Minutes since the oldest task with integrated work that no release holds was delivered (its last `done`). */
-async function waitedMinutes(db: Database, repo: string, now: Date): Promise<number> {
-  const rows = await db.execute<{ since: Date | string | null }>(sql`
-    select min(coalesce(
-      (select max(e.at) from stage_event e where e.task_id = t.id and e.stage = 'done'),
-      t.created_at
-    )) as since
-    from task t
-    where t.repository = ${repo} and t.stage = 'done' and t.merged_sha is not null
-  `)
-  const since = rows.rows[0]?.since
-  if (!since) return 0
-  return Math.max(0, Math.floor((now.getTime() - new Date(since).getTime()) / 60_000))
 }
 
 /**
@@ -376,8 +341,6 @@ export async function readReleaseFacts(deps: ReleaseFactsDeps): Promise<Reposito
       mode,
       releasable: await releasable(deps.db, repo.fullName),
       resolvedCandidates: await resolvedCandidates(deps.db, repo.fullName),
-      working: await working(deps.db, repo.fullName),
-      waitedMinutes: await waitedMinutes(deps.db, repo.fullName, at),
       inFlight: await inFlight(deps.db, repo.fullName),
       ...(waiting ? { publication: waiting } : {}),
       at,

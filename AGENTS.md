@@ -325,11 +325,12 @@ reads that file, not a convention.
   around it.
   The release train is the `release_ready` playbook: `release-facts.ts` reads each enabled repository,
   `release-train.ts` decides over it and reads nothing. A repository in `auto` (its `release_mode`, or
-  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no task queued, running or
-  waiting for CI, no release or publication in flight (a publication stalled on a failed check of its Version
+  `FACTORY_RELEASE_MODE` when it has none) with integrated work (`done` with a `merged_sha`) that has reached `develop` (it holds commits the release branch lacks), no release or
+  publication in flight (a publication stalled on a failed check of its Version
   Packages pull request does not count) and its release branch not red or still watched by
   `watch-main` gets one `release()` call per head of `develop`, as `agent:coordinator`, so `personDecisions` does
-  not count it. The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
+  not count it. Queued tasks, running tasks and tasks waiting for integration checks do not delay the release.
+  The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
   `bumpFor`: `major` only for an issue labelled `breaking`, `minor` for one labelled `enhancement` or `feature`,
   `patch` otherwise; a changesets repository follows its changesets. A red release branch is a `release_blocked`
   exception, escalated, and nothing is called; the one retry of a passing refusal is a `release_retry` exception on
