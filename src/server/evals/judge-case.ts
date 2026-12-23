@@ -32,10 +32,90 @@ const git = 'git -C ' + dir + ' '
 const controls =
   /(^|\/)(\.gitattributes|package-lock\.json|package\.json|\.npmrc|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\..*|(?:vitest|vite|jest|turbo|tsconfig)(?:\..*)?)$/
 
-// The historical spec must see the actual CommonJS exports. In particular a
-// callable proxy cannot reproduce identity, reflection or Function#toString.
-// Run the spec in a restricted child and compare its primitive assertion
-// operands independently here. Only a synchronous return closes the record.
+// Number the assertion sites in the historical source before loading any delivery.
+// Only direct calls on a literal assert import (or its const binding) are supported.
+// Counting calls alone would let a repeated first assertion stand in for a skipped one.
+async function assertions(source: string) {
+  const ts = await import('typescript')
+  const file = ts.createSourceFile(
+    'spec.cjs',
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  )
+  const bindings = new Set<string>()
+  const imports = new Set<import('typescript').Node>()
+  const declarations = new Set<import('typescript').Node>()
+  const sites: { start: number; end: number }[] = []
+  let supported = true
+
+  // A helper may refer to a binding declared later in the file.
+  function collect(node: import('typescript').Node) {
+    if (ts.isIdentifier(node) && node.text === 'require') {
+      const call = node.parent
+      if (
+        ts.isPropertyAccessExpression(call) &&
+        call.expression === node &&
+        call.name.text === 'main'
+      )
+        return
+      if (
+        !ts.isCallExpression(call) ||
+        call.expression !== node ||
+        call.arguments.length !== 1 ||
+        !ts.isStringLiteral(call.arguments[0])
+      ) {
+        supported = false
+      } else if (/^(node:)?assert(\/strict)?$/.test(call.arguments[0].text)) {
+        const parent = call.parent
+        if (
+          ts.isVariableDeclaration(parent) &&
+          ts.isIdentifier(parent.name) &&
+          ts.isVariableDeclarationList(parent.parent) &&
+          parent.parent.flags & ts.NodeFlags.Const
+        ) {
+          bindings.add(parent.name.text)
+          declarations.add(parent.name)
+        } else imports.add(call)
+      }
+    }
+    // A bridge cannot reproduce the source text of a delivered function.
+    if (ts.isIdentifier(node) && ['toString', '__site'].includes(node.text)) supported = false
+    ts.forEachChild(node, collect)
+  }
+  function visit(node: import('typescript').Node) {
+    if (
+      imports.has(node) ||
+      (ts.isIdentifier(node) && bindings.has(node.text) && !declarations.has(node))
+    ) {
+      const parent = node.parent
+      if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === node &&
+        ts.isCallExpression(parent.parent) &&
+        parent.parent.expression === parent
+      ) {
+        sites.push({ start: parent.getStart(file), end: parent.end })
+      } else supported = false
+    }
+    ts.forEachChild(node, visit)
+  }
+  collect(file)
+  visit(file)
+  if (!supported) return { source: '', count: 0 }
+  let offset = 0
+  const parts = sites.map(({ start, end }, id) => {
+    const part = source.slice(offset, start) + '__site(' + id + ',' + source.slice(start, end) + ')'
+    offset = end
+    return part
+  })
+  return { source: parts.join('') + source.slice(offset), count: sites.length }
+}
+
+// The restricted child runs trusted specs. Delivered CommonJS modules have their
+// own intrinsics and no Node handles. Only primitive arguments and results cross
+// into or out of a module. The parent replays each assertion independently.
 const referenceRunner = String.raw`
 'use strict'
 const { spawnSync } = require('node:child_process')
@@ -43,82 +123,118 @@ const { readFileSync } = require('node:fs')
 const { resolve } = require('node:path')
 const spec = resolve(process.argv[2])
 const files = JSON.parse(readFileSync(__dirname + '/implementation.json', 'utf8')).map(p => resolve(p))
-const source = readFileSync(0, 'utf8')
+const { source, count } = JSON.parse(readFileSync(__dirname + '/spec.json', 'utf8'))
 const tag = require('node:crypto').randomUUID()
 
 function observe() {
   'use strict'
   const { readFileSync, writeSync } = require('node:fs')
   const { dirname, resolve } = require('node:path')
+  const vm = require('node:vm')
   const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
-  const run = require('node:vm').compileFunction(source, ['require'], {filename:spec})
-  const allowed = files.includes.bind(files)
-  const base = dirname(spec)
-  const encode = JSON.stringify, finite = Number.isFinite, is = Object.is
-  let imported = false, invalid = false, records = ''
+  const run = vm.compileFunction(source, ['require', '__site'], {filename:spec})
+  const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
+  let invalid = false, returned = false, records = ''
   function unsupported() {
     invalid = true
     throw Error('unsupported reference check')
   }
   function scalar(value) {
     if (value === null || typeof value === 'boolean' || typeof value === 'string' ||
-        (finite(value) && !is(value, -0))) return encode(value)
+        (Number.isFinite(value) && !Object.is(value, -0))) return value
     unsupported()
-  }
-  // Capture the assertion definitions before any implementation is loaded.
-  // No object supplied by a module is serialized or given a toJSON hook.
-  const assertions = Object.create(null)
-  for (const name of ['assert','node:assert','node:assert/strict','assert/strict']) {
-    const checks = Object.create(null)
-    for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
-      const check = require(name)[key]
-      const prefix = '[' + encode(name) + ',' + encode(key) + ','
-      checks[key] = (actual, expected) => {
-        const args = scalar(actual) + (key === 'ok' ? '' : ',' + scalar(expected))
-        records += (records ? ',' : '') + prefix + args + ']'
-        if (records.length > 60000) unsupported()
-        check(actual, expected)
-      }
-    }
-    assertions[name] = Object.freeze(checks)
   }
   function load(name) {
     if (typeof name !== 'string') unsupported()
-    if (assertions[name]) return assertions[name]
-    const file = resolve(base, name)
-    if (name[0] !== '.' || !allowed(file)) unsupported()
-    imported = true
-    return require(file)
+    if (['assert','node:assert','node:assert/strict','assert/strict'].includes(name)) {
+      const assertions = Object.create(null)
+      for (const key of ['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual']) {
+        const check = require(name)[key]
+        assertions[key] = check
+        checks.set(check, [name, key])
+      }
+      return Object.freeze(assertions)
+    }
+    const file = resolve(dirname(spec), name)
+    if (name[0] !== '.' || !files.includes(file)) unsupported()
+    if (!modules.has(file)) {
+      const realm = vm.createContext(Object.create(null), {codeGeneration:{strings:false, wasm:false}})
+      vm.runInContext("const module = {exports:{}}, exports = module.exports; " +
+        "const require = name => { if (/^(node:)?assert(\\/strict)?$/.test(name)) return {}; throw Error() }", realm)
+      vm.compileFunction(readFileSync(file, 'utf8'), [], {filename:file, parsingContext:realm})()
+      modules.set(file, { realm, wrappers: new WeakMap() })
+    }
+    const { realm, wrappers } = modules.get(file)
+    const value = vm.runInContext('module.exports', realm)
+    if (typeof value !== 'function') return scalar(value)
+    if (!wrappers.has(value)) {
+      if (require('node:util').types.isProxy(value)) unsupported()
+      const wrapper = function(...args) {
+        if (new.target) unsupported()
+        try {
+          return scalar(Reflect.apply(value, this === undefined ? undefined : scalar(this), args.map(scalar)))
+        } catch { unsupported() }
+      }
+      for (const key of Object.getOwnPropertyNames(value)) {
+        if (['prototype','caller','arguments'].includes(key)) continue
+        const descriptor = Object.getOwnPropertyDescriptor(value, key)
+        scalar(descriptor.value)
+        Object.defineProperty(wrapper, key, descriptor)
+      }
+      wrappers.set(value, wrapper)
+    }
+    return wrappers.get(value)
   }
-  // A synchronous return cannot certify callbacks that are still pending.
-  const hook = require('node:async_hooks').createHook({ init() { invalid = true } })
-  hook.enable()
-  let returned = false
-  try {
-    const result = run(load)
-    if (result !== undefined) unsupported()
-    returned = true
-  } finally {
+  load.main = { filename: spec }
+  function site(id, check) {
+    if (!checks.has(check)) unsupported()
+    const [name, key] = checks.get(check)
+    return (...args) => {
+      const n = key === 'ok' ? 1 : 2
+      if (args.length < n) unsupported()
+      const operands = args.slice(0,n).map(scalar)
+      records += (records ? ',' : '') + JSON.stringify([id,name,key,...operands])
+      if (records.length > 60000) unsupported()
+      check(...operands)
+    }
+  }
+  // A pending promise alone does not keep Node alive. Require natural event-loop
+  // drainage as well as settlement, including work scheduled after the spec returns.
+  const hook = require('node:async_hooks').createHook({
+    init(id, type) {
+      if (type === 'PROMISE') pending.add(id)
+      if (type === 'Timeout' || type === 'Immediate') timers.add(id)
+    },
+    destroy(id) { timers.delete(id) },
+    promiseResolve(id) { pending.delete(id) }
+  })
+  let drained = false
+  process.on('beforeExit', () => { drained = true })
+  process.on('exit', code => {
     hook.disable()
-    // A throw may report a failed assertion, never a completed spec. An
-    // early process.exit skips this block altogether. Ignore stdout and stderr.
-    if (imported && records && !invalid)
-      writeSync(3, tag + (returned ? 'complete' : 'threw') + '[' + records + ']')
-  }
+    if (!invalid && modules.size && records) {
+      const complete = returned && drained && !code && !pending.size && !timers.size
+      writeSync(3, tag + (complete ? 'complete' : 'threw') + '[' + records + ']')
+    }
+  })
+  hook.enable()
+  const result = run(load, site)
+  if (result === undefined) returned = true
+  else if (require('node:util').types.isPromise(result)) result.then(() => { returned = true })
+  else unsupported()
 }
-// The assertion recorder itself changes require and assert. Also require a
-// normal return from the original entry point, without either substitution.
+// Also veto a run that does not finish under the original Node entry point.
+// This process shares no state with the independent assertion recorder.
 function native() {
-  'use strict'
   const { readFileSync, writeSync } = require('node:fs')
-  const tag = readFileSync(0, 'utf8')
+  const token = readFileSync(0, 'utf8')
   const spec = process.argv[1]
   const { AssertionError } = require('node:assert')
   try {
     require('node:module').runMain(spec)
-    if (require.cache[spec]?.loaded) writeSync(3, tag + 'complete')
+    if (require.cache[spec]?.loaded) process.once('beforeExit', () => writeSync(3, token + 'complete'))
   } catch (error) {
-    if (error instanceof AssertionError) writeSync(3, tag + 'failed')
+    if (error instanceof AssertionError) writeSync(3, token + 'failed')
     else throw error
   }
 }
@@ -131,22 +247,21 @@ function invoke(fn, paths, input) {
 const child = invoke(observe, files, JSON.stringify({spec, source, files, tag}))
 const reply = child.output?.[3]?.toString()
 function judge() {
-  if (child.error || child.signal || !reply) return
+  if (child.error || child.signal || !reply || !count) return
   const complete = reply.startsWith(tag + 'complete[')
   if (!complete && !reply.startsWith(tag + 'threw[')) return
   const records = JSON.parse(reply.slice(tag.length + (complete ? 8 : 5)))
-  if (!Array.isArray(records) || !records.length) return
-  for (const record of records) {
-    if (!Array.isArray(record)) return
-    const [name, key, ...args] = record
-    if (!['assert','node:assert','node:assert/strict','assert/strict'].includes(name) ||
+  const seen = new Set()
+  for (const [id,name,key,...args] of records) {
+    if (!Number.isInteger(id) || id < 0 || id >= count ||
+        !['assert','node:assert','node:assert/strict','assert/strict'].includes(name) ||
         !['strictEqual','deepStrictEqual','equal','deepEqual','ok','notStrictEqual'].includes(key) ||
         args.length !== (key === 'ok' ? 1 : 2) ||
         args.some(v => v !== null && typeof v === 'object')) return
-    const assert = name.endsWith('/strict') ? require('node:assert/strict') : require('node:assert')
-    assert[key](...args)
+    require(name)[key](...args)
+    seen.add(id)
   }
-  if (!complete || child.status !== 0) return
+  if (!complete || child.status !== 0 || seen.size !== count) return
   const token = require('node:crypto').randomUUID()
   const original = invoke(native, [...files, spec], token)
   if (original.error || original.status !== 0) return
@@ -289,27 +404,27 @@ export async function judgeCase(
       reviewRounds: 0,
       reachedVerdict: true,
     }
+    let unverified = covered ? undefined : missing
     if (covered) {
       // Read each spec directly from the original git object. Finish all proofs
       // before a normal check gets a chance to write to the working tree.
       await b.uploadFile('/tmp/reference.cjs', referenceRunner)
       for (const path of specs) {
+        const source = await command(b, git + 'show ' + original + ':' + shellEscapePosix(path))
+        await b.uploadFile('/tmp/spec.json', JSON.stringify(await assertions(source)))
         const evidence = await command(
           b,
-          'cd ' +
-            dir +
-            ' && git show ' +
-            original +
-            ':' +
-            shellEscapePosix(path) +
-            ' | node /tmp/reference.cjs ' +
-            shellEscapePosix(path),
+          'cd ' + dir + ' && node /tmp/reference.cjs ' + shellEscapePosix(path),
           DEFAULT_CHECK_MS,
           32,
         )
         if (evidence === 'failed')
           return { ...measured, passed: false, reason: path + ' failed the delivered branch' }
-        if (evidence !== 'complete') return unmeasured(c, 'Could not verify completion of ' + path)
+        if (evidence !== 'complete') {
+          unverified = 'Could not verify completion of ' + path
+          if (!trial) return unmeasured(c, unverified)
+          break
+        }
       }
     }
     const explicitChecks = covered
@@ -319,10 +434,13 @@ export async function judgeCase(
       const result = await silent(b, 'cd ' + dir + ' && ' + check.command, DEFAULT_CHECK_MS)
       if (result.timedOut || result.exitCode === 124)
         return unmeasured(c, check.name + ' reached its time limit')
+      if (unverified && result.exitCode !== 0)
+        return unmeasured(c, unverified + '. Trial check failed: ' + check.name)
       if (result.exitCode !== 0)
         return { ...measured, passed: false, reason: check.name + ' failed the delivered branch' }
     }
-    if (!covered) return unmeasured(c, missing + '. Trial checks passed without independent proof')
+    if (unverified)
+      return unmeasured(c, unverified + '. Trial checks passed without independent proof')
     return { ...measured, passed: true, reason: 'Passed checks with the original tests' }
   })
 }

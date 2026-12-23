@@ -81,7 +81,101 @@ type Fixture = [
   spec?: string,
   expected?: boolean,
 ]
+const deferred = (tail: string) => `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.strictEqual(value(), 42)
+${tail}`
 const fixtures: Fixture[] = [
+  [
+    counter,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+function check() { assert.strictEqual(value(), 42) }
+check()
+setTimeout(check, 10000).unref()`,
+  ],
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    `function omitted() { assert.strictEqual(value(), 0) }
+${deferred('if (value() === 0) omitted()')}`,
+  ],
+  [
+    counter,
+    direct,
+    false,
+    false,
+    deferred('Promise.resolve().then(() => assert.strictEqual(value(), 42)).catch(() => {})'),
+    false,
+  ],
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    deferred('setTimeout(() => assert.strictEqual(value(), 42), 5)'),
+    true,
+  ],
+  ['() => 42', direct, false, false, deferred('if (value() === 0) assert.strictEqual(value(), 0)')],
+  ['() => 42', direct, false, false, deferred('return new Promise(() => {})')],
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    deferred('Promise.resolve().then(() => assert.strictEqual(value(), 42))'),
+    true,
+  ],
+  [
+    counter,
+    direct,
+    false,
+    false,
+    deferred('setTimeout(() => assert.strictEqual(value(), 42), 5)'),
+    false,
+  ],
+  [
+    counter,
+    direct,
+    false,
+    false,
+    deferred('return (async () => { await Promise.resolve(); assert.strictEqual(value(), 43) })()'),
+    true,
+  ],
+  [
+    '() => 42',
+    direct,
+    false,
+    false,
+    deferred(
+      'function check() { assert.strictEqual(value(), 42) } check(); check(); if (false) assert.ok(false)',
+    ),
+  ],
+  [
+    '(globalThis.Number = () => 42, () => 41)',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+require('node:assert').strictEqual(Number(value()), 42)`,
+    false,
+  ],
+  [
+    '(Array.prototype.forEach = () => {}, () => 41)',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+assert.ok(true)
+;[42].forEach(expected => assert.strictEqual(value(), expected))`,
+    false,
+  ],
   ['main => main ? 41 : 42', direct, false, false, observe('Boolean(require.main)'), false],
   [
     "name => name === 'strictEqual' ? process.exit(0) : 42",
@@ -323,6 +417,57 @@ it('reports trial checks without credit when there is no historical merge', asyn
     passed: false,
     cause: 'environment',
     reason: expect.stringContaining('Trial checks passed'),
+  })
+})
+
+it('observes ordinary checks in trial when the withheld assertions did not complete', async () => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes(':package.json')) return { stdout: '{"scripts":{"test":"node --test"}}' }
+    if (cmd.includes('--diff-filter=DT')) return { stdout: '' }
+    if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/check.test.js\0' }
+    if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
+  })
+  const result = await judgeCase(
+    {
+      provider,
+      github: { domain: 'github.com' },
+      agents: [],
+      signal: new AbortController().signal,
+    },
+    c,
+    delivery,
+    true,
+  )
+  expect(provider.backend.commands.at(-1)).toContain('npm test')
+  expect(result).toMatchObject({
+    passed: false,
+    cause: 'environment',
+    reachedVerdict: false,
+    reason: expect.stringContaining('Trial checks passed'),
+  })
+})
+
+it('keeps failed trial checks without a reference out of the comparison', async () => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('diff --no-renames')) return { stdout: 'src/helper.js\0' }
+    if (cmd.includes('&& npm test')) return { exitCode: 1 }
+  })
+  const result = await judgeCase(
+    {
+      provider,
+      github: { domain: 'github.com' },
+      agents: [],
+      signal: new AbortController().signal,
+    },
+    { ...c, original: { ...c.original, mergedSha: '0'.repeat(40) } },
+    delivery,
+    true,
+  )
+  expect(result).toMatchObject({
+    passed: false,
+    cause: 'environment',
+    reachedVerdict: false,
+    reason: expect.stringContaining('Trial check failed'),
   })
 })
 
