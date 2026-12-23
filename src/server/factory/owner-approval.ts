@@ -5,10 +5,21 @@ type Request = Pick<Issue, 'title' | 'body'>
 // Match positive command forms. A description such as "explain how to ..." or
 // a negation such as "no need to ..." cannot introduce an imperative.
 const start = /(?:^|[.!?;] +|\bbut )/
-const coordinated =
-  /(?:(?:(?:after|once|when) (?:the )?(?:checks|tests|commit)|(?:draft|write|add|run|update|revise|create|fix|push|implement|prepare|change|do not change) |(?:document|describe|explain) the (?:setup|changes)\b)[^.!?;]*?(?:, | and | then ))?/
-const explicit = /(?:, |\b(?:and|then) )(?=you must |(?:do not|don't|never) merge )/
-const command = `(?:${start.source}(?:please )?${coordinated.source}|${explicit.source})(?:please )?(?:you must (?!not )|you (?=must not ))?`
+// A coordinated command follows a direct task and its object, or a check
+// milestone. Do not scan through reported speech looking for a later "and".
+const object =
+  /(?: (?!(?:to(?! the )|that|how|when|whether|and|then|must|should|not|never|says|saying|explaining)\b)[\w'/-]+)+/
+const action =
+  /(?:draft|write|add|run|update|revise|create|fix|push|implement|prepare|change|do not change|(?:document|describe|explain)(?= the (?:setup|changes)\b))/
+const task = `${action.source}${object.source}`
+const pushed = /(?:the )?(?:(?:commit|work) is|changes are) pushed/
+const milestone = `(?:after|once|when) (?:(?:the )?(?:checks|tests) pass(?: and ${pushed.source})?|${pushed.source})`
+const connector = /(?:, | and | then )(?:then )?/
+const explicit = /(?:you do not need to|(?:document|explain) how to)/
+const independent = /(?=you must |(?:do not|don't|never) merge )/
+const lead = `(?:${task}(?: and ${task})?|${milestone})${connector.source}`
+const renewed = `${explicit.source}${object.source}${connector.source}${independent.source}`
+const command = `${start.source}(?:please )?(?:${lead}|${renewed})?(?:please )?(?:you must (?!not )|you (?=must not ))?`
 const gate =
   /(?:(?:do not|don't|never|must not|mustn't|should not|shouldn't) merge (?:until|without|unless|before)|(?:only merge|merge only) (?:after|once|when|with|if)) (?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b)/
 const request =
@@ -21,20 +32,32 @@ const required = [
   `${beforeMerge.source},? (?:run checks and )?(?:please )?${request.source}`,
 ].map((form) => new RegExp(`${command}${form}(?![^.!?;]*\\?)`))
 
-// Mask the waiver itself so it cannot cancel another requirement on the line.
-const waiver =
-  /\b(?:(?:the )?owner has approved a waiver of owner approval|owner approval(?: (?:for|of|on) [^,.;!?]*?)? (?:is |has been |to be |will be )?(?:waived|bypassed|optional|unnecessary|(?:not|no longer) (?:required|needed)))\b/g
+// A scoped waiver needs a predicate about approval itself. An adjective about
+// another action ("leave the footer optional") does not waive approval.
+const scope = /(?:for|of|on)(?: (?!and |but |before |after )[\w'/-]+)+(?: and [\w'/-]+)?/
+const waived =
+  /(?:made )?(?:waived|bypassed|optional|unnecessary|(?:not|no longer) (?:required|needed|necessary))/
+const waiver = new RegExp(
+  `\\bowner approval(?:(?: ${scope.source})? (?:is|has been|to be|will be))? ${waived.source}\\b`,
+  'g',
+)
 
 function mandatory(line: string): boolean {
   const text = line
     .toLowerCase()
+    .replace(/(\w)\.(?=\w)/g, '$1_') // A filename within a directive does not end it.
     .replace(/’/g, "'")
     .replace(/\s+/g, ' ')
     .replace(/^(?:[-*+] |\d+[.)] )/, '')
     .replace(/\b(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
-    .replace(/\bmerge (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, 'merge')
+    .replace(/\b(merge|merging) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, '$1')
+    .replace(
+      /\b(?:(?:it|(?:the |this )?(?:pr|pull request|change|commit|work)) (?:is|has been) )?(?:explicitly )?approved by (?:the )?owner\b/g,
+      'owner approval',
+    )
     .replace(/\b(until|once|when|after) (?:the )?(?:checks|tests) pass and /g, '$1 ')
+    .replace(/\b(?:the )?owner has approved a waiver of owner approval\b/g, '…')
     .replace(waiver, '…')
 
   return required.some((form) => form.test(text))
