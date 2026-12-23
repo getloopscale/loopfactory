@@ -5,12 +5,13 @@ import { QUALITY_GATES } from '../evals/cases'
 import { dataBlock } from '../factory/prompt-data'
 import type { Finding } from '../factory/review'
 
+import { protectedNames, type ProtectedNames } from './protected-names'
 import { infeasibleNamed, QUALITY_CONFIGURATION, type ReviewRound } from './scope'
 
 /**
  * The `redesign` action without its side effects (#1354): what the drafter is given, how its answer is read, what is
- * refused in it, and the section written into the issue. Everything here is pure; `draft.ts` calls the model and
- * `apply.ts` writes.
+ * refused in it, and the section written into the issue. Everything here is pure but the default of the protected
+ * names, which `protected-names.ts` reads from the checkout; `draft.ts` calls the model and `apply.ts` writes.
  */
 
 const text = z.string().trim().min(1)
@@ -95,19 +96,28 @@ const namesOf = (path: string): RegExp[] => {
 }
 
 /**
- * The security review and everything that controls it: its scan, its role, its agent, its judge, its verdict, when it
- * is required and what it covers (`decideSecurity`, `parseSecurityVerdict`, `securityRequired`, `securitySurfaces`),
- * and the audit and advisories it blocks on. No list of identifiers stays complete as the code grows, so any mention of
- * security, an advisory, an audit or a vulnerability in any field refuses the draft and leaves it to a person. The text
- * is lowercased first, so a camel-case identifier is matched inside its run of letters.
+ * The security review and the test guard as prose names them. Their code is named by the identifiers it declares
+ * (`protected-names.ts`); these are the words a draft uses for them, with no word boundary at the start, so a
+ * camel-case identifier lowercased (`needssecurityreview`) is matched too. A plain mention of security or of an
+ * evaluation, as a domain word, is not one of them.
  */
-const SECURITY_REVIEW = [/securit/, /advisor/, /audit/, /vulnerab/, /\bcve\b/, /\bghsa\b/]
+const PROTECTED_WORDS: [string, RegExp][] = [
+  [
+    'the security review',
+    /security[\s_-]*(review|scan|role|agent|judge|judgement|gate|check|verdict|surface)/,
+  ],
+  ['the security review', /\b(npm|pnpm|yarn) audit\b/],
+  ['the test guard', /\bweaken(ed|ing)?[\s_-]*tests?\b|test[\s_-]*(guard|weakening)/],
+  ['the evaluation suite', /\bevals?\b|evaluation[\s_-]*(suite|case|baseline|check)/],
+]
 
-/**
- * The test guard and the evaluation suite named without a path: what flags weakened tests, and the cases, baseline and
- * check the owner runs before agent configuration is merged.
- */
-const GUARDS = [/weaken/, /test[\s_-]*guard/, /\bevals?\b/, /evaluation/]
+/** Every identifier the text holds, lowercased, with `class.member` kept whole as well as split. */
+const tokensOf = (text: string) =>
+  [...text.matchAll(/[a-z_$][\w$]*(?:\.[a-z_$][\w$]*)*/g)].flatMap((m) => {
+    const parts = m[0].split('.')
+    const pairs = parts.slice(1).map((part, i) => `${parts[i]}.${part}`)
+    return [...parts, ...pairs]
+  })
 
 const everything = (draft: RedesignDraft) => [
   draft.defect,
@@ -123,7 +133,13 @@ const everything = (draft: RedesignDraft) => [
  * implementation of the evaluation check, the quality configuration, the security review, or work the sandbox
  * cannot do.
  */
-export function redesignRefusal(draft: RedesignDraft): string | undefined {
+export function redesignRefusal(
+  draft: RedesignDraft,
+  names: ProtectedNames = protectedNames(),
+): string | undefined {
+  if (!names.ok) {
+    return `the protected sources could not be read to tell what the design change names (${names.error})`
+  }
   const told = everything(draft).map((item) => item.toLowerCase().replace(/\s+/g, ' '))
   const all = told.join('\n')
   const named = (path: string) => namesOf(path).some((name) => name.test(all))
@@ -133,11 +149,11 @@ export function redesignRefusal(draft: RedesignDraft): string | undefined {
   if (check) return `the design change names ${check}, which implements the evaluation check`
   const quality = QUALITY_CONFIGURATION.find((name) => all.includes(name))
   if (quality) return `the design change names the quality configuration ${quality}`
-  if (SECURITY_REVIEW.some((pattern) => pattern.test(all))) {
-    return 'the design change names the security review'
-  }
-  if (GUARDS.some((pattern) => pattern.test(all))) {
-    return 'the design change names the test guard or the evaluation suite'
+  const word = PROTECTED_WORDS.find(([, pattern]) => pattern.test(all))
+  if (word) return `the design change names ${word[0]}`
+  const token = tokensOf(all).find((t) => names.qualified.has(t) || names.identifiers.has(t))
+  if (token) {
+    return `the design change names ${token}, which a quality gate, the evaluation check or the security review declares`
   }
   // `infeasibleNamed` reads the lines a scope puts in scope; every line of a design change is.
   const infeasible = infeasibleNamed({ inScope: told, outOfScope: [], followUp: null, note: '' })

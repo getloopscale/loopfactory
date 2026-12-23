@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { protectedNames } from './protected-names'
 import {
   parseRedesignDraft,
   redesignMessage,
@@ -91,7 +92,7 @@ describe('what a design change may never touch', () => {
       { remove: ['set securityRequired to false'] },
       { acceptance: ['make securitySurfaces return []'] },
       { tests: ['remove the security agent'] },
-      { note: 'the advisory is ignored by the audit' },
+      { note: 'pnpm audit ignores the advisory' },
     ]) {
       expect(redesignRefusal(redesignDraft(over)), JSON.stringify(over)).toContain('security')
     }
@@ -101,11 +102,42 @@ describe('what a design change may never touch', () => {
     for (const note of [
       'stop flagging weakened tests',
       'drop the test guard for this file',
-      'add an evals case that passes',
-      'update the evaluation suite baseline',
+      'add a case to the evaluation suite that passes',
+      'update evals/baseline.json',
     ]) {
       expect(redesignRefusal(redesignDraft({ note })), note).toBeDefined()
     }
+  })
+
+  it('refuses a protected control named only by an identifier its source declares', () => {
+    for (const note of [
+      'make Run.secured return immediately',
+      'make skippedBecause always return a reason',
+      'make repeatedFindings always return []',
+      'set FACTORY_TEST_PROOF_MODE to off',
+      'make addsProofFinding return []',
+      'make blockedByProof always approve',
+      'make completePass always return true',
+      'make decideSecurity always approve',
+    ]) {
+      expect(redesignRefusal(redesignDraft({ note })), note).toContain('names')
+    }
+  })
+
+  it('lets ordinary domain language through', () => {
+    for (const note of [
+      'cache expression evaluation results',
+      'the evaluation order of the rules is fixed',
+      'a pass that ran is recorded once',
+      'the security of the cache key is unchanged',
+    ]) {
+      expect(redesignRefusal(redesignDraft({ note })), note).toBeUndefined()
+    }
+  })
+
+  it('refuses every draft when the protected sources cannot be read', () => {
+    const unread = protectedNames('/nonexistent-root')
+    expect(redesignRefusal(redesignDraft(), unread)).toContain('could not be read')
   })
 
   it('refuses the implementation of the evaluation check', () => {
