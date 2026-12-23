@@ -117,6 +117,9 @@ function github(start: string[] = []) {
     /** Set, the next token waits for it before GitHub gives it; called when that token is asked for. */
     tokenGate: undefined as Promise<void> | undefined,
     onToken: undefined as (() => void) | undefined,
+    /** Set, the next list of issues is taken when asked and answered only once it opens; called when asked. */
+    listGate: undefined as Promise<void> | undefined,
+    onList: undefined as (() => void) | undefined,
     failLabelAfter: Infinity,
     /** Unset is the clock; set, it is a time past a claim's wait. */
     now: undefined as Date | undefined,
@@ -205,10 +208,18 @@ function github(start: string[] = []) {
         ),
     },
     readLabels: async () => [...world.labels],
-    listIssuesSince: async (repo) =>
-      world.issues
+    listIssuesSince: async (repo) => {
+      const listed = world.issues
         .filter((i) => i.repo.toLowerCase() === repo.toLowerCase())
-        .map((i) => ({ ...i, createdAt: i.createdAt ?? new Date() })),
+        .map((i) => ({ ...i, createdAt: i.createdAt ?? new Date() }))
+      const gate = world.listGate
+      world.listGate = undefined
+      if (gate) {
+        world.onList?.()
+        await gate
+      }
+      return listed
+    },
     readIssueState: async (_repo, n) => (n in world.states ? world.states[n] : 'open'),
     botUserId: APP,
     inTransaction,
@@ -1110,6 +1121,75 @@ describe('reviewing a live request (#1194)', () => {
     expect(await settleRequest(deps, ALICE, one.submissionId)).toMatchObject({
       created: { number: 100 },
     })
+  })
+
+  it('opens one follow-up when the first call gets its token while a retry is deciding on an expired claim', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    let give!: () => void
+    world.tokenGate = new Promise((done) => (give = done))
+    let atToken!: () => void
+    const waiting = new Promise<void>((done) => (atToken = done))
+    world.onToken = atToken
+    const slow = askForChanges(deps, ALICE, taskId, 'slow')
+    await waiting
+    later(world)
+    // The retry lists GitHub before the first call could open anything, and is still deciding on it.
+    let release!: () => void
+    world.listGate = new Promise((done) => (release = done))
+    let listing!: () => void
+    const listed = new Promise<void>((done) => (listing = done))
+    world.onList = listing
+    const retry = askForChanges(deps, PM, taskId, 'retry')
+    await listed
+    // The first call gets its token now; were it to ask GitHub, it would lose the answer.
+    world.create = 'lose_answer'
+    give()
+    await new Promise((done) => setTimeout(done, 300))
+    expect(world.issues).toHaveLength(1)
+    world.create = 'ok'
+    release()
+    const answers = await Promise.all([slow, retry])
+    expect(answers.map((a) => [a.followUp.number, a.existing])).toEqual([
+      [101, true],
+      [101, false],
+    ])
+    expect(world.issues).toHaveLength(2)
+    expect(world.issues[1].body).toContain('retry')
+    expect(await getDb().select().from(requestReview)).toMatchObject([{ actor: 'person:7' }])
+  })
+
+  it('waits for the follow-up of another retry that took the expired claim first, within its wait', async () => {
+    const { world, deps } = github()
+    const taskId = await aliceLive(deps)
+    world.create = 'drop'
+    await expect(askForChanges(deps, ALICE, taskId, 'one')).rejects.toThrow('fetch failed')
+    world.create = 'ok'
+    later(world)
+    let release!: () => void
+    world.listGate = new Promise((done) => (release = done))
+    let listing!: () => void
+    const listed = new Promise<void>((done) => (listing = done))
+    world.onList = listing
+    const first = askForChanges(deps, ALICE, taskId, 'first')
+    await listed
+    // The second finds the first deciding, then opening the follow-up: it waits, it never gives up early.
+    const second = askForChanges(deps, PM, taskId, 'second')
+    let open!: () => void
+    world.createGate = new Promise((done) => (open = done))
+    let asked!: () => void
+    const askedGithub = new Promise<void>((done) => (asked = done))
+    world.onCreate = asked
+    release()
+    await askedGithub
+    await new Promise((done) => setTimeout(done, 600))
+    open()
+    const answers = await Promise.all([first, second])
+    expect(answers.map((a) => [a.followUp.number, a.existing])).toEqual([
+      [101, false],
+      [101, true],
+    ])
+    expect(world.issues).toHaveLength(2)
   })
 
   it('records the ask that took an expired claim again, with its time, since its note is what GitHub shows', async () => {
