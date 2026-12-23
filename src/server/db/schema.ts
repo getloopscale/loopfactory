@@ -1199,7 +1199,8 @@ export const metricSignal = pgTable(
  * a repository's release train (`coordinator/release-train.ts`): work ready for a release, the one retry of a
  * refused release on the same head, a red release branch that holds the train, and an integration branch
  * red for too long while it holds tasks (`base_red`). A failure whose reason the coordinator acts on is its own
- * kind: checks still red after the attempts (`checks_red`), a run out of time (`out_of_time`) and an agent that
+ * kind: checks still red after the attempts (`checks_red`), checks failing only on the combined work
+ * (`checks_red_on_merge`), a run out of time (`out_of_time`) and an agent that
  * changed nothing (`no_change`) and a merge of the integration branch with no agent that conflicted
  * (`base_conflict`); any other is a `failure`. A handoff of integrated work after its automatic runs is its own kind
  * too: a pull request that still conflicts with its base (`pull_conflict`), a base that passes the checks blamed on
@@ -1216,6 +1217,7 @@ export const EXCEPTION_KINDS = [
   'environment',
   'failure',
   'checks_red',
+  'checks_red_on_merge',
   'out_of_time',
   'no_change',
   'unknown',
