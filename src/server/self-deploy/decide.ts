@@ -87,10 +87,10 @@ export type DeployDecision =
 export const deployable = ({ releases, served }: DeployFacts) =>
   releases.filter((r) => r.commit !== served && r.gate === 'passed' && !r.attempted)
 
-/** Gate every version in order. Ancestry only decides what production can take. */
+/** Only a gate result for this commit satisfies staging. Earlier deploys can predate short gates. */
 export function nextGate(facts: DeployFacts) {
   if (facts.mode === 'off' || facts.deploying || facts.gating || facts.unread) return
-  return [...facts.releases].reverse().find((r) => r.gate === null && !r.attempted)
+  return [...facts.releases].reverse().find((r) => r.gate === null)
 }
 
 export function decideDeploy(facts: DeployFacts): DeployDecision {

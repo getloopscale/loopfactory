@@ -680,6 +680,37 @@ describe('selfDeployPass (#1188)', () => {
     expect((await rows()).map((r) => r.outcome)).toEqual(['gate_passed', 'rolled_back', 'drained'])
   })
 
+  it.each(['deployed', 'rolled_back', 'failed'] as const)(
+    'gates a historical %s release once before a newer tag without repeating its deploy',
+    async (outcome) => {
+      await getDb().insert(selfDeployAttempt).values({
+        tag: 'v0.31.0',
+        mode: 'auto',
+        outcome,
+        reason: 'before short gates',
+        commitBefore: SERVED,
+        commitTarget: TARGET,
+        endedAt: NOW,
+      })
+      const newer = 'd'.repeat(40)
+      published.push({ tag: 'v0.32.0', sha: newer })
+      history[newer + '>' + SERVED] = true
+      const d = deps()
+      expect(await pass('auto', d)).toEqual({ action: 'none', reason: 'pending' })
+      expect(d.launch).not.toHaveBeenCalled()
+      expect(await pass('auto', d)).toMatchObject({ action: 'deploy', commit: newer })
+      expect(d.gate).toHaveBeenCalledTimes(2)
+      expect(d.launch).toHaveBeenCalledOnce()
+      expect(d.launch).toHaveBeenCalledWith(expect.objectContaining({ commit: newer }))
+      expect(await rows()).toMatchObject([
+        { outcome, commitTarget: TARGET },
+        { outcome: 'gate_passed', commitTarget: TARGET },
+        { outcome: 'gate_passed', commitTarget: newer },
+        { outcome: 'deploying', commitTarget: newer },
+      ])
+    },
+  )
+
   it('keeps an old attempt whose unit still runs or whose result cannot be read, and fails one whose unit is gone', async () => {
     await getDb()
       .insert(selfDeployAttempt)
@@ -696,11 +727,13 @@ describe('selfDeployPass (#1188)', () => {
     expect((await rows()).at(-1)).toMatchObject({ outcome: 'deploying' })
     await pass('auto', deps({ [resultPath(STATE, 1)]: { kind: 'error', error: 'EIO' } }, false))
     expect((await rows()).at(-1)).toMatchObject({ outcome: 'deploying' })
-    await pass('auto', deps({}, false))
-    expect((await rows()).at(-1)).toMatchObject({
-      outcome: 'failed',
-      reason: 'the deploy wrote no result and its unit is gone',
-    })
+    const d = deps({}, false)
+    await pass('auto', d)
+    expect(await rows()).toMatchObject([
+      { outcome: 'failed', reason: 'the deploy wrote no result and its unit is gone' },
+      { outcome: 'gate_passed', commitTarget: TARGET },
+    ])
+    expect(d.launch).not.toHaveBeenCalled()
   })
 
   it('records a deploy that could not start as failed', async () => {

@@ -45,6 +45,15 @@ describe('production selection (#1306)', () => {
     expect(decideDeploy(f)).toMatchObject({ action: 'blocked', tag: 'v1' })
   })
 
+  it('gates the oldest untested commit despite a previous production attempt', () => {
+    const older = release('v1', { gate: null, attempted: true })
+    const newer = release('v2', { gate: null })
+    expect(nextGate(facts(newer, older))).toEqual(older)
+    const after = facts(newer, { ...older, gate: 'passed' })
+    expect(nextGate(after)).toEqual(newer)
+    expect(decideDeploy(after)).toEqual({ action: 'none', reason: 'pending' })
+  })
+
   it('gates a served release without deploying it again', () => {
     const current = release('v1', { commit: 'base', gate: null })
     expect(nextGate(facts(current))).toEqual(current)
