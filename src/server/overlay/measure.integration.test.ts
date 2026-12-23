@@ -235,24 +235,20 @@ it.each([
   async (_, detail, autonomous) => {
     const db = getDb()
     const taskId = await seedTask(name)
-    await db
-      .insert(delivery)
-      .values({
-        taskId,
-        kind: 'release',
-        actor: 'agent:release',
-        sha: 'ab',
-        tag: 'v1',
-        url: 'test',
-      })
+    await db.insert(delivery).values({
+      taskId,
+      kind: 'release',
+      actor: 'agent:release',
+      sha: 'ab',
+      tag: 'v1',
+      url: 'test',
+    })
     await db.update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
-    await db
-      .insert(stageEvent)
-      .values({
-        taskId,
-        stage: 'intake',
-        detail: { decision: 'request_changes', automatic: true, mergeBase: true, ...detail },
-      })
+    await db.insert(stageEvent).values({
+      taskId,
+      stage: 'intake',
+      detail: { decision: 'request_changes', automatic: true, mergeBase: true, ...detail },
+    })
     expect(await sample(db, name)).toMatchObject({ autonomous, sentBack: 0 })
   },
 )
