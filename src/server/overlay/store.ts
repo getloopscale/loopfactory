@@ -9,7 +9,7 @@ import { overlayAdjustment as changes, repository } from '../db/schema'
 import { eligible } from '../evals/overlay'
 import { provenAfter } from '../factory/prove-checks'
 import { ActionRefused } from '../panel/actions'
-import { compare, sample } from './measure'
+import { compare, sample, WINDOW } from './measure'
 import { adjust, current, needsEvaluation, reverse, type Project } from './policy'
 
 type Row = typeof changes.$inferSelect
@@ -223,7 +223,11 @@ export async function measureAdjustments(db: Database) {
         .where(and(eq(changes.id, item.id), eq(changes.state, 'applied')))
       if (!row?.appliedAt || !row.baseline) return
       const measured = await sample(tx, project.fullName, row.appliedAt)
-      const verdict = compare(row.baseline, measured)
+      // An empty baseline is frozen at application and can never fill up.
+      const verdict =
+        !row.baseline.tasks.length && measured.tasks.length === WINDOW
+          ? { state: 'kept', reason: 'No completed tasks before application to compare against' }
+          : compare(row.baseline, measured)
       await tx.update(changes).set({ measured }).where(eq(changes.id, row.id))
       if (!verdict) return
       if (verdict.state === 'undone') return undo(tx, project, row, verdict.reason, true)

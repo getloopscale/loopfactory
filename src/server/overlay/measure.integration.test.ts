@@ -116,6 +116,24 @@ it.each(['undone', 'kept'])('settles the adjustment as %s only once', async (sta
   expect(await db.select().from(overlayAdjustment)).toEqual([row])
 })
 
+it('finishes the first window on a new project without claiming an improvement', async () => {
+  const db = getDb()
+  await propose(db, name, proposal)
+  for (let i = 0; i < WINDOW - 1; i++) await finished(name, 1)
+  await measureAdjustments(db)
+  expect((await db.select().from(overlayAdjustment))[0].state).toBe('applied')
+  await finished(name, 1)
+  await measureAdjustments(db)
+  const [row] = await db.select().from(overlayAdjustment)
+  expect(row.state).toBe('kept')
+  expect(row.decision).toMatch(/No completed tasks/)
+  expect(row.baseline?.tasks).toEqual([])
+  expect(row.measured?.tasks).toHaveLength(WINDOW)
+  const next = await propose(db, name, { ...proposal, change: { costLimitUsd: 4 } })
+  expect(next.state).toBe('applied')
+  expect(next.baseline?.tasks).toHaveLength(WINDOW)
+})
+
 it('counts each released task once, separates people from agents and excludes work already in flight', async () => {
   const db = getDb()
   const first = await seedTask(name)
