@@ -360,10 +360,21 @@ describe('issue creation recovery', () => {
     'Create an issue titled Fix login and body "Add tests" on o/repo',
     'Crie uma issue com o título Fix login e descrição "Atualize os testes" em o/repo',
     'Create an issue with body "Update docs" and title: Fix login on o/repo',
+    'Create an issue in o/repo with body: Update docs, with title "Fix login"',
+    'Create an issue in o/repo with body: Inspect the function, called login in other/project, with title "Fix login"',
+    'Create an issue in o/repo with body "Update docs" titled Fix login',
+    'Crie uma issue em o/repo com descrição: Atualize os testes e com o título "Fix login"',
+    'Create an issue with body: Compare in other/project; with the title "Fix login" in o/repo',
+    'Crie uma issue em o/repo com descrição: Atualize os testes, intitulada "Fix login"',
+    'Create an issue in o/repo with body: Update docs, titled "Fix login"',
+    'Create an issue in o/repo with body: Update docs and with title Fix login',
+    'Create an issue in o/repo with body: Update docs, and with title "Fix login"',
     'Create an issue with body: Check in other/project, title: Fix login on o/repo',
     'Crie uma issue com descrição: Compare no repositório other/project e título: Fix login em o/repo',
     'Create an issue in o/repo with body: See https://github.com/other/project\nTitle: Fix login',
     'Create an issue with body "Update docs" in o/repo titled Fix login',
+    'Create an issue with body "Update docs" in o/repo and with title "Fix login"',
+    'Crie uma issue com descrição "Atualize os testes" em o/repo e com o título "Fix login"',
     'Create an issue in o/repo with body "See docs/intro" and title: Fix login',
     'Crie uma issue com o título Fix login e descrição: "Atualize os testes" no repositório o/repo',
     'Crie uma issue com a descrição "Atualize os testes" e título: Fix login em o/repo',
@@ -403,6 +414,15 @@ describe('issue creation recovery', () => {
 
   it.each([
     '"Short summary" and description: Compare in the repository other/project',
+    '"Sign in" with title text missing in other/project',
+    'Compare with the function, called login in other/project',
+    'Click submit and check the screen, titled Login in other/project',
+    '"Sign in" on mobile fails in the repository other/project',
+    '"Sign in" with a password fails in other/project',
+    '"Sign in" in mobile browsers fails in https://github.com/other/project',
+    '"Sign in" in other/project fails on mobile',
+    '“Entrar” no celular falha no repositório other/project',
+    '`Entrar` com senha falha em other/project',
     '"Sign in" fails in https://github.com/other/project',
     '`login` fails in the repository other/project',
     'Check the fix in https://github.com/other/project',
@@ -414,6 +434,10 @@ describe('issue creation recovery', () => {
   ])('keeps body prose out of the requested fields: %s', (body) => {
     for (const repository of ['', 'o/repo']) {
       const destination = repository ? ' in ' + repository : ''
+      expect(issueDraft('Create an issue' + destination + ' with body: ' + body)).toEqual({
+        repository,
+        title: '',
+      })
       expect(
         issueDraft('Create an issue' + destination + ' titled Fix login with body: ' + body),
       ).toEqual({ repository, title: 'Fix login' })

@@ -855,6 +855,47 @@ describe('creating an issue when the model cannot answer', () => {
     },
   )
 
+  it.each(['', 'o/other'])(
+    'keeps the destination "%s" when body prose starts with a quote',
+    async (target) => {
+      const destination = target ? ' in ' + target : ''
+      agent.thread = [
+        text(
+          'u',
+          'user',
+          'Create an issue' +
+            destination +
+            ' titled Fix login with body: "Sign in" on mobile fails in the repository ' +
+            repository,
+        ),
+      ]
+      render(tree())
+      fireEvent.click(recover()!)
+      const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+      expect(select.value).toBe(target)
+      expect(screen.getByDisplayValue('Fix login')).toBeDefined()
+      expect(writes()).toHaveLength(0)
+    },
+  )
+
+  it.each([
+    'Create an issue in o/other with body: Update docs, with title "Fix login"',
+    'Crie uma issue em o/other com descrição: Atualize os testes e com o título "Fix login"',
+  ])('recovers an editable title after the description in %s', async (prompt) => {
+    agent.thread = [text('u', 'user', prompt)]
+    render(tree())
+    fireEvent.click(recover()!)
+    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+    expect(select.value).toBe('o/other')
+    const title = screen.getByDisplayValue('Fix login')
+    fireEvent.change(title, { target: { value: 'Review login' } })
+    expect(screen.getByDisplayValue('Review login')).toBeDefined()
+    expect(
+      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
+    ).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
   it('offers recovery when a stream fails after partial text', async () => {
     agent.status = 'streaming'
     agent.thread = [request, text('a', 'assistant', 'Checking...')]

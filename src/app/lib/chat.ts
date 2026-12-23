@@ -63,6 +63,34 @@ function existingIssue(starter: string, details: string) {
   return /^(?:#|(?:nº|número|number)\s*#?)\s*\d+\b/i.test(number)
 }
 
+const titleMarker =
+  /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi
+const separatedTitle = new RegExp(
+  String.raw`(?:[,;\n]|\b(?:and|e)\s)\s*` + titleMarker.source,
+  'gi',
+)
+const leadingTitle = new RegExp(String.raw`^(?:(?:and|e)\s+)?` + titleMarker.source, 'i')
+const hasTitle = new RegExp(titleMarker.source, 'i')
+const leadingRepository = new RegExp('^' + repositoryToken.source, 'i')
+
+/** A quoted term can start a longer sentence. Require a complete destination
+ * or a title field immediately after the quote before leaving the body. */
+function followsQuotedBody(suffix: string, allowTitle: boolean) {
+  const after = suffix.replace(/^[,;.\s]+/, '').replace(/^(?:and|e)\s+/i, '')
+  const title = allowTitle && leadingTitle.exec(after)
+  if (
+    title &&
+    (/\b(?:titled|intitulada)$/i.test(title[0]) ||
+      title[0].endsWith(':') ||
+      /^\s*["“'`]/.test(after.slice(title[0].length)))
+  )
+    return true
+  const destination = leadingRepository.exec(after)
+  if (!destination?.[1]) return false
+  const rest = after.slice(destination[0].length).trim()
+  return !rest || (allowTitle && leadingTitle.test(rest))
+}
+
 /** Keep field offsets into the original request. Only a closing quote or a separate
  * title field ends body prose, even when it mentions a repository or another issue. */
 function withoutBodyText(details: string, fields: string, bodies: RegExpExecArray[]) {
@@ -72,17 +100,25 @@ function withoutBodyText(details: string, fields: string, bodies: RegExpExecArra
     if (body.index < cursor) continue
     const start = body.index + body[0].length
     const quoted = /^\s*:?\s*(?:"[^"]*"|“[^”]*”|'[^']*'|`[^`]*`)/.exec(details.slice(start))
-    // A quoted term at the start of a sentence can still be part of the prose.
-    const after = quoted && details.slice(start + quoted[0].length).replace(/^[,;.\s]+/, '')
+    // When the request already supplied a title, words like "called" inside the
+    // description cannot introduce a second title or expose a repository in its prose.
+    const allowTitle = !hasTitle.test(result + fields.slice(cursor, body.index))
     const complete =
-      after !== null &&
-      (leadingLocation.test(after) ||
-        /^(?:(?:and|e)\s+)?(?:title|título|titled|called|intitulada|with|com|description|descrição|body|corpo)\b/i.test(
-          after,
-        ))
-    const next = /(?:[,;\n]|\b(?:and|e)\s+)\s*(?:title|título)\s*:/i.exec(fields.slice(start))
-    const end =
-      quoted && complete ? start + quoted[0].length : start + (next?.index ?? fields.length - start)
+      quoted && followsQuotedBody(details.slice(start + quoted[0].length), allowTitle)
+    let end = fields.length
+    if (quoted && complete) {
+      end = start + quoted[0].length
+    } else if (allowTitle) {
+      // In prose, "called" can describe something else. Look for a quoted
+      // value or an explicit title label, skipping ambiguous mentions.
+      for (const next of fields.slice(start).matchAll(separatedTitle)) {
+        const value = details.slice(start + next.index + next[0].length)
+        if (/\b(?:title|título)\b/i.test(next[0]) || /^\s*["“'`]/.test(value)) {
+          end = start + next.index
+          break
+        }
+      }
+    }
     result += fields.slice(cursor, start) + ' '.repeat(end - start)
     cursor = end
   }
@@ -112,11 +148,7 @@ export function issueDraft(request: string) {
     ),
   ]
   const requestFields = withoutBodyText(details, fields, bodies)
-  const titles = [
-    ...requestFields.matchAll(
-      /\b(?:(?:titled|called|intitulada)\b|(?:with|com)\s+(?:(?:the|o)\s+)?(?:title|título)\b(?:\s*:)?|(?:title|título)\s*:)/gi,
-    ),
-  ]
+  const titles = [...requestFields.matchAll(titleMarker)]
   const first = Math.min(titles[0]?.index ?? fields.length, bodies[0]?.index ?? fields.length)
   const repositories = new Set<string>()
   const destinations: number[] = []
