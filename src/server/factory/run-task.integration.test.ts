@@ -100,6 +100,7 @@ import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
 import * as jobDeps from './job-deps'
 import { jobBackend } from './job-backend'
+import { inTransactionForRun } from './resume-queue'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
 import { PROOF_DIR, UNPROVEN_TESTS } from './test-proof'
 
@@ -5409,6 +5410,131 @@ const racing = (meanwhile: () => PromiseLike<unknown>) => {
     },
   })
 }
+
+describe('run-task delivery for a newly opened factory issue', () => {
+  async function deliverIssue(
+    request: { title: string; body: string },
+    sandbox: FakeSandbox,
+    harness: CodingHarness,
+  ) {
+    const db = getDb()
+    await getPool().query('truncate table loopzero_jobs')
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+    const issue = { ...request, number: 7, labels: ['factory'] }
+    const queue = createQueueClient(jobBackend(), createOutbox())
+    await recordAndQueue(
+      {
+        deliveryId: 'opened',
+        event: 'issues',
+        payload: {
+          action: 'opened',
+          repository: { full_name: 'paulo/app' },
+          issue: { ...issue, labels: [{ name: 'factory' }] },
+        },
+      },
+      queue,
+      undefined,
+      async () => ({ state: 'open', labels: issue.labels }),
+    )
+    const [lease] = await jobBackend().dequeue({})
+    expect(lease.name).toBe(runJob.name)
+    const input = runJob.inputSchema!.parse(lease.input)
+    const { taskId } = input
+    expect(await stagesOf(taskId)).toEqual(['intake'])
+    expect(await inbox(db)).toEqual([])
+
+    const worker = vi
+      .spyOn(jobDeps, 'jobDeps')
+      .mockResolvedValueOnce(deps(sandbox, { harness, fetchIssue: async () => issue }))
+    vi.stubEnv('FACTORY_READINESS_MODE', 'off')
+    try {
+      await runJob.handler({
+        input,
+        inputs: [input],
+        queue,
+        traceId: 'opened',
+        attempt: lease.attempts,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+      })
+      await jobBackend().ack(lease.jobId, lease)
+    } finally {
+      worker.mockRestore()
+      vi.unstubAllEnvs()
+    }
+
+    return taskId
+  }
+
+  it('delivers a queued README request and puts the builder’s language choice in the inbox', async () => {
+    const db = getDb()
+    const issue = {
+      title: 'Add a greeting to the README',
+      body: 'Before writing the greeting, ask the owner to choose English or Portuguese.',
+    }
+    const sandbox = Object.assign(new FakeSandbox(changed()), { maxSandboxes: 1 })
+    const choice = 'Should the README greeting be in English or Portuguese?'
+    const harness: CodingHarness = {
+      name: 'fake-agent',
+      egress: agentEgress,
+      run: async (_backend, request) => {
+        expect(request.prompt).toContain(issue.body)
+        return { ok: true, summary: `QUESTION: ${choice}`, sessionId: 'greeting', costUsd: 0.05 }
+      },
+    }
+    const taskId = await deliverIssue(issue, sandbox, harness)
+    expect(await stagesOf(taskId)).toEqual(['intake', 'sandbox', 'build', 'waiting'])
+    expect(seen.comments).toEqual([expect.stringContaining(choice)])
+    expect(await db.select().from(question)).toMatchObject([
+      { taskId, body: choice, origin: 'agent', answer: null },
+    ])
+    expect(await inbox(db)).toMatchObject([
+      { task: { id: taskId, stage: 'waiting' }, kind: 'question', summary: choice },
+    ])
+    expect(pushesOf(sandbox)).toEqual([])
+  })
+
+  it('delivers a Start now failing-test request and makes its pushed work available for changes', async () => {
+    const sandbox = new FakeSandbox(
+      changed((command) =>
+        command.endsWith('npm test') && !onBase(command)
+          ? { exitCode: 1, stdout: 'deliberately failing test' }
+          : undefined,
+      ),
+    )
+    const builder = resumableBuilder()
+    const taskId = await deliverIssue(
+      {
+        title: 'Add a deliberately failing test',
+        body: 'Keep the new test red until the owner asks for a fix.',
+      },
+      sandbox,
+      builder,
+    )
+
+    const stages = await stagesOf(taskId)
+    expect(stages.slice(0, 5)).toEqual(['intake', 'sandbox', 'build', 'push', 'verify'])
+    expect(stages.at(-1)).toBe('failed')
+    expect(builder.resumed).toHaveLength(2)
+    const db = getDb()
+    const [failed] = await db.select().from(task).where(eq(task.id, taskId))
+    expect(failed.headSha).toBe('abc123def3')
+    expect(pushesOf(sandbox).at(-1)).toContain('factory/7')
+
+    const note = 'Fix the assertion so the new test passes.'
+    const { decisionId } = await requestChanges(
+      { db, inTransaction: inTransactionForRun },
+      taskId,
+      note,
+    )
+    expect(await db.select().from(decision)).toMatchObject([
+      { id: decisionId, taskId, kind: 'request_changes', note },
+    ])
+    const [next] = await jobBackend().dequeue({})
+    expect(next).toMatchObject({ name: runJob.name, input: { taskId, decisionId } })
+    await jobBackend().ack(next.jobId, next)
+  })
+})
 
 describe('runTask waiting for an answer', () => {
   it('shows the README wording question in the inbox until the owner answers and work resumes', async () => {
