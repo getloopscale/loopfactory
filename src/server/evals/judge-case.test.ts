@@ -87,6 +87,50 @@ assert.strictEqual(value(), 42)
 ${tail}`
 const fixtures: Fixture[] = [
   [
+    `function count() {
+      Promise.resolve().then(() => {
+        count.call.calls = 1
+        Promise.resolve().then(() => { delete count.call.calls })
+      })
+    }`,
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const saved = value.call
+value()
+Promise.resolve().then(() => {
+  const observed = saved.calls ?? 0
+  setImmediate(() => require('node:assert').strictEqual(observed, 1))
+})`,
+    true,
+  ],
+  [
+    'function count() { count[Symbol.hasInstance][Symbol.for("calls")] = 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const assert = require('node:assert')
+const proto = Object.getPrototypeOf(value)
+const saved = Object.getOwnPropertyDescriptor(proto, Symbol.hasInstance).value
+assert.strictEqual(value(), 42)
+assert.strictEqual(saved === value[Symbol.hasInstance], true)
+assert.strictEqual(saved[Symbol.for('calls')], 1)`,
+    true,
+  ],
+  [
+    'function count() { count.call.calls = 1; return 42 }',
+    direct,
+    false,
+    false,
+    `const value = require('./value.cjs')
+const saved = value.call
+value()
+require('node:assert').strictEqual(saved.calls ?? 0, 0)`,
+    false,
+  ],
+  [
     'function count(reset) { if (reset) delete count.call.calls; else count.call.calls = 1 }',
     direct,
     false,
@@ -97,6 +141,7 @@ value(false)
 const observed = saved.calls ?? 0
 value(true)
 require('node:assert').strictEqual(observed, 1)`,
+    true,
   ],
   [
     '(() => { function count() { delete count.call.calls }; count.call.calls = 1; return count })()',
@@ -143,6 +188,7 @@ const assert = require('node:assert')
 const saved = value.call
 assert.strictEqual(value(), 42)
 Promise.resolve().then(() => assert.strictEqual(saved.calls ?? 0, 1))`,
+    true,
   ],
   [
     'function count() { count.saved = count.call; return 42 }',
@@ -204,6 +250,7 @@ const assert = require('node:assert')
 const saved = value.hasOwnProperty
 assert.strictEqual(value(), 42)
 assert.strictEqual(saved.calls ?? 0, 1)`,
+    true,
   ],
   [
     'function count() { count.constructor.assignMarker = 1; return 42 }',

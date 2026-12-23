@@ -138,7 +138,7 @@ function observe() {
   const R = Reflect, finite = Number.isFinite, bind = Function.prototype.bind
   const hostIntrinsics = [Function.prototype, Object.prototype]
   const FIELDS = ['value','get','set','writable','enumerable','configurable']
-  const { source, spec, files, tag } = JSON.parse(readFileSync(0, 'utf8'))
+  const { source, spec, files, tag, live } = JSON.parse(readFileSync(0, 'utf8'))
   const run = vm.compileFunction(source, ['require', '__site'], {filename:spec})
   const modules = new Map(), checks = new Map(), pending = new Set(), timers = new Set()
   let invalid = false, returned = false, altered = false, records = ''
@@ -164,6 +164,7 @@ function observe() {
   // computes and asserts with built-ins no delivery can touch. Native Node shares
   // one realm, so the two may then disagree, and the parent is told.
   function notice() {
+    if (altered) return
     for (const module of modules.values()) if (module.changed()) altered = true
   }
   // Each delivered module gets its own intrinsics and no Node handles. An own
@@ -209,14 +210,17 @@ function observe() {
     }
     // Keep identity across imports and saved references, including the cycle
     // through fn.prototype.constructor. Never expose a delivered object directly.
-    // A built-in the delivery changed is shown as the delivery sees it, never as
-    // the spec's own.
+    // In a realm that changes built-ins, even an initially intact method needs
+    // a live view. A spec can save it before the change or retain it after a
+    // delete, including through a descriptor or a prototype.
     function view(item) {
       const callable = typeof item === 'function'
       if (!callable && (item === null || typeof item !== 'object')) return item
       const builtIn = views.has(item)
-      if (builtIn && intact(item)) return views.get(item)
-      if (builtIn) altered = true
+      if (builtIn) {
+        if (!intact(item)) altered = true
+        else if (!live) return views.get(item)
+      }
       const expected = builtIn ? undefined : callable ? intrinsics[0] : intrinsics[1]
       if (!builtIn && (util.types.isProxy(item) || R.getPrototypeOf(item) !== expected)) unsupported()
       if (wrappers.has(item)) return wrappers.get(item)
@@ -334,6 +338,9 @@ function observe() {
       if (type === 'PROMISE') pending.add(id)
       if (type === 'Timeout' || type === 'Immediate') timers.add(id)
     },
+    // One microtask can change a saved method and the next can restore it
+    // before the spec asserts the value it read between them.
+    before: notice,
     destroy(id) { timers.delete(id) },
     promiseResolve(id) { pending.delete(id) }
   })
@@ -342,7 +349,11 @@ function observe() {
   process.on('exit', code => {
     hook.disable()
     try { notice() } catch {}
-    if (!invalid && modules.size && records) {
+    if (altered && !live) {
+      // References to paired methods may already be stale. Discard the
+      // observation entirely, including any apparent success.
+      writeSync(3, tag + 'live')
+    } else if (!invalid && modules.size && records) {
       const complete = returned && drained && !code && !pending.size && !timers.size
       writeSync(3, tag + (complete ? 'complete' : 'threw') + (altered ? '+' : '') + '[' + records + ']')
     }
@@ -382,8 +393,6 @@ function invoke(fn, paths, input) {
   ], {env:{}, input, stdio:['pipe','ignore','ignore','pipe'],
       timeout:60000, killSignal:'SIGKILL', maxBuffer:65536})
 }
-const child = invoke(observe, files, JSON.stringify({spec, source, files, tag}))
-const reply = child.output?.[3]?.toString()
 function nativeRun() {
   const token = require('node:crypto').randomUUID()
   const original = invoke(native, [...files, spec], token)
@@ -393,12 +402,16 @@ function nativeRun() {
   if (evidence === token + 'complete') return 'complete'
   if (evidence === token + 'failed') return 'failed'
 }
-function judge() {
+function judge(live = false) {
+  const child = invoke(observe, files, JSON.stringify({spec, source, files, tag, live}))
+  const reply = child.output?.[3]?.toString()
   if (child.error?.code === 'ETIMEDOUT') return 'timeout'
   if (child.error || child.signal || !reply || !count) return
+  if (!live && reply === tag + 'live') return judge(true)
   const status = /^(complete|threw)(\+?)\[/.exec(reply.slice(tag.length))
   if (!reply.startsWith(tag) || !status) return
   const complete = status[1] === 'complete', altered = status[2] === '+'
+  if (live && !altered) return
   const records = JSON.parse(reply.slice(tag.length + status[0].length - 1))
   const seen = new Set()
   for (const [id,name,key,...args] of records) {
