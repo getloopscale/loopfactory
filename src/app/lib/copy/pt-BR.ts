@@ -19,6 +19,7 @@ const TRIED: DoctorTriedSentences = {
   image: () => 'ler se o provedor de sandbox tem o template da imagem do repositório',
   token: (v) => `gerar um token para ${v.repo}`,
   merge_settings: (v) => `ler as configurações de merge de ${v.repo}`,
+  security_pass: (v) => `ler a última revisão de segurança de ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
 }
@@ -996,6 +997,11 @@ export const ptBR: Copy = {
             ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
+      security_model_missing: {
+        cause: () => 'A última revisão de segurança não tem modelo registrado.',
+        repair: () =>
+          'Escolha um modelo de segurança disponível na página Agentes e execute a revisão novamente.',
+      },
       provider_checks_failed: {
         cause: (v) =>
           `Os checks passaram em ${v.passedOn} e falharam em ${v.provider}: ${v.checks}. Uma execução em ${v.provider} falhará do mesmo jeito.`,
@@ -1042,6 +1048,14 @@ export const ptBR: Copy = {
       ok_not_applicable: {
         cause: (v) =>
           `Não se aplica: ${v.repo} não tem package.json em ${v.ref}, e a fábrica ainda não conhece arquivos de outros ecossistemas.`,
+        repair: () => '',
+      },
+      ok_security_model: {
+        cause: (v) => `A última revisão de segurança usou ${v.model}.`,
+        repair: () => '',
+      },
+      ok_no_security_pass: {
+        cause: () => 'Ainda não houve revisão de segurança.',
         repair: () => '',
       },
       ok_provider_checks: {
@@ -1746,6 +1760,13 @@ export const ptBR: Copy = {
     model: 'Modelo',
     modelOf: (role: string) => `Modelo do ${role}`,
     agentDefault: 'Padrão do agente',
+    automatic: 'Automático',
+    runsWith: (engine: string, model: string) => `Usa ${engine} · ${model}`,
+    lastModel: (model?: string) => `Último modelo informado · ${model ?? 'desconhecido'}`,
+    automaticEngine: (engine: string) => `Automático (${engine})`,
+    automaticModel: (model: string) => `Automático (${model})`,
+    modelUnavailable: (engine: string, model: string) =>
+      `A revisão de segurança não pode começar até que ${engine} liste ${model} com um nível de esforço compatível.`,
     agentDefaultToday: (model: string) => `Padrão do agente (hoje: ${model})`,
     agentDefaultUnknown: 'Padrão do agente (modelo ainda não conhecido)',
     summaryDefault: (model?: string) =>

@@ -42,8 +42,7 @@ const entry = z.object({
   supported_reasoning_levels: z.array(z.object({ effort: z.string().optional() })).optional(),
 })
 
-// Discovery replaces the entire catalog. Dropping even one visible model can change
-// the common effort used when the security reviewer runs the default model.
+// Discovery replaces the entire catalog. A partial list could hide the security model.
 const discoveredEntry = entry.extend({
   slug: z.string().regex(SAFE),
   supported_reasoning_levels: z.array(z.object({ effort: z.string().regex(SAFE) })).min(1),
@@ -107,6 +106,13 @@ export function codexModels(
   return []
 }
 
+// Factory defaults for security reviews. The harness must verify the model and its
+// supported effort against the current catalog before starting a pass.
+const SECURITY_DEFAULTS: Record<string, string> = {
+  'claude-code': 'sonnet',
+  codex: 'gpt-6.1-terra',
+}
+
 /** The models and the effort levels of each agent the factory can run. */
 export function engineModels(
   env: NodeJS.ProcessEnv = process.env,
@@ -114,8 +120,16 @@ export function engineModels(
 ): Record<string, EngineModels> {
   const codex = codexModels(env, read)
   return {
-    'claude-code': { models: CLAUDE_MODELS, efforts: CLAUDE_EFFORTS },
-    codex: { models: codex, efforts: [...new Set(codex.flatMap((m) => m.efforts))] },
+    'claude-code': {
+      securityDefault: SECURITY_DEFAULTS['claude-code'],
+      models: CLAUDE_MODELS,
+      efforts: CLAUDE_EFFORTS,
+    },
+    codex: {
+      securityDefault: SECURITY_DEFAULTS.codex,
+      models: codex,
+      efforts: [...new Set(codex.flatMap((m) => m.efforts))],
+    },
   }
 }
 
@@ -152,6 +166,15 @@ export function untag(value: string | undefined, engine: string): string | undef
     : undefined
 }
 
+// Without a matching override Run.open reuses the reviewer's entire harness.
+export function lensHasOwnHarness(env: NodeJS.ProcessEnv, engine: string): boolean {
+  return (
+    Boolean(env.FACTORY_LENS) ||
+    untag(env.FACTORY_MODEL_LENS, engine) !== undefined ||
+    untag(env.FACTORY_EFFORT_LENS, engine) !== undefined
+  )
+}
+
 /**
  * What a role tells the agent it ends up running. The planner and the reviewer use the builder's model and
  * effort until given their own, as they use its agent, but only when it is the same agent. The lens follows the
@@ -162,13 +185,20 @@ export function optionsFor(
   role: AgentRole,
   engine: string,
 ): HarnessOptions {
+  if (role === 'security') {
+    const model = [
+      untag(env[MODEL_ENV.security], engine),
+      untag(env[MODEL_ENV.reviewer], engine),
+      SECURITY_DEFAULTS[engine],
+    ].find((value) => value && isSafeName(value))
+    return model ? { model } : {}
+  }
   const pick = (names: Record<AgentRole, string>) =>
     untag(env[names[role]], engine) ??
     (role === 'lens' ? untag(env[names.reviewer], engine) : undefined) ??
     (role === 'builder' ? undefined : untag(env[names.builder], engine))
   const model = pick(MODEL_ENV)
-  // The security role never takes an effort from a setting: `securityOptions` pins the highest.
-  const effort = role === 'security' ? undefined : pick(EFFORT_ENV)
+  const effort = pick(EFFORT_ENV)
   return {
     ...(model && isSafeName(model) ? { model } : {}),
     ...(effort && isSafeName(effort) ? { effort } : {}),

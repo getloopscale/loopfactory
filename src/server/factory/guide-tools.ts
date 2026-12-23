@@ -173,7 +173,7 @@ export function enginesForGuide(settings: AgentSettings) {
   return {
     inUse: settings.effective,
     chosenInThePanel: settings.chosen,
-    modelInUse: settings.chosenModel,
+    modelInUse: settings.effectiveModel,
     effortInUse: settings.chosenEffort,
     available: settings.options.map((o) =>
       o.ready ? o.id : `${o.id} (cannot start: ${o.problem})`,

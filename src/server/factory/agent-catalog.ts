@@ -23,14 +23,12 @@ import { ASSISTANT_KNOWLEDGE_NOTE } from '../knowledge/prompt'
 
 import { assistantTools, type AssistantSpec } from './assistant'
 import { CHAT_SPEC } from './chat-agent'
-import { optionsFor } from './engine-models'
-import { DEFAULT_HARNESS } from './harness-registry'
 import { buildPrompt } from './harness'
 import { guideCodexModel, guideModel, guideSpec } from './guides'
 import { assistModel, chatCodexModel, chatModel } from './models'
 import { planPrompt } from './plan'
 import { reviewPrompt, reworkPrompt } from './review'
-import { effectiveOf } from './settings'
+import { effectiveOf, effectiveOptions } from './settings'
 import { answerPrompt } from './waiting'
 
 /** The marks that stand where a task's own data goes in a prompt written as a template. */
@@ -81,16 +79,15 @@ const KNOWLEDGE_TOOL: AgentTool = {
   effect: 'reads',
 }
 
-/** The agent of a role with the model and the effort it is told to use, or "default" where nothing is set. */
-function engineValue(env: NodeJS.ProcessEnv, role: AgentRole, engine: string): string {
-  const { model, effort } = optionsFor(env, role, engine)
-  return `${engine} · ${model ?? DEFAULT_MODEL_WORD}${effort ? ` · esforço ${effort}` : ''}`
-}
-
 /** The agents that build, review and plan. They run in a sandbox the factory makes for each run. */
 function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
-  const builder = env.FACTORY_HARNESS || DEFAULT_HARNESS
-  const { planner, reviewer, lens: lensAgent } = effectiveOf(env)
+  const engines = effectiveOf(env)
+  const { builder, planner, reviewer } = engines
+  const options = effectiveOptions(env, engines)
+  function engineValue(role: AgentRole): string {
+    const { model, effort } = options[role]
+    return `${engines[role]} · ${model ?? DEFAULT_MODEL_WORD}${effort ? ` · esforço ${effort}` : ''}`
+  }
   const choose =
     'Aqui mesmo, na página Agentes, vale para as próximas execuções sem reiniciar. A configuração de um repositório ou a label harness:<nome> numa issue mudam para uma só.'
   // The prompts as an agent gets them once a knowledge base is set; without one the part about it is left out.
@@ -110,7 +107,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       name: 'Construtor',
       role: 'Escreve o código de uma issue num sandbox isolado, roda os testes do projeto e entrega o resultado, que a fábrica confere e envia.',
       runsIn: 'sandbox',
-      engine: { value: engineValue(env, 'builder', builder), change: choose },
+      engine: { value: engineValue('builder'), change: choose },
       when: 'Quando uma issue com a label factory vira tarefa. Volta a ele quando os checks ou o revisor pedem mudanças, quando você responde a uma pergunta dele e quando você pede mudanças num PR.',
       tools: [SANDBOX_TOOL, KNOWLEDGE_TOOL],
       shared: [],
@@ -165,7 +162,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Lê a mudança do construtor como alguém de fora e decide entre aprovar e pedir mudanças. Não edita nada.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'reviewer', reviewer)}${reviewerNote(env, reviewer, builder)}`,
+        value: `${engineValue('reviewer')}${reviewerNote(env, reviewer, builder)}`,
         change:
           'Aqui mesmo, na página Agentes, ou a label reviewer:<nome> numa issue. Um agente diferente do construtor dá uma segunda opinião de verdade.',
       },
@@ -196,7 +193,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Traz a branch de integração para dentro de um trabalho já aprovado e resolve os conflitos. Só mescla: não muda o que o trabalho faz.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'merger', env.FACTORY_MERGER || builder)}${env.FACTORY_MERGER ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
+        value: `${engineValue('merger')}${env.FACTORY_MERGER ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
         change:
           'Aqui mesmo, na página Agentes, ou a label merger:<nome> numa issue. Roda só quando a mescla tem conflito; sem conflito a fábrica mescla sozinha.',
       },
@@ -226,7 +223,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Depois que o revisor aprova, lê a mudança só pela segurança: segredos, dependências vulneráveis, injeção, autorização. Não edita nada. Um achado do piso determinístico bloqueia a tarefa, e nenhum agente pode dispensá-lo.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'security', env.FACTORY_SECURITY || builder).replace(/ · esforço .*$/, '')} · ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
+        value: `${engineValue('security')} · ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
         change:
           'Aqui mesmo, na página Agentes, só o agente e o modelo. O esforço é sempre o mais alto que o modelo oferece e não pode ser baixado.',
       },
@@ -261,7 +258,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Depois da aprovação e da revisão de segurança, lê a mudança por um ângulo só (hoje, os documentos: uma frase que a mudança torna falsa, ou algo novo que o índice de um documento deveria listar). Não edita nada.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'lens', lensAgent)}${env.FACTORY_LENS ? '' : ' (o mesmo agente do revisor, numa sessão nova)'}`,
+        value: `${engineValue('lens')}${env.FACTORY_LENS ? '' : ' (o mesmo agente do revisor, numa sessão nova)'}`,
         change:
           'Aqui mesmo, na página Agentes, ou FACTORY_LENS, FACTORY_MODEL_LENS e FACTORY_EFFORT_LENS. Sem escolha, usa o agente, o modelo e o esforço do revisor.',
       },
@@ -300,7 +297,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Antes do construtor, lê o código e escreve o plano de mudança de cada tarefa: arquivos, ordem, riscos e a prova. Também divide um objetivo seu em issues pequenas e independentes. Não altera nada.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue(env, 'planner', planner)}${plannerNote(env, planner, builder)}`,
+        value: `${engineValue('planner')}${plannerNote(env, planner, builder)}`,
         change:
           'Aqui mesmo, na página Agentes, ou a label planner:<nome> numa issue. Sem escolha, usa o Codex quando ele pode rodar, senão o agente do Construtor. Com um planejador diferente do construtor, o construtor recebe o plano numa sessão própria.',
       },
