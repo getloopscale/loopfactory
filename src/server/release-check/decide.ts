@@ -62,7 +62,7 @@ const FINDING_STEPS: Record<FindingState, Partial<Record<FindingEvent, FindingSt
   filed: { gone: 'verified', still_there: 'reopened' },
   duplicate: {},
   verified: { still_there: 'reopened' },
-  reopened: { gone: 'verified' },
+  reopened: { gone: 'verified', still_there: 'reopened' },
 }
 
 /** The state a finding moves to, or `undefined` when its state does not take the event. */
@@ -145,7 +145,7 @@ export function roundState(progress: RoundProgress): RoundState {
 export type ReproducedFinding = {
   id: number
   severity: Severity
-  /** `release-check:<journey or role>:<what broke>`, the claim `fileOnce` files by. */
+  /** `release-check:<symptom>:<surface>`, the claim `fileOnce` files by. */
   signature: string
   /** An open issue that already says this, read before deciding. */
   openIssue?: number
@@ -161,10 +161,8 @@ export const filedLabels = (mode: ReleaseCheckMode): string[] =>
   mode === 'auto' ? ['release-check', 'bug', 'factory'] : ['release-check', 'bug']
 
 /**
- * What becomes of each reproduced finding of a round: the worst first, at most `MAX_ISSUES_PER_ROUND` issues
- * counting the ones the round already filed, and a duplicate named and never filed. In `trial` nothing is
- * filed: every finding that is no duplicate is held on the board, where the owner may file it. Two findings
- * with one signature are one problem: the first is filed and the others wait.
+ * Each signature gets one decision, represented by its worst finding. Only new issues count toward
+ * `MAX_ISSUES_PER_ROUND`, including those already filed this round. Trial holds new findings on the board.
  */
 export function decideFilings(
   mode: ReleaseCheckMode,
@@ -175,28 +173,47 @@ export function decideFilings(
     (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || a.id - b.id,
   )
   let room = Math.max(0, MAX_ISSUES_PER_ROUND - alreadyFiled)
-  const claimed = new Set<string>()
-  return worstFirst.map((finding): Filing => {
+  const groups = new Map<string, ReproducedFinding>()
+  for (const finding of worstFirst) {
+    if (!groups.has(finding.signature)) groups.set(finding.signature, finding)
+  }
+  return [...groups.values()].map((finding): Filing => {
     if (finding.openIssue !== undefined) {
       return { id: finding.id, action: 'duplicate', issueNumber: finding.openIssue }
     }
-    if (mode !== 'auto' || room === 0 || claimed.has(finding.signature)) {
+    if (mode !== 'auto' || room === 0) {
       return { id: finding.id, action: 'hold' }
     }
     room -= 1
-    claimed.add(finding.signature)
     return { id: finding.id, action: 'file', labels: filedLabels(mode) }
   })
 }
 
-/** A signature from the journey or role and what broke: lower case, words joined by `-`, at most 80 characters of them. */
-export function findingSignature(source: string, title: string): string {
-  const slug = (text: string) =>
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-  return `release-check:${slug(source)}:${slug(title).slice(0, 80).replace(/-+$/, '')}`
+export const SYMPTOMS = [
+  'task_never_starts',
+  'no_answer_from_chat',
+  'page_error',
+  'wrong_state_shown',
+  'missing_prerequisite',
+  'other',
+] as const
+export type Symptom = (typeof SYMPTOMS)[number]
+
+/** Keep the page route, without a staging host, query, fragment or instance-specific identifiers. */
+export function pageSurface(value: string): string | undefined {
+  if (!/^(?:https?:\/\/|\/(?!\/))/i.test(value)) return undefined
+  try {
+    const path = new URL(value, 'https://staging.invalid').pathname.replace(/\/+$/, '') || '/'
+    return path
+      .replace(/^\/(tasks|plans|chat|code)\/[^/]+/, '/$1/[id]')
+      .replace(/^\/repositories\/[^/]+\/[^/]+/, '/repositories/[owner]/[name]')
+  } catch {
+    return undefined
+  }
+}
+
+export function findingSignature(symptom: Symptom, surface: string): string {
+  return `release-check:${symptom}:${surface}`
 }
 
 /** A finding an earlier round filed, and what GitHub says of its issue now. */
@@ -212,8 +229,8 @@ export type FiledBefore = {
 export type Verification = { id: number; event: 'gone' | 'still_there' }
 
 /**
- * What a round says of the findings earlier rounds filed. One the round reproduced again is still there. One
- * whose issue is closed is gone only when the round went through its source to the end and saw nothing wrong
+ * An open recurrence gets evidence at filing time. A closed issue is reopened on reproduction.
+ * Its finding is gone only when the round went through its source to the end and saw nothing wrong
  * (`clean`: the journeys that passed and the roles that finished exploring): a journey that failed earlier may
  * never have reached it. Anything else stays as it is.
  */
@@ -223,12 +240,9 @@ export function decideVerifications(
 ): Verification[] {
   const verdicts: Verification[] = []
   for (const finding of before) {
+    if (!finding.issueClosed) continue
     const seen = round.reproduced.includes(finding.signature)
-    const event = seen
-      ? 'still_there'
-      : finding.issueClosed && round.clean.includes(finding.source)
-        ? 'gone'
-        : undefined
+    const event = seen ? 'still_there' : round.clean.includes(finding.source) ? 'gone' : undefined
     if (event && nextFindingState(finding.state, event)) verdicts.push({ id: finding.id, event })
   }
   return verdicts

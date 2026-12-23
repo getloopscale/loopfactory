@@ -65,6 +65,10 @@ function deps(answers: Record<string, AgentRun | string>) {
       opened.push(issue.title)
       return { number: 99 + opened.length, url: 'https://example' }
     },
+    readIssue: async () => ({ title: '', body: '' }),
+    updateIssue: async () => {},
+    findComment: async () => undefined,
+    updateComment: async () => {},
     comment: async () => {},
     reopenIssue: async () => {},
   }
@@ -143,7 +147,8 @@ describe('running a release check round', () => {
     } = deps({
       'journey:release': JSON.stringify({ passed: false, observed: 'No tag.', findings: [SEEN] }),
       explorer: NOTHING,
-      reproduce: '{"reproduced":true,"observed":"Same: no tag."}',
+      reproduce:
+        '{"reproduced":true,"observed":"Same: no tag.","symptom":"wrong_state_shown","surface":"/repositories/"}',
     })
 
     const settled = await runRound(d, id)
@@ -152,6 +157,7 @@ describe('running a release check round', () => {
     expect(passes.at(-1)).toBe('reproduce:1')
     expect(opened).toEqual(['release: The tag is missing'])
     const [row] = await getDb().select().from(releaseCheckFinding)
+    expect(row.signature).toBe('release-check:wrong_state_shown:/repositories')
     expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
   })
 
@@ -241,11 +247,13 @@ describe('running a release check round', () => {
     const id = await round('trial')
     const { round: d, opened } = deps({
       explorer: JSON.stringify({ findings: [SEEN] }),
-      reproduce: '{"reproduced":true,"observed":"Same."}',
+      reproduce: '{"reproduced":true,"observed":"Same.","symptom":"unlisted","surface":"/health"}',
     })
 
     expect(await runRound(d, id)).toMatchObject({ state: 'found', held: 1, filed: 0 })
     expect(opened).toEqual([])
+    const [row] = await getDb().select().from(releaseCheckFinding)
+    expect(row.signature).toBe('release-check:other:/health')
   })
 
   it('keeps the evidence of each pass with its screenshots, on the journey and on the finding', async () => {

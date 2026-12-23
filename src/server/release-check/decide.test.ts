@@ -10,6 +10,7 @@ import {
   filedLabels,
   findingSignature,
   nextFindingState,
+  pageSurface,
   roundExpired,
   roundState,
   type FiledBefore,
@@ -133,6 +134,7 @@ describe('what a finding moves to', () => {
     ['filed', 'still_there', 'reopened'],
     ['verified', 'still_there', 'reopened'],
     ['reopened', 'gone', 'verified'],
+    ['reopened', 'still_there', 'reopened'],
   ] as const)('%s on %s is %s', (state, event, next) => {
     expect(nextFindingState(state, event)).toBe(next)
   })
@@ -153,7 +155,7 @@ describe('which reproduced findings become issues', () => {
   const finding = (id: number, over: Partial<ReproducedFinding> = {}): ReproducedFinding => ({
     id,
     severity: 'medium',
-    signature: `release-check:label-an-issue:problem-${id}`,
+    signature: `release-check:page_error:/problem-${id}`,
     ...over,
   })
 
@@ -207,10 +209,16 @@ describe('which reproduced findings become issues', () => {
   })
 
   it('files one issue for two findings with one signature', () => {
-    const same = { signature: 'release-check:release:tag-missing' }
-    expect(decideFilings('auto', [finding(1, same), finding(2, same)], 0)).toEqual([
-      { id: 1, action: 'file', labels: ['release-check', 'bug', 'factory'] },
-      { id: 2, action: 'hold' },
+    const same = { signature: 'release-check:task_never_starts:/tasks/[id]' }
+    expect(
+      decideFilings(
+        'auto',
+        [finding(1, same), finding(2, { ...same, severity: 'high' }), finding(3)],
+        MAX_ISSUES_PER_ROUND - 2,
+      ),
+    ).toEqual([
+      { id: 2, action: 'file', labels: ['release-check', 'bug', 'factory'] },
+      { id: 3, action: 'file', labels: ['release-check', 'bug', 'factory'] },
     ])
   })
 
@@ -225,20 +233,31 @@ describe('which reproduced findings become issues', () => {
 })
 
 describe('the signature a finding is filed by', () => {
-  it('joins the journey and what broke, in lower case with dashes', () => {
-    expect(findingSignature('Label an issue', 'The pull request never opens!')).toBe(
-      'release-check:label-an-issue:the-pull-request-never-opens',
+  it('groups task IDs under one route and distinguishes different symptoms and routes', () => {
+    const surface = pageSurface('https://staging.example/tasks/42/?view=log#here')!
+    expect(surface).toBe(pageSurface('/tasks/77'))
+    const signature = findingSignature('task_never_starts', surface)
+    expect(signature).toBe('release-check:task_never_starts:/tasks/[id]')
+    expect(findingSignature('page_error', surface)).not.toBe(signature)
+    expect(findingSignature('task_never_starts', '/')).not.toBe(signature)
+  })
+
+  it('distinguishes long routes even when the first 80 characters match', () => {
+    const path = '/' + 'a'.repeat(80)
+    expect(findingSignature('page_error', path + '/first')).not.toBe(
+      findingSignature('page_error', path + '/second'),
     )
   })
 
-  it('cuts a long title at 80 characters and leaves no dash at the end', () => {
-    const signature = findingSignature('release', `${'a'.repeat(79)} b ${'c'.repeat(30)}`)
-    expect(signature).toBe(`release-check:release:${'a'.repeat(79)}`)
+  it('keeps the board route, normalizes repository pages and rejects malformed URLs', () => {
+    expect(pageSurface('/')).toBe('/')
+    expect(pageSurface('/repositories/acme/service')).toBe('/repositories/[owner]/[name]')
+    expect(pageSurface('https://')).toBeUndefined()
   })
 })
 
 describe('what a round says of the findings filed before it', () => {
-  const SIGNATURE = 'release-check:release:the-tag-is-missing'
+  const SIGNATURE = 'release-check:wrong_state_shown:/repositories'
   const before = (over: Partial<FiledBefore> = {}): FiledBefore => ({
     id: 4,
     signature: SIGNATURE,
@@ -267,20 +286,23 @@ describe('what a round says of the findings filed before it', () => {
     expect(decideVerifications([finding], round)).toEqual([])
   })
 
-  it.each(['filed', 'verified'] as const)(
-    'says a %s one the round reproduced again is still there, closed or not',
+  it('says nothing twice of one that is already reopened and still there', () => {
+    const round = { reproduced: [SIGNATURE], clean: [] }
+    expect(decideVerifications([before({ state: 'reopened', issueClosed: false })], round)).toEqual(
+      [],
+    )
+  })
+
+  it.each(['filed', 'verified', 'reopened'] as const)(
+    'reopens a reproduced %s finding only when its issue is closed',
     (state) => {
       const round = { reproduced: [SIGNATURE], clean: ['release'] }
-      expect(decideVerifications([before({ state, issueClosed: false })], round)).toEqual([
+      expect(decideVerifications([before({ state, issueClosed: false })], round)).toEqual([])
+      expect(decideVerifications([before({ state })], round)).toEqual([
         { id: 4, event: 'still_there' },
       ])
     },
   )
-
-  it('says nothing twice of one that is already reopened and still there', () => {
-    const round = { reproduced: [SIGNATURE], clean: [] }
-    expect(decideVerifications([before({ state: 'reopened' })], round)).toEqual([])
-  })
 })
 
 describe('a round past its limit', () => {
