@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
@@ -214,13 +214,17 @@ export async function readServed(
   url: string,
   fetcher: typeof fetch = fetch,
   limitMs = HEALTH_READ_MS,
+  signal?: AbortSignal,
 ): Promise<Served> {
   try {
     const response = await fetcher(new URL('/api/health', url), {
-      signal: AbortSignal.timeout(limitMs),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)])
+        : AbortSignal.timeout(limitMs),
     })
     if (!response.ok) return { error: `/api/health answered ${response.status}` }
-    const body = (await response.json()) as { commit?: unknown }
+    const body = (await response.json()) as { commit?: unknown; status?: unknown }
+    if (body.status !== 'ok') return { error: '/api/health did not report ok' }
     return { commit: typeof body.commit === 'string' ? body.commit : null }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
@@ -250,6 +254,39 @@ const runCommand: DeployCommand = (command, args, { cwd, env }) =>
     )
   })
 
+/** A gate can expire inside an install or build. Cancel the whole command group, including pnpm children. */
+export function gateCommand(signal: AbortSignal): DeployCommand {
+  return (command, args, options) =>
+    new Promise((resolve, reject) => {
+      signal.throwIfAborted()
+      const child = spawn(command, args, {
+        ...options,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      let output = ''
+      child.stdout.on('data', (chunk) => {
+        output = (output + chunk).slice(-4096)
+      })
+      const cancel = () => {
+        if (child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL')
+          } catch {
+            /* already stopped */
+          }
+        }
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      child.once('error', reject)
+      child.once('close', (code) => {
+        signal.removeEventListener('abort', cancel)
+        if (code === 0) resolve(output)
+        else reject(new Error(`${command} exited ${code}`))
+      })
+    })
+}
+
 /** Thrown when staging was not deployed; the message says why and what was left changed. */
 export class StagingDeployError extends Error {
   constructor(reason: string) {
@@ -277,6 +314,7 @@ export async function deployStaging(
   env: NodeJS.ProcessEnv,
   root = process.cwd(),
   run: DeployCommand = runCommand,
+  expected?: string,
 ): Promise<string> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tag))
     throw new StagingDeployError(
@@ -306,7 +344,15 @@ export async function deployStaging(
   if (own.DATABASE_URL === env.DATABASE_URL)
     throw new StagingDeployError("the staging database is the caller's; nothing was changed")
   // The caller can be a dedicated worker or server. Only staging chooses its process roles.
-  const inherited = { ...env }
+  const inherited: NodeJS.ProcessEnv = expected
+    ? {
+        PATH: env.PATH,
+        HOME: env.HOME,
+        XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
+        DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+        SSH_AUTH_SOCK: env.SSH_AUTH_SOCK,
+      }
+    : { ...env }
   delete inherited.FACTORY_SERVER_ONLY
   delete inherited.FACTORY_WORKER_ONLY
   delete inherited.FACTORY_JOBS
@@ -329,6 +375,8 @@ export async function deployStaging(
     `could not check out ${tag} in ${dir}`,
   )
   const commit = (await step(['git', 'rev-parse', 'HEAD'], 'could not read the commit')).trim()
+  if (expected && commit !== expected)
+    throw new StagingDeployError('the tag moved before installation')
   await step(
     ['pnpm', 'install', '--frozen-lockfile'],
     `the install of ${tag} failed; the checkout is at ${commit}`,
@@ -338,6 +386,7 @@ export async function deployStaging(
     ['pnpm', 'db:migrate'],
     `the migrations of ${tag} failed; ${service} was not restarted`,
   )
+  if (expected) await step(['pnpm', 'db:check'], 'the staging migrations are incomplete')
   await step(['systemctl', '--user', 'restart', service], `could not restart ${service}`)
   return commit
 }

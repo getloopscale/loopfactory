@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
 import { en } from '../../app/lib/copy/en'
@@ -29,6 +31,13 @@ describe('the catalog of automations (#1099)', () => {
 describe('the modes in force', () => {
   it('is the default of each mode when nothing is set, and names the variable', () => {
     const all = view({})
+    expect(all['self-deploy']?.schedule).toBe('* * * * *')
+    const service = readFileSync('ops/systemd/aifactory.service', 'utf8')
+    const production = parseEnv(
+      Array.from(service.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
+    )
+    expect(view(production)['self-deploy']?.modes[0].value).toBe('auto')
+    expect(all['self-deploy']?.modes[0].value).toBe('trial')
     expect(all.improve?.modes).toEqual([
       { variable: 'FACTORY_IMPROVER_MODE', value: 'trial', source: 'default' },
     ])

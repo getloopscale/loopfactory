@@ -1,3 +1,4 @@
+import { buildCommit } from '../factory/build-identity'
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -1037,6 +1038,7 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
       lastSeenAt: iso(f.lastSeenAt),
     })),
     assistProviders: await readRefusals(db),
+    servedCommit: buildCommit(),
     selfDeploys: await selfDeploys(db),
   }
 }
@@ -1049,7 +1051,11 @@ async function selfDeploys(db: Database): Promise<SelfDeployView[]> {
   const rows = await db
     .select()
     .from(selfDeployAttempt)
-    .orderBy(desc(selfDeployAttempt.id))
+    .orderBy(
+      desc(sql`coalesce(${selfDeployAttempt.endedAt},${selfDeployAttempt.createdAt})`),
+      sql`${selfDeployAttempt.outcome} = 'drained'`,
+      desc(selfDeployAttempt.id),
+    )
     .limit(SELF_DEPLOYS_SHOWN)
   return rows.map((r) => ({
     id: r.id,

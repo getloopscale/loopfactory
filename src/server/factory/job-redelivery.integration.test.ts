@@ -10,6 +10,8 @@ import { storageFromUrl } from '../db/config'
 import { agentMessage, ingress, question, stageEvent, task, type TaskStage } from '../db/schema'
 import { claimTurn, createSession, eventsAfter, getSession, sendMessage } from '../code/store'
 
+import { runDeploy, DRAIN_MS } from '../self-deploy/deploy'
+import { selfDeployPass } from '../self-deploy/apply'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
 import { failStoppedTask, replacementKey, WORKER_STOPPED } from './job-redelivery'
@@ -29,7 +31,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table loopzero_jobs, code_event, code_session, agent_message, question, stage_event, task, ingress restart identity cascade',
+    'truncate table self_deploy_attempt, loopzero_jobs, code_event, code_session, agent_message, question, stage_event, task, ingress restart identity cascade',
   )
   vi.resetAllMocks()
   jobDeps.mockResolvedValue({})
@@ -81,6 +83,87 @@ const handler = async (module: string, input: Record<string, unknown>, attempt: 
 }
 
 describe('a run-task delivered a second time', () => {
+  it('deploys during build after the drain limit and redelivers the job without repeating the builder', async () => {
+    const taskId = await aTask('build')
+    const input = { taskId }
+    const job = (await import('../jobs/run-task')).default
+    const opts = { maxAttemptsByName: { 'run-task': job.maxAttempts } }
+    const id = await aJob('run-task', input)
+    const [first] = await jobBackend().dequeue(opts)
+    expect(first).toMatchObject({ jobId: id, attempts: 1 })
+    await holdRun(getDb(), taskId, id)
+    // The systemd double advances to the drain deadline. Only stopping the
+    // remaining worker lets its heartbeat lapse in the actual queue.
+    const before = 'a'.repeat(40)
+    const commit = 'b'.repeat(40)
+    const worker = 'aifactory-worker@1.service'
+    let clock = 0
+    let live = before
+    let deployed = false
+    const decision = await selfDeployPass(
+      getDb(),
+      {
+        releases: async () => [{ tag: 'v1', publishedAt: new Date() }],
+        commitOf: async () => commit,
+        contains: async () => true,
+      },
+      'o/factory',
+      { mode: 'auto', served: before, stateDir: '/state' },
+      {
+        gate: async () => ({ ok: true, reason: 'passed' }),
+        unitActive: async () => false,
+        launch: async (attempt) => {
+          const result = await runDeploy(
+            {
+              ...attempt,
+              dir: '/prod',
+              remote: 'origin',
+              healthUrl: 'http://localhost',
+              waitMs: 1,
+              resultFile: '/result',
+            },
+            {
+              now: () => clock,
+              served: async () => ({ commit: live }),
+              migrations: async () => 1,
+              restore: async () => {
+                throw new Error('unexpected restore')
+              },
+              run: async (command, args) => {
+                if (args.includes('list-units')) return worker
+                if (args.includes('rev-parse')) return commit
+                if (command === 'timeout' && args[0] === '120s') {
+                  clock += DRAIN_MS
+                  throw new Error('stop timed out')
+                }
+                if (args.includes('kill')) {
+                  expect(args).toContain(worker)
+                  await getPool().query(
+                    "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
+                    [id],
+                  )
+                }
+                if (args.includes('backup')) return '{"event":"backup","path":"/dump"}'
+                if (args.includes('restart')) live = commit
+                return ''
+              },
+            },
+            {},
+          )
+          deployed = result.outcome === 'deployed'
+        },
+      },
+    )
+    expect(decision.action).toBe('deploy')
+    expect(deployed).toBe(true)
+    expect(live).toBe(commit)
+    expect(clock).toBe(DRAIN_MS)
+    const [again] = await jobBackend().dequeue(opts)
+    expect(again).toMatchObject({ jobId: id, attempts: 2 })
+    await handler('../jobs/run-task', input, again.attempts)
+    expect(await stageOf(taskId)).toBe('failed')
+    expect(runTask).not.toHaveBeenCalled()
+  })
   it('fails the task with the reason of its own and starts nothing', async () => {
     const taskId = await aTask('build')
 

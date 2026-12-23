@@ -27,6 +27,7 @@ export const resultPath = (dir: string, attemptId: number) =>
 
 export const DEPLOY_RESULT = z.object({
   outcome: z.enum(['deployed', 'rolled_back', 'failed']),
+  drain: z.string().optional(),
   reason: z.string(),
   commitAfter: z.string().nullable(),
   migrated: z.boolean(),

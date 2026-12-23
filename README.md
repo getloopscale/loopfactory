@@ -106,6 +106,34 @@ issue. Staging needs its own GitHub App installed on the test repositories named
 checkout's `.env.local`; after a change, its Repositories page lists the test repositories and Setup shows them
 as set.
 
+### Automatic production deployment
+
+The production server checks published releases every minute. It gates them in publication order
+and deploys the newest passing commit that contains the current build. A gate has 15 minutes
+including installation and build. The long release check keeps its own staging instance and files
+reproduced findings independently.
+
+1. Create a second staging checkout with its own database and a dedicated HTTPS host reachable
+   by the browser sandbox. Give its `.env.local` a separate `DATABASE_URL`, `FACTORY_PANEL_TOKEN`
+   and `FACTORY_PANEL_SECRET`. Use a staging database with at least one non-sensitive task visible
+   on the engineering board. The gate opens that task and checks the queue, which may be empty.
+2. Fill in `@ROOT@` and `@NODE_BIN@` in `ops/systemd/aifactory-gate.service` and install it as
+   `~/.config/systemd/user/aifactory-gate.service`. Route the gate host to loopback port 3200.
+   The gate installs, builds, migrates, checks migrations and restarts this service. It uses the
+   staging remote configured for release checks, defaulting to the checkout's origin.
+3. On production set `FACTORY_GATE_DIR`, `FACTORY_GATE_URL` and `FACTORY_GATE_TOKEN` from that
+   checkout and panel. Leave the existing `FACTORY_RELEASE_CHECK_STAGING_*` values for long rounds.
+   Use `FACTORY_SELF_DEPLOY_MODE=trial` to exercise staging without restarting production.
+4. After checks pass, install the updated production service template with its existing paths,
+   run `systemctl --user daemon-reload` and restart the production server. Its default is `auto`.
+   An explicit `.env.local` setting wins, so remove a trial override or set it to `auto`.
+   Use `off` to stop new gates and deploys. Pending results still settle.
+
+On Health, compare the served commit with the latest attempt and the release tag. Workers stop
+accepting jobs and have two minutes to finish. Interrupted jobs follow their existing stopped-work
+rules when their leases expire. A failed health check rolls production back and verifies the previous
+commit. A rolled-back tag requires manual intervention to deploy again.
+
 ### Running staging as one service
 
 Use `ops/systemd/aifactory-staging.service` for a staging host with a single service. It runs the panel,

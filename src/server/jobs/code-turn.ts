@@ -20,7 +20,12 @@ import { factoryDeps } from '../factory/deps'
 import { harnessRegistry } from '../factory/harness-registry'
 import { jobBackend } from '../factory/job-backend'
 import { deliveredJob } from '../factory/job-holder'
-import { logStopped, redelivered, WORKER_STOPPED } from '../factory/job-redelivery'
+import {
+  logStopped,
+  STOPPED_DELIVERIES,
+  redelivered,
+  WORKER_STOPPED,
+} from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
 import {
   deferJobAfterRefusal,
@@ -36,7 +41,7 @@ const BUSY_WAIT_SECONDS = 20
 export default defineJob('code-turn', {
   input: z.object({ sessionId: z.string().min(1) }),
   // A turn spends the agent's budget, so like `run-task` it does not retry on its own.
-  maxAttempts: 1,
+  maxAttempts: STOPPED_DELIVERIES,
   async handler({ input, signal, extendLease, attempt }) {
     const jobId = await deliveredJob(getDb(), 'code-turn', input, attempt)
     // The worker that ran this turn stopped: the turn fails with that reason instead of the message running twice.

@@ -1,6 +1,9 @@
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { stagingFromEnv } from './deps'
+import { gateTarget, stagingFromEnv } from './deps'
 
 const SET = {
   FACTORY_RELEASE_CHECK_STAGING_URL: ' https://staging.example ',
@@ -31,4 +34,38 @@ describe('the staging a round runs on', () => {
     }
     expect(stagingFromEnv(env)?.repositories).toEqual(['o/one'])
   })
+})
+
+it('keeps gate staging separate from the long round and production', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-'))
+  const env = {
+    ...SET,
+    FACTORY_GATE_DIR: dir,
+    FACTORY_GATE_TOKEN: 'gate',
+    FACTORY_GATE_URL: 'https://gate.example',
+    DATABASE_URL: 'postgres://localhost/production',
+  }
+  try {
+    writeFileSync(join(dir, '.env.local'), 'DATABASE_URL=postgres://localhost/gate')
+    expect(gateTarget(env).env.FACTORY_RELEASE_CHECK_STAGING_SERVICE).toBe('aifactory-gate.service')
+    expect(() => gateTarget({ ...env, FACTORY_RELEASE_CHECK_STAGING_DIR: dir })).toThrow()
+    expect(() =>
+      gateTarget({ ...env, FACTORY_GATE_URL: SET.FACTORY_RELEASE_CHECK_STAGING_URL }),
+    ).toThrow()
+    expect(() => gateTarget({ ...env, FACTORY_GATE_SERVICE: 'aifactory.service' })).toThrow()
+    expect(() =>
+      gateTarget({ ...env, DATABASE_URL: 'postgres://user@127.0.0.1:5432/gate' }),
+    ).toThrow()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('keeps job polling and cron ticks off the gate panel', () => {
+  const unit = readFileSync('ops/systemd/aifactory-gate.service', 'utf8')
+  const start = unit.match(/^ExecStart=(.*)$/m)?.[1]
+  expect(start).toContain('FACTORY_SERVER_ONLY=1')
+  expect(start).toContain('FACTORY_WORKER_ONLY=1')
+  expect(start).toContain('FACTORY_SELF_DEPLOY_MODE=off')
+  expect(unit).toMatch(/^ExecStartPre=.*db:check$/m)
 })

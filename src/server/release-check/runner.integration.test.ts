@@ -222,9 +222,13 @@ describe('running a release check round', () => {
     const id = await round()
     await endJourney(getDb(), id, 'release', { passed: true, observed: 'ok' })
     const { round: d, passes } = deps({ explorer: NOTHING })
-
+    const targets: string[] = []
+    d.preflight = async (r) => {
+      targets.push(r.sha)
+      return undefined
+    }
     await runRound(d, id)
-
+    expect(targets).toEqual(['sha-1'])
     expect(passes).toEqual(['journey:send-work-back', 'explorer'])
   })
 

@@ -1,17 +1,19 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, lte } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { selfDeployAttempt } from '../db/schema'
 
-import { admitDeploy } from './admission'
+import { claim } from './admission'
 import {
   decideDeploy,
-  decideSkipped,
-  recordable,
+  nextGate,
   unitName,
+  type Release,
+  type DeployFacts,
   type DeployDecision,
   type SelfDeployMode,
 } from './decide'
+import { GATE_MS, type Gate } from '../release-check/gate'
 import { deployFacts, newestAttempt, type DeploySource } from './facts'
 import { readResult, resultPath, settlePending, type ResultRead } from './results'
 
@@ -26,6 +28,7 @@ export type PassEnv = {
 }
 
 export type PassDeps = {
+  gate: Gate | undefined
   /** Starts the deploy of an attempt in a unit of its own; throws when it could not. */
   launch: (attempt: {
     attemptId: number
@@ -46,6 +49,15 @@ export async function settleAttempts(
   deps: Pick<PassDeps, 'unitActive'> & { read: (path: string) => ResultRead },
   now: Date,
 ) {
+  await db
+    .update(selfDeployAttempt)
+    .set({ outcome: 'gate_failed', reason: 'staging gate interrupted or timed out', endedAt: now })
+    .where(
+      and(
+        eq(selfDeployAttempt.outcome, 'gating'),
+        lte(selfDeployAttempt.createdAt, new Date(now.getTime() - GATE_MS)),
+      ),
+    )
   const pending = await db
     .select()
     .from(selfDeployAttempt)
@@ -67,17 +79,34 @@ export async function settleAttempts(
       continue
     }
     const { result } = settlement
-    await db
-      .update(selfDeployAttempt)
-      .set({
-        outcome: result.outcome,
-        reason: result.reason,
-        commitAfter: result.commitAfter,
-        migrated: result.migrated,
-        backup: result.backup,
-        endedAt: now,
-      })
-      .where(eq(selfDeployAttempt.id, attempt.id))
+    await db.transaction(async (tx) => {
+      const settled = await tx
+        .update(selfDeployAttempt)
+        .set({
+          outcome: result.outcome,
+          reason: result.reason,
+          commitAfter: result.commitAfter,
+          migrated: result.migrated,
+          backup: result.backup,
+          endedAt: now,
+        })
+        .where(
+          and(eq(selfDeployAttempt.id, attempt.id), eq(selfDeployAttempt.outcome, 'deploying')),
+        )
+        .returning({ id: selfDeployAttempt.id })
+      if (settled.length && result.drain) {
+        await tx.insert(selfDeployAttempt).values({
+          tag: attempt.tag,
+          mode: attempt.mode,
+          commitBefore: attempt.commitBefore,
+          commitTarget: attempt.commitTarget,
+          outcome: 'drained',
+          reason: result.drain,
+          createdAt: attempt.createdAt,
+          endedAt: now,
+        })
+      }
+    })
     console.log(
       JSON.stringify({
         event: 'self_deploy_settled',
@@ -89,27 +118,47 @@ export async function settleAttempts(
   }
 }
 
-type Recorded = Exclude<DeployDecision, { action: 'none' } | { action: 'deploy' }>
-
-/** Records a decision that deployed nothing, unless it repeats the newest row of its tag. */
-async function record(db: Database, decision: Recorded, env: PassEnv, now: Date) {
-  const row = recordable(decision, await newestAttempt(db, decision.tag))
-  if (!row) return
-  await db.insert(selfDeployAttempt).values({
-    tag: decision.tag,
-    mode: env.mode === 'auto' ? 'auto' : 'trial',
+async function check(
+  db: Database,
+  env: PassEnv,
+  gate: Gate,
+  now: () => Date,
+  facts: DeployFacts,
+  release: Release,
+) {
+  if (env.mode === 'off') return false
+  const base = {
+    tag: release.tag,
     commitBefore: env.served,
-    commitTarget: decision.commit,
-    ...row,
-    endedAt: now,
+    commitTarget: release.commit,
+    mode: env.mode,
+  }
+  const id = await claim(db, facts.lastId, async (tx) => {
+    const [row] = await tx
+      .insert(selfDeployAttempt)
+      .values({ ...base, outcome: 'gating', reason: 'checking staging', createdAt: now() })
+      .returning({ id: selfDeployAttempt.id })
+    return row.id
   })
+  if (!id) return false
+  const result = await gate(release, async (reason) => {
+    await db
+      .insert(selfDeployAttempt)
+      .values({ ...base, outcome: 'gate_step', reason, endedAt: now() })
+  }).catch(() => ({ ok: false, reason: 'the staging gate could not run' }))
+  const [ended] = await db
+    .update(selfDeployAttempt)
+    .set({
+      outcome: result.ok ? 'gate_passed' : 'gate_failed',
+      reason: result.reason,
+      endedAt: now(),
+    })
+    .where(and(eq(selfDeployAttempt.id, id), eq(selfDeployAttempt.outcome, 'gating')))
+    .returning({ id: selfDeployAttempt.id })
+  return !!ended
 }
 
-/**
- * One pass: settles what earlier deploys reported, decides over the newest release, records a decision that
- * deployed nothing once (not again while it stays the same) and, in `auto`, admits the deploy under the lock runs
- * take to start (`admitDeploy`) and starts it.
- */
+/** Run at most one gate. Re-read releases and ancestry after it, before claiming production. */
 export async function selfDeployPass(
   db: Database,
   source: DeploySource,
@@ -117,60 +166,60 @@ export async function selfDeployPass(
   env: PassEnv,
   deps: PassDeps,
 ): Promise<DeployDecision> {
-  const now = deps.now?.() ?? new Date()
-  // Settled whatever the mode: a `deploying` row holds every run's start until it is.
+  const now = deps.now ?? (() => new Date())
   await settleAttempts(
     db,
     env.stateDir,
     { unitActive: deps.unitActive, read: deps.read ?? ((path) => readResult(path)) },
-    now,
+    now(),
   )
   if (env.mode === 'off') return { action: 'none', reason: 'off' }
-  const facts = await deployFacts(db, source, repository, { mode: env.mode, served: env.served })
-  const skipped = decideSkipped(facts)
-  if (skipped) await record(db, skipped, env, now)
-  const decision = decideDeploy(facts)
+  let facts = await deployFacts(db, source, repository, env)
+  const gate = nextGate(facts)
+  let decision = decideDeploy(facts)
+  if (gate && decision.action !== 'deploy') {
+    if (!deps.gate) {
+      decision = {
+        action: 'blocked',
+        tag: gate.tag,
+        commit: gate.commit,
+        reason:
+          'gate staging is missing or not isolated. Check FACTORY_GATE_DIR, FACTORY_GATE_URL, FACTORY_GATE_TOKEN, service and database.',
+      }
+    } else {
+      if (!(await check(db, env, deps.gate, now, facts, gate)))
+        return { action: 'none', reason: 'gating' }
+      facts = await deployFacts(db, source, repository, env)
+      decision = decideDeploy(facts)
+    }
+  }
   if (decision.action === 'none') return decision
+  const { tag, commit, reason } = decision
+  const base = { tag, commitBefore: env.served, commitTarget: commit, reason, createdAt: now() }
   if (decision.action !== 'deploy') {
-    await record(db, decision, env, now)
+    const last = await newestAttempt(db, tag)
+    if (
+      last?.outcome !== decision.action ||
+      last.reason !== reason ||
+      last.commitTarget !== commit
+    ) {
+      await db
+        .insert(selfDeployAttempt)
+        .values({ ...base, mode: env.mode, outcome: decision.action, endedAt: now() })
+    }
     return decision
   }
-  // The busy tasks were read before GitHub was asked; they are read again under the lock a run's start takes.
-  const admission = await admitDeploy(db, async (tx) => {
-    const [made] = await tx
+  const id = await claim(db, facts.lastId, async (tx) => {
+    const [row] = await tx
       .insert(selfDeployAttempt)
-      .values({
-        tag: decision.tag,
-        mode: 'auto',
-        outcome: 'deploying',
-        reason: decision.reason,
-        commitBefore: env.served,
-        commitTarget: decision.commit,
-        createdAt: now,
-      })
+      .values({ ...base, mode: 'auto', outcome: 'deploying' })
       .onConflictDoNothing()
       .returning({ id: selfDeployAttempt.id })
-    return made?.id
+    return row?.id
   })
-  if (admission.kind === 'busy') {
-    if (admission.tasks.length === 0) return { action: 'none', reason: 'deploying' }
-    const wait: Recorded = {
-      action: 'wait',
-      tag: decision.tag,
-      commit: decision.commit,
-      reason: `tasks ${admission.tasks.map((id) => `#${id}`).join(', ')} are running; the deploy waits for the next pass`,
-    }
-    await record(db, wait, env, now)
-    return wait
-  }
+  if (!id) return { action: 'none', reason: 'deploying' }
   try {
-    await deps.launch({
-      attemptId: admission.id,
-      tag: decision.tag,
-      commit: decision.commit,
-      // `decideDeploy` deploys only over a served commit it knows.
-      before: env.served!,
-    })
+    await deps.launch({ attemptId: id, tag, commit, before: env.served! })
   } catch (error) {
     await db
       .update(selfDeployAttempt)
@@ -178,9 +227,9 @@ export async function selfDeployPass(
         outcome: 'failed',
         reason: `the deploy could not start: ${error instanceof Error ? error.message : String(error)}`,
         commitAfter: env.served,
-        endedAt: now,
+        endedAt: now(),
       })
-      .where(eq(selfDeployAttempt.id, admission.id))
+      .where(eq(selfDeployAttempt.id, id))
   }
   return decision
 }

@@ -98,7 +98,7 @@ reads that file, not a convention.
   (`factory/provider-pause.ts` decides, `provider-pause-store.ts` keeps it in `setting`): `run-task` and
   `resume-task` queue their job again for after it, one run probes the provider once it ends, and a sandbox that
   starts ends it. The supervisor reports a repository whose queued runs nobody starts (`factory/queue-stall.ts`).
-- **A job delivered again fails only the work its own delivery still holds.** A job of one attempt that comes back
+- **A job delivered again fails only the work its own delivery still holds.** The second delivery
   (`redelivered` in `factory/job-redelivery.ts`) knows only its task or session, so the work records the job that
   took it: `task.run_job_id` with `run_job_ended_at` (`whileHoldingRun`), `code_session.turn_job_id` (`claimTurn`) and
   `agent_message.claimed_by_job` (`claimNext`). The handler reads its own job with `deliveredJob`
@@ -413,6 +413,11 @@ reads that file, not a convention.
   only a failure recorded by the judge a `calibrated` run was for files an issue; any other is proposed as in `trial`.
   Every scorer still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
   queues a new one for every scorer with a labelled set whose last run was for another judge.
+- **Production follows the short staging gate.** The `self-deploy` cron gates releases in publication order on
+  `FACTORY_GATE_*` staging, separately from long rounds. Only a gate on the exact commit authorizes a deploy,
+  and the commit must contain what production serves. The transient unit drains workers for up to two minutes
+  before changing production. A second delivery (`STOPPED_DELIVERIES`) handles interrupted work without running it
+  twice. Health reads the served commit from the build and progress from `self_deploy_attempt`.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and

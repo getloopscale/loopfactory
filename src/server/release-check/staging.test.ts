@@ -496,6 +496,11 @@ describe('readServed', () => {
     expect(asked).toBe('https://staging.example/api/health')
   })
 
+  it('rejects an unhealthy response even when it names the correct commit', async () => {
+    expect(
+      await readServed('https://s.example', answering(200, { status: 'error', commit: SHA })),
+    ).toHaveProperty('error')
+  })
   it('is an unknown commit for a health answer without one', async () => {
     expect(await readServed('https://s.example', answering(200, { status: 'ok' }))).toEqual({
       commit: null,
@@ -553,6 +558,23 @@ describe('deployStaging', () => {
     }
     return { staging, here, calls, run, env }
   }
+
+  it('checks a gate pin before installing and verifies migrations before restart', async () => {
+    const { here, run, env, calls } = setup()
+    await expect(deployStaging('v1', env, here, run, 'different')).rejects.toThrow('moved')
+    expect(calls).not.toContain('pnpm install --frozen-lockfile')
+    await deployStaging('v1', env, here, run, SHA)
+    expect(calls.slice(-3)).toEqual([
+      'pnpm db:migrate',
+      'pnpm db:check',
+      'systemctl --user restart aifactory-staging.service',
+    ])
+  })
+  it('never restarts when the gate migration check fails', async () => {
+    const { here, run, env, calls } = setup({ fails: 'pnpm db:check' })
+    await expect(deployStaging('v1', env, here, run, SHA)).rejects.toThrow('incomplete')
+    expect(calls.at(-1)).toBe('pnpm db:check')
+  })
 
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
     const { here, calls, run, env } = setup()

@@ -971,6 +971,7 @@ const report = (over: Partial<HealthReport> = {}): HealthReport => ({
   },
   findings: [],
   assistProviders: [],
+  servedCommit: null,
   selfDeploys: [],
   ...over,
 })
@@ -1415,6 +1416,7 @@ describe('health', () => {
     const target = 'b'.repeat(40)
     serve({
       'GET /api/panel/health': report({
+        servedCommit: 'e'.repeat(40),
         selfDeploys: [
           {
             id: 2,
@@ -1450,6 +1452,7 @@ describe('health', () => {
     )
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
+    expect(screen.getByText(d.served('eeeeeeeeeeee'))).toBeDefined()
     expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()

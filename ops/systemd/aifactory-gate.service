@@ -1,0 +1,22 @@
+[Unit]
+Description=aifactory short staging gate
+After=network-online.target
+
+[Service]
+WorkingDirectory=@ROOT@
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3200
+Environment=DATABASE_URL=
+EnvironmentFile=@ROOT@/.env.local
+ExecStartPre=@NODE_BIN@/pnpm run db:check
+# Keep the queue backend available for panel reads. Neither job polling nor cron ticks run here.
+ExecStart=/usr/bin/env FACTORY_SERVER_ONLY=1 FACTORY_WORKER_ONLY=1 FACTORY_JOBS=on FACTORY_SELF_DEPLOY_MODE=off FACTORY_RELEASE_CHECK_MODE=off @ROOT@/node_modules/.bin/loopzero start
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

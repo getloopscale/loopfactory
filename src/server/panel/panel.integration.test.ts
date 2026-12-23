@@ -1,3 +1,4 @@
+import { buildCommit } from '../factory/build-identity'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -2484,7 +2485,8 @@ describe('health', () => {
           endedAt: hoursAgo(1),
         },
       ])
-    const { selfDeploys } = await health(getDb(), NOW)
+    const { selfDeploys, servedCommit } = await health(getDb(), NOW)
+    expect(servedCommit).toBe(buildCommit())
     expect(selfDeploys).toEqual([
       {
         id: 2,

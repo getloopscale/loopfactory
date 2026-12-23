@@ -4,15 +4,17 @@ import { modeFromEnv } from '../coordinator/mode'
 import { getDb } from '../db'
 import { FACTORY_REPOSITORY } from '../evals/cases'
 import { buildCommit } from '../factory/build-identity'
+import { effectiveEnv } from '../factory/settings'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
+import { stagingGate } from '../release-check/gate'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
 import { launchDeploy, unitActive } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
-/** The decision over the newest release: it asks GitHub, so it runs under the rate-limit gate. */
+/** The decision over gated releases: it asks GitHub, so it runs under the rate-limit gate. */
 const decide = githubPass(
   'self-deploy',
   async () => {
@@ -41,6 +43,7 @@ const decide = githubPass(
       { mode, served: buildCommit(), stateDir: dir },
       {
         unitActive,
+        gate: stagingGate(await effectiveEnv(getDb())),
         launch: async (attempt) => {
           const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
           console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))
@@ -54,12 +57,11 @@ const decide = githubPass(
 )
 
 /**
- * Moves production to the newest release of the factory's own repository once its release check round on staging
- * passed (#1188) (`self-deploy/`; `FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`). The deploy runs in a
- * transient unit of its own, since it restarts this process; its result is settled on a later pass.
+ * Gate one release at a time and deploy the newest eligible commit. The transient unit survives
+ * the restart of this process. A later pass settles its result even when new deploys are off.
  */
 export default defineCron('self-deploy', {
-  schedule: '*/10 * * * *',
+  schedule: '* * * * *',
   concurrency: 'forbid',
   handler: mainProcessOnly(async () => {
     // A `deploying` row holds the start of every run until it is settled, and settling reads only files and

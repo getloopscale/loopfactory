@@ -7,6 +7,7 @@ import {
   failStoppedTask,
   giveBackStoppedResume,
   logStopped,
+  STOPPED_DELIVERIES,
   redelivered,
 } from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
@@ -21,7 +22,7 @@ export default defineJob('resume-task', {
     questionId: z.number().int().positive(),
   }),
   // A resume spends the agent's budget again, so like `run-task` it does not retry on its own.
-  maxAttempts: 1,
+  maxAttempts: STOPPED_DELIVERIES,
   async handler({ input, signal, extendLease, attempt }) {
     // The worker that ran this job stopped and its lease lapsed. Stopped before the run left `waiting`, it gives the
     // answer back to a new resume (#947); stopped later, the task fails for a person instead of resuming twice.

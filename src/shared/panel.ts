@@ -415,11 +415,23 @@ export type HealthReport = {
    * and why a release was not deployed.
    */
   selfDeploys: SelfDeployView[]
+  servedCommit: string | null
 }
 
 /** What a decision of the `self-deploy` cron became (`ATTEMPT_OUTCOMES` in `server/self-deploy/decide.ts`). */
 export type SelfDeployOutcome =
-  'blocked' | 'waiting' | 'trial' | 'deploying' | 'deployed' | 'rolled_back' | 'failed'
+  | 'gating'
+  | 'gate_step'
+  | 'gate_passed'
+  | 'gate_failed'
+  | 'drained'
+  | 'blocked'
+  | 'waiting'
+  | 'trial'
+  | 'deploying'
+  | 'deployed'
+  | 'rolled_back'
+  | 'failed'
 
 /** One decision of the `self-deploy` cron about a release of the factory. */
 export type SelfDeployView = {

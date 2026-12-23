@@ -7,7 +7,12 @@ import { getDb } from '../db'
 import { decision } from '../db/schema'
 import { jobDeps } from '../factory/job-deps'
 import { deliveredJob, whileHoldingRun } from '../factory/job-holder'
-import { failStoppedTask, logStopped, redelivered } from '../factory/job-redelivery'
+import {
+  failStoppedTask,
+  logStopped,
+  STOPPED_DELIVERIES,
+  redelivered,
+} from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
 import { deferJobWhileTerminal, holdJobForTerminal } from '../factory/task-writer'
 import { deferJobAfterRefusal, deferJobWhilePaused } from '../factory/provider-pause-store'
@@ -34,7 +39,7 @@ export default defineJob('run-task', {
   }),
   // A run that fails is recorded as the `failed` stage and goes to a person. Retrying it on its
   // own would spend the agent's budget again on the same issue.
-  maxAttempts: 1,
+  maxAttempts: STOPPED_DELIVERIES,
   async handler({ input, signal, extendLease, attempt }) {
     // A send-back the owner withdrew does not run, even when a worker took its job before it was removed.
     if (input.decisionId && (await sendBackWithdrawn(getDb(), input.taskId, input.decisionId))) {

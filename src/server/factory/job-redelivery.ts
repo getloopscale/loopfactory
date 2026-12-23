@@ -8,15 +8,14 @@ import { mergeDetailOf } from './merge-task'
 import { enterStage } from './stages'
 import { outcome, type Facts } from './transitions'
 
-/**
- * Why a job of one attempt that was delivered again ends without doing its work. LoopZero's `dequeue` takes a
- * job whose lease lapsed again whatever its `max_attempts` (only `nack` compares them:
- * getloopscale/loopzero#11), so a job that declares `maxAttempts: 1` reads `attempt` itself.
- */
+/** LoopZero retires an expired final lease before dequeue. Reserve delivery two
+ * for the stopped-work handler. It never repeats the original work. */
+export const STOPPED_DELIVERIES = 2
+
 export const WORKER_STOPPED = 'the worker that ran this job stopped'
 
 /**
- * A job is delivered more than once only when the lease of the worker that took it lapsed: every job the
+ * A second delivery can follow a lost lease or a rejected job: every job the
  * factory queues again (a pause, a terminal, a busy session) is a new job, with an attempt of its own.
  */
 export const redelivered = (attempt: number): boolean => attempt > 1

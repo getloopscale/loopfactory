@@ -5,7 +5,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
+import {
+  selfDeployAttempt,
+  releaseCheckFinding,
+  releaseCheckJourney,
+  releaseCheckRound,
+} from '../db/schema'
 
 import {
   endJourney,
@@ -26,7 +31,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
+    'truncate table self_deploy_attempt,release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -174,12 +179,24 @@ describe('settling a round', () => {
 
   it('files a reproduced finding in auto, with the factory label and the release it was seen on', async () => {
     const id = await round('v1.0.0')
+    const before = await getDb()
+      .insert(selfDeployAttempt)
+      .values({
+        tag: 'v1.0.0',
+        commitTarget: 'sha-v1.0.0',
+        commitAfter: 'sha-v1.0.0',
+        outcome: 'deployed',
+        mode: 'auto',
+        reason: 'healthy',
+      })
+      .returning()
     await passAll(id, ['release'])
     await reproduced(id, 'The tag is missing')
     const { deps, opened, writes } = github()
 
     const settled = await settleRound(deps, id, { explored: true })
 
+    expect(await getDb().select().from(selfDeployAttempt)).toEqual(before)
     expect(settled).toEqual({ state: 'found', filed: 1, held: 0, duplicate: 0 })
     expect(writes).toEqual(['labels release-check,bug,factory', 'open #100'])
     expect(opened[0].title).toBe('release: The tag is missing')

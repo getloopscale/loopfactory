@@ -196,6 +196,11 @@ function SetupMissingRow() {
 }
 
 const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
+  gating: 'info',
+  gate_step: 'info',
+  gate_passed: 'success',
+  gate_failed: 'destructive',
+  drained: 'info',
   blocked: 'neutral',
   waiting: 'info',
   trial: 'info',
@@ -348,6 +353,9 @@ export default function HealthPage() {
 
           <Pane>
             <Surface title={h.selfDeploy.title} icon={Rocket} count={data.selfDeploys.length}>
+              <Quiet>
+                {h.selfDeploy.served(shortSha(data.servedCommit, h.selfDeploy.unknown))}
+              </Quiet>
               {data.selfDeploys.length === 0 ? (
                 <Quiet>{h.selfDeploy.none}</Quiet>
               ) : (

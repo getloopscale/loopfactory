@@ -61,6 +61,13 @@ function world(result: Partial<HarnessResult> = {}, fetched: () => Response = si
 }
 
 describe('signing in to the staging panel', () => {
+  it('cancels sign-in when the gate expires', async () => {
+    const { fetchImpl } = world()
+    const controller = new AbortController()
+    await stagingCookie(ACCESS, fetchImpl, controller.signal)
+    controller.abort()
+    expect(vi.mocked(fetchImpl).mock.calls[0][1]?.signal?.aborted).toBe(true)
+  })
   it('posts the token to the login of the panel and keeps only the cookie pair', async () => {
     const { fetchImpl } = world()
 

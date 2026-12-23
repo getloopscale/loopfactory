@@ -87,6 +87,7 @@ beforeEach(() => {
 
 const deliver = async (module: string, input: Record<string, unknown>, attempt: number) => {
   const job = (await import(module)).default
+  expect(job.maxAttempts).toBe(2)
   await job.handler({ input, signal: undefined, extendLease: async () => {}, attempt })
 }
 

@@ -19,7 +19,7 @@ import { planPath, resultPath, type DeployResult } from './results'
 
 /**
  * Moves production to one release (#1188), from a transient systemd unit of its own, so restarting the server and
- * the workers does not stop it: fetch the tag, check out the commit its round passed on, install, build, back up,
+ * the workers does not stop it: fetch the tag, check out the commit its gate passed on, install, build, back up,
  * migrate, restart, and wait for `/api/health` to serve that commit. Anything that fails once the checkout moved is
  * rolled back to the commit served before, rebuilt and restarted; the database is put back as the backup holds it
  * only when a migration did run.
@@ -27,6 +27,9 @@ import { planPath, resultPath, type DeployResult } from './results'
 
 /** How long production has to serve the tag's commit after the restart. */
 export const HEALTH_WAIT_MS = 180_000
+
+/** Self-deploy only. Manual stops keep their full shutdown allowance. */
+export const DRAIN_MS = 120_000
 
 /** Production's own health endpoint. */
 export const PRODUCTION_URL = 'http://127.0.0.1:3000'
@@ -41,7 +44,7 @@ const WORKER_PATTERN = 'aifactory-worker@*.service'
 export const DEPLOY_PLAN = z.object({
   attemptId: z.number().int(),
   tag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/),
-  /** The commit the tag's round passed on; a tag that points elsewhere now is not deployed. */
+  /** The commit the tag's gate passed on; a tag that points elsewhere now is not deployed. */
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   /** The commit production served then: a rollback goes back to it. */
   before: z.string().regex(/^[0-9a-f]{40}$/),
@@ -108,14 +111,8 @@ export async function runDeploy(
     }
   }
   let workers: string[] = []
-  // Named one by one: a stopped template instance may no longer match a pattern.
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
-    if (workers.length > 0)
-      await step(
-        ['systemctl', '--user', 'restart', '--no-block', ...workers],
-        'could not restart the workers',
-      )
   }
   /** Waits for production to serve `sha`; the reason it does not, or nothing once it does. */
   const serves = async (sha: string, tag: string) => {
@@ -174,7 +171,7 @@ export async function runDeploy(
           'list-units',
           '--plain',
           '--no-legend',
-          '--state=active',
+          '--state=active,activating,reloading',
           WORKER_PATTERN,
         ],
         'could not list the workers',
@@ -189,115 +186,181 @@ export async function runDeploy(
     ).trim()
     if (tagged !== plan.commit)
       return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its round passed on`,
+        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
         plan.before,
+      )
+    const live = await deps.served()
+    if ('error' in live || live.commit !== plan.before)
+      return failed(
+        'production no longer confirms the commit used for admission',
+        'commit' in live ? live.commit : null,
       )
   } catch (error) {
     return failed(message(error), plan.before)
   }
 
-  let why: string
-  try {
-    // The commit itself, never the tag: a tag can move after it was read.
-    await step(
-      ['git', 'checkout', '--detach', plan.commit],
-      `could not check out ${plan.tag} (${short(plan.commit)})`,
-    )
-    await step(['pnpm', 'install', '--frozen-lockfile'], `the install of ${plan.tag} failed`)
-    await step(['pnpm', 'build'], `the build of ${plan.tag} failed`)
-    backup = backupPath(await step(['pnpm', 'backup'], 'the backup failed'))
-    if (!backup) throw new Error('the backup did not say where it wrote the dump')
-    let applied: number
+  // A stop sends SIGTERM to LoopZero first. Only instances still stopping at
+  // the deadline are killed. The queued stop survives the systemctl client.
+  const drain = async () => {
+    if (!workers.length) return 'no workers were active'
+    const started = now()
     try {
-      applied = await count()
+      await step(
+        ['timeout', `${DRAIN_MS / 1000}s`, 'systemctl', '--user', 'stop', ...workers],
+        'could not drain workers',
+      )
+      return 'workers drained within two minutes'
     } catch (error) {
-      throw new Error(`the migrations applied could not be counted: ${message(error)}`)
+      if (now() - started < DRAIN_MS) throw error
+      const remaining = workerUnits(
+        await step(
+          [
+            'systemctl',
+            '--user',
+            'list-units',
+            '--plain',
+            '--no-legend',
+            '--state=deactivating',
+            ...workers,
+          ],
+          'could not read draining workers',
+        ),
+      )
+      if (remaining.length)
+        await step(
+          ['systemctl', '--user', 'kill', '--signal=SIGKILL', ...remaining],
+          'could not stop remaining workers',
+        )
+      await step(
+        ['timeout', '15s', 'systemctl', '--user', 'stop', ...workers],
+        'workers did not stop',
+      )
+      return `drain limit reached, stopped ${remaining.length} workers for lease redelivery`
     }
-    let migrateError: unknown
+  }
+  const replace = async (): Promise<DeployResult> => {
+    let why: string
     try {
-      await step(['pnpm', 'db:migrate'], `the migrations of ${plan.tag} failed`)
+      // The commit itself, never the tag: a tag can move after it was read.
+      await step(
+        ['git', 'checkout', '--detach', plan.commit],
+        `could not check out ${plan.tag} (${short(plan.commit)})`,
+      )
+      await step(['pnpm', 'install', '--frozen-lockfile'], `the install of ${plan.tag} failed`)
+      await step(['pnpm', 'build'], `the build of ${plan.tag} failed`)
+      backup = backupPath(await step(['pnpm', 'backup'], 'the backup failed'))
+      if (!backup) throw new Error('the backup did not say where it wrote the dump')
+      let applied: number
+      try {
+        applied = await count()
+      } catch (error) {
+        throw new Error(`the migrations applied could not be counted: ${message(error)}`)
+      }
+      let migrateError: unknown
+      try {
+        await step(['pnpm', 'db:migrate'], `the migrations of ${plan.tag} failed`)
+      } catch (error) {
+        migrateError = error
+      }
+      // Whether the database changed is read from it, never guessed from the release's files. A count that cannot
+      // be read is asked again; without an answer nothing is restored, since a restore loses what was written since
+      // the backup, and the failure says so.
+      const after = await countAgain()
+      if (after === undefined) unknownMigration = true
+      else if (after < applied) {
+        unknownMigration = true
+        lastCountError = `the count went down from ${applied} to ${after}`
+      } else migrated = after > applied
+      if (migrateError) throw migrateError
+      await restart()
+      const health = await serves(plan.commit, plan.tag)
+      if (!health.reason)
+        return {
+          outcome: 'deployed',
+          reason: `production serves ${plan.tag} (${short(plan.commit)})`,
+          commitAfter: plan.commit,
+          migrated,
+          backup,
+        }
+      why = `${health.reason} within ${Math.round(plan.waitMs / 1000)} s`
     } catch (error) {
-      migrateError = error
+      why = message(error)
     }
-    // Whether the database changed is read from it, never guessed from the release's files. A count that cannot
-    // be read is asked again; without an answer nothing is restored, since a restore loses what was written since
-    // the backup, and the failure says so.
-    const after = await countAgain()
-    if (after === undefined) unknownMigration = true
-    else if (after < applied) {
-      unknownMigration = true
-      lastCountError = `the count went down from ${applied} to ${after}`
-    } else migrated = after > applied
-    if (migrateError) throw migrateError
-    await restart()
-    const health = await serves(plan.commit, plan.tag)
-    if (!health.reason)
+
+    // Roll back to the commit served before.
+    const unresolved = unknownMigration
+      ? `; whether a migration ran could not be told (${lastCountError}), so the backup ${backup} was not restored: a person must check the database`
+      : ''
+    try {
+      await step(
+        ['git', 'checkout', '--detach', plan.before],
+        `could not check out ${short(plan.before)}`,
+      )
+      await step(['pnpm', 'install', '--frozen-lockfile'], 'the install of the rollback failed')
+      await step(['pnpm', 'build'], 'the build of the rollback failed')
+      let restored = ''
+      if (migrated) {
+        if (!backup) throw new Error('a migration ran and there is no backup to restore')
+        // Nothing may write while the database is replaced.
+        stopped = true
+        await step(
+          ['systemctl', '--user', 'stop', SERVER_UNIT],
+          'could not stop production to restore the backup',
+        )
+        try {
+          const kept = await deps.restore(backup)
+          restored = ` and the backup was restored (the migrated database is kept as ${kept})`
+        } catch (error) {
+          throw new Error(`the backup ${backup} could not be restored: ${message(error)}`)
+        }
+      }
+      await restart()
+      stopped = false
+      const health = await serves(plan.before, 'the commit served before')
+      if (health.reason)
+        return failed(
+          `${why}; the rollback did not come back: ${health.reason}${unresolved}`,
+          health.commit,
+        )
+      if (unknownMigration)
+        return failed(
+          `${why}; production is back at ${short(plan.before)}${unresolved}`,
+          plan.before,
+        )
       return {
-        outcome: 'deployed',
-        reason: `production serves ${plan.tag} (${short(plan.commit)})`,
-        commitAfter: plan.commit,
+        outcome: 'rolled_back',
+        reason: `${why}; production is back at ${short(plan.before)}${restored}`,
+        commitAfter: plan.before,
         migrated,
         backup,
       }
-    why = `${health.reason} within ${Math.round(plan.waitMs / 1000)} s`
-  } catch (error) {
-    why = message(error)
+    } catch (error) {
+      let after = ''
+      // Production was stopped for the restore: it is started again rather than left down.
+      if (stopped)
+        after = await restart().then(
+          () => '; production was started again on what the database holds now',
+          (restartError) => `; production could not be started again: ${message(restartError)}`,
+        )
+      return failed(`${why}; the rollback failed: ${message(error)}${after}${unresolved}`)
+    }
   }
-
-  // Roll back to the commit served before.
-  const unresolved = unknownMigration
-    ? `; whether a migration ran could not be told (${lastCountError}), so the backup ${backup} was not restored: a person must check the database`
-    : ''
+  let result: DeployResult
   try {
-    await step(
-      ['git', 'checkout', '--detach', plan.before],
-      `could not check out ${short(plan.before)}`,
-    )
-    await step(['pnpm', 'install', '--frozen-lockfile'], 'the install of the rollback failed')
-    await step(['pnpm', 'build'], 'the build of the rollback failed')
-    let restored = ''
-    if (migrated) {
-      if (!backup) throw new Error('a migration ran and there is no backup to restore')
-      // Nothing may write while the database is replaced.
-      stopped = true
-      await step(
-        ['systemctl', '--user', 'stop', SERVER_UNIT, ...workers],
-        'could not stop production to restore the backup',
-      )
-      try {
-        const kept = await deps.restore(backup)
-        restored = ` and the backup was restored (the migrated database is kept as ${kept})`
-      } catch (error) {
-        throw new Error(`the backup ${backup} could not be restored: ${message(error)}`)
-      }
-    }
-    await restart()
-    stopped = false
-    const health = await serves(plan.before, 'the commit served before')
-    if (health.reason)
-      return failed(
-        `${why}; the rollback did not come back: ${health.reason}${unresolved}`,
-        health.commit,
-      )
-    if (unknownMigration)
-      return failed(`${why}; production is back at ${short(plan.before)}${unresolved}`, plan.before)
-    return {
-      outcome: 'rolled_back',
-      reason: `${why}; production is back at ${short(plan.before)}${restored}`,
-      commitAfter: plan.before,
-      migrated,
-      backup,
-    }
+    const evidence = await drain()
+    result = { ...(await replace()), drain: evidence }
   } catch (error) {
-    let after = ''
-    // Production was stopped for the restore: it is started again rather than left down.
-    if (stopped)
-      after = await restart().then(
-        () => '; production was started again on what the database holds now',
-        (restartError) => `; production could not be started again: ${message(restartError)}`,
-      )
-    return failed(`${why}; the rollback failed: ${message(error)}${after}${unresolved}`)
+    result = failed(message(error), plan.before)
   }
+  // Start the exact instances we stopped, even if deployment or recovery failed.
+  if (workers.length) {
+    try {
+      await step(['systemctl', '--user', 'start', ...workers], 'could not start workers')
+    } catch (error) {
+      return { ...result, outcome: 'failed', reason: `${result.reason}. ${message(error)}` }
+    }
+  }
+  return result
 }
 
 /** The last lines a failed command printed. */

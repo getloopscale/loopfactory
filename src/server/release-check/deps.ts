@@ -1,3 +1,6 @@
+import { readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseEnv } from 'node:util'
 import { planDeps } from '../factory/plan-deps'
 import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
@@ -25,7 +28,7 @@ export function stagingFromEnv(env: NodeJS.ProcessEnv): StagingEnv | undefined {
  * What running a round needs, from the same environment a run reads: the App's token for the issues, and the
  * planner's agent and the sandbox provider for the passes. Throws when no staging is configured.
  */
-export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
+export function roundDeps(env: NodeJS.ProcessEnv, roundId: number, resuming = false): RoundDeps {
   const staging = stagingFromEnv(env)
   if (!staging) {
     throw new Error(
@@ -39,17 +42,20 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
   return {
     db,
     staging: { url: staging.url, repositories: staging.repositories },
-    preflight: (round) =>
-      stagingPreflight(
+    preflight: async (round) => {
+      const served = resuming ? await readServed(staging.url) : undefined
+      const ready = served && 'commit' in served && served.commit === round.sha
+      return stagingPreflight(
         {
-          deploy: deployFromEnv(env),
+          deploy: ready ? undefined : deployFromEnv(env),
           served: () => readServed(staging.url),
           setup: () => readSetup({ url: staging.url, token: staging.token }),
           repositories: () => readRepositories({ url: staging.url, token: staging.token }),
           testRepositories: staging.repositories,
         },
         round,
-      ),
+      )
+    },
     agent: agentWith(
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
       { url: staging.url, token: staging.token },
@@ -70,5 +76,53 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     },
     reopenIssue: async (repository, number) =>
       issues.reopenIssue(repository, await token(repository), number),
+  }
+}
+
+/** The gate owns a separate staging instance. A resumed round may redeploy its own tag at any time. */
+export function gateTarget(env: NodeJS.ProcessEnv): {
+  access: { url: string; token: string }
+  env: NodeJS.ProcessEnv
+} {
+  const dir = env.FACTORY_GATE_DIR?.trim()
+  const token = env.FACTORY_GATE_TOKEN?.trim()
+  const url = env.FACTORY_GATE_URL?.trim()
+  const service = env.FACTORY_GATE_SERVICE?.trim() || 'aifactory-gate.service'
+  if (!dir || !token || !url)
+    throw new Error('configure FACTORY_GATE_DIR, FACTORY_GATE_TOKEN and FACTORY_GATE_URL')
+  const origin = new URL(url)
+  if (
+    origin.protocol !== 'https:' ||
+    origin.username ||
+    origin.password ||
+    !/^aifactory-gate(\.service)?$/.test(service)
+  )
+    throw new Error('invalid gate service or HTTPS address')
+  const other = env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()
+  const otherUrl = env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
+  const database = (root: string) =>
+    parseEnv(readFileSync(join(root, '.env.local'), 'utf8')).DATABASE_URL
+  const identity = (value: string) => {
+    const db = new URL(value)
+    return [db.hostname.replace(/^localhost$/, '127.0.0.1'), db.port || '5432', db.pathname].join(
+      '/',
+    )
+  }
+  const db = identity(database(dir))
+  if (
+    !env.DATABASE_URL ||
+    identity(env.DATABASE_URL) === db ||
+    (other && (realpathSync(dir) === realpathSync(other) || identity(database(other)) === db)) ||
+    (otherUrl && new URL(otherUrl).hostname === origin.hostname) ||
+    env.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim().replace(/\.service$/, '') === 'aifactory-gate'
+  )
+    throw new Error('gate requires its own staging checkout, database, host and service')
+  return {
+    access: { url: origin.origin, token },
+    env: {
+      ...env,
+      FACTORY_RELEASE_CHECK_STAGING_DIR: dir,
+      FACTORY_RELEASE_CHECK_STAGING_SERVICE: service,
+    },
   }
 }

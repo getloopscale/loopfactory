@@ -25,6 +25,10 @@ const failWith = (code: string) => () => {
 }
 
 describe('readResult (#1188)', () => {
+  it('reads drain evidence and still accepts pre-gate results', () => {
+    for (const result of [RESULT, { ...RESULT, drain: 'drain limit reached' }])
+      expect(readResult('result', () => JSON.stringify(result))).toEqual({ kind: 'result', result })
+  })
   it('reads what writeResult wrote', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'self-deploy-')), 'attempt-1.result.json')
     writeResult(path, RESULT)
