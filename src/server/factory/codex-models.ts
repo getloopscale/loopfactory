@@ -1,10 +1,10 @@
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { atomicWriteJson } from 'loopzero-sdk/persistence'
 
 import type { FetchLike } from '../github/app'
 import type { CodexLogin } from './codex-auth'
-import { FACTORY_MODELS, listedModels } from './engine-models'
+import { FACTORY_MODELS, discoveredModels } from './engine-models'
 
 const FRESH_MS = 15 * 60_000
 
@@ -17,8 +17,16 @@ export async function refreshCodexModels(
 ): Promise<void> {
   const path = join(home, FACTORY_MODELS)
   try {
-    const cached = await stat(path).catch(() => undefined)
-    if (cached && Date.now() - cached.mtimeMs < FRESH_MS) return
+    const cached = await stat(path)
+    if (
+      Date.now() - cached.mtimeMs < FRESH_MS &&
+      discoveredModels(JSON.parse(await readFile(path, 'utf8'))).length > 0
+    )
+      return
+  } catch {
+    // A missing or malformed file needs discovery even if it was just written.
+  }
+  try {
     const { accessToken, accountId } = await login()
     const response = await request(
       `https://chatgpt.com/backend-api/codex/models?client_version=${version}`,
@@ -34,8 +42,8 @@ export async function refreshCodexModels(
       },
     )
     if (!response.ok) return
-    const models = listedModels(await response.json())
-    if (models.some((m) => m.supported_reasoning_levels.length > 0)) {
+    const models = discoveredModels(await response.json())
+    if (models.length > 0) {
       await atomicWriteJson(path, { models })
     }
   } catch {

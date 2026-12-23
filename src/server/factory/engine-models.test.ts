@@ -102,7 +102,7 @@ describe('the models Codex lists', () => {
     expect(bare).toMatchObject({ id: 'x', label: 'x', note: '', efforts: [] })
   })
 
-  it('prefers discovery and rejects malformed names, labels and effort values', () => {
+  it('falls back to the CLI cache when any visible discovery entry is malformed', () => {
     const models = codexModels({ FACTORY_CODEX_HOME: '/h' }, (path) =>
       path.endsWith('factory-models.json')
         ? cache([
@@ -111,9 +111,31 @@ describe('the models Codex lists', () => {
             entry('bad', { display_name: {} }),
             entry('wrong', { supported_reasoning_levels: [{ effort: 42 }] }),
           ])
-        : cache([entry('stale')]),
+        : cache([entry('fallback')]),
     )
-    expect(models.map((m) => m.id)).toEqual(['shown'])
+    expect(models.map((m) => m.id)).toEqual(['fallback'])
+  })
+
+  it('uses subscription discovery only when an API key is not selected', () => {
+    const env = { FACTORY_CODEX_HOME: '/h', OPENAI_API_KEY: 'test' }
+    const read = (path: string) => {
+      if (path.endsWith('factory-models.json')) return cache([entry('subscription')])
+      if (path === homeOf(env)) return cache([entry('cli')])
+      return cache([entry('everyday')])
+    }
+    expect(codexModels({ ...env, FACTORY_CODEX_AUTH: 'subscription' }, read)[0].id).toBe(
+      'subscription',
+    )
+    for (const mode of ['api-key', '', undefined]) {
+      const keyEnv = { ...env, FACTORY_CODEX_AUTH: mode }
+      expect(codexModels(keyEnv, read)[0].id).toBe('cli')
+      expect(codexModels(keyEnv, (path) => (path === homeOf(env) ? '' : read(path)))[0].id).toBe(
+        'everyday',
+      )
+      expect(
+        codexModels(keyEnv, (path) => (path.endsWith('factory-models.json') ? read(path) : '')),
+      ).toEqual([])
+    }
   })
 
   it('looks in the everyday login when the factory one has no list, and gives none when neither does', () => {

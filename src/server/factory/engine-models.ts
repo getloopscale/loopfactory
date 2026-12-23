@@ -42,38 +42,57 @@ const entry = z.object({
   supported_reasoning_levels: z.array(z.object({ effort: z.string().optional() })).optional(),
 })
 
-export function listedModels(data: unknown) {
-  return z
-    .object({ models: z.array(z.unknown()) })
+// Discovery replaces the entire catalog. Dropping even one visible model can change
+// the common effort used when the security reviewer runs the default model.
+const discoveredEntry = entry.extend({
+  slug: z.string().regex(SAFE),
+  supported_reasoning_levels: z.array(z.object({ effort: z.string().regex(SAFE) })).min(1),
+})
+const visibility = z.object({ visibility: z.string().min(1) })
+const catalog = z.object({ models: z.array(z.unknown()) })
+
+export function discoveredModels(data: unknown) {
+  return catalog
     .parse(data)
-    .models.flatMap((value) => {
-      const parsed = entry.safeParse(value)
-      if (!parsed.success || !isSafeName(parsed.data.slug)) return []
-      const model = parsed.data
-      return [
-        {
-          ...model,
-          supported_reasoning_levels: (model.supported_reasoning_levels ?? []).flatMap(
-            ({ effort }) => (effort && isSafeName(effort) ? [{ effort }] : []),
-          ),
-        },
-      ]
-    })
+    .models.filter((value) => visibility.parse(value).visibility === 'list')
+    .map((value) => discoveredEntry.parse(value))
 }
 
-/** Prefer the factory's discovery, then the CLI caches of the factory and everyday logins. */
+function listedModels(data: unknown) {
+  return catalog.parse(data).models.flatMap((value) => {
+    const parsed = entry.safeParse(value)
+    if (!parsed.success || !isSafeName(parsed.data.slug)) return []
+    const model = parsed.data
+    return [
+      {
+        ...model,
+        supported_reasoning_levels: (model.supported_reasoning_levels ?? []).flatMap(
+          ({ effort }) => (effort && isSafeName(effort) ? [{ effort }] : []),
+        ),
+      },
+    ]
+  })
+}
+
+// Match the harness when both credentials exist. An empty override is unset.
+export const codexAuthPreference = (env: NodeJS.ProcessEnv) =>
+  env.FACTORY_CODEX_AUTH || (env.OPENAI_API_KEY ? 'api-key' : undefined)
+
+/** Subscription discovery never describes API-key access. Both modes retain the CLI fallbacks. */
 export function codexModels(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
 ): ModelOption[] {
   const home = codexHomeOf(env)
+  const discovery = join(home, FACTORY_MODELS)
   for (const path of [
-    join(home, FACTORY_MODELS),
+    ...(codexAuthPreference(env) === 'api-key' ? [] : [discovery]),
     join(home, 'models_cache.json'),
     join(homedir(), '.codex', 'models_cache.json'),
   ]) {
     try {
-      const models = listedModels(JSON.parse(read(path)))
+      const parse = path === discovery ? discoveredModels : listedModels
+      const models = parse(JSON.parse(read(path)))
       if (models.length)
         return models.map((m) => ({
           id: m.slug,

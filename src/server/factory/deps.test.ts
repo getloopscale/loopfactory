@@ -107,6 +107,8 @@ describe('Codex security on a host without a CLI cache', () => {
         expect(agent?.name).toBe('codex')
         expect(agent?.effort).toBe(expected.effort)
         expect(agent?.model).toBe(expected.model)
+        const switched = { ...env, FACTORY_CODEX_AUTH: 'api-key', OPENAI_API_KEY: 'test' }
+        expect(await securityFor(harnessRegistry(switched), switched)).toBeUndefined()
       } else {
         expect(agent).toBeUndefined()
       }

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
@@ -12,6 +12,7 @@ import { repository, setting } from '../db/schema'
 import { ActionRefused } from '../panel/actions'
 import { changeAgentSettings } from '../panel/agent-settings'
 
+import { saveCodexLogin } from './codex-auth'
 import { refreshCodexModels } from './codex-models'
 import { CODEX_VERSION } from './harness-codex'
 import { agentsView } from './agent-view'
@@ -199,7 +200,11 @@ describe("the security role's effort", () => {
   }) => {
     const home = mkdtempSync(join(tmpdir(), 'settings-models-'))
     onTestFinished(() => rmSync(home, { recursive: true, force: true }))
-    const env = { ...ready, FACTORY_CODEX_HOME: home }
+    const env = { FACTORY_CODEX_AUTH: 'subscription', FACTORY_CODEX_HOME: home }
+    await saveCodexLogin(
+      { access: 'test', refresh: 'test', idToken: 'test', expires: Date.now() + 9 * 86_400_000 },
+      env,
+    )
     await refreshCodexModels(
       home,
       CODEX_VERSION,
@@ -208,6 +213,13 @@ describe("the security role's effort", () => {
     )
     await saveChosen(getDb(), { security: 'codex', models: { security: 'gpt-6.1-sol' } }, env)
     expect((await agentSettings(getDb(), env)).chosenModel.security).toBe('gpt-6.1-sol')
+    const switched = { ...ready, FACTORY_CODEX_HOME: home }
+    const readFactory = (path: string) =>
+      path.startsWith(home + '/') ? readFileSync(path, 'utf8') : ''
+    expect((await agentSettings(getDb(), switched, readFactory)).engines.codex.models).toEqual([])
+    await expect(
+      saveChosen(getDb(), { models: { security: 'gpt-6.1-sol' } }, switched, readFactory),
+    ).rejects.toThrow(/not a model codex offers/)
     await expect(saveChosen(getDb(), { models: { security: 'unlisted' } }, env)).rejects.toThrow(
       /not a model codex offers/,
     )

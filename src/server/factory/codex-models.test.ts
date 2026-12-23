@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -15,7 +15,7 @@ const response = (slug: string) =>
         slug,
         visibility: 'list',
         base_instructions: 'private',
-        supported_reasoning_levels: [{ effort: 'high', extra: 'private' }, { effort: 'bad name' }],
+        supported_reasoning_levels: [{ effort: 'high', extra: 'private' }],
       },
       { slug: 'hidden', visibility: 'hide' },
     ],
@@ -66,4 +66,55 @@ it('refreshes stale metadata with the subscription login and stores only safe fi
   }
   await refreshCodexModels(home, CODEX_VERSION, login, async () => response('second'))
   expect(engineModels({ FACTORY_CODEX_HOME: home }).codex.models[0].id).toBe('second')
+})
+
+it('keeps the entire last catalog when a mixed response has malformed visible metadata', async ({
+  onTestFinished,
+}) => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-mixed-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, FACTORY_MODELS)
+  await refreshCodexModels(home, CODEX_VERSION, login, async () => response('original'))
+  const original = readFileSync(path, 'utf8')
+  const valid = {
+    slug: 'new',
+    visibility: 'list',
+    supported_reasoning_levels: [{ effort: 'high' }],
+  }
+  for (const broken of [
+    { slug: 'missing', visibility: 'list' },
+    { ...valid, slug: 'empty', supported_reasoning_levels: [] },
+    { ...valid, slug: 'wrong', supported_reasoning_levels: [{ effort: 1 }] },
+    { ...valid, slug: 'partial', supported_reasoning_levels: [{ effort: 'low' }, {}] },
+    { ...valid, slug: 'unsafe name' },
+    { ...valid, slug: 'unsafe', supported_reasoning_levels: [{ effort: 'bad name' }] },
+    { ...valid, slug: 'label', display_name: {} },
+    { ...valid, slug: 'description', description: 42 },
+    null,
+  ]) {
+    utimesSync(path, 0, 0)
+    await refreshCodexModels(home, CODEX_VERSION, login, async () =>
+      Response.json({ models: [valid, broken] }),
+    )
+    expect(readFileSync(path, 'utf8'), JSON.stringify(broken)).toBe(original)
+  }
+  await refreshCodexModels(home, CODEX_VERSION, login, async () => response('recovered'))
+  expect(engineModels({ FACTORY_CODEX_HOME: home }).codex.models[0].id).toBe('recovered')
+})
+
+it('refreshes a recent but unusable discovery file without waiting for expiry', async ({
+  onTestFinished,
+}) => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-repair-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, FACTORY_MODELS)
+  for (const invalid of [
+    'bad json',
+    '{"models":[]}',
+    '{"models":[{"slug":"bare","visibility":"list"}]}',
+  ]) {
+    writeFileSync(path, invalid)
+    await refreshCodexModels(home, CODEX_VERSION, login, async () => response('repaired'))
+    expect(readFileSync(path, 'utf8')).toContain('repaired')
+  }
 })
