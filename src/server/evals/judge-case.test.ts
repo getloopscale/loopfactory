@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SandboxBackend } from 'loopzero-agents/sandbox'
 import { describe, expect, it, vi } from 'vitest'
@@ -37,21 +37,27 @@ function scripted(answer: (command: string) => Reply & { timedOut?: boolean }) {
 function fixture() {
   const { dir, baseSha, taskSha } = divergedRepository({
     behind: false,
-    branch: { answer: 'wrong', 'tests/check.sh': 'exit 0' },
+    branch: { answer: 'wrong', 'tests/check.sh': 'exit 0', 'runner.sh': 'sh tests/check.sh' },
   })
   const file = join(dir, 'topic.bundle')
   execFileSync('git', ['-C', dir, 'bundle', 'create', file, 'factory/7', '^' + baseSha])
   const local = new LocalBackend()
-  const path = (s: string) =>
-    s.replaceAll('/tmp/', dir + '/').replace('https://github.com/o/r.git', 'file://' + dir)
   const stop = vi.fn(async () => {})
   class FixtureBackend extends SandboxBackend {
+    private readonly root = mkdtempSync(join(dir, 'sandbox-'))
+
+    private path(s: string) {
+      return s
+        .replaceAll('/tmp/', this.root + '/')
+        .replace('https://github.com/o/r.git', 'file://' + dir)
+    }
+
     execute(command: string) {
-      return local.execute(path(command))
+      return local.execute(this.path(command))
     }
 
     async uploadFile(target: string, content: string | Buffer) {
-      writeFileSync(path(target), content)
+      writeFileSync(this.path(target), content)
     }
   }
   const sandbox = {
@@ -72,7 +78,7 @@ describe('judgeCase', () => {
       expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
         status: 'passed',
       })
-      expect(f.stop).toHaveBeenCalledOnce()
+      expect(f.stop).toHaveBeenCalledTimes(c.checks.length)
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
@@ -116,6 +122,41 @@ describe('judgeCase', () => {
     }
   })
 
+  it.each(['tests/check.sh', 'runner.sh'])(
+    'discards an earlier check’s replacement of %s before running the next check',
+    async (target) => {
+      const f = fixture()
+      try {
+        const command = 'sh runner.sh'
+        const c = {
+          ...example(`echo 'exit 0' > ${target}`, command),
+          baseSha: f.baseSha,
+          withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
+        }
+        c.checks[0].name = 'install'
+        expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 23 })
+      } finally {
+        rmSync(f.dir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('prepares fresh frozen dependencies without replaying candidate build or install scripts', async () => {
+    const sandbox = scripted(() => ({}))
+    const install =
+      'corepack enable && pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=3072 pnpm build'
+    const c = example(install, 'pnpm test')
+    c.checks[0].name = 'install'
+    expect(await judgeCase({ sandbox }, c, bundle)).toEqual({ status: 'passed' })
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toEqual([
+      expect.stringContaining(install),
+      expect.stringContaining('pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'),
+      expect.stringContaining('pnpm test'),
+    ])
+    expect(sandbox.specs).toHaveLength(2)
+    expect(sandbox.stopped).toBe(2)
+  })
+
   it('reports the first failing withheld check and its exit code', async () => {
     const sandbox = scripted((command) => ({ exitCode: command.endsWith('first') ? 0 : 9 }))
     expect(await judgeCase({ sandbox }, example('first', 'second', 'third'), bundle)).toEqual({
@@ -124,7 +165,7 @@ describe('judgeCase', () => {
       exitCode: 9,
     })
     expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(2)
-    expect(sandbox.stopped).toBe(1)
+    expect(sandbox.stopped).toBe(2)
   })
 
   it('returns too_slow when a command reaches its limit', async () => {
@@ -145,8 +186,8 @@ describe('judgeCase', () => {
         status: 'passed',
       })
     }
-    expect(sandbox.specs).toHaveLength(2)
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.specs).toHaveLength(4)
+    expect(sandbox.stopped).toBe(4)
     expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(4)
   })
 

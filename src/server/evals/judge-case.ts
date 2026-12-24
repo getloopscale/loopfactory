@@ -89,25 +89,39 @@ export async function judgeCase(
   bundle: Buffer,
 ): Promise<Verdict> {
   if (!c.checks.length) return { status: 'unjudged' }
-  const sandbox = await createIsolatedSandbox(deps.sandbox, {
-    owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
-    timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
-    egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
-  })
-  try {
-    const { backend } = sandbox
-    await checkout(backend, c, bundle)
-    await restore(backend, c.withheld)
-    // runChecks retries failures and gathers artifacts. Here the first exit decides.
-    for (const { command } of c.checks) {
+  // Never carry a writable filesystem, a package cache or a running process across checks.
+  let preparePnpm = false
+  for (const { name, command } of c.checks) {
+    const sandbox = await createIsolatedSandbox(deps.sandbox, {
+      owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
+      timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
+      egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
+    })
+    try {
+      const { backend } = sandbox
+      await checkout(backend, c, bundle)
+      // Recreate the recorded pnpm dependencies without re-running the earlier build or its hooks.
+      if (preparePnpm) {
+        await setup(
+          backend,
+          `cd ${REPO} && pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`,
+        )
+      }
+      await restore(backend, c.withheld)
       const { timedOut, exitCode } = await backend.execute(`cd ${REPO} && ${command}`, {
         timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
       })
       if (timedOut) return { status: 'too_slow', command }
       if (exitCode !== 0) return { status: 'failed', command, exitCode }
+    } finally {
+      await sandbox.stop()
     }
-    return { status: 'passed' }
-  } finally {
-    await sandbox.stop()
+    if (
+      name === 'install' &&
+      /^(?:corepack enable && )?pnpm install --frozen-lockfile(?: && |$)/.test(command)
+    ) {
+      preparePnpm = true
+    }
   }
+  return { status: 'passed' }
 }
