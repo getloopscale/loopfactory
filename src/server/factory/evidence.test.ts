@@ -130,13 +130,45 @@ describe('runChecks', () => {
 
   it('runs a failed check once more and keeps both results, the second deciding', async () => {
     let runs = 0
-    const backend = new FakeBackend(() => (++runs === 1 ? { exitCode: 1, stdout: 'timeout' } : {}))
+    const failure = 'timeout\n' + 'x'.repeat(5_000)
+    const backend = new FakeBackend(() =>
+      ++runs === 1 ? { exitCode: 1, stdout: failure } : { stdout: 'passed' },
+    )
 
-    const results = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1)
+    const results = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1, {
+      fullFailureOutput: true,
+    })
 
     expect(results.map((r) => [r.name, r.passed])).toEqual([
       ['test', false],
       ['test', true],
+    ])
+    expect(results.map((r) => r.output)).toEqual([failure, 'passed'])
+    expect(failingChecks(results)).toEqual([])
+  })
+
+  it('keeps all three failures and the summary in long failed task output', async () => {
+    const stdout = Array.from({ length: 41 }, (_, i) => {
+      const n = i + 1
+      return [1, 5, 21].includes(n)
+        ? `not ok ${n} - case ${n}\n  error: unexpected \0 in case ${n}\n`
+        : `ok ${n} - ${'x'.repeat(130)}\n`
+    }).join('')
+    const stderr = '# tests 41\n# pass 38\n# fail 3\n'
+    let attempt = 0
+    const backend = new FakeBackend(() => ({
+      exitCode: 1,
+      stdout: `# attempt ${++attempt}\n${stdout}`,
+      stderr,
+    }))
+    const results = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1, {
+      fullFailureOutput: true,
+    })
+
+    const expected = stdout.replaceAll('\0', '\u2400') + stderr
+    expect(results.map((r) => r.output)).toEqual([
+      `# attempt 1\n${expected}`,
+      `# attempt 2\n${expected}`,
     ])
   })
 
@@ -161,11 +193,19 @@ describe('runChecks', () => {
     expect(result.passed).toBe(false)
   })
 
-  it('keeps only the tail of a long output', async () => {
+  it('keeps only the tail of a long successful task output', async () => {
     const backend = new FakeBackend(() => ({ stdout: 'x'.repeat(10_000) + 'END' }))
-    const [result] = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1)
+    const [result] = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1, {
+      fullFailureOutput: true,
+    })
     expect(result.output.length).toBe(4_000)
     expect(result.output.endsWith('END')).toBe(true)
+  })
+
+  it('keeps only the tail of failed output by default', async () => {
+    const backend = new FakeBackend(() => ({ exitCode: 1, stdout: 'x'.repeat(5_000) + 'END' }))
+    const [result] = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1)
+    expect(result.output).toBe('x'.repeat(3_997) + 'END')
   })
 })
 

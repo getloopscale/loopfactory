@@ -51,6 +51,15 @@ export function readable(path: string): boolean {
 
 const MAX_FILE = 20_000
 const MAX_TREE = 300
+const ROOT_METADATA = new Set([
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+])
 const SKIPPED =
   /(^|\/)(node_modules|\.git|dist|build|\.next|\.venv|venv|__pycache__|target|vendor)\//
 
@@ -77,19 +86,32 @@ const headers = (token: string) => ({
 })
 
 /** The names of the files in a repository, without what a build leaves behind. Names only. */
-export async function repoTree(deps: ReaderDeps, fullName: string): Promise<string[]> {
+export async function repoTree(
+  deps: ReaderDeps,
+  fullName: string,
+  scope: 'recursive' | 'root' = 'recursive',
+): Promise<string[]> {
   const { name, ref } = await enabled(deps.db, fullName)
   const { token } = await deps.github.installationToken(name)
   const response = await gated(deps.fetch ?? ((url, init) => fetch(url, init)))(
-    `https://api.github.com/repos/${name}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+    `https://api.github.com/repos/${name}/git/trees/${encodeURIComponent(ref)}${scope === 'root' ? '' : '?recursive=1'}`,
     { headers: headers(token) },
   )
   if (!response.ok) throw new Error(`GitHub answered ${response.status} listing ${name}`)
-  const body = (await response.json()) as { tree: { path: string; type: string }[] }
-  return body.tree
+  const body = (await response.json()) as {
+    tree: { path: string; type: string }[]
+    truncated?: boolean
+  }
+  // Setup needs the complete root to distinguish a missing lockfile from a partial listing.
+  if (scope === 'root' && body.truncated) throw new Error(`Incomplete root listing for ${name}`)
+  const files = body.tree
     .filter((entry) => entry.type === 'blob' && !SKIPPED.test(`${entry.path}`))
     .map((entry) => entry.path)
-    .slice(0, MAX_TREE)
+  if (scope === 'root' || (!body.truncated && files.length <= MAX_TREE)) return files
+  // Keep the model's listing bounded without losing root build metadata behind earlier paths.
+  const root = body.truncated ? await repoTree(deps, fullName, 'root') : files
+  const first = root.filter((path) => ROOT_METADATA.has(path))
+  return [...new Set([...first, ...files])].slice(0, MAX_TREE)
 }
 
 /** One build or test file of a repository, cut to a size a model can read. */

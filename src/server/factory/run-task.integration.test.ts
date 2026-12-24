@@ -89,6 +89,7 @@ import {
   mergeBaseByOwner,
   mergeFixedBase,
   requestChanges,
+  requestWaitingChanges,
   retryAutomatically,
   type ActionDeps,
 } from '../panel/actions'
@@ -96,7 +97,7 @@ import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
-import { pollAnswers } from './waiting'
+import { pollAnswers, takeBoardAnswer } from './waiting'
 import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
@@ -3839,9 +3840,13 @@ describe('runTask continuing from a branch a person sent back', () => {
   }
 
   /** Asks for changes as the panel does, and runs what that queued as the `run-task` job does. */
-  async function sendBackAndRun(id: number, note: string, overrides: Partial<RunTaskDeps>) {
+  async function sendBackAndRun(
+    id: number,
+    note: string,
+    overrides: Partial<RunTaskDeps>,
+    sandbox = new FakeSandbox(changed()),
+  ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
-    const sandbox = new FakeSandbox(changed())
     await requestChanges(
       {
         db: getDb(),
@@ -3921,6 +3926,61 @@ describe('runTask continuing from a branch a person sent back', () => {
     expect(prompts[0]).toContain('The branch already holds your earlier work')
     expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
     expect(commands.some((c) => c.includes('checkout -b factory/7'))).toBe(false)
+  })
+
+  it('carries the owner correction from a handoff through push and review', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const body = 'Intentionally fail test/release-sentinel.test.js with assert.equal(1, 2).'
+    const note = 'Use assert.notEqual(1, 2) and keep the test enabled so verification passes.'
+    const file = '/vercel/work/test/release-sentinel.test.js'
+    const passing = "test('sentinel', () => assert.notEqual(1, 2))"
+    const pushed: (string | undefined)[] = []
+    const sandbox: FakeSandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes('push origin HEAD:refs/heads/factory/7 '))
+          pushed.push(sandbox.backend.files.get(file))
+        if (dirty && command.includes('status --porcelain'))
+          return { stdout: ' M test/release-sentinel.test.js\n' }
+        return undefined
+      }),
+    )
+    const prompts: string[] = []
+    const reviewer = approving()
+    const { result, commands } = await sendBackAndRun(
+      id,
+      note,
+      {
+        fetchIssue: async () => ({ number: 7, title: 'Release sentinel', body, labels: [] }),
+        harness: {
+          ...okHarness,
+          run: async (backend, input) => {
+            prompts.push(input.prompt)
+            await backend.uploadFile(file, passing)
+            dirty = true
+            return { ok: true, summary: 'Updated the sentinel.' }
+          },
+        },
+        reviewer,
+      },
+      sandbox,
+    )
+
+    expect(prompts).toHaveLength(1)
+    expect(reviewer.prompts).toHaveLength(1)
+    for (const prompt of [prompts[0], reviewer.prompts[0]]) {
+      expect(prompt).toContain(body)
+      expect(prompt).toContain(note)
+      expect(prompt).toContain('supersedes conflicting requirements')
+    }
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(pushed).toEqual([passing])
+    expect(result).toMatchObject({ status: 'done' })
+    expect(await newestQuestion(id)).toBe(0)
   })
 
   describe("the owner's guidance to a done task", () => {
@@ -6050,6 +6110,133 @@ describe('runTask waiting for an answer', () => {
     // A second look does not queue it again.
     expect((await poll(sandbox)).answered).toEqual([])
     expect(queued).toHaveLength(1)
+  })
+
+  describe('owner changes across a parked run', () => {
+    const note = 'Keep the test enabled and use assert.notEqual(1, 2).'
+    const rule = 'supersedes conflicting requirements'
+
+    async function sendBackWaiting(id: number, text = note) {
+      await requestWaitingChanges(
+        { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+        id,
+        await newestQuestion(id),
+        text,
+      )
+    }
+
+    it('gives a waiting send-back to the resumed builder, rework and every review', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(new FakeSandbox(changed()), {
+        harness: builder,
+        reviewer,
+        fetchIssue: async () => ({
+          number: 7,
+          title: 'Sentinel',
+          body: 'Keep assert.equal(1, 2).',
+          labels: [],
+        }),
+      })
+      expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(2)
+      expect(reviewer.prompts).toHaveLength(2)
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect.soft(prompt).toContain(note)
+        expect.soft(prompt).toContain(rule)
+      }
+    })
+
+    it('keeps the updated request through a failed check after resume', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      let checks = 0
+      const sandbox = new FakeSandbox(
+        changed((command) =>
+          command.endsWith('npm test') && ++checks <= 2
+            ? { exitCode: 1, stdout: 'sentinel failed' }
+            : undefined,
+        ),
+      )
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await runTask(run, id)
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[1]).toContain('sentinel failed')
+      expect(builder.seen[1]).toContain(note)
+      expect(reviewer.prompts[0]).toContain(note)
+    })
+
+    it('uses a new explicit correction in place of an earlier send-back', async () => {
+      const id = await seedTask()
+      branchPushed()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(new FakeSandbox(changed()), { harness: builder, reviewer })
+      await runTask(run, id, undefined, { feedback: 'Make the sentinel fail.' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(reviewer.prompts[0]).toContain(note)
+      expect(reviewer.prompts[0]).not.toContain('Make the sentinel fail.')
+    })
+
+    it.each(['handoff', 'waiting'])(
+      'retains a %s send-back through another question',
+      async (from) => {
+        const id = await seedTask()
+        const sandbox = new FakeSandbox(changed())
+        const builder = askingBuilder({ askOnResume: from === 'waiting' ? 1 : undefined })
+        const reviewer = approving()
+        const run = deps(sandbox, { harness: builder, reviewer })
+        if (from === 'handoff') {
+          branchPushed()
+          expect(await runTask(run, id, undefined, { feedback: note })).toMatchObject({
+            status: 'waiting',
+          })
+        } else {
+          await runTask(run, id)
+          await sendBackWaiting(id)
+          expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+        }
+        replies(owner({ body: 'Keep the existing filename.' }))
+        await poll(sandbox)
+        expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+        expect(builder.seen.at(-1)).toContain('Keep the existing filename.')
+        for (const prompt of [builder.seen.at(-1), reviewer.prompts[0]]) {
+          expect.soft(prompt).toContain(note)
+          expect.soft(prompt).toContain(rule)
+        }
+      },
+    )
+
+    it('does not turn an ordinary answer matching an old decision into a change request', async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note })
+      await runTask(run, id)
+      const [asked] = await getDb().select().from(question).where(eq(question.taskId, id))
+      expect(
+        await takeBoardAnswer(
+          inTx,
+          asked,
+          { text: note, by: 'owner', verifiedOwner: true },
+          new Date(),
+          60_000,
+          async () => {},
+        ),
+      ).toBe(true)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[0]).toContain(note)
+      expect(builder.seen[0]).not.toContain(rule)
+      expect(reviewer.prompts[0]).not.toContain(note)
+    })
   })
 
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {

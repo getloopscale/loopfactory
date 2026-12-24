@@ -2253,6 +2253,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    answerQuestion: {
+      title: 'Responder a uma pergunta pendente',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Registrar esta resposta, continuar a tarefa e publicar a resposta em ${repository}#${issueNumber}?\n\n${answer}`,
+    },
     startIssue: {
       title: 'Iniciar uma issue existente',
       request: (repository: string, issueNumber: string) =>
@@ -2347,6 +2352,7 @@ export const ptBR: Copy = {
   activity: {
     reads: {
       factory_status: 'o estado da fábrica',
+      read_issue: 'a issue e os comentários no GitHub',
       list_tasks: 'as tarefas',
       task_detail: 'os detalhes de uma tarefa',
       backlog_progress: 'o andamento do backlog',
@@ -2362,6 +2368,7 @@ export const ptBR: Copy = {
     changes: {
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
+      answer_question: 'registrou a resposta',
       start_issue: 'adicionou a etiqueta factory',
       start_job: 'abriu uma issue e começou',
       create_issue: 'abriu uma issue',
@@ -2483,6 +2490,8 @@ export const ptBR: Copy = {
           'Lê a base de conhecimento em /tmp/knowledge: as suas regras (knowledge/) e as notas da fábrica (memory/), só as globais e as deste projeto. A fábrica copia a base antes do agente começar e de novo a cada minuto em que ela muda; o sandbox nunca busca nada nem guarda credencial da base.',
         factory_status:
           'O estado da fábrica agora: tarefas por etapa, os repositórios em que ela trabalha e como cada um está configurado, a configuração dela e o andamento do alimentador do backlog.',
+        read_issue: 'Lê uma issue do GitHub, os comentários e a pergunta pendente, se houver.',
+        answer_question: 'Registra a resposta, continua a tarefa e publica a resposta no GitHub.',
         list_tasks:
           'Lista tarefas, as de atividade mais recente primeiro, filtradas por etapa, por raia ou coluna do quadro, ou por parte do nome do repositório.',
         task_detail:
