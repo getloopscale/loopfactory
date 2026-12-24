@@ -120,6 +120,7 @@ import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './
 import type { ScriptChange } from './guards'
 import {
   buildPrompt,
+  OWNER_REQUEST_RULE,
   type Clarification,
   type CodingHarness,
   type HarnessResult,
@@ -404,6 +405,7 @@ export class Run {
   /** The plan another agent wrote, which the builder's first pass is given as text. */
   private plannedBy: string | undefined
 
+  private ownerRequest: string | undefined
   private instructions: Instructions = {}
   private constructor(
     private readonly c: RunContext,
@@ -417,6 +419,7 @@ export class Run {
     private readonly startedAt: number,
   ) {
     this.sessionStartedAt = startedAt
+    this.ownerRequest = ownerRequest(c.continuation ?? c.startingOver)
     this.cost = c.resuming?.costUsd ?? 0
     this.sessionId = c.resuming?.sessionId
   }
@@ -1097,6 +1100,7 @@ export class Run {
       attempt,
       costUsd: this.cost,
       budgets: this.budgets(),
+      ...(this.ownerRequest ? { ownerRequest: this.ownerRequest } : {}),
     })
     throw new Asked({ status: 'waiting', question: text })
   }
@@ -1112,10 +1116,10 @@ export class Run {
   }
 
   /**
-   * Puts back the budgets the run spent before it asked the question it resumes from, read from the `waiting`
-   * event of that question. A question asked before the budgets were kept leaves them at zero.
+   * Restore the request and spent budgets from this question's waiting event.
+   * Older events without those fields supply no request and zero spent budgets.
    */
-  private async restoreBudgets(resuming: Parked): Promise<void> {
+  private async restoreWaitingState(resuming: Parked): Promise<void> {
     const rows = await this.c.deps.db
       .select()
       .from(stageEvent)
@@ -1124,6 +1128,13 @@ export class Run {
     const asked = rows.find(
       (r) => (r.detail as { commentId?: unknown } | null)?.commentId === resuming.commentId,
     )
+    // Only Ask for changes can replace the parked request. An ordinary owner answer
+    // (even one with identical text) settles just this question.
+    const correction = resuming.answerReplies?.find(
+      (reply) => reply.source === 'board' && reply.verifiedOwner && reply.requestChanges === true,
+    )
+    const parked = (asked?.detail as { ownerRequest?: unknown } | null)?.ownerRequest
+    this.ownerRequest = correction?.text ?? (typeof parked === 'string' ? parked : undefined)
     const kept = budgetsOf(asked?.detail)
     this.checkReworks = kept.checkReworks
     this.securityReworks = kept.securityReworks
@@ -1395,17 +1406,25 @@ export class Run {
     if (guided !== undefined) return this.guidedPass(guided, timeoutMs)
     if (resuming) {
       if (!builder.resume) throw new StageFailure(`${builder.name} cannot resume a session`)
-      await this.restoreBudgets(resuming)
+      await this.restoreWaitingState(resuming)
       await enterRunStage(deps.db, taskId, 'build', {
         ...agentFacts(builder),
         attempt: resuming.attempt,
         resumed: true,
       })
-      const prompt = answerPrompt(
+      const answer = answerPrompt(
         resuming.body,
         resuming.answer ?? '',
         resuming.answeredBy ?? 'a person',
       )
+      let prompt = answer
+      if (this.ownerRequest) {
+        const request =
+          this.ownerRequest === resuming.answer
+            ? "The answer above is the owner's change request."
+            : `Changes requested by the owner:\n\n${this.ownerRequest}`
+        prompt += `\n\n${request}\n\n${OWNER_REQUEST_RULE}`
+      }
       return this.settle(builder, 'builder', resuming.attempt, (onEvent, live) =>
         builder.resume!(backend, resuming.sessionId, {
           onEvent,
@@ -1512,10 +1531,6 @@ export class Run {
       this.checks,
       this.timeouts.checkMs ?? DEFAULT_CHECK_MS,
     )
-  }
-
-  private get ownerRequest() {
-    return ownerRequest(this.c.continuation ?? this.c.startingOver)
   }
 
   /** What the builder is told about the issue and its rules, the same for the plan and the work. */

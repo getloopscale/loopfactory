@@ -88,6 +88,7 @@ import {
   mergeBaseByOwner,
   mergeFixedBase,
   requestChanges,
+  requestWaitingChanges,
   retryAutomatically,
   type ActionDeps,
 } from '../panel/actions'
@@ -95,7 +96,7 @@ import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
-import { pollAnswers } from './waiting'
+import { pollAnswers, takeBoardAnswer } from './waiting'
 import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
@@ -5966,6 +5967,78 @@ describe('runTask waiting for an answer', () => {
     expect(stored.resumedAt).not.toBeNull()
     const done = (await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'done')))[0]
     expect((done.detail as { costUsd: number }).costUsd).toBeGreaterThan(0.1)
+  })
+
+  it.each(['send-back', 'waiting changes', 'a revised send-back'])(
+    'keeps the owner correction from %s through another question, review and rework',
+    async (source) => {
+      const id = await seedTask()
+      const note = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder({ askOnResume: 1 })
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(sandbox, { harness: builder, reviewer })
+      const previous = 'Keep the failing assertion.'
+      const sentBack = source !== 'waiting changes'
+      if (sentBack) branchPushed()
+      await runTask(
+        run,
+        id,
+        undefined,
+        sentBack ? { feedback: source === 'send-back' ? note : previous } : undefined,
+      )
+      if (source === 'send-back') {
+        replies(owner())
+        await poll(sandbox)
+      } else {
+        await requestWaitingChanges(
+          { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+          id,
+          await newestQuestion(id),
+          note,
+        )
+      }
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ id: '902', body: 'Include the empty string.' }))
+      await poll(sandbox)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(3)
+      expect(reviewer.prompts).toHaveLength(2)
+      expect(builder.seen[1]).toContain('Include the empty string.')
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect(prompt.split(note)).toHaveLength(2)
+        expect(prompt).not.toContain(previous)
+        expect(prompt).toContain("owner's request takes precedence")
+      }
+    },
+  )
+
+  it('does not promote an ordinary answer or an old decision to an owner correction', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const builder = askingBuilder()
+    const reviewer = approving()
+    const run = deps(sandbox, { harness: builder, reviewer })
+    const text = 'Keep the test enabled.'
+    await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note: text })
+    await runTask(run, id, undefined, {
+      feedback: 'Automatic scope',
+      fromChecks: true,
+      fromReview: true,
+    })
+    await takeBoardAnswer(
+      inTx,
+      (await getDb().select().from(question).where(eq(question.taskId, id)))[0],
+      { text, by: 'owner', verifiedOwner: true },
+      new Date(),
+      60_000,
+      async () => {},
+    )
+    expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+    expect(builder.seen[0]).toContain(text)
+    expect(builder.seen[0]).not.toContain("owner's request takes precedence")
+    expect(reviewer.prompts[0]).not.toContain(text)
+    expect(reviewer.prompts[0]).not.toContain('Automatic scope')
   })
 
   it('checks and reviews the pushed branch when a continuation resumed after an answer changes nothing', async () => {

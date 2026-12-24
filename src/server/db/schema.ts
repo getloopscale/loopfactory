@@ -337,6 +337,8 @@ export type AnswerReply = {
   by: string
   verifiedOwner: boolean
   source: 'comment' | 'automated' | 'board'
+  /** The panel recorded a request_changes decision with this answer. */
+  requestChanges?: true
   commentId?: string
   authorId?: number
   association?: string
