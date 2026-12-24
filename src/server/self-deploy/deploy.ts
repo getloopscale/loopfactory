@@ -246,28 +246,44 @@ export async function runDeploy(
     backup,
   })
 
-  // Before the checkout moves nothing has changed, so a failure there needs no rollback.
-  try {
-    await step(
-      ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
-      `could not fetch ${plan.tag} from ${plan.remote}`,
-    )
-    const tagged = (
-      await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
-    ).trim()
-    if (tagged !== plan.commit)
-      return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
-        plan.before,
+  const checkRemoteTag = async (): Promise<DeployResult | undefined> => {
+    try {
+      await step(
+        ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
+        `could not fetch ${plan.tag} from ${plan.remote}`,
       )
-  } catch (error) {
-    return { ...failed(message(error), plan.before), outcome: 'read_failed' }
+      const tagged = (
+        await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
+      ).trim()
+      if (!/^[0-9a-f]{40}$/.test(tagged)) throw new Error('could not read the tag commit')
+      if (tagged !== plan.commit)
+        return failed(
+          `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
+          plan.before,
+        )
+      return undefined
+    } catch (error) {
+      return { ...failed(message(error), plan.before), outcome: 'read_failed' }
+    }
   }
+  const initial = await checkRemoteTag()
+  if (initial) return initial
 
   try {
     await drainWorkers(deps, plan.dir, env, workers)
   } catch (error) {
     return failed('Could not drain workers: ' + message(error), plan.before)
+  }
+
+  // The drain can outlast a tag update. Only the exact authorized SHA may enter checkout.
+  const rejected = await checkRemoteTag()
+  if (rejected) {
+    try {
+      await resumeWorkers()
+    } catch (error) {
+      return failed(rejected.reason + '; ' + message(error), plan.before)
+    }
+    return rejected
   }
 
   let why: string

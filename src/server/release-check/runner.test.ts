@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
-    round: { id: 7, state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
+    round: { id: 7, startedAt: new Date(), state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
     journeys: [{ journey: 'release', state: 'planned' }],
     findings: [],
   }),

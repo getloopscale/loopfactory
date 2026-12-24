@@ -81,8 +81,8 @@ export type ReleaseCheckPass =
   | { started: null; reason: Extract<RoundDecision, { action: 'none' }>['reason'] | 'lost_race' }
 
 /**
- * Ends as `incomplete` the running rounds of the repository that are past `ROUND_LIMIT_MS`: the job that ran
- * them stopped for good. Returns their ids.
+ * Ends browser work for rounds past `ROUND_LIMIT_MS` and returns their ids. A redelivered job can
+ * still settle reproduced findings without reopening the round.
  */
 export async function endExpiredRounds(db: Database, repository: string, now = new Date()) {
   const running = await db
@@ -735,7 +735,9 @@ export async function settleRound(
   const { round } = read
   const reproduced = read.findings.filter((f) => f.state === 'reproduced')
   if (round.mode === 'auto' && reproduced.length) await recoverFilings(deps, round, reproduced, now)
-  const before = round.mode === 'auto' ? await filedBefore(deps, round) : []
+  // A late delivery settles only outstanding filings. It cannot verify findings of a newer round.
+  const before =
+    round.mode === 'auto' && round.state !== 'incomplete' ? await filedBefore(deps, round) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
   const { filed, issues } =
     round.mode === 'auto'
@@ -784,6 +786,11 @@ export async function settleRound(
       await deps.comment(round.repository, finding.issueNumber, GONE(round))
   }
   const after = await roundProgress(db, roundId)
+  const count = (s: FindingState) => after.findings.filter((f) => f.state === s).length
+  const totals = { filed: count('filed'), held: count('held'), duplicate: count('duplicate') }
+  // Keep the recorded expiry and retry only a still-pending issue claim, never unfinished journeys.
+  if (after.round.state === 'incomplete')
+    return { state: count('reproduced') ? 'running' : 'incomplete', ...totals }
   const state = roundState({
     journeys: after.journeys.map((j) => j.state),
     findings: after.findings.map((f) => f.state),
@@ -795,6 +802,5 @@ export async function settleRound(
       .set({ state, endedAt: now })
       .where(and(eq(releaseCheckRound.id, roundId), eq(releaseCheckRound.state, 'running')))
   }
-  const count = (s: FindingState) => after.findings.filter((f) => f.state === s).length
-  return { state, filed: count('filed'), held: count('held'), duplicate: count('duplicate') }
+  return { state, ...totals }
 }

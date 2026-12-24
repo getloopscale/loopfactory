@@ -47,6 +47,7 @@ type Setup = {
   fails?: string
   /** What the tag points at once fetched. */
   tagged?: string
+  afterDrain?: 'moved' | 'fetch' | 'rev-parse' | 'invalid'
   busy?: boolean
   /** Why the restore fails, when it does. */
   restoreFails?: string
@@ -55,6 +56,7 @@ type Setup = {
 function deploy(setup: Setup) {
   const steps: string[] = []
   let clock = 0
+  let fetched = setup.tagged ?? TARGET
   const answers = [...setup.served]
   const counts = [...(setup.migrations ?? [80, 80])]
   const deps: DeployDeps = {
@@ -65,7 +67,12 @@ function deploy(setup: Setup) {
       if (line.startsWith('systemctl --user list-units')) return WORKERS
       if (line.startsWith('systemctl --user show'))
         return setup.busy ? 'inactive\ndeactivating' : 'inactive\ninactive'
-      if (line.startsWith('git rev-parse')) return `${setup.tagged ?? TARGET}\n`
+      if (clock && setup.afterDrain && command === 'git') {
+        if (args[0] === 'rev-parse' && setup.afterDrain === 'invalid') return ''
+        if (args[0] === setup.afterDrain) throw new Error('remote unavailable')
+        if (args[0] === 'fetch' && setup.afterDrain === 'moved') fetched = 'c'.repeat(40)
+      }
+      if (line.startsWith('git rev-parse')) return `${fetched}\n`
       if (line === 'pnpm backup')
         return `> aifactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
       return ''
@@ -96,12 +103,16 @@ const RESTART = [
   'systemctl --user restart --no-block aifactory-worker@1.service aifactory-worker@2.service',
 ]
 
-const DEPLOY_STEPS = [
+const VERIFY_TAG = [
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
+]
+const DEPLOY_STEPS = [
+  ...VERIFY_TAG,
   'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating aifactory-worker@*.service',
   'systemctl --user stop --no-block --job-mode=replace aifactory-worker@1.service aifactory-worker@2.service',
   'systemctl --user show --property=ActiveState --value aifactory-worker@1.service aifactory-worker@2.service',
+  ...VERIFY_TAG,
   `git checkout --detach ${TARGET}`,
   'pnpm install --frozen-lockfile',
   'pnpm build',
@@ -133,6 +144,30 @@ describe('runDeploy (#1188)', () => {
     ])
     expect(run.steps.slice(-2)).toEqual(RESTART)
   })
+
+  it.each(['moved', 'fetch', 'rev-parse', 'invalid'] as const)(
+    'resumes workers without checkout when the post-drain tag check fails (%s)',
+    async (afterDrain) => {
+      const run = deploy({ served: [{ commit: TARGET }], busy: true, afterDrain })
+      const result = await run.result
+      expect(result).toMatchObject({
+        outcome: afterDrain === 'moved' ? 'failed' : 'read_failed',
+        commitAfter: BEFORE,
+      })
+      expect(result.reason).toContain(
+        afterDrain === 'moved'
+          ? 'points at'
+          : afterDrain === 'invalid'
+            ? 'could not read the tag'
+            : 'remote unavailable',
+      )
+      expect(run.steps.filter((step) => step.startsWith('git fetch'))).toHaveLength(2)
+      expect(run.steps.at(-1)).toBe(RESTART[1])
+      expect(
+        run.steps.some((step) => step.startsWith('git checkout') || step.startsWith('pnpm')),
+      ).toBe(false)
+    },
+  )
 
   it('deploys nothing when the tag moved after its gate passed', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], tagged: 'c'.repeat(40) })
@@ -261,6 +296,20 @@ describe('runDeploy (#1188)', () => {
     )
     expect(run.steps).not.toContain('pnpm db:migrate')
     expect(run.restore).not.toHaveBeenCalled()
+  })
+
+  it('treats malformed tag output as a failed read before draining workers', async () => {
+    const run = deploy({ served: [], tagged: 'invalid' })
+    expect(await run.result).toMatchObject({ outcome: 'read_failed', commitAfter: BEFORE })
+    expect(run.steps).toEqual(VERIFY_TAG)
+  })
+
+  it('reports a failed worker restart alongside a rejected post-drain tag', async () => {
+    const run = deploy({ served: [], busy: true, afterDrain: 'moved', fails: RESTART[1] })
+    const result = await run.result
+    expect(result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
+    expect(result.reason).toContain('points at')
+    expect(result.reason).toContain('could not restart the workers')
   })
 
   it('changes nothing when the tag cannot be fetched', async () => {

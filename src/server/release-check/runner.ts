@@ -8,6 +8,7 @@ import {
 import { parseExploration, parseJourney, parseReproduction, type SeenFinding } from './answer'
 import {
   blockRound,
+  endExpiredRounds,
   endJourney,
   keepShots,
   recordReproduction,
@@ -17,7 +18,7 @@ import {
   type BlockDeps,
   type Settled,
 } from './apply'
-import type { PreflightFailure } from './decide'
+import { roundExpired, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
@@ -121,9 +122,10 @@ async function explore(deps: RoundDeps, roundId: number, journeys: readonly Jour
   return true
 }
 
-async function reproduce(deps: RoundDeps, roundId: number) {
+async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolean) {
   const { findings } = await roundProgress(deps.db, roundId)
   for (const finding of findings.filter((f) => f.state === 'found')) {
+    if (expired()) return
     const by = `reproduce:${finding.id}`
     const run = await deps.agent(reproducePrompt(deps.staging, finding), by)
     const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
@@ -150,9 +152,19 @@ async function reproduce(deps: RoundDeps, roundId: number) {
 export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
   const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
+  // Expiry ends browser work. A redelivered filing still owns its reproduced findings.
+  if (round.state === 'incomplete' && findings.some((f) => f.state === 'reproduced'))
+    return settleRound(deps, roundId, { explored: false })
   if (round.state !== 'running') {
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
+  const now = () => deps.now?.() ?? new Date()
+  const expired = () => roundExpired(round.startedAt, now())
+  const finishExpired = async () => {
+    await endExpiredRounds(deps.db, round.repository, now())
+    return settleRound(deps, roundId, { explored: false })
+  }
+  if (expired()) return finishExpired()
   // Reproduction follows exploration. Once only filing remains, no browser or redeploy is needed.
   if (
     rows.every((j) => j.state !== 'planned' && j.state !== 'running') &&
@@ -167,14 +179,17 @@ export async function runRound(deps: RoundDeps, roundId: number): Promise<Settle
   } catch (error) {
     failure = { step: 'preflight', reason: error instanceof Error ? error.message : String(error) }
   }
+  if (expired()) return finishExpired()
   if (failure) return blockRound(deps, round, failure)
   const open = new Set(
     rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
   )
   for (const journey of journeys.filter((j) => open.has(j.key))) {
     await runJourney(deps, roundId, journey)
+    if (expired()) return finishExpired()
   }
   const explored = await explore(deps, roundId, journeys)
-  await reproduce(deps, roundId)
+  await reproduce(deps, roundId, expired)
+  if (expired()) return finishExpired()
   return settleRound(deps, roundId, { explored: true, cleanRoles: explored ? [EXPLORER] : [] })
 }

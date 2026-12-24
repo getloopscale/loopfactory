@@ -13,7 +13,15 @@ import {
   releaseCheckShot,
 } from '../db/schema'
 
-import { endJourney, startRound } from './apply'
+import {
+  endExpiredRounds,
+  endJourney,
+  startRound,
+  reportFinding,
+  recordReproduction,
+  settleRound,
+} from './apply'
+import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
 import { runCanary } from './canary'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
@@ -649,4 +657,123 @@ it('resumes interrupted filing without redeploying staging or running another ag
   ).toMatchObject({ state: 'found', filed: 1 })
   expect(passes).toEqual(before)
   expect(opened).toHaveLength(1)
+})
+
+async function reproducedAtExpiry(id: number, surface: string) {
+  const finding = await reportFinding(getDb(), id, { ...SEEN, source: 'release', severity: 'high' })
+  await recordReproduction(getDb(), finding, {
+    reproduced: true,
+    symptom: 'wrong_state_shown',
+    surface,
+  })
+}
+
+it('reconciles a lost create after cron expiry without exceeding the quota or restarting exploration', async () => {
+  const id = await round()
+  const { round: d, passes, opened } = deps({})
+  await reproducedAtExpiry(id, '/first')
+  let body = ''
+  await expect(
+    settleRound(
+      {
+        ...d,
+        openIssue: async (repo, issue) => {
+          body = issue.body
+          await d.openIssue(repo, issue)
+          throw new Error('response lost')
+        },
+      },
+      id,
+      { explored: false },
+    ),
+  ).rejects.toThrow('response lost')
+  for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++) await reproducedAtExpiry(id, '/more-' + i)
+  const late = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+  expect(await endExpiredRounds(d.db, 'o/factory', late)).toEqual([id])
+  const [ended] = await d.db.select().from(releaseCheckRound)
+  await round('auto', 'v1.1.0')
+  const result = await runRound(
+    {
+      ...d,
+      now: () => late,
+      botUserId: 42,
+      issuesSince: async () => [{ number: 100, authorId: 42, body }],
+      preflight: async () => {
+        throw new Error('unexpected preflight')
+      },
+    },
+    id,
+  )
+  expect(result).toMatchObject({ state: 'incomplete', filed: MAX_ISSUES_PER_ROUND, held: 1 })
+  expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+  expect(passes).toEqual([])
+  const [first] = await d.db.select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+  expect(first).toMatchObject({ state: 'filed', issueNumber: 100 })
+  const rounds = await d.db.select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+  expect(rounds[0]).toEqual(ended)
+  expect(rounds[1].state).toBe('running')
+})
+
+it('retries an unfinished claim after expiry even with browser work left in the round', async () => {
+  const id = await round()
+  const { round: d, passes, opened } = deps({})
+  await reproducedAtExpiry(id, '/first')
+  await reportFinding(d.db, id, { ...SEEN, source: 'release', severity: 'high' })
+  const late = Date.now() + ROUND_LIMIT_MS + 1000
+  await d.db.insert(failureSignature).values({
+    repository: 'o/factory',
+    signature: 'release-check:wrong_state_shown:/first',
+    filedAt: new Date(late - 2000),
+  })
+  let preflights = 0
+  d.preflight = async () => {
+    preflights++
+    return undefined
+  }
+  d.now = () => new Date(late)
+  expect((await runRound(d, id)).state).toBe('running')
+  expect((await d.db.select().from(releaseCheckRound))[0].state).toBe('incomplete')
+  expect(opened).toEqual([])
+  d.now = () => new Date(late + UNFINISHED_CLAIM_MS)
+  expect(await runRound(d, id)).toMatchObject({ state: 'incomplete', filed: 1 })
+  expect(opened).toHaveLength(1)
+  expect(preflights).toBe(0)
+  expect(passes).toEqual([])
+  expect((await findings()).map((f) => f[2])).toEqual(['filed', 'found'])
+})
+
+it('starts no further browser passes when a journey crosses the deadline', async () => {
+  const id = await round()
+  const { round: d, passes } = deps({ explorer: NOTHING })
+  const agent = d.agent
+  d.agent = async (...args) => {
+    d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    return agent(...args)
+  }
+  expect((await runRound(d, id)).state).toBe('incomplete')
+  expect(passes).toEqual(['journey:release'])
+})
+
+it('settles the reproduction that crossed the deadline without starting the next one', async () => {
+  const id = await round()
+  const {
+    round: d,
+    passes,
+    opened,
+  } = deps({
+    explorer: NOTHING,
+    reproduce:
+      '{"reproduced":true,"observed":"Same.","symptom":"wrong_state_shown","surface":"/repositories/"}',
+  })
+  for (const title of ['First', 'Second'])
+    await reportFinding(d.db, id, { ...SEEN, title, source: 'release', severity: 'high' })
+  const agent = d.agent
+  d.agent = async (prompt, label) => {
+    if (label.startsWith('reproduce:')) d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    return agent(prompt, label)
+  }
+  expect(await runRound(d, id)).toMatchObject({ state: 'incomplete', filed: 1 })
+  expect(passes.filter((label) => label.startsWith('reproduce:'))).toEqual(['reproduce:1'])
+  expect(opened).toHaveLength(1)
+  expect((await findings()).map((f) => f[2])).toEqual(['filed', 'found'])
 })
