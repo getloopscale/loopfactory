@@ -1,9 +1,39 @@
 import { describe, expect, it } from 'vitest'
 
-import { deliberateFailure, parseExploration, parseJourney, parseReproduction } from './answer'
+import {
+  deliberateFailure,
+  parseExploration,
+  parseJourney,
+  parseReproduction,
+  parseVerification,
+} from './answer'
 import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
 
 describe('deliberate failure evidence', () => {
+  const tap = 'not ok 20 - release check intentionally fails'
+
+  it('accepts complete numbered TAP failures with listed descriptions', () => {
+    expect(deliberateFailure(tap)).toBe(true)
+    expect(deliberateFailure(`${tap}\n# fail 1`)).toBe(true)
+    expect(deliberateFailure(`${tap}\nnot ok 31 - This test deliberately fails.\n# fail 2`)).toBe(
+      true,
+    )
+  })
+
+  it.each([
+    '# Subtest: release check intentionally fails',
+    'ok 20 - release check intentionally fails',
+    'not ok - release check intentionally fails',
+    'not ok 20 - Error: release check intentionally fails',
+    'not ok 20 - release check intentionally fails if setup broke',
+    'not ok 20 - release check intentionally fails # TODO',
+    `${tap}\n# fail 2`,
+    `${tap}\n${tap}\n# fail 2`,
+    `${tap}\nnot ok 31 - unexpected timeout\n# fail 2`,
+  ])('rejects ambiguous or incomplete TAP evidence “%s”', (line) => {
+    expect(deliberateFailure(line)).toBe(false)
+  })
+
   it.each(DELIBERATE_FAILURES)('accepts only the complete statement “%s”', (phrase) => {
     expect(deliberateFailure(phrase)).toBe(true)
     for (const prefix of PROOF_PREFIXES) {
@@ -280,4 +310,42 @@ it('gives an outage verdict the symptom and surface every reproduction carries',
     observed: 'Staging stopped answering.',
   })
   expect(parseReproduction(outage)).toMatchObject({ symptom: 'other', surface: 'unknown' })
+})
+
+describe('verification of a filed finding', () => {
+  const pass = {
+    completed: true,
+    result: 'expected',
+    observed: 'Suggestions appeared.',
+    evidence: [{ did: 'Requested suggestions.', saw: 'Suggested checks' }],
+  }
+
+  it('distinguishes a confirmed fix from the same failure', () => {
+    expect(parseVerification(JSON.stringify(pass))?.result).toBe('expected')
+    expect(
+      parseVerification(JSON.stringify({ ...pass, result: 'reproduced', completed: false }))
+        ?.result,
+    ).toBe('reproduced')
+  })
+
+  it.each([
+    { completed: false },
+    { completed: undefined },
+    { result: 'inconclusive' },
+    { result: undefined, reproduced: false },
+    { environmentUnavailable: true },
+    { githubUnavailable: true },
+    { observed: '' },
+    { evidence: [] },
+    { evidence: [{ saw: 'Opened the page.' }] },
+  ])('does not confirm a fix with %j', (change) => {
+    expect(parseVerification(JSON.stringify({ ...pass, ...change }))).toBeUndefined()
+  })
+
+  it('rejects malformed or conflicting answers', () => {
+    expect(parseVerification('unfinished')).toBeUndefined()
+    expect(
+      parseVerification(JSON.stringify(pass) + '\n{"environmentUnavailable":true}'),
+    ).toBeUndefined()
+  })
 })

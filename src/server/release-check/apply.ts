@@ -14,6 +14,7 @@ import {
 import { appBotUserId, byFactory, recordFactoryEdit, textWritten } from '../factory/issue-trust'
 import { redactSecrets } from '../factory/transcript'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
+import { RateLimited } from '../github/rate-limit'
 import { FACTORY_LABEL_SPEC } from '../panel/work'
 
 import {
@@ -24,6 +25,7 @@ import {
   decideRound,
   decideVerifications,
   findingSignature,
+  needsReplay,
   nextFindingState,
   roundExpired,
   roundState,
@@ -42,6 +44,7 @@ import {
   filedBefore,
   roundFacts,
   roundProgress,
+  type FiledFinding,
   type ReleaseSource,
   type RoundRead,
 } from './facts'
@@ -333,7 +336,13 @@ async function moveFinding(
   db: Database,
   finding: { id: number; state: FindingState },
   event: FindingEvent,
-  set: { issueNumber?: number; checkedRoundId?: number; signature?: string; evidence?: SQL } = {},
+  set: {
+    issueNumber?: number
+    commentSuppressed?: boolean
+    checkedRoundId?: number
+    signature?: string
+    evidence?: SQL
+  } = {},
 ) {
   const next = nextFindingState(finding.state, event)
   if (!next) {
@@ -353,9 +362,11 @@ async function moveFinding(
           ? inArray(releaseCheckFinding.state, FILED_STATES)
           : eq(releaseCheckFinding.state, finding.state),
         // An interrupted round may resume after a newer round checked this same issue.
-        set.checkedRoundId !== undefined
-          ? sql`coalesce(${releaseCheckFinding.checkedRoundId}, 0) < ${set.checkedRoundId}`
-          : undefined,
+        set.checkedRoundId !== undefined && event === 'still_there' && finding.state === 'verified'
+          ? sql`coalesce(${releaseCheckFinding.checkedRoundId}, 0) <= ${set.checkedRoundId}`
+          : set.checkedRoundId !== undefined
+            ? sql`coalesce(${releaseCheckFinding.checkedRoundId}, 0) < ${set.checkedRoundId}`
+            : undefined,
       ),
     )
     .returning({ id: releaseCheckFinding.id })
@@ -400,6 +411,7 @@ export type SettleDeps = {
   ) => Promise<{ number: number; body: string; authorId?: number }[]>
   db: Database
   now?: () => Date
+  contains: (repository: string, descendant: string, ancestor: string) => Promise<boolean>
   /** Whether the issue is closed on GitHub now. */
   issueClosed: (repository: string, issueNumber: number) => Promise<boolean>
   ensureLabels: (repository: string, labels: typeof RELEASE_CHECK_LABELS) => Promise<void>
@@ -612,11 +624,16 @@ export function findingIssue(round: RoundRead, group: FindingRow[], labels: stri
 
 /** Serialize decisions for a round without blocking new findings referencing it. */
 async function lockRound(db: Database, roundId: number) {
-  await db
-    .select({ id: releaseCheckRound.id })
+  const [round] = await db
+    .select({
+      state: releaseCheckRound.state,
+      reason: releaseCheckRound.reason,
+      startedAt: releaseCheckRound.startedAt,
+    })
     .from(releaseCheckRound)
     .where(eq(releaseCheckRound.id, roundId))
     .for('no key update')
+  return round
 }
 
 /** fileOnce commits before the finding transaction. Include those claims in both lookup and quota. */
@@ -655,7 +672,11 @@ async function filingHistory(db: Database, round: RoundRead, owners: FilingOwner
   const other = new Set<string>()
   for (const row of rows) {
     if (row.roundId !== round.id) other.add(row.signature)
-    if (row.issueNumber !== null && row.state !== 'duplicate')
+    if (
+      row.issueNumber !== null &&
+      (FILED_STATES.includes(row.state) ||
+        (row.state === 'reproduced' && !owners.has(row.signature)))
+    )
       owners.set(row.signature, { roundId: row.roundId, number: row.issueNumber })
   }
   const filed = new Set<string>()
@@ -680,8 +701,8 @@ async function filingHistory(db: Database, round: RoundRead, owners: FilingOwner
 }
 
 async function signatureFindings(db: Database, roundId: number, signature: string) {
-  await lockRound(db, roundId)
-  return db
+  const round = await lockRound(db, roundId)
+  const rows = await db
     .select()
     .from(releaseCheckFinding)
     .where(
@@ -692,7 +713,71 @@ async function signatureFindings(db: Database, roundId: number, signature: strin
       ),
     )
     .orderBy(releaseCheckFinding.id)
+  return { round, rows }
 }
+
+async function filingMembers(db: Database, roundId: number, signature: string, deps: SettleDeps) {
+  // A block or timeout can win the lock after the filing decision.
+  const { round, rows } = await signatureFindings(db, roundId, signature)
+  return rows.filter((f) => f.state !== 'reproduced' || pendingFiling(round, f, deps))
+}
+
+// Lock the round first, then read the original again after any competing replay committed.
+async function originalFinding(db: Database, id: number) {
+  const [original] = await db
+    .select()
+    .from(releaseCheckFinding)
+    .where(eq(releaseCheckFinding.id, id))
+    .for('update')
+  return original
+}
+
+async function containsFix(deps: SettleDeps, round: RoundRead, mergedSha: string) {
+  try {
+    return await deps.contains(round.repository, round.sha, mergedSha)
+  } catch (error) {
+    if (error instanceof RateLimited) throw error
+    // An unreadable comparison proves nothing. Try this finding on a later release.
+    return false
+  }
+}
+
+// A recovered claim can come from a newer round, outside filedBefore.
+async function duplicateComment(
+  db: Database,
+  deps: SettleDeps,
+  round: RoundRead,
+  signature: string,
+  issueNumber: number,
+  previous: FiledFinding | undefined,
+  reopen: boolean,
+) {
+  const known = previous?.issueNumber === issueNumber
+  if (known && previous.issueClosed && !reopen) return undefined
+
+  // GitHub may have accepted the comment even when the transaction never committed.
+  const key = createHash('sha256')
+    .update(JSON.stringify([round.repository, round.id, signature]))
+    .digest('hex')
+  const marker = `<!-- release-check:${key} -->`
+  const posted = await deps.findComment(
+    round.repository,
+    issueNumber,
+    marker,
+    new Date(round.startedAt.getTime() - 60_000),
+  )
+  // Check the resolved issue after lookup in case it closed while we were reading.
+  if (!(known && reopen) && (await deps.issueClosed(round.repository, issueNumber))) {
+    const [fix] = await db
+      .select({ mergedSha: task.mergedSha })
+      .from(task)
+      .where(and(eq(task.repository, round.repository), eq(task.issueNumber, issueNumber)))
+    if (!fix?.mergedSha || !(await containsFix(deps, round, fix.mergedSha))) return undefined
+  }
+  return { marker, posted }
+}
+
+class ReplayExpired extends Error {}
 
 /** Settle a signature together so a retry cannot leave some findings behind. */
 async function applyFiling(
@@ -701,7 +786,8 @@ async function applyFiling(
   group: FindingRow[],
   filing: Filing,
   now: Date,
-  reopen: FindingRow | undefined,
+  previousFinding: FiledFinding | undefined,
+  reopen: boolean,
   filedThisRound: boolean,
 ) {
   const [finding] = group
@@ -772,11 +858,25 @@ async function applyFiling(
   }
 
   // Commit a successful reopen independently. If its comment fails, only the comment needs a retry.
-  if (reopen && filing.action === 'duplicate') {
+  if (
+    filing.action === 'duplicate' &&
+    previousFinding?.issueNumber === filing.issueNumber &&
+    reopen
+  ) {
     await deps.db.transaction(async (tx) => {
-      const current = await signatureFindings(tx, round.id, finding.signature)
-      if (current.some((member) => member.state !== 'reproduced')) return
-      const moved = await moveFinding(tx, reopen, 'still_there', { checkedRoundId: round.id })
+      const current = await filingMembers(tx, round.id, finding.signature, deps)
+      if (!current.length || current.some((member) => member.state !== 'reproduced')) return
+      const original = await originalFinding(tx, previousFinding.id)
+      if (!original || !nextFindingState(original.state, 'still_there')) return
+      // Another replay may have taken minutes since we last saw this issue closed.
+      // An open issue still gets the duplicate evidence below.
+      if (
+        current.some(fromReplay) &&
+        !(await deps.issueClosed(round.repository, filing.issueNumber))
+      )
+        return
+      if (!current.some((member) => pendingFiling(round, member, deps))) return
+      const moved = await moveFinding(tx, original, 'still_there', { checkedRoundId: round.id })
       if (moved) await deps.reopenIssue(round.repository, filing.issueNumber)
     })
   }
@@ -784,7 +884,7 @@ async function applyFiling(
   await deps.db.transaction(async (tx) => {
     // Another delivery may have opened a report for more findings than our snapshot contains.
     // Read both pending and settled members under the same lock before replacing any evidence.
-    const current = await signatureFindings(tx, round.id, finding.signature)
+    const current = await filingMembers(tx, round.id, finding.signature, deps)
     const previous = current.filter((member) => member.state !== 'reproduced')
     const pending = current.filter((member) => member.state === 'reproduced')
     if (!pending.length) return
@@ -798,6 +898,24 @@ async function applyFiling(
       issueNumber = history.issues.get(finding.signature)
       filedThisRound = history.filed.has(finding.signature)
     }
+    const ownIssue = filed || filedThisRound || previous.some((f) => FILED_STATES.includes(f.state))
+    const duplicateIssue = round.mode === 'auto' && !ownIssue ? issueNumber : undefined
+    const comment =
+      duplicateIssue !== undefined
+        ? await duplicateComment(
+            tx,
+            deps,
+            round,
+            finding.signature,
+            duplicateIssue,
+            previousFinding,
+            reopen,
+          )
+        : undefined
+    // The GitHub reads can outlast the round. Leave an expired replay pending.
+    if (duplicateIssue !== undefined && pending.some(fromReplay) && !allowsReplay(round, deps))
+      throw new ReplayExpired()
+    const commentSuppressed = duplicateIssue !== undefined && !comment
     const members = [...previous]
     // Keep the decision's most severe finding first when it still needs to be filed.
     pending.sort((a, b) => Number(b.id === finding.id) - Number(a.id === finding.id))
@@ -808,27 +926,19 @@ async function applyFiling(
           : !members.length && (filed || filedThisRound)
             ? 'filed'
             : 'duplicate'
-      if (await moveFinding(tx, member, event, { issueNumber })) members.push(member)
+      if (await moveFinding(tx, member, event, { issueNumber, commentSuppressed }))
+        members.push(member)
     }
     if (members.length === previous.length || issueNumber === undefined || round.mode !== 'auto')
       return
-    if (filed || filedThisRound || previous.some((f) => FILED_STATES.includes(f.state))) {
+    if (ownIssue) {
       if (filed && members.every((member) => group.some((original) => original.id === member.id)))
         return
       await refreshIssue(tx, deps, round, issueNumber, members)
       return
     }
-    // GitHub may have accepted the comment even when the transaction never committed.
-    const key = createHash('sha256')
-      .update(JSON.stringify([round.repository, round.id, finding.signature]))
-      .digest('hex')
-    const marker = `<!-- release-check:${key} -->`
-    const posted = await deps.findComment(
-      round.repository,
-      issueNumber,
-      marker,
-      new Date(round.startedAt.getTime() - 60_000),
-    )
+    if (!comment) return
+    const { marker, posted } = comment
     const heading = `Release check round ${round.id} reproduced this again on ${round.tag} (\`${round.sha}\`).`
     if (posted) {
       const body = posted.body.includes(REPORT_START)
@@ -838,7 +948,7 @@ async function applyFiling(
         await deps.updateComment(round.repository, issueNumber, posted.id, body)
       return
     }
-    if (previous.length)
+    if (previous.some((member) => !member.commentSuppressed))
       throw new Error(
         `Cannot find the release check comment for round ${round.id} on #${issueNumber}`,
       )
@@ -846,8 +956,103 @@ async function applyFiling(
   })
 }
 
+type Replay = (finding: FiledFinding) => Promise<
+  | {
+      result: 'expected' | 'reproduced'
+      observed: string
+      evidence: Evidence
+    }
+  | undefined
+>
+
+/** Keep a recurrence in this round so the normal reopen and comment retries apply to it. */
+async function recordRecurrence(
+  deps: SettleDeps,
+  roundId: number,
+  finding: FiledFinding,
+  observed: string,
+  evidence: Evidence,
+) {
+  await deps.db.transaction(async (tx) => {
+    const { round, rows } = await signatureFindings(tx, roundId, finding.signature)
+    if (rows.length || !allowsReplay(round, deps)) return
+    const { source, title, severity, steps, expected } = finding
+    const row = await reportFinding(tx, roundId, {
+      source,
+      title,
+      severity,
+      steps,
+      expected,
+      actual: observed,
+      evidence,
+    })
+    await moveFinding(tx, { id: row.id, state: 'found' }, 'reproduced', {
+      signature: finding.signature,
+      issueNumber: finding.issueNumber!,
+    })
+  })
+}
+
+const fromReplay = (finding: FindingRow) =>
+  finding.evidence.some((piece) => typeof piece.by === 'string' && piece.by.startsWith('verify:'))
+
+type ReplayRound = Pick<RoundRead, 'state' | 'reason' | 'startedAt'>
+
+export function allowsReplay(round: ReplayRound, deps: SettleDeps) {
+  return (
+    round.reason === null &&
+    round.state !== 'blocked' &&
+    !roundExpired(round.startedAt, deps.now?.() ?? new Date())
+  )
+}
+
+export function pendingFiling(round: ReplayRound, finding: FindingRow, deps: SettleDeps) {
+  return finding.state === 'reproduced' && (!fromReplay(finding) || allowsReplay(round, deps))
+}
+
+const reproducedSignatures = (findings: FindingRow[]) =>
+  findings
+    .filter(
+      (f) => f.state === 'reproduced' || f.state === 'duplicate' || FILED_STATES.includes(f.state),
+    )
+    .map((f) => f.signature)
+
+async function checkFixes(
+  deps: SettleDeps,
+  round: RoundRead,
+  before: FiledFinding[],
+  signatures: string[],
+  verify?: Replay,
+) {
+  const contained = new Set<number>()
+  const passed = new Map<number, Evidence>()
+  for (const finding of before) {
+    if (!finding.issueClosed || !finding.mergedSha) continue
+    // A journey can reproduce the signature without a dedicated replay, including on redelivery.
+    const reproduced = signatures.includes(finding.signature)
+    if (!reproduced && (!verify || !needsReplay(finding, signatures) || !finding.steps.trim()))
+      continue
+    if (!(await containsFix(deps, round, finding.mergedSha))) continue
+    contained.add(finding.id)
+    if (reproduced || !verify) continue
+    if (
+      finding.issueNumber === null ||
+      !(await deps.issueClosed(round.repository, finding.issueNumber))
+    )
+      continue
+    const replay = await verify(finding)
+    if (replay?.result === 'expected') passed.set(finding.id, replay.evidence)
+    if (replay?.result === 'reproduced') {
+      if (!(await deps.issueClosed(round.repository, finding.issueNumber))) continue
+      await recordRecurrence(deps, round.id, finding, replay.observed, replay.evidence)
+      signatures.push(finding.signature)
+    }
+  }
+  return { contained, passed }
+}
+
 const GONE = (round: RoundRead) =>
-  `Release check round ${round.id} went through this journey on ${round.tag} (\`${round.sha}\`) and no longer saw it.`
+  `Release check round ${round.id} repeated the reported steps on ${round.tag} (\`${round.sha}\`) and saw the expected result.`
 
 export type Settled = { state: RoundState; filed: number; held: number; duplicate: number }
 
@@ -869,18 +1074,31 @@ export function filingTotals(findings: FindingRow[]) {
 export async function settleRound(
   deps: SettleDeps,
   roundId: number,
-  seen: { explored: boolean; cleanRoles?: string[] },
+  seen: { explored: boolean; verify?: Replay },
 ): Promise<Settled> {
   const { db } = deps
-  const now = (deps.now ?? (() => new Date()))()
   const read = await roundProgress(db, roundId)
   const { round } = read
-  const reproduced = read.findings.filter((f) => f.state === 'reproduced')
+  // Terminal deliveries only need earlier issues matching pending writes.
+  const pendingOnly =
+    round.state === 'running'
+      ? undefined
+      : read.findings.filter((f) => pendingFiling(round, f, deps)).map((f) => f.signature)
+  const before = round.mode === 'auto' ? await filedBefore(deps, round, pendingOnly) : []
+  const checks = await checkFixes(
+    deps,
+    round,
+    before,
+    reproducedSignatures(read.findings),
+    round.state === 'running' ? seen.verify : undefined,
+  )
+  const now = (deps.now ?? (() => new Date()))()
+  // A replay can add a recurrence while the round is running.
+  const progress = checks.contained.size ? await roundProgress(db, roundId) : read
+  const { findings } = progress
+  const reproduced = findings.filter((f) => pendingFiling(progress.round, f, deps))
   const owners: FilingOwners =
     round.mode === 'auto' ? await recoverFilings(deps, round, reproduced, now) : new Map()
-  // A terminal delivery may owe a reopen, but has no fresh evidence of clean journeys.
-  const pendingOnly = round.state === 'running' ? undefined : reproduced.map((f) => f.signature)
-  const before = round.mode === 'auto' ? await filedBefore(deps, round, pendingOnly) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
   const { filed, issues, used } =
     round.mode === 'auto'
@@ -897,58 +1115,104 @@ export async function settleRound(
     used,
   )
   const verdicts = decideVerifications(before, {
-    reproduced: read.findings
-      .filter(
-        (f) =>
-          f.state === 'reproduced' || f.state === 'duplicate' || FILED_STATES.includes(f.state),
-      )
-      .map((f) => f.signature),
-    clean: [
-      ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
-      ...(seen.cleanRoles ?? []),
-    ],
+    reproduced: reproducedSignatures(findings),
+    contained: checks.contained,
+    passed: new Set(checks.passed.keys()),
   })
   for (const filing of filings) {
     const first = reproduced.find((f) => f.id === filing.id)!
     const others = reproduced.filter((f) => f.signature === first.signature && f.id !== first.id)
     const previous = known.get(first.signature)
-    await applyFiling(
-      deps,
-      round,
-      [first, ...others],
-      filing,
-      now,
-      verdicts.some((v) => v.id === previous?.id && v.event === 'still_there')
-        ? previous
-        : undefined,
-      filed.has(first.signature),
-    )
+    try {
+      await applyFiling(
+        deps,
+        round,
+        [first, ...others],
+        filing,
+        now,
+        previous,
+        verdicts.some((v) => v.id === previous?.id && v.event === 'still_there'),
+        filed.has(first.signature),
+      )
+    } catch (error) {
+      if (!(error instanceof ReplayExpired)) throw error
+    }
   }
   for (const verdict of verdicts) {
     if (verdict.event !== 'gone') continue
     const finding = before.find((b) => b.id === verdict.id)!
-    const moved = await moveFinding(db, finding, 'gone', { checkedRoundId: round.id })
-    if (moved && finding.issueNumber !== null)
-      await deps.comment(round.repository, finding.issueNumber, GONE(round))
+    await db.transaction(async (tx) => {
+      const { round: locked, rows } = await signatureFindings(tx, round.id, finding.signature)
+      if (rows.length || !allowsReplay(locked, deps)) return
+      const original = await originalFinding(tx, finding.id)
+      if (!original || original.issueNumber === null || !nextFindingState(original.state, 'gone'))
+        return
+      // The transaction can roll back after GitHub accepts the comment.
+      const marker = `<!-- release-check:verified:${round.id}:${original.id} -->`
+      const posted = await deps.findComment(
+        round.repository,
+        original.issueNumber,
+        marker,
+        new Date(round.startedAt.getTime() - 60_000),
+      )
+      if (
+        !(await deps.issueClosed(round.repository, original.issueNumber)) ||
+        !allowsReplay(locked, deps)
+      )
+        return
+      const moved = await moveFinding(tx, original, 'gone', {
+        checkedRoundId: round.id,
+        evidence: sql`${releaseCheckFinding.evidence} || ${JSON.stringify(checks.passed.get(finding.id))}::jsonb`,
+      })
+      if (moved && !posted)
+        await deps.comment(round.repository, original.issueNumber, [GONE(round), marker].join('\n'))
+    })
   }
+  const finishedAt = deps.now?.() ?? new Date()
+  if (round.state === 'running' && roundExpired(round.startedAt, finishedAt))
+    await endExpiredRounds(db, round.repository, finishedAt)
   const after = await roundProgress(db, roundId)
   const totals = filingTotals(after.findings)
   // Keep the terminal state and retry only outstanding issue claims.
-  if (after.round.state !== 'running')
+  if (
+    after.round.state !== 'running' &&
+    (!allowsReplay(after.round, deps) ||
+      !after.findings.some((f) => f.state === 'duplicate' && fromReplay(f)))
+  )
     return {
-      state: after.findings.some((f) => f.state === 'reproduced') ? 'running' : after.round.state,
+      state: after.findings.some((f) => pendingFiling(after.round, f, deps))
+        ? 'running'
+        : after.round.state,
       ...totals,
     }
-  const state = roundState({
+  let state = roundState({
     journeys: after.journeys.map((j) => j.state),
     findings: after.findings.map((f) => f.state),
     explored: seen.explored,
   })
   if (state !== 'running') {
-    await db
+    const [ended] = await db
       .update(releaseCheckRound)
       .set({ state, endedAt: now })
-      .where(and(eq(releaseCheckRound.id, roundId), eq(releaseCheckRound.state, 'running')))
+      .where(
+        and(
+          eq(releaseCheckRound.id, roundId),
+          // A late recurrence can supersede ordinary settlement, never a timeout or block.
+          isNull(releaseCheckRound.reason),
+          state === 'found'
+            ? inArray(releaseCheckRound.state, ['running', 'passed', 'incomplete'])
+            : eq(releaseCheckRound.state, 'running'),
+        ),
+      )
+      .returning({ id: releaseCheckRound.id })
+    if (!ended) {
+      // Report the state that won the race, even if expiry happened after roundProgress.
+      const [current] = await db
+        .select({ state: releaseCheckRound.state })
+        .from(releaseCheckRound)
+        .where(eq(releaseCheckRound.id, roundId))
+      state = current.state
+    }
   }
   return { state, ...totals }
 }

@@ -2,6 +2,7 @@ import {
   explorationPrompt,
   journeyPrompt,
   reproducePrompt,
+  verificationPrompt,
   type Staging,
 } from '../agents/prompts/release-check'
 
@@ -10,15 +11,18 @@ import {
   parseExploration,
   parseJourney,
   parseReproduction,
+  parseVerification,
   type SeenEvidence,
   type SeenFinding,
 } from './answer'
 import {
+  allowsReplay,
   blockRound,
   endExpiredRounds,
   endJourney,
   filingTotals,
   keepShots,
+  pendingFiling,
   recordReproduction,
   reportFinding,
   settleRound,
@@ -28,7 +32,7 @@ import {
 } from './apply'
 import { EXPLORER, roundExpired, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
-import { roundProgress } from './facts'
+import { roundProgress, type FiledFinding } from './facts'
 import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys'
 
 /**
@@ -148,14 +152,20 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   })
 }
 
-/** Whether the explorer answered: only then may its role vouch for a finding being gone. */
 async function explore(deps: RoundDeps, roundId: number, journeys: readonly Journey[]) {
   const run = await deps.agent(explorationPrompt(deps.staging, journeys), EXPLORER)
   const seen = run.ok ? parseExploration(run.answer) : undefined
-  if (!seen) return false
+  if (!seen) return
   const kept = await keepShots(deps.db, roundId, EXPLORER, run.shots ?? [])
   await report(deps, roundId, EXPLORER, EXPLORER, seen, kept)
-  return true
+}
+
+function replayEvidence(by: string, observed: string, pieces: SeenEvidence[], kept: Kept) {
+  return [
+    ...evidenceOf(by, 'second_pass', [{ did: '', saw: observed, url: '', shot: '' }], kept),
+    ...evidenceOf(by, 'second_pass', pieces, kept),
+    ...unnamedShots(by, 'second_pass', kept, pieces),
+  ]
 }
 
 async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolean) {
@@ -172,12 +182,21 @@ async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolea
       reproduced: verdict?.reproduced ?? false,
       symptom: verdict?.symptom,
       surface: verdict?.surface,
-      evidence: [
-        ...evidenceOf(by, 'second_pass', [{ did: '', saw: observed, url: '', shot: '' }], kept),
-        ...evidenceOf(by, 'second_pass', pieces, kept),
-        ...unnamedShots(by, 'second_pass', kept, pieces),
-      ],
+      evidence: replayEvidence(by, observed, pieces, kept),
     })
+  }
+}
+
+async function verify(deps: RoundDeps, roundId: number, finding: FiledFinding) {
+  const by = `verify:${finding.id}:round:${roundId}`
+  const run = await deps.agent(verificationPrompt(deps.staging, finding), by)
+  const verdict = run.ok ? parseVerification(run.answer) : undefined
+  if (!verdict) return undefined
+  const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
+  return {
+    result: verdict.result,
+    observed: verdict.observed,
+    evidence: replayEvidence(by, verdict.observed, verdict.evidence, kept),
   }
 }
 
@@ -191,7 +210,9 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
   // A stopped browser round may still have outstanding issue writes.
   const pending = findings.some((f) => f.state === 'reproduced')
   if (round.state !== 'running') {
-    if (pending) return settleRound(deps, roundId, { explored: false })
+    // A late replay can supersede ordinary settlement, but never a timeout or block.
+    if (findings.some((f) => pendingFiling(round, f, deps)))
+      return settleRound(deps, roundId, { explored: allowsReplay(round, deps) })
     if (attempt > 1) return { state: round.state, ...filingTotals(findings) }
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
@@ -202,45 +223,72 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
     return settleRound(deps, roundId, { explored: false })
   }
   if (expired()) return finishExpired()
-  // Reproduction follows exploration. Once only filing remains, no browser or redeploy is needed.
-  if (
+  // Reproduction proves exploration finished, but verification may have been interrupted.
+  const resuming =
     rows.every((j) => j.state !== 'planned' && j.state !== 'running') &&
     findings.some((f) => ['reproduced', 'filed', 'duplicate', 'held'].includes(f.state)) &&
     !findings.some((f) => f.state === 'found')
-  )
-    return settleRound(deps, roundId, { explored: true })
-  // Every browser delivery checks again: a redelivered job may find staging moved since the first.
-  let failure: PreflightFailure | undefined
-  try {
-    failure = await deps.preflight({ tag: round.tag, sha: round.sha })
-  } catch (error) {
-    failure = { step: 'preflight', reason: error instanceof Error ? error.message : String(error) }
+  // On a filing retry, defer preflight until a closed finding actually needs a browser.
+  const prepare = async (): Promise<Settled | undefined> => {
+    let failure: PreflightFailure | undefined
+    try {
+      failure = await deps.preflight({ tag: round.tag, sha: round.sha })
+    } catch (error) {
+      failure = {
+        step: 'preflight',
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (failure && !expired()) return blockRound(deps, round, failure)
   }
+  let prepared = !resuming
+  let blocked = prepared ? await prepare() : undefined
   if (expired()) return finishExpired()
-  if (failure) {
-    const blocked = await blockRound(deps, round, failure)
+  if (blocked) {
     // A previous delivery may have finished a reproduction during preflight.
     if (
       !pending &&
       !(await roundProgress(deps.db, roundId)).findings.some((f) => f.state === 'reproduced')
     )
       return blocked
-    const settled = await settleRound(deps, roundId, { explored: false })
-    return {
-      ...settled,
-      filed: settled.filed + blocked.filed,
-      duplicate: settled.duplicate + blocked.duplicate,
+  } else if (!resuming) {
+    const open = new Set(
+      rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
+    )
+    for (const journey of journeys.filter((j) => open.has(j.key))) {
+      await runJourney(deps, roundId, journey)
+      if (expired()) return finishExpired()
     }
-  }
-  const open = new Set(
-    rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
-  )
-  for (const journey of journeys.filter((j) => open.has(j.key))) {
-    await runJourney(deps, roundId, journey)
+    await explore(deps, roundId, journeys)
+    await reproduce(deps, roundId, expired)
     if (expired()) return finishExpired()
   }
-  const explored = await explore(deps, roundId, journeys)
-  await reproduce(deps, roundId, expired)
-  if (expired()) return finishExpired()
-  return settleRound(deps, roundId, { explored: true, cleanRoles: explored ? [EXPLORER] : [] })
+  const settled = await settleRound(deps, roundId, {
+    explored: !blocked,
+    verify: async (finding) => {
+      if (!prepared && !expired()) {
+        blocked = await prepare()
+        prepared = true
+        // Deployment and the canary may have taken minutes since the last issue read.
+        if (
+          !blocked &&
+          !expired() &&
+          (finding.issueNumber === null ||
+            !(await deps.issueClosed(round.repository, finding.issueNumber)))
+        )
+          return undefined
+      }
+      if (blocked) return undefined
+      const replay = expired() ? undefined : await verify(deps, roundId, finding)
+      if (!expired()) return replay
+      await endExpiredRounds(deps.db, round.repository, now())
+      return undefined
+    },
+  })
+  if (!blocked) return settled
+  return {
+    ...settled,
+    filed: settled.filed + blocked.filed,
+    duplicate: settled.duplicate + blocked.duplicate,
+  }
 }

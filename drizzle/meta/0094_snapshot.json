@@ -1,5 +1,5 @@
 {
-  "id": "262e1b31-3167-4864-9246-549be69dac5e",
+  "id": "e9eb0121-1770-49a7-b0db-9e3d6a16d52b",
   "prevId": "f193778d-9144-4edb-adab-6fbad02c0f41",
   "version": "7",
   "dialect": "postgresql",
@@ -3320,165 +3320,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.overlay_adjustment": {
-      "name": "overlay_adjustment",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "serial",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "repository_id": {
-          "name": "repository_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "proposal": {
-          "name": "proposal",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "at": {
-          "name": "at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "applied_at": {
-          "name": "applied_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decision": {
-          "name": "decision",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "before": {
-          "name": "before",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "after": {
-          "name": "after",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "revision_id": {
-          "name": "revision_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "receipt": {
-          "name": "receipt",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "overlay_history": {
-          "name": "overlay_history",
-          "columns": [
-            {
-              "expression": "repository_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "overlay_measuring": {
-          "name": "overlay_measuring",
-          "columns": [
-            {
-              "expression": "repository_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"overlay_adjustment\".\"state\" = 'applied'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "overlay_adjustment_repository_id_repository_id_fk": {
-          "name": "overlay_adjustment_repository_id_repository_id_fk",
-          "tableFrom": "overlay_adjustment",
-          "tableTo": "repository",
-          "columnsFrom": [
-            "repository_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "overlay_adjustment_revision_id_configuration_revision_id_fk": {
-          "name": "overlay_adjustment_revision_id_configuration_revision_id_fk",
-          "tableFrom": "overlay_adjustment",
-          "tableTo": "configuration_revision",
-          "columnsFrom": [
-            "revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "overlay_adjustment_revision_id_unique": {
-          "name": "overlay_adjustment_revision_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "revision_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.panel_person": {
       "name": "panel_person",
       "schema": "",
@@ -4672,6 +4513,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false
+        },
+        "comment_suppressed": {
+          "name": "comment_suppressed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "checked_round_id": {
           "name": "checked_round_id",

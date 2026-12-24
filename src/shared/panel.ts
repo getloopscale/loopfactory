@@ -148,6 +148,8 @@ function failsOnBase(baseRed: unknown): boolean {
   return Array.isArray(checks) && checks.length > 0
 }
 
+export const WORKER_STOPPED = 'the worker that ran this job stopped'
+
 /** From the detail the factory recorded when a task failed. */
 export function retryableFailure(detail: Record<string, unknown> | null | undefined): Retryable {
   if (!detail) return null
@@ -155,6 +157,14 @@ export function retryableFailure(detail: Record<string, unknown> | null | undefi
   if (Array.isArray(detail.blockedBy) && detail.blockedBy.length > 0) return 'blocked'
   if (failsOnBase(detail.baseRed)) return 'base'
   if (typeof detail.error !== 'string' || AGENT_OUT_OF_TIME.test(detail.error)) return null
+  if (
+    detail.error === WORKER_STOPPED &&
+    (detail.job === 'run-task' || detail.job === 'resume-task') &&
+    typeof detail.deployAttemptId === 'number' &&
+    Number.isSafeInteger(detail.deployAttemptId) &&
+    detail.deployAttemptId > 0
+  )
+    return 'environment'
   return ENVIRONMENT.test(detail.error) ? 'environment' : null
 }
 

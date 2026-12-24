@@ -1,0 +1,1 @@
+ALTER TABLE "release_check_finding" ADD COLUMN "comment_suppressed" boolean DEFAULT false NOT NULL;

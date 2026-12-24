@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { and, desc, eq, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { stageEvent, task } from '../db/schema'
+import { setting, stageEvent, task } from '../db/schema'
+import { isInvocation, workerKey } from '../self-deploy/drain-record'
 
 /**
  * Which delivery holds a piece of work (#948). A job delivered again knows only the task or the session it was
@@ -54,11 +55,15 @@ export function heldByAnother(
 
 /** Records the delivery that takes the task's run. A job that could not be told apart records no holder. */
 export async function holdRun(
-  db: Pick<Database, 'update'>,
+  db: Pick<Database, 'update' | 'insert'>,
   taskId: number,
   jobId: string | null,
+  invocation = process.env.INVOCATION_ID,
 ): Promise<void> {
   await db.update(task).set({ runJobId: jobId, runJobEndedAt: null }).where(eq(task.id, taskId))
+  if (jobId && invocation && isInvocation(invocation)) {
+    await db.insert(setting).values({ key: workerKey(jobId), value: invocation })
+  }
 }
 
 /** Records that the delivery ended on its own, while the run is still the one it recorded. */
@@ -72,6 +77,7 @@ export async function endRunHold(
     .update(task)
     .set({ runJobEndedAt: sql`now()` })
     .where(and(eq(task.id, taskId), eq(task.runJobId, jobId)))
+  if (process.env.INVOCATION_ID) await db.delete(setting).where(eq(setting.key, workerKey(jobId)))
 }
 
 // A restart replaces the stage and overlapping deliveries may have no identifiable job ID.

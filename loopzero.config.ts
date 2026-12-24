@@ -4,7 +4,11 @@ import { storageFromEnv } from './src/server/db/config'
 import { JOB_SHUTDOWN_WAIT_MS } from './src/server/factory/drain'
 import { jobBackend } from './src/server/factory/job-backend'
 import { LOCK_SECONDS } from './src/server/factory/lease'
-import { isServerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
+import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
+
+import { activateClient } from './src/server/ops/client-assets'
+
+if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 
 /**
  * The project has two surfaces, and one of them is the whole backend.
@@ -20,6 +24,8 @@ import { isServerOnly, mainProcessCronLock } from './src/server/factory/worker-o
  * future default change from silently relocating anyone's code.
  */
 export default config()
+  // LoopZero clears distDir before it calls Vite. Keep that cleanup away from the live client.
+  .distDir(process.env.FACTORY_STAGE_BUILD === '1' ? '.loopzero/next' : '.loopzero')
   .appDir('src/app')
   .serverDir('src/server')
   .agentsDir('src/server/agents')
