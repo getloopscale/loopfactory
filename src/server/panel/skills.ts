@@ -123,6 +123,7 @@ export async function skillsView(
       override: config.assignments[target.toLowerCase()]?.[id],
       refused: skill.refused,
       active: live && !live.refused ? rolesFor(active, live, target) : [],
+      activeName: live?.name,
       activeCommit: live?.commit,
       previousOnly: !ids.has(id),
     }

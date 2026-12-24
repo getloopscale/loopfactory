@@ -77,3 +77,21 @@ it('excludes old pins with only a directory-inferred name from history and insta
   c.assignments['*'] = { [skill.id]: ['builder'] }
   expect(origins(selectSkills(c, 'o/r', 'builder')).map((s) => s.name)).toEqual(['builder'])
 })
+
+it('rechecks multiline commands in saved pins against the source permission', () => {
+  const c = config()
+  const body = files['x/SKILL.md'] + '\n```!\necho run\n```'
+  c.sources[0].skills = [{ ...skill, files: { 'SKILL.md': body } }]
+  c.assignments['*'] = { [skill.id]: ['builder'] }
+  const names = () => selectSkills(c, 'o/r', 'builder').map((s) => s.name)
+  expect(names()).toEqual(['builder'])
+  c.sources[0].allowHooks = true
+  expect(names()).toEqual(['builder', 'x'])
+})
+
+it('refuses automatic commands in checkout snapshots saved before validation changed', () => {
+  const body = files['x/SKILL.md'] + '\n```!\necho run\n```'
+  const checkout = [{ ...skill, checkout: true, files: { 'SKILL.md': body } }]
+  const c = { ...emptyConfig(), evaluationCheckout: checkout }
+  expect(selectSkills(c, 'o/r', 'builder', checkout).map((s) => s.name)).toEqual(['builder'])
+})

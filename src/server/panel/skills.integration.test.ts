@@ -324,3 +324,30 @@ it.each(['topic/guide', 'v1.2.0', 'a'.repeat(40)])(
     })
   },
 )
+
+it('keeps the delivered name and pin visible when a same-path rename is pending or fails', async () => {
+  const { access, save, queued, move } = fixture()
+  const db = getDb()
+  await save({ version: 0, source })
+  const id = 'team/skills:skills/x/SKILL.md'
+  await save({ version: 1, scope: '*', id, roles: ['builder'] })
+  const evaluate = async (revision: number, digest: string) => measured(db, revision, digest)
+  expect(await evaluateConfiguration(db, queued[1], evaluate, undefined, access)).toBe(true)
+  move()
+  access.api.readFile = async () => '---\nname: renamed\ndescription: example\n---\nUpdated'
+  await save({ version: 2, source })
+  const check = async (state: string) => {
+    const view = await skillsView(db, access, FACTORY_REPOSITORY)
+    expect(view.evaluation).toBe(state)
+    expect(view.entries.find((e) => e.id === id)).toMatchObject({
+      name: 'renamed',
+      commit: 'b'.repeat(40),
+      activeName: 'x',
+      activeCommit: 'a'.repeat(40),
+      active: ['builder'],
+    })
+  }
+  await check('pending')
+  expect(await evaluateConfiguration(db, queued[2], async () => {}, undefined, access)).toBe(false)
+  await check('failed')
+})

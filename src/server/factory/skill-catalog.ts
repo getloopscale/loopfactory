@@ -42,18 +42,20 @@ export function catalog(config: SkillConfig, checkout: SkillBundle[] = []): Skil
     commit: buildCommit(),
     files: { 'SKILL.md': pluginFiles(role)[`skills/${role}/SKILL.md`] },
   }))
+  // Both registered pins and evaluation checkout snapshots can predate the current rules.
+  function validated(skill: SkillBundle, allowHooks: boolean): SkillBundle {
+    if (skill.refused) return skill
+    try {
+      if (manifestName(skill.files['SKILL.md'], allowHooks) === skill.name) return skill
+    } catch {
+      /* Keep the entry visible until the owner saves a corrected source. */
+    }
+    return { ...skill, refused: true, files: {} }
+  }
   const registered = config.sources.flatMap((source) =>
-    source.skills.map((skill) => {
-      // Older pins can predate the common manifest requirements.
-      try {
-        if (manifestName(skill.files['SKILL.md'], source.allowHooks) === skill.name) return skill
-      } catch {
-        /* Keep the entry visible until the owner saves a corrected source. */
-      }
-      return { ...skill, refused: true, files: {} }
-    }),
+    source.skills.map((skill) => validated(skill, source.allowHooks)),
   )
-  return [...builtin, ...registered, ...checkout]
+  return [...builtin, ...registered, ...checkout.map((skill) => validated(skill, false))]
 }
 export function rolesFor(config: SkillConfig, skill: SkillBundle, repo: string): SkillRole[] {
   return (

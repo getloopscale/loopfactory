@@ -43,7 +43,7 @@ export function manifestName(raw: string, allowHooks: boolean) {
     (Object.keys(metadata).some((k) =>
       /^(hooks?|scripts?|commands?|autorun|startup|<<)$/i.test(k),
     ) ||
-      /!\s*`/.test(raw))
+      /!\s*`|```[ \t]*!/.test(raw))
   )
     throw new Error(denied)
   return name

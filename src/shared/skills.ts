@@ -32,6 +32,7 @@ export type SkillsView = {
     global: SkillRole[]
     override?: SkillRole[]
     active: SkillRole[]
+    activeName?: string
     activeCommit?: string | null
     previousOnly?: boolean
     refused?: boolean

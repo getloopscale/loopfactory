@@ -82,8 +82,8 @@ export async function installClaude(
 // including for an untrusted issue, and serve the selected copies under the user skill root.
 const exclusions = `
 const fs=require('node:fs'),path=require('node:path')
-const entries=new Set(), visited=new Set()
-const workspace=fs.realpathSync(process.cwd())+path.sep
+const entries=new Set(), ancestors=new Set()
+let remaining=10000
 function resolve(file){
  try{return fs.realpathSync(file)}
  catch(error){
@@ -91,8 +91,8 @@ function resolve(file){
   throw error
  }
 }
-// Disable both the spelling in the repository and the resolved manifest, without
-// walking directories outside the workspace or disabling a managed user copy.
+// Codex follows linked collections. Keep both spellings of each manifest, except
+// for the managed copy. Track ancestors only so a second alias gets its own exclusions.
 const managed=resolve(path.join(process.env.HOME,'.agents/skills'))
 function exclude(full){
  entries.add(full)
@@ -101,23 +101,17 @@ function exclude(full){
 }
 function visit(dir){
  const real=resolve(dir)
- if(!real||!real.startsWith(workspace)||visited.has(real)||!fs.statSync(real).isDirectory())return
- visited.add(real)
+ if(!real||ancestors.has(real)||!fs.statSync(real).isDirectory())return
+ ancestors.add(real)
  for(const file of fs.readdirSync(real,{withFileTypes:true})){
+  if(--remaining<0||file.name.includes('\uFFFD'))throw new Error('Cannot isolate checkout skills')
   const full=path.resolve(dir,file.name)
-  if(file.name.toLowerCase()==='skill.md'){
-   exclude(full)
-  }else if(file.isDirectory()||file.isSymbolicLink()){
-   if(file.isSymbolicLink())exclude(path.join(full,'SKILL.md'))
-   visit(full)
-  }
+  if(file.name.toLowerCase()==='skill.md')exclude(full)
+  if(file.isDirectory()||file.isSymbolicLink())visit(full)
  }
+ ancestors.delete(real)
 }
-for(const root of ['.agents/skills','.codex/skills']){
- const real=resolve(root)
- if(real&&!real.startsWith(workspace))exclude(path.resolve(root,'SKILL.md'))
- else visit(root)
-}
+for(const root of ['.agents/skills','.codex/skills'])visit(root)
 console.log('skills.config=['+[...entries].map(p=>'{path='+JSON.stringify(p)+',enabled=false}').join(',')+']')`
 export async function installCodex(backend: SandboxBackend, skills: SkillBundle[]) {
   const dir = '/tmp/factory-codex-skills'

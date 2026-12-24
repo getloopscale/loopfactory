@@ -204,6 +204,9 @@ export function Skills({ back }: { back: () => void }) {
                           </td>
                         ))}
                         <td className={TABLE.td}>
+                          {entry.activeName && entry.activeName !== entry.name && (
+                            <strong className="block">{entry.activeName}</strong>
+                          )}
                           {entry.active.map((role) => t.engine.roleName[role]).join(', ') ||
                             t.configuration.disabled}
                           {entry.activeCommit && entry.activeCommit !== entry.commit && (

@@ -79,3 +79,29 @@ it('localizes role headings, switches and active roles in Portuguese and marks r
   expect(screen.getByText('Construtor, Revisor de segurança')).toBeTruthy()
   expect(screen.getByText(/Habilidade recusada/)).toBeTruthy()
 })
+
+it('shows the delivered name with its roles and commit separately from the renamed proposal', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      repository: 'a/b',
+      repositories: ['a/b'],
+      sources: [],
+      evaluation: 'failed',
+      entries: [
+        {
+          id: 'id',
+          name: 'renamed',
+          source: 'a/s',
+          commit: 'new-pin',
+          global: ['reviewer'],
+          active: ['builder'],
+          activeName: 'original',
+          activeCommit: 'old-pin',
+        },
+      ],
+    }),
+  )
+  render(<Skills back={() => {}} />)
+  expect(await screen.findByText('renamed')).toBeTruthy()
+  expect(screen.getByRole('cell', { name: /original.*Builder.*old-pin/ })).toBeTruthy()
+})

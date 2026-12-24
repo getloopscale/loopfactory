@@ -26,6 +26,19 @@ it('refuses skill-local automatic actions and dynamic commands without permissio
     expect(() => bundles({ 'migrate/SKILL.md': body }, 'team', 'abc')).toThrow()
   }
 })
+it.each(['!`echo run`', '```!\necho run\n```'])(
+  'requires explicit permission for dynamic command %s and refuses it in checkouts',
+  (command) => {
+    const body = content + '\n' + command
+    const tree = { 'migrate/SKILL.md': body }
+    expect(() => bundles(tree, 'team', 'abc', false)).toThrow(/Allow hooks/)
+    expect(bundles(tree, 'team', 'abc', true)[0].files['SKILL.md']).toBe(body)
+    expect(bundles(tree, 'checkout:o/r', 'abc', false, true)[0]).toMatchObject({
+      refused: true,
+      files: {},
+    })
+  },
+)
 it('reads the pinned tree and blobs even if a branch moves during the save', async () => {
   const spec = { repository: 'a/b', ref: 'main', path: 'skills', allowHooks: false }
   const api = {

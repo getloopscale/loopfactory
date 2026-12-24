@@ -121,3 +121,68 @@ it('replaces the actual skill directories and disables native Codex discovery wi
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it.each(['.agents/skills', '.codex/skills'])(
+  'disables nested manifests under a linked root and every linked collection in %s',
+  async (root) => {
+    const base = mkdtempSync(join(tmpdir(), 'skill-links-'))
+    try {
+      const cwd = join(base, 'repo')
+      const external = join(base, 'external')
+      const nested = 'group/x/SKILL.md'
+      mkdirSync(join(external, 'group/x'), { recursive: true })
+      writeFileSync(join(external, nested), 'repository copy')
+      const skills = join(cwd, root)
+      mkdirSync(skills, { recursive: true })
+      const backend = new FakeBackend(() => undefined)
+      const setup = await installCodex(backend, [])
+      const check = (...paths: string[]) => {
+        const output = execFileSync('sh', ['-c', setup + 'echo "$disabled"'], {
+          cwd,
+          env: { HOME: base, PATH: process.env.PATH },
+          encoding: 'utf8',
+        })
+        for (const path of [external, ...paths]) {
+          expect(output).toContain(
+            '{path=' + JSON.stringify(join(path, nested)) + ',enabled=false}',
+          )
+        }
+      }
+      const aliases = ['first', 'second'].map((name) => join(skills, name))
+      for (const alias of aliases) symlinkSync(external, alias)
+      check(...aliases)
+      rmSync(skills, { recursive: true })
+      symlinkSync(external, skills)
+      check(skills)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  },
+)
+
+it('stops before Codex when the linked tree cannot be fully scanned', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'skill-limit-'))
+  try {
+    const root = join(base, '.agents/skills')
+    mkdirSync(root, { recursive: true })
+    // A small number of directories can expose more than 10,000 paths through aliases.
+    let dir = root
+    for (let level = 0; level < 4; level++) {
+      const next = join(base, String(level))
+      mkdirSync(next)
+      for (let i = 0; i < 10; i++) symlinkSync(next, join(dir, String(i)))
+      dir = next
+    }
+    const setup = await installCodex(new FakeBackend(() => undefined), [])
+    expect(() =>
+      execFileSync('sh', ['-c', setup + 'touch launched'], {
+        cwd: base,
+        env: { HOME: join(base, 'home'), PATH: process.env.PATH },
+        stdio: 'pipe',
+      }),
+    ).toThrow(/Cannot isolate checkout skills/)
+    expect(existsSync(join(base, 'launched'))).toBe(false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
