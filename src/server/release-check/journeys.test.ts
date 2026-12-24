@@ -67,7 +67,9 @@ describe('the journeys of a release check round', () => {
     expect(prompt).toMatch(/3\. Add the `factory` label/)
     expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
     expect(prompt).toContain('Never remove or edit a proposed check')
-    expect(journey.oracle).toMatch(/without a person.*delivered.*merged into the integration branch/)
+    expect(journey.oracle).toMatch(
+      /without a person.*delivered.*merged into the integration branch/,
+    )
   })
 
   it('send work back on a task it can make itself, never one already delivered', () => {
