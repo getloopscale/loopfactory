@@ -100,15 +100,16 @@ export function Assist({
       : undefined
   const answered = maskedSetupError && suggested && proposalOf(agent.messages)
   const fallbackError = !suggested ? maskedSetupError : undefined
-  const [fallback, setFallback] = useState<{ error: Error; text: string | null }>()
+  // A null field rejects the doctor's suggestion. An unavailable lookup leaves it usable.
+  const [fallback, setFallback] = useState<{ error: Error; text: string | null | undefined }>()
   useEffect(() => {
     if (!fallbackError || !setupField) return
     let live = true
     get<Record<'checks' | 'integration', string | null> | null>(
       `/api/panel/repositories/${repository}/setup`,
     ).then(
-      (result) => live && setFallback({ error: fallbackError, text: result?.[setupField] ?? null }),
-      () => live && setFallback({ error: fallbackError, text: null }),
+      (result) => live && setFallback({ error: fallbackError, text: result?.[setupField] }),
+      () => live && setFallback({ error: fallbackError, text: undefined }),
     )
     return () => {
       live = false
@@ -117,7 +118,7 @@ export function Assist({
   const recovered = fallbackError && fallback?.error === fallbackError ? fallback : undefined
   const localProposal: Proposal | undefined = recovered?.text
     ? { text: recovered.text, notes: t.assist.manifestSuggestion }
-    : agent.error && fallbackChecks && !suggested
+    : agent.error && fallbackChecks && !suggested && recovered?.text !== null
       ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
       : undefined
   const proposal = suggested ?? localProposal
