@@ -97,6 +97,7 @@ import {
 } from '../panel/actions'
 import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
+import { taskDiff } from '../panel/task-diff'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
 import { pollAnswers, takeBoardAnswer } from './waiting'
@@ -5456,7 +5457,7 @@ describe('runTask merging an integration branch that passes the checks again', (
   })
 })
 
-describe('an automatic retry of a run that failed creating its sandbox', () => {
+describe('an automatic retry of a failed run', () => {
   type Queued = { taskId: number; decisionId?: number; feedback?: string; resume?: boolean }
   const blocked = () => {
     const sandbox = new FakeSandbox(changed())
@@ -5480,6 +5481,149 @@ describe('an automatic retry of a run that failed creating its sandbox', () => {
         getDb().transaction((tx) => work(tx as never, async (input) => void queued.push(input))),
     }
   }
+  describe('answered work waiting for the base', () => {
+    const destination = 'https://example.org/support'
+    const head = 'a'.repeat(40)
+    const base = 'b'.repeat(40)
+
+    async function answeredWork(baseFails = true) {
+      const id = await seedTask()
+      const builder = askingBuilder({ question: 'Where should the Support link point?' })
+      let pushed = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.endsWith('npm test') && (baseFails || !onBase(command))) {
+            return { exitCode: 1, stdout: 'test failed' }
+          }
+          // The builder leaves the answered change intact when asked to fix the failing test.
+          if (pushed && command.includes('status --porcelain')) return { stdout: '' }
+          if (command.includes('push origin')) {
+            pushed = true
+            repo().heads.set('factory/7', head)
+          }
+          if (command.endsWith('rev-parse HEAD')) return { stdout: pushed ? head : base }
+          return undefined
+        }),
+      )
+      const run = deps(sandbox, {
+        harness: builder,
+        fetchIssue: async () => ({
+          number: 7,
+          title: 'Add a Support link',
+          body: 'Add a Support link to the README.',
+          labels: ['factory'],
+        }),
+      })
+      expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ body: destination }))
+      const { answered } = await poll(sandbox)
+      expect(await resumeTask(run, id, answered[0])).toMatchObject({
+        status: 'failed',
+        stage: 'verify',
+      })
+      expect(builder.seen[0]).toContain(destination)
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      const [failure] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(eq(stageEvent.stage, 'failed'))
+      return { id, row, detail: failure.detail as Record<string, unknown>, run }
+    }
+
+    it('opens a draft for answered work when the base fails verification', async () => {
+      const { id, row, detail } = await answeredWork()
+      expect(row).toMatchObject({ stage: 'failed', headSha: head, pullRequestUrl: PR_URL })
+      expect(detail).toMatchObject({ failedAt: 'verify', baseRed: { sha: base, checks: ['test'] } })
+      expect(retryableFailure(detail)).toBe('base')
+      expect(seen.pulls).toEqual(['factory/7'])
+      expect(seen.bases).toEqual(['workspace'])
+      expect(seen.drafts).toEqual([true])
+      expect(await queuedMerges(id)).toEqual([])
+      expect(await stagesOf(id)).not.toContain('review')
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMergeAsks).toBe(0)
+
+      const file = {
+        path: 'README.md',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `+[Support](${destination})`,
+      }
+      repo().pullFiles(12, [file])
+      const diff = await taskDiff(
+        {
+          readTask: async () => row,
+          token: async () => TOKEN,
+          files: githubApi.pullRequestFiles.bind(githubApi),
+        },
+        id,
+      )
+      expect(diff).toMatchObject({ state: 'ready', pullRequestUrl: PR_URL, files: [file] })
+    })
+
+    it('delivers the answered draft after the base recovers', async () => {
+      const { id, run } = await answeredWork()
+      const jobs: Queued[] = []
+      const deleted: string[] = []
+      await retryAutomatically(actionDeps(jobs, deleted), id)
+      expect(deleted).toEqual([])
+      expect(jobs).toEqual([{ taskId: id, resume: true }])
+      let onBranch = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes('checkout -B factory/7')) onBranch = true
+          if (command.includes('ls-remote')) return { stdout: head }
+          if (command.endsWith('rev-parse HEAD')) return { stdout: onBranch ? head : base }
+          return undefined
+        }),
+      )
+      dirty = false
+      const result = await runTask(
+        { ...run, sandbox, harness: okHarness },
+        id,
+        undefined,
+        runContinuation(undefined, jobs[0].feedback, jobs[0].resume),
+      )
+      expect(result).toMatchObject({ status: 'done', sha: head, pullRequestUrl: PR_URL })
+      expect(onBranch).toBe(true)
+      expect(pushesOf(sandbox)).toEqual([])
+      expect(await stagesOf(id)).toContain('review')
+      expect(seen.readied).toMatchObject([{ number: 12 }])
+      expect(seen.merges).toEqual([{ number: 12, sha: head }])
+    })
+
+    it('holds an existing pull request returned by GitHub without opening another', async () => {
+      const earlier = repo().pullRequest({
+        number: 12,
+        headRef: 'factory/7',
+        baseRef: 'workspace',
+        draft: false,
+        autoMerge: true,
+        autoMergeSha: 'oldsha1',
+      })
+      const { row } = await answeredWork()
+      expect(row.pullRequestUrl).toBe(earlier.url)
+      expect(earlier).toMatchObject({ draft: true, autoMerge: false, merged: false })
+      expect(repo().pulls).toHaveLength(1)
+    })
+
+    it('opens no draft when only the answered work fails', async () => {
+      const { row, detail } = await answeredWork(false)
+      expect(row.pullRequestUrl).toBeNull()
+      expect(detail).not.toHaveProperty('baseRed')
+      expect(seen.pulls).toEqual([])
+    })
+
+    it('keeps the base failure when GitHub refuses the draft', async () => {
+      githubApi.fail('openPullRequest', githubAnswered(422, 'opening a draft'))
+      const { row, detail } = await answeredWork()
+      expect(githubApi.callsTo('openPullRequest')).toHaveLength(1)
+      expect(row.pullRequestUrl).toBeNull()
+      expect(retryableFailure(detail)).toBe('base')
+    })
+  })
+
   /** What the `run-task` job runs for the input that was queued last. */
   async function runQueued(id: number, queued: Queued[]) {
     const input = queued.at(-1)!

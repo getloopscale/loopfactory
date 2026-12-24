@@ -18,7 +18,7 @@ import {
   testProof,
 } from '../db/schema'
 import { fetchIssue, issueLabels, type Issue } from '../github/issues'
-import { NEEDS_A_PERSON, type GithubApi } from '../github/pulls'
+import { NEEDS_A_PERSON, pullRequestMismatch, type GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { KnowledgeFeed } from '../knowledge/feed'
 import { mergerPrompt } from '../agents/prompts/merger'
@@ -203,7 +203,7 @@ import {
   type SandboxSpec,
 } from './sandbox'
 import { Preparation } from './sandbox-prepared'
-import { enterRunStage, TaskCancelled } from './stages'
+import { enterRunStage, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
 import { recordPass } from '../trace/record'
 import { Transcript } from './transcript-store'
 import { answerPrompt, parseQuestion, questionComment } from './waiting'
@@ -2413,7 +2413,39 @@ export class Run {
       },
       failed,
     )
-    if (red) throw new BaseRed(red, this.baseSha, integrationBranch(this.c.repo))
+    if (!red) return
+    const base = integrationBranch(this.c.repo)
+    const draft = await this.draftAfterAnswer(base)
+    throw new BaseRed(red, this.baseSha, base, draft)
+  }
+
+  /** Show the pushed answer while the base is red. Only the usual verified, approved retry may integrate it. */
+  private async draftAfterAnswer(base: string): Promise<string | undefined> {
+    const { api, branch, deps, resuming, row, taskId, token } = this.c
+    if (!resuming || row.pullRequestUrl || !this.remoteHead || this.remoteHead === this.baseSha) {
+      return undefined
+    }
+    await deps.db.transaction((tx) => refuseUnlessRunMayRecord(tx as never, taskId))
+    try {
+      const pull = await api.openPullRequest(row.repository, token, {
+        head: branch,
+        base,
+        title: this.title,
+        draft: true,
+        body: `Work for #${row.issueNumber} after the owner's answer. Opened as a draft because verification also failed on the base at ${this.baseSha.slice(0, 7)}.`,
+      })
+      const mismatch = pullRequestMismatch(pull, { repository: row.repository, base })
+      if (mismatch) throw new Error(mismatch)
+      // A lookup returns the existing draft flag. An earlier pass may have enabled auto-merge.
+      if (pull.draft !== undefined) await this.holdForPerson(pull.url)
+      return pull.url
+    } catch (error) {
+      // A refusal to publish the draft must not replace the base failure or lose its retry.
+      console.log(
+        JSON.stringify({ event: 'answer_draft_failed', taskId, error: errorMessage(error) }),
+      )
+      return undefined
+    }
   }
 
   /**
