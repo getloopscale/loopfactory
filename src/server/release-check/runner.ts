@@ -5,7 +5,13 @@ import {
   type Staging,
 } from '../agents/prompts/release-check'
 
-import { parseExploration, parseJourney, parseReproduction, type SeenFinding } from './answer'
+import {
+  parseExploration,
+  parseJourney,
+  parseReproduction,
+  type SeenEvidence,
+  type SeenFinding,
+} from './answer'
 import {
   blockRound,
   endJourney,
@@ -77,6 +83,32 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
   evidence: [],
 })
 
+// Match a quoted proof line, never a mention of a previous failure in a longer observation.
+function deliberateFailure(line: string) {
+  const message = line
+    .replace(/\s+/g, ' ')
+    .replace(/^failed: ?/i, '')
+    .replace(/^(?:this|the) /i, '')
+    .replace(/^(?:release )?(?:check|test|fixture) (?:is )?/i, '')
+    .replace(/[.!]$/, '')
+  return (
+    /^(?:intentionally|deliberately) fail(?:s|ed|ing)?$/i.test(message) ||
+    /^fail(?:s|ed|ing)? (?:intentionally|deliberately|on purpose|by design)$/i.test(message) ||
+    /^(?:intentional|deliberate) failure$/i.test(message) ||
+    /^failure is (?:intentional|deliberate)$/i.test(message) ||
+    /^designed to fail$/i.test(message)
+  )
+}
+
+function allFailedDeliberately(repositories: string[], evidence: SeenEvidence[]) {
+  const pending = new Set(repositories.map((name) => 'proof for ' + name.toLowerCase()))
+  return (
+    pending.size > 0 &&
+    evidence.length === pending.size &&
+    evidence.every(({ did, saw }) => pending.delete(did.toLowerCase()) && deliberateFailure(saw))
+  )
+}
+
 async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   await startJourney(deps.db, roundId, journey.key)
   const by = `journey:${journey.key}`
@@ -93,13 +125,12 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     return
   }
   const missingTask = answer.passed !== undefined && journey.requiresTask && !answer.prepared
-  const marker = journey.intentionalFailure
   const missingRepository =
-    marker &&
+    journey.requiresUsableRepository &&
     answer.prepared === false &&
     answer.passed === false &&
     answer.findings.length === 0 &&
-    answer.evidence.some(({ saw }) => saw.includes(marker))
+    allFailedDeliberately(deps.staging.repositories, answer.evidence)
   const missing = missingTask || missingRepository
   if (!missing && answer.passed !== undefined) {
     const seen =

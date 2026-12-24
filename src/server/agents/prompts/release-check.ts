@@ -35,7 +35,7 @@ Rules:
 
 /** One fixed journey: the steps, the oracle written before it ran, and the answer asked for. */
 export function journeyPrompt(staging: Staging, journey: Journey): string {
-  const marker = journey.intentionalFailure
+  const setup = journey.requiresUsableRepository
   return `${ground(staging)}
 
 Your journey is "${journey.title}". Do these steps in order:
@@ -45,13 +45,18 @@ It passes only when you see this: ${journey.oracle}
 
 Wait for the factory when a step says to follow something: look again every minute, for at most twenty minutes. When what you see differs from the oracle, the journey failed and what differs is a finding. Anything else wrong you notice on the way is a finding too, even when the journey passes.
 ${journey.requiresTask ? `First find or prepare the eligible task on a test repository as instructed. Set "prepared" to true only if you saw the required task state. Only then judge the oracle. If preparation fails or times out, stop with "prepared":false, "passed":false and "findings":[]. Say "no such task to work on" and record the attempted preparation and last visible state in the evidence.` : ''}
-${marker ? `If the proof output says “${marker}”, quote it in the evidence's "saw" field, keep a screenshot and repeat setup on another permitted test repository. Try each at most once. Only if every available repository shows that deliberate failure, return "prepared":false, "passed":false and "findings":[] and name the repositories in "observed". Otherwise set "prepared":true and judge the eligible repository. Report any unexpected proof failure or unresolved health item as a finding. Never remove or edit a proposed check to make it pass.` : ''}
+${
+  setup
+    ? `If the failed check's own output explicitly states that failure is deliberate (for example “release check intentionally fails”, “this test deliberately fails” or “test fails on purpose”), keep a screenshot and repeat setup on another permitted test repository. Try each at most once. Never remove or edit a proposed check. Stop on the first eligible repository and judge it with "prepared":true. Report any unexpected proof failure or unresolved health item, even if an earlier repository failed deliberately.
+Only when every permitted repository failed deliberately, return "prepared":false, "passed":false and "findings":[]. For this outcome alone, return exactly one evidence entry per permitted repository instead of one per step. Set "did" to "Proof for owner/name" using its full repository name, and "saw" to the exact standalone line stating the deliberate failure. Include the proof URL and screenshot. Keep other step screenshots separately.`
+    : ''
+}
 
 Finish with one JSON object on its own, and nothing after it:
 
-{${journey.requiresTask || marker ? '"prepared":true or false,' : ''}"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
+{${journey.requiresTask || setup ? '"prepared":true or false,' : ''}"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
 
-The evidence of the journey is one piece for each step, in order. The evidence of a finding is what shows that finding.
+The evidence of the journey is one piece for each step, in order${setup ? ' unless every repository failed deliberately' : ''}. The evidence of a finding is what shows that finding.
 `
 }
 

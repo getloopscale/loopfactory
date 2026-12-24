@@ -60,8 +60,9 @@ beforeEach(() => {
 
 describe('enabling a repository', () => {
   const setup = JOURNEYS.find((journey) => journey.key === 'enable-a-repository')!
-  async function runSetup(answer: object) {
+  async function runSetup(answer: object, repositories = ['o/first', 'o/second']) {
     const d = deps(async () => undefined)
+    d.staging.repositories = repositories
     d.journeys = [setup]
     d.agent = async (_, label) => ({
       ok: true,
@@ -71,18 +72,57 @@ describe('enabling a repository', () => {
     return vi.mocked(endJourney).mock.calls[0][3]
   }
 
-  const fixture = { saw: 'FAILED: release check intentionally fails' }
+  const fixture = { did: 'Proof for o/first', saw: 'FAILED: release check intentionally fails' }
+  const second = { did: 'Proof for o/second', saw: 'This test deliberately fails.' }
+  const unavailable = {
+    prepared: false,
+    passed: false,
+    observed: 'No suitable test repository remained.',
+  }
 
-  it('keeps the evidence and leaves setup unknown when only a deliberately red fixture exists', async () => {
-    const observed = 'No suitable test repository remained.'
-    const result = await runSetup({
-      prepared: false,
-      passed: false,
-      observed,
-      evidence: [fixture],
-      findings: [],
-    })
-    expect(result).toMatchObject({ passed: undefined, observed, evidence: [fixture] })
+  it.each([
+    'This test deliberately fails.',
+    'Test fails on purpose',
+    'Intentional failure',
+    'This check is intentionally failing',
+    'This test is designed to fail',
+    'This failure is deliberate',
+  ])('accepts explicit proof output with alternate wording: %s', async (saw) => {
+    const evidence = [{ ...second, saw }]
+    const result = await runSetup({ ...unavailable, evidence }, ['O/Second'])
+    expect(result).toMatchObject({ passed: undefined, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each(
+    [
+      [fixture],
+      [fixture, fixture],
+      [fixture, { ...fixture, did: 'Proof for o/other' }],
+      [fixture, { ...second, saw: 'FAILED: unexpected error' }],
+      [fixture, { ...second, saw: 'Checks passed, health still requires proof' }],
+      [fixture, { ...second, saw: 'This test does not deliberately fail' }],
+      [fixture, { ...second, saw: 'Missing message: release check intentionally fails' }],
+      [fixture, second, { saw: 'Health still requires proof after a successful run' }],
+    ].map((evidence) => ({ evidence })),
+  )(
+    'preserves fallback findings without distinct deliberate failures for every repository (%#)',
+    async ({ evidence }) => {
+      const observed = 'Setup failed on the second repository.'
+      const result = await runSetup({ ...unavailable, observed, evidence })
+      expect(result.passed).toBe(false)
+      expect(reportFinding).toHaveBeenCalledWith(
+        expect.anything(),
+        7,
+        expect.objectContaining({ actual: observed, expected: setup.oracle }),
+      )
+    },
+  )
+
+  it('keeps the evidence and leaves setup unknown when every repository fails deliberately', async () => {
+    const evidence = [fixture, second]
+    const result = await runSetup({ ...unavailable, evidence })
+    expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
     expect(reportFinding).not.toHaveBeenCalled()
   })
 

@@ -29,7 +29,10 @@ describe('the journeys of a release check round', () => {
       journey,
     )
     expect(prompt).toMatch(/Set this up for me.*Use this.*save.*Prove these checks.*wait/i)
-    expect(prompt).toMatch(/release check intentionally fails.*another permitted test repository/i)
+    expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
+    expect(prompt).toContain('Proof for owner/name')
+    expect(prompt).toContain('one evidence entry per permitted repository')
+    expect(prompt).toContain('this test deliberately fails')
     expect(prompt).toContain('"prepared":false')
     expect(prompt).toContain('unexpected proof failure')
     expect(journey.oracle).toMatch(/enabled.*no item the owner must fix.*three branches/)
