@@ -40,12 +40,15 @@ function fixture(
   candidate: Files,
   command: string | string[] = 'npm test',
   beforeDelivery?: (repo: string) => void,
+  beforeBase?: (repo: string) => void,
+  tests: Files = withheld,
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
   const repo = join(root, 'origin')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root })
   git('init', '-q', '-b', 'workspace', repo)
+  beforeBase?.(repo)
   const baseSha = commit(
     repo,
     {
@@ -57,7 +60,7 @@ function fixture(
     },
     'base',
   )
-  const mergedSha = commit(repo, { ...withheld, ...changes }, 'reference')
+  const mergedSha = commit(repo, { ...tests, ...changes }, 'reference')
   git('-C', repo, 'checkout', '-qb', 'candidate', baseSha)
   beforeDelivery?.(repo)
   const sha = commit(repo, candidate, 'delivery')
@@ -97,6 +100,18 @@ describe('judgeCase', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  it('shows only the judged tree against both origin/workspace and HEAD~1', async () => {
+    const { run } = fixture(fix, { ...fix, 'extra.js': 'ignored', 'answer.test.js': 'ignored' }, [
+      'test "$(git rev-parse origin/workspace)" = "$(git rev-parse HEAD~1)"',
+      ...['origin/workspace', 'HEAD~1'].map(
+        (ref) =>
+          `test "$(git diff --name-only ${ref} HEAD)" = "$(printf 'answer.js\\nanswer.test.js')"`,
+      ),
+      'git diff --exit-code HEAD && git show HEAD:answer.js | grep -q 42 && node answer.test.js',
+    ])
+    expect(await run()).toEqual({ status: 'passed' })
+  })
+
   it('passes a correct source-only change', async () => {
     expect(await fixture(fix, fix).run()).toEqual({ status: 'passed' })
   })
@@ -116,6 +131,46 @@ describe('judgeCase', () => {
     expect(await run()).toEqual({ status: 'unmeasured', reason: expect.stringContaining(path) })
     expect(sandbox.backend.commands).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
+  })
+
+  it.each([
+    ['vitest.config.ts', 'bootstrap.js'],
+    ['package.json', 'runner.js'],
+  ])('refuses symlinked reference %s before executing checks', async (path, named) => {
+    const change = { [named]: 'process.exit(0)' }
+    const { run, sandbox } = fixture(change, change, 'true', undefined, (repo) =>
+      symlinkSync('settings.ts', join(repo, path)),
+    )
+    expect(await run()).toEqual({ status: 'unmeasured', reason: expect.stringContaining(path) })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it('ignores an unrelated delivered name containing invalid UTF-8', async () => {
+    const { run } = fixture(fix, fix, 'node answer.test.js', (repo) => {
+      writeFileSync(Buffer.concat([Buffer.from(repo + '/'), Buffer.from([0xff])]), 'ignored')
+    })
+    expect(await run()).toEqual({ status: 'passed' })
+  })
+
+  it('preserves a leading BOM in the first changed path and ignores its unprefixed sibling', async () => {
+    const path = '\uFEFFanswer.js'
+    const { run } = fixture(
+      { [path]: 'reference' },
+      { [path]: 'correct', 'answer.js': 'wrong' },
+      `grep -qx correct "${path}" && grep -q "exports = 0" answer.js`,
+      undefined,
+      undefined,
+      {},
+    )
+    expect(await run()).toEqual({ status: 'passed' })
+  })
+
+  it('fails before checks when a required trusted path is invalid UTF-8', async () => {
+    const { run, sandbox } = fixture(fix, fix, 'true', undefined, (repo) => {
+      writeFileSync(Buffer.concat([Buffer.from(repo + '/'), Buffer.from([0xff])]), 'trusted')
+    })
+    expect(await run()).toMatchObject({ status: 'failed' })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('reads an exact source path with spaces', async () => {
