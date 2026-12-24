@@ -214,6 +214,156 @@ describe('judgeCase', () => {
     }
   })
 
+  it.each([
+    ['npm test', 'package.json', 'sh runner.sh', 'runner.sh'],
+    ['npm run test', 'package.json', '/bin/sh -c "sh scripts/verify.sh"', 'scripts/verify.sh'],
+    [
+      'npm --prefix packages/app test',
+      'packages/app/package.json',
+      'sh "tools/run checks"',
+      'packages/app/tools/run checks',
+    ],
+    ['sh ./tools/verify', 'package.json', 'true', 'tools/verify'],
+  ])('restores the trusted runner for %s', async (command, manifest, script, runner) => {
+    const pkg = JSON.stringify({ scripts: { test: script, start: 'node app.js' } })
+    const f = fixture(undefined, { [manifest]: pkg, [runner]: 'exit 0', 'app.js': 'candidate' })
+    try {
+      const mergedSha = commit(
+        f.dir,
+        {
+          [runner]:
+            manifest === 'package.json' ? 'sh tests/check.sh' : 'cd ../.. && sh tests/check.sh',
+          'app.js': 'reference',
+        },
+        'trusted entry point',
+      )
+      const c = {
+        ...example(command),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+        withheld: [
+          { path: 'tests/check.sh', content: 'grep -qx candidate app.js && exit 39 || exit 40' },
+        ],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command,
+        exitCode: 39,
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('restores a Node runner called by a trusted shell wrapper', async () => {
+    const f = fixture(undefined, {
+      'package.json': '{"scripts":{"test":"sh runner.sh"}}',
+      'runner.sh': 'node tools/check.cjs',
+      'tools/check.cjs': 'process.exit(0)',
+    })
+    try {
+      const mergedSha = commit(
+        f.dir,
+        { 'tools/check.cjs': "require('../tests/check.cjs')" },
+        'reference',
+      )
+      const c = {
+        ...example('npm test'),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+        withheld: [{ path: 'tests/check.cjs', content: 'process.exit(38)' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command: 'npm test',
+        exitCode: 38,
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('restores a custom config selected by a trusted runner without changing its input', async () => {
+    const f = fixture(undefined, {
+      'package.json':
+        '{"scripts":{"test":"node tools/runner.cjs --config=tools/check.json app.js"}}',
+      'tools/runner.cjs': "if (require('./check.json').enabled) require('../tests/check.cjs')",
+      'tools/check.json': '{"enabled":false}',
+      'app.js': 'candidate',
+      'fixtures/broken/package.json': 'not JSON',
+    })
+    try {
+      const mergedSha = commit(
+        f.dir,
+        { 'tools/check.json': '{"enabled":true}', 'app.js': 'reference' },
+        'reference',
+      )
+      const c = {
+        ...example('npm test'),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+        withheld: [
+          {
+            path: 'tests/check.cjs',
+            content:
+              "process.exit(require('node:fs').readFileSync('app.js','utf8') === 'candidate' ? 41 : 42)",
+          },
+        ],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command: 'npm test',
+        exitCode: 41,
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not run a candidate-only script named by a trusted package', async () => {
+    const f = fixture(undefined, { 'runner.sh': 'exit 0' })
+    try {
+      rmSync(join(f.dir, 'runner.sh'))
+      const mergedSha = commit(
+        f.dir,
+        { 'package.json': '{"scripts":{"test":"sh runner.sh"}}' },
+        'reference',
+      )
+      const c = { ...example('npm test'), baseSha: f.baseSha, original: { mergedSha } }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command: 'npm test',
+        reason: expect.stringContaining('runner.sh'),
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not transfer a missing helper into a trusted package script', async () => {
+    const f = fixture()
+    try {
+      const mergedSha = commit(
+        f.dir,
+        { 'package.json': '{"scripts":{"test":"sh helper.sh"}}' },
+        'reference',
+      )
+      const c = {
+        ...example("echo 'exit 0' > helper.sh", 'npm test'),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+        transfers: [{ from: 0, to: 1, path: 'helper.sh' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command: 'npm test',
+        reason: expect.stringContaining('helper.sh'),
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('uses the trusted base for synthetic quick case #9004 with a zero merge SHA', async () => {
     const f = fixture(undefined, { 'package.json': '{"scripts":{"test":"exit 0"}}' })
     try {
