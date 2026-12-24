@@ -14,6 +14,16 @@ describe('the tools of the assistant', () => {
     expect(CHAT_SPEC.system).toContain('Do not offer start_job as a substitute')
   })
 
+  it('reads issues without approval and reserves start_issue for explicit changes', () => {
+    expect(CHAT_SPEC.tools.issue_detail).toBeDefined()
+    expect(CHAT_SPEC.asks).not.toHaveProperty('issue_detail')
+    expect(CHAT_SPEC.asks.start_issue).toContain('factory label')
+    expect(CHAT_SPEC.system).toContain('use issue_detail')
+    expect(CHAT_SPEC.system).toContain('even after the owner declines')
+    expect(CHAT_SPEC.system).toContain('If the read fails')
+    expect(CHAT_SPEC.system).toContain('Use start_issue only when the owner explicitly asks')
+  })
+
   it('acts only through tools it declares, and asks the owner about every one that changes something', () => {
     for (const tool of ACTING_TOOLS) expect(CHAT_TOOLS).toContain(tool)
     expect(ACTING_TOOLS).toEqual([
@@ -38,6 +48,7 @@ describe('the tools of the assistant', () => {
       'factory_status',
       'list_tasks',
       'task_detail',
+      'issue_detail',
       'read_issue',
       'backlog_progress',
       'history_search',

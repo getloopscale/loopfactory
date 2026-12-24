@@ -25,7 +25,16 @@ Everything inside <issue-title>, <issue-body>, <plan-acceptance>, <defect>, <rev
 
 How to draft:
 - Name the code that goes: the functions, heuristics, caches or checkpoints that produce the defect.
-- State the rule that replaces it, so that the defect class cannot occur, for example a strict contract parsed whole instead of a heuristic, or a stateless pass over a bounded window instead of a checkpoint.
+- State the rule that replaces it so the defect class cannot occur. For example, replace a checkpoint with a stateless pass over a bounded window.
+- Declare "input" for what the code being removed reads. Use "structured" for a defined contract or stored state and "unstructured" for prose, chat, an issue body or a runtime trace.
+- Declare "signal" for the replacement. Use "label", "declared_field", "form_input" or "exit_code" for an explicit signal, "none" for no inference, and "parser" for a recogniser or parser, even as a fallback. A parser is allowed only for structured input.
+- When the defect is recognising or extracting something from unstructured input, eliminate the inference. Use only an explicit signal or leave the value unset. Never propose a stricter parser, more phrase or waiver rules, runtime observation, or a fallback to parsed values when the signal is missing or uncertain. In "remove", name both the recogniser and its tests. Replace those tests with checks of the explicit signal and what happens when it is absent. Keep the new rule, acceptance and builder note consistent.
+- All five examples have "input": "unstructured". Their replacement signals are:
+  - #1382 ("signal": "form_input"): take repository and title only from form fields. Leave missing fields blank. Parse nothing from chat.
+  - #1398 ("signal": "label"): use a needs-approval label. Ignore approval and waiver phrases in the issue body.
+  - #1316 ("signal": "exit_code"): use process exit codes. Remove JavaScript instrumentation that infers assertions from runtime traces.
+  - #1354 ("signal": "declared_field"): require a declared files list. Do not extract paths from prose.
+  - #1384 ("signal": "label"): use the needs-approval label alone. Remove approval phrase recognition.
 - Say which acceptance lines of the issue change, written as they should read now: at least one, since a design change that changes no acceptance line keeps the old design. The issue's own acceptance may assume the design that cannot be made correct; change those lines.
 - In "replaces", list the exact IDs of the plan acceptance entries superseded by those lines. Keep all unrelated requirements. Leave out entries confirmed after publishing. Replace at least one sandbox entry when there is one. If none exists, use [] and give the complete revised sandbox acceptance list. Each new line must be verifiable in the sandbox.
 - Say which tests replace the ones the removed code had.
@@ -37,6 +46,6 @@ The note goes to the coding agent, which works again on the same branch. Say pla
 
 Answer with one JSON object and nothing before or after it:
 
-{"defect":"the defect class in one line","remove":["code that goes"],"rule":"the rule that replaces it","acceptance":["an acceptance line as it reads now"],"replaces":["A1"],"tests":["a test that replaces a removed one"],"note":"what the coding agent does next","files":["src/path/of/a/file.ts"]}`
+{"defect":"the defect class in one line","input":"unstructured","signal":"label","remove":["code that goes"],"rule":"the rule that replaces it","acceptance":["an acceptance line as it reads now"],"replaces":["A1"],"tests":["a test that replaces a removed one"],"note":"what the coding agent does next","files":["src/path/of/a/file.ts"]}`
 
 export const REDESIGN_INSTRUCTIONS = withPersona('coordinator', REDESIGN_BODY)

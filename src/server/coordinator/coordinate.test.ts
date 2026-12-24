@@ -225,6 +225,8 @@ describe('a review plateau whose rounds keep finding one defect class (#1354)', 
   }
   const draft = {
     defect: 'the parser misreads prose',
+    input: 'unstructured',
+    signal: 'declared_field',
     remove: ['the heuristic parser'],
     rule: 'a fenced verdict block parsed with JSON.parse',
     acceptance: ['The verdict is a fenced block.'],
