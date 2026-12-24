@@ -48,6 +48,13 @@ describe('what an answer did besides writing', () => {
     })
   })
 
+  it('distinguishes saved answers from rejected and failed replies', () => {
+    const result = (state: string) => activityOf({ parts: [call('answer_issue', state)] })
+    expect(result('output-available').did).toEqual(['salvou uma resposta'])
+    expect(result('output-denied').refused).toEqual(['salvou uma resposta'])
+    expect(result('output-error').did).toEqual([])
+  })
+
   it('distinguishes issue reads from accepted and declined answers', () => {
     const result = (state: string) =>
       activityOf({

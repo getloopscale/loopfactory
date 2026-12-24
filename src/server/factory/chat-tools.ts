@@ -119,7 +119,12 @@ export async function findTasks(db: Database, filter: TaskFilter) {
 export async function describeTask(db: Database, id: number) {
   const detail = await taskDetail(db, id)
   if (!detail) return { error: `there is no task ${id}` }
+  const latest = detail.questions.at(-1)
   return {
+    waitingQuestion:
+      detail.task.stage === 'waiting' && latest?.answer === null
+        ? { id: latest.id, body: latest.body }
+        : null,
     task: {
       id: detail.task.id,
       repository: detail.task.repository,
