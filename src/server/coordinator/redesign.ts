@@ -132,15 +132,38 @@ const BODY =
 const TRACE = /\b(?:runtime|traces?|instrument\w*|execution logs?)\b/i
 const IMPLICIT_RECOGNITION = /\b(?:files? named in prose|approval phrases?|reading intent)\b/i
 const RECOGNITION =
-  /\b(?:pars\w*|match\w*|extract\w*|recogni[sz]\w*|infer\w*|detect\w*|scan\w*|heuristic\w*|regex\w*|instrument\w*|observ\w*|deriv\w*|misread\w*|phrase (?:and waiver )?rules?)\b/i
+  /\b(?:pars\w*|match\w*|extract\w*|recogni[tsz]\w*|infer\w*|detect\w*|scan\w*|heuristic\w*|regex\w*|instrument\w*|observ\w*|deriv\w*|misread\w*|phrase (?:and waiver )?rules?)\b/i
 
 // A rule can refer back to the input implicitly ("fall back to parsed values").
 // Do not mistake instructions to discard the old recogniser for instructions to keep it.
 const FALLBACK = /\b(?:parsed (?:values?|defaults?|results?)|fallback parser|stricter parser)\b/i
 const STRUCTURED =
-  /^pars\w* (?:only )?(?:the |a )?(?:declared|structured|explicit) (?:JSON |form )?(?:fields?|array|envelope|contract|list)\b/i
-const REMOVAL =
-  /\b(?:instead of|rather than|without|stop|remove|drop|eliminate|ignore|disable|avoid|replace)\b|\b(?:no|never|not|don't|no longer)(?:\s+(?:use|allow|fall back to|fallback to)\b.*)?\s*$/i
+  /^(?:only )?(?:the |a )?(?:declared|structured|explicit) (?:JSON |form )?(?:fields?|array|envelope|contract|list)\b/i
+const REMOVAL = /\b(?:stop|remove|drop|eliminate|ignore|disable|avoid|replace)\b/i
+const NEGATION =
+  /\b(?:instead of|rather than|without)\b|\b(?:no|never|not|don't|no longer)(?:\s+(?:use|allow|fall back to|fallback to)\b.*)?\s*$/i
+
+// A passive subject or noun modifier names the input ("chat is parsed", "chat
+// title extraction"). An introductory phrase before an active verb need not.
+const NOMINAL = /(?:tion|ing|ence|ment|er|heuristic|regex)s?$/i
+const PASSIVE = /\b(?:is|are|was|were|be|been|being)(?:\s+\w+ly)?\s*$/i
+const DISCARDED =
+  /^(?:is|are|must be|will be) (?:removed|disabled|eliminated|forbidden|not allowed)\b/i
+
+function recognitionInput(before: string, action: string, object: string): string | undefined {
+  const nominal = NOMINAL.test(action)
+  if (nominal && (/^\s*no\b/i.test(before) || DISCARDED.test(object))) return undefined
+  const subject = nominal || PASSIVE.test(before) ? before.trim() : ''
+  const from = /\bfrom\s+(.+)/i.exec(object)?.[1]
+  // A message can carry declared fields. Explicit prose is still unstructured.
+  const input = from ?? [subject, action, object].join(' ')
+  if (
+    !PROSE.test(input) &&
+    (STRUCTURED.test(object) || STRUCTURED.test(subject) || STRUCTURED.test(input))
+  )
+    return undefined
+  return input
+}
 
 // Check each operation independently. Keep shared objects ("repository and title") together,
 // but exclude a following instruction that only mentions the old input.
@@ -155,25 +178,25 @@ function recognitionInputs(rule: string): string[] {
     const actions = [...clause.matchAll(new RegExp(RECOGNITION, 'gi'))]
     let start = 0
     let negated = false
+    let shared = false
     for (const [i, action] of actions.entries()) {
-      const before = clause
-        .slice(start, action.index)
-        .split(/\b(?:and|or)\b/i)
-        .at(-1)!
+      const link = clause.slice(start, action.index)
+      const before = link.split(/\b(?:and|or)\b/i).at(-1)!
       start = action.index + action[0].length
       const object = clause.slice(start, actions[i + 1]?.index).trim()
       // A relative clause may describe the recogniser being removed ("the parser that
       // extracts ..."). A new independent operation gets its own polarity.
+      // "Never parse or extract" shares a prohibition. "Remove the parser and
+      // extract" instead gives two independent instructions.
+      shared = NEGATION.test(before) || (shared && /\b(?:and|or|nor)\s*$/i.test(link))
       negated =
+        shared ||
         (negated && /^\s*(?:that|which|to)\b/i.test(before)) ||
         REMOVAL.test(before) ||
         /^(?:nothing|none|no|neither|not)\b/i.test(object)
       if (negated) continue
-      const operation = clause.slice(action.index, actions[i + 1]?.index)
-      const from = /\bfrom\s+(.+)/i.exec(object)?.[1]
-      if (!from && STRUCTURED.test(operation)) continue
-      const noun = /^(?:parser|matcher|regex|heuristic)$/i.test(action[0])
-      inputs.push(from ?? (noun ? before + operation : operation))
+      const input = recognitionInput(before, action[0], object)
+      if (input) inputs.push(input)
     }
   }
   return inputs
