@@ -16,6 +16,8 @@ import {
 /** #1306: a checkpoint a later read contradicts, replaced by stateless passes over a bounded window. */
 const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
   defect: 'a checkpoint that a later read contradicts',
+  input: 'structured',
+  signal: 'none',
   remove: ['the checkpoint of the last publication read, and the exclusions kept with it'],
   rule: 'each pass reads the publications of a bounded window again, keeping no state between passes',
   acceptance: ['A pass reads the publications of the last 24 hours.'],
@@ -23,6 +25,31 @@ const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
   note: 'Remove the checkpoint and read the window on every pass.',
   files: ['src/server/self-deploy/source.ts'],
   ...over,
+})
+
+describe('redesigns of recognition defects', () => {
+  const draft = redesignDraft({
+    defect: 'owner approval phrases recognised in the issue body',
+    input: 'unstructured',
+    signal: 'parser',
+    rule: 'Match a smaller list of approval phrases in the issue body.',
+  })
+
+  it('refuses only a parser over unstructured input, regardless of the wording', () => {
+    expect(redesignRefusal(draft)).toContain('explicit signal')
+    expect(redesignRefusal({ ...draft, signal: 'label' })).toBeUndefined()
+    expect(redesignRefusal({ ...draft, input: 'structured' })).toBeUndefined()
+  })
+
+  it.each(['input', 'signal'])('rejects a missing or unknown %s', (field) => {
+    for (const value of [undefined, 'unknown']) {
+      const answer = JSON.stringify({ ...draft, [field]: value })
+      expect(parseRedesignDraft(answer)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(field),
+      })
+    }
+  })
 })
 
 describe("the drafter's answer", () => {
