@@ -234,19 +234,27 @@ describe('which reproduced findings become issues', () => {
 })
 
 describe('the signature a finding is filed by', () => {
-  it('groups task IDs under one route and distinguishes different symptoms and routes', () => {
+  it('groups a journey across surfaces and distinguishes symptoms', () => {
+    const signature = findingSignature('send-work-back', 'other', '/cockpit')
+    expect(signature).toBe('release-check:send-work-back:other')
+    expect(findingSignature('send-work-back', 'other', '/tasks/[id]')).toBe(signature)
+    expect(findingSignature('send-work-back', 'page_error', '/cockpit')).not.toBe(signature)
+    expect(findingSignature('release', 'other', '/cockpit')).not.toBe(signature)
+  })
+
+  it('in exploration groups task IDs under one route and distinguishes different symptoms and routes', () => {
     const surface = pageSurface('https://staging.example/tasks/42/?view=log#here')!
     expect(surface).toBe(pageSurface('/tasks/77'))
-    const signature = findingSignature('task_never_starts', surface)
+    const signature = findingSignature('explorer', 'task_never_starts', surface)
     expect(signature).toBe('release-check:task_never_starts:/tasks/[id]')
-    expect(findingSignature('page_error', surface)).not.toBe(signature)
-    expect(findingSignature('task_never_starts', '/')).not.toBe(signature)
+    expect(findingSignature('explorer', 'page_error', surface)).not.toBe(signature)
+    expect(findingSignature('explorer', 'task_never_starts', '/')).not.toBe(signature)
   })
 
   it('distinguishes long routes even when the first 80 characters match', () => {
     const path = '/' + 'a'.repeat(80)
-    expect(findingSignature('page_error', path + '/first')).not.toBe(
-      findingSignature('page_error', path + '/second'),
+    expect(findingSignature('explorer', 'page_error', path + '/first')).not.toBe(
+      findingSignature('explorer', 'page_error', path + '/second'),
     )
   })
 

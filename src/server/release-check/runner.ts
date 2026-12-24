@@ -17,7 +17,7 @@ import {
   type BlockDeps,
   type Settled,
 } from './apply'
-import type { PreflightFailure } from './decide'
+import { EXPLORER, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress } from './facts'
 import { JOURNEYS, type Journey } from './journeys'
@@ -41,9 +41,6 @@ export type RoundDeps = BlockDeps & {
   /** Every delivery must verify the release and see staging take a canary before any agent runs. */
   preflight: (round: { tag: string; sha: string }) => Promise<PreflightFailure | undefined>
 }
-
-/** The role exploration findings are filed under. */
-export const EXPLORER = 'explorer'
 
 const NO_ANSWER = 'The agent did not end with the answer asked for.'
 
@@ -130,7 +127,7 @@ async function reproduce(deps: RoundDeps, roundId: number) {
     const verdict = run.ok ? parseReproduction(run.answer) : undefined
     const observed = verdict?.observed ?? (run.ok ? NO_ANSWER : run.reason)
     const pieces = verdict?.evidence ?? []
-    await recordReproduction(deps.db, finding.id, {
+    await recordReproduction(deps.db, finding, {
       reproduced: verdict?.reproduced ?? false,
       symptom: verdict?.symptom,
       surface: verdict?.surface,
