@@ -1091,9 +1091,16 @@ export async function answerRequest(
   taskId: number,
   questionId: number,
   text: string,
+  approvedIssue?: { repository: string; issueNumber: number },
 ): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
+  if (
+    approvedIssue &&
+    (row.repository.toLowerCase() !== approvedIssue.repository.toLowerCase() ||
+      row.issueNumber !== approvedIssue.issueNumber)
+  )
+    throw new ActionRefused('this task does not match the approved issue')
   const [q] = await deps.db.select().from(question).where(eq(question.id, questionId))
   if (!q || q.taskId !== taskId)
     throw new ActionRefused('this question is not waiting for an answer')
@@ -1104,7 +1111,8 @@ export async function answerRequest(
   const actor = actorOf(subject)
   const fromChat = actor === chatOwner.actor
   if (recorded) {
-    if (recorded.commentId !== null || q.answer === null)
+    // An explicit issue reply approves a new answer only.
+    if (approvedIssue || recorded.commentId !== null || q.answer === null)
       throw new ActionRefused('this question was already answered')
     if (fromChat && (recorded.actor !== actor || q.answer !== text))
       throw new ActionRefused('only the original chat answer can be posted again')

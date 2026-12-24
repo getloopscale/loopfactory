@@ -191,6 +191,10 @@ const APPROVALS: Record<string, (a: Args, t: Approvals, repo?: RepositoryView) =
     title: t.requestChanges.title,
     request: t.requestChanges.request(String(a.id), text(a.note)),
   }),
+  answer_issue: (a, t) => ({
+    title: t.answerIssue.title,
+    request: t.answerIssue.request(String(a.repository), String(a.issueNumber), text(a.answer)),
+  }),
   answer_question: (a, t) => ({
     title: t.answerQuestion.title,
     request: t.answerQuestion.request(String(a.repository), String(a.issueNumber), text(a.answer)),
