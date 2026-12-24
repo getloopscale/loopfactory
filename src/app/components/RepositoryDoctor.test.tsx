@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  branchesItem,
   labelItem,
   readOf,
   recipeItem,
@@ -66,6 +67,43 @@ afterEach(cleanup)
 const mount = (ui = <RepositoryDoctor repo={repo} />) => render(<CopyProvider>{ui}</CopyProvider>)
 
 describe('the repository doctor', () => {
+  const names = { integration: 'staging', preRelease: 'develop', release: 'stable' }
+  const verified = branchesItem('me/app', readOf({ names, missing: [] }))
+
+  it('shows the three verified branches on a ready repository without adding a finding', async () => {
+    api.get.mockResolvedValue({ ...allOk, items: [verified] })
+    mount()
+    expect(await screen.findByText(/This repository is ready/)).toBeTruthy()
+    expect(screen.getByText('0')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Verified on GitHub: staging (integration), develop (pre-release), stable (release).',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('shows verified branches in Portuguese alongside an unrelated finding', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    api.get.mockResolvedValue({ ...blocked, items: [blocked.items[0], verified] })
+    mount()
+    expect(
+      await screen.findByText(/Branches verificadas no GitHub: staging .*develop .*stable/),
+    ).toBeTruthy()
+    expect(screen.getByText('1')).toBeTruthy()
+  })
+
+  it('waits for a fresh check before confirming branches in an older report', async () => {
+    const legacy = { ...verified, say: { code: 'ok_branches', values: {} } }
+    api.get
+      .mockResolvedValueOnce({ ...allOk, items: [legacy] })
+      .mockResolvedValue({ ...allOk, items: [verified] })
+    mount()
+    await screen.findByText(/This repository is ready/)
+    expect(screen.queryByText(/Verified on GitHub/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText(/Verified on GitHub/)).toBeTruthy()
+  })
+
   it('shows the cause, the repair and the link of a blocked item', async () => {
     api.get.mockResolvedValue(blocked)
     mount()

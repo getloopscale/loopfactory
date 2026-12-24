@@ -198,7 +198,10 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   },
   branches_missing: {
     cause: (v) => `${v.repo} has no branch ${v.missing}.`,
-    repair: () => 'The factory can create what is missing from the head of the release branch.',
+    repair: (v) =>
+      v.release
+        ? `Restore the release branch ${v.release} on GitHub or choose an existing release branch in settings.`
+        : 'The factory can create what is missing from the head of the release branch.',
   },
   label_missing: {
     cause: (v) =>
@@ -306,7 +309,8 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_branches: {
-    cause: () => 'The integration and pre-release branches exist.',
+    cause: (v) =>
+      `Verified on GitHub: ${v.integration} (integration), ${v.preRelease} (pre-release), ${v.release} (release).`,
     repair: () => '',
   },
   ok_label: { cause: () => 'The "factory" label exists.', repair: () => '' },
