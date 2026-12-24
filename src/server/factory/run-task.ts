@@ -354,7 +354,7 @@ async function recordFailure(
   error: unknown,
   message: string,
 ): Promise<void> {
-  await enterRunStage(deps.db, taskId, 'failed', {
+  const detail = {
     failedAt: state.current,
     error: message,
     ...(error instanceof QuotaStop ? quotaDetail(error, new Date()) : {}),
@@ -363,5 +363,8 @@ async function recordFailure(
     ...(error instanceof BaseConflict
       ? { baseConflict: { branch: error.branch, files: error.files } }
       : {}),
-  })
+  }
+  const patch =
+    error instanceof BaseRed && error.pullRequestUrl ? { pullRequestUrl: error.pullRequestUrl } : {}
+  await enterRunStage(deps.db, taskId, 'failed', detail, patch)
 }

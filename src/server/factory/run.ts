@@ -18,7 +18,7 @@ import {
   testProof,
 } from '../db/schema'
 import { fetchIssue, issueLabels, type Issue } from '../github/issues'
-import { NEEDS_A_PERSON, type GithubApi } from '../github/pulls'
+import { NEEDS_A_PERSON, pullRequestMismatch, type GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { KnowledgeFeed } from '../knowledge/feed'
 import { mergerPrompt } from '../agents/prompts/merger'
@@ -203,7 +203,7 @@ import {
   type SandboxSpec,
 } from './sandbox'
 import { Preparation } from './sandbox-prepared'
-import { enterRunStage, TaskCancelled } from './stages'
+import { enterRunStage, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
 import { recordPass } from '../trace/record'
 import { Transcript } from './transcript-store'
 import { answerPrompt, parseQuestion, questionComment } from './waiting'
@@ -1846,11 +1846,11 @@ export class Run {
    * refusal of GitHub fails the run rather than hand over work that is not held; a pull request that is gone
    * (404) has nothing to merge.
    */
-  private async holdForPerson(url: string | null): Promise<void> {
+  private async holdForPerson(url: string | null) {
     const number = pullRequestNumber(url)
     if (number === undefined) return
     const { row, api } = this.c
-    await holdPullRequest(api, row.repository, this.c.token, number, { draft: true }).catch(
+    return holdPullRequest(api, row.repository, this.c.token, number, { draft: true }).catch(
       (error: unknown) => {
         if (/^GitHub answered 404\b/.test(error instanceof Error ? error.message : '')) return
         throw error
@@ -2430,7 +2430,43 @@ export class Run {
       },
       failed,
     )
-    if (red) throw new BaseRed(red, this.baseSha, integrationBranch(this.c.repo))
+    if (!red) return
+    const base = integrationBranch(this.c.repo)
+    const draft = await this.draftAfterAnswer(base)
+    throw new BaseRed(red, this.baseSha, base, draft)
+  }
+
+  /** Show the pushed answer while the base is red. Only the usual verified, approved retry may integrate it. */
+  private async draftAfterAnswer(base: string): Promise<string | undefined> {
+    const { api, branch, deps, resuming, row, taskId, token } = this.c
+    if (!resuming || !this.remoteHead || this.remoteHead === this.baseSha) {
+      return undefined
+    }
+    await deps.db.transaction((tx) => refuseUnlessRunMayRecord(tx as never, taskId))
+    try {
+      // A recorded URL may belong to a closed pull request. Resolve the branch and base on GitHub.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pull = await api.openPullRequest(row.repository, token, {
+          head: branch,
+          base,
+          title: this.title,
+          draft: true,
+          body: `Work for #${row.issueNumber} after the owner's answer. Opened as a draft because verification also failed on the base at ${this.baseSha.slice(0, 7)}.`,
+        })
+        const mismatch = pullRequestMismatch(pull, { repository: row.repository, base })
+        if (mismatch) throw new Error(mismatch)
+        const held = await this.holdForPerson(pull.url)
+        if (held?.state === 'open' && !held.merged && held.baseRef === base) return held.url
+        // It closed, disappeared or changed base between lookup and hold. Resolve the branch once more.
+      }
+      throw new Error('the pull request was no longer open when holding the answered work')
+    } catch (error) {
+      // A refusal to publish the draft must not replace the base failure or lose its retry.
+      console.log(
+        JSON.stringify({ event: 'answer_draft_failed', taskId, error: errorMessage(error) }),
+      )
+      return undefined
+    }
   }
 
   /**
