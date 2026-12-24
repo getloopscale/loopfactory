@@ -17,6 +17,7 @@ import {
 } from '../db/schema'
 import { liveAt, personStepped, sentBack } from '../panel/business-metrics'
 
+export const MIN_BASELINE = 5
 const WINDOW = 10
 type Outcome = {
   id: number
@@ -40,7 +41,7 @@ export function summarize(rows: Outcome[]): Measures {
 }
 
 export function comparison(before: Measures, after: Measures) {
-  if (before.tasks.length < 5 || after.tasks.length < WINDOW) return undefined
+  if (before.tasks.length < MIN_BASELINE || after.tasks.length < WINDOW) return undefined
   const worse = []
   if (after.released < before.released) worse.push('fewer_releases')
   if (after.sentBack > before.sentBack) worse.push('more_returns')
@@ -53,7 +54,14 @@ export function comparison(before: Measures, after: Measures) {
 }
 
 /** Freeze the baseline at application. Never count work already underway as exposed to the change. */
-export async function sample(db: Database, name: string, at: Date, side: 'before' | 'after') {
+export async function sample(
+  db: Database,
+  name: string,
+  adjustmentId: number,
+  side: 'before' | 'after',
+) {
+  // Keep both sides on the same Postgres clock and preserve sub-millisecond task timestamps.
+  const at = sql`(select applied_at from overlay_adjustment where id=${adjustmentId})`
   const prior = side === 'before'
   const order = prior ? desc : asc
   // Page past retries until the window contains ten settled tasks. A release can be
@@ -116,10 +124,16 @@ export async function sample(db: Database, name: string, at: Date, side: 'before
     })
     .from(question)
     .where(inArray(question.taskId, ids))
-  const red = await db
-    .selectDistinct({ id: evidence.taskId })
+  // The gate reads the last retry for each check on each commit.
+  const checks = await db
+    .selectDistinctOn([evidence.taskId, evidence.sha, evidence.name], {
+      taskId: evidence.taskId,
+      passed: evidence.passed,
+    })
     .from(evidence)
-    .where(and(inArray(evidence.taskId, ids), eq(evidence.passed, false)))
+    .where(inArray(evidence.taskId, ids))
+    .orderBy(evidence.taskId, evidence.sha, evidence.name, desc(evidence.id))
+  const red = new Set(checks.filter((check) => !check.passed).map((check) => check.taskId))
   const costs = await db
     .select({ taskId: agentRun.taskId, cost: agentRun.costUsd })
     .from(agentRun)
@@ -152,7 +166,7 @@ export async function sample(db: Database, name: string, at: Date, side: 'before
           (e) =>
             e.stage === 'intake' && e.detail?.decision === 'request_changes' && !e.detail.withdrawn,
         ),
-        red: red.some((r) => r.id === id),
+        red: red.has(id),
         cost:
           passes.length && passes.every((p) => p.cost !== null)
             ? passes.reduce((n, p) => n + (p.cost ?? 0), 0)
@@ -176,8 +190,14 @@ export async function measureOverlays(db: Database) {
         .for('update')
       const [row] = await tx.select().from(adjustments).where(eq(adjustments.id, item.id))
       if (!repo || row?.state !== 'applied' || !row.appliedAt || !row.before) return
-      const after = await sample(tx, repo.fullName, row.appliedAt, 'after')
-      const result = comparison(row.before, after)
+      const after = await sample(tx, repo.fullName, row.id, 'after')
+      // A frozen baseline cannot grow. End an inconclusive trial at the same deadline
+      // so a new project can measure its next adjustment against this window.
+      const result =
+        comparison(row.before, after) ??
+        (after.tasks.length === WINDOW
+          ? { state: 'undone' as const, decision: 'insufficient_baseline' }
+          : undefined)
       await tx
         .update(adjustments)
         .set({ after, ...result, decidedAt: result ? new Date() : null })

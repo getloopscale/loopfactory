@@ -297,3 +297,62 @@ it('still offers undo history when the current recipe cannot be read, without gu
     ),
   ).rejects.toThrow('recipe unavailable')
 })
+
+it('ends an inconclusive window on a new project and allows the next adjustment', async () => {
+  const db = getDb()
+  const first = await propose()
+  await tasks(1, 'released')
+  await measureOverlays(db)
+  const [result] = (await overlayView(db, 'o/r')).history
+  expect(result).toMatchObject({
+    id: first.id,
+    state: 'undone',
+    decision: 'insufficient_baseline',
+  })
+  expect((await loadRepoConfig(db, 'o/r')).instructions).toBeUndefined()
+  expect(await propose()).toMatchObject({ state: 'applied', before: { released: 1 } })
+})
+
+it('counts a red head once and ignores a check that passed on retry on the same head', async () => {
+  const db = getDb()
+  await tasks(1, 'released')
+  await propose()
+  await tasks(11, 'released')
+  for (const passed of [false, true]) {
+    await getPool().query(
+      `insert into evidence(task_id,name,command,sha,exit_code,timed_out,passed,output,duration_ms)
+      select id,'test','npm test',case when issue_number=12 and $1 then 'fixed' else 'original' end,
+      case when $1 then 0 else 1 end,false,$1,'',10 from task where issue_number in (11,12)`,
+      [passed],
+    )
+  }
+  await measureOverlays(db)
+  expect((await overlayView(db, 'o/r')).history[0]).toMatchObject({
+    after: { red: 0.1 },
+    state: 'undone',
+    decision: 'more_red',
+  })
+})
+
+it('excludes work that started just before application within the same millisecond', async () => {
+  const db = getDb()
+  await tasks(1, 'released')
+  const row = await propose()
+  await tasks(11, 'released')
+  const pool = getPool()
+  await pool.query(
+    "update overlay_adjustment set applied_at=date_trunc('milliseconds',applied_at)+interval '500 microseconds' where id=$1",
+    [row.id],
+  )
+  const { rows } = await pool.query(
+    `update task set created_at=a.applied_at + (issue_number-12)*interval '1 microsecond'
+     from overlay_adjustment a where a.id=$1 and issue_number>=11 returning task.id,issue_number`,
+    [row.id],
+  )
+  await measureOverlays(db)
+  const [result] = (await overlayView(db, 'o/r')).history
+  expect(result.state).toBe('applied')
+  expect(result.after?.tasks).toHaveLength(9)
+  expect(result.after?.tasks).not.toContain(rows.find((r) => r.issue_number === 11).id)
+  expect(result.after?.tasks).toContain(rows.find((r) => r.issue_number === 12).id)
+})

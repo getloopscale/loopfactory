@@ -7,7 +7,7 @@ import type { Database } from '../db'
 import { overlayAdjustment as adjustments, repository, configurationRevision } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
 import { candidate } from '../evals/configuration-check'
-import { sample } from '../metrics/overlay-measure'
+import { MIN_BASELINE, sample } from '../metrics/overlay-measure'
 import { ActionRefused } from '../panel/actions'
 import { proposalSchema, refusalReason } from './overlay'
 import { loadRepoConfig } from './repo-config'
@@ -39,15 +39,17 @@ async function measuring(db: Database, repo: Repo) {
 }
 
 async function activate(db: Database, repo: Repo, id: number) {
-  const appliedAt = new Date()
-  const before = await sample(db, repo.fullName, appliedAt, 'before')
+  await db
+    .update(adjustments)
+    .set({ appliedAt: sql`clock_timestamp()` })
+    .where(eq(adjustments.id, id))
+  const before = await sample(db, repo.fullName, id, 'before')
   const [row] = await db
     .update(adjustments)
     .set({
       state: 'applied',
-      appliedAt,
       before,
-      decision: before.tasks.length < 5 ? 'insufficient_baseline' : null,
+      decision: before.tasks.length < MIN_BASELINE ? 'insufficient_baseline' : null,
     })
     .where(eq(adjustments.id, id))
     .returning()
