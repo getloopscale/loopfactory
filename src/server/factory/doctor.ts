@@ -714,14 +714,59 @@ export function lockfileItem(
   return problem('lockfile', 'warn', 'lockfile_missing', { repo, ref })
 }
 
-/** Whether a package.json text has a `test` script; undefined when it is not JSON. */
-export function hasTestScript(text: string): boolean | undefined {
+function testSetup(text: string) {
   try {
-    const scripts = (JSON.parse(text) as { scripts?: Record<string, unknown> } | null)?.scripts
-    return typeof scripts?.test === 'string' && scripts.test.trim() !== ''
+    const pkg = JSON.parse(text) as {
+      scripts?: { test?: unknown }
+      packageManager?: unknown
+    } | null
+    const test = pkg?.scripts?.test
+    return {
+      hasTest: typeof test === 'string' && test.trim() !== '',
+      packageManager: pkg?.packageManager,
+    }
   } catch {
     return undefined
   }
+}
+
+/** Whether a package.json text has a `test` script; undefined when it is not JSON. */
+export function hasTestScript(text: string): boolean | undefined {
+  return testSetup(text)?.hasTest
+}
+
+const MANAGER_BY_LOCKFILE = new Map([
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['package-lock.json', 'npm'],
+  ['yarn.lock', 'yarn'],
+])
+
+/** Fixed commands only. The manifest tells us which manager to use and whether a test exists. */
+export function suggestedChecks({
+  manifest,
+  lockfile,
+}: Pick<DoctorFacts, 'manifest' | 'lockfile'>) {
+  if (!manifest.read || !manifest.value || !lockfile.read) return undefined
+  const setup = testSetup(manifest.value)
+  if (!setup?.hasTest) return undefined
+  const { packageManager } = setup
+  if (packageManager !== undefined && typeof packageManager !== 'string') return undefined
+  const declared = packageManager?.split('@')[0]
+  const file = lockfile.value
+  const manager = file ? MANAGER_BY_LOCKFILE.get(file) : declared
+  if (declared !== undefined && declared !== manager) return undefined
+  if (manager !== 'npm' && manager !== 'pnpm' && manager !== 'yarn') return undefined
+
+  const install =
+    manager === 'npm'
+      ? file
+        ? 'npm ci'
+        : 'npm install'
+      : `corepack enable && ${manager} install${file ? ' --frozen-lockfile' : ''}`
+  return [
+    { name: 'install', command: install },
+    { name: 'test', command: `${manager} test` },
+  ]
 }
 
 export function testEntryItem(
