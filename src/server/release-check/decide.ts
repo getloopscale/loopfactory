@@ -263,10 +263,9 @@ export function decideVerifications(
 ): Verification[] {
   const verdicts: Verification[] = []
   for (const finding of before) {
-    if (!finding.issueClosed) continue
+    if (!finding.issueClosed || !round.contained.has(finding.id)) continue
     const seen = round.reproduced.includes(finding.signature)
-    const fixed = round.contained.has(finding.id) && round.passed.has(finding.id)
-    const event = seen ? 'still_there' : fixed ? 'gone' : undefined
+    const event = seen ? 'still_there' : round.passed.has(finding.id) ? 'gone' : undefined
     if (event && nextFindingState(finding.state, event)) verdicts.push({ id: finding.id, event })
   }
   return verdicts
