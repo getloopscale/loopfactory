@@ -61,6 +61,8 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     issuesSince: async (repository, since) =>
       listIssuesSince(repository, since, await token(repository)),
     openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
+    contains: async (repository, descendant, ancestor) =>
+      api.contains(repository, await token(repository), descendant, ancestor),
     issueClosed: async (repository, number) => {
       const issue = await fetchIssue(repository, number, await token(repository))
       if (!issue.state) throw new Error(`${repository}#${number} did not say whether it is open`)
