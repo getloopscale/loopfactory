@@ -1,6 +1,14 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
+import {
+  SETUP_ACTIONS_EN,
+  SETUP_CLI_EN,
+  SETUP_SAY_EN,
+  type SetupSentences,
+} from '../../../shared/setup-say'
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
+
+const setupSentences: SetupSentences = SETUP_SAY_EN
 
 export const en = {
   configuration: {
@@ -1145,6 +1153,17 @@ export const en = {
     },
   },
   setup: {
+    say: setupSentences,
+    actions: SETUP_ACTIONS_EN,
+    cliMissing: SETUP_CLI_EN,
+    labels: {
+      events: 'Webhook events',
+      secret: 'Webhook secret',
+      assistant: 'Writing assistant',
+      chat: 'Chat and guides',
+      repositories: 'Repositories',
+      knowledge: 'Knowledge base',
+    },
     title: 'Setup',
     checkAgain: 'Check again',
     loading: 'Loading…',

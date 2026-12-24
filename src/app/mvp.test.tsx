@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PlanView, RepositoriesView, SetupReport } from '../shared/panel'
 
+import { CopyProvider, LANGUAGE_KEY, useCopy } from './lib/copy'
 import { NewJob } from './components/NewJob'
 import PlansPage from './plans/page'
 import PlanPage from './plans/[planId]/page'
@@ -147,6 +148,107 @@ describe('setup', () => {
       },
     ],
     ...over,
+  })
+
+  function SwitchLanguage() {
+    const { setLanguage } = useCopy()
+    return <button onClick={() => setLanguage('en')}>English</button>
+  }
+
+  function portugueseSetup(data: SetupReport) {
+    localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    serve({ 'GET /api/panel/setup': data, 'PUT /api/panel/language': {} })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <SwitchLanguage />
+          <SetupPage />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+  }
+
+  const readyReport = (count = 1): SetupReport => ({
+    ready: true,
+    items: [
+      {
+        id: 'github',
+        label: 'GitHub App',
+        status: 'ok',
+        detail: `It reaches ${count} ${count === 1 ? 'repository' : 'repositories'}.`,
+        say: { code: 'reach', values: { count } },
+        link: {
+          action: 'choose',
+          label: 'Choose which repositories it reaches',
+          href: 'https://github.com/settings/installations/1',
+        },
+      },
+      {
+        id: 'webhook',
+        label: 'Webhook',
+        status: 'ok',
+        detail: 'The last delivery was accepted.',
+        say: { code: 'accepted', values: {} },
+      },
+    ],
+  })
+
+  it.each([
+    [1, '1 repositório'],
+    [3, '3 repositórios'],
+  ] as const)('shows repository reach in Portuguese for %i', async (count, text) => {
+    portugueseSetup(readyReport(count))
+    expect(await screen.findByText(`O aplicativo tem acesso a ${text}.`)).toBeDefined()
+    expect(screen.queryByText(/^It reaches/)).toBeNull()
+  })
+
+  it('shows the accepted webhook delivery in Portuguese and updates copy without reloading the report', async () => {
+    portugueseSetup(readyReport())
+    expect(await screen.findByText('A última entrega foi aceita.')).toBeDefined()
+    expect(screen.getByText('Pronto para construir')).toBeDefined()
+    expect(screen.queryByText('The last delivery was accepted.')).toBeNull()
+    expect(screen.queryByText('Choose which repositories it reaches')).toBeNull()
+    const choose = screen.getByRole('link', {
+      name: 'Escolher quais repositórios o aplicativo pode acessar',
+    })
+    expect(choose.getAttribute('href')).toBe('https://github.com/settings/installations/1')
+    expect(choose.getAttribute('target')).toBe('_blank')
+    const requests = () => calls.filter((call) => call.url === '/api/panel/setup').length
+    const before = requests()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText('It reaches 1 repository.')).toBeDefined()
+    expect(screen.getByText('The last delivery was accepted.')).toBeDefined()
+    expect(screen.getByRole('link', { name: 'Choose which repositories it reaches' })).toBe(choose)
+    expect(requests()).toBe(before)
+  })
+
+  it('localizes setup actions without changing their destinations and preserves warning values', async () => {
+    const data = report()
+    data.items[0].say = { code: 'install', values: { owner: 'octocat' } }
+    data.items[0].link!.action = 'install'
+    data.items[1].say = { code: 'vercel', values: {} }
+    data.items[2].say = { code: 'noneEnabled', values: {} }
+    data.items[2].link!.action = 'enable'
+    data.items.push({
+      id: 'webhook',
+      label: 'Webhook',
+      status: 'warn',
+      detail: 'The last delivery got 503. Is the tunnel up?',
+      say: { code: 'deliveryFailed', values: { status: 503 } },
+    })
+    portugueseSetup(data)
+    const install = await screen.findByRole('link', { name: 'Instalar e escolher repositórios' })
+    expect(install.getAttribute('href')).toBe('https://github.com/apps/x/installations/new')
+    expect(install.getAttribute('data-slot')).toBe('button')
+    expect(screen.getByText(/apenas octocat pode instalá-lo/)).toBeDefined()
+    expect(screen.getByText('Repositórios')).toBeDefined()
+    expect(screen.getByText('As credenciais do Vercel Sandbox estão configuradas.')).toBeDefined()
+    expect(
+      screen.getByText('A última entrega recebeu o código 503. O túnel está ativo?'),
+    ).toBeDefined()
+    const enable = screen.getByRole('link', { name: 'Ativar um repositório' })
+    expect(enable.getAttribute('href')).toBe('/repositories')
+    expect(enable.getAttribute('target')).toBeNull()
   })
 
   it('shows each part with what to do, and links to GitHub or to the panel page that fixes it', async () => {

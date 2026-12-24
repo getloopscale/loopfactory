@@ -1,6 +1,7 @@
 import type { CodeEventWire } from './code'
 import type { Persona } from './personas'
 
+import type { SetupSay, SETUP_ACTIONS_EN } from './setup-say'
 import type { DoctorSay } from './doctor-say'
 import type { LeadTime } from './lead-time'
 
@@ -1073,8 +1074,10 @@ export type SetupItem = {
   label: string
   status: 'ok' | 'warn' | 'missing'
   detail: string
+  say?: SetupSay
+  cliMissing?: 'configured' | 'default'
   /** Where to go to fix it, when the fix is a page on GitHub or here. */
-  link?: { label: string; href: string }
+  link?: { label: string; href: string; action?: keyof typeof SETUP_ACTIONS_EN }
 }
 
 export type SetupReport = { ready: boolean; items: SetupItem[] }

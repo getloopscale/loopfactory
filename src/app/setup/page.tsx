@@ -25,6 +25,13 @@ const FIXABLE: readonly string[] = ['claude', 'codex', 'knowledge']
 
 function SetupRow({ item, onChanged }: { item: SetupItem; onChanged: () => void }) {
   const { t } = useCopy()
+  const labels: Partial<Record<string, string>> = t.setup.labels
+  const sentence = item.say && t.setup.say[item.say.code]
+  const detail =
+    item.say && sentence
+      ? sentence(item.say.values) + (item.cliMissing ? t.setup.cliMissing(item.cliMissing) : '')
+      : item.detail
+  const action = item.link?.action ? t.setup.actions[item.link.action] : undefined
   const external = item.link?.href.startsWith('http')
   return (
     <Row
@@ -33,13 +40,13 @@ function SetupRow({ item, onChanged }: { item: SetupItem; onChanged: () => void 
           {t.setup.status[item.status]}
         </Badge>
       }
-      title={item.label}
-      detail={<span className="text-muted-foreground">{item.detail}</span>}
+      title={labels[item.id] ?? item.label}
+      detail={<span className="text-muted-foreground">{detail}</span>}
       trail={
         item.link && external && item.status === 'missing' ? (
           <Button asChild size="sm">
             <a href={item.link.href} target="_blank" rel="noreferrer">
-              {item.link.label}
+              {action ?? item.link.label}
             </a>
           </Button>
         ) : item.link ? (
@@ -50,11 +57,11 @@ function SetupRow({ item, onChanged }: { item: SetupItem; onChanged: () => void 
               rel="noreferrer"
               className="text-foreground underline underline-offset-2"
             >
-              {item.link.label}
+              {action ?? item.link.label}
             </a>
           ) : (
             <Link to={item.link.href} className="text-foreground underline underline-offset-2">
-              {item.link.label}
+              {action ?? item.link.label}
             </Link>
           )
         ) : undefined

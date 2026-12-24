@@ -1467,6 +1467,85 @@ export const ptBR: Copy = {
     },
   },
   setup: {
+    labels: {
+      events: 'Eventos do webhook',
+      secret: 'Segredo do webhook',
+      assistant: 'Assistente de escrita',
+      chat: 'Conversa e guias',
+      repositories: 'Repositórios',
+      knowledge: 'Base de conhecimento',
+    },
+    actions: {
+      choose: 'Escolher quais repositórios o aplicativo pode acessar',
+      install: 'Instalar e escolher repositórios',
+      settings: 'Abrir as configurações do aplicativo',
+      keys: 'Gerenciar as chaves',
+      credit: 'Adicionar crédito',
+      enable: 'Ativar um repositório',
+    },
+    cliMissing: (mode) =>
+      ' A CLI do Claude Code necessária para trocar de conta está ausente ou não pode ser executada. Execute pnpm claude:install no servidor com o usuário do serviço.' +
+      (mode === 'configured' ? ' Corrija ou remova FACTORY_CLAUDE_BIN.' : ''),
+    say: {
+      diagnostic: (v) => v.error ?? '',
+      knowledgeNone: () =>
+        'Opcional. Nenhum repositório de conhecimento foi escolhido. Os agentes usam apenas o código e a issue.',
+      syncFailed: (v) => `${v.repository}: a última sincronização falhou: ${v.error}`,
+      syncWaiting: (v) => `${v.repository}: aguardando a primeira sincronização.`,
+      okf: (v) =>
+        `${v.repository}: os agentes conseguem ler o conteúdo, mas ele não segue totalmente o formato OKF: ${v.first}${v.more ? ` (e mais ${v.more})` : ''}.`,
+      synced: (v) =>
+        `${v.repository} em ${v.sha} (${v.branch}), sincronizado em ${v.syncedAt}. ${v.written === 1 ? '1 nota escrita' : `${v.written} notas escritas`}, ${v.pending} em espera.`,
+      providerUnknown: (v) =>
+        `Esta página não reconhece o provedor indicado em FACTORY_ASSIST_MODEL (“${v.provider}”) e não pode confirmar se a chave está configurada.`,
+      assistantOn: () => 'O assistente abaixo de cada campo de texto está ativo.',
+      assistantMissing: (v) =>
+        `O assistente abaixo de cada campo de texto precisa de ${v.variable} no servidor. Sem essa chave, o restante funciona, mas você precisa escrever os pedidos por conta própria.`,
+      dockerDown: (v) =>
+        `FACTORY_SANDBOX está definido como docker, mas o serviço do Docker não responde${v.reason ? ` (${v.reason})` : ''}. Nenhum agente funciona sem um sandbox. Inicie o Docker e permita o acesso do usuário do serviço da fábrica.`,
+      e2b: (v) =>
+        `Sandboxes da E2B com duração máxima de ${v.minutes} ${v.minutes === 1 ? 'minuto' : 'minutos'} cada.`,
+      e2bMissing: () =>
+        'FACTORY_SANDBOX está definido como e2b, mas E2B_API_KEY não está configurada. Nenhum agente funciona sem um sandbox.',
+      vercel: () => 'As credenciais do Vercel Sandbox estão configuradas.',
+      vercelMissing: () =>
+        'Falta configurar uma ou mais variáveis entre VERCEL_TOKEN, VERCEL_TEAM_ID e VERCEL_PROJECT_ID. Nenhum agente funciona sem um sandbox.',
+      events: () => 'O aplicativo recebe todos os eventos que a fábrica lê.',
+      eventsMissing: (v) =>
+        `O aplicativo não está inscrito nos eventos ${v.events}, por isso o GitHub não avisa a fábrica quando eles ocorrem. Ative-os em “Subscribe to events”.`,
+      chatMissing: () =>
+        'OPENROUTER_API_KEY não está configurada. Para usar sua assinatura do ChatGPT na conversa e nos guias, escolha o ChatGPT no seletor de modelos.',
+      noCredit: () =>
+        'A chave do OpenRouter está sem crédito, por isso a conversa e os guias não conseguem responder. Adicione crédito ou escolha o ChatGPT no seletor de modelos.',
+      githubMissing: () =>
+        'GITHUB_APP_ID e GITHUB_APP_PRIVATE_KEY_PATH não estão configurados. Registre um GitHub App para esta conta e configure ambos em .env.local.',
+      reach: (v) =>
+        `O aplicativo tem acesso a ${v.count} ${v.count === 1 ? 'repositório' : 'repositórios'}.`,
+      install: (v) =>
+        `O aplicativo ainda não está instalado em nenhum repositório. Como é privado, apenas ${v.owner ?? 'o proprietário'} pode instalá-lo. Primeiro, entre no GitHub com essa conta.`,
+      noDelivery: () => 'O GitHub ainda não fez nenhuma entrega.',
+      accepted: () => 'A última entrega foi aceita.',
+      deliveryFailed: (v) => `A última entrega recebeu o código ${v.status}. O túnel está ativo?`,
+      secret: () => 'Configurado.',
+      secretMissing: () =>
+        'GITHUB_WEBHOOK_SECRET não está configurado, por isso todas as entregas são recusadas.',
+      enabled: (v) =>
+        v.count === 1 ? '1 repositório ativado.' : `${v.count} repositórios ativados.`,
+      noneEnabled: () =>
+        'Nenhum repositório está ativado, por isso adicionar uma etiqueta a uma issue não inicia o trabalho.',
+      subscription: () => 'Pago pela sua assinatura.',
+      apiKey: () => 'Pago com uma chave de API.',
+      refused: (v) =>
+        `O OpenRouter recusou ${v.variable} (HTTP ${v.status}${v.said ? `: ${v.said}` : ''}). Todos os assistentes que usam essa chave falham até que ela seja substituída.`,
+      docker: (v) =>
+        v.count === undefined
+          ? 'Sandboxes do Docker nesta máquina.'
+          : `Sandboxes do Docker nesta máquina (${v.count} em execução agora).`,
+      credit: (v) =>
+        v.balance === undefined
+          ? 'A chave do OpenRouter está configurada.'
+          : `A chave do OpenRouter tem US$ ${v.balance.replace('.', ',')} de saldo.`,
+    },
     title: 'Configuração',
     checkAgain: 'Conferir de novo',
     loading: 'Carregando…',
