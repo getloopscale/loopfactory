@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { changeAccount, prepareAccount, buildProgress } from '../panel/provider-account'
-import { providerKey, saveKey, storedKey } from './provider-keys'
+import { providerKey, saveKey, storedKey, sandboxKey, withSandboxAccount } from './provider-keys'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
@@ -364,6 +364,21 @@ describe('an E2B account change', () => {
     expect(await readPause(getDb())).toBeNull()
     expect(await buildProgress(getDb())).toBeUndefined()
     expect(readdirSync(dir)).toEqual(['e2b'])
+  })
+
+  it('keeps a new team pause recorded in the activation millisecond when recovery runs', async () => {
+    saveKey('e2b', candidate, process.env, id)
+    const activated = new Date(storedKey('e2b')!.setAt)
+    await withSandboxAccount(async () => {
+      expect(sandboxKey('e2b')).toBe(candidate)
+      await pauseOnRefusal(getDb(), REFUSED, activated)
+    })
+    await prepareAccount(id, true)
+    expect(await readPause(getDb())).toMatchObject({
+      since: activated.toISOString(),
+      reason: REFUSED,
+    })
+    expect(await buildProgress(getDb())).toBeUndefined()
   })
 
   it('recovers an expired template lease through the real queue without rebuilding', async () => {

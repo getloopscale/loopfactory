@@ -40,6 +40,8 @@ export function withSandboxAccount<T>(work: () => T): T {
   return operation.run({}, work)
 }
 
+export const sandboxGeneration = () => operation.getStore()?.account?.id
+
 export function sandboxAccountCurrent(): boolean {
   const account = operation.getStore()?.account
   return (

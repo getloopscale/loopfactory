@@ -5,7 +5,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { getDb, type Database } from '../db'
 import { setting } from '../db/schema'
 
-import { sandboxAccountCurrent } from './provider-keys'
+import { sandboxAccountCurrent, sandboxGeneration } from './provider-keys'
 import { jobBackend } from './job-backend'
 import {
   admit,
@@ -26,6 +26,13 @@ async function readRaw(db: Database): Promise<string | undefined> {
   return row?.value
 }
 
+// Keep the activation ID in storage only. Old pauses belong to the environment account.
+function pauseGeneration(raw: string | undefined): string | undefined {
+  if (!raw || !parsePause(raw)) return undefined
+  const { generation } = JSON.parse(raw) as { generation?: unknown }
+  return typeof generation === 'string' ? generation : undefined
+}
+
 /** The pause in force, or nothing. */
 export async function readPause(db: Database): Promise<ProviderPause | null> {
   return parsePause(await readRaw(db))
@@ -41,9 +48,15 @@ export async function pauseOnRefusal(db: Database, error: string, now = new Date
   const pause = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
     if (!sandboxAccountCurrent()) return null
-    const next = pauseAfter(error, now, await readPause(tx as unknown as Database))
+    const generation = sandboxGeneration()
+    const raw = await readRaw(tx as unknown as Database)
+    const next = pauseAfter(
+      error,
+      now,
+      pauseGeneration(raw) === generation ? parsePause(raw) : null,
+    )
     if (!next) return null
-    const value = JSON.stringify(next)
+    const value = JSON.stringify({ ...next, generation })
     await tx
       .insert(setting)
       .values({ key: PROVIDER_PAUSE_KEY, value, updatedAt: now })
@@ -83,7 +96,10 @@ export async function admitSandbox(db: Database, now = new Date()): Promise<Admi
   if (admission.kind !== 'probe' || raw === undefined) return admission
   const claimed = await db
     .update(setting)
-    .set({ value: JSON.stringify(admission.next), updatedAt: now })
+    .set({
+      value: JSON.stringify({ ...admission.next, generation: pauseGeneration(raw) }),
+      updatedAt: now,
+    })
     .where(and(eq(setting.key, PROVIDER_PAUSE_KEY), eq(setting.value, raw)))
     .returning({ key: setting.key })
   if (claimed.length > 0) {
@@ -208,12 +224,9 @@ export function deferJobAfterRefusal(job: DeferredJob): Promise<void> {
 }
 
 /** Only jobs deferred by this module can be advanced. A held job must stay held. */
-export async function resumeAfterAccountChange(db: Database, cutoff?: Date) {
+export async function resumeAfterAccountChange(db: Database, replayId?: string) {
   await db.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
-  if (cutoff) {
-    const [row] = await db.select().from(setting).where(eq(setting.key, PROVIDER_PAUSE_KEY))
-    if (row && row.updatedAt > cutoff) return
-  }
+  if (replayId && pauseGeneration(await readRaw(db)) === replayId) return
   await clearPause(db)
   await db.execute(sql`update loopzero_jobs set available_at = now()
     where idempotency_key ~ '-paused-[0-9]+-at-[0-9]+$'

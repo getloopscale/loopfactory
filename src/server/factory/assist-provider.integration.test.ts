@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { Provider } from 'loopzero-agents'
 import { resolveProvider } from 'loopzero/server/agent'
 import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -34,6 +35,8 @@ import {
   refusalKey,
   settingStore,
   watchedFetch,
+  watchedProviders,
+  clearProviderRefusal,
 } from './assist-provider'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 12, 8, minute))
@@ -133,6 +136,17 @@ it('activates a verified model key and clears only its own refusal', async () =>
     const store = settingStore()
     await store.refused('openrouter', at(0), 'credit')
     await store.refused('anthropic', at(0), 'credit')
+    const url = 'https://openrouter.ai/api/v1/chat/completions'
+    const refusal = () => Response.json({ error: { type: 'billing_error' } }, { status: 402 })
+    let release!: (response: Response) => void
+    const pending = watchedFetch(
+      'openrouter',
+      store,
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve
+        }),
+    )(url)
     expect(
       await changeAccount(
         'openrouter',
@@ -144,18 +158,10 @@ it('activates a verified model key and clears only its own refusal', async () =>
     })
     expect(providerKey('openrouter')).toBe('new-private-key')
     expect(process.env.OPENROUTER_API_KEY).toBe('new-private-key')
-    const activated = Date.parse(storedKey('openrouter')!.setAt)
-    let started = activated - 1
-    const call = watchedFetch(
-      'openrouter',
-      store,
-      async () => Response.json({ error: { type: 'billing_error' } }, { status: 402 }),
-      () => new Date(started),
-    )
-    await call('https://openrouter.ai/api/v1/chat/completions')
+    release(refusal())
+    await pending
     expect((await readRefusals(getDb())).map((r) => r.provider)).toEqual(['anthropic'])
-    started = activated + 1
-    await call('https://openrouter.ai/api/v1/chat/completions')
+    await watchedFetch('openrouter', store, async () => refusal())(url)
     expect((await readRefusals(getDb())).map((r) => r.provider)).toContain('openrouter')
   } finally {
     vi.unstubAllGlobals()
@@ -386,3 +392,86 @@ it.each([
     }
   },
 )
+
+it.each(['anthropic', 'openrouter'] as const)(
+  'ignores later refusals and successes from an old %s turn after rotation',
+  async (provider) => {
+    const dir = mkdtempSync(join(tmpdir(), 'old-turn-'))
+    vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+    vi.stubEnv('ANTHROPIC_API_KEY', 'old-key')
+    vi.stubEnv('OPENROUTER_API_KEY', 'old-key')
+    const other = provider === 'anthropic' ? 'openrouter' : 'anthropic'
+    let refused = true
+    const url = 'https://model.test/turn'
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (input !== url)
+        return Response.json(
+          provider === 'anthropic'
+            ? { data: [], has_more: false }
+            : { data: { label: 'factory', usage: 0 } },
+        )
+      return refused
+        ? Response.json({ error: { type: 'billing_error' } }, { status: 402 })
+        : Response.json({})
+    })
+    try {
+      const store = settingStore()
+      await store.refused(other, at(0), 'credit')
+      const plugin = watchedProviders(Provider.builtins(), store).find((p) => p.name === provider)
+      if (plugin?.kind !== 'model-provider' || !plugin.profile.transform?.fetch)
+        throw new Error('missing fetch')
+      const turn = plugin.profile.transform.fetch
+      const old = turn({ apiKey: 'old-key' })
+      const providers = async () => (await readRefusals(getDb())).map((r) => r.provider).sort()
+      await old(url)
+      expect(await providers()).toEqual(['anthropic', 'openrouter'])
+      expect(
+        await changeAccount(provider, 'new-key', createQueueClient(jobBackend(), createOutbox())),
+      ).toEqual({ state: 'saved' })
+      expect(await providers()).toEqual([other])
+      // Both a reused transport and one recreated with the old turn's resolved key.
+      const recreated = turn({ apiKey: 'old-key' })
+      const current = turn({ apiKey: 'new-key' })
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.now() + 1000)
+      for (const stale of [old, recreated]) {
+        refused = true
+        expect((await stale(url)).status).toBe(402)
+        expect.soft(await providers()).toEqual([other])
+        expect((await current(url)).status).toBe(402)
+        expect(await providers()).toEqual(['anthropic', 'openrouter'])
+        vi.setSystemTime(Date.now() + 1000)
+        refused = false
+        expect((await stale(url)).status).toBe(200)
+        expect.soft(await providers()).toEqual(['anthropic', 'openrouter'])
+        await current(url)
+        expect(await providers()).toEqual([other])
+      }
+      expect(JSON.stringify((await getPool().query('select * from setting')).rows)).not.toMatch(
+        /old-key|new-key/,
+      )
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true })
+    }
+  },
+)
+
+it('preserves a replacement refusal recorded in the same millisecond as activation during recovery', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'model-replay-'))
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  try {
+    saveKey('openrouter', 'replacement')
+    const active = storedKey('openrouter')!
+    await settingStore().refused('openrouter', new Date(active.setAt), 'credit')
+    await getDb().transaction((tx) =>
+      clearProviderRefusal(tx as unknown as ReturnType<typeof getDb>, 'openrouter', active.id),
+    )
+    expect(await readRefusals(getDb())).toMatchObject([{ provider: 'openrouter' }])
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
+})

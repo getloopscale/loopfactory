@@ -90,12 +90,12 @@ async function activate(db: Database, provider: KeyProvider, id: string, key?: s
   const replay = active?.id === id
   // Recovery can finish a published change but cannot publish one that the request failed.
   if (!replay && provider !== 'e2b' && key === undefined) return
-  const cutoff = replay ? new Date(active.setAt) : undefined
+  const replayId = replay ? id : undefined
   if (provider === 'e2b' || provider === 'vercel') {
     if ((process.env.FACTORY_SANDBOX?.trim() || 'vercel') === provider)
-      await resumeAfterAccountChange(db, cutoff)
+      await resumeAfterAccountChange(db, replayId)
   } else {
-    await clearProviderRefusal(db, provider, cutoff)
+    await clearProviderRefusal(db, provider, replayId)
   }
   if (!replay) saveKey(provider, key ?? readCandidate(id), process.env, id)
 }
