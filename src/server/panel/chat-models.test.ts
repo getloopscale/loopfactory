@@ -16,8 +16,8 @@ describe('modelName', () => {
 describe('chatModels', () => {
   it('names the defaults when nothing is set', () => {
     expect(chatModels({})).toEqual({
-      chat: { openrouter: 'google/gemini-2.5-flash', codex: 'gpt-6.2-sol' },
-      guide: { openrouter: 'openai/gpt-4.1-mini', codex: 'gpt-6.2-sol' },
+      chat: { openrouter: 'anthropic/claude-haiku-5.5', codex: 'gpt-6.2-sol' },
+      guide: { openrouter: 'anthropic/claude-haiku-5.5', codex: 'gpt-6.2-sol' },
     })
   })
 
