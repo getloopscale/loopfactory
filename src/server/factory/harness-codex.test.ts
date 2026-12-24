@@ -476,18 +476,24 @@ describe('codexHarness', () => {
     expect(sandbox.backend.commands.some((c) => c.includes('codex exec'))).toBe(false)
   })
 
-  it('resumes an ask turn read-only, with no bypass, the prompt by file', async () => {
-    const harness = codexHarness({ kind: 'api-key', secret: 'k' })
-    const sandbox = new FakeSandbox(() => ({ stdout: done }))
-    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
-    const id = '019a0000-0000-7000-8000-000000000001'
+  it.each(['starts', 'resumes'])(
+    '%s an ask turn read-only with the prompt by file',
+    async (mode) => {
+      const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+      const sandbox = new FakeSandbox(() => ({ stdout: done }))
+      const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+      const id = '019a0000-0000-7000-8000-000000000001'
 
-    await harness.resume?.(backend, id, { ...input, ask: true })
-    const command = sandbox.backend.commands.at(-1)!
-    expect(command).toContain('--sandbox read-only')
-    expect(command).not.toContain('--dangerously-bypass-approvals-and-sandbox')
-    expect(command).toContain('< /tmp/factory-prompt.md')
-  })
+      const ask = { ...input, ask: true }
+      if (mode === 'resumes') await harness.resume!(backend, id, ask)
+      else await harness.run(backend, ask)
+      const command = sandbox.backend.commands.at(-1)!
+      const resume = mode === 'resumes' ? ` resume ${id}` : ''
+      expect(command).toContain(`exec --sandbox read-only${resume} --skip-git-repo-check`)
+      expect(command).not.toContain('--dangerously-bypass-approvals-and-sandbox')
+      expect(command).toContain('< /tmp/factory-prompt.md')
+    },
+  )
 })
 
 describe('codexHarness in a directory with a space', () => {
