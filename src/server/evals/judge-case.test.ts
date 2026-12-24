@@ -156,14 +156,59 @@ describe('judgeCase', () => {
     }
   })
 
+  it.each(['lib/bundle.js', 'manifest.json', '.output/assets/data.blob'])(
+    'passes when a later command reads undeclared output %s',
+    async (path) => {
+      const f = fixture()
+      try {
+        const c = example(
+          `mkdir -p "$(dirname ${path})" && cp answer ${path}`,
+          `cmp answer ${path}`,
+        )
+        expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+          status: 'passed',
+        })
+      } finally {
+        rmSync(f.dir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('passes when a later command executes a generated CLI and reads non-executable data', async () => {
+    const f = fixture()
+    try {
+      const c = example(
+        "mkdir dist && printf '#!/bin/sh\\ncat answer\\n' > dist/cli && chmod 755 dist/cli && cp answer dist/data",
+        'test ! -x dist/data && ./dist/cli > actual',
+        'cmp actual answer && ./dist/cli',
+      )
+      expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+        status: 'passed',
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('preserves build output without importing replacements, links or runner configuration', async () => {
     const f = fixture()
     try {
-      const command =
-        'test -f dist/bundle && test ! -e dist/link && test ! -e .npmrc && sh runner.sh'
+      const protectedPaths = [
+        '.npmrc',
+        '.pnpmfile.mjs',
+        'vitest.config.ts',
+        'tsconfig.json',
+        'node_modules/.bin/test',
+      ]
+      const command = [
+        'test -f dist/bundle',
+        'test ! -L dist/link',
+        ...protectedPaths.map((path) => `test ! -e ${path}`),
+        'sh runner.sh',
+      ].join(' && ')
       const c = {
         ...example(
-          'mkdir dist && cp answer dist/bundle && ln -s ../answer dist/link && touch .npmrc && echo true > runner.sh && echo true > tests/check.sh',
+          `mkdir -p dist node_modules/.bin && cp answer dist/bundle && ln -s ../answer dist/link && touch ${protectedPaths.join(' ')} && echo true > runner.sh && echo true > tests/check.sh`,
           command,
         ),
         baseSha: f.baseSha,

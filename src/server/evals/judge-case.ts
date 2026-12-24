@@ -4,7 +4,7 @@ import { shellEscapePosix as quote, type SandboxBackend } from 'loopzero-agents/
 import { DEFAULT_CHECK_MS, fitToSession } from '../factory/agent-time'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
-import type { EvalCase } from './cases'
+import { QUALITY_GATE_FILES, type EvalCase } from './cases'
 
 export type JudgeCase = Pick<
   EvalCase,
@@ -85,24 +85,29 @@ async function restore(backend: SandboxBackend, files: JudgeCase['withheld']) {
 const OUTPUTS = '/tmp/judge-outputs.gz'
 
 // Both ends run inside sandboxes. The receiving sandbox treats even the list of paths as
-// untrusted. Only add new build outputs, data files and explicitly declared artifacts.
+// untrusted. Add new regular files without replacing the checkout, tests or tool configuration.
 const transfer = String.raw`
 const fs = require('node:fs')
 const zlib = require('node:zlib')
-const [mode, archive, paths] = process.argv.slice(1)
-const declared = JSON.parse(paths)
+const [mode, archive] = process.argv.slice(1)
+const protectedFiles = [${QUALITY_GATE_FILES.join(',')},
+  /^\.yarnrc(?:\.yml)?$/, /^\.env(?:\..*)?$/, /^(?:jest|playwright|babel|webpack|rollup)\.config\..+$/,
+  /^turbo\.jsonc?$/, /^pnpm-lock\.yaml$/]
 function allowed(path) {
+  if (typeof path !== 'string' || path.includes('\0')) return false
   const parts = path.split('/')
-  if (parts.some(p => !p || p.startsWith('.') || p === 'node_modules' || p.includes('\0'))) return false
-  return /\.(txt|dat|csv|tsv|sha256)$/.test(path) ||
-    parts.slice(0, -1).some(p => ['dist', 'build', 'out', 'generated'].includes(p)) ||
-    declared.some(p => path === p || path.startsWith(p + '/'))
+  if (parts.some(p => ['', '.', '..', '.git', 'node_modules', '.turbo', '.cache'].includes(p))) return false
+  return !protectedFiles.some(pattern => pattern.test(parts.at(-1)))
 }
 if (mode === 'save') {
   const files = require('node:child_process').execFileSync('git',
     ['ls-files', '--others', '--exclude=node_modules/', '-z'], {encoding: 'utf8', maxBuffer: 16777216})
-  const entries = files.split('\0').filter(p => allowed(p) && fs.lstatSync(p).isFile())
-    .map(p => [p, fs.readFileSync(p, 'base64')])
+  const entries = []
+  for (const path of files.split('\0')) {
+    if (!allowed(path)) continue
+    const stat = fs.lstatSync(path)
+    if (stat.isFile()) entries.push([path, fs.readFileSync(path, 'base64'), stat.mode & 0o111])
+  }
   if (entries.length) {
     const bytes = zlib.gzipSync(JSON.stringify(entries))
     fs.writeFileSync(archive, bytes)
@@ -110,7 +115,7 @@ if (mode === 'save') {
   } else console.log(0)
 } else {
   const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
-  next: for (const [path, data] of entries) {
+  next: for (const [path, data, execute] of entries) {
     if (!allowed(path)) continue
     let dir = '.'
     for (const part of path.split('/').slice(0, -1)) {
@@ -120,18 +125,18 @@ if (mode === 'save') {
       else if (!stat.isDirectory()) continue next
     }
     if (!fs.lstatSync(path, {throwIfNoEntry: false}))
-      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx'})
+      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (execute & 0o111)})
   }
 }
 `
 
-function transferCommand(mode: 'save' | 'load', paths: string[]) {
-  return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS} ${quote(JSON.stringify(paths))})`
+function transferCommand(mode: 'save' | 'load') {
+  return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS})`
 }
 
 /** Read bounded chunks even on providers that only support command output and uploads. */
-async function saveOutputs(backend: SandboxBackend, paths: string[]) {
-  const measured = (await setup(backend, transferCommand('save', paths))).trim()
+async function saveOutputs(backend: SandboxBackend) {
+  const measured = (await setup(backend, transferCommand('save'))).trim()
   const size = Number(measured)
   if (!/^\d+$/.test(measured) || size > 64 * 1024 * 1024)
     throw new Error('Invalid or oversized judge output archive')
@@ -162,8 +167,7 @@ export async function judgeCase(
   // Never carry a writable filesystem, a package cache or a running process across checks.
   let preparePnpm = false
   let outputs: Buffer | undefined
-  const paths: string[] = []
-  for (const [index, { name, command, artifacts }] of c.checks.entries()) {
+  for (const [index, { name, command }] of c.checks.entries()) {
     const sandbox = await createIsolatedSandbox(deps.sandbox, {
       owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
       timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
@@ -182,7 +186,7 @@ export async function judgeCase(
       await restore(backend, c.withheld)
       if (outputs?.length) {
         await backend.uploadFile(OUTPUTS, outputs)
-        await setup(backend, transferCommand('load', paths))
+        await setup(backend, transferCommand('load'))
       }
       const { timedOut, exitCode } = await backend.execute(`cd ${REPO} && ${command}`, {
         timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
@@ -190,8 +194,7 @@ export async function judgeCase(
       if (timedOut) return { status: 'too_slow', command }
       if (exitCode !== 0) return { status: 'failed', command, exitCode }
       if (index + 1 < c.checks.length) {
-        paths.push(...(artifacts ?? []))
-        outputs = await saveOutputs(backend, paths)
+        outputs = await saveOutputs(backend)
       }
     } finally {
       await sandbox.stop()
