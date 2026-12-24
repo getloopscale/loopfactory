@@ -1,8 +1,10 @@
 import { and, desc, eq } from 'drizzle-orm'
 
+import { WORKER_STOPPED } from '../../shared/panel'
 import type { Database } from '../db'
 import { question, task, type TaskStage } from '../db/schema'
 
+import { takeDrain } from '../self-deploy/drain-record'
 import { heldByAnother, type Holder } from './job-holder'
 import { mergeDetailOf } from './merge-task'
 import { enterStage } from './stages'
@@ -10,7 +12,7 @@ import { outcome, type Facts } from './transitions'
 
 /** LoopZero expires a final lease without dispatching it. Reserve one delivery for settlement. */
 export const GUARDED_ATTEMPTS = 2
-export const WORKER_STOPPED = 'the worker that ran this job stopped'
+export { WORKER_STOPPED }
 
 /** Later deliveries settle stopped work and never run the original agent again. */
 export const redelivered = (attempt: number): boolean => attempt > 1
@@ -58,7 +60,7 @@ export function decideStopped(
  * Records the `failed` stage of a task whose job was delivered again, with `WORKER_STOPPED` as its reason, so a
  * person sees it instead of a second run or a merge acknowledged with nothing done. The task's row is locked
  * while it is decided, and a task that moved on (cancelled, finished, sent back to another merge) is left alone.
- * The reason matches no automatic retry: a merge may already have changed GitHub, and a person looks first.
+ * Only a run identified by the self-deploy drain may retry. A merge may already have changed GitHub.
  */
 export async function failStoppedTask(
   db: Database,
@@ -74,7 +76,12 @@ export async function failStoppedTask(
       ended: row.runJobEndedAt !== null,
     })
     if (decided.status === 'failed') {
+      const deployAttemptId =
+        job.event === 'run_stopped' && job.jobId && job.jobId === row.runJobId && !row.runJobEndedAt
+          ? await takeDrain(tx, taskId, job.job, job.jobId)
+          : undefined
       await enterStage(tx, taskId, 'failed', {
+        ...(deployAttemptId ? { deployAttemptId } : {}),
         failedAt: row.stage,
         error: WORKER_STOPPED,
         job: job.job,
