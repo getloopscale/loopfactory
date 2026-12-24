@@ -112,6 +112,7 @@ function Board() {
         {board.error ? <p className="text-sm text-destructive">{board.error}</p> : null}
         {creating && view && view.role !== 'viewer' ? (
           <NewRequest
+            owner={view.role === 'owner'}
             repositories={view.repositories}
             onPlanned={(id) => navigate('/requests?plan=' + id)}
             onCreated={(n) => {
@@ -754,17 +755,43 @@ function Priority({
   )
 }
 
+const GOAL_KEY = 'aifactory.plans.goal'
+// A failed write can leave an older objective in storage. Prefer the latest edit until a write succeeds.
+let unsavedGoal: string | undefined
+
+function savedGoal() {
+  if (unsavedGoal !== undefined) return unsavedGoal
+  try {
+    return window.sessionStorage.getItem(GOAL_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveGoal(goal: string) {
+  try {
+    if (goal === '') window.sessionStorage.removeItem(GOAL_KEY)
+    else window.sessionStorage.setItem(GOAL_KEY, goal)
+    unsavedGoal = undefined
+  } catch {
+    unsavedGoal = goal
+  }
+}
+
 export function NewRequest({
+  owner,
   repositories,
   onCreated,
   onPlanned,
 }: {
+  owner: boolean
   onPlanned: (id: number) => void
   repositories: string[]
   onCreated: (issueNumber: number) => void
 }) {
   const { t } = useCopy()
-  const [repository, setRepository] = useState(repositories[0] ?? '')
+  const [selected, setRepository] = useState(repositories[0] ?? '')
+  const repository = repositories.includes(selected) ? selected : (repositories[0] ?? '')
   const [large, setLarge] = useState(false)
   const [kind, setKind] = useState<RequestKind>('bug')
   // One id for what this form asks, sent with every try: a retry or a second click never opens a second issue. Once it
@@ -778,6 +805,18 @@ export function NewRequest({
     }
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  // Only the owner's previous Plans form used this session key.
+  function describe(text: string) {
+    edit(setDescription)(text)
+    if (owner && large) saveGoal(text)
+  }
+  function chooseLargeRequest(checked: boolean) {
+    edit(setLarge)(checked)
+    if (owner && checked) {
+      if (description === '') setDescription(savedGoal())
+      else saveGoal(description)
+    }
+  }
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const f = t.requests.form
@@ -786,7 +825,16 @@ export function NewRequest({
   if (repositories.length === 0) {
     return (
       <Surface title={f.title} padded>
-        <Quiet>{f.noRepositories}</Quiet>
+        {owner ? (
+          <>
+            <Quiet>{t.plans.enableFirst}</Quiet>
+            <Link className="underline" to="/repositories">
+              {t.plans.openRepositories}
+            </Link>
+          </>
+        ) : (
+          <Quiet>{f.noRepositories}</Quiet>
+        )}
       </Surface>
     )
   }
@@ -794,7 +842,11 @@ export function NewRequest({
     <Surface title={f.title} padded>
       <p className="text-sm text-foreground">{f.scrollHint}</p>
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={large} onChange={(e) => edit(setLarge)(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={large}
+          onChange={(e) => chooseLargeRequest(e.target.checked)}
+        />
         {t.requests.large}
       </label>
       <label className="block text-sm">
@@ -839,7 +891,7 @@ export function NewRequest({
           aria-label={f.description}
           aria-describedby="request-hint"
           value={description}
-          onChange={(e) => edit(setDescription)(e.target.value)}
+          onChange={(e) => describe(e.target.value)}
           rows={kind === 'feature' ? 8 : 3}
           className="mt-1 w-full"
         />
@@ -854,7 +906,7 @@ export function NewRequest({
         context={`a request of kind ${kind}`}
         onUse={(p) => {
           if (p.title) edit(setTitle)(p.title)
-          edit(setDescription)(p.text)
+          describe(p.text)
         }}
       />
       {message ? (
@@ -878,8 +930,11 @@ export function NewRequest({
             description,
           })
             .then(
-              (created) =>
-                'planId' in created ? onPlanned(created.planId) : onCreated(created.number),
+              (created) => {
+                if (owner && large && savedGoal() === description) saveGoal('')
+                if ('planId' in created) onPlanned(created.planId)
+                else onCreated(created.number)
+              },
               (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
             )
             .finally(() => setBusy(false))

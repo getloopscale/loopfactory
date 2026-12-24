@@ -1,7 +1,8 @@
+import { linkedIssues, requestForIssue } from '../factory/request-marker'
 import { requireWholePlan } from './request-plans'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
 
 import {
@@ -63,11 +64,16 @@ export function reviewMarked(body: string, id: string) {
   )
 }
 
-async function latest(db: Database, taskId: number) {
+async function latest(db: Database, taskId: number, planId: number | null) {
   const [row] = await db
     .select()
     .from(businessReview)
-    .where(eq(businessReview.taskId, taskId))
+    .where(
+      and(
+        eq(businessReview.taskId, taskId),
+        planId === null ? isNull(businessReview.planId) : eq(businessReview.planId, planId),
+      ),
+    )
     .orderBy(desc(businessReview.id))
     .limit(1)
   return row as Review | undefined
@@ -96,11 +102,7 @@ async function findSubmission(
   const [found] = matches
   if (found)
     return { number: found.number, url: `https://github.com/${repo}/issues/${found.number}` }
-  const known = await deps.db
-    .select({ number: businessRequest.issueNumber })
-    .from(businessRequest)
-    .where(sql`lower(${businessRequest.repository})=lower(${repo})`)
-  const recorded = new Set(known.map((r) => r.number))
+  const recorded = await linkedIssues(deps.db, repo)
   if (
     ours.some(
       (i) =>
@@ -120,25 +122,12 @@ async function confirm(
   issue: Issue,
   submissionId: string,
 ): Promise<LiveReviewResult> {
-  const [source] = await db
-    .select()
-    .from(businessRequest)
-    .where(
-      and(
-        sql`lower(${businessRequest.repository})=lower(${repo})`,
-        eq(businessRequest.issueNumber, original),
-      ),
-    )
+  const [source] = await db.select().from(businessRequest).where(requestForIssue(repo, original))
   if (issue.number === original) throw uncertain()
   const [conflict] = await db
     .select({ id: businessRequest.id })
     .from(businessRequest)
-    .where(
-      and(
-        sql`lower(${businessRequest.repository})=lower(${repo})`,
-        eq(businessRequest.issueNumber, issue.number),
-      ),
-    )
+    .where(requestForIssue(repo, issue.number))
   if (conflict) throw uncertain()
   const kind = (source?.kind ?? 'feature') as RequestKind
   const [request] = await db
@@ -184,14 +173,16 @@ export async function reviewLive(
   if (outcome(original, 'review_live').kind !== 'action' || !shipment.shipped)
     throw new ActionRefused('Only live requests can be reviewed')
   const actor = actorOf(subject)
+  const planId = await requireWholePlan(deps.db, original)
   // Lock the task, which exists even before the first review. No network read holds a database lock.
   const locked = <T>(work: (db: Database, current: Review | undefined) => Promise<T>) =>
     deps.db.transaction(async (tx) => {
       const [current] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
       if (!current || outcome(current, 'review_live').kind !== 'action')
         throw new ActionRefused('Only live requests can be reviewed')
-      await requireWholePlan(tx, current)
-      return work(tx, await latest(tx, taskId))
+      if ((await requireWholePlan(tx, current)) !== planId)
+        throw new ActionRefused('The request changed. Refresh and try again.')
+      return work(tx, await latest(tx, taskId, planId))
     })
   if (input.kind === 'accept')
     return locked(async (db, current) => {
@@ -199,7 +190,7 @@ export async function reviewLive(
       // its expired reservation is safe, but cannot erase an earlier confirmed review.
       if (current?.writePhase === 'preparing' && expiredClaim(current, now(deps))) {
         await db.delete(businessReview).where(eq(businessReview.id, current.id))
-        current = await latest(db, taskId)
+        current = await latest(db, taskId, planId)
       }
       if (current && current.note !== null)
         throw new ActionRefused('Changes have already been requested')
@@ -208,7 +199,7 @@ export async function reviewLive(
         (
           await db
             .insert(businessReview)
-            .values({ taskId, actor, at: now(deps) })
+            .values({ taskId, planId, actor, at: now(deps) })
             .returning()
         )[0]
       return { kind: 'accepted' as const, actor: row.actor, at: row.at.toISOString() }
@@ -241,7 +232,7 @@ export async function reviewLive(
   let waits = 0
   let reservedId: number | undefined
   for (;;) {
-    const seen = await latest(deps.db, taskId)
+    const seen = await latest(deps.db, taskId, planId)
     if (seen?.note === null) throw new ActionRefused('Already accepted')
     // A displaced preparer only follows its own submission. Even if its issue
     // has since closed, this is not a new click asking for another issue.
@@ -311,6 +302,7 @@ export async function reviewLive(
         .insert(businessReview)
         .values({
           taskId,
+          planId,
           actor,
           at,
           claimedAt: at,

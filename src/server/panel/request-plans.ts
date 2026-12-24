@@ -159,7 +159,7 @@ export async function requireWholePlan(db: Database, original: typeof task.$infe
         sql`lower(${plan.repository})=lower(${original.repository})`,
       ),
     )
-  if (!group) return
+  if (!group) return null
   const siblings = await db
     .select({
       id: task.id,
@@ -190,4 +190,5 @@ export async function requireWholePlan(db: Database, original: typeof task.$infe
     siblings.some((s) => s.stage !== 'released' || !shipmentOf(s.detail).shipped)
   )
     throw new ActionRefused('Only a whole live request can be reviewed')
+  return group.id
 }

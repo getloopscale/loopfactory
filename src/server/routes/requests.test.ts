@@ -178,3 +178,11 @@ it('admits creators to request plan routes and refuses viewers and anonymous cal
   expect(body.parse(input)).toEqual(input)
   expect(() => body.parse({ ...input, large: 'yes' })).toThrow()
 })
+
+it('allows confirmed steps to be filed without starting them', async () => {
+  const { POST } = await import('./requests/plans/[id]/issues')
+  const body = (POST as unknown as { body: { parse: (input: unknown) => unknown } }).body
+  const deferred = { start: false, approved: [{ id: 11, title: 'Export', body: 'Help' }] }
+  expect(body.parse(deferred)).toEqual(deferred)
+  expect(() => body.parse({ ...deferred, start: 'false' })).toThrow()
+})

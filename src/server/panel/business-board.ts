@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   recoverIssue,
+  requestForIssue,
   requestMarker,
   refusedByGithub,
   CLAIM_WAIT_MS,
@@ -20,7 +21,6 @@ import {
   businessReview,
   panelPerson,
   plan,
-  planItem,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -210,6 +210,8 @@ export async function businessBoard(
   if (!role || 'none' in scope) throw new ActionRefused('sign in to the panel')
   const me = personOf(subject)
 
+  // Read tasks before their parent links so a concurrent delivery cannot appear on its own.
+  const every = [...(await listTasks(db)), ...(await listCancelled(db))]
   const requests = await db
     .select()
     .from(businessRequest)
@@ -230,7 +232,6 @@ export async function businessBoard(
         byIssue.set(key, r)
         grouped.add(key)
       }
-  const every = [...(await listTasks(db)), ...(await listCancelled(db))]
   const tasks = every.filter(
     (card) => 'all' in scope || byIssue.has(keyOf(card.repository, card.issueNumber)),
   )
@@ -252,6 +253,7 @@ export async function businessBoard(
     ? await db
         .select({
           taskId: businessReview.taskId,
+          planId: businessReview.planId,
           actor: sql<string>`coalesce(nullif(${panelPerson.label}, ''), ${businessReview.actor})`,
           at: businessReview.at,
           accepted: isNull(businessReview.note),
@@ -264,7 +266,11 @@ export async function businessBoard(
         .where(inArray(businessReview.taskId, ids))
         .orderBy(asc(businessReview.id))
     : []
+  const reviewScopes = new Map(
+    tasks.map((t) => [t.id, byIssue.get(keyOf(t.repository, t.issueNumber))?.planId ?? null]),
+  )
   for (const r of decisions) {
+    if (r.planId !== reviewScopes.get(r.taskId)) continue
     if (r.accepted)
       reviews.set(r.taskId, { kind: 'accepted', actor: r.actor, at: r.at.toISOString() })
     else if (r.number !== null && r.url)
@@ -859,8 +865,7 @@ export async function taskFor(
       .from(businessRequest)
       .where(
         and(
-          sql`lower(${businessRequest.repository}) = lower(${row.repository})`,
-          sql`(${businessRequest.issueNumber} = ${row.issueNumber} or exists (select 1 from ${planItem} where ${planItem.planId} = ${businessRequest.planId} and ${planItem.issueNumber} = ${row.issueNumber}))`,
+          requestForIssue(row.repository, row.issueNumber),
           eq(businessRequest.personId, scope.creator),
         ),
       )

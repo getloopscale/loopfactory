@@ -1950,6 +1950,8 @@ export const selfDeployAttempt = pgTable(
 export const businessReview = pgTable(
   'business_review',
   {
+    /** Null for individual decisions, including those made before plans joined Requests. */
+    planId: integer('plan_id').references(() => plan.id),
     id: serial('id').primaryKey(),
     taskId: integer('task_id')
       .notNull()

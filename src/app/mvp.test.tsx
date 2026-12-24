@@ -37,7 +37,10 @@ function serve(routes: Record<string, Reply>) {
 const refusal = (message: string) => () =>
   new Response(JSON.stringify({ error: 'refused', message }), { status: 409 })
 
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+})
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -1010,6 +1013,97 @@ function Where() {
   return <output aria-label="where">{location.pathname}</output>
 }
 
+describe('large requests', () => {
+  async function mountList(repositories: string[], reply?: Reply) {
+    serve({
+      'GET /api/requests': {
+        role: 'owner',
+        repositories,
+        cards: repositories.length
+          ? [
+              {
+                title: 'An older goal',
+                repository: repositories[0],
+                column: 'queued',
+                taskId: null,
+                issueNumber: null,
+                since: new Date().toISOString(),
+                versions: [],
+                plan: {
+                  id: 2,
+                  status: 'created',
+                  confirmed: true,
+                  canOpen: true,
+                  filed: 2,
+                  total: 2,
+                  live: 1,
+                  steps: [
+                    { title: 'First', issueNumber: 11, column: 'live' },
+                    { title: 'Second', issueNumber: 12, column: 'queued' },
+                  ],
+                },
+              },
+            ]
+          : [],
+      },
+      'POST /api/requests': reply,
+      'GET /api/requests/plans/9': plan({ id: 9 }),
+    })
+    render(
+      <MemoryRouter initialEntries={['/requests']}>
+        <RequestsPage />
+        <Where />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'New request' }))
+  }
+  it('sends the owner to enable a repository when none is enabled', async () => {
+    await mountList([])
+    expect(screen.getByText('Enable a repository first')).toBeDefined()
+    expect(screen.getByRole('link', { name: 'Open Repositories' }).getAttribute('href')).toBe(
+      '/repositories',
+    )
+    expect(screen.queryByText('Create request')).toBeNull()
+    expect(screen.getByText(/No requests yet/)).toBeDefined()
+  })
+  function fill() {
+    fireEvent.click(screen.getByLabelText(/Large request/))
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'CLI' } })
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Add help' } })
+  }
+  it('makes a plan from a goal for an enabled repository and opens it', async () => {
+    await mountList(['paulo/app'], { planId: 9 })
+    expect(screen.getByText('An older goal')).toBeDefined()
+    expect(screen.getByText('1 of 2 live')).toBeDefined()
+    expect(
+      within(screen.getByLabelText('Product'))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['paulo/app'])
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Create request' })
+    expect(button.disabled).toBe(true)
+    fill()
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    expect(await screen.findByText('Two steps.')).toBeDefined()
+    expect(screen.getByLabelText('where').textContent).toBe('/requests')
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+      url: '/api/requests',
+      body: { repository: 'paulo/app', large: true, title: 'CLI', description: 'Add help' },
+      csrf: '1',
+    })
+    expect(calls.some((c) => c.url === '/api/requests/plans/9')).toBe(true)
+  })
+  it('shows why a plan was refused, and stays on the page', async () => {
+    await mountList(['paulo/app'], refusal('paulo/app is not enabled'))
+    fill()
+    fireEvent.click(screen.getByRole('button', { name: 'Create request' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('is not enabled')
+    expect(screen.getByLabelText('where').textContent).toBe('/requests')
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Description').value).toBe('Add help')
+  })
+})
+
 describe('a plan', () => {
   const mount = (id = 3) =>
     render(
@@ -1080,6 +1174,22 @@ describe('a plan', () => {
     expect(
       calls.map((c) => c.method + ' ' + c.url).indexOf('PUT /api/requests/plans/3/items'),
     ).toBeLessThan(calls.map((c) => c.url).indexOf('/api/requests/plans/3/issues'))
+  })
+
+  it('creates the issues without starting them when asked to wait', async () => {
+    serve({
+      'GET /api/requests/plans/3': plan(),
+      'POST /api/requests/plans/3/issues': { created: [101, 102], failure: null },
+    })
+    mount()
+    await screen.findByLabelText('Title of issue 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Create issues' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Created 2 issues.'))
+    expect(calls.find((c) => c.url.endsWith('/issues'))?.body).toMatchObject({
+      start: false,
+      approved: [{ id: 11 }, { id: 12 }],
+    })
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
   })
 
   it('says how far it got when GitHub refuses part of the way', async () => {
@@ -1188,24 +1298,27 @@ describe('a plan', () => {
     ).toEqual([12])
   })
 
-  it('retries only steps still unfiled after confirmation', async () => {
-    const partial = plan()
-    partial.items[0].issueNumber = 101
-    serve({
-      'GET /api/requests/plans/3': { ...partial, confirmed: true },
-      'POST /api/requests/plans/3/issues': { created: [102], failure: null },
-    })
-    mount()
-    expect(await screen.findByText('1 of 2 issues filed')).toBeDefined()
-    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry remaining steps' }))
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
-        start: true,
-        approved: [{ id: 12, title: 'Print help', body: 'Usage' }],
-      }),
-    )
-  })
+  it.each(['ready', 'created'] as const)(
+    'retries only steps still unfiled after confirmation (%s)',
+    async (status) => {
+      const partial = plan()
+      partial.items[0].issueNumber = 101
+      serve({
+        'GET /api/requests/plans/3': { ...partial, status, confirmed: true },
+        'POST /api/requests/plans/3/issues': { created: [102], failure: null },
+      })
+      mount()
+      expect(await screen.findByText('1 of 2 issues filed')).toBeDefined()
+      expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry remaining steps' }))
+      await waitFor(() =>
+        expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+          start: true,
+          approved: [{ id: 12, title: 'Print help', body: 'Usage' }],
+        }),
+      )
+    },
+  )
 
   it('locks an item that is already an issue, links it, and starts it on request', async () => {
     const created = plan({

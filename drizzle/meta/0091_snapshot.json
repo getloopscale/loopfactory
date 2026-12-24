@@ -735,6 +735,12 @@
       "name": "business_review",
       "schema": "",
       "columns": {
+        "plan_id": {
+          "name": "plan_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -850,6 +856,19 @@
         }
       },
       "foreignKeys": {
+        "business_review_plan_id_plan_id_fk": {
+          "name": "business_review_plan_id_plan_id_fk",
+          "tableFrom": "business_review",
+          "tableTo": "plan",
+          "columnsFrom": [
+            "plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "business_review_task_id_task_id_fk": {
           "name": "business_review_task_id_task_id_fk",
           "tableFrom": "business_review",

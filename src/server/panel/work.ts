@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 
 import { getPool, type Database } from '../db'
 import {
@@ -717,15 +717,23 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: F
           milestone,
         }),
       )
-      await deps.db
+      if (!issue) continue
+      const [linked] = await deps.db
         .update(planItem)
         .set({
           issueNumber: issue.number,
           issueUrl: issue.url,
-          started: options.start,
+          started: sql`${planItem.started} or ${issue.started ?? options.start}`,
           filingAt: null,
         })
-        .where(eq(planItem.id, item.id))
+        .where(
+          and(
+            eq(planItem.id, item.id),
+            sql`(${planItem.issueNumber} is null or ${planItem.issueNumber}=${issue.number})`,
+          ),
+        )
+        .returning({ id: planItem.id })
+      if (!linked) throw new ActionRefused('A different issue is already linked to this step')
       created.push(issue.number)
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error)
@@ -768,9 +776,10 @@ async function fileStep(
   token: string,
   item: PlanItemView,
   markerId: string,
-  create: () => Promise<{ number: number; url: string }>,
+  create: () => Promise<{ number: number; url: string; started?: boolean }>,
 ) {
   const [row] = await deps.db.select().from(planItem).where(eq(planItem.id, item.id))
+  if (row.issueNumber !== null) return
   if (row.filingAt) {
     const recovery = deps.recovery
     if (!recovery?.botUserId) throw new ActionRefused('Cannot verify which issue the App opened')
@@ -778,13 +787,20 @@ async function fileStep(
     if ('found' in seen)
       return {
         number: seen.found.number,
+        started: seen.found.labels.includes(FACTORY_LABEL),
         url: `https://github.com/${repo}/issues/${seen.found.number}`,
       }
     if ('unsure' in seen) throw new ActionRefused(seen.unsure)
     if (Date.now() - row.filingAt.getTime() < CLAIM_WAIT_MS)
       throw new ActionRefused('The previous issue creation is still unconfirmed')
   }
-  await deps.db.update(planItem).set({ filingAt: new Date() }).where(eq(planItem.id, item.id))
+  // A delivery may have linked this step during the GitHub read.
+  const [claimed] = await deps.db
+    .update(planItem)
+    .set({ filingAt: new Date() })
+    .where(and(eq(planItem.id, item.id), isNull(planItem.issueNumber)))
+    .returning({ id: planItem.id })
+  if (!claimed) return
   try {
     return await create()
   } catch (error) {

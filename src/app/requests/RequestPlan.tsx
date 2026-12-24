@@ -109,7 +109,7 @@ export default function RequestPlan({ id }: { id: number }) {
     }
   }
 
-  const createIssues = () =>
+  const createIssues = (start: boolean) =>
     act(async () => {
       const at = revision.current
       if (dirty && !plan?.confirmed) await save()
@@ -119,17 +119,17 @@ export default function RequestPlan({ id }: { id: number }) {
         .map(({ id, title, body }) => ({ id, title: title.trim(), body: body.trim() }))
       const result = await post<{ created: number[]; failure: string | null }>(
         `/api/requests/plans/${id}/issues`,
-        { start: true, approved },
+        { start, approved },
       )
       return result.failure
         ? t.plans.refused(result.created.length, result.failure)
-        : t.plans.created(result.created.length, true)
+        : t.plans.created(result.created.length, start)
     })
 
   const waiting = (edits ?? []).filter((e) => e.selected && !e.locked).length
   const hasItems = edits !== undefined && edits.length > 0
   const filed = plan.items.filter((i) => i.issueNumber !== null).length
-  const canAct = plan.status === 'ready' && (!plan.confirmed || waiting > 0)
+  const canAct = plan.confirmed ? waiting > 0 : plan.status === 'ready'
 
   return (
     <Workbench
@@ -182,8 +182,16 @@ export default function RequestPlan({ id }: { id: number }) {
                 ) : null}
                 <Button
                   size="sm"
+                  variant="secondary"
                   disabled={busy || waiting === 0}
-                  onClick={() => void createIssues()}
+                  onClick={() => void createIssues(false)}
+                >
+                  {t.plans.createIssues}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy || waiting === 0}
+                  onClick={() => void createIssues(true)}
                 >
                   {plan.confirmed ? t.requests.retrySteps : t.requests.confirmSteps}
                 </Button>
