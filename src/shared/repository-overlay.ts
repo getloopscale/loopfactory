@@ -4,7 +4,6 @@ export type Skill = 'builder' | 'planner' | 'reviewer' | 'lens'
 export type AdjustmentChange =
   | { kind: 'instruction'; role: (typeof roles)[number]; text: string }
   | { kind: 'addCheck'; name: string; command: string }
-  | { kind: 'addFix'; command: string }
   | { kind: 'skill'; role: Skill; enabled: boolean }
   | { kind: 'runLimit'; minutes: number }
   | { kind: 'costLimit'; usd: number }

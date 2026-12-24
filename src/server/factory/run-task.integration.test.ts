@@ -9696,15 +9696,47 @@ describe("a project's recipe", () => {
   }
   const domainsOf = (sandbox: FakeSandbox) => sandbox.specs[0].egress.map((e) => e.domain)
 
-  it('runs kept overlay fixes, checks, skills and limits alongside the recipe and required review', async () => {
+  it('executes only owner fixes even with a previously applied addFix adjustment', async () => {
     const id = await seedTask()
     const db = getDb()
     const [repo] = await db
       .insert(repository)
-      .values({ fullName: 'paulo/app', enabled: true })
+      .values({ fullName: 'paulo/app', enabled: true, fixes: ['make format'] })
+      .returning()
+    await getPool().query(
+      `insert into overlay_adjustment(repository_id, state, applied_at, proposal)
+       values ($1, 'applied', now(), $2)`,
+      [
+        repo.id,
+        {
+          proposer: 'specialist',
+          mode: 'auto',
+          reason: 'Legacy adjustment',
+          evidence: { tasks: [id], findings: [] },
+          change: { kind: 'addFix', command: 'make extra-fix' },
+        },
+      ],
+    )
+    const sandbox = new FakeSandbox(
+      changed((line) => (line.includes('write-tree') ? { stdout: 'tree0' } : undefined)),
+    )
+    await runOnly(deps(sandbox, { fetchRecipe: async () => recipe }), id)
+    const [verify] = await db
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'verify')))
+    expect(verify.detail).toMatchObject({ fixes: [{ command: 'make format' }] })
+    expect(sandbox.backend.commands.some((line) => line.endsWith('make extra-fix'))).toBe(false)
+  })
+
+  it('runs owner fixes and kept overlay checks, skills and limits alongside the recipe and required review', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    const [repo] = await db
+      .insert(repository)
+      .values({ fullName: 'paulo/app', enabled: true, fixes: ['make format'] })
       .returning()
     for (const change of [
-      { kind: 'addFix', command: 'make format' },
       { kind: 'addCheck', name: 'extra', command: 'make extra' },
       { kind: 'skill', role: 'builder', enabled: false },
       { kind: 'runLimit', minutes: 150 },

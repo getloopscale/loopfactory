@@ -4,11 +4,10 @@ import { appendInstructions, composeOverlay, proposalSchema, refusalReason } fro
 import { withInstructions } from './role-instructions'
 
 it('keeps factory and owner instructions and selects the requested role', () => {
-  const config = composeOverlay({ egress: [] }, [
+  const config = composeOverlay({ egress: [], fixes: ['format'] }, [
     { kind: 'instruction', role: 'builder', text: 'First' },
     { kind: 'instruction', role: 'builder', text: 'Second' },
     { kind: 'skill', role: 'planner', enabled: false },
-    { kind: 'addFix', command: 'format' },
     { kind: 'runLimit', minutes: 45 },
     { kind: 'costLimit', usd: 8 },
   ])

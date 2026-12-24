@@ -17,8 +17,6 @@ function describe(change: AdjustmentChange, c: Copy['overlay']) {
       return [label, change.role, change.enabled ? c.on : c.off]
     case 'addCheck':
       return [label, change.name, change.command]
-    case 'addFix':
-      return [label, change.command]
     case 'runLimit':
       return [label, change.minutes + ' min']
     case 'costLimit':

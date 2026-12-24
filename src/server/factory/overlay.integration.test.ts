@@ -45,6 +45,19 @@ const base: Proposal = {
 const propose = (patch: Partial<Proposal> = {}, name = 'o/r') =>
   proposeAdjustment(getDb(), name, { ...base, ...patch }, async (id) => id)
 
+it('rejects addFix by name before storing a proposal from either source', async () => {
+  for (const proposer of ['person', 'specialist'] as const) {
+    await expect(
+      propose({
+        proposer,
+        // @ts-expect-error Exercise invalid input at the proposal boundary.
+        change: { kind: 'addFix', command: 'make format' },
+      }),
+    ).rejects.toThrow('addFix')
+  }
+  expect((await overlayView(getDb(), 'o/r')).history).toHaveLength(0)
+})
+
 it('records a refusal for removing a check for either proposer', async () => {
   for (const proposer of ['person', 'specialist'] as const) {
     expect(
@@ -149,7 +162,7 @@ it.each(['failed', 'released'])('settles a window of %s tasks exactly once', asy
 it('serializes simultaneous auto proposals on the same repository', async () => {
   const [first, second] = await Promise.all([
     propose(),
-    propose({ change: { kind: 'addFix', command: 'make format' } }),
+    propose({ change: { kind: 'costLimit', usd: 5 } }),
   ])
   expect([first.state, second.state].sort()).toEqual(['applied', 'proposed'])
 })

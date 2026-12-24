@@ -24,38 +24,46 @@ export const proposalSchema = z.strictObject({
       (e) => e.tasks.length + e.findings.length > 0,
       'Identify a task or finding that prompted the change.',
     ),
-  change: z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('instruction'),
-      role: z.enum(roles),
-      text: z
-        .string()
-        .trim()
-        .min(1)
-        .max(8000)
-        .refine((value) => !value.includes('\0')),
-    }),
-    z.strictObject({ kind: z.literal('addCheck'), name, command }),
-    z.strictObject({ kind: z.literal('addFix'), command }),
-    z.strictObject({ kind: z.literal('skill'), role: z.enum(skills), enabled: z.boolean() }),
-    z.strictObject({
-      kind: z.literal('runLimit'),
-      minutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES),
-    }),
-    z.strictObject({ kind: z.literal('costLimit'), usd: z.number().positive() }),
-    // The recipe accepts longer, mixed-case names. Refuse and record those targets too.
-    z.strictObject({
-      kind: z.enum(['removeCheck', 'replaceCheck']),
-      name: z
-        .string()
-        .trim()
-        .min(1)
-        .max(40)
-        .refine((value) => !value.includes('\0')),
-    }),
-    z.strictObject({ kind: z.enum(['loosenGate', 'disableReview']) }),
-    z.strictObject({ kind: z.literal('egress'), domains: z.array(z.string().max(253)).max(20) }),
-  ]),
+  change: z.discriminatedUnion(
+    'kind',
+    [
+      z.strictObject({
+        kind: z.literal('instruction'),
+        role: z.enum(roles),
+        text: z
+          .string()
+          .trim()
+          .min(1)
+          .max(8000)
+          .refine((value) => !value.includes('\0')),
+      }),
+      z.strictObject({ kind: z.literal('addCheck'), name, command }),
+      z.strictObject({ kind: z.literal('skill'), role: z.enum(skills), enabled: z.boolean() }),
+      z.strictObject({
+        kind: z.literal('runLimit'),
+        minutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES),
+      }),
+      z.strictObject({ kind: z.literal('costLimit'), usd: z.number().positive() }),
+      // The recipe accepts longer, mixed-case names. Refuse and record those targets too.
+      z.strictObject({
+        kind: z.enum(['removeCheck', 'replaceCheck']),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(40)
+          .refine((value) => !value.includes('\0')),
+      }),
+      z.strictObject({ kind: z.enum(['loosenGate', 'disableReview']) }),
+      z.strictObject({ kind: z.literal('egress'), domains: z.array(z.string().max(253)).max(20) }),
+    ],
+    {
+      error: ({ input }) =>
+        input && typeof input === 'object' && 'kind' in input && input.kind === 'addFix'
+          ? 'addFix is not allowed. Only the owner can change fixes in repository settings.'
+          : undefined,
+    },
+  ),
 })
 
 // Reserve the name checksForHead can require, even before the changed files are known.
@@ -91,8 +99,6 @@ export function refusalReason(config: RepoConfig, change: AdjustmentChange) {
       if (checks.length >= 8) return 'check_limit'
       break
     }
-    case 'addFix':
-      if ((config.fixes?.length ?? 0) >= 8) return 'fix_limit'
   }
 }
 
@@ -119,9 +125,6 @@ export function composeOverlay(base: RepoConfig, changes: AdjustmentChange[]): R
           ...(result.extraChecks ?? []),
           { name: change.name, command: change.command },
         ]
-        break
-      case 'addFix':
-        result.fixes = [...(result.fixes ?? []), change.command]
         break
       case 'skill':
         result.skills = { ...result.skills, [change.role]: change.enabled }
