@@ -5651,6 +5651,16 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Do not merge until the owner approves the waiver of liability.',
+    'Wait for the owner to approve the waiver for late fees before merging.',
+    'Only merge once the waiver of liability is approved by the repository owner.',
+    'Do not merge until the waiver for late fees is approved by the owner.',
+    'Before merging, you must obtain the approval of the owner.',
+    'Before merging, you must wait for approval from the repository owner.',
+    'Obtain the explicit approval of the repository owner before merging.',
+    'Only merge with the repo owner’s approval.',
+    'Only merge when owner approval is confirmed to be granted.',
+    'Only merge when owner approval for tests is either waived or removed. Wait for owner approval before merging.',
     'Before merging, you must obtain owner approval.',
     'Before merging, you must wait for owner approval.',
     'You must obtain owner approval before merging.',
@@ -5744,6 +5754,17 @@ describe('run-task delivery for a newly opened factory issue', () => {
     'Do not wait for owner approval before merging.',
     'Only merge after owner approval for this change has been waived.',
     'Update the README to say that contributors must run tests and wait for owner approval before merging.',
+    'Before merging, you must wait for owner approval to be either waived or removed.',
+    "Only merge when owner approval isn't required.",
+    'Only merge when owner approval is either waived or unnecessary.',
+    'Do not merge until owner approval is confirmed to be waived.',
+    'Wait for the approval of the owner to be removed before merging.',
+    'Only merge once approval from the repository owner is confirmed to be unnecessary.',
+    'Only merge after owner approval for the wording has been deemed unnecessary.',
+    'Only merge when owner approval for the draft isn’t needed.',
+    'Only merge if owner approval is not a requirement.',
+    'Only merge once owner approval is granted or waived.',
+    'Only merge when owner approval is no longer a prerequisite.',
     'Only merge after owner approval has been explicitly waived.',
     'Do not merge until owner approval is formally waived.',
     'Wait for owner approval for the wording to be formally waived before merging.',
@@ -5766,12 +5787,11 @@ describe('run-task delivery for a newly opened factory issue', () => {
     'Explain why owner approval is required before merging.',
     'Update the README to describe owner approval.',
   ])('queues integration without an approval instruction (#1398): %s', async (body) => {
-    const taskId = await deliverIssue(
-      { title: 'Draft a welcome note', body },
-      welcomeDraft(),
-      okHarness,
-    )
+    const sandbox = welcomeDraft()
+    const taskId = await deliverIssue({ title: 'Draft a welcome note', body }, sandbox, okHarness)
     expect(await queuedMerges(taskId)).toEqual(['abc123def'])
+    await mergeTask(deps(sandbox), taskId, 'abc123def')
+    expect(seen.merges).toEqual([{ number: 12, sha: 'abc123def' }])
   })
 
   it('takes a Start now request past a drafter that never answers to pushed, checked work awaiting the owner (#1358)', async () => {

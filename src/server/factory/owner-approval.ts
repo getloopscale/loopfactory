@@ -35,9 +35,11 @@ const merge =
   /(?:(?:do not|don't|never|must not|mustn't|should not|shouldn't) merge (?:until|without|unless|before)|(?:only merge|merge only) (?:after|once|when|with|if))/
 const approval =
   /(?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b)/
-// A waiver can itself need approval. "Waiver wording" still names work.
-const waiverObject = /waiver(?=$|[,.!?;]| (?:of|for|is|has|before|after|and|to)\b)/
-const subject = `(?! (?:[\\w-]+ )*${waiverObject.source})${objects.source}`
+// A bare waiver refers to the approval gate. A named subject such as
+// "the waiver of liability" is work the owner can still be asked to approve.
+const waiverObject =
+  /(?:an? |the )?(?:approval waiver|waiver (?:of|for) (?:the )?(?:owner )?approval(?: requirement)?|waiver)(?=$|[,.!?;]| (?:is|has|before|after|and|to)\b)/
+const subject = `(?! ${waiverObject.source})${objects.source}`
 const passive = /(?:explicitly )?approved by (?:the )?owner\b/
 const gate = `${merge.source}(?: ${prerequisite} and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
 const request =
@@ -64,24 +66,36 @@ const scope = `(?:for|of|on)${item.source}(?:(?:,${item.source})+(?:,? and${item
 // been waived", "has been formally waived"). Keep them local to the waiver.
 const modifiers = /(?:[a-z-]+ly )*/
 const auxiliary = `(?:is|has ${modifiers.source}been|(?:to|will) ${modifiers.source}be)`
-const waived = `(?:(?:made ${modifiers.source})?(?:waived|bypassed|optional|unnecessary)|(?:not|no longer) ${modifiers.source}(?:required|needed|necessary|mandatory|compulsory))`
+// Read the predicate through reported states and alternatives, stopping
+// before another subject can supply a waiver for an unrelated requirement.
+const state = /(?:(?:[a-z-]+ly|either|or|made|[a-z-]+ed|to be|as) )*/
+const waived = /(?:waived|removed|bypassed|optional|unnecessary|revoked|lifted|dispensed with)/
+const obligation =
+  /(?:required|needed|necessary|mandatory|compulsory|(?:a )?(?:requirement|prerequisite))/
 const waiver = new RegExp(
-  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${modifiers.source}${waived}\\b`,
+  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${state.source}(?:${waived.source}|(?:not|no longer) ${modifiers.source}${obligation.source})\\b`,
   'g',
 )
-const approveWaiver = new RegExp(
-  `\\bapprove(?:s|d)? (?:an? |the )?(?:approval )?${waiverObject.source}`,
-  'g',
-)
+const approveWaiver = new RegExp(`\\bapprove(?:s|d)? ${waiverObject.source}`, 'g')
 
 function mandatory(line: string): boolean {
   const text = line
     .toLowerCase()
+    .replace(/\s+/g, ' ')
     .replace(/(\w)\.(?=\w)/g, '$1_') // A filename within a directive does not end it.
     .replace(/’/g, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/\bisn't\b/g, 'is not')
+    .replace(
+      /\b(?:won't|will (not|no longer)) be\b/g,
+      (_, negative) => `will be ${negative ?? 'not'}`,
+    )
     .replace(/^(?:[-*+] |\d+[.)] )/, '')
-    .replace(/\b(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
+    .replace(/\b(?:repository|repo) owner\b/g, 'owner')
+    .replace(/\b(?:the )?(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
+    .replace(
+      /\b(?:the )?(?:explicit )?approval of (?:the )?owner(?=$|[,.!?;]| (?:before|after|for|on|of|to|is|has|will|must|required|and|or|when|once)\b)/g,
+      'owner approval',
+    )
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
     .replace(/\b(merge|merging) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, '$1')
     .replace(approveWaiver, '…')
