@@ -237,7 +237,12 @@ function setup(
     run: async (_backend, input): Promise<HarnessResult> => {
       prompts.push(input)
       log.push('reviewer')
-      return { ok: opts.ok ?? true, summary: opts.answer ?? GOOD, costUsd: 0.42 }
+      return {
+        ok: opts.ok ?? true,
+        summary: opts.answer ?? GOOD,
+        costUsd: 0.42,
+        costEstimated: true,
+      }
     },
   }
   const asked: string[] = []
@@ -369,6 +374,7 @@ describe('reviewExternalPull', () => {
         externalReviewId: 1,
         role: 'reviewer',
         costUsd: 0.42,
+        costEstimated: true,
         ok: true,
       }),
     ])

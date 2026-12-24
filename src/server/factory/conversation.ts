@@ -169,6 +169,7 @@ export function conversationRun(
     tokensOut: result.tokensOut ?? null,
     attempt: 0,
     costUsd: result.costUsd ?? null,
+    costEstimated: result.costEstimated ?? false,
     durationMs,
     ok,
     quota: result.quota !== undefined,

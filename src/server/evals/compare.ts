@@ -1,3 +1,4 @@
+import { CODEX_PRICING } from '../factory/codex-cost'
 import { retryableFailure } from '../../shared/panel'
 import type { PlantedWeakness } from './cases'
 
@@ -7,8 +8,11 @@ export type CaseResult = {
   passed: boolean
   /** Why it passed or failed, in a line. */
   reason: string
-  /** What the agents said they cost; the sandbox is not included. */
+  /** Sum of known pass costs, excluding the sandbox. Older results omitted unpriced passes. */
   costUsd: number
+  costComplete?: boolean
+  /** Revision of the model rates used when this case includes estimates. */
+  codexPricing?: number
   /** The same cost by role (builder includes the planner and the merger), so a comparison shows where it goes. */
   costByRole?: { builder: number; reviewer: number; security: number; lens?: number }
   durationMs: number
@@ -197,28 +201,47 @@ export function regressionPValue(regressions: number, improvements: number): num
   return tail / 2 ** n
 }
 
+// A legacy case may have a positive Claude subtotal even though its Codex planner went unpriced.
+function costProblem(r: CaseResult, setup?: AgentSetup): string | undefined {
+  if (!Number.isFinite(r.costUsd) || r.costUsd < 0 || r.costComplete === false)
+    return 'missing cost'
+  if (r.codexPricing !== undefined && r.codexPricing !== CODEX_PRICING)
+    return 'different Codex pricing'
+  if (r.costComplete === undefined && r.codexPricing === undefined) {
+    const repo = r.id.split('#')[0]
+    const usedCodex = Object.entries(setup ?? {}).some(
+      ([key, value]) => value === 'codex' && (!key.includes(' ') || key.startsWith(`${repo} `)),
+    )
+    if (usedCodex) return 'legacy result without Codex estimates'
+    if (r.costUsd === 0) return 'missing cost'
+  }
+  return undefined
+}
+
 /** What to tell a person about the cost of the cases that ran to a verdict in both runs. */
 function costNotes(
   costed: CaseResult[],
   earlier: Map<string, CaseResult>,
   measured: number,
+  unavailable: string[],
   means: { now: Summary; before: Summary },
   costRise: number,
 ): string[] {
   if (measured === 0) return []
+  const notes = unavailable.length ? [`cost could not be compared for ${unavailable.join(', ')}`] : []
+  if (notes.length && costed.length < MIN_COST_CASES) return notes
   if (costed.length === 0) return ['no case ran to a verdict in both runs, so the cost was not compared']
   if (costed.length < MIN_COST_CASES) {
     return [
       `only ${costed.length} cases ran to a verdict in both runs, and the cost is compared over ${MIN_COST_CASES} or more`,
     ]
   }
-  const priced = costed.filter((r) => earlier.get(r.id)!.costUsd > 0)
-  if (priced.length === 0) return []
   // The median of the paired excess over the line: one case's variance cannot carry it (#465).
-  const excess = median(priced.map((r) => r.costUsd - earlier.get(r.id)!.costUsd * (1 + costRise)))
-  if (excess <= EPSILON) return []
+  const excess = median(costed.map((r) => r.costUsd - earlier.get(r.id)!.costUsd * (1 + costRise)))
+  if (excess <= EPSILON) return notes
   return [
-    `the median case cost rose past ${1 + costRise}x its baseline (mean per case from ${usd(means.before.meanCostUsd)} to ${usd(means.now.meanCostUsd)}, ${priced.length} cases that ran to a verdict in both runs)`,
+    ...notes,
+    `the median case cost rose past ${1 + costRise}x its baseline (mean per case from ${usd(means.before.meanCostUsd)} to ${usd(means.now.meanCostUsd)}, ${costed.length} cases that ran to a verdict in both runs)`,
   ]
 }
 
@@ -240,7 +263,17 @@ export function compareWithBaseline(
   const improvements = measured.filter((r) => r.passed && !earlier.get(r.id)!.passed).map((r) => r.id)
   const pValue = regressionPValue(regressions.length, improvements.length)
   // Cost is compared over the cases that ran to a verdict in both runs: a case that failed early costs nothing.
-  const costed = measured.filter((r) => reachedVerdict(r) && reachedVerdict(earlier.get(r.id)!))
+  const verdicts = measured.filter((r) => reachedVerdict(r) && reachedVerdict(earlier.get(r.id)!))
+  const unavailable: string[] = []
+  const costed: CaseResult[] = []
+  for (const r of verdicts) {
+    const prior = earlier.get(r.id)!
+    const previous = costProblem(prior, baseline.setup) ?? (prior.costUsd === 0 ? 'zero cost' : undefined)
+    const current = costProblem(r)
+    if (previous) unavailable.push(`${r.id} (baseline) ${previous}`)
+    if (current) unavailable.push(`${r.id} (candidate) ${current}`)
+    if (!previous && !current) costed.push(r)
+  }
   now.meanCostUsd = mean(costed.map((r) => r.costUsd))
   before.meanCostUsd = mean(costed.map((r) => earlier.get(r.id)!.costUsd))
   const counts = { regressions, improvements, unmeasured, pValue, now, before }
@@ -264,7 +297,7 @@ export function compareWithBaseline(
   return {
     ok: reasons.length === 0,
     reasons,
-    costNotes: costNotes(costed, earlier, measured.length, { now, before }, thresholds.costRise),
+    costNotes: costNotes(costed, earlier, measured.length, unavailable, { now, before }, thresholds.costRise),
     ...counts,
   }
 }

@@ -1,3 +1,4 @@
+import { CODEX_PRICING } from '../factory/codex-cost'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -170,6 +171,41 @@ describe('compareWithBaseline', () => {
     const pricier = before.results.map((r) => ({ ...r, costUsd: 0.5 * 1.57 }))
 
     expect(compareWithBaseline(pricier, before)).toMatchObject({ ok: true, costNotes: [] })
+  })
+
+  it('names the side without comparable cost even for one shared verdict', () => {
+    const priced = result('a', true)
+    const missing = { ...priced, costComplete: false }
+    expect(compareWithBaseline([missing], baseline([priced])).costNotes[0]).toContain(
+      'cost could not be compared for a (candidate)',
+    )
+    expect(compareWithBaseline([priced], baseline([missing])).costNotes[0]).toContain(
+      'cost could not be compared for a (baseline)',
+    )
+    expect(compareWithBaseline([result('a', true, 0)], baseline([priced])).costNotes[0]).toContain(
+      'a (candidate)',
+    )
+  })
+
+  it('excludes legacy Codex subtotals and stale rates from both paired means', () => {
+    const prior = baseline([result('o/r#1', true, 3), result('o/s#2', true, 1)])
+    prior.setup = { 'o/r planner': 'codex', 'o/s builder': 'claude-code' }
+    const run = prior.results.map((r) => ({ ...r, costComplete: true }))
+    const compared = compareWithBaseline(run, prior)
+    expect(compared.costNotes[0]).toContain('o/r#1 (baseline) legacy result without Codex estimates')
+    expect(compared.before.meanCostUsd).toBe(1)
+    expect(compared.now.meanCostUsd).toBe(1)
+    expect(compareWithBaseline(run, baseline([{ ...run[0], codexPricing: -1 }])).costNotes[0])
+      .toContain('o/r#1 (baseline) different Codex pricing')
+  })
+
+  it('still compares the priced pairs when one candidate has only a subtotal', () => {
+    const results = before.results.slice(0, 4).map((r) => ({ ...r, codexPricing: CODEX_PRICING }))
+    const run = results.map((r, i) => ({ ...r, costComplete: i !== 0, costUsd: i ? 2 : 0.1 }))
+    const compared = compareWithBaseline(run, baseline(results))
+    expect(compared.costNotes[0]).toContain('a (candidate)')
+    expect(compared.costNotes[1]).toContain('past 2x')
+    expect(compared.now.meanCostUsd).toBe(2)
   })
 
   it('does not judge cost against a baseline that cost nothing', () => {
