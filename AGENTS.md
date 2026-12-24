@@ -436,7 +436,8 @@ reads that file, not a convention.
   the page route, which stays in the evidence for each finding grouped under that signature. A later round that
   reproduces it comments on the open issue with its evidence. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
-  is `verified` only when its journey passed in this round, and a closed one reproduced again is `reopened`, its issue opened
+  is `verified` only when the tagged commit contains the fixing task’s merge and a fresh pass repeats the finding’s
+  steps and sees the expected result. A closed one reproduced again is `reopened`, its issue opened
   again with a comment. What an agent wrote is stored through `redactSecrets`. No file under `release-check/` merges or opens
   a pull request. The panel's Release check page reads `panel/release-check-board.ts` and changes
   nothing. The cron queues the `release-check-round` job, and `runRound` (`release-check/runner.ts`) gives each journey that has

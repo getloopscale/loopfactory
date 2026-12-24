@@ -275,9 +275,9 @@ describe('what a round says of the findings filed before it', () => {
     issueClosed: true,
     ...over,
   })
-  const clean = { reproduced: [], clean: ['release'] }
+  const clean = { reproduced: [], contained: new Set([4]), passed: new Set([4]) }
 
-  it('verifies one whose issue is closed when its journey passed and saw nothing', () => {
+  it('verifies one whose issue is closed when the release contains its fix and its own replay passed', () => {
     expect(decideVerifications([before()], clean)).toEqual([{ id: 4, event: 'gone' }])
   })
 
@@ -289,14 +289,16 @@ describe('what a round says of the findings filed before it', () => {
 
   it.each([
     ['its issue is still open', before({ issueClosed: false }), clean],
-    ['its journey did not pass', before(), { reproduced: [], clean: ['enable-a-repository'] }],
+    ['the tag lacks its merge', before(), { ...clean, contained: new Set<number>() }],
+    ['only another finding passed', before(), { ...clean, passed: new Set([5]) }],
+    ['the replay did not finish', before(), { ...clean, passed: new Set<number>() }],
     ['it is already verified', before({ state: 'verified' }), clean],
   ])('leaves one alone when %s', (_name, finding, round) => {
     expect(decideVerifications([finding], round)).toEqual([])
   })
 
   it('says nothing twice of one that is already reopened and still there', () => {
-    const round = { reproduced: [SIGNATURE], clean: [] }
+    const round = { ...clean, reproduced: [SIGNATURE] }
     expect(decideVerifications([before({ state: 'reopened', issueClosed: false })], round)).toEqual(
       [],
     )
@@ -305,7 +307,7 @@ describe('what a round says of the findings filed before it', () => {
   it.each(['filed', 'verified', 'reopened'] as const)(
     'reopens a reproduced %s finding only when its issue is closed',
     (state) => {
-      const round = { reproduced: [SIGNATURE], clean: ['release'] }
+      const round = { ...clean, reproduced: [SIGNATURE] }
       expect(decideVerifications([before({ state, issueClosed: false })], round)).toEqual([])
       expect(decideVerifications([before({ state })], round)).toEqual([
         { id: 4, event: 'still_there' },
