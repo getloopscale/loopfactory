@@ -101,7 +101,7 @@ export function ProviderAccountForm({
       {!open && !building && (
         <Button
           size="sm"
-          variant="outline"
+          variant="secondary"
           onClick={() => {
             setMessage('')
             setOpen(true)
@@ -138,7 +138,7 @@ export function ProviderAccountForm({
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="ghost"
             disabled={busy}
             onClick={() => {
               setOpen(false)
