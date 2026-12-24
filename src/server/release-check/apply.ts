@@ -812,6 +812,13 @@ async function applyFiling(
       if (!current.length || current.some((member) => member.state !== 'reproduced')) return
       const original = await originalFinding(tx, reopen.id)
       if (!original || !nextFindingState(original.state, 'still_there')) return
+      // Another replay may have taken minutes since we last saw this issue closed.
+      // An open issue still gets the duplicate evidence below.
+      if (
+        current.some(fromReplay) &&
+        !(await deps.issueClosed(round.repository, filing.issueNumber))
+      )
+        return
       if (!current.some((member) => pendingFiling(round, member, deps))) return
       const moved = await moveFinding(tx, original, 'still_there', { checkedRoundId: round.id })
       if (moved) await deps.reopenIssue(round.repository, filing.issueNumber)

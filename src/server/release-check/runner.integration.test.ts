@@ -675,9 +675,12 @@ describe('checking a closed finding against a release', () => {
       evidence: [{ did: 'Requested suggestions', saw: observed, shot: '01.png' }],
     })
 
-  async function filed(mergedSha: string | null | undefined, source = 'explorer') {
+  async function filed(mergedSha: string | null | undefined, source = 'explorer', second?: string) {
     const first = deps({
       explorer: NOTHING,
+      ...(second
+        ? { [second]: JSON.stringify({ passed: false, observed: SEEN.actual, findings: [SEEN] }) }
+        : {}),
       [source]: JSON.stringify({
         passed: false,
         observed: actual,
@@ -691,11 +694,13 @@ describe('checking a closed finding against a release', () => {
       }),
     })
     await runRound(first.round, await round())
-    if (mergedSha !== undefined) {
+    for (const index of first.opened.keys()) {
+      if (mergedSha === undefined) break
+      const issueNumber = 100 + index
       const [delivery] = await getDb()
         .insert(ingress)
         .values({
-          deliveryId: 'fix',
+          deliveryId: `fix-${issueNumber}`,
           event: 'issues',
           payload: {},
           outcome: 'task_created',
@@ -706,7 +711,7 @@ describe('checking a closed finding against a release', () => {
       await getDb().insert(task).values({
         ingressId: delivery.id,
         repository: 'o/factory',
-        issueNumber: 100,
+        issueNumber,
         issueTitle: SEEN.title,
         mergedSha,
       })
@@ -839,6 +844,52 @@ describe('checking a closed finding against a release', () => {
     expect((await findings()).map((f) => f[2])).toEqual(['filed'])
   })
 
+  it('keeps duplicate evidence without reopening an issue opened during a second replay', async () => {
+    const { d, answers, passes, comment, reopen, opened } = await filed(
+      'merge',
+      'journey:release',
+      'explorer',
+    )
+    const id = await round('auto', 'v1.1.0')
+    answers[`verify:1:round:${id}`] = answer('reproduced', actual)
+    answers[`verify:2:round:${id}`] = answer('inconclusive', 'Could not reach the control.')
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:2:')) d.issueClosed = async (_, number) => number !== 100
+      return agent(prompt, label)
+    }
+    expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
+    expect(passes.slice(-2)).toEqual([`verify:1:round:${id}`, `verify:2:round:${id}`])
+    expect(reopen).not.toHaveBeenCalled()
+    expect(opened).toEqual([])
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      100,
+      expect.stringContaining('Requested suggestions'),
+    )
+    const rows = await d.db.select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+    expect(rows).toMatchObject([
+      { state: 'filed', issueNumber: 100, checkedRoundId: null },
+      { state: 'filed', issueNumber: 101, checkedRoundId: null },
+      { state: 'duplicate', issueNumber: 100 },
+    ])
+
+    // Only the inconclusive replay is eligible next round. The first issue is still open.
+    passes.length = 0
+    comment.mockClear()
+    const next = await round('auto', 'v1.2.0')
+    await runRound(d, next)
+    expect(passes.filter((label) => label.startsWith('verify:'))).toEqual([
+      `verify:2:round:${next}`,
+    ])
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      101,
+      expect.stringContaining('repeated the reported steps'),
+    )
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'verified', 'duplicate'])
+  })
+
   it.each(['expected', 'reproduced'])(
     'gives a recurrence priority when %s finishes first',
     async (first) => {
@@ -945,7 +996,7 @@ describe('checking a closed finding against a release', () => {
     },
   )
 
-  it.each(['issue read', 'filing recovery', 'comment lookup'])(
+  it.each(['issue read', 'filing recovery', 'reopen check', 'comment lookup'])(
     'stops settling a pending replay when the deadline passes during %s',
     async (when) => {
       const { d, answers, reopen, comment } = await filed('merge')
@@ -957,8 +1008,10 @@ describe('checking a closed finding against a release', () => {
       const expire = () => {
         d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
       }
-      d.issueClosed = async () => {
-        if (when === 'issue read') expire()
+      let reads = 0
+      d.issueClosed = async (_, number) => {
+        if (number === 100) reads++
+        if (when === 'issue read' || (when === 'reopen check' && reads === 2)) expire()
         return true
       }
       d.issuesSince = async () => {
