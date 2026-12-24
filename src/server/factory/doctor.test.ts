@@ -20,6 +20,7 @@ import {
   failureOf,
   DOCTOR_ITEMS,
   providerChecksItem,
+  assistantProviderItem,
   securityModelItem,
   issuesItem,
   labelItem,
@@ -837,6 +838,7 @@ describe('the report', () => {
     }),
     recipe: readOf({ pending: [], url: 'https://github.com/o/r/blob/main/.factory/setup.json' }),
     sandbox: readOf({}),
+    openRouter: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -867,11 +869,12 @@ describe('the report', () => {
       'sandbox',
       'provider_checks',
       'security_model',
+      'assistant_provider',
       'agent_guide',
       'lockfile',
       'test_entry',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(13)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(14)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -910,6 +913,7 @@ describe('the report', () => {
       recipe: 'ok',
       sandbox: 'ok',
       provider_checks: 'ok',
+      assistant_provider: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
@@ -935,6 +939,7 @@ describe('the report', () => {
       recipe: down,
       sandbox: down,
       providerProofs: down,
+      openRouter: down,
       securityPass: down,
       guide: down,
       manifest: down,
@@ -943,6 +948,18 @@ describe('the report', () => {
     })
     expect(items.map((i) => i.status)).toEqual(items.map(() => 'unknown'))
   })
+})
+
+it('links a low OpenRouter balance to the account without offering automatic repair', () => {
+  const item = assistantProviderItem(
+    readOf({ balance: 1.15, minimum: 5, allowance: null, configured: [], available: [] }),
+  )
+  expect(item).toMatchObject({
+    status: 'blocked',
+    canRepair: false,
+    link: 'https://openrouter.ai/settings/credits',
+  })
+  expect(item.cause).toContain('1.15')
 })
 
 describe('securityModelItem', () => {

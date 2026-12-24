@@ -23,6 +23,7 @@ const repo = () => fake.repo(NAME)
 
 const deps = (): DoctorDeps => ({
   db: getDb(),
+  openRouter: async () => ({ read: true, value: undefined }),
   provider: 'docker',
   github: fake.appClient(),
   api: fake,
@@ -137,6 +138,7 @@ describe('the doctor of a repository', () => {
       ['sandbox', 'ok'],
       ['provider_checks', 'unknown'],
       ['security_model', 'ok'],
+      ['assistant_provider', 'ok'],
       ['agent_guide', 'ok'],
       ['lockfile', 'ok'],
       ['test_entry', 'ok'],

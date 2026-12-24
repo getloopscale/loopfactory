@@ -291,6 +291,15 @@ describe('the assistant under a text box', () => {
     expect(alert.textContent).not.toMatch(/An error occurred/)
   })
 
+  it('does not blame a previous OpenRouter refusal for a masked failure', async () => {
+    assistProviders = [{ ...creditRefusal, provider: 'openrouter' }]
+    agent.error = new Error('An error occurred.')
+    mount()
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      en.assistProblems.couldNot('An error occurred.'),
+    )
+  })
+
   it('reads nothing of the provider while the assistant answers', () => {
     mount()
     expect(healthReads).toBe(0)
@@ -359,6 +368,39 @@ describe('the assistant in the language of the panel', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       copy.assistProblems.creditRefused('Anthropic'),
     )
+  })
+
+  it.each([
+    ['en', en],
+    ['pt-BR', ptBR],
+  ] as const)(
+    'explains a business assistant 402 in %s without owner access',
+    async (language, copy) => {
+      window.localStorage.setItem(LANGUAGE_KEY, language)
+      agent.status = 'error'
+      agent.error = new Error('openrouter:credit')
+      render(
+        <CopyProvider>
+          <Assist kind="answer" text="" onUse={vi.fn()} />
+        </CopyProvider>,
+      )
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        copy.assistProblems.openRouterCredit,
+      )
+      expect(
+        screen.getByRole('link', { name: copy.assistProblems.addCredit }).getAttribute('href'),
+      ).toBe('https://openrouter.ai/settings/credits')
+      expect(healthReads).toBe(0)
+    },
+  )
+
+  it('keeps the OpenRouter link with a recipe fallback even with an unrelated refusal', () => {
+    assistProviders = [creditRefusal]
+    agent.error = new Error('openrouter:credit')
+    mount({ kind: 'setup', fallbackChecks: 'test: npm test' })
+    expect(screen.getByText('test: npm test')).toBeDefined()
+    expect(screen.getByRole('link', { name: en.assistProblems.addCredit })).toBeDefined()
+    expect(healthReads).toBe(0)
   })
 
   it.each(['en', 'pt-BR'] as const)(

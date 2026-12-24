@@ -45,3 +45,4 @@ packages:
 # Run it for legacy plan links before the SPA fallback (#1308).
 patchedDependencies:
   loopzero@0.8.0: patches/loopzero@0.8.0.patch
+  loopzero-agents@0.7.0: patches/loopzero-agents@0.7.0.patch
