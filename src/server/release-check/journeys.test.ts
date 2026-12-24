@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { journeyPrompt } from '../agents/prompts/release-check'
+import { journeyPrompt, reproducePrompt } from '../agents/prompts/release-check'
 
 import { DELIBERATE_FAILURES, JOURNEYS, PROOF_PREFIXES } from './journeys'
 
@@ -159,5 +159,23 @@ it('gives every journey a way to report a staging outage after preflight', () =>
     expect(
       journeyPrompt({ url: 'https://staging.example', repositories: ['o/test'] }, journey),
     ).toContain('"environmentUnavailable":true')
+  }
+})
+
+it('distinguishes inaccessible GitHub evidence from an observed release failure on both passes', () => {
+  const staging = { url: 'https://staging.example', repositories: ['o/test'] }
+  const release = JOURNEYS.find((j) => j.key === 'release')!
+  const first = journeyPrompt(staging, release)
+  expect(first).toContain(release.oracle)
+  const second = reproducePrompt(staging, {
+    title: release.title,
+    steps: release.steps.join('\n'),
+    expected: release.oracle,
+    actual: 'GitHub required sign-in.',
+  })
+  for (const prompt of [first, second]) {
+    expect(prompt).toContain('"githubUnavailable":true')
+    expect(prompt).toContain('access alone prevents a verdict')
+    expect(prompt).toContain('report the observed discrepancy')
   }
 })

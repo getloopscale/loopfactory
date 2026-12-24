@@ -38,6 +38,45 @@ const seen = {
 }
 
 describe("reading a journey's answer", () => {
+  it('keeps an inaccessible GitHub check unknown even with a verdict and findings', () => {
+    const observed = 'Released v0.1.5 in the panel. GitHub required sign-in.'
+    const evidence = [{ saw: 'Sign in' }]
+    const barrier = { githubUnavailable: true, observed, evidence }
+    const answer = JSON.stringify({
+      ...barrier,
+      prepared: true,
+      passed: false,
+      findings: [seen],
+    })
+    for (const response of [JSON.stringify(barrier), answer]) {
+      expect(parseJourney(response)).toMatchObject({
+        passed: undefined,
+        observed,
+        evidence,
+        findings: [],
+      })
+    }
+    for (const response of [barrier, { ...barrier, reproduced: true }]) {
+      expect(parseReproduction(JSON.stringify(response))).toMatchObject({
+        reproduced: false,
+        observed,
+        evidence,
+      })
+    }
+  })
+
+  it('does not infer an access barrier from a sign-in link on a readable page', () => {
+    const answer = JSON.stringify({
+      githubUnavailable: false,
+      observed: 'Sign in link visible. The full tag list is missing the release tag.',
+      passed: false,
+      findings: [seen],
+      reproduced: true,
+    })
+    expect(parseJourney(answer)).toMatchObject({ passed: false, findings: [seen] })
+    expect(parseReproduction(answer)?.reproduced).toBe(true)
+  })
+
   it('reads the verdict, what was seen and the findings', () => {
     const answer = `I went through it.\n${JSON.stringify({ passed: false, observed: 'No tag.', findings: [seen] })}`
     expect(parseJourney(answer)).toEqual({
