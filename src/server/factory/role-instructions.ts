@@ -73,22 +73,20 @@ export async function recordManualInstructions(
     }
   }
   const now = new Date()
-  await db
-    .insert(overlayAdjustment)
-    .values({
-      repositoryId: row.repositoryId,
-      revisionId: row.id,
-      proposer: 'person',
-      mode: 'auto',
-      state: 'kept',
-      reason: 'Owner edited role instructions.',
-      evidence: { tasks: [], findings: [] },
-      previous: { instructions: previous },
-      next: { instructions: next },
-      change: { manualInstructions: next },
-      appliedAt: now,
-      decidedAt: now,
-      evaluatedAt: row.fingerprint ? now : null,
-      outcome: 'Saved directly by the owner.',
-    })
+  await db.insert(overlayAdjustment).values({
+    repositoryId: row.repositoryId,
+    revisionId: row.id,
+    proposer: 'person',
+    mode: 'auto',
+    state: 'kept',
+    reason: 'Owner edited role instructions.',
+    evidence: { tasks: [], findings: [] },
+    previous: { instructions: previous },
+    next: { instructions: next },
+    change: { manualInstructions: next },
+    appliedAt: now,
+    decidedAt: now,
+    evaluatedAt: row.fingerprint ? now : null,
+    outcome: 'Saved directly by the owner.',
+  })
 }

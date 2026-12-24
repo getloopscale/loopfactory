@@ -465,22 +465,20 @@ export async function saveRepository(
     const fields = manualFields.filter((key) => !equal(previous[key], next[key]))
     if (!fields.length) return
     const now = new Date()
-    await tx
-      .insert(overlayAdjustment)
-      .values({
-        repositoryId: updated.id,
-        proposer: 'person',
-        mode: 'auto',
-        state: 'kept',
-        reason: 'Owner edited repository settings.',
-        evidence: { tasks: [], findings: [] },
-        previous,
-        next,
-        change: { manual: Object.fromEntries(fields.map((key) => [key, next[key] ?? null])) },
-        appliedAt: now,
-        decidedAt: now,
-        outcome: 'Saved directly by the owner.',
-      })
+    await tx.insert(overlayAdjustment).values({
+      repositoryId: updated.id,
+      proposer: 'person',
+      mode: 'auto',
+      state: 'kept',
+      reason: 'Owner edited repository settings.',
+      evidence: { tasks: [], findings: [] },
+      previous,
+      next,
+      change: { manual: Object.fromEntries(fields.map((key) => [key, next[key] ?? null])) },
+      appliedAt: now,
+      decidedAt: now,
+      outcome: 'Saved directly by the owner.',
+    })
   })
   const saved = {
     fullName: canonical,
