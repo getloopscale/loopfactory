@@ -1,4 +1,4 @@
-import { jsonObjects } from '../factory/review'
+import { jsonObjects, verdictDocument } from '../factory/review'
 
 import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from './decide'
 import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
@@ -194,4 +194,23 @@ export function parseReproduction(answer: string): ReproductionAnswer | undefine
       evidence: pieces,
     }
   })
+}
+
+/** A negative reproduction alone also covers a blocked pass, so it cannot verify a fix. */
+export function parseVerification(answer: string):
+  | {
+      result: 'expected' | 'reproduced'
+      observed: string
+      evidence: SeenEvidence[]
+    }
+  | undefined {
+  const parsed = verdictDocument(answer)
+  if (!parsed || unavailableReason(parsed)) return undefined
+  const observed = text(parsed.observed)
+  const pieces = evidence(parsed.evidence)
+  const result = parsed.result
+  if (!observed || !pieces.some((piece) => piece.did)) return undefined
+  if (result !== 'reproduced' && !(result === 'expected' && parsed.completed === true))
+    return undefined
+  return { result, observed, evidence: pieces }
 }
