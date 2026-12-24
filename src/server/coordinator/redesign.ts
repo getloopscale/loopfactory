@@ -138,7 +138,9 @@ const RECOGNITION =
 // Do not mistake instructions to discard the old recogniser for instructions to keep it.
 const FALLBACK = /\b(?:parsed (?:values?|defaults?|results?)|fallback parser|stricter parser)\b/i
 const STRUCTURED =
-  /^(?:only )?(?:the |a )?(?:declared|structured|explicit) (?:JSON |form )?(?:fields?|array|envelope|contract|list)\b/i
+  /^(?:only )?(?:the |a )?(?:(?:declared|structured|explicit) )?(?:JSON|form|schema-validated) (?:fields?|array|envelope|contract|list|payload|object|document)\b/i
+const DECLARED =
+  /^(?:only )?(?:the |a )?(?:declared|structured|explicit) (?:fields?|array|envelope|contract|list)\b/i
 const REMOVAL = /\b(?:stop|remove|drop|eliminate|ignore|disable|avoid|replace)\b/i
 const NEGATION =
   /\b(?:instead of|rather than|without)\b|\b(?:no|never|not|don't|no longer)(?:\s+(?:use|allow|fall back to|fallback to)\b.*)?\s*$/i
@@ -154,16 +156,28 @@ function recognitionInput(before: string, action: string, object: string): strin
   const nominal = NOMINAL.test(action)
   if (nominal && (/^\s*no\b/i.test(before) || DISCARDED.test(object))) return undefined
   const subject = nominal || PASSIVE.test(before) ? before.trim() : ''
-  const from = /\bfrom\s+(.+)/i.exec(object)?.[1]
-  // A message can carry declared fields. Explicit prose is still unstructured.
-  const input = from ?? [subject, action, object].join(' ')
+  // A leading "from" belongs to the following operation, just like a trailing one.
+  const source =
+    /\bfrom\s+(.+)/i.exec(object)?.[1] ?? /(?:^|,)\s*from\s+([^,]+),?\s*$/i.exec(before)?.[1]
+  if (source && (STRUCTURED.test(source) || DECLARED.test(source))) return undefined
+
+  // For a decoder the payload is the input and a message may just carry it.
+  // For inference the fields are outputs, so their names cannot exempt the source.
+  const input = source ?? [subject, action, object].join(' ')
+  const payload = PASSIVE.test(before) ? subject : object
   if (
     !PROSE.test(input) &&
-    (STRUCTURED.test(object) || STRUCTURED.test(subject) || STRUCTURED.test(input))
+    ((/^pars/i.test(action) && (STRUCTURED.test(payload) || DECLARED.test(payload))) ||
+      (/^extract/i.test(action) && STRUCTURED.test(payload)))
   )
     return undefined
   return input
 }
+
+// A prohibition governs the rest of a list, including a fallback introduced
+// by a verb such as "use". A new condition or a contrast starts a fresh action.
+const COORDINATED =
+  /(?:,|\b(?:and|or|nor))\s*(?:(?:fall back to|use|allow|rely on|default to)\s+(?:(?:a|the)\s+)?(?:fallback\s+)?)?$/i
 
 // Check each operation independently. Keep shared objects ("repository and title") together,
 // but exclude a following instruction that only mentions the old input.
@@ -172,7 +186,7 @@ function recognitionInputs(rule: string): string[] {
   const clauses = rule
     .replace(STRUCTURED_MESSAGE, '')
     .split(
-      /[.;,\n]|\b(?:but|otherwise|then|with|and (?:ignore|disregard|leave|remove|drop))\b|(?=\b(?:instead of|rather than)\b)/i,
+      /[.;\n]|\b(?:but|otherwise|then|with|and (?:ignore|disregard|leave|remove|drop))\b|(?=\b(?:instead of|rather than)\b)/i,
     )
   for (const clause of clauses) {
     const actions = [...clause.matchAll(new RegExp(RECOGNITION, 'gi'))]
@@ -183,12 +197,19 @@ function recognitionInputs(rule: string): string[] {
       const link = clause.slice(start, action.index)
       const before = link.split(/\b(?:and|or)\b/i).at(-1)!
       start = action.index + action[0].length
-      const object = clause.slice(start, actions[i + 1]?.index).trim()
+      // A comma ends this object's span but can still connect the next verb
+      // to a shared prohibition or separate a fronted source from its verb.
+      const object = clause
+        .slice(start, actions[i + 1]?.index)
+        .split(',', 1)[0]
+        .trim()
       // A relative clause may describe the recogniser being removed ("the parser that
       // extracts ..."). A new independent operation gets its own polarity.
       // "Never parse or extract" shares a prohibition. "Remove the parser and
       // extract" instead gives two independent instructions.
-      shared = NEGATION.test(before) || (shared && /\b(?:and|or|nor)\s*$/i.test(link))
+      shared =
+        NEGATION.test(before) ||
+        (shared && COORDINATED.test(link) && !/\b(?:if|when|unless|except|instead)\b/i.test(link))
       negated =
         shared ||
         (negated && /^\s*(?:that|which|to)\b/i.test(before)) ||
