@@ -7,6 +7,7 @@ import {
   PROOF_REPORT,
   addsProofFinding,
   checkRunner,
+  checksForHead,
   namedCommand,
   namedRunner,
   readReport,
@@ -40,6 +41,35 @@ const listing = (...paths: string[]) => ({ stdout: paths.map((p) => `${p}\0`).jo
 function backendFor(files: string[], extra: (c: string) => Reply | undefined = () => undefined) {
   return new FakeBackend((c) => (c.includes(' diff -z ') ? listing(...files) : extra(c)))
 }
+
+describe('checksForHead', () => {
+  const install = { name: 'install', command: 'npm ci' }
+  const npm = { ...run, checks: [install] }
+
+  it('requires npm test after npm ci for changed tests', async () => {
+    expect(await checksForHead(backendFor(['test/example.js']), npm)).toEqual([
+      install,
+      { name: 'test', command: 'npm test' },
+    ])
+  })
+
+  it('keeps installation alone for unrelated changes', async () => {
+    expect(await checksForHead(backendFor(['src/example.js']), npm)).toEqual([install])
+  })
+
+  it('leaves explicit tests and other installers alone', async () => {
+    for (const checks of [[install, { name: 'unit', command: 'npm test' }], [run.checks[0]]]) {
+      const backend = backendFor(['example.test.js'])
+      expect(await checksForHead(backend, { ...run, checks })).toEqual(checks)
+      expect(backend.commands).toEqual([])
+    }
+  })
+
+  it('stops verification if the changed files cannot be read', async () => {
+    const backend = new FakeBackend(() => ({ exitCode: 128, stderr: 'missing commit' }))
+    await expect(checksForHead(backend, npm)).rejects.toThrow('missing commit')
+  })
+})
 
 describe('proveTests', () => {
   it('is proven, naming the check, when a check fails on the base with the head tests', async () => {

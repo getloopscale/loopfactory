@@ -3025,6 +3025,45 @@ describe('runTask review loop', () => {
     expect(seen.pulls).toEqual([])
   })
 
+  it('runs npm test when an install-only task changes a test file', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes(' diff -z ')) return { stdout: 'example.test.js\0' }
+        if (command.endsWith('npm test') && !onBase(command))
+          return { exitCode: 1, stderr: 'expected 2, got 3' }
+        return undefined
+      }),
+    )
+    const result = await runTask(
+      deps(sandbox, {
+        checks: [{ name: 'install', command: 'npm ci' }],
+        harness: resumableBuilder(),
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+    const rows = await getDb()
+      .select()
+      .from(evidence)
+      .where(eq(evidence.taskId, id))
+      .orderBy(evidence.id)
+    expect(rows[0]).toMatchObject({ sha: 'abc123def', command: 'npm ci', passed: true })
+    expect(rows[1]).toMatchObject({
+      sha: 'abc123def',
+      name: 'test',
+      command: 'npm test',
+      passed: false,
+      output: expect.stringContaining('expected 2, got 3'),
+    })
+    expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+    expect(await stagesOf(id)).not.toContain('merge')
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(seen.branchMerges).toEqual([])
+  })
+
   it('runs the checks again on the same commit when a rework after failing checks changes nothing', async () => {
     const id = await seedTask()
     const lazy: CodingHarness = {

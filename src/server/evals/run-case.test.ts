@@ -139,11 +139,12 @@ function sandbox(world: World = {}) {
       return { stdout: changed ? ' M src/cli.ts\n' : '' }
     }
     if (command.endsWith('&& fix-it')) return { ...world.fix } as Reply
-    if (command.startsWith('cd /tmp/aifactory-base') && command.includes('pnpm test'))
+    const test = command.includes('pnpm test') || command.endsWith('&& npm test')
+    if (command.startsWith('cd /tmp/aifactory-base') && test)
       return { exitCode: baseExits.shift() ?? 0, stdout: 'ran' }
     if (command.includes('pnpm test:integration'))
       return { exitCode: world.integrationExit ?? 0, stdout: world.integrationOutput ?? '' }
-    if (command.includes('pnpm test'))
+    if (test)
       return { exitCode: exits.shift() ?? 0, stdout: outputs.shift() ?? 'ran' }
     if (command.includes('diff --name-status'))
       return {
@@ -362,6 +363,21 @@ describe('runCase', () => {
           : execute(command)
       return provider
     }
+
+    it.each([true, false])('gates install-only cases on npm test with proof off (passes = %s)', async (passes) => {
+      vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'off')
+      const provider = withTests(sandbox({ checkExits: Array(6).fill(passes ? 0 : 1) }))
+      const builder = agent('builder', planned(built(), built('try 2'), built('try 3')))
+      const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+      const result = await runCase(deps(provider, builder, reviewer), {
+        ...evalCase,
+        checks: [{ name: 'install', command: 'npm ci' }],
+      })
+
+      expect(provider.backend.commands.some((c) => c.endsWith('&& npm test'))).toBe(true)
+      expect(result.passed).toBe(passes)
+      if (!passes) expect(result.reason).toBe('checks failed: test')
+    })
 
     it('does not approve in auto when the tests the case adds pass on its base', async () => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
