@@ -1,7 +1,54 @@
+import { execFileSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+import { readBuildCommit } from '../factory/build-identity'
+import { readServed, type Served } from '../release-check/staging'
+import { HEALTH_WAIT_MS, PRODUCTION_URL } from '../self-deploy/deploy'
+
 import { pruneClientAssets } from './client-assets'
 
-try {
-  pruneClientAssets()
-} catch (error) {
-  console.warn('Could not prune old panel assets', error)
+function prune(root: string) {
+  try {
+    pruneClientAssets(root)
+  } catch (error) {
+    console.warn('Could not prune old panel assets', error)
+  }
+}
+
+// Type=simple returns from restart before LoopZero has opened its port.
+export async function restartLocal(options: {
+  root: string
+  restart: () => void
+  served: () => Promise<Served>
+  commit: string | null
+  waitMs: number
+}) {
+  const { commit, root, restart, served, waitMs } = options
+  restart()
+  if (!commit) throw new Error('Cannot verify startup without a build commit')
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    const answer = await served()
+    if ('commit' in answer && answer.commit === commit) return prune(root)
+    if (Date.now() >= deadline) {
+      const reason = 'error' in answer ? answer.error : 'served commit ' + answer.commit
+      throw new Error(`Panel startup failed for ${commit}: ${reason}`)
+    }
+    await sleep(2_000)
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--local') {
+    await restartLocal({
+      root: process.cwd(),
+      restart: () =>
+        execFileSync('systemctl', ['--user', 'restart', 'aifactory.service'], { stdio: 'inherit' }),
+      served: () =>
+        readServed(process.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL),
+      commit: readBuildCommit(),
+      waitMs: HEALTH_WAIT_MS,
+    })
+  } else pruneClientAssets()
 }

@@ -4,7 +4,11 @@ import { storageFromEnv } from './src/server/db/config'
 import { JOB_SHUTDOWN_WAIT_MS } from './src/server/factory/drain'
 import { jobBackend } from './src/server/factory/job-backend'
 import { LOCK_SECONDS } from './src/server/factory/lease'
-import { isServerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
+import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
+
+import { activateClient } from './src/server/ops/client-assets'
+
+if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 
 /**
  * The project has two surfaces, and one of them is the whole backend.

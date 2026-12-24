@@ -1,5 +1,13 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 
 import { z } from 'zod'
 
@@ -21,14 +29,31 @@ export function publishBuild(root = process.cwd()) {
   writeFileSync(join(next, inventory), JSON.stringify(assets))
   for (const file of [...output.filter((file) => file !== index), index, inventory]) {
     const destination = join(live, file)
+    // A URL such as /sw.js can name different bytes in the two releases.
+    if (file.startsWith('client' + sep) && file !== index && existsSync(destination)) continue
     mkdirSync(dirname(destination), { recursive: true })
     renameSync(join(next, file), destination)
   }
+  const pending = join(live, 'pending-client')
+  rmSync(pending, { recursive: true, force: true })
+  renameSync(join(next, 'client'), pending)
+}
+
+// The main server loads its config before reading the new index. A worker may start
+// while the old server still serves the panel, so only the main server switches URLs.
+export function activateClient(root = process.cwd()) {
+  const pending = join(root, '.loopzero', 'pending-client')
+  if (!existsSync(pending)) return
+  for (const file of files(pending)) {
+    renameSync(join(pending, file), join(root, '.loopzero', 'client', file))
+  }
+  rmSync(pending, { recursive: true })
 }
 
 // Called only after restart. Keep the full bundle, including lazy chunks absent from index.html.
 export function pruneClientAssets(root = process.cwd()) {
   const live = join(root, '.loopzero')
+  if (existsSync(join(live, 'pending-client'))) throw new Error('Panel activation still pending')
   const dir = join(live, 'client', 'assets')
   const names = z
     .array(z.string().min(1))
