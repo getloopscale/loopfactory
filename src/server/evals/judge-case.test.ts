@@ -1,0 +1,166 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { SandboxBackend } from 'loopzero-agents/sandbox'
+import { describe, expect, it, vi } from 'vitest'
+
+import { divergedRepository } from '../../test/diverged-repository'
+import { LocalBackend } from '../../test/local-backend'
+import { FakeSandbox, type Reply } from '../factory/fake-sandbox'
+import { judgeCase, type JudgeCase } from './judge-case'
+
+const bundle = Buffer.from('bundle')
+const head = 'b'.repeat(40)
+function example(...commands: string[]): JudgeCase {
+  return {
+    id: 'o/r#7',
+    repository: 'o/r',
+    baseSha: 'a'.repeat(40),
+    checks: commands.map((command) => ({ name: command, command })),
+    egress: [],
+    withheld: [],
+  }
+}
+
+function scripted(answer: (command: string) => Reply & { timedOut?: boolean }) {
+  return new FakeSandbox((command) =>
+    command.includes('bundle unbundle')
+      ? { stdout: `${head} refs/heads/topic\n` }
+      : command.startsWith('cd ')
+        ? answer(command)
+        : {},
+  )
+}
+
+// Only test-authored files and commands run on this local backend. Map the sandbox to a temporary tree.
+function fixture() {
+  const { dir, baseSha, taskSha } = divergedRepository({
+    behind: false,
+    branch: { answer: 'wrong', 'tests/check.sh': 'exit 0' },
+  })
+  const file = join(dir, 'topic.bundle')
+  execFileSync('git', ['-C', dir, 'bundle', 'create', file, 'factory/7', '^' + baseSha])
+  const local = new LocalBackend()
+  const path = (s: string) =>
+    s.replaceAll('/tmp/', dir + '/').replace('https://github.com/o/r.git', 'file://' + dir)
+  const stop = vi.fn(async () => {})
+  class FixtureBackend extends SandboxBackend {
+    execute(command: string) {
+      return local.execute(path(command))
+    }
+
+    async uploadFile(target: string, content: string | Buffer) {
+      writeFileSync(path(target), content)
+    }
+  }
+  const sandbox = {
+    name: 'fixture',
+    create: async () => ({ backend: new FixtureBackend(), stop }),
+  }
+  return { dir, baseSha, taskSha, sandbox, stop, bytes: readFileSync(file) }
+}
+
+describe('judgeCase', () => {
+  it('applies the delivered branch to the recorded base in a fresh sandbox', async () => {
+    const f = fixture()
+    try {
+      const c = example(
+        `test "$(git rev-parse HEAD)" = ${f.taskSha}`,
+        'test -f package.json && test -f answer',
+      )
+      expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+        status: 'passed',
+      })
+      expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('overwrites a passing replacement test with the failing trusted copy', async () => {
+    const f = fixture()
+    try {
+      const command = 'sh tests/check.sh'
+      const c = {
+        ...example(command),
+        baseSha: f.baseSha,
+        withheld: [{ path: 'tests/check.sh', content: 'grep -qx right answer || exit 17' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 17 })
+      expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports the first failing withheld check and its exit code', async () => {
+    const sandbox = scripted((command) => ({ exitCode: command.endsWith('first') ? 0 : 9 }))
+    expect(await judgeCase({ sandbox }, example('first', 'second', 'third'), bundle)).toEqual({
+      status: 'failed',
+      command: 'second',
+      exitCode: 9,
+    })
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(2)
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it('returns too_slow when a command reaches its limit', async () => {
+    const sandbox = scripted(() => ({ timedOut: true, exitCode: 0 }))
+    const execute = vi.spyOn(sandbox.backend, 'execute')
+    expect(await judgeCase({ sandbox, checkMs: 123 }, example('slow', 'later'), bundle)).toEqual({
+      status: 'too_slow',
+      command: 'slow',
+    })
+    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('&& slow'), { timeoutMs: 123 })
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it('passes when every recorded command exits zero', async () => {
+    const sandbox = scripted(() => ({ exitCode: 0 }))
+    for (let i = 0; i < 2; i++) {
+      expect(await judgeCase({ sandbox }, example('one', 'two'), bundle)).toEqual({
+        status: 'passed',
+      })
+    }
+    expect(sandbox.specs).toHaveLength(2)
+    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(4)
+  })
+
+  it('ignores command output when deciding the verdict', async () => {
+    const sandbox = scripted(() => ({ stdout: 'failed', stderr: 'timeout', exitCode: 0 }))
+    expect(await judgeCase({ sandbox }, example('tests'), bundle)).toEqual({ status: 'passed' })
+  })
+
+  it('leaves a case without checks unjudged', async () => {
+    const sandbox = new FakeSandbox()
+    expect(await judgeCase({ sandbox }, example(), bundle)).toEqual({ status: 'unjudged' })
+    expect(sandbox.specs).toHaveLength(0)
+  })
+
+  it('rejects ambiguous bundles before running checks', async () => {
+    const sandbox = new FakeSandbox(() => ({
+      stdout: `${head} refs/heads/topic\n${'c'.repeat(40)} refs/heads/other\n`,
+    }))
+    await expect(judgeCase({ sandbox }, example('tests'), bundle)).rejects.toThrow(
+      'one delivered head',
+    )
+    expect(sandbox.backend.commands.some((cmd) => cmd.startsWith('cd '))).toBe(false)
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it('rejects withheld paths outside the checkout', async () => {
+    const sandbox = scripted(() => ({}))
+    const c = { ...example('tests'), withheld: [{ path: '../outside', content: 'text' }] }
+    await expect(judgeCase({ sandbox }, c, bundle)).rejects.toThrow('Invalid withheld file path')
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it('stops the sandbox when setup fails', async () => {
+    const sandbox = new FakeSandbox(() => ({ exitCode: 1 }))
+    await expect(judgeCase({ sandbox }, example('tests'), bundle)).rejects.toThrow(
+      'Judge setup failed',
+    )
+    expect(sandbox.stopped).toBe(1)
+  })
+})
