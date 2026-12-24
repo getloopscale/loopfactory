@@ -27,7 +27,7 @@ const toolIn = (agentId: string, tool: AgentTool, copy: AgentCopy): AgentTool =>
 
 /**
  * The catalog in the panel's language (#1095): the name and the role of each agent and the description of each
- * tool. Everything else (the prompts, the models, the settings) stays as the server read it from the code.
+ * tool, plus the Builder's timing and model guidance. Prompts, models and settings stay as the server sent them.
  */
 export function localizeAgents(
   agents: AgentEntry[],
@@ -37,6 +37,10 @@ export function localizeAgents(
   return agents.map((agent) => ({
     ...agent,
     ...wordsOf(agent, copy, guideNames),
+    ...(agent.id === 'builder' && {
+      when: copy.builderDetails.when,
+      engine: { ...agent.engine, change: copy.builderDetails.change },
+    }),
     tools: agent.tools.map((tool) => toolIn(agent.id, tool, copy)),
   }))
 }
