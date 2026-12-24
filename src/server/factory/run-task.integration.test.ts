@@ -5651,6 +5651,13 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Important: Do not merge until the owner approves.',
+    'Requirement: Wait for owner approval before merging.',
+    'Owner approval is mandatory before merging.',
+    'Before merging, owner approval is necessary.',
+    'Owner approval is needed before integration.',
+    'Only merge when owner approval is granted or a waiver is issued. Never merge without owner approval.',
+    'Only merge when owner approval is granted or a waiver for tests is issued.',
     'Do not merge until the owner approves the waiver to extend the deadline.',
     'Do not merge until the waiver to extend the deadline is approved by the owner.',
     'Wait for the owner to approve the waiver to extend the deadline before merging.',
@@ -5761,6 +5768,15 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Wait for owner approval before merging is a sample instruction.',
+    'Do not merge until the owner approves is an example.',
+    'Before merging, obtain owner approval is a suggested rule.',
+    'Only merge when owner approval is granted or a waiver is issued.',
+    'Only merge once the owner approves or an explicit waiver is granted.',
+    'Wait for owner approval or a waiver before merging.',
+    'Owner approval is mandatory before merging only in the example.',
+    'Example: Do not merge until the owner approves.',
+    'Important: Owner approval is not mandatory before merging.',
     'Document the steps to run checks and request owner approval before merging.',
     'Explain how to run checks and then request owner approval before merging.',
     'You do not need to run checks and then wait for owner approval before merging.',

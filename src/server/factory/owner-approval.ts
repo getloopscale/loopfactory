@@ -4,7 +4,8 @@ type Request = Pick<Issue, 'title' | 'body'>
 
 // Match positive command forms. A description such as "explain how to ..." or
 // a negation such as "no need to ..." cannot introduce an imperative.
-const start = /(?:^|[.!?;] +|\bbut )/
+const start =
+  /(?:^|[.!?;] *|\bbut )(?:(?:important|mandatory|required|requirements?|merge (?:rule|requirement)|note): *)?/
 // Lists may contain several objects, including quoted names. Stop at an
 // embedded instruction so a description of someone else's work stays inert.
 const objectWord =
@@ -39,14 +40,15 @@ const approval =
 // A bare waiver refers to the approval gate. A named subject such as
 // "the waiver of liability" is work the owner can still be asked to approve.
 const waiverObject =
-  /(?:an? |the )?(?:approval waiver|waiver (?:of|for|to (?:bypass|waive|remove|skip)) (?:the )?(?:owner )?approval(?: requirement)?|waiver)(?=$|[,.!?;]| (?:is|has|before|after|and)\b)/
+  /(?:an? |the )?(?:explicit |formal |written )?(?:approval waiver|waiver (?:from|by) (?:the )?owner|waiver (?:of|for|to (?:bypass|waive|remove|skip)) (?:the )?(?:owner )?approval(?: requirement)?|waiver)(?=$|[,.!?;]| (?:is|has|before|after|and|was|must|can)\b)/
 // A passive subject can contain an infinitive ("request to extend …").
 // Unlike the task lead, it must end at the verb "is/has been approved".
 const subject = `(?! ${waiverObject.source})(?:,? ${objectWord.source})+`
 const passive = /(?:explicitly )?approved by (?:the )?owner\b/
 const gate = `${merge.source}(?: ${prerequisite} and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
-const request =
-  /(?:(?:wait for|ask for|request|require|get|obtain) owner approval|(?:wait for|ask) (?:the )?owner to (?:explicitly )?approve|hand\b[^.!?;]*? over (?:to (?:the )?owner for approval|for owner approval)|(?:the )?owner must (?:explicitly )?approve|owner approval (?:(?:is )?required|must be obtained))\b/
+const obligation =
+  /(?:required|needed|necessary|mandatory|compulsory|(?:a )?(?:requirement|prerequisite))/
+const request = String.raw`(?:(?:wait for|ask for|request|require|get|obtain) owner approval|(?:wait for|ask) (?:the )?owner to (?:explicitly )?approve|hand\b[^.!?;]*? over (?:to (?:the )?owner for approval|for owner approval)|(?:the )?owner must (?:explicitly )?approve|owner approval (?:(?:is )?${obligation.source}|must be obtained))\b`
 // A bare word after "and" may name another object ("design and review").
 // Only a separate instruction with its own object ends the request here.
 const qualifier =
@@ -54,33 +56,43 @@ const qualifier =
 const timing = `(?:,? ${milestone})?,?(?: and)?`
 const beforeMerge = /\bbefore (?:merging|(?:you )?merge|integration)\b/
 // Keep the merge condition local to the request, in either word order.
-const required = [
+const forms = [
   gate,
-  `${request.source}${qualifier.source}${timing} ${beforeMerge.source}`,
-  `${beforeMerge.source},? ${instruction}${request.source}(?! (?:for|on) (?:the )?(?:publishing|publication|release|deployment) only\\b)`,
-].map((form) => new RegExp(`${command}${form}(?![^.!?;]*\\?)`))
+  `${request}${qualifier.source}${timing} ${beforeMerge.source}`,
+  `${beforeMerge.source},? ${instruction}${request}(?! (?:for|on) (?:the )?(?:publishing|publication|release|deployment) only\\b)`,
+]
+const directive = new RegExp(`${command}(?:${forms.join('|')})`, 'g')
 
-// Waivers describe a list of subjects, never actions. A comma before "and"
-// starts an independent clause unless it closes a list of three or more.
-const item =
-  /(?: (?!and\b|but\b|then\b|before\b|after\b|(?:even )?if\b|owner approval\b|make sure\b|ensure\b)[\w'/-]+)+/
-const scope = `(?:for|of|on)${item.source}(?:(?:,${item.source})+(?:,? and${item.source})?|(?: and${item.source})*)`
-// Modifiers can appear on either side of an auxiliary ("has formally
-// been waived", "has been formally waived"). Keep them local to the waiver.
-const modifiers = /(?:[a-z-]+ly )*/
-const auxiliary = `(?:is|(?:has|to have) ${modifiers.source}been|(?:to|will) ${modifiers.source}be)`
-// Read the predicate through reported states and alternatives, stopping
-// before another subject can supply a waiver for an unrelated requirement.
-const alternative = /or(?: (?:it|owner approval))?/
-const state = `(?:(?:[a-z-]+ly|either|made|[a-z-]+ed,?|as|${alternative.source}|${auxiliary}) )*`
+// Check what follows each match without letting a waiver or example cancel
+// an independent command elsewhere on the same line.
+const end = /[.!;]|,? but |, (?:even )?if |,? and (?=owner approval )/
+// A completed command used as the subject of another verb is descriptive.
+// "Owner approval is granted" instead completes the approval condition.
+function descriptive(command: string, tail: string): boolean {
+  if (/^ only in (?:the |an? )?(?:example|sample)\b/.test(tail)) return true
+  if (!/^ (?:is|was|would be|means|describes|represents)\b/.test(tail)) return false
+  return (
+    !command.endsWith('owner approval') ||
+    /^ (?:is|was|would be) (?:(?:\w+ly|just) )*(?:an?|the) (?!requirement\b|prerequisite\b)/.test(
+      tail,
+    )
+  )
+}
+
+const waiver = new RegExp(`\\b(?:or|approve[sd]?) ${waiverObject.source}`)
+const alternative =
+  /\bor (?:the owner )?(?:has )?(?:explicitly )?waive[sd] (?:it|(?:owner )?approval)\b/
 const waived = /(?:waived|removed|bypassed|optional|unnecessary|revoked|lifted|dispensed with)/
-const obligation =
-  /(?:required|needed|necessary|mandatory|compulsory|(?:a )?(?:requirement|prerequisite))/
-const waiver = new RegExp(
-  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${state}(?:${waived.source}|(?:not|no longer) ${modifiers.source}${obligation.source})\\b`,
-  'g',
+const negated = `(?:not|no longer) (?:[a-z-]+ly )*${obligation.source}`
+// A waiver must apply to the approval itself. Stop at a new subject such as
+// "or the test is waived", even when approval has its own list of objects.
+const item = /(?: (?!and |then |owner approval |make sure |ensure )[\w'/-]+)+/
+const scope = `(?: (?:for|of|on)${item.source}(?:(?:,${item.source})+,?)?(?: and${item.source})* (?:is|has|to|will))?`
+const predicate =
+  /(?:(?:is|has|been|will|to|have|be|as|either|made|it|or|owner approval|[a-z-]+ly|[a-z-]+ed),? )*/
+const exemption = new RegExp(
+  `\\bowner approval${scope},? ${predicate.source}(?:${waived.source}|${negated})\\b`,
 )
-const approveWaiver = new RegExp(`\\bapprove(?:s|d)? ${waiverObject.source}`, 'g')
 
 function mandatory(line: string): boolean {
   const text = line
@@ -107,14 +119,15 @@ function mandatory(line: string): boolean {
       'owner approval',
     )
     .replace(/\b(?:give|grant) (?:explicit )?approval\b/g, 'approve')
-    .replace(
-      /\bowner approval or (?:has )?(?:explicitly )?waive[sd] (?:it|(?:owner )?approval)\b/g,
-      '…',
-    )
-    .replace(approveWaiver, '…')
-    .replace(waiver, '…')
 
-  return required.some((form) => form.test(text))
+  for (const match of text.matchAll(directive)) {
+    const tail = text.slice(match.index + match[0].length).split(end, 1)[0]
+    const candidate = match[0] + tail
+    if (candidate.includes('?') || descriptive(match[0], tail)) continue
+    if (waiver.test(candidate) || alternative.test(candidate) || exemption.test(candidate)) continue
+    return true
+  }
+  return false
 }
 
 export function ownerApprovalDirectives(issue: Request): string[] {
