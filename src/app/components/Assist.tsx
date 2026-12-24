@@ -71,6 +71,7 @@ export function Assist({
   text,
   repository,
   context,
+  fallbackChecks,
   onUse,
 }: {
   kind: AssistKind
@@ -79,6 +80,8 @@ export function Assist({
   repository?: string
   /** What the assistant should know about where the text goes (for example the pull request). */
   context?: string
+  /** Only the primary repository checks box offers a local suggestion on failure. */
+  fallbackChecks?: string
   onUse: (proposal: Proposal) => void
 }) {
   const { t, language } = useCopy()
@@ -86,12 +89,19 @@ export function Assist({
     headers: { 'x-loopzero-action': '1' },
   })
   const [instruction, setInstruction] = useState('')
-  const proposal = proposalOf(agent.thread)
+  const answer = proposalOf(agent.thread)
+  const fallback =
+    agent.error && fallbackChecks && !answer
+      ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
+      : undefined
+  const proposal = answer ?? fallback
   const working = agent.status === 'streaming'
   const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
-    refusal === undefined ? undefined : assistProblem(agent.error, t.assistProblems, refusal)
+    refusal === undefined || (fallback && !refusal)
+      ? undefined
+      : assistProblem(agent.error, t.assistProblems, refusal)
   const ready = !NEEDS_WORDS[kind] || text.trim().length >= 3
 
   const ask = (change?: string) =>
@@ -169,26 +179,28 @@ export function Assist({
               {t.assist.dismiss}
             </Button>
           </div>
-          <div className="flex items-center gap-2">
-            <Input
-              aria-label={t.assist.askChange}
-              value={instruction}
-              placeholder={t.assist.changePlaceholder}
-              onChange={(e) => setInstruction(e.target.value)}
-              className="flex-1"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={instruction.trim() === ''}
-              onClick={() => {
-                ask(instruction.trim())
-                setInstruction('')
-              }}
-            >
-              {t.assist.change}
-            </Button>
-          </div>
+          {!fallback ? (
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={t.assist.askChange}
+                value={instruction}
+                placeholder={t.assist.changePlaceholder}
+                onChange={(e) => setInstruction(e.target.value)}
+                className="flex-1"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={instruction.trim() === ''}
+                onClick={() => {
+                  ask(instruction.trim())
+                  setInstruction('')
+                }}
+              >
+                {t.assist.change}
+              </Button>
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>

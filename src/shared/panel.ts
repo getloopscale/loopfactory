@@ -1023,6 +1023,8 @@ export type DoctorReport = {
   fullName: string
   at: string
   items: DoctorItem[]
+  /** Unproven commands inferred from the integration branch, when available. */
+  suggestedChecks?: { name: string; command: string }[]
   publishMode: PublishMode | null
 }
 

@@ -779,6 +779,49 @@ describe('repositories', () => {
     })
   })
 
+  it('offers fallback checks only in the first setup box and saves them after acceptance', async () => {
+    const suggestedChecks = [
+      { name: 'install', command: 'npm ci' },
+      { name: 'test', command: 'npm test' },
+    ]
+    serve({
+      'GET /api/panel/repositories': repos(),
+      'GET /api/panel/repositories/paulo/app/doctor': {
+        fullName: 'paulo/app',
+        at: new Date().toISOString(),
+        items: [],
+        suggestedChecks,
+      },
+      'POST /api/agents/assist-setup': () =>
+        new Response(
+          'data: {"type":"error","errorText":"An error occurred."}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      'GET /api/panel/health': {},
+      'PUT /api/panel/repositories/paulo/app': { fullName: 'paulo/app' },
+    })
+    mount()
+    const buttons = await screen.findAllByRole('button', { name: 'Set this up for me' })
+    fireEvent.click(buttons[1])
+    await screen.findByText('The assistant could not answer: An error occurred.')
+    expect(screen.queryByText('Use this')).toBeNull()
+    fireEvent.click(buttons[0])
+    fireEvent.click(await screen.findByText('Dismiss'))
+    expect(screen.queryByText('Use this')).toBeNull()
+    fireEvent.click(buttons[0])
+    const use = await screen.findByText('Use this')
+    const box = screen.getByLabelText(/Checks, one per line/) as HTMLTextAreaElement
+    expect(box.value).toBe('unit: pnpm test')
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    fireEvent.click(use)
+    expect(box.value).toBe('install: npm ci\ntest: npm test')
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    fireEvent.click(screen.getByText('Save settings'))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ checks: suggestedChecks }),
+    )
+  })
+
   it('has a box for the integration checks under the checks, with its own assistant and what they are for', async () => {
     serve({ 'GET /api/panel/repositories': repos() })
     mount()
