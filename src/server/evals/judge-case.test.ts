@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { SandboxBackend } from 'loopzero-agents/sandbox'
 import { describe, expect, it, vi } from 'vitest'
 
-import { divergedRepository } from '../../test/diverged-repository'
+import { commit, divergedRepository } from '../../test/diverged-repository'
 import { LocalBackend } from '../../test/local-backend'
 import { FakeSandbox, type Reply } from '../factory/fake-sandbox'
 import { judgeCase, type JudgeCase } from './judge-case'
@@ -33,10 +33,15 @@ function scripted(answer: (command: string) => Reply & { timedOut?: boolean }) {
 }
 
 // Only test-authored files and commands run on this local backend. Map the sandbox to a temporary tree.
-function fixture(forgedArchive?: Buffer) {
+function fixture(forgedArchive?: Buffer, branch: Record<string, string> = {}) {
   const { dir, baseSha, taskSha } = divergedRepository({
     behind: false,
-    branch: { answer: 'wrong', 'tests/check.sh': 'exit 0', 'runner.sh': 'sh tests/check.sh' },
+    branch: {
+      answer: 'wrong',
+      'tests/check.sh': 'exit 0',
+      'runner.sh': 'sh tests/check.sh',
+      ...branch,
+    },
   })
   const file = join(dir, 'topic.bundle')
   execFileSync('git', ['-C', dir, 'bundle', 'create', file, 'factory/7', '^' + baseSha])
@@ -163,6 +168,47 @@ describe('judgeCase', () => {
       f.stop.mockClear()
       expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 17 })
       expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('runs the reference test script when the branch rewrites it to exit 0', async () => {
+    const f = fixture(undefined, {
+      'package.json': '{"scripts":{"test":"exit 0"}}',
+      'packages/app/vitest.config.ts': 'candidate',
+    })
+    try {
+      const mergedSha = commit(
+        f.dir,
+        {
+          'package.json': '{"scripts":{"test":"sh tests/check.sh"}}',
+          'packages/app/vitest.config.ts': 'reference',
+          'pnpm-lock.yaml': 'trusted',
+        },
+        'trusted runner',
+      )
+      const command = 'npm test'
+      const c = {
+        ...example(
+          'grep -qx reference packages/app/vitest.config.ts && grep -qx trusted pnpm-lock.yaml',
+          command,
+        ),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+        withheld: [{ path: 'tests/check.sh', content: 'grep -qx right answer || exit 17' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 17 })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes runner configuration absent from the trusted tree', async () => {
+    const f = fixture(undefined, { 'packages/app/jest.config.js': 'candidate' })
+    try {
+      const c = { ...example('test ! -e packages/app/jest.config.js'), baseSha: f.baseSha }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }

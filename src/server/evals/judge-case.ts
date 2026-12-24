@@ -13,6 +13,8 @@ export type JudgeCase = Pick<
   EvalCase,
   'id' | 'repository' | 'integrationBranch' | 'baseSha' | 'checks' | 'egress'
 > & {
+  /** Synthetic cases without a delivered merge use their trusted base. */
+  original?: Pick<EvalCase['original'], 'mergedSha'>
   /** Repository-relative paths, bytes and optional Unix permission bits from trusted storage. */
   withheld: ReadonlyArray<{ path: string; content: string | Buffer; mode?: number }>
   /** Independent of evidence artifacts. A missing list shares nothing between checks. */
@@ -27,6 +29,22 @@ export type Verdict =
 
 const REPO = '/tmp/judge-work'
 const BUNDLE = '/tmp/delivered.bundle'
+
+const RUNNER_FILES = [
+  'package.json',
+  'pnpm-lock.yaml',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  'vitest.config.*',
+  'vite.config.*',
+  'jest.config.*',
+  'tsconfig*.json',
+  '.npmrc',
+  'pnpm-workspace.yaml',
+]
 
 /** Setup failures belong to the caller, never to a recorded check. */
 async function setup(backend: SandboxBackend, command: string) {
@@ -44,9 +62,12 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
   const git = `git -C ${REPO}`
   const origin = quote(`https://github.com/${c.repository}.git`)
   if (!/^[a-f0-9]{40}$/.test(c.baseSha)) throw new Error('Invalid case base commit')
+  const reference = c.original?.mergedSha ?? c.baseSha
+  if (!/^[a-f0-9]{40}$/.test(reference)) throw new Error('Invalid case reference commit')
+  const commits = reference === c.baseSha ? c.baseSha : `${c.baseSha} ${reference}`
   await setup(
     backend,
-    `git init -q ${REPO} && ${git} fetch --depth=1 ${origin} ${c.baseSha} && ${git} checkout --detach ${c.baseSha}`,
+    `git init -q ${REPO} && ${git} fetch --depth=1 ${origin} ${commits} && ${git} checkout --detach ${c.baseSha}`,
   )
   // Recorded checks compare against origin/<branch> as it was when the case started.
   const baseRef = quote(`refs/remotes/origin/${c.integrationBranch}`)
@@ -66,6 +87,14 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
   await setup(
     backend,
     `${git} merge-base --is-ancestor HEAD ${head} && ${git} checkout --detach ${head}`,
+  )
+  // Include additions and deletions at every workspace depth. Keep candidate paths out of the shell.
+  const patterns = RUNNER_FILES.map((name) => quote(`:(glob)**/${name}`)).join(' ')
+  const paths = '/tmp/judge-runner-files'
+  await setup(
+    backend,
+    `${git} diff --no-renames --name-only -z HEAD ${reference} -- ${patterns} > ${paths} && ` +
+      `(test ! -s ${paths} || ${git} --literal-pathspecs restore --source=${reference} --worktree --pathspec-from-file=${paths} --pathspec-file-nul)`,
   )
 }
 
