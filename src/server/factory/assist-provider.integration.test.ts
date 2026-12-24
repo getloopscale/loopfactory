@@ -1,20 +1,33 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { changeAccount } from '../panel/provider-account'
-import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
-import { jobBackend } from './job-backend'
-import { pauseOnRefusal, readPause, PROVIDER_PAUSE_KEY } from './provider-pause-store'
-import { providerKey, storedKey } from './provider-keys'
+import { join } from 'node:path'
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { resolveProvider } from 'loopzero/server/agent'
+import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createContext } from '../context'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { setting } from '../db/schema'
+import { panelPerson, setting } from '../db/schema'
+import { panelSessions } from '../panel/oauth'
+import { changeAccount } from '../panel/provider-account'
 import { inboxAlerts } from '../panel/queries'
 
+import { codexCredentialFromEnv } from './harness-codex'
+import { harnessRegistry } from './harness-registry'
+import { jobBackend } from './job-backend'
+import { pauseOnRefusal, readPause, PROVIDER_PAUSE_KEY } from './provider-pause-store'
+import {
+  providerKey,
+  storedKey,
+  saveKey,
+  refreshModelKeys,
+  withProviderKeys,
+} from './provider-keys'
+import { effectiveEnv } from './settings'
 import {
   AUTH_REFUSALS_IN_FORCE,
   readRefusals,
@@ -284,3 +297,92 @@ it('never activates a failed request later if it stopped before rename', async (
     rmSync(dir, { recursive: true })
   }
 })
+
+it.each(['requester', 'pm'] as const)(
+  'refreshes the business assistant for a %s on each turn',
+  async (role) => {
+    const dir = mkdtempSync(join(tmpdir(), 'business-keys-'))
+    const secret = 'business-test-session-credential-12345678'
+    vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+    vi.stubEnv('FACTORY_PANEL_SECRET', secret)
+    vi.stubEnv('OPENROUTER_API_KEY', undefined)
+    const [person] = await getDb()
+      .insert(panelPerson)
+      .values({ provider: 'github', account: dir, label: role, role })
+      .returning()
+    try {
+      const headers = new Headers()
+      await panelSessions(secret).createSessionWeb?.(headers, {
+        kind: 'member',
+        person: person.id,
+        role,
+      })
+      const cookie = headers.get('set-cookie')?.split(';')[0]
+      for (const key of ['first-key', 'rotated-key']) {
+        saveKey('openrouter', key)
+        const ctx = await createContext({
+          request: { url: '/api/agents/assist-business', headers: { cookie } } as never,
+        })
+        expect(ctx).toMatchObject({ subject: { role } })
+        expect(resolveProvider('openrouter/openai/gpt-4.1-mini').apiKey).toBe(key)
+      }
+    } finally {
+      await getDb().delete(panelPerson).where(eq(panelPerson.id, person.id))
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true })
+    }
+  },
+)
+
+it.each([
+  [undefined, undefined, 'subscription'],
+  ['api-key', undefined, 'api-key'],
+  [undefined, 'original', 'api-key'],
+  ['subscription', 'original', 'subscription'],
+] as const)(
+  'preserves Codex billing with preference %s and original key %s',
+  async (preference, original, expected) => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-keys-'))
+    vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+    vi.stubEnv('FACTORY_CODEX_HOME', dir)
+    vi.stubEnv('FACTORY_CODEX_AUTH', preference)
+    vi.stubEnv('OPENAI_API_KEY', original)
+    vi.stubGlobal('fetch', async () => Response.json({ object: 'list', data: [] }))
+    writeFileSync(join(dir, 'auth.json'), '{}')
+    const initial = { ...process.env }
+    try {
+      // Publishing this key must not report failure after the rename because another file is unreadable.
+      writeFileSync(join(dir, 'anthropic'), 'invalid')
+      expect(
+        await changeAccount(
+          'openai',
+          'assistant-key',
+          createQueueClient(jobBackend(), createOutbox()),
+        ),
+      ).toEqual({ state: 'saved' })
+      rmSync(join(dir, 'anthropic'))
+      const check = (env: NodeJS.ProcessEnv, key: string) => {
+        expect(env.OPENAI_API_KEY).toBe(key)
+        expect(codexCredentialFromEnv(env)).toMatchObject(
+          expected === 'subscription' ? { kind: expected } : { kind: expected, secret: key },
+        )
+      }
+      check(process.env, 'assistant-key')
+      check(withProviderKeys(initial), 'assistant-key')
+      const worker = await effectiveEnv(getDb(), initial)
+      check(worker, 'assistant-key')
+      const codex = harnessRegistry(worker).codex()
+      const command = codex.interactive?.('4ebe645d-68eb-4ae0-b666-e6911d9d6700')
+      expect(command?.includes('OPENAI_API_KEY=')).toBe(expected === 'api-key')
+      vi.stubEnv('OPENAI_API_KEY', original)
+      vi.stubEnv('FACTORY_CODEX_AUTH', preference)
+      saveKey('openai', 'rotated-key')
+      refreshModelKeys()
+      check(process.env, 'rotated-key')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true })
+    }
+  },
+)

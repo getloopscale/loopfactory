@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { getDb, type Database } from '../db'
 import { setting } from '../db/schema'
 
+import { sandboxAccountCurrent } from './provider-keys'
 import { jobBackend } from './job-backend'
 import {
   admit,
@@ -39,6 +40,7 @@ export async function pauseOnRefusal(db: Database, error: string, now = new Date
   // transaction under a lock, so none starts from a pause another is about to replace.
   const pause = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
+    if (!sandboxAccountCurrent()) return null
     const next = pauseAfter(error, now, await readPause(tx as unknown as Database))
     if (!next) return null
     const value = JSON.stringify(next)
@@ -53,6 +55,13 @@ export async function pauseOnRefusal(db: Database, error: string, now = new Date
 
 /** Ends the pause once a sandbox started: the provider accepts again. Nothing is written when none was in force. */
 export async function endPause(db: Database): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
+    if (sandboxAccountCurrent()) await clearPause(tx as unknown as Database)
+  })
+}
+
+async function clearPause(db: Database) {
   const ended = await db
     .delete(setting)
     .where(eq(setting.key, PROVIDER_PAUSE_KEY))
@@ -205,7 +214,7 @@ export async function resumeAfterAccountChange(db: Database, cutoff?: Date) {
     const [row] = await db.select().from(setting).where(eq(setting.key, PROVIDER_PAUSE_KEY))
     if (row && row.updatedAt > cutoff) return
   }
-  await endPause(db)
+  await clearPause(db)
   await db.execute(sql`update loopzero_jobs set available_at = now()
     where idempotency_key ~ '-paused-[0-9]+-at-[0-9]+$'
       and available_at > now() and available_at < 'infinity'

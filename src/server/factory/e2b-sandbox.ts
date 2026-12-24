@@ -14,7 +14,7 @@ import {
   type SandboxNetworkRule,
 } from 'e2b'
 
-import { providerKey } from './provider-keys'
+import { providerKey, sandboxKey } from './provider-keys'
 import { lineSplitter } from './docker-sandbox'
 import {
   isDroppedStream,
@@ -377,7 +377,7 @@ export function e2bMaxSessionMs(env: NodeJS.ProcessEnv = process.env): number {
 /** What a sandbox is created with, the owner included, so a listing says who it belongs to. */
 export function sandboxOptions(spec: SandboxSpec, env: NodeJS.ProcessEnv = process.env) {
   return {
-    apiKey: providerKey('e2b', env),
+    apiKey: sandboxKey('e2b', env),
     timeoutMs: Math.min(spec.timeoutMs, e2bMaxSessionMs(env)),
     envs: envFor(spec.image),
     network: networkFor(spec),
@@ -434,7 +434,7 @@ export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): Isolat
       await Sandbox.kill(id, { apiKey: providerKey('e2b', env) })
     },
     async reconnect(sandboxId, spec) {
-      return wrap(await Sandbox.connect(sandboxId, { apiKey: providerKey('e2b', env) }), spec)
+      return wrap(await Sandbox.connect(sandboxId, { apiKey: sandboxKey('e2b', env) }), spec)
     },
     async imageAvailable(image) {
       return templateTagExists(templateFor(image), (name) =>

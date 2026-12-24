@@ -22,7 +22,6 @@ export async function createContext({ request }: { request: never }) {
   // LoopZero's mountAgent resolves the subject here on each turn, then reads process.env before
   // the provider fetch hook can run. Refresh here so even the first key saved by another process
   // works with an already-loaded agent. One-shot judges have their own resolver in assistant.ts.
-  if (subject?.id === 'owner' && (request as { url?: string }).url?.startsWith('/api/agents/'))
-    refreshModelKeys()
+  if (subject && (request as { url?: string }).url?.startsWith('/api/agents/')) refreshModelKeys()
   return subject ? { subject } : {}
 }

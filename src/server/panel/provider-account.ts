@@ -12,7 +12,7 @@ import { AHEAD_OF_RUNS } from '../factory/job-backend'
 import {
   discardCandidate,
   readCandidate,
-  KEY_VARIABLE,
+  applyProviderKey,
   saveKey,
   stageCandidate,
   storedKey,
@@ -132,7 +132,7 @@ export async function changeAccount(
     if (storedKey(provider)?.id !== id) throw error
   }
   if (storedKey(provider)?.id !== id) return { state: 'failed' }
-  if (provider !== 'vercel') process.env[KEY_VARIABLE[provider]] = key
+  if (provider !== 'vercel') applyProviderKey(process.env, provider, key)
   return { state: 'saved' }
 }
 

@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { KEY_PROVIDERS, type KeyProvider, type ProviderAccount } from '../../shared/panel'
+import { hasCodexLogin } from './codex-auth'
 
 export const KEY_VARIABLE = {
   e2b: 'E2B_API_KEY',
@@ -29,15 +31,47 @@ export function storedKey(provider: KeyProvider, env = process.env): Stored | un
   }
 }
 
+// A run can wait for a slot or renew a sandbox. Capture the generation at the
+// actual credential read, separately for each concurrent run, conversation or turn.
+type SandboxAccount = { provider: 'e2b' | 'vercel'; id?: string; dir: string }
+const operation = new AsyncLocalStorage<{ account?: SandboxAccount }>()
+
+export function withSandboxAccount<T>(work: () => T): T {
+  return operation.run({}, work)
+}
+
+export function sandboxAccountCurrent(): boolean {
+  const account = operation.getStore()?.account
+  return (
+    !account ||
+    storedKey(account.provider, { FACTORY_PROVIDER_KEYS_DIR: account.dir })?.id === account.id
+  )
+}
+
+export function sandboxKey(provider: SandboxAccount['provider'], env = process.env) {
+  const active = storedKey(provider, env)
+  const run = operation.getStore()
+  if (run) run.account = { provider, id: active?.id, dir: directory(env) }
+  return active?.key ?? env[KEY_VARIABLE[provider]]
+}
+
 export function providerKey(provider: KeyProvider, env = process.env) {
   return storedKey(provider, env)?.key ?? env[KEY_VARIABLE[provider]]
+}
+
+// Codex defaults to API billing when it sees an OpenAI key. Preserve a connected
+// subscription before exposing a first assistant key to the SDK or a worker.
+export function applyProviderKey(env: NodeJS.ProcessEnv, provider: KeyProvider, key: string) {
+  if (provider === 'openai' && !env.FACTORY_CODEX_AUTH && !env.OPENAI_API_KEY && hasCodexLogin(env))
+    env.FACTORY_CODEX_AUTH = 'subscription'
+  env[KEY_VARIABLE[provider]] = key
 }
 
 export function withProviderKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result = { ...env }
   for (const provider of KEY_PROVIDERS) {
     const active = storedKey(provider, env)
-    if (active) result[KEY_VARIABLE[provider]] = active.key
+    if (active) applyProviderKey(result, provider, active.key)
   }
   return result
 }
@@ -89,6 +123,6 @@ export const discardCandidate = (id: string, env = process.env) =>
 export function refreshModelKeys() {
   for (const provider of ['openrouter', 'anthropic', 'openai'] as const) {
     const saved = storedKey(provider)
-    if (saved) process.env[KEY_VARIABLE[provider]] = saved.key
+    if (saved) applyProviderKey(process.env, provider, saved.key)
   }
 }
