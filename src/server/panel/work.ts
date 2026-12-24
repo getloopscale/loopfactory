@@ -1,12 +1,20 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 
 import { getPool, type Database } from '../db'
-import { overlayAdjustment, plan, planItem, repository } from '../db/schema'
+import {
+  recoverIssue,
+  requestMarker,
+  refusedByGithub,
+  CLAIM_WAIT_MS,
+  type Recovery,
+} from '../factory/request-marker'
+import { businessRequest, overlayAdjustment, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
 import { DOMAIN, validBranch } from '../factory/repo-config'
+import { NEEDS_APPROVAL } from '../factory/run-types'
 import { riskPatternsProblem } from '../factory/risk'
 import { loadKnowledgeConfig } from '../knowledge/store'
 import type { AppRepos, GithubApp, ReachableRepository } from '../github/app'
@@ -34,7 +42,14 @@ export const FACTORY_LABEL_SPEC = {
   description: 'The factory builds this issue',
 }
 
+const APPROVAL_LABEL_SPEC = {
+  name: NEEDS_APPROVAL,
+  color: 'fbca04',
+  description: 'Wait for owner approval before merging the pull request',
+}
+
 export type WorkDeps = {
+  recovery?: Recovery
   db: Database
   github: GithubApp & AppRepos
   issues: IssuesApi
@@ -573,6 +588,7 @@ export async function readyFactoryLabel(
   token: string,
 ) {
   await deps.issues.ensureLabel(repo, token, FACTORY_LABEL_SPEC)
+  await deps.issues.ensureLabel(repo, token, APPROVAL_LABEL_SPEC)
 }
 
 /* ------------------------------------------------------------------ one job */
@@ -583,6 +599,7 @@ export type NewJob = {
   body: string
   /** Put the `factory` label on at once, which is what starts the work. */
   start: boolean
+  needsApproval?: boolean
   harness?: string
   reviewer?: string
 }
@@ -599,12 +616,13 @@ export async function createJob(deps: WorkDeps, job: NewJob) {
     throw new ActionRefused('the description is longer than 10,000 characters')
 
   const { token } = await deps.github.installationToken(row.fullName)
-  if (job.start) await readyFactoryLabel(deps, row.fullName, token)
+  if (job.start || job.needsApproval) await readyFactoryLabel(deps, row.fullName, token)
   const created = await deps.issues.createIssue(row.fullName, token, {
     title,
     body: `${job.body.trim()}${FOOTER('Opened')}`,
     labels: [
       ...(job.start ? [FACTORY_LABEL] : []),
+      ...(job.needsApproval ? [NEEDS_APPROVAL] : []),
       ...(job.harness ? [`harness:${job.harness}`] : []),
       ...(job.reviewer ? [`reviewer:${job.reviewer}`] : []),
     ],
@@ -630,6 +648,14 @@ export async function createPlan(deps: WorkDeps, input: { repository: string; go
       .insert(plan)
       .values({ repository: row.fullName, goal })
       .returning({ id: plan.id })
+    await tx.insert(businessRequest).values({
+      planId: created.id,
+      submissionId: 'plan:' + created.id,
+      repository: row.fullName,
+      kind: 'feature',
+      title: goal.split('\n')[0].slice(0, 200),
+      digest: 'plan:' + created.id,
+    })
     await enqueuePlan(created.id)
     return { planId: created.id }
   })
@@ -688,45 +714,56 @@ export type PlanItemEdit = { id?: number; title: string; body: string; selected:
  * item left out is removed and one without an id is added.
  */
 export async function savePlanItems(db: Database, planId: number, edits: PlanItemEdit[]) {
-  const current = await getPlan(db, planId)
-  if (!current) throw new ActionRefused('this plan does not exist')
-  if (current.status !== 'ready' && current.status !== 'created') {
-    throw new ActionRefused('a plan can be edited once the agent has finished it')
-  }
-  for (const edit of edits) {
-    if (edit.title.trim() === '' || edit.title.length > 200) {
-      throw new ActionRefused('each title must be 1 to 200 characters')
+  return withPlanLock(planId, async () => {
+    const [row] = await db.select().from(plan).where(eq(plan.id, planId))
+    if (row?.confirmedAt) throw new ActionRefused('The steps have already been confirmed')
+    const current = await getPlan(db, planId)
+    if (!current) throw new ActionRefused('this plan does not exist')
+    if (current.status !== 'ready' && current.status !== 'created') {
+      throw new ActionRefused('a plan can be edited once the agent has finished it')
     }
-    if (edit.body.length > 10_000)
-      throw new ActionRefused('a description is longer than 10,000 characters')
-  }
-  await db.transaction(async (tx) => {
-    const issued = new Set(current.items.filter((i) => i.issueNumber !== null).map((i) => i.id))
-    const keep = new Set(edits.flatMap((e) => (e.id !== undefined ? [e.id] : [])))
-    for (const item of current.items) {
-      if (!issued.has(item.id) && !keep.has(item.id)) {
-        await tx.delete(planItem).where(eq(planItem.id, item.id))
+    const known = new Set(current.items.map((item) => item.id))
+    for (const edit of edits) {
+      if (edit.id !== undefined && !known.delete(edit.id))
+        throw new ActionRefused('The steps have changed. Review them again.')
+      if (edit.title.trim() === '' || edit.title.length > 200) {
+        throw new ActionRefused('each title must be 1 to 200 characters')
       }
+      if (edit.body.length > 10_000)
+        throw new ActionRefused('a description is longer than 10,000 characters')
     }
-    for (const [position, edit] of edits.entries()) {
-      if (edit.id !== undefined && issued.has(edit.id)) continue
-      const values = {
-        title: edit.title.trim(),
-        body: edit.body.trim(),
-        selected: edit.selected,
-        position,
+    await db.transaction(async (tx) => {
+      const issued = new Set(current.items.filter((i) => i.issueNumber !== null).map((i) => i.id))
+      const keep = new Set(edits.flatMap((e) => (e.id !== undefined ? [e.id] : [])))
+      for (const item of current.items) {
+        if (!issued.has(item.id) && !keep.has(item.id)) {
+          await tx.delete(planItem).where(eq(planItem.id, item.id))
+        }
       }
-      if (edit.id !== undefined) {
-        await tx
-          .update(planItem)
-          .set(values)
-          .where(and(eq(planItem.id, edit.id), eq(planItem.planId, planId)))
-      } else {
-        await tx.insert(planItem).values({ planId, ...values })
+      for (const [position, edit] of edits.entries()) {
+        if (edit.id !== undefined && issued.has(edit.id)) continue
+        const values = {
+          title: edit.title.trim(),
+          body: edit.body.trim(),
+          selected: edit.selected,
+          position,
+        }
+        if (edit.id !== undefined) {
+          await tx
+            .update(planItem)
+            .set(values)
+            .where(and(eq(planItem.id, edit.id), eq(planItem.planId, planId)))
+        } else {
+          await tx.insert(planItem).values({ planId, ...values })
+        }
       }
-    }
+    })
   })
 }
+
+type FilingOptions =
+  | { start: boolean; approved?: never }
+  | { start: true; approved: Pick<PlanItemView, 'id' | 'title' | 'body'>[] }
 
 /**
  * Turns the selected items into issues, gathered under one milestone. With `start` the `factory` label
@@ -734,11 +771,7 @@ export async function savePlanItems(db: Database, planId: number, edits: PlanIte
  * from the plan. An item that fails stops the run there: the ones already created keep their issue, and
  * the next call carries on with the rest.
  */
-export async function createPlanIssues(
-  deps: WorkDeps,
-  planId: number,
-  options: { start: boolean },
-) {
+export async function createPlanIssues(deps: WorkDeps, planId: number, options: FilingOptions) {
   return withPlanLock(planId, () => createPlanIssuesLocked(deps, planId, options))
 }
 
@@ -764,7 +797,7 @@ export async function withPlanLock<T>(planId: number, work: () => Promise<T>): P
   }
 }
 
-async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: { start: boolean }) {
+async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: FilingOptions) {
   const current = await getPlan(deps.db, planId)
   if (!current) throw new ActionRefused('this plan does not exist')
   if (current.status !== 'ready' && current.status !== 'created') {
@@ -774,6 +807,27 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: {
   const todo = current.items.filter((i) => i.selected && i.issueNumber === null)
   if (todo.length === 0) throw new ActionRefused('no selected item is waiting to become an issue')
 
+  // The draft may have changed in another tab since the requester last read it.
+  const approved = options.approved
+  if (
+    approved &&
+    (approved.length !== todo.length ||
+      todo.some((item, index) => {
+        const expected = approved[index]
+        return (
+          item.id !== expected.id || item.title !== expected.title || item.body !== expected.body
+        )
+      }))
+  )
+    throw new ActionRefused('The steps have changed. Review them again.')
+  const [request] = await deps.db
+    .select()
+    .from(businessRequest)
+    .where(eq(businessRequest.planId, planId))
+  await deps.db
+    .update(plan)
+    .set({ confirmedAt: sql`coalesce(${plan.confirmedAt}, now())` })
+    .where(eq(plan.id, planId))
   const { token } = await deps.github.installationToken(current.repository)
   if (options.start) await readyFactoryLabel(deps, current.repository, token)
   let milestone = current.milestoneNumber
@@ -789,16 +843,37 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: {
   let failure: string | undefined
   for (const item of todo) {
     try {
-      const issue = await deps.issues.createIssue(current.repository, token, {
-        title: item.title,
-        body: `${item.body}${FOOTER(`Planned (plan ${planId})`)}`,
-        labels: options.start ? [FACTORY_LABEL] : [],
-        milestone,
-      })
-      await deps.db
+      const markerId = `${request?.submissionId ?? 'plan:' + planId}:${item.id}`
+      const issue = await fileStep(deps, current.repository, token, item, markerId, () =>
+        deps.issues.createIssue(current.repository, token, {
+          title: item.title,
+          body: `${item.body}${FOOTER(`Planned (plan ${planId})`)}\n${requestMarker(markerId)}`,
+          labels: options.start ? [FACTORY_LABEL] : [],
+          milestone,
+        }),
+      )
+      if (!issue) continue
+      // A Requests retry may recover a lost response from an earlier deferred filing.
+      if (approved && issue.started === false) {
+        await deps.issues.addLabels(current.repository, token, issue.number, [FACTORY_LABEL])
+        issue.started = true
+      }
+      const [linked] = await deps.db
         .update(planItem)
-        .set({ issueNumber: issue.number, issueUrl: issue.url, started: options.start })
-        .where(eq(planItem.id, item.id))
+        .set({
+          issueNumber: issue.number,
+          issueUrl: issue.url,
+          started: sql`${planItem.started} or ${issue.started ?? options.start}`,
+          filingAt: null,
+        })
+        .where(
+          and(
+            eq(planItem.id, item.id),
+            sql`(${planItem.issueNumber} is null or ${planItem.issueNumber}=${issue.number})`,
+          ),
+        )
+        .returning({ id: planItem.id })
+      if (!linked) throw new ActionRefused('A different issue is already linked to this step')
       created.push(issue.number)
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error)
@@ -832,4 +907,46 @@ export async function startPlanItem(deps: WorkDeps, planId: number, itemId: numb
   if (item.started) throw new ActionRefused('this issue was already started')
   await startIssue(deps, current.repository, item.issueNumber)
   await deps.db.update(planItem).set({ started: true }).where(eq(planItem.id, itemId))
+}
+
+/** An interrupted POST may have succeeded. Recover its issue before attempting another write. */
+async function fileStep(
+  deps: WorkDeps,
+  repo: string,
+  token: string,
+  item: PlanItemView,
+  markerId: string,
+  create: () => Promise<{ number: number; url: string; started?: boolean }>,
+) {
+  const [row] = await deps.db.select().from(planItem).where(eq(planItem.id, item.id))
+  if (row.issueNumber !== null) return
+  if (row.filingAt) {
+    const recovery = deps.recovery
+    if (!recovery?.botUserId) throw new ActionRefused('Cannot verify which issue the App opened')
+    const expiredBeforeRead = Date.now() - row.filingAt.getTime() >= CLAIM_WAIT_MS
+    const seen = await recoverIssue(deps.db, recovery, repo, token, markerId, row.filingAt)
+    if ('found' in seen)
+      return {
+        number: seen.found.number,
+        started: seen.found.labels.includes(FACTORY_LABEL),
+        url: `https://github.com/${repo}/issues/${seen.found.number}`,
+      }
+    if ('unsure' in seen) throw new ActionRefused(seen.unsure)
+    if (!expiredBeforeRead)
+      throw new ActionRefused('The previous issue creation is still unconfirmed')
+  }
+  // A delivery may have linked this step during the GitHub read.
+  const [claimed] = await deps.db
+    .update(planItem)
+    .set({ filingAt: new Date() })
+    .where(and(eq(planItem.id, item.id), isNull(planItem.issueNumber)))
+    .returning({ id: planItem.id })
+  if (!claimed) return
+  try {
+    return await create()
+  } catch (error) {
+    if (refusedByGithub(error))
+      await deps.db.update(planItem).set({ filingAt: null }).where(eq(planItem.id, item.id))
+    throw error
+  }
 }

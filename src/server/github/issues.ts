@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { FetchLike } from './app'
 import { gated } from './rate-limit'
 import { retryRead } from './retry-read'
@@ -17,6 +19,11 @@ export type Issue = {
   /** GitHub's numeric id of the issue's author, which tells the factory's own App from a login that looks like it. */
   authorId?: number
 }
+
+// An empty list permits integration. Missing or malformed labels must never mean the same thing.
+const labelName = z.string().trim().min(1)
+const githubLabels = z.array(z.object({ name: labelName }))
+export const issueLabels = z.array(labelName)
 
 /** Reads an issue with an installation token. Runs on the factory host, never in the sandbox. */
 export async function fetchIssue(
@@ -52,17 +59,19 @@ export async function fetchIssue(
     number: number
     title: string
     body: string | null
-    labels?: { name: string }[]
+    labels?: unknown
     state?: string
     closed_at?: string | null
     author_association?: string
     user?: { id?: unknown } | null
   }
+  const labels = githubLabels.safeParse(data.labels)
+  if (!labels.success) throw new Error(`GitHub returned invalid labels for ${repo}#${number}`)
   return {
     number: data.number,
     title: data.title,
     body: data.body ?? '',
-    labels: (data.labels ?? []).map((l) => l.name),
+    labels: labels.data.map((l) => l.name),
     ...(data.state === 'open' || data.state === 'closed' ? { state: data.state } : {}),
     ...(data.closed_at ? { closedAt: new Date(data.closed_at) } : {}),
     ...(typeof data.author_association === 'string'

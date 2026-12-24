@@ -268,3 +268,18 @@ describe('one agent pass', () => {
     expect(specs).toEqual([])
   })
 })
+
+it('cancels an owner sign-in when the gate expires', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  await expect(
+    stagingCookie(
+      ACCESS,
+      async (_, options) => {
+        options?.signal?.throwIfAborted()
+        return signedIn()
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow()
+})

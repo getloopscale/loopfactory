@@ -36,6 +36,7 @@ function setup(
     source?: string
     stage?: string
     refuseWrite?: boolean
+    body?: string
     recordedHash?: string
   } = {},
 ) {
@@ -116,7 +117,7 @@ function setup(
     readIssue: async (_r: string, number: number) => ({
       number,
       title: 't',
-      body: 'Do it.',
+      body: opts.body ?? 'Do it.',
       labels: [],
       state: 'open' as const,
     }),
@@ -242,6 +243,21 @@ describe("an edit of the task's issue body records the text it left (#932)", () 
     expect(sendBack).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a request marker last after scope and blocker edits', async () => {
+    const marker = '<!-- aifactory:request:plan:3:4 -->'
+    const body = 'Do it.\n' + marker
+    const blocked: Decision = { action: 'blocked_by', reason: 'waits', blockedBy: 9 }
+    for (const action of [decision(draft({ gap: null })), blocked]) {
+      const { deps, bodies } = setup({
+        body,
+        recordedHash: issueTextHash('t', body),
+        enabled: true,
+      })
+      expect(await applyDecision(deps, exception, action, 'auto')).toBe('applied')
+      expect(bodies[0].split('\n').at(-1)).toBe(marker)
+    }
+  })
+
   it('records the body with its `Blocked by` line', async () => {
     const { deps, bodies, hashes } = setup({ stage: 'handoff' })
     const blocked: Decision = { action: 'blocked_by', reason: 'waits', blockedBy: 9 }
@@ -283,6 +299,24 @@ describe('applying a redesign (#1354)', () => {
     },
   })
   const sameDefect = { ...exception, kind: 'review_same_defect' } as TaskException
+
+  it('keeps a request marker last after a redesign', async () => {
+    const marker = '<!-- aifactory:request:plan:3:4 -->'
+    const body = 'Do it.\n' + marker
+    const hash = issueTextHash('t', body)
+    const { deps, bodies } = setup({ body, recordedHash: hash })
+    const action = redesigned()
+    if (action.action !== 'redesign') throw new Error('Missing redesign')
+    expect(
+      await applyDecision(
+        deps,
+        sameDefect,
+        { ...action, redesignIssue: { title: 't', body, hash, headSha: 'abc' } },
+        'auto',
+      ),
+    ).toBe('applied')
+    expect(bodies[0].split('\n').at(-1)).toBe(marker)
+  })
 
   it('appends the section, records the edit over the hash it started from, then sends the task back with the note', async () => {
     const { deps, bodies, hashes, inserted, plans } = setup()

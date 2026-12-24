@@ -16,7 +16,7 @@ export type CheckResult = {
   exitCode: number
   timedOut: boolean
   passed: boolean
-  /** The tail of stdout and stderr, enough to see why it failed. */
+  /** Combined stdout and stderr, kept in full for failed task evidence and as a tail otherwise. */
   output: string
   durationMs: number
   /** Files the check wrote at its declared paths, copied out of the sandbox for the commit. */
@@ -53,16 +53,17 @@ export async function runChecks(
   repoDir: string,
   checks: CheckSpec[],
   timeoutMs: number,
+  { fullFailureOutput = false }: { fullFailureOutput?: boolean } = {},
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = []
   for (const check of checks) {
-    const first = await runCheck(backend, repoDir, check, timeoutMs)
+    const first = await runCheck(backend, repoDir, check, timeoutMs, fullFailureOutput)
     results.push(first)
     // A test that fails under load passes when run again, and failing the task for it costs an attempt the
     // agent cannot use: its change did not cause it. Both runs stay in the evidence, and the gate reads the
     // last. A check that ran out of time is not run again, since that would double the wait.
     if (!first.passed && !first.timedOut) {
-      results.push(await runCheck(backend, repoDir, check, timeoutMs))
+      results.push(await runCheck(backend, repoDir, check, timeoutMs, fullFailureOutput))
     }
   }
   return results
@@ -156,6 +157,7 @@ async function runCheck(
   repoDir: string,
   check: CheckSpec,
   timeoutMs: number,
+  fullFailureOutput = false,
 ): Promise<CheckResult> {
   const started = Date.now()
   const run = await backend.execute(`cd ${repoDir} && ${check.command}`, { timeoutMs })
@@ -163,13 +165,15 @@ async function runCheck(
   const captured = check.artifacts?.length
     ? await collectArtifacts(backend, repoDir, check.artifacts)
     : undefined
+  const passed = run.exitCode === 0 && !run.timedOut
+  const output = `${run.stdout}${run.stderr}`
   return {
     name: check.name,
     command: check.command,
     exitCode: run.exitCode,
     timedOut: run.timedOut ?? false,
-    passed: run.exitCode === 0 && !run.timedOut,
-    output: storable(`${run.stdout}${run.stderr}`.slice(-OUTPUT_TAIL)),
+    passed,
+    output: storable(fullFailureOutput && !passed ? output : output.slice(-OUTPUT_TAIL)),
     durationMs,
     ...(captured ? { artifacts: captured.artifacts, omitted: captured.omitted } : {}),
   }

@@ -1,5 +1,5 @@
 {
-  "id": "cb4acd64-2378-4fd4-908f-dfdf9331cca2",
+  "id": "ac934d98-c1aa-48b6-91c5-1945bc765755",
   "prevId": "99a2396f-ff84-42a4-bf08-2756df308aae",
   "version": "7",
   "dialect": "postgresql",
@@ -561,6 +561,12 @@
       "name": "business_request",
       "schema": "",
       "columns": {
+        "plan_id": {
+          "name": "plan_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -631,6 +637,21 @@
         }
       },
       "indexes": {
+        "business_request_plan": {
+          "name": "business_request_plan",
+          "columns": [
+            {
+              "expression": "plan_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "business_request_submission": {
           "name": "business_request_submission",
           "columns": [
@@ -689,7 +710,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "business_request_plan_id_plan_id_fk": {
+          "name": "business_request_plan_id_plan_id_fk",
+          "tableFrom": "business_request",
+          "tableTo": "plan",
+          "columnsFrom": [
+            "plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3259,201 +3294,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.overlay_adjustment": {
-      "name": "overlay_adjustment",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "serial",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "repository_id": {
-          "name": "repository_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revision_id": {
-          "name": "revision_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "proposer": {
-          "name": "proposer",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "evidence": {
-          "name": "evidence",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "change": {
-          "name": "change",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "previous": {
-          "name": "previous",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "next": {
-          "name": "next",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "before": {
-          "name": "before",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "after": {
-          "name": "after",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "outcome": {
-          "name": "outcome",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "at": {
-          "name": "at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "evaluated_at": {
-          "name": "evaluated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "applied_at": {
-          "name": "applied_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "overlay_history": {
-          "name": "overlay_history",
-          "columns": [
-            {
-              "expression": "repository_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "overlay_measuring": {
-          "name": "overlay_measuring",
-          "columns": [
-            {
-              "expression": "repository_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"overlay_adjustment\".\"state\" = 'applied'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "overlay_adjustment_repository_id_repository_id_fk": {
-          "name": "overlay_adjustment_repository_id_repository_id_fk",
-          "tableFrom": "overlay_adjustment",
-          "tableTo": "repository",
-          "columnsFrom": [
-            "repository_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "overlay_adjustment_revision_id_configuration_revision_id_fk": {
-          "name": "overlay_adjustment_revision_id_configuration_revision_id_fk",
-          "tableFrom": "overlay_adjustment",
-          "tableTo": "configuration_revision",
-          "columnsFrom": [
-            "revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "overlay_adjustment_revision_id_unique": {
-          "name": "overlay_adjustment_revision_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "revision_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.panel_person": {
       "name": "panel_person",
       "schema": "",
@@ -3627,6 +3467,12 @@
       "name": "plan",
       "schema": "",
       "columns": {
+        "confirmed_at": {
+          "name": "confirmed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -3705,6 +3551,12 @@
       "name": "plan_item",
       "schema": "",
       "columns": {
+        "filing_at": {
+          "name": "filing_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -5174,13 +5026,6 @@
       "name": "repository",
       "schema": "",
       "columns": {
-        "overlay": {
-          "name": "overlay",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
         "id": {
           "name": "id",
           "type": "serial",

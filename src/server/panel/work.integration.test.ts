@@ -751,7 +751,7 @@ describe('starting an existing issue', () => {
     work.issues = { ...issues, addLabels }
     expect(await startIssue(work, 'paulo/app', 14)).toBe('Paulo/App')
     expect(world.tokens.at(-1)).toBe('Paulo/App')
-    expect(world.labels).toEqual(['factory'])
+    expect(world.labels).toEqual(['factory', 'needs-approval'])
     expect(addLabels).toHaveBeenCalledExactlyOnceWith('Paulo/App', 't', 14, ['factory'])
     expect(world.created).toEqual([])
   })
@@ -792,7 +792,7 @@ describe('a job from the panel', () => {
       url: 'https://github.com/Paulo/App/issues/101',
       started: true,
     })
-    expect(world.labels).toEqual(['factory'])
+    expect(world.labels).toEqual(['factory', 'needs-approval'])
     expect(world.created[0].issue).toMatchObject({
       title: 'Add truncate',
       labels: ['factory', 'harness:codex'],
@@ -801,6 +801,24 @@ describe('a job from the panel', () => {
     expect(world.created[0].issue.body).toContain('Opened from the aifactory panel')
     expect(world.tokens.at(-1)).toBe('Paulo/App')
   })
+
+  it.each([true, false])(
+    'applies the approval label at issue creation (start: %s)',
+    async (start) => {
+      await enable()
+      await createJob(deps(), {
+        repository: 'paulo/app',
+        title: 'Add it',
+        body: '',
+        start,
+        needsApproval: true,
+      })
+      expect(world.labels).toContain('needs-approval')
+      expect(world.created[0].issue.labels).toEqual(
+        start ? ['factory', 'needs-approval'] : ['needs-approval'],
+      )
+    },
+  )
 
   it('says what GitHub answered when it refuses the issue, and leaves no task behind', async () => {
     await enable()
@@ -962,6 +980,7 @@ describe('plans', () => {
       ['Item 2', ['factory'], 7],
     ])
     expect(world.created[0].issue.body).toContain(`Planned (plan ${id})`)
+    expect(world.created[0].issue.body).toMatch(/<!-- aifactory:request:plan:\d+:\d+ -->$/)
     const after = (await getPlan(getDb(), id))!
     expect(after.status).toBe('created')
     expect(after.milestoneNumber).toBe(7)
@@ -1027,7 +1046,14 @@ describe('plans', () => {
     expect((await getPlan(getDb(), id))!.status).toBe('ready')
     world.failOn = undefined
 
-    const second = await createPlanIssues(deps(), id, { start: true })
+    // A 502 may have opened the issue. First wait for the write to settle, then check GitHub.
+    const retry = { ...deps(), recovery: { botUserId: 42, listIssuesSince: async () => [] } }
+    expect((await createPlanIssues(retry, id, { start: true })).failure).toMatch(/unconfirmed/)
+    await getDb()
+      .update(planItem)
+      .set({ filingAt: new Date(Date.now() - 11 * 60_000) })
+      .where(eq(planItem.position, 1))
+    const second = await createPlanIssues(retry, id, { start: true })
 
     expect(second.created).toEqual([102, 103])
     expect((await getPlan(getDb(), id))!.status).toBe('created')

@@ -437,8 +437,9 @@ reads that file, not a convention.
   a journey says what a user does and must see, never how the code does it. A finding (`release_check_finding`) moves only
   as `nextFindingState` allows, and only a `reproduced` one may become an issue: `settleRound` asks `decideFilings`,
   which files the worst first, at most `MAX_ISSUES_PER_ROUND` (5) a round, through `fileOnce` as
-  `release-check:<symptom>:<surface>`, labelled `release-check`, `bug` and `factory`, and lists every affected journey in one issue per
-  signature. The second agent classifies the symptom from `SYMPTOMS` and gives the page route. A later round that
+  `release-check:<journey>:<symptom>` for a journey or `release-check:<symptom>:<surface>` for free exploration,
+  labelled `release-check`, `bug` and `factory`. The second agent classifies the symptom from `SYMPTOMS` and gives
+  the page route, which stays in the evidence for each finding grouped under that signature. A later round that
   reproduces it comments on the open issue with its evidence. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
   is `verified` only when its journey passed in this round, and a closed one reproduced again is `reopened`, its issue opened

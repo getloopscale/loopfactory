@@ -34,6 +34,7 @@ import {
   prepareInstall,
   runChecks,
   type CheckResult,
+  type CheckSpec,
   type PreparedInstall,
 } from '../factory/evidence'
 import { FIX_COMMIT_MESSAGE, runFixes } from '../factory/fixes'
@@ -78,6 +79,7 @@ import {
 import { checkBudget, DEFAULT_TIMEOUTS, PLAN_MS } from '../factory/run'
 import {
   addsProofFinding,
+  checksForHead,
   alongside,
   blockedByProof,
   proveTests,
@@ -371,7 +373,7 @@ class CaseRun {
   async build(): Promise<void> {
     const { builder, planner } = this.deps
     this.installed = await this.clock.time('install', () =>
-      prepareInstall(this.backend, this.repoDir, this.c.checks, this.limits.checkMs ?? DEFAULT_CHECK_MS),
+      prepareInstall(this.backend, this.repoDir, this.checks, this.limits.checkMs ?? DEFAULT_CHECK_MS),
     )
     const apart = planner !== undefined && planner.name !== builder.name
     const discarded =
@@ -457,7 +459,7 @@ class CaseRun {
     const prompt = reworkPrompt({
       findings,
       failedChecks: failed,
-      checks: this.c.checks,
+      checks: this.checks,
       ...(reviewedSha ? { reviewedSha, changeBase: this.c.baseSha } : {}),
     })
     const result = await this.agentCall('rework', 'builder', () =>
@@ -529,7 +531,7 @@ class CaseRun {
           repoDir: this.repoDir,
           baseSha: this.c.baseSha,
           // The integration checks too, as `Run.refuseMerged` probes them.
-          checks: [...this.c.checks, ...(this.c.integrationChecks ?? [])],
+          checks: [...this.checks, ...(this.c.integrationChecks ?? [])],
           timeoutMs: this.limits.checkMs ?? DEFAULT_CHECK_MS,
         },
         failed,
@@ -563,7 +565,7 @@ class CaseRun {
             repoDir: this.repoDir,
             baseSha: this.c.baseSha,
             headSha: sha,
-            checks: this.c.checks,
+            checks: this.checks,
             timeoutMs: this.limits.checkMs ?? DEFAULT_CHECK_MS,
           }),
         ),
@@ -585,13 +587,25 @@ class CaseRun {
     return this.clock.time('checks', () => this.checkOnce(sha))
   }
 
+  private headChecks?: CheckSpec[]
+
+  private get checks() {
+    return this.headChecks ?? this.c.checks
+  }
+
   private async checkOnce(sha: string): Promise<CheckResult[]> {
+    this.headChecks = await checksForHead(this.backend, {
+      repoDir: this.repoDir,
+      baseSha: this.c.baseSha,
+      headSha: sha,
+      checks: this.c.checks,
+    })
     await must(this.backend, `git -C ${this.repoDir} clean -fdxq`)
-    await uploadChangesetCheck(this.backend, this.c.checks)
+    await uploadChangesetCheck(this.backend, this.checks)
     const results = await runChecks(
       this.backend,
       this.repoDir,
-      this.c.checks,
+      this.checks,
       this.checkMs,
     ).finally(async () => {
       // As `Run.verify`: what a check wrote never reaches the next commit (#868).

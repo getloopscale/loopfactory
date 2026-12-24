@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 
+import { buildCommit } from '../factory/build-identity'
 import type { Database } from '../db'
 import {
   agentMessage,
@@ -933,7 +934,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         coordinatorReason,
         at,
       })
-    } else if (card.stage === 'done' && !card.approved && !card.resolved) {
+    } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({
         task: card,
         kind: 'review',
@@ -1043,6 +1044,7 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
       lastSeenAt: iso(f.lastSeenAt),
     })),
     assistProviders: await readRefusals(db),
+    servedCommit: buildCommit(),
     selfDeploys: await selfDeploys(db),
   }
 }

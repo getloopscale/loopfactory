@@ -1013,8 +1013,9 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
   ) {
     enterMerge.mockClear()
     const run = Object.create(Run.prototype) as Record<string, unknown>
+    const fetchIssue = vi.fn(async () => ({ labels: [] as string[] }))
     run.c = {
-      deps: {},
+      deps: { fetchIssue },
       taskId: 1,
       row: { repository, issueNumber: 7 },
       issue: { title: 'T', body: 'B' },
@@ -1056,7 +1057,7 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
         [],
         APPROVED,
       )
-    return { approved, handed }
+    return { approved, handed, fetchIssue }
   }
 
   /** What `resolveConflicts` and the review of the resolution leave behind. */
@@ -1100,6 +1101,31 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     await approved()
     expect(handed[0]).toMatchObject({ sha: MERGE, cause: 'agent_configuration' })
     expect(handed[0]!.reason).toContain('package.json ("test" scripts)')
+  })
+
+  it('holds the checked merge commit when the issue now asks for approval', async () => {
+    const { approved, handed, fetchIssue } = approving(() => MERGE)
+    fetchIssue.mockResolvedValue({ labels: ['needs-approval'] })
+    await approved()
+    expect(handed).toMatchObject([{ sha: MERGE, cause: 'owner_approval' }])
+    expect(enterMerge).not.toHaveBeenCalled()
+  })
+
+  it.each([{ labels: 'factory' }, { labels: [undefined] }, { labels: [' '] }])(
+    'rejects malformed labels from an issue reader: $labels',
+    async ({ labels }) => {
+      const { approved, fetchIssue } = approving(() => MERGE)
+      fetchIssue.mockResolvedValue({ labels: labels as unknown as string[] })
+      await expect(approved()).rejects.toThrow(/labels/)
+      expect(enterMerge).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not queue a merge when the current labels cannot be read', async () => {
+    const { approved, fetchIssue } = approving(() => MERGE)
+    fetchIssue.mockRejectedValue(new Error('issue unavailable'))
+    await expect(approved()).rejects.toThrow('issue unavailable')
+    expect(enterMerge).not.toHaveBeenCalled()
   })
 
   it('goes on to merge when the resolution touches no held file', async () => {
@@ -1165,7 +1191,7 @@ describe('approved work with nothing beyond the integration branch (#1230)', () 
     )
     const run = Object.create(Run.prototype) as Record<string, unknown>
     run.c = {
-      deps: {},
+      deps: { fetchIssue: async () => ({ labels: [] }) },
       taskId: 1,
       row: { repository: 'o/r', issueNumber: 1219 },
       issue: { title: 'T', body: 'B' },

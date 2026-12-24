@@ -337,6 +337,8 @@ export type AnswerReply = {
   by: string
   verifiedOwner: boolean
   source: 'comment' | 'automated' | 'board'
+  /** Ask for changes on this question, recorded with the owner's decision. */
+  requestChanges?: true
   commentId?: string
   authorId?: number
   association?: string
@@ -886,6 +888,7 @@ export const repository = pgTable('repository', {
  * items and decides which become real issues on GitHub, and whether they start at once.
  */
 export const plan = pgTable('plan', {
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
   id: serial('id').primaryKey(),
   repository: text('repository').notNull(),
   goal: text('goal').notNull(),
@@ -902,6 +905,7 @@ export const plan = pgTable('plan', {
 })
 
 export const planItem = pgTable('plan_item', {
+  filingAt: timestamp('filing_at', { withTimezone: true }),
   id: serial('id').primaryKey(),
   planId: integer('plan_id')
     .notNull()
@@ -1627,7 +1631,7 @@ export const releaseCheckFinding = pgTable(
     actual: text('actual').notNull(),
     evidence: jsonb('evidence').$type<Record<string, unknown>[]>().notNull().default([]),
     state: text('state', { enum: FINDING_STATES }).notNull().default('found'),
-    /** `release-check:<symptom>:<surface>`, the claim its issue is filed by. */
+    /** The filing key uses journey and symptom, or symptom and surface for exploration. */
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
@@ -1846,6 +1850,7 @@ export const panelPersonChange = pgTable(
 export const businessRequest = pgTable(
   'business_request',
   {
+    planId: integer('plan_id').references(() => plan.id),
     id: serial('id').primaryKey(),
     submissionId: text('submission_id').notNull(),
     repository: text('repository').notNull(),
@@ -1863,6 +1868,7 @@ export const businessRequest = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    uniqueIndex('business_request_plan').on(t.planId),
     uniqueIndex('business_request_submission').on(t.submissionId),
     uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
     index('business_request_person').on(t.personId, t.id),
@@ -1947,6 +1953,8 @@ export const selfDeployAttempt = pgTable(
 export const businessReview = pgTable(
   'business_review',
   {
+    /** Null for individual decisions, including those made before plans joined Requests. */
+    planId: integer('plan_id').references(() => plan.id),
     id: serial('id').primaryKey(),
     taskId: integer('task_id')
       .notNull()
