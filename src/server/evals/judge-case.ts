@@ -24,7 +24,7 @@ export type JudgeCase = Pick<
 export type Verdict =
   | { status: 'unjudged' }
   | { status: 'passed' }
-  | { status: 'failed'; command: string; exitCode: number }
+  | { status: 'failed'; command: string; exitCode: number; reason?: string }
   | { status: 'too_slow'; command: string }
 
 const REPO = '/tmp/judge-work'
@@ -62,7 +62,8 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
   const git = `git -C ${REPO}`
   const origin = quote(`https://github.com/${c.repository}.git`)
   if (!/^[a-f0-9]{40}$/.test(c.baseSha)) throw new Error('Invalid case base commit')
-  const reference = c.original?.mergedSha ?? c.baseSha
+  const mergedSha = c.original?.mergedSha
+  const reference = mergedSha === undefined || mergedSha === '0'.repeat(40) ? c.baseSha : mergedSha
   if (!/^[a-f0-9]{40}$/.test(reference)) throw new Error('Invalid case reference commit')
   const commits = reference === c.baseSha ? c.baseSha : `${c.baseSha} ${reference}`
   await setup(
@@ -130,9 +131,9 @@ const inputs = new Map(JSON.parse(policy))
 // A new manifest or ignore file can change a check even when no existing file is replaced.
 const protectedFiles = [
   ${QUALITY_GATE_FILES.join(',')},
-  /^package\.json$/, /^(?:package-lock|npm-shrinkwrap)\.json$/, /^(?:pnpm-lock\.yaml|yarn\.lock)$/,
+  ${RUNNER_FILES.map((glob) => new RegExp('^' + glob.replaceAll('.', '\\.').replaceAll('*', '.*') + '$', 's')).join(',')},
   /^\..*ignore$/, /^\.gitattributes$/, /^\..+rc(?:\..+)?$/, /^\.env(?:\..*)?$/,
-  /^(?:jest|playwright|babel|webpack|rollup)\.config\..+$/, /^(?:biome|turbo)\.jsonc?$/,
+  /^(?:playwright|babel|webpack|rollup)\.config\..+$/, /^(?:biome|turbo)\.jsonc?$/,
 ]
 function allowed(path) {
   if (!inputs.has(path) || typeof path !== 'string' || path.includes('\0')) return false
@@ -227,6 +228,26 @@ async function saveOutputs(backend: SandboxBackend, rules: Transfer[]) {
   return bytes
 }
 
+// Only the exit status and timeout decide the verdict. Attach bounded diagnostics on failure.
+function failure(
+  command: string,
+  result: Awaited<ReturnType<SandboxBackend['execute']>>,
+  preparing = false,
+): Verdict | undefined {
+  if (result.timedOut) return { status: 'too_slow', command }
+  if (result.exitCode === 0) return
+  const detail = [result.stderr, result.stdout]
+    .map((text) => text.trim().slice(0, 2000))
+    .filter(Boolean)
+    .join('\n')
+  const reason = preparing
+    ? ['Dependency preparation failed under the reference configuration', detail]
+        .filter(Boolean)
+        .join('\n')
+    : detail
+  return { status: 'failed', command, exitCode: result.exitCode, ...(reason && { reason }) }
+}
+
 /** Judge a single delivered branch. Only the sandbox sees or runs its contents. */
 export async function judgeCase(
   deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
@@ -249,10 +270,12 @@ export async function judgeCase(
       await checkout(backend, c, bundle)
       // Recreate the recorded pnpm dependencies without re-running the earlier build or its hooks.
       if (preparePnpm) {
-        await setup(
-          backend,
+        const prepared = await backend.execute(
           `cd ${REPO} && pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`,
+          { timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS },
         )
+        const failed = failure(command, prepared, true)
+        if (failed) return failed
       }
       await restore(backend, c.withheld)
       // Check declarations together, even when a producer omitted a protected file or sent nothing.
@@ -266,11 +289,11 @@ export async function judgeCase(
         await setup(backend, transferCommand('load', inputs))
         if (!transfers.some((rule) => rule.from === from && rule.to > index)) outputs.delete(from)
       }
-      const { timedOut, exitCode } = await backend.execute(`cd ${REPO} && ${command}`, {
+      const result = await backend.execute(`cd ${REPO} && ${command}`, {
         timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
       })
-      if (timedOut) return { status: 'too_slow', command }
-      if (exitCode !== 0) return { status: 'failed', command, exitCode }
+      const failed = failure(command, result)
+      if (failed) return failed
       const outgoing = transfers.filter(
         (rule) => rule.from === index && rule.to > index && rule.to < c.checks.length,
       )
