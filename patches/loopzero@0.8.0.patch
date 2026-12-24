@@ -1,3 +1,4 @@
+# File-based middleware never runs for page routes (getloopscale/loopzero#210).
 diff --git a/dist/start-55OHIC3B.js b/dist/start-55OHIC3B.js
 --- a/dist/start-55OHIC3B.js
 +++ b/dist/start-55OHIC3B.js
