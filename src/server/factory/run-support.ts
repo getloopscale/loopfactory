@@ -56,6 +56,7 @@ export class BaseRed extends StageFailure {
     readonly checks: string[],
     readonly baseSha: string,
     integration: string,
+    readonly pullRequestUrl?: string,
   ) {
     const names = checks.map((name) => `"${name}"`).join(', ')
     super(
