@@ -130,7 +130,7 @@ export function provenAfter(
  */
 export function proofView(stored: StoredProof | null, now: Date): ChecksProof | null {
   if (!stored) return null
-  const proof: ChecksProof = { ...stored, kind: kindOf(stored) }
+  const proof: ChecksProof = stored.verification ?? { ...stored, kind: kindOf(stored) }
   if (proof.status !== 'proving') return proof
   if (now.getTime() - new Date(proof.at).getTime() <= PROOF_STALE_MS) return proof
   return {

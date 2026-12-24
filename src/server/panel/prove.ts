@@ -6,6 +6,7 @@ import type {
   ProviderProof,
   ProviderProofs,
   SandboxProviderName,
+  StoredProof,
 } from '../../shared/panel'
 import type { Database } from '../db'
 import { repository } from '../db/schema'
@@ -80,6 +81,24 @@ const OPTIONS: Record<ProofKind, ProveOptions> = {
   integration: { setup: effectiveChecks },
 }
 
+/** With no proposal yet a verification stands alone. Later verifications replace only one slot. */
+function storeRequest(previous: StoredProof | null, request: ChecksProof): StoredProof {
+  return request.verifyOnly && previous && !previous.verifyOnly
+    ? { ...previous, verification: request }
+    : request
+}
+
+/** A late job may finish only the request still shown to the owner. */
+function stillProving(kind: ProofKind, job: ProofJob) {
+  const column = repository[COLUMNS[kind].proof]
+  const request = sql`coalesce(${column}->'verification', ${column})`
+  return and(
+    named(job.repository),
+    sql`${request}->>'at' = ${job.at}`,
+    sql`${request}->>'status' = 'proving'`,
+  )
+}
+
 /**
  * Asks for the proposed checks to be proven, as the repository's checks or as its integration checks. The
  * proposal is kept on the repository as a proof that is `proving`, and the job that runs it is queued in
@@ -119,6 +138,7 @@ export async function startProof(
     error: null,
   }
   return deps.inTransaction(async (tx, enqueue) => {
+    let stored: StoredProof = proof
     if (proof.verifyOnly) {
       const [current] = await tx
         .select({ proof: repository.checksProof, enabled: repository.enabled })
@@ -129,10 +149,11 @@ export async function startProof(
       if (proofView(current.proof, new Date(proof.at))?.status === 'proving') {
         throw new ActionRefused('a proof is already in progress')
       }
+      stored = storeRequest(current.proof, proof)
     }
     await tx
       .update(repository)
-      .set({ [COLUMNS[kind].proof]: proof })
+      .set({ [COLUMNS[kind].proof]: stored })
       .where(named(name))
     await enqueue({ repository: name, at: proof.at, kind })
     return proof
@@ -160,7 +181,7 @@ export async function readProof(
 type Settled = Partial<typeof repository.$inferInsert>
 
 /** The finished proof and what of it becomes the repository's checks of its kind: only what passed. */
-function settled(proof: ChecksProof, found: Proof): Settled {
+function settled(proof: ChecksProof, found: Proof, previous: StoredProof): Settled {
   const columns = COLUMNS[proof.kind]
   const passed = passedChecks(found.results)
   const done: ChecksProof = {
@@ -174,7 +195,7 @@ function settled(proof: ChecksProof, found: Proof): Settled {
   }
   if (proof.verifyOnly) {
     done.checks = found.results.map(({ name, command }) => ({ name, command }))
-    return { [columns.proof]: done }
+    return { [columns.proof]: storeRequest(previous, done) }
   }
   if (passed.length === 0) return { [columns.proof]: done }
   return {
@@ -187,10 +208,14 @@ function settled(proof: ChecksProof, found: Proof): Settled {
 }
 
 /** A proof that could not run, with the reason, as it is kept. */
-function unrun(proof: ChecksProof, error: unknown): Settled {
+function unrun(proof: ChecksProof, error: unknown, previous: StoredProof): Settled {
   const reason = error instanceof Error ? error.message : String(error)
   return {
-    [COLUMNS[proof.kind].proof]: { ...proof, status: 'failed', error: reason.slice(0, 600) },
+    [COLUMNS[proof.kind].proof]: storeRequest(previous, {
+      ...proof,
+      status: 'failed',
+      error: reason.slice(0, 600),
+    }),
   }
 }
 
@@ -208,8 +233,10 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
   const kind = kindOf(job)
   const column = COLUMNS[kind].proof
   const [row] = await db.select().from(repository).where(named(job.repository))
-  const stored = row?.[column]
-  if (!stored || stored.status !== 'proving' || stored.at !== job.at) return
+  const previous = row?.[column]
+  if (!previous) return
+  const stored = previous.verification ?? previous
+  if (stored.status !== 'proving' || stored.at !== job.at) return
   const proof: ChecksProof = { ...stored, kind }
 
   let values: Settled
@@ -232,7 +259,7 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
       proof.verifyOnly ? 'effective' : proof.checks,
       OPTIONS[kind],
     )
-    values = settled(proof, found)
+    values = settled(proof, found, previous)
     if (!proof.verifyOnly && kind === 'checks' && deps.provider && found.results.length > 0) {
       const entry: ProviderProof = {
         at: new Date().toISOString(),
@@ -243,7 +270,7 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
       byProvider = { [deps.provider]: entry }
     }
   } catch (error) {
-    values = unrun(proof, error)
+    values = unrun(proof, error, previous)
   }
   const written = await db
     .update(repository)
@@ -254,7 +281,7 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
         checksProofByProvider: sql`${repository.checksProofByProvider} || ${JSON.stringify(byProvider)}::jsonb`,
       }),
     })
-    .where(and(named(row.fullName), sql`${repository[column]}->>'at' = ${job.at}`, unchanged))
+    .where(and(stillProving(kind, job), unchanged))
     .returning({ id: repository.id })
   if (proof.verifyOnly && !written.length) {
     await failStoppedProof(db, job, 'Repository settings changed. Run the checks again.')
@@ -277,18 +304,14 @@ export async function failStoppedProof(
   const kind = kindOf(job)
   const column = COLUMNS[kind].proof
   const [row] = await db.select().from(repository).where(named(job.repository))
-  const stored = row?.[column]
-  if (!stored || stored.status !== 'proving' || stored.at !== job.at) return false
+  const previous = row?.[column]
+  if (!previous) return false
+  const stored = previous.verification ?? previous
+  if (stored.status !== 'proving' || stored.at !== job.at) return false
   const written = await db
     .update(repository)
-    .set(unrun({ ...stored, kind }, new Error(reason)))
-    .where(
-      and(
-        named(row.fullName),
-        sql`${repository[column]}->>'at' = ${job.at}`,
-        sql`${repository[column]}->>'status' = 'proving'`,
-      ),
-    )
+    .set(unrun({ ...stored, kind }, new Error(reason), previous))
+    .where(stillProving(kind, job))
     .returning({ id: repository.id })
   return written.length > 0
 }
