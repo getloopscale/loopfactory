@@ -337,6 +337,8 @@ export type AnswerReply = {
   by: string
   verifiedOwner: boolean
   source: 'comment' | 'automated' | 'board'
+  /** Ask for changes on this question, recorded with the owner's decision. */
+  requestChanges?: true
   commentId?: string
   authorId?: number
   association?: string

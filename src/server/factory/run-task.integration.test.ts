@@ -88,6 +88,7 @@ import {
   mergeBaseByOwner,
   mergeFixedBase,
   requestChanges,
+  requestWaitingChanges,
   retryAutomatically,
   type ActionDeps,
 } from '../panel/actions'
@@ -95,7 +96,7 @@ import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
-import { pollAnswers } from './waiting'
+import { pollAnswers, takeBoardAnswer } from './waiting'
 import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
@@ -5951,6 +5952,133 @@ describe('runTask waiting for an answer', () => {
     // A second look does not queue it again.
     expect((await poll(sandbox)).answered).toEqual([])
     expect(queued).toHaveLength(1)
+  })
+
+  describe('owner changes across a parked run', () => {
+    const note = 'Keep the test enabled and use assert.notEqual(1, 2).'
+    const rule = 'supersedes conflicting requirements'
+
+    async function sendBackWaiting(id: number, text = note) {
+      await requestWaitingChanges(
+        { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+        id,
+        await newestQuestion(id),
+        text,
+      )
+    }
+
+    it('gives a waiting send-back to the resumed builder, rework and every review', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(new FakeSandbox(changed()), {
+        harness: builder,
+        reviewer,
+        fetchIssue: async () => ({
+          number: 7,
+          title: 'Sentinel',
+          body: 'Keep assert.equal(1, 2).',
+          labels: [],
+        }),
+      })
+      expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(2)
+      expect(reviewer.prompts).toHaveLength(2)
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect.soft(prompt).toContain(note)
+        expect.soft(prompt).toContain(rule)
+      }
+    })
+
+    it('keeps the updated request through a failed check after resume', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      let checks = 0
+      const sandbox = new FakeSandbox(
+        changed((command) =>
+          command.endsWith('npm test') && ++checks <= 2
+            ? { exitCode: 1, stdout: 'sentinel failed' }
+            : undefined,
+        ),
+      )
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await runTask(run, id)
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[1]).toContain('sentinel failed')
+      expect(builder.seen[1]).toContain(note)
+      expect(reviewer.prompts[0]).toContain(note)
+    })
+
+    it('uses a new explicit correction in place of an earlier send-back', async () => {
+      const id = await seedTask()
+      branchPushed()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(new FakeSandbox(changed()), { harness: builder, reviewer })
+      await runTask(run, id, undefined, { feedback: 'Make the sentinel fail.' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(reviewer.prompts[0]).toContain(note)
+      expect(reviewer.prompts[0]).not.toContain('Make the sentinel fail.')
+    })
+
+    it.each(['handoff', 'waiting'])(
+      'retains a %s send-back through another question',
+      async (from) => {
+        const id = await seedTask()
+        const sandbox = new FakeSandbox(changed())
+        const builder = askingBuilder({ askOnResume: from === 'waiting' ? 1 : undefined })
+        const reviewer = approving()
+        const run = deps(sandbox, { harness: builder, reviewer })
+        if (from === 'handoff') {
+          branchPushed()
+          expect(await runTask(run, id, undefined, { feedback: note })).toMatchObject({
+            status: 'waiting',
+          })
+        } else {
+          await runTask(run, id)
+          await sendBackWaiting(id)
+          expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+        }
+        replies(owner({ body: 'Keep the existing filename.' }))
+        await poll(sandbox)
+        expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+        expect(builder.seen.at(-1)).toContain('Keep the existing filename.')
+        for (const prompt of [builder.seen.at(-1), reviewer.prompts[0]]) {
+          expect.soft(prompt).toContain(note)
+          expect.soft(prompt).toContain(rule)
+        }
+      },
+    )
+
+    it('does not turn an ordinary answer matching an old decision into a change request', async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note })
+      await runTask(run, id)
+      const [asked] = await getDb().select().from(question).where(eq(question.taskId, id))
+      expect(
+        await takeBoardAnswer(
+          inTx,
+          asked,
+          { text: note, by: 'owner', verifiedOwner: true },
+          new Date(),
+          60_000,
+          async () => {},
+        ),
+      ).toBe(true)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[0]).toContain(note)
+      expect(builder.seen[0]).not.toContain(rule)
+      expect(reviewer.prompts[0]).not.toContain(note)
+    })
   })
 
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {
