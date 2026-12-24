@@ -37,6 +37,15 @@ describe('fingerprint', () => {
     const added = base(root)
     expect(new Set([before, edited, added]).size).toBe(3)
   })
+  it('changes when the case judge changes', () => {
+    const root = tree()
+    mkdirSync(join(root, 'src/server/evals'))
+    const judge = join(root, 'src/server/evals/judge-case.ts')
+    writeFileSync(judge, 'one')
+    const before = base(root)
+    writeFileSync(judge, 'two')
+    expect(base(root)).not.toBe(before)
+  })
   it('ignores tests under agents', () => {
     const root = tree()
     const before = base(root)
