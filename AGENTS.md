@@ -301,8 +301,10 @@ reads that file, not a convention.
   or unblocking the review), then the next one of that family is escalated. A failure of the work is
   told by how the run starts its reason (`factory/failure-reasons.ts`, `NO_TIME_LEFT`, `AGENT_OUT_OF_TIME`):
   `checks_red` is sent back on its branch with what the failing checks printed on the head (`evidence`, through
-  `failingOutput`, escalated when nothing was kept), `out_of_time` is sent back to continue from the branch, and
-  `no_change` is sent back once with what the run recorded, then escalated; each is told apart by its failure
+  `failingOutput`, escalated when nothing was kept). An `out_of_time` on a commit the coordinator has not acted on
+  gets sent back to continue without spending a checks rework. A commit with an earlier applied action,
+  even on another event, or a fifth continuation on the task goes to a person (`MAX_CONTINUATIONS`).
+  A `no_change` is sent back once with what the run recorded, then escalated; each is told apart by its failure
   event (the head is `<sha>@<event id>`), a task that pushed nothing is escalated, and any other failure stays a
   `failure`, escalated. `coordinator_send_back` takes a `failed` task as it takes a handed-over one. A
   `checks_unchanged` whose handoff quoted no output is sent back with the same `failingOutput`, or, when the factory
