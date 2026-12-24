@@ -692,7 +692,7 @@ export const ptBR: Copy = {
     needsRefinement: (missing: string) =>
       missing ? `precisa de refinamento: ${missing}` : 'precisa de refinamento',
     blocked: (missing: string) => (missing ? `bloqueada: ${missing}` : 'bloqueada'),
-    attempt: (n: number) => `tentativa ${n} de 3`,
+    attempt: (n: number) => `tentativa ${n}`,
     leadTime: {
       on_track: 'No prazo',
       at_risk: 'Em risco',

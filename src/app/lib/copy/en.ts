@@ -501,7 +501,7 @@ export const en = {
     needsRefinement: (missing: string) =>
       missing ? `needs refinement: ${missing}` : 'needs refinement',
     blocked: (missing: string) => (missing ? `blocked: ${missing}` : 'blocked'),
-    attempt: (n: number) => `attempt ${n} of 3`,
+    attempt: (n: number) => `attempt ${n}`,
     leadTime: {
       on_track: 'On track',
       at_risk: 'At risk',
