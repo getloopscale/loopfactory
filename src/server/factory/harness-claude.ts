@@ -140,8 +140,8 @@ export function claudeCodeHarness(
     try {
       result = await executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${verified}`,
-        `${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${verified}${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 `,
+        `${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}`,
         input,
         seenSession,
         !inbox,

@@ -3,7 +3,7 @@ import type { AnswerReply } from '../db/schema'
 import { issueRef } from './item-ref'
 import { personaPreamble, type PersonaRole } from '../agents/prompts/personas'
 import { knowledgeRules, LEARNED_RULE } from '../knowledge/prompt'
-import type { SandboxBackend } from 'loopzero-agents/sandbox'
+import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { streams, type EgressRule, type ExecuteResult } from './sandbox'
 import type { CodingRole } from './agent-plugin'
@@ -275,9 +275,34 @@ export function pinnedCli(bin: string, pkg: string, version: string) {
 export const watched = (backend: SandboxBackend, input: HarnessInput): boolean =>
   input.onEvent !== undefined && streams(backend)
 
+// Spawn the CLI directly. The shell can finish every setup step and still fail
+// to exec (missing interpreter, argument limits, permissions). Only the spawn
+// event confirms dispatch. Pipe stdout afterwards to keep the marker first.
+const dispatchMarker = 'factory-agent-started'
+const dispatch = shellEscapePosix(`
+const [receipt, file, ...args] = process.argv.slice(1)
+const child = require('node:child_process').spawn(file, args, {stdio:['inherit','pipe','inherit']})
+child.once('error', error => {
+  console.error(error.message)
+  process.exitCode = error.code === 'ENOENT' ? 127 : 126
+})
+child.once('spawn', () => {
+  if (receipt !== '-') {
+    try { require('node:fs').mkdirSync(receipt) }
+    catch (error) { console.error('Cannot save dispatch receipt:', error.code) }
+  }
+  console.log('${dispatchMarker}')
+  child.stdout.pipe(process.stdout)
+  child.once('close', (code, signal) => {
+    process.exitCode = code ?? 128 + require('node:os').constants.signals[signal]
+  })
+})
+`)
+
 /**
  * Runs the agent's command. When the run is watched, each line of output goes through `read` and the
- * events it finds go to `onEvent` while the agent works; the result is the same either way.
+ * events it finds go to `onEvent` while the agent works. Keep shell setup, pipes and environment
+ * assignments in `setup` so the first word of `launch` is always the executable itself.
  */
 export async function executeAgent(
   backend: SandboxBackend,
@@ -289,7 +314,7 @@ export async function executeAgent(
 ): Promise<ExecuteResult> {
   const { onEvent, timeoutMs, onSkillsInstalled } = input
   const streaming = streams(backend) && (onEvent !== undefined || onSkillsInstalled !== undefined)
-  const marker = 'factory-agent-started'
+  const marker = dispatchMarker
   // A non-streaming transport may throw without returning any output. Leave
   // evidence only for this command, consumed below even on a failed launch.
   const receipt =
@@ -298,11 +323,9 @@ export async function executeAgent(
   const command =
     (input.skills ? systemPath + ' && ' : '') +
     setup +
-    (onSkillsInstalled
-      ? (fromFile ? 'exec' + redirect + ' && ' : '') +
-        (receipt ? `/bin/mkdir ${receipt} && ` : '') +
-        `echo ${marker} && ${launch}`
-      : launch + redirect)
+    (onSkillsInstalled ? `node -e ${dispatch} -- ${receipt ?? '-'} ` : '') +
+    launch +
+    redirect
   let confirmed = false
   const confirm = () => {
     if (!confirmed) onSkillsInstalled?.()

@@ -984,7 +984,7 @@ describe.each([
 ] as const)('%s installation across skill passes', (bin, pkg, harness) => {
   const id = (bin === 'lpzcode' ? 'exec-' : '') + '019a0000-0000-7000-8000-000000000001'
   const input = { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [] }
-  function fixture() {
+  function fixture(executable = true) {
     const home = mkdtempSync(join(tmpdir(), 'cli-reuse-'))
     const launcher = join(home, '.local/bin', bin)
     const payload = join(home, '.local/lib/node_modules', pkg, 'entry')
@@ -992,7 +992,11 @@ describe.each([
       mkdirSync(dirname(launcher), { recursive: true })
       mkdirSync(dirname(payload), { recursive: true })
       writeFileSync(payload, 'pinned package')
-      writeFileSync(launcher, 'pinned launcher')
+      writeFileSync(
+        launcher,
+        executable ? '#!/bin/sh\necho dispatched\nexit 126\n' : '#!/missing/interpreter\n',
+        { mode: 0o755 },
+      )
     }
     let changeOnLaunch = false
     let dispatched = 0
@@ -1006,21 +1010,18 @@ describe.each([
       if (command.includes('--version')) return {}
       if (command.includes('.local/bin/' + bin) && command.includes('factory-prompt.md')) {
         if (changeOnLaunch) writeFileSync(launcher, 'changed during dispatch')
-        // Run the actual launch guard, replacing only the agent with a marker.
-        const start = command.indexOf('$HOME/.local/bin/' + bin)
-        if (start < 0) throw new Error('Missing CLI')
-        const shell =
-          command
-            .slice(0, start)
-            .replace("cd '/work'", 'cd "$HOME"')
-            .replace('/tmp/factory-prompt.md', '/dev/null') + 'echo dispatched'
+        // Exercise the whole launch command against the installed stand-in.
+        const shell = command
+          .replace("cd '/work'", 'cd "$HOME"')
+          .replace('/tmp/factory-prompt.md', '/dev/null')
+          .replaceAll('/tmp/factory-dispatch-', home + '/dispatch-')
         const result = spawnSync('sh', ['-c', shell], {
           cwd: home,
           env: { HOME: home, PATH: process.env.PATH },
           encoding: 'utf8',
         })
         if (result.stdout.includes('dispatched')) dispatched++
-        return { stdout: '{}', exitCode: result.status ?? 1 }
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 }
       }
       if (command.includes('sha256sum')) {
         return {
@@ -1048,6 +1049,22 @@ describe.each([
       count: () => dispatched,
     }
   }
+
+  it.each([false, true])(
+    'confirms a failed resume only if the CLI started (executable %s)',
+    async (executable) => {
+      const f = fixture(executable)
+      try {
+        const onSkillsInstalled = vi.fn()
+        const result = await harness.resume!(f.backend, id, { ...input, onSkillsInstalled })
+        expect(result.ok).toBe(false)
+        expect(f.count()).toBe(executable ? 1 : 0)
+        expect(onSkillsInstalled).toHaveBeenCalledTimes(f.count())
+      } finally {
+        rmSync(f.home, { recursive: true, force: true })
+      }
+    },
+  )
 
   it.each(['launcher', 'payload'] as const)(
     'refuses a changed %s before a disabled resume',
@@ -1204,7 +1221,7 @@ it.each([false, true])(
       executeAgent(
         backend,
         launched ? 'true && ' : 'false && ',
-        'exit 1',
+        "/bin/sh -c 'exit 1'",
         { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [], onSkillsInstalled },
         () => [],
         false,
@@ -1213,3 +1230,37 @@ it.each([false, true])(
     expect(onSkillsInstalled).toHaveBeenCalledTimes(launched ? 1 : 0)
   },
 )
+
+describe.each([false, true])('agent exec confirmation (streaming %s)', (streaming) => {
+  it.each([
+    ['missing', './absent', false, 127],
+    ['not executable', './denied', false, 126],
+    ['missing interpreter', './broken', false, 127],
+    ['agent returned 126', "/bin/sh -c 'exit 126'", true, 126],
+    ['agent returned 127', "/bin/sh -c 'exit 127'", true, 127],
+  ] as const)('%s', async (_reason, launch, started, status) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-exec-'))
+    try {
+      writeFileSync(join(cwd, 'denied'), 'not executable', { mode: 0o600 })
+      writeFileSync(join(cwd, 'broken'), '#!/missing/interpreter\n', { mode: 0o755 })
+      const Backend = streaming ? StreamingFakeBackend : FakeBackend
+      const backend = new Backend((command) => {
+        const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' })
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 }
+      })
+      const onSkillsInstalled = vi.fn()
+      const result = await executeAgent(
+        backend,
+        'true && ',
+        launch,
+        { prompt: '', cwd, timeoutMs: 5000, skills: [], onSkillsInstalled },
+        () => [],
+        false,
+      )
+      expect(result.exitCode).toBe(status)
+      expect(onSkillsInstalled).toHaveBeenCalledTimes(started ? 1 : 0)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+})

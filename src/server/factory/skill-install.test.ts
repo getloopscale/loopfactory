@@ -336,3 +336,41 @@ it.each(['claude', 'codex'])(
     }
   },
 )
+
+it('does not confirm a Codex dispatch when 2000 native exclusions exceed the argument limit', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'oversized-exclusions-'))
+  try {
+    const root = join(base, '.agents/skills')
+    for (let i = 0; i < 2000; i++) {
+      const dir = join(root, 'checkout-skill-' + i)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), 'native')
+    }
+    const setup = await installCodex(new FakeBackend(() => undefined), [])
+    let dispatched = false
+    const backend = localBackend(join(base, 'home'), base)
+    mkdirSync(join(base, 'home'))
+    await expect(
+      executeAgent(
+        backend,
+        setup,
+        `/bin/sh -c 'touch launched' -- -c "$disabled"`,
+        {
+          cwd: base,
+          prompt: '',
+          timeoutMs: 5000,
+          skills: [],
+          onSkillsInstalled: () => {
+            dispatched = true
+          },
+        },
+        () => [],
+        false,
+      ),
+    ).rejects.toThrow(/Argument list too long/i)
+    expect(existsSync(join(base, 'launched'))).toBe(false)
+    expect(dispatched).toBe(false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
