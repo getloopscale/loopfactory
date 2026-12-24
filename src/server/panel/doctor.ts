@@ -17,7 +17,7 @@ import type { GithubApi } from '../github/pulls'
 
 import { ActionRefused } from './actions'
 import { savedName } from './recipe'
-import { FACTORY_LABEL_SPEC } from './work'
+import { readyFactoryLabel } from './work'
 
 export type DoctorDeps = DoctorSources & {
   /** What the two repairs take on top of what the diagnosis reads. */
@@ -63,7 +63,7 @@ const REPAIRS: Record<
     })
   },
   async label(deps, name, token) {
-    await deps.issues.ensureLabel(name, token, FACTORY_LABEL_SPEC)
+    await readyFactoryLabel(deps, name, token)
   },
 }
 

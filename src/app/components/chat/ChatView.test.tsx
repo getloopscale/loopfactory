@@ -855,7 +855,9 @@ describe('creating an issue when the model cannot answer', () => {
     expect((screen.getByLabelText(ptBR.newJob.bodyField) as HTMLTextAreaElement).value).toBe(
       message,
     )
-    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
+    expect(
+      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
+    ).toBe(false)
     expect(paths[0]).toBe('/api/agents/chat')
     expect(paths).not.toContain('/api/agents/chat-codex')
     expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)
@@ -942,6 +944,7 @@ describe('creating an issue when the model cannot answer', () => {
           title: 'Improve README welcome',
           body: 'Reviewed body',
           start: false,
+          needsApproval: false,
         },
       },
     ])
