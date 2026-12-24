@@ -2281,7 +2281,9 @@ export class Run {
     this.c.state.current = 'verify'
     await this.roomFor('the integration checks', this.checkMs)
     // A new session is a new sandbox, so the backend is read again.
-    const results = await runChecks(this.backend, this.repoDir, extra, this.checkMs)
+    const results = await runChecks(this.backend, this.repoDir, extra, this.checkMs, {
+      fullFailureOutput: true,
+    })
     for (const check of results) {
       await storeEvidence(this.c.deps.db, this.c.taskId, target, check)
     }
@@ -2497,9 +2499,9 @@ export class Run {
     await uploadChangesetCheck(this.backend, this.checks)
     // A check that writes (an install that rewrites the lockfile, a formatter, a snapshot) must not leave it for
     // the next commit, which would carry content nobody reviewed under an approval for other content (#868).
-    const results = await runChecks(this.backend, this.repoDir, this.checks, this.checkMs).finally(
-      () => this.restoreVerified(sha),
-    )
+    const results = await runChecks(this.backend, this.repoDir, this.checks, this.checkMs, {
+      fullFailureOutput: true,
+    }).finally(() => this.restoreVerified(sha))
     for (const check of results) await storeEvidence(db, taskId, sha, check)
     const rows = await this.checkRuns()
     const verdict = gate({ headSha: sha, required: this.checks.map((c) => c.name), evidence: rows })
