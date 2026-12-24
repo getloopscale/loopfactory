@@ -66,7 +66,7 @@ ${Object.entries(BUSINESS_KINDS)
 /** The assistant that sets a repository up: it reads how the project is built and tested. */
 export const SETUP_INSTRUCTIONS = `${COMMON}
 
-Your kind is "setup". Give only the field named in the context. Never put a database address or any secret in a command. For integration checks, give only checks run after the merge, one per line as "name: command", without an install. For fixes, give only rewrite commands, one per line. For risk patterns, give only the requested patterns. Omit domains for these fields.
+Your kind is "setup". Give only the field named in the context. Never put a database address or any secret in a command. Skip failing placeholder scripts such as npm's "no test specified". For integration checks, never repeat ordinary checks since they run on the merge already. Give only additional checks, one per line as "name: command", without an install. For fixes, give only rewrite commands, one per line. For risk patterns, give only the requested patterns. Omit domains for these fields.
 For ordinary checks (the default), give the checks to run, one per line as "name: command", in text, and the extra internet domains the project needs, in domains.
 - Call repo_files, then repo_file for package.json (or the project's equivalent), the README and the CI workflow. A file that is not a build or test file is refused: do not try other files, and when a read fails do not retry it.
 For ordinary checks only:

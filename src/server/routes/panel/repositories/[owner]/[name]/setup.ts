@@ -21,7 +21,8 @@ function installFor(manager: string | undefined, files: string[]) {
     return { manager: 'yarn', install: 'corepack enable && yarn install' }
   }
   if (name ? name !== 'npm' : files.includes('bun.lock') || files.includes('bun.lockb')) return null
-  return { manager: 'npm', install: files.includes('package-lock.json') ? 'npm ci' : 'npm install' }
+  const locked = files.includes('package-lock.json') || files.includes('npm-shrinkwrap.json')
+  return { manager: 'npm', install: locked ? 'npm ci' : 'npm install' }
 }
 
 /** If the model failed, offer only known commands supported by the project's own manifest.
@@ -33,7 +34,7 @@ export const GET = route()
     const repository = `${params.owner}/${params.name}`
     try {
       const deps = { db: getDb(), github: githubAppFromEnv() }
-      const files = await repoTree(deps, repository)
+      const files = await repoTree(deps, repository, 'root')
       if (!files.includes('package.json')) return null
       const { packageManager, scripts } = manifest.parse(
         JSON.parse(await repoFile(deps, repository, 'package.json')),
@@ -41,20 +42,28 @@ export const GET = route()
       const setup = installFor(packageManager, files)
       if (!setup) return null
       const { manager, install } = setup
-      const has = (name: string) => Boolean(scripts[name]?.trim())
-      const checks = ['test', 'typecheck', 'lint', 'build']
-        .filter(has)
-        .map((name) => `${name}: ${manager} ${name === 'test' ? 'test' : 'run ' + name}`)
-      // A project with only a unit suite can run it again against the merged code.
-      const integration = ['test:integration', 'test:e2e', 'e2e', 'test'].find(has)
+      const has = (name: string) => {
+        const command = scripts[name]?.trim()
+        return Boolean(command && !/^(?:echo\s[^;&]*(?:&&|;)\s*)?exit\s+1\s*;?$/i.test(command))
+      }
+      const ordinary = ['test', 'typecheck', 'lint', 'build'].filter(has)
+      const checks = ordinary.map(
+        (name) => `${name}: ${manager} ${name === 'test' ? 'test' : 'run ' + name}`,
+      )
+      // The factory already runs the ordinary checks on the merged commit.
+      const alreadyRun = new Set(
+        ordinary.flatMap((name) => [
+          scripts[name].trim(),
+          `${manager} run ${name}`,
+          `${manager} ${name}`,
+        ]),
+      )
+      const integration = ['test:integration', 'test:e2e', 'e2e'].find(
+        (name) => has(name) && !alreadyRun.has(scripts[name].trim()),
+      )
       return {
         checks: checks.length ? [`install: ${install}`, ...checks].join('\n') : null,
-        integration:
-          integration === 'test'
-            ? `merged-test: ${manager} test`
-            : integration
-              ? `integration: ${manager} run ${integration}`
-              : null,
+        integration: integration ? `integration: ${manager} run ${integration}` : null,
       }
     } catch {
       // No readable manifest, so leave the original assistant error in place.
