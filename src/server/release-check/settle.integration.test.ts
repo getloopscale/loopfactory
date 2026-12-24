@@ -480,7 +480,7 @@ describe('a later round and the findings filed before it', () => {
     return hub
   }
 
-  async function verifyFix(deps: SettleDeps, id: number) {
+  async function recordFix(deps: SettleDeps) {
     await getPool().query('truncate table ingress, task restart identity cascade')
     const [delivery] = await getDb()
       .insert(ingress)
@@ -500,7 +500,12 @@ describe('a later round and the findings filed before it', () => {
       issueTitle: 'The tag is missing',
       mergedSha: 'fix',
     })
-    await settleRound({ ...deps, contains: async () => true }, id, {
+    deps.contains = async (_, __, ancestor) => ancestor === 'fix'
+  }
+
+  async function verifyFix(deps: SettleDeps, id: number) {
+    await recordFix(deps)
+    await settleRound(deps, id, {
       explored: true,
       verify: async () => ({ result: 'expected', observed: 'A tag appears.', evidence: [] }),
     })
@@ -532,6 +537,7 @@ describe('a later round and the findings filed before it', () => {
       const next = await round('v1.1.0')
       await passAll(next)
       if (state === 'reopened') {
+        await recordFix(deps)
         await reproduced(next, 'Still missing')
         await settleRound(deps, next, { explored: true })
       } else await verifyFix(deps, next)
@@ -556,6 +562,7 @@ describe('a later round and the findings filed before it', () => {
     'retries only the outstanding recurrence when a round ends %s',
     async (state) => {
       const { deps, closed, writes, opened } = await filedOnce()
+      await recordFix(deps)
       const id = await round('v1.1.0')
       await passAll(id)
       await reproduced(id, 'Still missing')
@@ -594,6 +601,7 @@ describe('a later round and the findings filed before it', () => {
 
   it('reopens the issue when an earlier verification commits during the recovery read', async () => {
     const { deps, closed, writes } = await filedOnce()
+    await recordFix(deps)
     const clean = await round('v1.1.0')
     await passAll(clean)
     await getDb()
@@ -1058,6 +1066,7 @@ describe('a later round and the findings filed before it', () => {
 
   it('reopens once each round even when closed again before a clean round', async () => {
     const { deps, closed, writes, opened } = await filedOnce()
+    await recordFix(deps)
     for (const tag of ['v1.1.0', 'v1.2.0']) {
       closed.add(100)
       const id = await round(tag)
@@ -1076,6 +1085,7 @@ describe('a later round and the findings filed before it', () => {
 
   it('remembers a successful reopen when its evidence comment needs a retry', async () => {
     const { deps, closed, writes } = await filedOnce()
+    await recordFix(deps)
     closed.add(100)
     const id = await round('v1.1.0')
     await passAll(id, ['release'])
@@ -1097,6 +1107,7 @@ describe('a later round and the findings filed before it', () => {
 
   it('retries a failed reopen without losing the reproduced finding', async () => {
     const { deps, closed, writes } = await filedOnce()
+    await recordFix(deps)
     closed.add(100)
     const id = await round('v1.1.0')
     await passAll(id, ['release'])
@@ -1140,8 +1151,28 @@ describe('a later round and the findings filed before it', () => {
     expect(opened).toHaveLength(1)
   })
 
+  it('keeps a reproduced issue closed without comment when the release lacks its fix', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    await recordFix(deps)
+    deps.contains = async () => false
+    closed.add(100)
+    const second = await round('v1.1.0')
+    await passAll(second)
+    await reproduced(second, 'The tag is missing')
+
+    await settleRound(deps, second, { explored: true })
+
+    expect(closed.has(100)).toBe(true)
+    expect(writes).toEqual([])
+    expect(await states()).toEqual([
+      ['filed', 100],
+      ['duplicate', 100],
+    ])
+  })
+
   it('reopens the closed issue of a finding it reproduced again, and opens no second issue', async () => {
     const { deps, closed, writes, opened } = await filedOnce()
+    await recordFix(deps)
     closed.add(100)
     const second = await round('v1.1.0')
     await passAll(second, ['release'])

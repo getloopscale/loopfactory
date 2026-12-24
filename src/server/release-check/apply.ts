@@ -735,7 +735,8 @@ async function applyFiling(
   group: FindingRow[],
   filing: Filing,
   now: Date,
-  reopen: FindingRow | undefined,
+  previousFinding: FiledFinding | undefined,
+  reopen: boolean,
   filedThisRound: boolean,
 ) {
   const [finding] = group
@@ -806,11 +807,11 @@ async function applyFiling(
   }
 
   // Commit a successful reopen independently. If its comment fails, only the comment needs a retry.
-  if (reopen && filing.action === 'duplicate') {
+  if (previousFinding && reopen && filing.action === 'duplicate') {
     await deps.db.transaction(async (tx) => {
       const current = await filingMembers(tx, round.id, finding.signature, deps)
       if (!current.length || current.some((member) => member.state !== 'reproduced')) return
-      const original = await originalFinding(tx, reopen.id)
+      const original = await originalFinding(tx, previousFinding.id)
       if (!original || !nextFindingState(original.state, 'still_there')) return
       // Another replay may have taken minutes since we last saw this issue closed.
       // An open issue still gets the duplicate evidence below.
@@ -862,6 +863,8 @@ async function applyFiling(
       await refreshIssue(tx, deps, round, issueNumber, members)
       return
     }
+    // Keep the duplicate evidence locally when the release cannot confirm a recurrence.
+    if (previousFinding?.issueClosed && !reopen) return
     // GitHub may have accepted the comment even when the transaction never committed.
     const key = createHash('sha256')
       .update(JSON.stringify([round.repository, round.id, finding.signature]))
@@ -962,9 +965,12 @@ async function checkFixes(
 ) {
   const contained = new Set<number>()
   const passed = new Map<number, Evidence>()
-  if (!verify) return { contained, passed }
   for (const finding of before) {
-    if (!needsReplay(finding, signatures) || !finding.mergedSha || !finding.steps.trim()) continue
+    if (!finding.issueClosed || !finding.mergedSha) continue
+    // A journey can reproduce the signature without a dedicated replay, including on redelivery.
+    const reproduced = signatures.includes(finding.signature)
+    if (!reproduced && (!verify || !needsReplay(finding, signatures) || !finding.steps.trim()))
+      continue
     try {
       if (!(await deps.contains(round.repository, round.sha, finding.mergedSha))) continue
     } catch (error) {
@@ -972,12 +978,13 @@ async function checkFixes(
       // An unreadable comparison proves nothing. Try this finding on a later release.
       continue
     }
+    contained.add(finding.id)
+    if (reproduced || !verify) continue
     if (
       finding.issueNumber === null ||
       !(await deps.issueClosed(round.repository, finding.issueNumber))
     )
       continue
-    contained.add(finding.id)
     const replay = await verify(finding)
     if (replay?.result === 'expected') passed.set(finding.id, replay.evidence)
     if (replay?.result === 'reproduced') {
@@ -1068,9 +1075,8 @@ export async function settleRound(
         [first, ...others],
         filing,
         now,
-        verdicts.some((v) => v.id === previous?.id && v.event === 'still_there')
-          ? previous
-          : undefined,
+        previous,
+        verdicts.some((v) => v.id === previous?.id && v.event === 'still_there'),
         filed.has(first.signature),
       )
     } catch (error) {

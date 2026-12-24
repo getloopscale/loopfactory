@@ -297,6 +297,11 @@ describe('what a round says of the findings filed before it', () => {
     expect(decideVerifications([finding], round)).toEqual([])
   })
 
+  it('gives a reproduction precedence over a passing replay of the same finding', () => {
+    const round = { ...clean, reproduced: [SIGNATURE] }
+    expect(decideVerifications([before()], round)).toEqual([{ id: 4, event: 'still_there' }])
+  })
+
   it('says nothing twice of one that is already reopened and still there', () => {
     const round = { ...clean, reproduced: [SIGNATURE] }
     expect(decideVerifications([before({ state: 'reopened', issueClosed: false })], round)).toEqual(
@@ -305,9 +310,17 @@ describe('what a round says of the findings filed before it', () => {
   })
 
   it.each(['filed', 'verified', 'reopened'] as const)(
-    'reopens a reproduced %s finding only when its issue is closed',
+    'ignores a reproduced %s finding when the release lacks its fix',
     (state) => {
-      const round = { ...clean, reproduced: [SIGNATURE] }
+      const round = { ...clean, reproduced: [SIGNATURE], contained: new Set([5]) }
+      expect(decideVerifications([before({ state })], round)).toEqual([])
+    },
+  )
+
+  it.each(['filed', 'verified', 'reopened'] as const)(
+    'reopens a reproduced %s finding only when its issue is closed and the fix is contained',
+    (state) => {
+      const round = { ...clean, reproduced: [SIGNATURE], passed: new Set<number>() }
       expect(decideVerifications([before({ state, issueClosed: false })], round)).toEqual([])
       expect(decideVerifications([before({ state })], round)).toEqual([
         { id: 4, event: 'still_there' },
