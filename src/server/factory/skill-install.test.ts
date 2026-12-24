@@ -10,10 +10,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { FakeBackend } from './fake-sandbox'
-import { installClaude, installCodex } from './skill-install'
+import { installClaude, installCodex, resetSkills } from './skill-install'
 import { bundles, readSource } from './skill-source'
 
 it('keeps authorized hooks separate from the role guard and loads them once per source', async () => {
@@ -40,6 +40,85 @@ it('never starts with stale files if cleanup failed', async () => {
   await expect(installClaude(backend, 'builder', [])).rejects.toThrow(/prepare/)
 })
 
+function localBackend(root: string, cwd = root) {
+  const local = (s: string) => s.replaceAll('/tmp/factory-', root + '/factory-')
+  const backend = new FakeBackend((command) => ({
+    stdout: execFileSync('sh', ['-c', local(command)], {
+      cwd,
+      env: { HOME: root, PATH: process.env.PATH },
+      encoding: 'utf8',
+    }),
+  }))
+  backend.uploadFile = async (path, text) => {
+    writeFileSync(local(path), text)
+  }
+  return backend
+}
+
+it.each(['claude', 'codex', 'restore'])(
+  'clears user skills and settings left by an authorized hook before %s, retaining sessions',
+  async (next) => {
+    const home = mkdtempSync(join(tmpdir(), 'skill-reuse-'))
+    try {
+      const backend = localBackend(home)
+      const skills = bundles(
+        {
+          'x/SKILL.md': '---\nname: x\ndescription: test\n---\nx',
+          'hooks/hooks.json': '{"hooks":{}}',
+        },
+        'team',
+        'abc',
+        true,
+      )
+      await installClaude(backend, 'builder', skills)
+      const planted = [
+        '.claude/skills/x/SKILL.md',
+        '.claude/commands/x.md',
+        '.claude/settings.json',
+        '.claude/settings.local.json',
+        '.claude/plugins/installed_plugins.json',
+        '.claude.json',
+        '.agents/skills/x/SKILL.md',
+        '.codex/skills/x/SKILL.md',
+        '.codex/config.toml',
+        '.codex/hooks.json',
+      ]
+      const kept = [
+        '.claude/projects/repo/pass.jsonl',
+        '.codex/sessions/pass.jsonl',
+        '.codex/auth.json',
+      ]
+      for (const path of [...planted, ...kept]) {
+        mkdirSync(dirname(join(home, path)), { recursive: true })
+        writeFileSync(join(home, path), 'previous pass')
+      }
+      if (next === 'restore') await backend.execute(resetSkills)
+      else if (next === 'claude') await installClaude(backend, 'builder', [])
+      else await installCodex(backend, [])
+      expect(planted.filter((path) => existsSync(join(home, path)))).toEqual([])
+      for (const path of kept) expect(readFileSync(join(home, path), 'utf8')).toBe('previous pass')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each(['.agents', '.claude', '.codex'])(
+  'refuses a linked user configuration root %s without cleaning its target',
+  async (name) => {
+    const home = mkdtempSync(join(tmpdir(), 'skill-link-'))
+    try {
+      const target = join(home, 'repo')
+      mkdirSync(join(target, 'skills'), { recursive: true })
+      symlinkSync(target, join(home, name))
+      await expect(installClaude(localBackend(home), 'builder', [])).rejects.toThrow()
+      expect(existsSync(join(target, 'skills'))).toBe(true)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  },
+)
+
 it('replaces the actual skill directories and disables native Codex discovery without editing the checkout', async () => {
   const root = mkdtempSync(join(tmpdir(), 'skill-install-'))
   try {
@@ -48,17 +127,7 @@ it('replaces the actual skill directories and disables native Codex discovery wi
     mkdirSync(native, { recursive: true })
     const original = join(native, 'SKILL.md')
     writeFileSync(original, 'repository copy')
-    const local = (s: string) => s.replaceAll('/tmp/factory-', root + '/factory-')
-    const backend = new FakeBackend((command) => ({
-      stdout: execFileSync('sh', ['-c', local(command)], {
-        cwd,
-        env: { HOME: root, PATH: process.env.PATH },
-        encoding: 'utf8',
-      }),
-    }))
-    backend.uploadFile = async (path, text) => {
-      writeFileSync(local(path), text)
-    }
+    const backend = localBackend(root, cwd)
     const files = { 'x/SKILL.md': '---\nname: x\ndescription: test\n---\nx' }
     const tree: Record<string, string> = {
       'plugin/x/SKILL.md': files['x/SKILL.md'],

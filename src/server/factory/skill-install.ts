@@ -29,9 +29,18 @@ async function upload(
   if (targets.length) await prepare(backend, 'chmod u+x -- ' + targets.join(' '))
 }
 
-// Only the factory owns these directories in the sandbox. Replace them even for an empty selection.
-export const resetSkills =
-  'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills "$HOME/.agents/skills"'
+// An allowed hook can leave user settings, plugins or skills for either harness.
+// In the sandbox only the session folders and Codex's placeholder login need to
+// survive a pass. Never follow a replaced configuration root into the checkout.
+export const resetSkills = [
+  'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills',
+  'test -n "$HOME" && test "$HOME" != /',
+  'test ! -L "$HOME/.agents" && test ! -L "$HOME/.claude" && test ! -L "$HOME/.codex"',
+  'rm -rf "$HOME/.agents/skills" "$HOME/.claude.json" "$HOME/.claude.json.backup"*',
+  'mkdir -p "$HOME/.claude" "$HOME/.codex"',
+  'find "$HOME/.claude" -mindepth 1 -maxdepth 1 ! -name projects -exec rm -rf -- {} +',
+  'find "$HOME/.codex" -mindepth 1 -maxdepth 1 ! -name sessions ! -name auth.json -exec rm -rf -- {} +',
+].join(' && ')
 
 async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillBundle[]) {
   const files: Record<string, string> = {}
