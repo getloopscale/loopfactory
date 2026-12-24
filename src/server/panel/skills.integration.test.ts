@@ -62,7 +62,7 @@ it('shows drift without following it and keeps repository overrides across repin
   await expect(save({ version: 3, source })).rejects.toThrow(/changed/)
 })
 it('activates only a measured factory skill revision and retains it on failure', async () => {
-  const { save, queued, move } = fixture()
+  const { access, save, queued, move } = fixture()
   const db = getDb()
   await save({ version: 0, source })
   const first = await candidate(db, queued[0])
@@ -76,11 +76,11 @@ it('activates only a measured factory skill revision and retains it on failure',
   await expect(candidate(db, queued[0])).rejects.toThrow(/pending/)
   expect((await activeSkills(db, FACTORY_REPOSITORY)).sources).toHaveLength(0)
   const evaluate = vi.fn(async (id: number, digest: string) => measured(db, id, digest))
-  expect(await evaluateConfiguration(db, queued[1], evaluate)).toBe(true)
+  expect(await evaluateConfiguration(db, queued[1], evaluate, undefined, access)).toBe(true)
   move()
   await save({ version: 2, source })
   expect((await candidate(db, queued[2])).digest).not.toBe(first.digest)
-  expect(await evaluateConfiguration(db, queued[2], async () => {})).toBe(false)
+  expect(await evaluateConfiguration(db, queued[2], async () => {}, undefined, access)).toBe(false)
   expect((await activeSkills(db, FACTORY_REPOSITORY)).sources[0].commit).toBe('a'.repeat(40))
 })
 
@@ -121,13 +121,19 @@ it('keeps refused checkout entries visible and pins the factory checkout into th
   const updated = await skillsView(db, access, FACTORY_REPOSITORY)
   expect(updated.entries.find((s) => s.name === 'bad')?.override).toEqual([])
   expect(
-    await evaluateConfiguration(db, queued[2], async (revision, digest) => {
-      await measured(db, revision, digest)
-      await getPool().query(
-        "update configuration_revision set value=jsonb_set(value,'{evaluationCheckout}','[]') where id=$1",
-        [revision],
-      )
-    }),
+    await evaluateConfiguration(
+      db,
+      queued[2],
+      async (revision, digest) => {
+        await measured(db, revision, digest)
+        await getPool().query(
+          "update configuration_revision set value=jsonb_set(value,'{evaluationCheckout}','[]') where id=$1",
+          [revision],
+        )
+      },
+      undefined,
+      access,
+    ),
   ).toBe(false)
 })
 
@@ -152,4 +158,89 @@ it('cannot measure a saved skill revision whose checkout snapshot went missing',
     [queued[0]],
   )
   await expect(candidate(getDb(), queued[0])).rejects.toThrow(/checkout snapshot/)
+})
+
+it.each(['*', 'o/r'])(
+  'refuses a %s assignment that conflicts with a checkout skill',
+  async (scope) => {
+    const { access, save } = fixture()
+    const list = access.api.filePaths
+    access.api.filePaths = async (repo) =>
+      repo === 'o/r' ? ['.agents/skills/x/SKILL.md'] : list(repo)
+    await save({ version: 0, source })
+    const view = await skillsView(getDb(), access, 'o/r')
+    const id = view.entries.find((s) => s.source === 'team/skills:skills')!.id
+    await expect(save({ version: 1, scope, id, roles: ['builder'] })).rejects.toThrow(/same name/)
+    await save({
+      version: 1,
+      scope: 'o/r',
+      id: 'checkout:o/r/.agents/skills/x/SKILL.md',
+      roles: [],
+    })
+    await save({ version: 2, scope, id, roles: ['builder'] })
+  },
+)
+
+it('rejects activation when the integration checkout changes during measurement', async () => {
+  const { access, queued, save, move } = fixture()
+  const path = '.agents/skills/x/SKILL.md'
+  access.api.filePaths = async () => [path]
+  const db = getDb()
+  await save({
+    version: 0,
+    scope: FACTORY_REPOSITORY,
+    id: 'checkout:' + FACTORY_REPOSITORY + '/' + path,
+    roles: ['reviewer'],
+  })
+  expect(
+    await evaluateConfiguration(
+      db,
+      queued[0],
+      async (id, digest) => {
+        await measured(db, id, digest)
+        move()
+      },
+      undefined,
+      access,
+    ),
+  ).toBe(false)
+  expect((await activeSkills(db, FACTORY_REPOSITORY)).version).toBe(0)
+})
+
+it('withholds changed checkout content from active factory assignments and the effective column', async () => {
+  const { access, queued, save, move } = fixture()
+  const path = '.agents/skills/x/SKILL.md'
+  access.api.filePaths = async () => [path]
+  const db = getDb()
+  const id = 'checkout:' + FACTORY_REPOSITORY + '/' + path
+  await save({ version: 0, scope: FACTORY_REPOSITORY, id, roles: ['reviewer'] })
+  expect(
+    await evaluateConfiguration(
+      db,
+      queued[0],
+      (key, digest) => measured(db, key, digest),
+      undefined,
+      access,
+    ),
+  ).toBe(true)
+  const config = await activeSkills(db, FACTORY_REPOSITORY)
+  const [original] = config.evaluationCheckout!
+  const selected = (files: Record<string, string>) =>
+    selectSkills(config, FACTORY_REPOSITORY, 'reviewer', [
+      { ...original, files, commit: 'b'.repeat(40) },
+    ]).map((s) => s.name)
+  expect(selected(original.files)).toEqual(['reviewer', 'x'])
+  expect(selected({ ...original.files, 'steps.md': 'changed' })).toEqual(['reviewer'])
+  move()
+  expect(
+    (await skillsView(db, access, FACTORY_REPOSITORY)).entries.find((s) => s.id === id)?.active,
+  ).toEqual([])
+  await getPool().query(
+    "update configuration_revision set value=value-'evaluationCheckout' where id=$1",
+    [queued[0]],
+  )
+  const legacy = await activeSkills(db, FACTORY_REPOSITORY)
+  expect(
+    selectSkills(legacy, FACTORY_REPOSITORY, 'reviewer', [original]).map((s) => s.name),
+  ).toEqual(['reviewer'])
 })

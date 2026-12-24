@@ -1,10 +1,18 @@
 import { skillRoots } from '../../shared/skills'
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync,
+  readlinkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
-import { bundles } from '../factory/skill-source'
+import { bundles, checkoutGroups } from '../factory/skill-source'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -43,6 +51,13 @@ function sha(...parts: string[]): string {
 
 /** A file's digest, `absent` when it is not there, so an addition or a deletion changes the fingerprint. */
 function digestOf(root: string, path: string): string {
+  if (skillRoots.some((folder) => path.startsWith(folder + '/'))) {
+    const full = join(root, path)
+    const stat = lstatSync(full)
+    if (stat.isSymbolicLink()) return 'link:' + sha(readlinkSync(full))
+    if (!stat.isFile()) return 'special'
+    return sha(readFileSync(full).toString('latin1'))
+  }
   try {
     return sha(readFileSync(join(root, path)).toString('latin1'))
   } catch {
@@ -60,8 +75,6 @@ function walk(root: string, folder: string, strict = false): string[] {
   }
   return entries.flatMap((entry) => {
     const path = `${folder}/${entry.name}`
-    if (strict && !entry.isDirectory() && !entry.isFile())
-      throw new Error('Unsupported skill link or special file: ' + path)
     return entry.isDirectory() ? walk(root, path, strict) : [path]
   })
 }
@@ -73,9 +86,7 @@ function skillFiles(root: string) {
       for (const part of folder.split('/')) {
         current = join(current, part)
         const stat = lstatSync(current, { throwIfNoEntry: false })
-        if (!stat) return []
-        if (!stat.isDirectory())
-          throw new Error('Unsupported skill link or non-directory: ' + folder)
+        if (!stat?.isDirectory()) return []
       }
       return walk(root, folder, true)
     })
@@ -84,9 +95,15 @@ function skillFiles(root: string) {
 
 /** Deploy checks measure the working tree, including edits not yet committed. */
 export function factoryCheckout(root: string, target = FACTORY_REPOSITORY) {
-  const files = Object.fromEntries(
-    skillFiles(root).map((path) => [path, readFileSync(join(root, path), 'utf8')]),
-  )
+  const files: Record<string, string> = Object.create(null)
+  const entries = skillFiles(root).map((path) => {
+    const stat = lstatSync(join(root, path))
+    return { path, mode: stat.isFile() ? '100644' : 'unsupported', size: stat.size }
+  })
+  for (const group of checkoutGroups(entries)) {
+    if (!group.entries.length) files[group.manifest] = '\0'
+    for (const { path } of group.entries) files[path] = readFileSync(join(root, path), 'utf8')
+  }
   return bundles(files, 'checkout:' + target.toLowerCase(), null, false, true)
 }
 

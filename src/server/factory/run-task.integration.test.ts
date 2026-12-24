@@ -10235,11 +10235,24 @@ it.each([true, false])(
     const file = '---\nname: migrate\ndescription: Example\n---\nRead the schema.'
     const checkout = {
       sha: 'a'.repeat(40),
-      files: { [path]: file, '.agents/skills/refused/SKILL.md': file + ' !`echo test`' },
+      entries: [path, '.agents/skills/refused/SKILL.md'].map((path, i) => ({
+        path,
+        mode: '100644',
+        size: file.length,
+        sha: String(i).repeat(40),
+      })),
     }
     const sandbox = new FakeSandbox(
       changed((command) =>
-        command.includes('ls-tree') ? { stdout: JSON.stringify(checkout) } : undefined,
+        command.includes('ls-tree')
+          ? { stdout: JSON.stringify(checkout) }
+          : command.includes('cat-file')
+            ? {
+                stdout: JSON.stringify([
+                  command.includes('1'.repeat(40)) ? file + ' !`echo test`' : file,
+                ]),
+              }
+            : undefined,
       ),
     )
     if (!enabled)

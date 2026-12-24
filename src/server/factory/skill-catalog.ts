@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { and, eq, sql } from 'drizzle-orm'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import type { SkillConfig, SkillRole, SkillBundle, SkillOrigin } from '../../shared/skills'
@@ -27,7 +28,10 @@ export async function activeSkills(db: Database, repo: string): Promise<SkillCon
         eq(configurationRevision.state, 'active'),
       ),
     )
-  return row ? (row.value as SkillConfig) : emptyConfig()
+  if (!row) return emptyConfig()
+  const active = row.value as SkillConfig
+  // An old revision without its measured files cannot authorize a checkout assignment.
+  return { ...active, evaluationCheckout: active.evaluationCheckout ?? [] }
 }
 export function catalog(config: SkillConfig, checkout: SkillBundle[] = []): SkillBundle[] {
   const builtin = (['builder', 'planner', 'reviewer'] as CodingRole[]).map((role) => ({
@@ -58,6 +62,21 @@ export function rolesFor(config: SkillConfig, skill: SkillBundle, repo: string):
     (skill.builtin ? [skill.builtin] : skill.checkout ? ['builder'] : [])
   )
 }
+// A later task can start on a newer commit. Only expose checkout procedures whose
+// complete file set still matches the measured revision, regardless of JSONB key order.
+export function measuredCheckout(config: SkillConfig, checkout: SkillBundle[]) {
+  if (!config.evaluationCheckout) return checkout
+  const measured = new Map(config.evaluationCheckout.map((skill) => [skill.id, skill]))
+  return checkout.filter((skill) => {
+    const prior = measured.get(skill.id)
+    return (
+      prior &&
+      prior.name === skill.name &&
+      !!prior.refused === !!skill.refused &&
+      isDeepStrictEqual(prior.files, skill.files)
+    )
+  })
+}
 export function selectSkills(
   config: SkillConfig,
   repo: string,
@@ -65,7 +84,10 @@ export function selectSkills(
   checkout: SkillBundle[] = [],
   trusted = true,
 ) {
-  const chosen = catalog(trusted ? config : emptyConfig(), trusted ? checkout : []).filter(
+  const chosen = catalog(
+    trusted ? config : emptyConfig(),
+    trusted ? measuredCheckout(config, checkout) : [],
+  ).filter(
     (skill) =>
       !skill.refused &&
       rolesFor(trusted ? config : emptyConfig(), skill, repo).includes(

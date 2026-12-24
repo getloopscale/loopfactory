@@ -1,5 +1,8 @@
 import type { SkillConfig } from '../../shared/skills'
-import { activeSkills } from '../factory/skill-catalog'
+import { projectSkills, type SkillAccess } from '../factory/skill-source'
+import { githubAppFromEnv } from '../factory/deps'
+import { createGithubApi } from '../github/pulls'
+import { activeSkills, measuredCheckout } from '../factory/skill-catalog'
 import { activeConfiguration } from '../factory/role-instructions'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -52,7 +55,9 @@ export async function candidate(db: Database, id: number) {
   const skills =
     row.section === 'skills' ? (row.value as SkillConfig) : await activeSkills(db, target.name)
   const checkout =
-    row.section === 'skills' ? skills.evaluationCheckout : factoryCheckout(process.cwd(), target.name)
+    row.section === 'skills'
+      ? skills.evaluationCheckout
+      : factoryCheckout(process.cwd(), target.name)
   if (!checkout) throw new Error('Missing candidate checkout snapshot')
   const cases = readFileSync('evals/cases.json', 'utf8')
   const baseline = readFileSync('evals/baseline.json', 'utf8')
@@ -98,7 +103,31 @@ export async function finishCheck(
   id: number,
   expected: string | false,
   signal?: AbortSignal,
+  access?: SkillAccess,
 ) {
+  // Read the integration branch again after measurement, outside the database locks.
+  // Selection also checks the files on every pass in case the branch moves after this read.
+  let live:
+    | {
+        name: string
+        baseBranch: string | null
+        checkout: Awaited<ReturnType<typeof projectSkills>>
+      }
+    | undefined
+  if (expected) {
+    const [target] = await db
+      .select({ name: repository.fullName, baseBranch: repository.baseBranch })
+      .from(revisions)
+      .innerJoin(repository, eq(repository.id, revisions.repositoryId))
+      .where(and(pending(id), eq(revisions.section, 'skills')))
+    if (target) {
+      const checkout = await projectSkills(
+        access ?? { github: githubAppFromEnv(), api: createGithubApi() },
+        target,
+      )
+      live = { ...target, checkout }
+    }
+  }
   return db.transaction(async (tx) => {
     if (expected) {
       // Match saveChosen's lock, and keep fixture choices (including absent rows) stable until commit.
@@ -107,15 +136,22 @@ export async function finishCheck(
     }
     const [found] = await tx.select().from(revisions).where(pending(id))
     if (!found) return false
-    await tx
-      .select({ id: repository.id })
+    const [locked] = await tx
+      .select({ name: repository.fullName, baseBranch: repository.baseBranch })
       .from(repository)
       .where(eq(repository.id, found.repositoryId))
       .for('update')
     const [row] = await tx.select().from(revisions).where(pending(id)).for('update')
     if (!row) return false
+    const skills = row.value as SkillConfig
     if (
       !expected ||
+      (row.section === 'skills' &&
+        (!live ||
+          live.name !== locked.name ||
+          live.baseBranch !== locked.baseBranch ||
+          skills.evaluationCheckout?.length !== live.checkout.length ||
+          measuredCheckout(skills, live.checkout).length !== live.checkout.length)) ||
       row.fingerprint !== expected ||
       row.fingerprint !== (await candidate(tx, id)).digest ||
       signal?.aborted
@@ -144,12 +180,13 @@ export async function evaluateConfiguration(
   id: number,
   run = runCheck,
   signal?: AbortSignal,
+  access?: SkillAccess,
 ) {
   try {
     const { digest } = await candidate(db, id)
     signal?.throwIfAborted()
     await run(id, digest, signal)
-    return await finishCheck(db, id, digest, signal)
+    return await finishCheck(db, id, digest, signal, access)
   } catch (error) {
     // Child output can contain provider data. Report the failure class without logging command output.
     console.warn(

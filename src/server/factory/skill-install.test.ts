@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -54,7 +62,23 @@ it('replaces the actual skill directories and disables native Codex discovery wi
     const skills = bundles(files, 'team', 'sha')
     const codex = join(root, '.agents/skills/x/SKILL.md')
     const claude = join(root, 'factory-plugin-builder/skills/x/SKILL.md')
+    const linked = join(cwd, '.codex/skills/linked')
+    mkdirSync(linked, { recursive: true })
+    const outside = join(root, 'external')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'SKILL.md'), files['x/SKILL.md'])
+    symlinkSync(outside, join(linked, 'external'))
+    symlinkSync(original, join(linked, 'SKILL.md'))
+    symlinkSync('missing', join(native, 'broken'))
+    symlinkSync(native, join(linked, 'alias'))
+    symlinkSync(linked, join(linked, 'cycle'))
+    symlinkSync(join(root, '.agents/skills'), join(linked, 'outside'))
     const prefix = await installCodex(backend, skills)
+    const disabled = (await backend.execute(prefix + 'echo "$disabled"')).stdout
+    expect(disabled).not.toContain(JSON.stringify(codex))
+    expect(disabled).toContain(JSON.stringify(join(outside, 'SKILL.md')))
+    expect(disabled).toContain(JSON.stringify(join(linked, 'SKILL.md')))
+    expect(disabled).toContain(JSON.stringify(join(linked, 'alias/SKILL.md')))
     expect((await backend.execute(prefix + 'echo "$disabled"')).stdout).toContain(
       '{path=' + JSON.stringify(original) + ',enabled=false}',
     )

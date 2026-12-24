@@ -102,3 +102,47 @@ it('quarantines a linked checkout file without fetching it or losing a sibling',
   expect(skills.find((s) => s.name === 'bad')?.refused).toBe(true)
   expect(skills.find((s) => s.name === 'migrate')?.files['SKILL.md']).toBe(content)
 })
+
+it.each(['count', 'bytes'])(
+  'isolates checkout %s limits before reading blobs in GitHub and the sandbox',
+  async (kind) => {
+    const good = '.agents/skills/good/SKILL.md'
+    const bad = '.agents/skills/bad/SKILL.md'
+    const paths = [
+      bad,
+      ...Array.from({ length: kind === 'count' ? 128 : 2 }, (_, i) => '.agents/skills/bad/' + i),
+      good,
+    ]
+    const entries = paths.map((path, i) => ({
+      path,
+      mode: '100644',
+      sha: (i + 1).toString(16).padStart(40, '0'),
+      size: kind === 'bytes' && !path.endsWith('.md') ? 300000 : content.length,
+    }))
+    const api: Parameters<typeof readSource>[0] = {
+      commitOf: async () => 'abc',
+      filePaths: async (_r, _t, _c, inspect) => {
+        for (const e of entries) inspect?.(e.path, e.mode, e.size)
+        return paths
+      },
+      readFile: async (_r, _t, path) => {
+        expect(path).toBe(good)
+        return content
+      },
+    }
+    const spec = { repository: 'o/r', ref: 'workspace', path: '', allowHooks: false }
+    const { skills } = await readSource(api, 't', spec, true)
+    expect(skills.find((s) => s.name === 'bad')?.refused).toBe(true)
+    expect(skills.find((s) => s.name === 'migrate')?.files['SKILL.md']).toBe(content)
+    await expect(readSource(api, 't', spec)).rejects.toThrow()
+    const { FakeBackend } = await import('./fake-sandbox')
+    const { checkoutSkills } = await import('./skill-source')
+    const backend = new FakeBackend((command) => {
+      if (command.includes('ls-tree')) return { stdout: JSON.stringify({ sha: 'abc', entries }) }
+      expect(command).toContain(entries.at(-1)!.sha)
+      expect(command).not.toContain(entries[0].sha)
+      return { stdout: JSON.stringify([content]) }
+    })
+    expect(await checkoutSkills(backend, '/work', 'o/r')).toEqual(skills)
+  },
+)

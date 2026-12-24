@@ -1,6 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { integrationBranch } from '../../shared/branches'
 import {
   skillRoles,
   type SkillsView,
@@ -12,15 +11,19 @@ import { configurationRevision as revisions, repository, setting } from '../db/s
 import { isFactoryRepository } from '../evals/cases'
 import {
   activeSkills,
+  measuredCheckout,
   catalog,
   rolesFor,
   savedSkills,
   selectSkills,
   SKILL_KEY,
 } from '../factory/skill-catalog'
-import { readSource, safePath } from '../factory/skill-source'
-import type { GithubApi } from '../github/pulls'
-import type { GithubApp } from '../github/app'
+import {
+  readSource,
+  safePath,
+  projectSkills,
+  type SkillAccess as Access,
+} from '../factory/skill-source'
 import { ActionRefused } from './actions'
 
 const name = z
@@ -55,23 +58,7 @@ export const skillChange = z.union([
     roles: z.array(z.enum(skillRoles)).max(5).nullable(),
   }),
 ])
-type Access = {
-  api: Pick<GithubApi, 'commitOf' | 'filePaths' | 'readFile'>
-  github: Pick<GithubApp, 'installationToken'>
-}
 type Change = z.infer<typeof skillChange>
-
-type Project = { id: number; name: string; baseBranch: string | null }
-async function projectSkills({ github, api }: Access, repo: Project) {
-  const { token } = await github.installationToken(repo.name)
-  const source = await readSource(
-    api,
-    token,
-    { repository: repo.name, ref: integrationBranch(repo), path: '', allowHooks: false },
-    true,
-  )
-  return source.skills
-}
 
 export async function skillsView(
   db: Database,
@@ -117,7 +104,9 @@ export async function skillsView(
           .orderBy(desc(revisions.id))
           .limit(1)
       : []
-  const current = new Map(catalog(active, checkout).map((skill) => [skill.id, skill]))
+  const current = new Map(
+    catalog(active, measuredCheckout(active, checkout)).map((skill) => [skill.id, skill]),
+  )
   // A candidate may remove a skill that the last successful evaluation still supplies.
   const proposed = catalog(config, checkout)
   const ids = new Set(proposed.map((s) => s.id))
@@ -173,10 +162,7 @@ export async function saveSkills(
   for (const repo of projects) {
     const relevant = !('scope' in change) || change.scope === '*' || change.scope === repo.name
     if (!relevant) continue
-    const checkoutEdit =
-      'id' in change && change.id.startsWith('checkout:' + repo.name.toLowerCase() + '/')
-    if (isFactoryRepository(repo.name) || checkoutEdit)
-      snapshots.set(repo.id, await projectSkills(access, repo))
+    snapshots.set(repo.id, await projectSkills(access, repo))
   }
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SKILL_KEY}))`)
@@ -206,14 +192,31 @@ export async function saveSkills(
     const value = JSON.stringify(config)
     if (Buffer.byteLength(value) > 4 * 1024 * 1024)
       throw new ActionRefused('Skill catalog exceeds 4 MB')
-    for (const scope of Object.keys(config.assignments))
+    const validate = (scope: string, checkout: SkillBundle[]) => {
       for (const role of skillRoles) {
         try {
-          selectSkills(config, scope, role)
+          selectSkills(config, scope, role, checkout)
         } catch {
-          throw new ActionRefused('Two enabled skills have the same name for ' + role)
+          throw new ActionRefused(
+            'Two enabled skills have the same name for ' + role + ' in ' + scope,
+          )
         }
       }
+    }
+    if (!('scope' in change) || change.scope === '*') validate('*', [])
+    for (const repo of repos) {
+      if ('scope' in change && change.scope !== '*' && change.scope !== repo.name) continue
+      const snapshot = snapshots.get(repo.id)
+      const original = projects.find((p) => p.id === repo.id)
+      if (
+        !snapshot ||
+        !original ||
+        original.name !== repo.name ||
+        original.baseBranch !== repo.baseBranch
+      )
+        throw new ActionRefused('Repository changed. Reload before saving.')
+      validate(repo.name, snapshot)
+    }
     await tx
       .insert(setting)
       .values({ key: SKILL_KEY, value })

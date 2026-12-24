@@ -204,7 +204,9 @@ async function runCases(
         {
           ...prepared.get(id)!,
           instructions: proposal?.instructions,
-          skillConfig: proposal?.skills ?? inputs.skills.get(c.repository),
+          skillConfig: proposal
+            ? { ...proposal.skills, evaluationCheckout: proposal.checkout }
+            : inputs.skills.get(c.repository),
           skillRepository: proposal?.target,
           checkout: proposal?.checkout,
         },

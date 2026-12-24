@@ -63,18 +63,43 @@ export async function installClaude(
 // including for an untrusted issue, and serve the selected copies under the user skill root.
 const exclusions = `
 const fs=require('node:fs'),path=require('node:path')
-const entries=[]
-function visit(dir){
- if(!fs.existsSync(dir))return
- for(const file of fs.readdirSync(dir,{withFileTypes:true})){
-  const full=path.resolve(dir,file.name)
-  if(file.isSymbolicLink())throw Error('Skill links are unsupported')
-  if(file.isDirectory())visit(full)
-  else if(file.name.toLowerCase()==='skill.md')entries.push('{path='+JSON.stringify(full)+',enabled=false}')
+const entries=new Set(), visited=new Set()
+const workspace=fs.realpathSync(process.cwd())+path.sep
+function resolve(file){
+ try{return fs.realpathSync(file)}
+ catch(error){
+  if(['ENOENT','ENOTDIR','ELOOP'].includes(error.code))return
+  throw error
  }
 }
-for(const root of ['.agents/skills','.codex/skills'])visit(root)
-console.log('skills.config=['+entries.join(',')+']')`
+// Disable both the spelling in the repository and the resolved manifest, without
+// walking directories outside the workspace or disabling a managed user copy.
+const managed=resolve(path.join(process.env.HOME,'.agents/skills'))
+function exclude(full){
+ entries.add(full)
+ const target=resolve(full)
+ if(target&&(!managed||!target.startsWith(managed+path.sep)))entries.add(target)
+}
+function visit(dir){
+ const real=resolve(dir)
+ if(!real||!real.startsWith(workspace)||visited.has(real)||!fs.statSync(real).isDirectory())return
+ visited.add(real)
+ for(const file of fs.readdirSync(real,{withFileTypes:true})){
+  const full=path.resolve(dir,file.name)
+  if(file.name.toLowerCase()==='skill.md'){
+   exclude(full)
+  }else if(file.isDirectory()||file.isSymbolicLink()){
+   if(file.isSymbolicLink())exclude(path.join(full,'SKILL.md'))
+   visit(full)
+  }
+ }
+}
+for(const root of ['.agents/skills','.codex/skills']){
+ const real=resolve(root)
+ if(real&&!real.startsWith(workspace))exclude(path.resolve(root,'SKILL.md'))
+ else visit(root)
+}
+console.log('skills.config=['+[...entries].map(p=>'{path='+JSON.stringify(p)+',enabled=false}').join(',')+']')`
 export async function installCodex(backend: SandboxBackend, skills: SkillBundle[]) {
   const dir = '/tmp/factory-codex-skills'
   await prepare(backend, reset)
