@@ -182,9 +182,11 @@ describe('the order of the menu', () => {
       .getAllByRole('link')
       .map((l) => l.getAttribute('href'))
       .filter((href) =>
-        ['/inbox', '/onboarding', '/cockpit', '/engineering', '/plans'].includes(href ?? ''),
+        ['/inbox', '/onboarding', '/cockpit', '/engineering', '/requests', '/plans'].includes(
+          href ?? '',
+        ),
       )
-    expect(places).toEqual(['/inbox', '/onboarding', '/cockpit', '/engineering', '/plans'])
+    expect(places).toEqual(['/inbox', '/onboarding', '/cockpit', '/engineering', '/requests'])
   })
 })
 
