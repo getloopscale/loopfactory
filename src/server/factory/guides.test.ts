@@ -137,7 +137,7 @@ describe('the guides', () => {
   })
 
   it('picks the model from the environment, falling back from the guide model to the chat model', () => {
-    expect(guideModel({})).toBe('openrouter/openai/gpt-4.1-mini')
+    expect(guideModel({})).toBe('openrouter/anthropic/claude-haiku-5.5')
     expect(guideModel({ FACTORY_CHAT_MODEL: 'openrouter/x/chat' })).toBe('openrouter/x/chat')
     expect(
       guideModel({
