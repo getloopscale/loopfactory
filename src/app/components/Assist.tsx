@@ -90,7 +90,7 @@ export function Assist({
   })
   const [instruction, setInstruction] = useState('')
   const answer = proposalOf(agent.thread)
-  const fallback =
+  const fallback: Proposal | undefined =
     agent.error && fallbackChecks && !answer
       ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
       : undefined
