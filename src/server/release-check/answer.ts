@@ -58,8 +58,26 @@ const proofStatements = new Set(
   ),
 )
 
-export function deliberateFailure(line: string): boolean {
-  return proofStatements.has(line.trim().replace(/[.!]$/, '').toLowerCase())
+const tapDescriptions = new Set(DELIBERATE_FAILURES.map((phrase) => phrase.toLowerCase()))
+
+export function deliberateFailure(observation: string): boolean {
+  const text = observation.trim().toLowerCase()
+  if (proofStatements.has(text.replace(/[.!]$/, ''))) return true
+
+  // One repository has one evidence entry, even when several TAP tests failed.
+  const lines = text.split(/\r?\n/)
+  const summary = /^# fail ([1-9]\d*)$/.exec(lines[lines.length - 1])
+  if (summary) lines.pop()
+  if (lines.length !== Number(summary?.[1] ?? 1)) return false
+  const seen = new Set<string>()
+  for (const line of lines) {
+    const match = /^not ok ([1-9]\d*) - (.+)$/.exec(line)
+    if (!match || seen.has(match[1]) || !tapDescriptions.has(match[2].replace(/[.!]$/, ''))) {
+      return false
+    }
+    seen.add(match[1])
+  }
+  return true
 }
 
 /** The last JSON object of the answer that `read` accepts, as in a plan. */
