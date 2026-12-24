@@ -5486,7 +5486,7 @@ describe('an automatic retry of a failed run', () => {
     const head = 'a'.repeat(40)
     const base = 'b'.repeat(40)
 
-    async function answeredWork(baseFails = true) {
+    async function answeredWork(baseFails = true, recorded?: string) {
       const id = await seedTask()
       const builder = askingBuilder({ question: 'Where should the Support link point?' })
       let pushed = false
@@ -5515,6 +5515,9 @@ describe('an automatic retry of a failed run', () => {
         }),
       })
       expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      if (recorded) {
+        await getDb().update(task).set({ pullRequestUrl: recorded }).where(eq(task.id, id))
+      }
       replies(owner({ body: destination }))
       const { answered } = await poll(sandbox)
       expect(await resumeTask(run, id, answered[0])).toMatchObject({
@@ -5530,37 +5533,57 @@ describe('an automatic retry of a failed run', () => {
       return { id, row, detail: failure.detail as Record<string, unknown>, run }
     }
 
-    it('opens a draft for answered work when the base fails verification', async () => {
-      const { id, row, detail } = await answeredWork()
-      expect(row).toMatchObject({ stage: 'failed', headSha: head, pullRequestUrl: PR_URL })
-      expect(detail).toMatchObject({ failedAt: 'verify', baseRed: { sha: base, checks: ['test'] } })
-      expect(retryableFailure(detail)).toBe('base')
-      expect(seen.pulls).toEqual(['factory/7'])
-      expect(seen.bases).toEqual(['workspace'])
-      expect(seen.drafts).toEqual([true])
-      expect(await queuedMerges(id)).toEqual([])
-      expect(await stagesOf(id)).not.toContain('review')
-      expect(seen.merges).toEqual([])
-      expect(seen.autoMergeAsks).toBe(0)
+    it.each([false, true])(
+      'opens a draft and shows the answered change (recorded closed pull request: %s)',
+      async (recorded) => {
+        const closed = recorded
+          ? repo().pullRequest({
+              number: 11,
+              headRef: 'factory/7',
+              baseRef: 'workspace',
+              state: 'closed',
+            })
+          : undefined
+        const { id, row, detail } = await answeredWork(true, closed?.url)
+        expect(repo().pull(12)).toMatchObject({
+          state: 'open',
+          draft: true,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+        })
+        expect(row).toMatchObject({ stage: 'failed', headSha: head, pullRequestUrl: PR_URL })
+        expect(detail).toMatchObject({
+          failedAt: 'verify',
+          baseRed: { sha: base, checks: ['test'] },
+        })
+        expect(retryableFailure(detail)).toBe('base')
+        expect(seen.pulls).toEqual(['factory/7'])
+        expect(seen.bases).toEqual(['workspace'])
+        expect(seen.drafts).toEqual([true])
+        expect(await queuedMerges(id)).toEqual([])
+        expect(await stagesOf(id)).not.toContain('review')
+        expect(seen.merges).toEqual([])
+        expect(seen.autoMergeAsks).toBe(0)
 
-      const file = {
-        path: 'README.md',
-        status: 'modified',
-        additions: 1,
-        deletions: 0,
-        patch: `+[Support](${destination})`,
-      }
-      repo().pullFiles(12, [file])
-      const diff = await taskDiff(
-        {
-          readTask: async () => row,
-          token: async () => TOKEN,
-          files: githubApi.pullRequestFiles.bind(githubApi),
-        },
-        id,
-      )
-      expect(diff).toMatchObject({ state: 'ready', pullRequestUrl: PR_URL, files: [file] })
-    })
+        const file = {
+          path: 'README.md',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          patch: `+[Support](${destination})`,
+        }
+        repo().pullFiles(12, [file])
+        const diff = await taskDiff(
+          {
+            readTask: async () => row,
+            token: async () => TOKEN,
+            files: githubApi.pullRequestFiles.bind(githubApi),
+          },
+          id,
+        )
+        expect(diff).toMatchObject({ state: 'ready', pullRequestUrl: PR_URL, files: [file] })
+      },
+    )
 
     it('delivers the answered draft after the base recovers', async () => {
       const { id, run } = await answeredWork()
@@ -5593,20 +5616,58 @@ describe('an automatic retry of a failed run', () => {
       expect(seen.merges).toEqual([{ number: 12, sha: head }])
     })
 
-    it('holds an existing pull request returned by GitHub without opening another', async () => {
-      const earlier = repo().pullRequest({
+    it.each([true, false])(
+      'holds a ready pull request without opening another (recorded: %s)',
+      async (recorded) => {
+        const earlier = repo().pullRequest({
+          number: 12,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+          draft: false,
+          autoMerge: true,
+          autoMergeSha: 'oldsha1',
+        })
+        const { row } = await answeredWork(true, recorded ? earlier.url : undefined)
+        expect(row.pullRequestUrl).toBe(earlier.url)
+        expect(earlier).toMatchObject({ draft: true, autoMerge: false, merged: false })
+        expect(repo().pulls).toHaveLength(1)
+      },
+    )
+
+    it('checks the hold even when the lookup omits the draft flag', async () => {
+      const earlier = repo().pullRequest({ number: 12, headRef: 'factory/7', baseRef: 'workspace' })
+      vi.spyOn(githubApi, 'openPullRequest').mockResolvedValueOnce({
         number: 12,
-        headRef: 'factory/7',
+        url: earlier.url,
         baseRef: 'workspace',
-        draft: false,
-        autoMerge: true,
-        autoMergeSha: 'oldsha1',
+        headRepo: 'paulo/app',
       })
-      const { row } = await answeredWork()
+      const { row } = await answeredWork(true, earlier.url)
+      expect(earlier.draft).toBe(true)
       expect(row.pullRequestUrl).toBe(earlier.url)
-      expect(earlier).toMatchObject({ draft: true, autoMerge: false, merged: false })
-      expect(repo().pulls).toHaveLength(1)
     })
+
+    it.each(['closes', 'disappears'])(
+      'resolves the branch again if the pull request %s before it can be held',
+      async (change) => {
+        const earlier = repo().pullRequest({
+          number: 11,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+        })
+        githubApi.before(
+          'readPullRequest',
+          () => {
+            if (change === 'closes') earlier.state = 'closed'
+            else repo().pulls.splice(repo().pulls.indexOf(earlier), 1)
+          },
+          { once: true },
+        )
+        const { row } = await answeredWork()
+        expect(row.pullRequestUrl).toBe(PR_URL)
+        expect(repo().pull(12)).toMatchObject({ state: 'open', draft: true })
+      },
+    )
 
     it('opens no draft when only the answered work fails', async () => {
       const { row, detail } = await answeredWork(false)
