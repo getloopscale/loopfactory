@@ -269,6 +269,17 @@ describe('assistProblem with what the factory recorded of the provider', () => {
     expect(assistProblem(undefined, en.assistProblems, refusal)).toBeUndefined()
   })
 
+  it('prefers the current turn to an unrelated stored refusal in either language', async () => {
+    const { ptBR } = await import('./copy/pt-BR')
+    for (const t of [en.assistProblems, ptBR.assistProblems]) {
+      expect(assistProblem(new Error('openrouter:credit'), t, refusal)).toBe(t.openRouterCredit)
+      expect(assistProblem(new Error('openrouter:rate_limit'), t, refusal)).toBe(t.rateLimit)
+      expect(assistProblem(new Error('openrouter:model_unavailable'), t, refusal)).toBe(
+        t.modelUnavailable,
+      )
+    }
+  })
+
   it('names another provider by the name it was recorded with', () => {
     expect(assistProblem(new Error('x'), en.assistProblems, { ...refusal, provider: 'groq' })).toBe(
       en.assistProblems.creditRefused('groq'),

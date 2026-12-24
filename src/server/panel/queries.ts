@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 
+import { buildCommit } from '../factory/build-identity'
 import type { Database } from '../db'
 import {
   agentMessage,
@@ -30,6 +31,8 @@ import {
   type LeadTimeLimits,
 } from '../../shared/lead-time'
 import { ofLatestVerification } from '../factory/artifacts'
+import { assistantProviderItem } from '../factory/doctor'
+import { openRouterFacts } from '../factory/openrouter-health'
 import { readRefusals } from '../factory/assist-provider'
 import { CHECK_WORKERS } from '../factory/queue-stall'
 import { readFacts, totalAdded, totalRemoved } from '../factory/change-size'
@@ -1043,6 +1046,8 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
       lastSeenAt: iso(f.lastSeenAt),
     })),
     assistProviders: await readRefusals(db),
+    openRouter: assistantProviderItem(await openRouterFacts()),
+    servedCommit: buildCommit(),
     selfDeploys: await selfDeploys(db),
   }
 }

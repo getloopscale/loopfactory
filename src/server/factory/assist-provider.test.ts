@@ -67,6 +67,22 @@ function memoryStore() {
   }
 }
 
+it('records an OpenRouter 402 immediately and clears it on the next successful turn', async () => {
+  const { store, current } = memoryStore()
+  let tick = 0
+  const now = () => new Date(++tick)
+  const body = JSON.stringify({
+    error: { code: 402, message: "This request's maximum cost exceeds your available credits." },
+  })
+  for (const name of ['assist-business', 'chat']) {
+    await watchedFetch('openrouter', store, answer(402, body), now, name)('u')
+    expect(current('openrouter')?.reason).toBe('credit')
+  }
+  expect(current('openrouter')?.assistants).toEqual(['assist-business', 'chat'])
+  await watchedFetch('openrouter', store, answer(200, '{}'), now)('u')
+  expect(current('openrouter')).toBeNull()
+})
+
 const answer = (status: number, body: string) => async () => new Response(body, { status })
 
 let logs: string[] = []

@@ -38,6 +38,17 @@ export function textOf(message: Pick<ChatMessageView, 'parts'>): string {
     .join('')
 }
 
+export function panelIssue(part: Record<string, unknown>) {
+  if (
+    toolNameOf(part) !== 'issue_detail' ||
+    part.state !== 'output-available' ||
+    typeof part.output !== 'string'
+  )
+    return
+  const match = /^Panel will load ([\w-]+\/[\w.-]+)#([1-9]\d*)$/.exec(part.output)
+  if (match) return { repository: match[1], issueNumber: match[2] }
+}
+
 /** Only the latest request counts. Looking something up alone is not an answer. */
 export function hasReply(messages: ChatMessageView[], status: 'done' | 'error' = 'done'): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -45,7 +56,7 @@ export function hasReply(messages: ChatMessageView[], status: 'done' | 'error' =
     if (message.role === 'user') break
     if (message.role !== 'assistant') continue
     // A failed stream may have printed progress before reaching an approval.
-    if (status === 'done' && textOf(message).trim()) return true
+    if ((status === 'done' && textOf(message).trim()) || message.parts.some(panelIssue)) return true
     if (
       message.parts.some(
         (part) =>

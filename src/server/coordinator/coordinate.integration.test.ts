@@ -560,7 +560,11 @@ describe('scoping a review that does not converge', () => {
   const valid: ScopeDraft = {
     inScope: ['Refuse an empty name'],
     outOfScope: ['Rename the module'],
-    followUp: { title: 'Rename the module', body: 'The reviewer wants a clearer name.' },
+    followUp: {
+      forPerson: false,
+      title: 'Rename the module',
+      body: 'The reviewer wants a clearer name.',
+    },
     note: 'Refuse an empty name and leave the module name as it is: the rename is a follow-up.',
   }
 
@@ -652,6 +656,8 @@ describe('scoping a review that does not converge', () => {
     } else await db.delete(changePlan).where(eq(changePlan.taskId, id))
     model.answer = JSON.stringify({
       defect: 'stale checkpoint',
+      input: 'structured',
+      signal: 'none',
       remove: ['checkpoint'],
       rule: 'stateless passes',
       acceptance: [replacement],
@@ -907,6 +913,45 @@ describe('scoping a review that does not converge', () => {
     expect(rows[0].costUsd).toBeCloseTo(0.03)
   })
 
+  it.each([
+    {
+      name: 'a workflow change despite forPerson false',
+      followUp: {
+        title: 'Test Node 24',
+        body: 'Done when:\n- .github/workflows/ci.yml runs tests on Node 24.',
+        forPerson: false,
+      },
+      reason: 'a change under .github/',
+    },
+    {
+      name: 'a follow-up declared for a person',
+      followUp: {
+        title: 'Release the new version',
+        body: 'Make the new version available to users.',
+        forPerson: true,
+        reason: 'publishing a package',
+      },
+      reason: 'publishing a package',
+    },
+  ])('files $name without the factory label', async ({ followUp, reason }) => {
+    const { id, issueNumber } = await plateau()
+    model.answer = JSON.stringify({ ...valid, followUp })
+
+    expect(await coordinate(deps(), 'auto')).toMatchObject({ applied: 1 })
+
+    const [filed] = opened(issueNumber)
+    expect(filed.labels).toEqual(['follow-up'])
+    expect(filed.body).toContain(
+      `requires a person because the sandbox does not support ${reason}.`,
+    )
+    expect(filed.body.endsWith(`Follow-up of paulo/app#${issueNumber}.`)).toBe(true)
+    expect((await actions())[0].draft).toMatchObject({
+      followUp: { forPerson: true, reason },
+      followUpIssue: filed.number,
+    })
+    expect(await stageOf(id)).toBe('intake')
+  })
+
   it('gives the drafter the issue body, the plan, the findings of each round and the rounds note', async () => {
     await plateau()
     model.answer = JSON.stringify(valid)
@@ -997,7 +1042,7 @@ describe('scoping a review that does not converge', () => {
     await handsOverAgain(id)
     model.answer = JSON.stringify({
       ...valid,
-      followUp: { title: 'Another name', body: 'A second idea.' },
+      followUp: { forPerson: false, title: 'Another name', body: 'A second idea.' },
     })
 
     const result = await coordinate(deps(), 'auto')

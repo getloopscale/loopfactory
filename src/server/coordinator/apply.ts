@@ -1,3 +1,4 @@
+import { appendToIssueBody } from '../factory/request-marker'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -130,7 +131,7 @@ async function openFollowUp(deps: ApplyDeps, row: TaskRow, token: string, title:
 /**
  * The follow-up the draft files, once per task: a second scope of the task names the one the first filed, and an
  * open issue that already is the follow-up is named instead of filing another. It is labelled for the factory
- * only in a repository the owner enabled, and only when the issue is not a follow-up itself: a follow-up of a
+ * only for feasible work in an enabled repository when the issue is not itself a follow-up: a follow-up of a
  * follow-up is for a person to triage, so no chain of them grows on its own.
  */
 async function fileFollowUp(
@@ -145,7 +146,10 @@ async function fileFollowUp(
   const earlier =
     (await followUpOfTask(deps, row.id)) ?? (await openFollowUp(deps, row, token, issue.title))
   if (earlier !== undefined) return earlier
-  const forFactory = (await enabled(deps, row.repository)) && !followUpOrigin(body)
+  const forFactory =
+    draft.followUp?.forPerson === false &&
+    (await enabled(deps, row.repository)) &&
+    !followUpOrigin(body)
   await deps.issues.ensureLabel(row.repository, token, FOLLOW_UP_LABEL_SPEC)
   const labels = [...(forFactory ? [FACTORY_LABEL] : []), FOLLOW_UP_LABEL_SPEC.name]
   return (await deps.issues.createIssue(row.repository, token, { ...issue, labels })).number
@@ -241,7 +245,7 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
   const { body } = read
   const followUp = await fileFollowUp(deps, row, token, draft, body)
   const section = scopeSection(draft, new Date().toISOString().slice(0, 10), followUp ?? undefined)
-  const updated = [body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = appendToIssueBody(body, section)
   await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
   await recordFactoryEdit(deps.db, taskId, read, textWritten(read, updated))
   await sendBackByCoordinator(deps, taskId, draft.note, { fromReview: true })
@@ -261,7 +265,7 @@ async function redesign(
 ): Promise<Performed> {
   if (!before) throw new ActionRefused('the redesign has no verified issue')
   const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
-  const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = appendToIssueBody(before.body, section)
   const written = textWritten(before, updated)
   let edited = false
   // Commit the plan and hash independently of intake. A queue failure cannot undo the issue edit.
@@ -411,7 +415,7 @@ async function blockedBy(deps: ApplyDeps, taskId: number, blocker: number): Prom
   const declared = declaredBlockers(issue.body, row.repository)
   const named_ = declared.some((ref) => ref.repository === row.repository && ref.number === blocker)
   if (!named_) {
-    const body = `${issue.body.trimEnd()}\n\nBlocked by #${blocker}`
+    const body = appendToIssueBody(issue.body, `Blocked by #${blocker}`)
     await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, body)
     await recordFactoryEdit(deps.db, taskId, issue, textWritten(issue, body))
   }

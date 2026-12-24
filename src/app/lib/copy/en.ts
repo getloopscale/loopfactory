@@ -83,6 +83,14 @@ export const en = {
     signOut: 'Sign out',
   },
   requests: {
+    large: 'Large request — propose steps before starting',
+    steps: 'View steps',
+    proposed: 'Proposed',
+    pending: 'Waiting to be filed',
+    confirmSteps: 'Confirm steps and start',
+    retrySteps: 'Retry remaining steps',
+    progress: (n: number, total: number) => `${n} of ${total} live`,
+    filed: (n: number, total: number) => `${n} of ${total} issues filed`,
     title: 'Requests',
     lede: 'Each request from the moment you ask until it is live.',
     newRequest: 'New request',
@@ -1174,7 +1182,7 @@ export const en = {
     loading: 'Loading…',
     status: { ok: 'ready', warn: 'check', missing: 'needed' },
     readyTitle: 'Ready to build',
-    readyDescription: 'Plan the work, or open a job, and the factory takes it from there.',
+    readyDescription: 'Open Requests to describe the work and follow it until it goes live.',
     planTheWork: 'Plan the work',
     notReadyTitle: 'Not ready yet',
     notReadyDescription: 'Fix the lines marked needed, then check again.',
@@ -1333,7 +1341,11 @@ export const en = {
     selfDeploy: {
       title: 'Production deploys',
       none: 'No release has been decided over yet.',
+      serving: (commit: string) => `Production serves ${commit}`,
       outcome: {
+        gate_passed: 'staging gate passed',
+        gate_failed: 'staging gate failed',
+        read_failed: 'read failed',
         blocked: 'not deployed',
         waiting: 'waiting for running tasks',
         trial: 'trial, not deployed',
@@ -1491,6 +1503,13 @@ export const en = {
     failedTitle: "I couldn't answer",
     noAnswer:
       'The assistant returned no answer. I can’t confirm whether the requested action took place. Check before trying again.',
+    issueDetail: {
+      description: 'Description',
+      labels: 'Labels',
+      comments: 'Comments',
+      empty: 'None',
+      failed: 'Could not read this GitHub issue.',
+    },
     useLastMessage: 'Use last message as issue',
     createManually: 'Create issue manually',
     checkIssue: 'Check GitHub first to avoid opening the same issue twice.',
@@ -1847,6 +1866,7 @@ export const en = {
       read_issue: 'the GitHub issue and comments',
       list_tasks: 'the tasks',
       task_detail: 'the details of a task',
+      issue_detail: 'the details of a GitHub issue',
       backlog_progress: 'the progress of the backlog',
       inbox_items: 'the inbox',
       health_report: "the factory's health",
@@ -1875,6 +1895,12 @@ export const en = {
     } as Record<string, string>,
   },
   assistProblems: {
+    openRouterCredit:
+      'OpenRouter refused this request because the account has insufficient credit.',
+    addCredit: 'Add credit to OpenRouter',
+    rateLimit: 'OpenRouter is receiving too many requests. Wait a moment and try again.',
+    modelUnavailable:
+      'OpenRouter no longer serves this model. Choose an available model in the server settings.',
     signIn: 'Sign in to the panel again, then retry.',
     noCredit: 'The assistant has no model credit: set ANTHROPIC_API_KEY on the server (see Setup).',
     creditRefused: (provider: string) =>
@@ -1990,6 +2016,7 @@ export const en = {
           'Lists tasks, the most recently active first, filtered by stage, by lane or column of the board, or by part of the repository name.',
         task_detail:
           'One task in detail: its latest events, the checks that ran and the review of the work.',
+        issue_detail: 'Reads the description, labels and comments of a GitHub issue.',
         backlog_progress:
           'How far the backlog feeder got: items tried, how many ended each way, and the ones that need attention with the reason.',
         retry_task:
@@ -2167,7 +2194,7 @@ export const en = {
       'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
       'self-deploy':
-        'Moves production to the newest release of the factory once its release check round on staging passed, and rolls back when it does not come up.',
+        'Deploys the newest release that passed the short staging checks and contains the running build. Restores the previous build if health checks fail.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
       'watch-promotions':

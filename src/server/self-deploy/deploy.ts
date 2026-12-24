@@ -19,7 +19,7 @@ import { planPath, resultPath, type DeployResult } from './results'
 
 /**
  * Moves production to one release (#1188), from a transient systemd unit of its own, so restarting the server and
- * the workers does not stop it: fetch the tag, check out the commit its round passed on, install, build, back up,
+ * the workers does not stop it: fetch the tag, check out the commit its gate passed on, install, build, back up,
  * migrate, restart, and wait for `/api/health` to serve that commit. Anything that fails once the checkout moved is
  * rolled back to the commit served before, rebuilt and restarted; the database is put back as the backup holds it
  * only when a migration did run.
@@ -41,7 +41,7 @@ const WORKER_PATTERN = 'aifactory-worker@*.service'
 export const DEPLOY_PLAN = z.object({
   attemptId: z.number().int(),
   tag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/),
-  /** The commit the tag's round passed on; a tag that points elsewhere now is not deployed. */
+  /** The commit the tag's gate passed on; a tag that points elsewhere now is not deployed. */
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   /** The commit production served then: a rollback goes back to it. */
   before: z.string().regex(/^[0-9a-f]{40}$/),
@@ -92,6 +92,86 @@ export function workerUnits(output: string): string[] {
     .filter((unit) => /^aifactory-worker@[^\s]+\.service$/.test(unit))
 }
 
+export const DRAIN_MS = 120_000
+const FORCE_RESERVE_MS = 10_000
+
+/** All workers share one clock, even when the systemd bus hangs. */
+export async function drainWorkers(
+  deps: Pick<DeployDeps, 'run' | 'now' | 'sleep'>,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  workers: string[],
+) {
+  const now = deps.now ?? Date.now
+  const deadline = now() + DRAIN_MS
+  const forceBy = deadline - 3000
+  const stopAt = deadline - FORCE_RESERVE_MS
+  async function bounded<T>(until: number, run: (signal: AbortSignal) => Promise<T>) {
+    const remaining = until - now()
+    const expired = new Error('worker drain deadline reached')
+    if (remaining <= 0) throw expired
+    const controller = new AbortController()
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(expired)
+        controller.abort()
+      }, remaining)
+    })
+    try {
+      const answer = await Promise.race([run(controller.signal), timeout])
+      if (now() > until) throw expired
+      return answer
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const control = (until: number, ...args: string[]) =>
+    bounded(until, (signal) =>
+      deps.run('systemctl', ['--user', ...args], { cwd: dir, env, signal }),
+    )
+  try {
+    workers.push(
+      ...workerUnits(
+        await control(
+          stopAt,
+          'list-units',
+          '--plain',
+          '--no-legend',
+          '--state=active,activating,reloading,deactivating',
+          WORKER_PATTERN,
+        ),
+      ),
+    )
+    if (!workers.length) return
+    // Replace any queued restart even when the unit is already stopping. Only resume after health.
+    await control(stopAt, 'stop', '--no-block', '--job-mode=replace', ...workers)
+    const wait =
+      deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    let draining = workers
+    while (now() < stopAt) {
+      const states = await control(forceBy, 'show', '--property=ActiveState', '--value', ...workers)
+      const values = states.trim().split(/\s+/)
+      if (values.length !== workers.length) throw new Error('Missing worker state during drain')
+      draining = workers.filter((_, i) => !['inactive', 'failed'].includes(values[i]))
+      if (!draining.length) return
+      if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
+    }
+    // A worker can finish between show and kill. The final stop confirms all units are down.
+    await control(forceBy, 'kill', '--signal=KILL', ...draining).catch(() => undefined)
+    await control(forceBy, 'stop', ...workers)
+  } catch (error) {
+    if (workers.length) {
+      try {
+        await control(deadline, 'restart', '--no-block', ...workers)
+      } catch (recovery) {
+        throw new Error(message(error) + '; worker restart failed: ' + message(recovery))
+      }
+    }
+    throw error
+  }
+}
+
 /** Runs the deploy the plan describes and says how it ended. Never throws: a failure is the result. */
 export async function runDeploy(
   plan: DeployPlan,
@@ -107,10 +187,12 @@ export async function runDeploy(
       throw new Error(`${failure}: ${message(error)}`)
     }
   }
-  let workers: string[] = []
+  const workers: string[] = []
   // Named one by one: a stopped template instance may no longer match a pattern.
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
+  }
+  const resumeWorkers = async () => {
     if (workers.length > 0)
       await step(
         ['systemctl', '--user', 'restart', '--no-block', ...workers],
@@ -164,36 +246,44 @@ export async function runDeploy(
     backup,
   })
 
-  // Before the checkout moves nothing has changed, so a failure there needs no rollback.
-  try {
-    workers = workerUnits(
+  const checkRemoteTag = async (): Promise<DeployResult | undefined> => {
+    try {
       await step(
-        [
-          'systemctl',
-          '--user',
-          'list-units',
-          '--plain',
-          '--no-legend',
-          '--state=active',
-          WORKER_PATTERN,
-        ],
-        'could not list the workers',
-      ),
-    )
-    await step(
-      ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
-      `could not fetch ${plan.tag} from ${plan.remote}`,
-    )
-    const tagged = (
-      await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
-    ).trim()
-    if (tagged !== plan.commit)
-      return failed(
-        `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its round passed on`,
-        plan.before,
+        ['git', 'fetch', '--force', plan.remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`],
+        `could not fetch ${plan.tag} from ${plan.remote}`,
       )
+      const tagged = (
+        await step(['git', 'rev-parse', `refs/tags/${plan.tag}^{commit}`], 'could not read the tag')
+      ).trim()
+      if (!/^[0-9a-f]{40}$/.test(tagged)) throw new Error('could not read the tag commit')
+      if (tagged !== plan.commit)
+        return failed(
+          `${plan.tag} points at ${short(tagged)}, not at ${short(plan.commit)}, the commit its gate passed on`,
+          plan.before,
+        )
+      return undefined
+    } catch (error) {
+      return { ...failed(message(error), plan.before), outcome: 'read_failed' }
+    }
+  }
+  const initial = await checkRemoteTag()
+  if (initial) return initial
+
+  try {
+    await drainWorkers(deps, plan.dir, env, workers)
   } catch (error) {
-    return failed(message(error), plan.before)
+    return failed('Could not drain workers: ' + message(error), plan.before)
+  }
+
+  // The drain can outlast a tag update. Only the exact authorized SHA may enter checkout.
+  const rejected = await checkRemoteTag()
+  if (rejected) {
+    try {
+      await resumeWorkers()
+    } catch (error) {
+      return failed(rejected.reason + '; ' + message(error), plan.before)
+    }
+    return rejected
   }
 
   let why: string
@@ -231,7 +321,8 @@ export async function runDeploy(
     if (migrateError) throw migrateError
     await restart()
     const health = await serves(plan.commit, plan.tag)
-    if (!health.reason)
+    if (!health.reason) {
+      await resumeWorkers()
       return {
         outcome: 'deployed',
         reason: `production serves ${plan.tag} (${short(plan.commit)})`,
@@ -239,6 +330,7 @@ export async function runDeploy(
         migrated,
         backup,
       }
+    }
     why = `${health.reason} within ${Math.round(plan.waitMs / 1000)} s`
   } catch (error) {
     why = message(error)
@@ -261,7 +353,7 @@ export async function runDeploy(
       // Nothing may write while the database is replaced.
       stopped = true
       await step(
-        ['systemctl', '--user', 'stop', SERVER_UNIT, ...workers],
+        ['systemctl', '--user', 'stop', SERVER_UNIT],
         'could not stop production to restore the backup',
       )
       try {
@@ -274,6 +366,7 @@ export async function runDeploy(
     await restart()
     stopped = false
     const health = await serves(plan.before, 'the commit served before')
+    await resumeWorkers()
     if (health.reason)
       return failed(
         `${why}; the rollback did not come back: ${health.reason}${unresolved}`,
@@ -296,6 +389,10 @@ export async function runDeploy(
         () => '; production was started again on what the database holds now',
         (restartError) => `; production could not be started again: ${message(restartError)}`,
       )
+    after += await resumeWorkers().then(
+      () => '',
+      (e) => '; ' + message(e),
+    )
     return failed(`${why}; the rollback failed: ${message(error)}${after}${unresolved}`)
   }
 }
@@ -303,12 +400,12 @@ export async function runDeploy(
 /** The last lines a failed command printed. */
 const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).join('\n')
 
-export const runCommand: DeployCommand = (command, args, { cwd, env }) =>
+export const runCommand: DeployCommand = (command, args, { cwd, env, signal }) =>
   new Promise((resolve, reject) => {
     execFile(
       command,
       args,
-      { cwd, env, timeout: DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
+      { cwd, env, signal, timeout: DEPLOY_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (!error) return resolve(String(stdout))
         reject(new Error(tail(String(stderr)) || error.message))

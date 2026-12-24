@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router'
 
+import { openRouterFinding, OPENROUTER_CREDITS } from '../../shared/panel'
 import type {
   AssistProviderRefusal,
   FindingView,
@@ -153,9 +154,16 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
 }
 
 /** The assistants' provider refusing their calls: one row, however often it refused. */
-function AssistProviderRow({ refusal }: { refusal: AssistProviderRefusal }) {
+function AssistProviderRow({
+  refusal,
+  snapshot,
+}: {
+  refusal: AssistProviderRefusal
+  snapshot?: HealthReport['openRouter']
+}) {
   const { t } = useCopy()
   const h = t.health
+  const diagnosis = snapshot?.status !== 'ok' ? snapshot?.say : undefined
   return (
     <Row
       lead={<RowIcon icon={KeyRound} tone="destructive" />}
@@ -163,9 +171,24 @@ function AssistProviderRow({ refusal }: { refusal: AssistProviderRefusal }) {
       meta={h.since(ago(refusal.since, Date.now(), t.time))}
       detail={
         <>
-          {refusal.reason === 'auth'
-            ? h.assistProvider.authDetail(providerName(refusal.provider))
-            : h.assistProvider.detail(providerName(refusal.provider))}
+          {refusal.reason === 'auth' ? (
+            h.assistProvider.authDetail(providerName(refusal.provider))
+          ) : refusal.provider === 'openrouter' ? (
+            <>
+              {t.assistProblems.openRouterCredit}{' '}
+              <a href={OPENROUTER_CREDITS} className="underline" target="_blank" rel="noreferrer">
+                {t.assistProblems.addCredit}
+              </a>
+            </>
+          ) : (
+            h.assistProvider.detail(providerName(refusal.provider))
+          )}
+          {diagnosis ? (
+            <span className="mt-0.5 block">
+              {t.doctor.say[diagnosis.code].cause(diagnosis.values)}{' '}
+              {t.doctor.say[diagnosis.code].repair(diagnosis.values)}
+            </span>
+          ) : null}
           {refusal.assistants.length ? (
             <span className="mt-0.5 block text-muted-foreground">
               {h.assistProvider.assistants(refusal.assistants.join(', '))}
@@ -196,6 +219,9 @@ function SetupMissingRow() {
 }
 
 const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
+  gate_passed: 'success',
+  gate_failed: 'destructive',
+  read_failed: 'warning',
   blocked: 'neutral',
   waiting: 'info',
   trial: 'info',
@@ -214,7 +240,7 @@ function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
   return (
     <Row
       lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
-      title={`${attempt.tag} · ${s.outcome[attempt.outcome]}`}
+      title={`${attempt.tag || s.unknown} · ${s.outcome[attempt.outcome]}`}
       meta={
         <>
           {s.commits(
@@ -247,7 +273,10 @@ export default function HealthPage() {
   const data = report.data
   const notReady = setup === 'not_ready'
   const refusals = data?.assistProviders ?? []
-  const rows = (data?.findings.length ?? 0) + refusals.length + (notReady ? 1 : 0)
+  const provider = openRouterFinding(data)
+  const diagnosis = provider?.say
+  const rows =
+    (provider ? 1 : 0) + (data?.findings.length ?? 0) + refusals.length + (notReady ? 1 : 0)
   return (
     <Workbench
       columns={data ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : undefined}
@@ -271,8 +300,46 @@ export default function HealthPage() {
               ) : (
                 <Rows>
                   {notReady ? <SetupMissingRow /> : null}
+                  {provider ? (
+                    <Row
+                      lead={
+                        <RowIcon
+                          icon={KeyRound}
+                          tone={provider.status === 'unknown' ? 'warning' : 'destructive'}
+                        />
+                      }
+                      title={
+                        diagnosis
+                          ? t.doctor.say[diagnosis.code].cause(diagnosis.values)
+                          : provider.cause
+                      }
+                      detail={
+                        <>
+                          {diagnosis
+                            ? t.doctor.say[diagnosis.code].repair(diagnosis.values)
+                            : provider.repair}{' '}
+                          {provider.link ? (
+                            <a
+                              className="underline"
+                              href={provider.link}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {provider.link === OPENROUTER_CREDITS
+                                ? t.assistProblems.addCredit
+                                : t.doctor.open}
+                            </a>
+                          ) : null}
+                        </>
+                      }
+                    />
+                  ) : null}
                   {refusals.map((r) => (
-                    <AssistProviderRow key={r.provider} refusal={r} />
+                    <AssistProviderRow
+                      key={r.provider}
+                      refusal={r}
+                      snapshot={r.provider === 'openrouter' ? data.openRouter : undefined}
+                    />
                   ))}
                   {data.findings.map((f) => (
                     <FindingRow key={f.id} finding={f} onDone={report.reload} />
@@ -348,6 +415,9 @@ export default function HealthPage() {
 
           <Pane>
             <Surface title={h.selfDeploy.title} icon={Rocket} count={data.selfDeploys.length}>
+              <Quiet>
+                {h.selfDeploy.serving(shortSha(data.servedCommit, h.selfDeploy.unknown))}
+              </Quiet>
               {data.selfDeploys.length === 0 ? (
                 <Quiet>{h.selfDeploy.none}</Quiet>
               ) : (

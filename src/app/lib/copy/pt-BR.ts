@@ -1,5 +1,9 @@
 import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
-import { settingsOff, type DoctorTriedSentences } from '../../../shared/doctor-say'
+import {
+  openRouterSentences,
+  settingsOff,
+  type DoctorTriedSentences,
+} from '../../../shared/doctor-say'
 
 import type { Copy } from './en'
 
@@ -277,6 +281,14 @@ export const ptBR: Copy = {
     signOut: 'Sair',
   },
   requests: {
+    large: 'Pedido grande — propor etapas antes de começar',
+    steps: 'Ver etapas',
+    proposed: 'Proposta',
+    pending: 'Aguardando criação',
+    confirmSteps: 'Confirmar etapas e iniciar',
+    retrySteps: 'Tentar novamente as etapas restantes',
+    progress: (n: number, total: number) => `${n} de ${total} no ar`,
+    filed: (n: number, total: number) => `${n} de ${total} issues criadas`,
     title: 'Pedidos',
     lede: 'Cada pedido, de quando você pede até estar no ar.',
     newRequest: 'Novo pedido',
@@ -1194,6 +1206,36 @@ export const ptBR: Copy = {
             ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
+      ...openRouterSentences({
+        openrouter_low: {
+          cause: (v) =>
+            `O saldo da OpenRouter é de US$ ${v.remaining}, abaixo do mínimo de US$ ${v.minimum}.`,
+          repair: () => 'Adicione crédito à conta da OpenRouter.',
+        },
+        openrouter_limit: {
+          cause: (v) =>
+            `A chave da OpenRouter tem US$ ${v.remaining} disponíveis, abaixo do mínimo de US$ ${v.minimum}.`,
+          repair: () => 'Confira o limite de gastos desta chave.',
+        },
+        openrouter_model: {
+          cause: (v) =>
+            `A OpenRouter não lista o modelo configurado para os assistentes (${v.model}).`,
+          repair: () => 'Escolha um modelo disponível nas configurações do servidor.',
+        },
+        openrouter_unknown: {
+          cause: (v) => `Não foi possível verificar a OpenRouter usando ${v.tried}.`,
+          repair: () => 'Confira a chave de API e as permissões de leitura e tente novamente.',
+        },
+      }),
+      ok_openrouter: {
+        cause: () =>
+          `A OpenRouter tem crédito suficiente e lista os modelos configurados para os assistentes.`,
+        repair: () => '',
+      },
+      ok_openrouter_unused: {
+        cause: () => `Nenhum assistente do painel usa a OpenRouter.`,
+        repair: () => '',
+      },
       security_model_missing: {
         cause: () => 'A última revisão de segurança não tem modelo registrado.',
         repair: () =>
@@ -1680,7 +1722,7 @@ export const ptBR: Copy = {
     loading: 'Carregando…',
     status: { ok: 'pronto', warn: 'conferir', missing: 'necessário' },
     readyTitle: 'Pronto para construir',
-    readyDescription: 'Planeje o trabalho ou abra uma tarefa, e a fábrica cuida do resto.',
+    readyDescription: 'Abra Pedidos para descrever o trabalho e acompanhar até entrar no ar.',
     planTheWork: 'Planejar o trabalho',
     notReadyTitle: 'Ainda não está pronto',
     notReadyDescription: 'Resolva as linhas marcadas como necessário e confira de novo.',
@@ -1839,7 +1881,11 @@ export const ptBR: Copy = {
     selfDeploy: {
       title: 'Deploys em produção',
       none: 'Nenhuma release foi avaliada ainda.',
+      serving: (commit: string) => `Produção em execução ${commit}`,
       outcome: {
+        gate_passed: 'validação em staging aprovada',
+        gate_failed: 'validação em staging falhou',
+        read_failed: 'falha de leitura',
         blocked: 'não implantada',
         waiting: 'esperando tarefas em andamento',
         trial: 'teste, não implantada',
@@ -2000,6 +2046,13 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    issueDetail: {
+      description: 'Descrição',
+      labels: 'Etiquetas',
+      comments: 'Comentários',
+      empty: 'Nenhum',
+      failed: 'Não foi possível ler esta issue do GitHub.',
+    },
     useLastMessage: 'Usar a última mensagem como issue',
     createManually: 'Criar issue manualmente',
     checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
@@ -2360,6 +2413,7 @@ export const ptBR: Copy = {
       read_issue: 'a issue e os comentários no GitHub',
       list_tasks: 'as tarefas',
       task_detail: 'os detalhes de uma tarefa',
+      issue_detail: 'os detalhes de uma issue do GitHub',
       backlog_progress: 'o andamento do backlog',
       inbox_items: 'a caixa de entrada',
       health_report: 'a saúde da fábrica',
@@ -2388,6 +2442,11 @@ export const ptBR: Copy = {
     } as Record<string, string>,
   },
   assistProblems: {
+    openRouterCredit: 'A OpenRouter recusou este pedido porque o saldo da conta é insuficiente.',
+    addCredit: 'Adicionar crédito na OpenRouter',
+    rateLimit: 'A OpenRouter está recebendo pedidos demais. Aguarde um momento e tente novamente.',
+    modelUnavailable:
+      'A OpenRouter não oferece mais este modelo. Escolha um modelo disponível nas configurações do servidor.',
     signIn: 'Entre de novo no painel e tente outra vez.',
     noCredit:
       'O assistente está sem crédito de modelo: defina ANTHROPIC_API_KEY no servidor (veja Configuração).',
@@ -2502,6 +2561,7 @@ export const ptBR: Copy = {
           'Lista tarefas, as de atividade mais recente primeiro, filtradas por etapa, por raia ou coluna do quadro, ou por parte do nome do repositório.',
         task_detail:
           'Uma tarefa em detalhe: os últimos eventos, os checks que rodaram e a revisão do trabalho.',
+        issue_detail: 'Lê a descrição, as etiquetas e os comentários de uma issue do GitHub.',
         backlog_progress:
           'Até onde o alimentador do backlog chegou: itens tentados, quantos terminaram de cada jeito e os que precisam de atenção, com o motivo.',
         retry_task:
@@ -2679,7 +2739,7 @@ export const ptBR: Copy = {
       'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
       'self-deploy':
-        'Leva a produção para a release mais nova da fábrica quando a rodada de verificação dela em staging passou, e volta atrás quando ela não sobe.',
+        'Implanta a versão mais recente que passou na verificação rápida em staging e inclui a versão em execução. Restaura a anterior se a verificação de saúde falhar.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
       'watch-promotions':

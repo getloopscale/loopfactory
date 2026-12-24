@@ -7,7 +7,7 @@ import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../f
 import { actionDeps, businessDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
 import { answerRequest, readChatIssue, answerChatQuestion } from '../../panel/business-board'
-import { createJob, startIssue } from '../../panel/work'
+import { createJob, enabledRepository, startIssue } from '../../panel/work'
 
 /** Reading: free. These return facts about the factory, and nothing that can change it. */
 
@@ -52,6 +52,18 @@ const issueTarget = z.object({
   repository: z.string().trim().min(1).max(200).describe('owner/name of an enabled repository'),
   issueNumber: z.number().int().positive().describe('GitHub issue number, not a task ID'),
 })
+
+export const issueDetailTool = tool('issue_detail')
+  .describe(
+    'Show a GitHub issue’s description, labels and comments directly in the panel, even without a factory task. No approval or label is needed.',
+  )
+  .input(issueTarget)
+  .execute(async ({ repository, issueNumber }) => {
+    // For this display, only the panel fetches untrusted GitHub text. Keep it out of the model and chat history.
+    const { fullName } = await enabledRepository({ db: getDb() }, repository)
+    return `Panel will load ${fullName}#${issueNumber}`
+  })
+  .build()
 
 export const readIssueTool = tool('read_issue')
   .describe(
@@ -143,7 +155,9 @@ export const answerQuestionTool = tool('answer_question')
   .build()
 
 export const startIssueTool = tool('start_issue')
-  .describe('Add the factory label to an existing GitHub issue in an enabled repository.')
+  .describe(
+    'Start work by adding the factory label to an existing GitHub issue. Never use this to read an issue.',
+  )
   .input(issueTarget)
   .execute(async ({ repository, issueNumber }) => {
     const name = await startIssue(workDeps(), repository, issueNumber)

@@ -1140,6 +1140,7 @@ const report = (over: Partial<HealthReport> = {}): HealthReport => ({
   },
   findings: [],
   assistProviders: [],
+  servedCommit: null,
   selfDeploys: [],
   ...over,
 })
@@ -1584,6 +1585,7 @@ describe('health', () => {
     const target = 'b'.repeat(40)
     serve({
       'GET /api/panel/health': report({
+        servedCommit: 'c'.repeat(40),
         selfDeploys: [
           {
             id: 2,
@@ -1619,6 +1621,7 @@ describe('health', () => {
     )
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
+    expect(screen.getByText(d.serving('cccccccccccc'))).toBeDefined()
     expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()
@@ -1628,6 +1631,80 @@ describe('health', () => {
     expect(screen.getByText(new RegExp(d.commits('aaaaaaaaaaaa', 'bbbbbbbbbbbb')))).toBeDefined()
     expect(screen.getByText(new RegExp(d.after('aaaaaaaaaaaa')))).toBeDefined()
   })
+
+  it.each([false, true])(
+    'shows one OpenRouter finding with recorded refusal %s',
+    async (refused) => {
+      serve({
+        'GET /api/panel/health': report({
+          openRouter: {
+            id: 'assistant_provider',
+            status: 'blocked',
+            cause: 'OpenRouter is low',
+            repair: 'Add credit',
+            link: 'https://openrouter.ai/settings/credits',
+            canRepair: false,
+          },
+          assistProviders: refused
+            ? [
+                {
+                  provider: 'openrouter',
+                  reason: 'credit',
+                  since: '2026-11-28T10:00:00Z',
+                  lastAt: '2026-11-28T10:40:00Z',
+                  assistants: ['chat', 'assist-business'],
+                },
+              ]
+            : [],
+        }),
+      })
+      render(
+        <MemoryRouter>
+          <HealthPage />
+        </MemoryRouter>,
+      )
+      expect(
+        await screen.findAllByRole('link', { name: en.assistProblems.addCredit }),
+      ).toHaveLength(1)
+      expect(Boolean(screen.queryByText('OpenRouter is low'))).toBe(!refused)
+    },
+  )
+
+  it.each(['credit', 'auth'] as const)(
+    'keeps the missing model in the same health row as a recorded %s refusal',
+    async (reason) => {
+      serve({
+        'GET /api/panel/health': report({
+          openRouter: {
+            id: 'assistant_provider',
+            status: 'blocked',
+            cause: 'missing',
+            repair: 'choose',
+            canRepair: false,
+            say: { code: 'openrouter_model', values: { model: 'example/gone' } },
+            link: 'https://openrouter.ai/models',
+          },
+          assistProviders: [
+            {
+              provider: 'openrouter',
+              reason,
+              since: '2026-11-28T10:00:00Z',
+              lastAt: '2026-11-28T10:40:00Z',
+              assistants: ['chat'],
+            },
+          ],
+        }),
+      })
+      render(
+        <MemoryRouter>
+          <HealthPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText(/example\/gone/)).toBeDefined()
+      expect(screen.getByText(/Choose an available model/)).toBeDefined()
+      expect(screen.getAllByText(en.health.assistProvider.title)).toHaveLength(1)
+    },
+  )
 
   it('reports a provider that refuses the assistants for credit once, and nothing once it answers again', async () => {
     serve({

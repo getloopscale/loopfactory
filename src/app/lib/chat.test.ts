@@ -63,6 +63,15 @@ describe('the latest chat outcome', () => {
     expect(hasReply([request, tool('create_issue', 'output-error')])).toBe(false)
   })
 
+  it('keeps a panel issue reference as an answer without sending it back as prose', () => {
+    const message = tool('issue_detail', 'output-available')
+    message.parts[0].output = 'Panel will load owner/repo#60'
+    expect(hasReply([request, message])).toBe(true)
+    expect(promptWith([message], 'next')).toBe('next')
+    message.parts[0].output = 'Panel will load owner/repo#60 extra text'
+    expect(hasReply([request, message])).toBe(false)
+  })
+
   it('only extracts an issue from a successful start_job confirmation', () => {
     const url = 'https://github.com/org/repo.test/issues/42'
     const part = {
