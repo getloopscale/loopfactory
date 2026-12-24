@@ -85,6 +85,7 @@ export const en = {
       with_engineering: 'With engineering',
       ready: 'Ready, waiting for a release',
       live: 'Live',
+      cancelled: 'Cancelled',
     },
     empty: 'Nothing here.',
     olderLive: (n: number) => `Show older (${n})`,
