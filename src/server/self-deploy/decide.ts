@@ -45,6 +45,7 @@ export const ENDED_OUTCOMES: readonly AttemptOutcome[] = ['deployed', 'rolled_ba
 
 export type Candidate = Version & {
   holdsServed: boolean
+  onReleaseBranch: boolean
   gate: 'gate_passed' | 'gate_failed' | undefined
   attempted: boolean
 }
@@ -56,7 +57,9 @@ export type DeployDecision =
 /** Releases arrive newest first. A pending gate never prevents a passed descendant from shipping. */
 export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDecision {
   if (mode === 'off') return { action: 'none', reason: 'off' }
-  const eligible = releases.filter((r) => r.commit !== served && r.holdsServed && !r.attempted)
+  const eligible = releases.filter(
+    (r) => r.commit !== served && r.holdsServed && r.onReleaseBranch && !r.attempted,
+  )
   const passed = eligible.find((r) => r.gate === 'gate_passed')
   const pending = eligible
     .slice()
@@ -94,7 +97,9 @@ export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDec
     commit: newest.commit,
     reason: newest.attempted
       ? 'A deploy already ran for this commit'
-      : 'The release is older or its history diverged from production',
+      : newest.holdsServed
+        ? 'The tagged commit is not on the release branch'
+        : 'The release is older or its history diverged from production',
   }
 }
 

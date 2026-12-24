@@ -322,7 +322,15 @@ export async function deployStaging(
   if (own.DATABASE_URL === env.DATABASE_URL)
     throw new StagingDeployError("the staging database is the caller's; nothing was changed")
   // The caller can be a dedicated worker or server. Only staging chooses its process roles.
-  const inherited = { ...env }
+  // Gate commands need the host tools and user bus, never the production service's credentials.
+  const inherited: NodeJS.ProcessEnv = expected
+    ? {
+        PATH: env.PATH,
+        HOME: env.HOME,
+        XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
+        DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+      }
+    : { ...env }
   delete inherited.FACTORY_SERVER_ONLY
   delete inherited.FACTORY_WORKER_ONLY
   delete inherited.FACTORY_JOBS
@@ -341,8 +349,13 @@ export async function deployStaging(
     ['git', 'fetch', '--force', remote, `refs/tags/${tag}:refs/tags/${tag}`],
     `could not fetch ${tag} from ${remote}`,
   )
+  const ref = `refs/tags/${tag}^{commit}`
+  if (expected) {
+    const tagged = (await step(['git', 'rev-parse', ref], 'could not read the tag')).trim()
+    if (tagged !== expected) throw new StagingReadError('The tag moved before the staging checkout')
+  }
   await step(
-    ['git', 'checkout', '--detach', `refs/tags/${tag}^{commit}`],
+    ['git', 'checkout', '--detach', expected ?? ref],
     `could not check out ${tag} in ${dir}`,
   )
   const commit = (await step(['git', 'rev-parse', 'HEAD'], 'could not read the commit')).trim()
