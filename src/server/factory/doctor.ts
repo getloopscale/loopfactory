@@ -182,11 +182,12 @@ export type DoctorFacts = {
   providerProofs: Read<ProviderChecksFacts>
   openRouter: Read<
     | {
-        balance: number
-        allowance: number | null
+        /** Undefined means that endpoint could not be read. A null allowance is unlimited. */
+        balance: number | undefined
+        allowance: number | null | undefined
         minimum: number
         configured: string[]
-        available: string[]
+        available: string[] | undefined
       }
     | undefined
   >
@@ -832,37 +833,37 @@ export function assistantProviderItem(facts: DoctorFacts['openRouter']): DoctorI
   if (!facts.read) return problem(id, 'unknown', 'openrouter_unknown', { tried: facts.tried })
   if (!facts.value) return fine(id, 'ok_openrouter_unused')
   const { balance, allowance, minimum, configured, available } = facts.value
-  if (balance < minimum)
+  const failed = []
+  if (balance === undefined) failed.push('/api/v1/credits')
+  if (allowance === undefined) failed.push('/api/v1/key')
+  if (available === undefined) failed.push('/api/v1/models')
+  const missing = available ? configured.filter((model) => !available.includes(model)) : []
+  const values: DoctorSayValues = { minimum: String(minimum) }
+  if (failed.length) values.tried = failed.join(', ')
+  if (missing.length) values.model = missing.join(', ')
+  if (allowance != null && allowance < minimum) values.allowance = String(allowance)
+
+  // The first problem determines the link. Keep the known causes even for a partial read.
+  const status = failed.length ? 'unknown' : 'blocked'
+  if (balance !== undefined && balance < minimum)
     return problem(
       id,
-      'blocked',
+      status,
       'openrouter_low',
-      {
-        remaining: balance.toFixed(2),
-        minimum: String(minimum),
-      },
+      { ...values, remaining: String(balance) },
       { link: OPENROUTER_CREDITS },
     )
-  if (allowance !== null && allowance < minimum)
+  if (values.allowance)
     return problem(
       id,
-      'blocked',
+      status,
       'openrouter_limit',
-      {
-        remaining: allowance.toFixed(2),
-        minimum: String(minimum),
-      },
+      { ...values, remaining: values.allowance },
       { link: 'https://openrouter.ai/settings/keys' },
     )
-  const missing = configured.filter((model) => !available.includes(model))
   if (missing.length)
-    return problem(
-      id,
-      'blocked',
-      'openrouter_model',
-      { model: missing.join(', ') },
-      { link: 'https://openrouter.ai/models' },
-    )
+    return problem(id, status, 'openrouter_model', values, { link: 'https://openrouter.ai/models' })
+  if (failed.length) return problem(id, 'unknown', 'openrouter_unknown', values)
   return fine(id, 'ok_openrouter')
 }
 

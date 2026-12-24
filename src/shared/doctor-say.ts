@@ -168,6 +168,35 @@ export type DoctorSentence = {
 
 export type DoctorSentences = Record<DoctorSayCode, DoctorSentence>
 
+// Keep one provider item while giving each failed check its own sentence in both languages.
+export function openRouterSentences(
+  messages: Pick<
+    DoctorSentences,
+    'openrouter_low' | 'openrouter_limit' | 'openrouter_model' | 'openrouter_unknown'
+  >,
+) {
+  const combined = (
+    primary: 'openrouter_low' | 'openrouter_limit' | 'openrouter_model',
+  ): DoctorSentence => {
+    const describe = (part: keyof DoctorSentence) => (values: DoctorSayValues) => {
+      const sentences = [messages[primary][part](values)]
+      if (primary === 'openrouter_low' && values.allowance)
+        sentences.push(messages.openrouter_limit[part]({ ...values, remaining: values.allowance }))
+      if (primary !== 'openrouter_model' && values.model)
+        sentences.push(messages.openrouter_model[part](values))
+      if (values.tried) sentences.push(messages.openrouter_unknown[part](values))
+      return sentences.join(' ')
+    }
+    return { cause: describe('cause'), repair: describe('repair') }
+  }
+  return {
+    openrouter_low: combined('openrouter_low'),
+    openrouter_limit: combined('openrouter_limit'),
+    openrouter_model: combined('openrouter_model'),
+    openrouter_unknown: messages.openrouter_unknown,
+  }
+}
+
 export const DOCTOR_SAY_EN: DoctorSentences = {
   unknown: {
     cause: (v) => `Not known: ${v.tried} failed (${v.error}). Nothing is assumed to be fine.`,
@@ -270,23 +299,25 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
         ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
-  openrouter_low: {
-    cause: (v) => `OpenRouter has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
-    repair: () => 'Add credit to the OpenRouter account.',
-  },
-  openrouter_limit: {
-    cause: (v) =>
-      `The OpenRouter key has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
-    repair: () => 'Review the spending limit for this key.',
-  },
-  openrouter_model: {
-    cause: (v) => `OpenRouter does not list the configured assistant model ${v.model}.`,
-    repair: () => 'Choose an available model in the server settings.',
-  },
-  openrouter_unknown: {
-    cause: (v) => `Could not check OpenRouter using ${v.tried}.`,
-    repair: () => 'Check the API key and its read permissions, then try again.',
-  },
+  ...openRouterSentences({
+    openrouter_low: {
+      cause: (v) => `OpenRouter has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
+      repair: () => 'Add credit to the OpenRouter account.',
+    },
+    openrouter_limit: {
+      cause: (v) =>
+        `The OpenRouter key has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
+      repair: () => 'Review the spending limit for this key.',
+    },
+    openrouter_model: {
+      cause: (v) => `OpenRouter does not list the configured assistant model ${v.model}.`,
+      repair: () => 'Choose an available model in the server settings.',
+    },
+    openrouter_unknown: {
+      cause: (v) => `Could not check OpenRouter using ${v.tried}.`,
+      repair: () => 'Check the API key and its read permissions, then try again.',
+    },
+  }),
   ok_openrouter: {
     cause: () => `OpenRouter has enough credit and lists the configured assistant models.`,
     repair: () => '',

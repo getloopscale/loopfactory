@@ -84,6 +84,27 @@ describe('the repository doctor', () => {
     )
   })
 
+  it('keeps all OpenRouter causes and repairs together in Portuguese', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    const provider = assistantProviderItem(
+      readOf({
+        balance: 1.15,
+        allowance: 2.25,
+        minimum: 5,
+        configured: ['example/gone'],
+        available: [],
+      }),
+    )
+    api.get.mockResolvedValue({ ...allOk, items: [provider] })
+    mount()
+    const cause = await screen.findByText(/O saldo da OpenRouter/)
+    expect(cause.textContent).toContain('example/gone')
+    expect(cause.textContent).toContain('2.25')
+    const repair = screen.getByText(/Adicione crédito à conta/)
+    expect(repair.textContent).toContain('Confira o limite')
+    expect(repair.textContent).toContain('Escolha um modelo')
+  })
+
   it('shows the three verified branches on a ready repository without adding a finding', async () => {
     api.get.mockResolvedValue({ ...allOk, items: [verified] })
     mount()

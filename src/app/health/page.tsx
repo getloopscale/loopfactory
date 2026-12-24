@@ -154,9 +154,16 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
 }
 
 /** The assistants' provider refusing their calls: one row, however often it refused. */
-function AssistProviderRow({ refusal }: { refusal: AssistProviderRefusal }) {
+function AssistProviderRow({
+  refusal,
+  snapshot,
+}: {
+  refusal: AssistProviderRefusal
+  snapshot?: HealthReport['openRouter']
+}) {
   const { t } = useCopy()
   const h = t.health
+  const diagnosis = snapshot?.status !== 'ok' ? snapshot?.say : undefined
   return (
     <Row
       lead={<RowIcon icon={KeyRound} tone="destructive" />}
@@ -176,6 +183,12 @@ function AssistProviderRow({ refusal }: { refusal: AssistProviderRefusal }) {
           ) : (
             h.assistProvider.detail(providerName(refusal.provider))
           )}
+          {diagnosis ? (
+            <span className="mt-0.5 block">
+              {t.doctor.say[diagnosis.code].cause(diagnosis.values)}{' '}
+              {t.doctor.say[diagnosis.code].repair(diagnosis.values)}
+            </span>
+          ) : null}
           {refusal.assistants.length ? (
             <span className="mt-0.5 block text-muted-foreground">
               {h.assistProvider.assistants(refusal.assistants.join(', '))}
@@ -319,7 +332,11 @@ export default function HealthPage() {
                     />
                   ) : null}
                   {refusals.map((r) => (
-                    <AssistProviderRow key={r.provider} refusal={r} />
+                    <AssistProviderRow
+                      key={r.provider}
+                      refusal={r}
+                      snapshot={r.provider === 'openrouter' ? data.openRouter : undefined}
+                    />
                   ))}
                   {data.findings.map((f) => (
                     <FindingRow key={f.id} finding={f} onDone={report.reload} />

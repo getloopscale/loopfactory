@@ -30,7 +30,6 @@ import {
 import { HISTORY_TOOLS } from '../agents/tools/history'
 import { repoFileTool, repoTreeTool } from '../agents/tools/repo'
 
-import { guideModel } from './models'
 import { buildAssistant, type AssistantSpec } from './assistant'
 
 type Tools = AssistantSpec['tools']
@@ -124,7 +123,13 @@ export const GUIDE_SPECS = Object.fromEntries(GUIDE_IDS.map((id) => [id, guideSp
   AssistantSpec
 >
 
-export { guideModel } from './models'
+/**
+ * The model the guides answer with. They must look at the live data before they answer, and a cheaper
+ * model (gemini-2.5-flash) answered from the page description instead. gpt-4.1-mini looks, and answers in
+ * a few seconds; the reasoning models took twenty and more.
+ */
+export const guideModel = (env: NodeJS.ProcessEnv = process.env) =>
+  env.FACTORY_GUIDE_MODEL ?? env.FACTORY_CHAT_MODEL ?? 'openrouter/openai/gpt-4.1-mini'
 
 /** The same guides on the owner's ChatGPT subscription. */
 export const guideCodexModel = (env: NodeJS.ProcessEnv = process.env) =>

@@ -1644,6 +1644,42 @@ describe('health', () => {
     },
   )
 
+  it.each(['credit', 'auth'] as const)(
+    'keeps the missing model in the same health row as a recorded %s refusal',
+    async (reason) => {
+      serve({
+        'GET /api/panel/health': report({
+          openRouter: {
+            id: 'assistant_provider',
+            status: 'blocked',
+            cause: 'missing',
+            repair: 'choose',
+            canRepair: false,
+            say: { code: 'openrouter_model', values: { model: 'example/gone' } },
+            link: 'https://openrouter.ai/models',
+          },
+          assistProviders: [
+            {
+              provider: 'openrouter',
+              reason,
+              since: '2026-11-28T10:00:00Z',
+              lastAt: '2026-11-28T10:40:00Z',
+              assistants: ['chat'],
+            },
+          ],
+        }),
+      })
+      render(
+        <MemoryRouter>
+          <HealthPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText(/example\/gone/)).toBeDefined()
+      expect(screen.getByText(/Choose an available model/)).toBeDefined()
+      expect(screen.getAllByText(en.health.assistProvider.title)).toHaveLength(1)
+    },
+  )
+
   it('reports a provider that refuses the assistants for credit once, and nothing once it answers again', async () => {
     serve({
       'GET /api/panel/health': report({

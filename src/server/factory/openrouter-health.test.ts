@@ -100,3 +100,87 @@ it('shares a read for one minute and refreshes after expiry', async () => {
     vi.useRealTimers()
   }
 })
+
+it.each([
+  [10.2, 5.2, 5],
+  [10.2, 10.19, 0.01],
+  [0.0000003, 0.0000002, 0.0000001],
+] as const)(
+  'accepts decimal equality for %s purchased and %s used',
+  async (total_credits, total_usage, minimum) => {
+    const facts = await readOpenRouter(
+      { ...env, FACTORY_OPENROUTER_MIN_CREDITS_USD: String(minimum) },
+      recorded({ credits: { total_credits, total_usage }, key: { limit_remaining: minimum } }),
+    )
+    expect(assistantProviderItem(facts).status).toBe('ok')
+  },
+)
+
+it.each([
+  ['account', 5.201, null],
+  ['key', 1, 4.999],
+] as const)(
+  'shows the actual sub-cent %s amount below the minimum',
+  async (_, total_usage, limit_remaining) => {
+    const facts = await readOpenRouter(
+      env,
+      recorded({
+        credits: { total_credits: 10.2, total_usage },
+        key: { limit_remaining },
+      }),
+    )
+    const item = assistantProviderItem(facts)
+    expect(item.status).toBe('blocked')
+    expect(item.cause).toContain('USD 4.999')
+    expect(item.cause).toContain('USD 5 minimum')
+  },
+)
+
+it.each([
+  ['account', 9, null, 'Add credit'],
+  ['key', 0, 1.25, 'Review the spending limit'],
+  ['account and key', 9, 1.25, 'Add credit'],
+] as const)(
+  'reports a missing model alongside low %s credit in one item',
+  async (_, total_usage, limit_remaining, repair) => {
+    const facts = await readOpenRouter(
+      env,
+      recorded({
+        credits: { total_credits: 10, total_usage },
+        key: { limit_remaining },
+        models: [{ id: 'example/chat' }],
+      }),
+    )
+    const item = assistantProviderItem(facts)
+    expect(item).toMatchObject({ id: 'assistant_provider', status: 'blocked' })
+    expect(item.cause).toContain('example/assist')
+    expect(item.cause).toContain('below the USD 5 minimum')
+    expect(item.repair).toContain(repair)
+    expect(item.repair).toContain('Choose an available model')
+    if (limit_remaining !== null) {
+      expect(item.cause).toContain('USD 1.25')
+      expect(item.repair).toContain('Review the spending limit')
+    }
+  },
+)
+
+it.each(['credits', 'key', 'models'])(
+  'keeps known problems when the %s read fails',
+  async (path) => {
+    const facts = await readOpenRouter(
+      env,
+      recorded({
+        key: { limit_remaining: 0 },
+        models: [{ id: 'example/chat' }],
+        [path]: new Error('PRIVATE_SENTINEL'),
+      }),
+    )
+    const item = assistantProviderItem(facts)
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain('/api/v1/' + path)
+    expect(item.cause.includes('example/assist')).toBe(path !== 'models')
+    expect(item.repair.includes('Add credit')).toBe(path !== 'credits')
+    expect(item.repair.includes('Review the spending limit')).toBe(path !== 'key')
+    expect(JSON.stringify(item)).not.toContain('PRIVATE_SENTINEL')
+  },
+)
