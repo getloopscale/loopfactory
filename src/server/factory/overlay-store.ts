@@ -13,6 +13,7 @@ import { patchProblem, undoManualSettings } from '../panel/work'
 import {
   adjusted,
   currentOverlay,
+  overlaps,
   reverse,
   type Inheritance,
   type ReadInheritance,
@@ -163,29 +164,56 @@ export function proposeAdjustment(
   })
 }
 
+// The repository lock orders inserts. An older trial may only apply if no newer active
+// adjustment wrote the same fields, keeping that order valid for undo as well.
+async function laterEdits(db: Database, row: Row) {
+  return db
+    .select({
+      change: adjustments.change,
+      previous: adjustments.previous,
+      next: adjustments.next,
+      state: adjustments.state,
+    })
+    .from(adjustments)
+    .where(
+      and(
+        eq(adjustments.repositoryId, row.repositoryId),
+        sql`${adjustments.id} > ${row.id}`,
+        sql`${adjustments.change}->'manualInstructions' is null`,
+        sql`(${adjustments.state} in ('applied','kept') or
+         (${adjustments.state}='undone' and ${adjustments.change}->'manual' is not null))`,
+      ),
+    )
+}
+
 async function undo(db: Database, repo: Project, row: Row, outcome: string, after = row.after) {
-  if (row.proposer === 'person' && row.change.manual) await undoManualSettings(db, repo, row)
-  else {
+  const later = await laterEdits(db, row)
+  if (row.proposer === 'person' && row.change.manual) {
+    const fields = Object.keys(row.change.manual)
+    if (
+      later.some(
+        (edit) =>
+          edit.state === 'kept' &&
+          edit.change.manual &&
+          fields.some((key) => Object.hasOwn(edit.change.manual as object, key)),
+      )
+    )
+      throw new ActionRefused('A later owner edit conflicts with this undo.')
+    await undoManualSettings(db, repo, row)
+  } else {
     const next = { ...row.next }
     // A direct edit retires the old override even if a later adjustment reuses its value.
-    if (
-      !equal(row.previous.fixes, next.fixes) ||
-      row.previous.runLimitMinutes !== next.runLimitMinutes
-    ) {
-      const edits = await db
-        .select({ change: adjustments.change })
-        .from(adjustments)
-        .where(
-          and(
-            eq(adjustments.repositoryId, repo.id),
-            sql`${adjustments.id} > ${row.id}`,
-            sql`${adjustments.change}->'manual' is not null and ${adjustments.state} in ('kept','undone')`,
-          ),
-        )
-      for (const key of ['fixes', 'runLimitMinutes'] as const)
-        if (edits.some((edit) => Object.hasOwn(edit.change.manual as object, key))) delete next[key]
-    }
-    const restored = reverse(repo.overlay, row.previous, next)
+    for (const key of ['fixes', 'runLimitMinutes'] as const)
+      if (
+        later.some((edit) => edit.change.manual && Object.hasOwn(edit.change.manual as object, key))
+      )
+        delete next[key]
+    const restored = reverse(
+      repo.overlay,
+      row.previous,
+      next,
+      later.filter((edit) => !edit.change.manual),
+    )
     if (typeof restored === 'string') throw new ActionRefused(restored)
     await save(db, repo, restored)
   }
@@ -288,7 +316,10 @@ export function ownerAdjustment(
       throw new ActionRefused(row.outcome ?? 'This proposal was refused.')
     if (row.state !== 'proposed' || (await busy(tx, repo)))
       throw new ActionRefused('Only one adjustment can be measured at a time.')
-    if (!equal(repo.overlay, row.previous))
+    if (
+      !equal(repo.overlay, row.previous) ||
+      (await laterEdits(tx, row)).some((edit) => !edit.change.manual && overlaps(row, edit))
+    )
       throw new ActionRefused('The proposal is stale. Propose it again.')
     const next = await validate(repo, row.change, read)
     if (typeof next === 'string') {

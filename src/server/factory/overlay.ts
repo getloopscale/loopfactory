@@ -89,17 +89,22 @@ export function adjusted(
   const parsed = patch.safeParse(change)
   if (!parsed.success) return 'Unsupported adjustment. Gates and reviews cannot be changed.'
   const { checks, addChecks, instructions, egress, ...rest } = parsed.data
+  const effective = currentOverlay(repo, {}, source)
+  if (equal(rest.fixes, effective.fixes)) delete rest.fixes
+  if (rest.runLimitMinutes === effective.runLimitMinutes) delete rest.runLimitMinutes
+  if (rest.skills && equal(new Set(rest.skills), new Set(effective.skills))) delete rest.skills
   const next = { ...repo.overlay, ...rest }
   if (checks && addChecks) return 'Choose one check operation.'
   if (checks) {
-    const existing = currentOverlay(repo, {}, source).checks!
+    const existing = effective.checks!
     if (!existing.every((c, i) => equal(c, checks[i])))
       return 'Cannot remove, reorder or weaken an existing check.'
-    next.checks = [...(repo.overlay.checks ?? []), ...checks.slice(existing.length)]
+    if (checks.length > existing.length)
+      next.checks = [...(repo.overlay.checks ?? []), ...checks.slice(existing.length)]
   }
   if (addChecks) next.checks = [...(repo.overlay.checks ?? []), ...addChecks]
   if (checks || addChecks) {
-    const names = new Set(currentOverlay(repo, {}, source).checks!.map((c) => c.name))
+    const names = new Set(effective.checks!.map((c) => c.name))
     for (const added of next.checks?.slice(repo.overlay.checks?.length ?? 0) ?? []) {
       if (names.has(added.name)) return 'A check is already named ' + added.name
       names.add(added.name)
@@ -107,18 +112,44 @@ export function adjusted(
   }
   if (next.checks?.some((c) => c.name === CHANGESET_CHECK))
     return 'The mandatory changeset check is reserved.'
-  if (egress) {
-    const allowed = inherited(repo, source).egress
-    if (egress.some((d) => !allowed.includes(d))) return 'Egress exceeds the approved recipe.'
-    next.egress = egress.filter((d) => !repo.egress.includes(d))
-  }
-  if (instructions) next.instructions = supplement(repo.overlay.instructions ?? {}, instructions)
+  // The recipe already grants every allowed domain. A proposal cannot grant it a second time.
+  if (egress?.some((d) => !effective.egress!.includes(d)))
+    return 'Egress exceeds the approved recipe.'
+  if (instructions && Object.keys(instructions).length)
+    next.instructions = supplement(repo.overlay.instructions ?? {}, instructions)
   if (equal(next, repo.overlay)) return 'The adjustment changes nothing.'
   return next
 }
 
+type Edit = { previous: Overlay; next: Overlay }
+const additions = (edit: Edit) => edit.next.checks?.slice(edit.previous.checks?.length ?? 0) ?? []
+
+/** Only the fields an adjustment wrote belong to it. Checks and roles can be undone independently. */
+export function overlaps(edit: Edit, later: Edit) {
+  return (Object.keys(edit.next) as (keyof Overlay)[]).some((key) => {
+    if (equal(edit.previous[key], edit.next[key]) || equal(later.previous[key], later.next[key]))
+      return false
+    if (key === 'checks')
+      return additions(edit).some((a) => additions(later).some((b) => a.name === b.name))
+    if (key === 'instructions')
+      return roles.some(
+        (role) =>
+          edit.previous.instructions?.[role] !== edit.next.instructions?.[role] &&
+          later.previous.instructions?.[role] !== later.next.instructions?.[role],
+      )
+    return true
+  })
+}
+
 /** Undo just the fields changed by this adjustment. Never overwrite a subsequent edit. */
-export function reverse(current: Overlay, previous: Overlay, next: Overlay): Overlay | string {
+export function reverse(
+  current: Overlay,
+  previous: Overlay,
+  next: Overlay,
+  later: Edit[] = [],
+): Overlay | string {
+  if (later.some((edit) => overlaps({ previous, next }, edit)))
+    return 'A later adjustment conflicts with this undo.'
   const result = { ...current }
   for (const key of Object.keys(next) as (keyof Overlay)[]) {
     if (equal(previous[key], next[key])) continue
@@ -138,7 +169,7 @@ export function reverse(current: Overlay, previous: Overlay, next: Overlay): Ove
       continue
     }
     if (key === 'checks') {
-      const added = next.checks!.slice(previous.checks?.length ?? 0)
+      const added = additions({ previous, next })
       if (!added.every((check) => current.checks?.some((c) => equal(c, check))))
         return 'An added check changed.'
       const retained = current.checks?.filter((c) => !added.some((check) => equal(c, check)))

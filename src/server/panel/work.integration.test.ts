@@ -1173,3 +1173,21 @@ it('does not undo a fresh override that reuses a fix retired by the owner', asyn
   await ownerAdjustment(db, name, { action: 'undo', id: later.id })
   expect((await loadRepoConfig(db, name)).fixes).toEqual(['npm run owner'])
 })
+
+it.each([
+  { fixes: ['npm run fix'] },
+  { checks: [{ name: 'lint', command: 'npm run lint' }] },
+  { egress: ['cdn.example.org'] },
+  { runLimitMinutes: 80 },
+])('refuses an old manual undo when later owner edits reuse %j', async (first) => {
+  await enable()
+  const name = 'paulo/app'
+  await saveRepository(deps(), name, first)
+  const [row] = await getDb().select().from(overlayAdjustment)
+  await saveRepository(deps(), name, { fixes: [], checks: null, egress: [], runLimitMinutes: null })
+  await saveRepository(deps(), name, first)
+  await expect(ownerAdjustment(getDb(), name, { action: 'undo', id: row.id })).rejects.toThrow(
+    /conflict/i,
+  )
+  expect((await getDb().select().from(repository))[0]).toMatchObject(first)
+})

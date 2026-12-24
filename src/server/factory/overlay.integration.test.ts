@@ -383,3 +383,69 @@ it('does not undo a newer manual instruction that happens to reuse the same text
   await expect(owner(row.id, 'undo')).rejects.toThrow(/conflict/)
   expect((await loadRepoConfig(db, 'a/b')).instructions).toEqual({ builder: 'first' })
 })
+
+async function keepChange(change: Record<string, unknown>) {
+  const row = await propose('a/b', change)
+  await ownerAdjustment(getDb(), 'a/b', { action: 'keep', id: row.id })
+  return row
+}
+
+it.each([
+  [{ costLimitUsd: 3 }, { costLimitUsd: 4 }],
+  [{ runLimitMinutes: 80 }, { runLimitMinutes: 90 }],
+  [{ skills: ['builder'] }, { skills: ['planner'] }],
+  [{ fixes: ['npm run fix'] }, { fixes: ['npm run other'] }],
+])('protects a repeated value through automatic rollback of %j', async (first, middle) => {
+  const old = await keepChange(first)
+  const prior = await keepChange(middle)
+  await cohort(0, false)
+  const newest = await propose('a/b', first)
+  await expect(owner(old.id, 'undo')).rejects.toThrow(/conflict/i)
+  expect(await config()).toEqual(first)
+  await cohort(10, true)
+  await measureAdjustments(getDb())
+  const [decided] = await getDb()
+    .select()
+    .from(overlayAdjustment)
+    .where(eq(overlayAdjustment.id, newest.id))
+  expect(decided).toMatchObject({
+    state: 'undone',
+    before: { red: 0 },
+    after: { red: 1 },
+    outcome: 'more red checks',
+  })
+  expect(await config()).toEqual(middle)
+  await owner(prior.id, 'undo')
+  await owner(old.id, 'undo')
+  expect(await config()).toBeUndefined()
+  expect((await propose()).state).toBe('applied')
+})
+
+it('refuses an older trial when newer active adjustments returned to its original value', async () => {
+  await keepChange({ costLimitUsd: 3 })
+  const trial = await ownerAdjustment(getDb(), 'a/b', {
+    ...proposal,
+    evidence: { tasks: [], findings: [] },
+    mode: 'trial',
+    change: { costLimitUsd: 4 },
+  })
+  await keepChange({ costLimitUsd: 4 })
+  await keepChange({ costLimitUsd: 3 })
+  await expect(owner(trial.id, 'apply')).rejects.toThrow(/stale/i)
+  expect(await config()).toEqual({ costLimitUsd: 3 })
+})
+
+it('does not measure an egress proposal already granted by the live recipe', async () => {
+  await getPool().query(`update repository set approved_recipe_egress='["approved.org"]'`)
+  const row = await proposeAdjustment(
+    getDb(),
+    'a/b',
+    'person',
+    { ...checkProposal, change: { egress: ['approved.org'] } },
+    undefined,
+    undefined,
+    async () => ({ recipe: { egress: ['approved.org'] } }),
+  )
+  expect(row).toMatchObject({ state: 'refused', outcome: expect.stringMatching(/nothing/) })
+  expect((await propose()).state).toBe('applied')
+})
