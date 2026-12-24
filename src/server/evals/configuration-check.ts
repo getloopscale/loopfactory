@@ -2,7 +2,7 @@ import type { SkillConfig } from '../../shared/skills'
 import { projectSkills, type SkillAccess } from '../factory/skill-source'
 import { githubAppFromEnv } from '../factory/deps'
 import { createGithubApi } from '../github/pulls'
-import { activeSkills, measuredCheckout } from '../factory/skill-catalog'
+import { activeSkills, measuredCheckout, readSkillConfig } from '../factory/skill-catalog'
 import { activeConfiguration } from '../factory/role-instructions'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -53,7 +53,9 @@ export async function candidate(db: Database, id: number) {
       ? (row.value as Instructions)
       : await activeConfiguration(db, target.name, 'instructions')
   const skills =
-    row.section === 'skills' ? (row.value as SkillConfig) : await activeSkills(db, target.name)
+    row.section === 'skills'
+      ? readSkillConfig(row.value as SkillConfig)
+      : await activeSkills(db, target.name)
   const checkout =
     row.section === 'skills'
       ? skills.evaluationCheckout

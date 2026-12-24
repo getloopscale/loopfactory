@@ -135,3 +135,35 @@ it('distinguishes conflicting checkout skills by manifest path and edits the sel
     expect(writes).toEqual([{ version: 1, id: 'checkout:a/b/' + paths[1], scope: '*', roles: [] }]),
   )
 })
+
+it('shows relative manifests and saves the exact ID for overlapping registered directories', async () => {
+  const writes: unknown[] = []
+  const entries = [
+    ['skills', 'x/SKILL.md'],
+    ['skills/x', 'SKILL.md'],
+  ].map(([dir, path]) => ({
+    id: 'o/r:' + dir + '//' + path,
+    source: 'o/r:' + dir,
+    name: 'x',
+    commit: 'abc',
+    global: [],
+    active: [],
+  }))
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push(JSON.parse(String(init.body)))
+    return Response.json({
+      version: 1,
+      repository: 'a/b',
+      repositories: ['a/b'],
+      sources: [],
+      entries,
+    })
+  })
+  render(<Skills back={() => {}} />)
+  expect(await screen.findByText('x/SKILL.md')).toBeTruthy()
+  expect(screen.getByText('SKILL.md')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('x · o/r:skills/x · SKILL.md · Builder'))
+  await waitFor(() =>
+    expect(writes).toEqual([{ version: 1, scope: '*', id: entries[1].id, roles: ['builder'] }]),
+  )
+})

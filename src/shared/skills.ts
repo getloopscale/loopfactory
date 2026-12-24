@@ -1,6 +1,11 @@
 export const skillRoles = ['builder', 'reviewer', 'planner', 'merger', 'security'] as const
 export type SkillRole = (typeof skillRoles)[number]
 export const skillRoots = ['.claude/skills', '.agents/skills', '.codex/skills', '.loopzero/skills']
+// Registered directories can overlap. Neither a directory nor a manifest path
+// can contain an empty component, so a double slash preserves their boundary.
+export const skillIdPrefix = (source: string) =>
+  source + (source.startsWith('checkout:') || source === 'factory' ? '/' : '//')
+
 export type SkillOrigin = { name: string; source: string; commit: string | null }
 export type SkillBundle = SkillOrigin & {
   id: string

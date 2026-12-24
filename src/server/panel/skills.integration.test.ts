@@ -329,7 +329,7 @@ it('keeps the delivered name and pin visible when a same-path rename is pending 
   const { access, save, queued, move } = fixture()
   const db = getDb()
   await save({ version: 0, source })
-  const id = 'team/skills:skills/x/SKILL.md'
+  const id = 'team/skills:skills//x/SKILL.md'
   await save({ version: 1, scope: '*', id, roles: ['builder'] })
   const evaluate = async (revision: number, digest: string) => measured(db, revision, digest)
   expect(await evaluateConfiguration(db, queued[1], evaluate, undefined, access)).toBe(true)
@@ -377,3 +377,108 @@ it.each(['*', 'o/r'])(
     await expect(save({ version: 2, scope, id: id(3), roles: null })).rejects.toThrow(/same name/)
   },
 )
+
+it.each(['skills', 'skills/x'])(
+  'assigns overlapping pins independently, starting with %s',
+  async (path) => {
+    const { access, save, move, queued } = fixture()
+    const db = getDb()
+    const other = path === 'skills' ? 'skills/x' : 'skills'
+    await save({ version: 0, source: { ...source, path } })
+    const first = (await skillsView(db, access, 'o/r')).entries.find((e) => e.name === 'x')!
+    await save({ version: 1, scope: '*', id: first.id, roles: ['builder'] })
+    const evaluate = async (revision: number, digest: string) => measured(db, revision, digest)
+    expect(await evaluateConfiguration(db, queued[1], evaluate, undefined, access)).toBe(true)
+    move()
+    await save({ version: 2, source: { ...source, path: other } })
+    const pending = await skillsView(db, access, FACTORY_REPOSITORY)
+    const second = pending.entries.find((e) => e.source === 'team/skills:' + other)!
+    expect(second.id).not.toBe(first.id)
+    expect(second).toMatchObject({ global: [], active: [], commit: 'b'.repeat(40) })
+    expect(pending.entries.find((e) => e.id === first.id)).toMatchObject({
+      active: ['builder'],
+      activeCommit: 'a'.repeat(40),
+    })
+    await save({ version: 3, scope: 'o/r', id: second.id, roles: ['reviewer', 'security'] })
+    await expect(
+      save({ version: 4, scope: 'o/r', id: second.id, roles: ['builder'] }),
+    ).rejects.toThrow(/same name/)
+    await save({ version: 4, source: { ...source, path } })
+    const config = await activeSkills(db, 'o/r')
+    const selected = (role: 'builder' | 'reviewer' | 'security') =>
+      selectSkills(config, 'o/r', role)
+        .filter((s) => s.name === 'x')
+        .map((s) => s.id)
+    expect(selected('builder')).toEqual([first.id])
+    expect(selected('reviewer')).toEqual([second.id])
+    expect(selected('security')).toEqual([second.id])
+    const view = await skillsView(db, access, 'o/r')
+    expect(view.entries.find((e) => e.id === second.id)).toMatchObject({
+      override: ['reviewer', 'security'],
+      active: ['reviewer', 'security'],
+    })
+  },
+)
+
+it('preserves unambiguous legacy assignments across saved, pending and active catalogs', async () => {
+  const { access, save, queued } = fixture()
+  const db = getDb()
+  await save({ version: 0, source })
+  const { skills } = await candidate(db, queued[0])
+  const pin = skills.sources[0].skills[0]
+  const old = pin.source + '/x/SKILL.md'
+  pin.id = old
+  skills.assignments = { '*': { [old]: ['builder'] }, 'o/r': { [old]: ['planner'] } }
+  const { evaluationCheckout, ...saved } = skills
+  await getPool().query("update setting set value=$1 where key='skills.catalog'", [
+    JSON.stringify(saved),
+  ])
+  await getPool().query('update configuration_revision set value=$1 where id=$2', [
+    JSON.stringify({ ...saved, evaluationCheckout }),
+    queued[0],
+  ])
+  const current = (await candidate(db, queued[0])).skills
+  const id = current.sources[0].skills[0].id
+  expect(id).not.toBe(old)
+  expect(current.assignments['*'][id]).toEqual(['builder'])
+  const evaluate = async (revision: number, digest: string) => measured(db, revision, digest)
+  expect(await evaluateConfiguration(db, queued[0], evaluate, undefined, access)).toBe(true)
+  for (const [repo, role] of [
+    [FACTORY_REPOSITORY, 'builder'],
+    ['o/r', 'planner'],
+  ] as const) {
+    const view = await skillsView(db, access, repo)
+    expect(view.entries.find((e) => e.id === id)).toMatchObject({ active: [role] })
+  }
+  await save({ version: 1, source: { ...source, path: 'skills/x' } })
+  const view = await skillsView(db, access, 'o/r')
+  expect(view.entries.find((e) => e.source === 'team/skills:skills/x')?.active).toEqual([])
+})
+
+it('does not grant either overlapping pin an ambiguous legacy assignment', async () => {
+  const { access, save, queued } = fixture()
+  const db = getDb()
+  await save({ version: 0, source })
+  const { skills } = await candidate(db, queued[0])
+  const parent = skills.sources[0]
+  const skill = parent.skills[0]
+  const old = skill.source + '/x/SKILL.md'
+  skill.id = old
+  const child = { ...parent, path: 'skills/x', skills: [{ ...skill, source: skill.source + '/x' }] }
+  const saved = {
+    version: 1,
+    sources: [parent, child],
+    assignments: { '*': { [old]: ['builder'] } },
+  }
+  await getPool().query("update setting set value=$1 where key='skills.catalog'", [
+    JSON.stringify(saved),
+  ])
+  const entries = (await skillsView(db, access, 'o/r')).entries.filter((e) => e.name === 'x')
+  expect(new Set(entries.map((e) => e.id)).size).toBe(2)
+  expect(entries.map((e) => e.global)).toEqual([[], []])
+  await save({ version: 1, scope: '*', id: entries[1].id, roles: ['builder'] })
+  expect(selectSkills(await activeSkills(db, 'o/r'), 'o/r', 'builder').map((s) => s.id)).toEqual([
+    'factory/builder',
+    entries[1].id,
+  ])
+})

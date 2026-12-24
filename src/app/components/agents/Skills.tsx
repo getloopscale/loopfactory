@@ -1,6 +1,6 @@
 import { Button, Input } from '@getloopscale/ui'
 import { useState } from 'react'
-import { skillRoles, type SkillsView, type SourceSpec } from '../../../shared/skills'
+import { skillIdPrefix, skillRoles, type SkillsView, type SourceSpec } from '../../../shared/skills'
 import { post } from '../../lib/api'
 import { useCopy } from '../../lib/copy'
 import { useResource } from '../../lib/live'
@@ -157,11 +157,18 @@ export function Skills({ back }: { back: () => void }) {
                   {data.entries.map((entry) => {
                     const roles = global ? entry.global : (entry.override ?? entry.global)
                     const scope = global ? '*' : data.repository
+                    const prefix = skillIdPrefix(entry.source)
                     const path =
-                      entry.source !== 'factory' && entry.id.startsWith(entry.source + '/')
-                        ? entry.id.slice(entry.source.length + 1)
+                      entry.source !== 'factory' && entry.id.startsWith(prefix)
+                        ? entry.id.slice(prefix.length)
                         : ''
-                    const label = path ? entry.name + ' · ' + path : entry.name
+                    const label = [
+                      entry.name,
+                      path && !entry.source.startsWith('checkout:') && entry.source,
+                      path,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                     return (
                       <tr key={entry.id} className={TABLE.row}>
                         <td className={TABLE.td}>

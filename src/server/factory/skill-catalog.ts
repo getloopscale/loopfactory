@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, sql } from 'drizzle-orm'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
-import type { SkillConfig, SkillRole, SkillBundle, SkillOrigin } from '../../shared/skills'
+import {
+  skillIdPrefix,
+  type SkillConfig,
+  type SkillRole,
+  type SkillBundle,
+  type SkillOrigin,
+} from '../../shared/skills'
 import type { Database } from '../db'
 import { setting, configurationRevision, repository } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
@@ -11,9 +17,33 @@ import { checkoutSkills, manifestName } from './skill-source'
 
 export const SKILL_KEY = 'skills.catalog'
 export const emptyConfig = (): SkillConfig => ({ sources: [], assignments: {}, version: 0 })
+// Upgrade a freshly read JSON record before it is displayed, evaluated or used.
+// An old assignment shared by overlapping pins cannot identify the intended
+// source. Leave both off until the owner assigns one explicitly.
+export function readSkillConfig(config: SkillConfig): SkillConfig {
+  const replacements = new Map<string, string | null>()
+  for (const source of config.sources) {
+    for (const skill of source.skills) {
+      const prefix = skillIdPrefix(skill.source)
+      const old = skill.id
+      if (old.startsWith(prefix) || !old.startsWith(skill.source + '/')) continue
+      skill.id = prefix + old.slice(skill.source.length + 1)
+      replacements.set(old, replacements.has(old) ? null : skill.id)
+    }
+  }
+  for (const assignments of Object.values(config.assignments)) {
+    for (const [old, id] of replacements) {
+      if (!Object.hasOwn(assignments, old)) continue
+      if (id && !Object.hasOwn(assignments, id)) assignments[id] = assignments[old]
+      delete assignments[old]
+    }
+  }
+  return config
+}
+
 export async function savedSkills(db: Database): Promise<SkillConfig> {
   const [row] = await db.select().from(setting).where(eq(setting.key, SKILL_KEY))
-  return row ? JSON.parse(row.value) : emptyConfig()
+  return row ? readSkillConfig(JSON.parse(row.value)) : emptyConfig()
 }
 export async function activeSkills(db: Database, repo: string): Promise<SkillConfig> {
   if (!isFactoryRepository(repo)) return savedSkills(db)
@@ -29,7 +59,7 @@ export async function activeSkills(db: Database, repo: string): Promise<SkillCon
       ),
     )
   if (!row) return { ...emptyConfig(), evaluationCheckout: [] }
-  const active = row.value as SkillConfig
+  const active = readSkillConfig(row.value as SkillConfig)
   // An old revision without its measured files cannot authorize a checkout assignment.
   return { ...active, evaluationCheckout: active.evaluationCheckout ?? [] }
 }

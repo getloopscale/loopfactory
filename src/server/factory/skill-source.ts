@@ -4,6 +4,7 @@ import { parseSkillFrontmatter } from 'loopzero-sdk/skills'
 import { parse } from 'yaml'
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import {
+  skillIdPrefix,
   skillRoots,
   type SkillBundle,
   type SourceSpec,
@@ -108,7 +109,7 @@ export function bundles(
         return { ...skill, checkout: true }
       } catch {
         return {
-          id: source + '/' + path,
+          id: skillIdPrefix(source) + path,
           name: path.split('/').at(-2) ?? path,
           source,
           commit,
@@ -166,7 +167,7 @@ export function bundles(
       name,
       source,
       commit,
-      id: source + '/' + path,
+      id: skillIdPrefix(source) + path,
       files: contents,
       executables: members
         .filter((p) => executables.has(p))

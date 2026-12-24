@@ -159,3 +159,11 @@ it.each(['count', 'bytes'])(
     expect(await checkoutSkills(backend, '/work', 'o/r')).toEqual(skills)
   },
 )
+
+it('keeps the source directory boundary in registered IDs across repins', () => {
+  const parent = bundles({ 'a/b/SKILL.md': content }, 'o/r:skills', 'one')[0]
+  const child = bundles({ 'b/SKILL.md': content }, 'o/r:skills/a', 'one')[0]
+  const leaf = bundles({ 'SKILL.md': content }, 'o/r:skills/a/b', 'one')[0]
+  expect(new Set([parent.id, child.id, leaf.id]).size).toBe(3)
+  expect(bundles({ 'b/SKILL.md': content }, 'o/r:skills/a', 'two')[0].id).toBe(child.id)
+})
