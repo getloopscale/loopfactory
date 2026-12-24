@@ -416,6 +416,7 @@ async function recordResult(
     tokensOut: result.tokensOut ?? null,
     attempt: 1,
     costUsd: result.costUsd ?? null,
+    costEstimated: result.costEstimated ?? false,
     durationMs,
     ok: result.ok,
     quota: result.quota !== undefined,
