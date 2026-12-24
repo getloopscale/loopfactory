@@ -737,6 +737,7 @@ export function NewRequest({
   }
   return (
     <Surface title={f.title} padded>
+      <p className="text-sm text-foreground">{f.scrollHint}</p>
       <label className="block text-sm">
         <span className="text-foreground">{f.repository}</span>
         <select
