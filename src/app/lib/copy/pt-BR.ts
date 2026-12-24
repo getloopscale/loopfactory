@@ -1552,6 +1552,8 @@ export const ptBR: Copy = {
     red: 'Verificações com falha',
     pending: 'Aguardando avaliação',
     passed: 'Avaliação aprovada',
+    unverified: 'Não foi possível verificar a avaliação. Recarregue para tentar novamente.',
+    stale: 'Avaliação desatualizada. É necessária uma nova avaliação.',
     failed: 'Avaliação falhou',
     proposed: 'Proposto',
     applied: 'Em medição',

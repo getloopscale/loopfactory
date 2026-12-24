@@ -14,7 +14,7 @@ import {
 import { measureOverlays } from '../metrics/overlay-measure'
 import { overlayView as readOverlay } from '../panel/repository-overlay'
 import { proposeAdjustment, decideAdjustment } from './overlay-store'
-import { loadRepoConfig } from './repo-config'
+import { checkCostLimit, loadRepoConfig } from './repo-config'
 
 const overlayView = (
   db: ReturnType<typeof getDb>,
@@ -106,6 +106,10 @@ it('rejects an evaluation for stale settings', async () => {
   await evaluateConfiguration(db, row.revisionId!, async (id, digest) => measured(db, id, digest))
   await getPool().query("insert into setting(key,value) values('agent.builder','claude-code')")
   await getPool().query('update repository set run_limit_minutes=42')
+  expect((await overlayView(db, FACTORY_REPOSITORY)).history[0]).toMatchObject({
+    state: 'proposed',
+    evaluation: 'stale',
+  })
   await expect(decideAdjustment(db, FACTORY_REPOSITORY, row.id, 'apply')).rejects.toThrow(
     'evals:check',
   )
@@ -355,4 +359,104 @@ it('excludes work that started just before application within the same milliseco
   expect(result.after?.tasks).toHaveLength(9)
   expect(result.after?.tasks).not.toContain(rows.find((r) => r.issue_number === 11).id)
   expect(result.after?.tasks).toContain(rows.find((r) => r.issue_number === 12).id)
+})
+
+it('waits for a release event in both windows and excludes human releases from autonomy', async () => {
+  const db = getDb()
+  const pool = getPool()
+  await tasks(1, 'released')
+  await pool.query('delete from stage_event where task_id=1')
+  const row = await propose()
+  expect(row.before?.tasks).toHaveLength(9)
+  await tasks(11, 'released')
+  await pool.query('delete from stage_event where task_id=11')
+  await measureOverlays(db)
+  const [partial] = (await overlayView(db, 'o/r')).history
+  expect(partial.after?.tasks).toHaveLength(9)
+  expect(partial.state).toBe('applied')
+  await pool.query(
+    `insert into stage_event(task_id,stage,detail) values (11,'released','{"tag":"v2","actor":"human"}')`,
+  )
+  await measureOverlays(db)
+  expect((await overlayView(db, 'o/r')).history[0]).toMatchObject({
+    state: 'undone',
+    decision: 'fewer_releases',
+    after: { released: 0.9 },
+  })
+})
+
+it('counts a human release as assisted even without a handoff or send-back', async () => {
+  await tasks(1, 'released')
+  await getPool().query(
+    `update stage_event set detail='{"tag":"v1","actor":"human"}' where task_id=1`,
+  )
+  expect((await propose()).before?.released).toBe(0.9)
+})
+
+it('stops exactly at the cap after repeated fractional charges', async () => {
+  await tasks(1, 'released')
+  await getPool().query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select 1,'builder','fake',n,0.70,10,true from generate_series(1,10) n`)
+  await expect(checkCostLimit(getDb(), 1, 7.000001)).resolves.toBeUndefined()
+  await expect(checkCostLimit(getDb(), 1, 7)).rejects.toThrow('cost limit')
+  await expect(checkCostLimit(getDb(), 1, 7.000000000000001)).rejects.toThrow('cost limit')
+})
+
+it('sums multiple fractional passes per task before comparing windows', async () => {
+  await tasks(1, 'released')
+  const pool = getPool()
+  await pool.query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select id,'builder','fake',1,0.3,10,true from task`)
+  await propose()
+  await tasks(11, 'released')
+  await pool.query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select id,'builder','fake',n,n*0.1,10,true from task cross join generate_series(1,2) n where issue_number>10`)
+  await measureOverlays(getDb())
+  expect((await overlayView(getDb(), 'o/r')).history[0]).toMatchObject({
+    state: 'kept',
+    before: { cost: 0.3 },
+    after: { cost: 0.3 },
+  })
+})
+
+it.each(['person', 'specialist'] as const)(
+  'records every protected change from a %s without changing the project',
+  async (proposer) => {
+    const db = getDb()
+    const original = await loadRepoConfig(db, 'o/r')
+    const changes: [Proposal['change'], string][] = [
+      [{ kind: 'loosenGate' }, 'gate_protected'],
+      [{ kind: 'disableReview' }, 'review_protected'],
+      [{ kind: 'egress', domains: ['unapproved.example'] }, 'network_protected'],
+      [{ kind: 'replaceCheck', name: 'test' }, 'check_protected'],
+      [{ kind: 'addCheck', name: 'test', command: 'true' }, 'check_conflict'],
+      [{ kind: 'removeCheck', name: 'Recipe CI' }, 'check_protected'],
+    ]
+    for (const [change, decision] of changes) {
+      const row = await proposeAdjustment(
+        db,
+        'o/r',
+        { ...base, proposer, change },
+        async () => {},
+        undefined,
+        async () => undefined,
+      )
+      expect(row).toMatchObject({ state: 'refused', decision, proposal: { change, proposer } })
+    }
+    expect((await overlayView(db, 'o/r')).history).toHaveLength(changes.length)
+    expect(await loadRepoConfig(db, 'o/r')).toEqual(original)
+  },
+)
+
+it('keeps history available if the evaluated candidate disappears during a panel read', async () => {
+  const db = getDb()
+  const row = await propose({}, FACTORY_REPOSITORY)
+  await evaluateConfiguration(db, row.revisionId!, async (id, digest) => measured(db, id, digest))
+  await getPool().query("update configuration_revision set state='previous' where id=$1", [
+    row.revisionId,
+  ])
+  expect((await overlayView(db, FACTORY_REPOSITORY)).history[0]).toMatchObject({
+    id: row.id,
+    evaluation: 'unverified',
+  })
 })

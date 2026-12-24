@@ -1,4 +1,5 @@
 import { retryableFailure } from '../../shared/panel'
+import { microUsd, totalCost } from '../factory/overlay'
 import { retryAt } from '../factory/auto-retry'
 import { automaticRunsSincePerson } from '../panel/queries'
 import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
@@ -33,10 +34,7 @@ export function summarize(rows: Outcome[]): Measures {
     released: rows.filter((r) => r.released).length / n,
     sentBack: rows.filter((r) => r.sentBack).length / n,
     red: rows.filter((r) => r.red).length / n,
-    cost:
-      rows.length && rows.every((r) => r.cost !== null)
-        ? rows.reduce((s, r) => s + (r.cost ?? 0), 0) / n
-        : null,
+    cost: rows.length && rows.every((r) => r.cost !== null) ? totalCost(rows, n) : null,
   }
 }
 
@@ -46,7 +44,7 @@ export function comparison(before: Measures, after: Measures) {
   if (after.released < before.released) worse.push('fewer_releases')
   if (after.sentBack > before.sentBack) worse.push('more_returns')
   if (after.red > before.red) worse.push('more_red')
-  if (after.cost !== null && before.cost !== null && after.cost > before.cost)
+  if (after.cost !== null && before.cost !== null && microUsd(after.cost) > microUsd(before.cost))
     worse.push('higher_cost')
   return worse.length
     ? { state: 'undone' as const, decision: worse.join(',') }
@@ -92,7 +90,8 @@ export async function sample(
       .limit(WINDOW)
       .offset(offset)
     for (const item of batch) {
-      if (item.stage === 'released' && item.detail?.publishing) continue
+      // The release claim sets the stage before GitHub merges. Only a recorded outcome settles it.
+      if (item.stage === 'released' && (!item.detail || item.detail.publishing)) continue
       // Reset times affect when a retry is due, never whether it is scheduled.
       if (
         item.stage === 'failed' &&
@@ -161,16 +160,20 @@ export async function sample(
       const passes = costs.filter((c) => c.taskId === id)
       return {
         id,
-        released: live !== null && !personStepped(history, live) && !sentBack(history, live),
+        released:
+          live !== null &&
+          !personStepped(history, live) &&
+          !sentBack(history, live) &&
+          !history.events.some(
+            (e) =>
+              e.stage === 'released' && e.detail?.actor === 'human' && Date.parse(e.at) <= live,
+          ),
         sentBack: history.events.some(
           (e) =>
             e.stage === 'intake' && e.detail?.decision === 'request_changes' && !e.detail.withdrawn,
         ),
         red: red.has(id),
-        cost:
-          passes.length && passes.every((p) => p.cost !== null)
-            ? passes.reduce((n, p) => n + (p.cost ?? 0), 0)
-            : null,
+        cost: passes.length && passes.every((p) => p.cost !== null) ? totalCost(passes) : null,
       }
     }),
   )

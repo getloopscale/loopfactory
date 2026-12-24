@@ -96,3 +96,43 @@ it('reports unavailable recipe checks instead of displaying defaults', async () 
   expect(await screen.findByText(/Could not read the repository recipe/)).toBeTruthy()
   expect(screen.queryByText('Recipe or factory defaults')).toBeNull()
 })
+
+it.each([
+  ['en', 'Evaluation is out of date', 'Apply'],
+  ['pt-BR', 'Avaliação desatualizada', 'Aplicar'],
+])(
+  'explains a stale evaluation and disables application in %s',
+  async (language, feedback, apply) => {
+    localStorage.setItem(LANGUAGE_KEY, language)
+    const data = {
+      skills: [],
+      checks: [],
+      fixes: [],
+      instructions: {},
+      runLimitMinutes: null,
+      costLimitUsd: null,
+      history: [
+        {
+          id: 1,
+          state: 'proposed',
+          evaluation: 'stale',
+          mode: 'auto',
+          proposer: 'person',
+          reason: 'Coverage',
+          at: new Date().toISOString(),
+          change: { kind: 'instruction', role: 'builder', text: 'Add tests' },
+          evidence: { tasks: [1], findings: [] },
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(data)))
+    render(
+      <CopyProvider>
+        <RepositoryOverlay repository="o/r" />
+      </CopyProvider>,
+    )
+    const button = await screen.findByRole('button', { name: apply })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText(new RegExp(feedback))).toBeTruthy()
+  },
+)

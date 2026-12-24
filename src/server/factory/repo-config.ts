@@ -1,6 +1,6 @@
 import type { Instructions } from '../../shared/repository-configuration'
-import { composeOverlay, type SkillSelection } from './overlay'
-import { and, eq, inArray, sql, sum } from 'drizzle-orm'
+import { composeOverlay, microUsd, totalMicroUsd, type SkillSelection } from './overlay'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { repository, overlayAdjustment, agentRun } from '../db/schema'
@@ -103,11 +103,12 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
 
 export async function checkCostLimit(db: Database, taskId: number, limit?: number) {
   if (limit === undefined) return
-  const [row] = await db
-    .select({ spent: sum(agentRun.costUsd) })
+  const charges = await db
+    .select({ cost: agentRun.costUsd })
     .from(agentRun)
     .where(eq(agentRun.taskId, taskId))
-  if (Number(row.spent) >= limit) throw new Error('Task cost limit reached ($' + limit + ').')
+  if (totalMicroUsd(charges) >= Math.max(1, microUsd(limit)))
+    throw new Error('Task cost limit reached ($' + limit + ').')
 }
 
 /**

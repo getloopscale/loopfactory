@@ -29,6 +29,7 @@ import {
   delivery,
   evidence,
   ingress,
+  overlayAdjustment,
   promotionWait,
   publication,
   question,
@@ -746,6 +747,47 @@ describe('runTask', () => {
         },
       ])
     })
+
+    it.each(['make check-extra', 'vitest run'])(
+      'overlay checks cannot change the baseline proof or suppress its finding (%s)',
+      async (command) => {
+        vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
+        const id = await seedTask()
+        const db = getDb()
+        await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+        await proposeAdjustment(
+          db,
+          'paulo/app',
+          {
+            proposer: 'specialist',
+            specialist: 'builder',
+            mode: 'auto',
+            reason: 'More coverage',
+            evidence: { tasks: [id], findings: [] },
+            change: { kind: 'addCheck', name: 'extra', command },
+          },
+          async () => {},
+          undefined,
+          async () => undefined,
+        )
+        const sandbox = new FakeSandbox(
+          changed((line) =>
+            line === `cd ${PROOF_DIR} && ${command}` ? { exitCode: 1 } : addsTest(line),
+          ),
+        )
+        await runOnly(deps(sandbox, { harness: resumableBuilder() }), id)
+        expect(sandbox.backend.commands.some((line) => line.endsWith(' && ' + command))).toBe(true)
+        const [proof] = await db.select().from(testProof).where(eq(testProof.taskId, id))
+        expect(proof).toMatchObject({ outcome: 'unproven', method: 'checks' })
+        const [first] = await db
+          .select()
+          .from(review)
+          .where(and(eq(review.taskId, id), eq(review.round, 1)))
+        expect(first.findings).toContainEqual(
+          expect.objectContaining({ severity: 'major', issue: UNPROVEN_TESTS }),
+        )
+      },
+    )
 
     it('in auto, puts the finding of an unproven head into the verdict recorded for its review', async () => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
@@ -9622,6 +9664,63 @@ describe("a project's recipe", () => {
   }
   const domainsOf = (sandbox: FakeSandbox) => sandbox.specs[0].egress.map((e) => e.domain)
 
+  it('runs kept overlay fixes, checks, skills and limits alongside the recipe and required review', async () => {
+    const id = await seedTask()
+    const db = getDb()
+    const [repo] = await db
+      .insert(repository)
+      .values({ fullName: 'paulo/app', enabled: true })
+      .returning()
+    for (const change of [
+      { kind: 'addFix', command: 'make format' },
+      { kind: 'addCheck', name: 'extra', command: 'make extra' },
+      { kind: 'skill', role: 'builder', enabled: false },
+      { kind: 'runLimit', minutes: 150 },
+    ] as const) {
+      await db.insert(overlayAdjustment).values({
+        repositoryId: repo.id,
+        state: 'kept',
+        appliedAt: new Date(),
+        proposal: {
+          proposer: 'person',
+          mode: 'auto',
+          reason: 'Project settings',
+          evidence: { tasks: [id], findings: [] },
+          change,
+        },
+      })
+    }
+    const sandbox = new FakeSandbox(
+      changed((line) => (line.includes('write-tree') ? { stdout: 'tree0' } : undefined)),
+    )
+    const reviewer = approving()
+    const skills: (boolean | undefined)[] = []
+    const harness: CodingHarness = {
+      ...okHarness,
+      run: async (backend, input) => {
+        skills.push(input.skillEnabled)
+        return okHarness.run(backend, input)
+      },
+    }
+    const result = await runOnly(
+      deps(sandbox, { fetchRecipe: async () => recipe, harness, reviewer }),
+      id,
+    )
+    expect(result.status).toBe('merging')
+    expect(skills).toEqual([false])
+    expect(reviewer.prompts).toHaveLength(1)
+    expect(sandbox.specs[0].timeoutMs).toBe(150 * 60_000)
+    expect(domainsOf(sandbox)).not.toContain('files.example.org')
+    expectCredentialOnlyForNetworkSteps(sandbox)
+    expect(sandbox.backend.commands.some((line) => line.endsWith('make format'))).toBe(true)
+    const rows = await db
+      .select()
+      .from(evidence)
+      .where(eq(evidence.taskId, id))
+      .orderBy(evidence.id)
+    expect(rows.map((r) => r.command)).toEqual(['pnpm install', 'pnpm test', 'make extra'])
+  })
+
   it('runs without a domain the recipe asks for until the owner approves it, and with it after', async () => {
     const asked: string[] = []
     const fetchRecipe = async (repo: string, token: string) => {
@@ -11133,4 +11232,27 @@ it('stops before another paid pass when the task cost limit is reached', async (
   const result = await runOnly(deps(new FakeSandbox(changed()), { reviewer }), await seedTask())
   expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('cost limit') })
   expect(reviewer.prompts).toHaveLength(0)
+})
+
+it('never opens an empty baseline gate with an overlay check', async () => {
+  const id = await seedTask()
+  const db = getDb()
+  await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
+  await proposeAdjustment(
+    db,
+    'paulo/app',
+    {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'More coverage',
+      evidence: { tasks: [id], findings: [] },
+      change: { kind: 'addCheck', name: 'extra', command: 'make extra' },
+    },
+    async () => {},
+    undefined,
+    async () => undefined,
+  )
+  const result = await runOnly(deps(new FakeSandbox(changed()), { checks: [] }), id)
+  expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+  expect(await queuedMerges(id)).toEqual([])
 })

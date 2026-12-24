@@ -1,8 +1,8 @@
 import { withRecipe } from '../factory/recipe'
 import { DEFAULT_CHECKS } from '../factory/evidence'
-import { projectRecipe, type RecipeReader } from '../factory/overlay-store'
+import { currentReceipt, projectRecipe, type RecipeReader } from '../factory/overlay-store'
 import { desc, eq, sql } from 'drizzle-orm'
-import type { OverlayView } from '../../shared/repository-overlay'
+import type { Adjustment, OverlayView } from '../../shared/repository-overlay'
 import type { Database } from '../db'
 import { repository, overlayAdjustment as adjustments } from '../db/schema'
 import { appendInstructions, skills } from '../factory/overlay'
@@ -31,6 +31,20 @@ export async function overlayView(
     .from(adjustments)
     .where(eq(adjustments.repositoryId, repo.id))
     .orderBy(desc(adjustments.id))
+  const history: Adjustment[] = []
+  for (const row of rows) {
+    history.push({
+      ...row.proposal,
+      id: row.id,
+      at: row.at.toISOString(),
+      appliedAt: row.appliedAt?.toISOString() ?? null,
+      state: row.state,
+      decision: row.decision,
+      before: row.before,
+      after: row.after,
+      evaluation: await evaluationOf(db, row),
+    })
+  }
   return {
     checks: checksUnavailable
       ? []
@@ -45,24 +59,29 @@ export async function overlayView(
     skills: skills.filter((role) => config.skills?.[role] !== false),
     runLimitMinutes: config.runLimitMs ? config.runLimitMs / 60000 : null,
     costLimitUsd: config.costLimitUsd ?? null,
-    history: rows.map(
-      ({ id, proposal, at, appliedAt, state, decision, before, after, receipt, revisionId }) => ({
-        ...proposal,
-        id,
-        at: at.toISOString(),
-        appliedAt: appliedAt?.toISOString() ?? null,
-        state,
-        decision,
-        before,
-        after,
-        evaluation: !revisionId
-          ? null
-          : receipt
-            ? 'passed'
-            : state === 'refused'
-              ? 'failed'
-              : 'pending',
+    history,
+  }
+}
+
+async function evaluationOf(
+  db: Database,
+  row: typeof adjustments.$inferSelect,
+): Promise<Adjustment['evaluation']> {
+  if (!row.revisionId) return null
+  if (!row.receipt) return row.state === 'refused' ? 'failed' : 'pending'
+  // Applied revisions no longer have a pending candidate. Keep their historical result.
+  if (row.state !== 'proposed') return 'passed'
+  try {
+    return (await currentReceipt(db, row.revisionId, row.receipt)) ? 'passed' : 'stale'
+  } catch (error) {
+    // A concurrent application can retire the revision while history is loading.
+    console.warn(
+      JSON.stringify({
+        event: 'overlay_evaluation_unavailable',
+        id: row.id,
+        reason: error instanceof Error ? error.name : 'unknown',
       }),
-    ),
+    )
+    return 'unverified'
   }
 }

@@ -150,7 +150,9 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
               {row.state === 'applied' && !row.decision && <p>{c.waiting}</p>}
               {row.state === 'proposed' && (
                 <Button
-                  disabled={busy || measuring || row.evaluation === 'pending'}
+                  disabled={
+                    busy || measuring || (row.evaluation !== null && row.evaluation !== 'passed')
+                  }
                   onClick={() => void decide(row.id, 'apply')}
                 >
                   {c.apply}

@@ -36,7 +36,7 @@ export type Adjustment = Proposal & {
   decision: string | null
   before: Measures | null
   after: Measures | null
-  evaluation: 'pending' | 'passed' | 'failed' | null
+  evaluation: 'pending' | 'passed' | 'stale' | 'unverified' | 'failed' | null
 }
 export type OverlayView = {
   checks: { name: string; command: string }[]

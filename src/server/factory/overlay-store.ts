@@ -111,6 +111,10 @@ export async function proposeAdjustment(
   })
 }
 
+export async function currentReceipt(db: Database, revisionId: number, receipt: string | null) {
+  return !!receipt && receipt === (await candidate(db, revisionId)).digest
+}
+
 export async function decideAdjustment(
   db: Database,
   name: string,
@@ -176,7 +180,7 @@ export async function decideAdjustment(
       return updated
     }
     if (row.revisionId) {
-      if (!row.receipt || row.receipt !== (await candidate(tx, row.revisionId)).digest)
+      if (!(await currentReceipt(tx, row.revisionId, row.receipt)))
         throw new ActionRefused('A current successful pnpm evals:check is required')
       await tx
         .update(configurationRevision)

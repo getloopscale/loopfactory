@@ -1,5 +1,4 @@
-import { appendChecks } from './recipe'
-import { appendInstructions } from './overlay'
+import { appendChecks, appendInstructions } from './overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions, activeConfiguration } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
@@ -662,8 +661,13 @@ export class Run {
   private fixedHead: string | undefined
   private headChecks?: CheckSpec[]
 
+  // Extra checks gate the head, but only the baseline can prove that changed tests fail on the base.
+  private get baselineChecks() {
+    return this.headChecks ?? this.configuredChecks
+  }
+
   private get checks() {
-    return appendChecks(this.headChecks ?? this.configuredChecks, this.c.repo.extraChecks)
+    return appendChecks(this.baselineChecks, this.c.repo.extraChecks)
   }
 
   private get configuredChecks() {
@@ -2802,7 +2806,7 @@ export class Run {
           repoDir: this.repoDir,
           baseSha: this.baseSha,
           headSha: sha,
-          checks: this.checks,
+          checks: this.baselineChecks,
           timeoutMs: this.timeouts.checkMs ?? DEFAULT_CHECK_MS,
         }),
     )

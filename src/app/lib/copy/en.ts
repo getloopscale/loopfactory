@@ -1079,6 +1079,8 @@ export const en = {
     red: 'Checks failed',
     pending: 'Awaiting evaluation',
     passed: 'Evaluation passed',
+    unverified: 'Could not verify this evaluation. Reload to check again.',
+    stale: 'Evaluation is out of date. A new evaluation is required.',
     failed: 'Evaluation failed',
     proposed: 'Proposed',
     applied: 'Measuring',

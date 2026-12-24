@@ -43,7 +43,16 @@ export const proposalSchema = z.strictObject({
       minutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES),
     }),
     z.strictObject({ kind: z.literal('costLimit'), usd: z.number().positive() }),
-    z.strictObject({ kind: z.enum(['removeCheck', 'replaceCheck']), name }),
+    // The recipe accepts longer, mixed-case names. Refuse and record those targets too.
+    z.strictObject({
+      kind: z.enum(['removeCheck', 'replaceCheck']),
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(40)
+        .refine((value) => !value.includes('\0')),
+    }),
     z.strictObject({ kind: z.enum(['loosenGate', 'disableReview']) }),
     z.strictObject({ kind: z.literal('egress'), domains: z.array(z.string().max(253)).max(20) }),
   ]),
@@ -128,3 +137,28 @@ export function composeOverlay(base: RepoConfig, changes: AdjustmentChange[]): R
   return result
 }
 export type SkillSelection = Partial<Record<Skill, boolean>>
+
+/** Owner and mandatory checks always win, including when the recipe changes after application. */
+export function appendChecks(baseline: CheckSpec[], extra?: CheckSpec[]) {
+  if (!baseline.length || !extra?.length) return baseline
+  const reserved = reservedTestName(baseline)
+  const checks = [...baseline]
+  for (const check of extra) {
+    if (check.name !== reserved && !checks.some((c) => c.name === check.name)) checks.push(check)
+  }
+  return checks
+}
+
+// Convert each stored charge before addition. Summing Postgres real values can miss an exact cap.
+const MICROS_PER_USD = 1_000_000
+export function microUsd(usd: number) {
+  return Math.round(usd * MICROS_PER_USD)
+}
+
+export function totalMicroUsd(charges: { cost: number | null }[]) {
+  return charges.reduce((sum, row) => sum + microUsd(row.cost ?? 0), 0)
+}
+
+export function totalCost(charges: { cost: number | null }[], divisor = 1) {
+  return Math.round(totalMicroUsd(charges) / divisor) / MICROS_PER_USD
+}

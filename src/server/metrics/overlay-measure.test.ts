@@ -23,3 +23,13 @@ it('undoes a regression in any comparable measure and leaves unknown costs unkno
   expect(unknown.cost).toBeNull()
   expect(comparison(unknown, baseline)?.state).toBe('kept')
 })
+
+it('keeps equal fractional costs across different sample sizes and previously stored means', () => {
+  const charges = rows.map((row) => ({ ...row, cost: 0.7 }))
+  const before = summarize(charges.slice(0, 5))
+  const after = summarize(charges)
+  expect(comparison(before, after)?.state).toBe('kept')
+  expect(after.cost).toBe(0.7)
+  expect(comparison(before, { ...after, cost: 0.7000000000000001 })?.state).toBe('kept')
+  expect(comparison(before, { ...after, cost: 0.700001 })?.decision).toBe('higher_cost')
+})
