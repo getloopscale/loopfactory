@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildPrompt, installFailureRule, providerRefusal } from './harness'
+import { executeAgent, buildPrompt, installFailureRule, providerRefusal } from './harness'
 import {
   anthropicEgress,
   CLAUDE_CODE_VERSION,
@@ -21,7 +21,13 @@ import type { ActivePass } from './harness'
 import type { AgentEvent } from './transcript'
 import { codexHarness } from './harness-codex'
 import { loopcodeHarness } from './harness-loopcode'
-import { ClaudeStreamBackend, FakeBackend, FakeSandbox, type ClaudeScript } from './fake-sandbox'
+import {
+  ClaudeStreamBackend,
+  StreamingFakeBackend,
+  FakeBackend,
+  FakeSandbox,
+  type ClaudeScript,
+} from './fake-sandbox'
 
 describe('parseClaudeResult', () => {
   it('reads the answer and the cost of a finished run', () => {
@@ -988,6 +994,7 @@ describe.each([
       writeFileSync(payload, 'pinned package')
       writeFileSync(launcher, 'pinned launcher')
     }
+    let changeOnLaunch = false
     let dispatched = 0
     let failed = false
     const backend = new FakeBackend((command) => {
@@ -998,11 +1005,15 @@ describe.each([
       }
       if (command.includes('--version')) return {}
       if (command.includes('.local/bin/' + bin) && command.includes('factory-prompt.md')) {
+        if (changeOnLaunch) writeFileSync(launcher, 'changed during dispatch')
         // Run the actual launch guard, replacing only the agent with a marker.
         const start = command.indexOf('$HOME/.local/bin/' + bin)
         if (start < 0) throw new Error('Missing CLI')
         const shell =
-          command.slice(0, start).replace("cd '/work'", 'cd "$HOME"') + 'echo dispatched'
+          command
+            .slice(0, start)
+            .replace("cd '/work'", 'cd "$HOME"')
+            .replace('/tmp/factory-prompt.md', '/dev/null') + 'echo dispatched'
         const result = spawnSync('sh', ['-c', shell], {
           cwd: home,
           env: { HOME: home, PATH: process.env.PATH },
@@ -1030,6 +1041,9 @@ describe.each([
       install,
       fail: () => {
         failed = true
+      },
+      changeOnLaunch: () => {
+        changeOnLaunch = true
       },
       count: () => dispatched,
     }
@@ -1060,10 +1074,10 @@ describe.each([
     const f = fixture()
     try {
       await harness.prepare!(f.backend)
-      const result = await harness.run(f.backend, {
-        ...input,
-        onSkillsInstalled: () => writeFileSync(f.launcher, 'changed during dispatch'),
-      })
+      f.changeOnLaunch()
+      const onSkillsInstalled = vi.fn()
+      const result = await harness.run(f.backend, { ...input, onSkillsInstalled })
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
       expect(f.count()).toBe(0)
       expect(result.ok).toBe(false)
     } finally {
@@ -1142,3 +1156,60 @@ it('cleans the restored launcher and package before npm and keeps user binaries 
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it.each([false, true])(
+  'confirms streamed dispatch once and hides its marker from the transcript (throw %s)',
+  async (throws) => {
+    const backend = new StreamingFakeBackend(() => ({}))
+    const onSkillsInstalled = vi.fn()
+    const read = vi.fn(() => [])
+    backend.executeStreaming = async (command, opts) => {
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' })
+      for (const line of result.stdout.trim().split('\n')) opts.onStdoutLine(line)
+      expect(onSkillsInstalled).toHaveBeenCalledOnce()
+      if (throws) throw Error('lost stream')
+      return {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.status ?? 1,
+        timedOut: false,
+      }
+    }
+    const result = executeAgent(
+      backend,
+      'true && ',
+      'echo answer',
+      { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [], onSkillsInstalled, onEvent: vi.fn() },
+      read,
+      false,
+    )
+    if (throws) await expect(result).rejects.toThrow('lost stream')
+    else expect((await result).stdout).toBe('answer\n')
+    expect(read.mock.calls).toEqual([['answer']])
+    expect(onSkillsInstalled).toHaveBeenCalledOnce()
+  },
+)
+
+it.each([false, true])(
+  'recovers only confirmed dispatch after losing command output (launched %s)',
+  async (launched) => {
+    const onSkillsInstalled = vi.fn()
+    const backend = new FakeBackend((command) => {
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' })
+      if (!command.startsWith('/bin/rmdir')) throw Error('lost output')
+      return { stdout: result.stdout, exitCode: result.status ?? 1 }
+    })
+    await expect(
+      executeAgent(
+        backend,
+        launched ? 'true && ' : 'false && ',
+        'exit 1',
+        { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [], onSkillsInstalled },
+        () => [],
+        false,
+      ),
+    ).rejects.toThrow('lost output')
+    expect(onSkillsInstalled).toHaveBeenCalledTimes(launched ? 1 : 0)
+  },
+)

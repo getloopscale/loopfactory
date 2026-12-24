@@ -913,7 +913,7 @@ export class Run {
   }
 
   private async skillConfig(who: CodingHarness): Promise<SkillConfig> {
-    return who.name === 'loopcode' || this.c.knowledge === false
+    return who.name === 'loopcode'
       ? emptyConfig()
       : activeSkills(this.c.deps.db, this.c.row.repository)
   }
@@ -955,7 +955,7 @@ export class Run {
           },
         },
       )
-      installed = skills
+      if (result.ok) installed = skills
       return result
     }
     let result: HarnessResult

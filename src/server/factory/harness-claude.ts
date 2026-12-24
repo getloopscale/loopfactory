@@ -140,9 +140,11 @@ export function claudeCodeHarness(
     try {
       result = await executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${verified}${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}${inbox ? '' : ` < ${PROMPT_FILE}`}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${verified}`,
+        `${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}`,
         input,
         seenSession,
+        !inbox,
       )
     } finally {
       // Whatever ended the pass (a timeout, a dead sandbox), the `tail` and the inbox files do not outlive it.

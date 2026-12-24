@@ -169,7 +169,8 @@ export function codexHarness(
       const verified = await cli.verify(backend, input)
       return executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${setup}${verified}${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} ${exec}${resume ? ` resume ${resume}` : ''}${model}${effort}${setup ? ' -c "$disabled"' : ''} --skip-git-repo-check${bypass} --json - < ${PROMPT_FILE}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${setup}${verified}`,
+        `${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} ${exec}${resume ? ` resume ${resume}` : ''}${model}${effort}${setup ? ' -c "$disabled"' : ''} --skip-git-repo-check${bypass} --json -`,
         input,
         seen
           ? (line) => {

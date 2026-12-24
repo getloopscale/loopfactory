@@ -178,15 +178,42 @@ export async function saveSkills(
   const applies = (repo: { name: string; enabled: boolean }) =>
     'scope' in change && change.scope !== '*' ? change.scope === repo.name : repo.enabled
   const snapshots = new Map<number, SkillBundle[]>()
+  // A checkout id belongs to just one repository. Read it first so the same
+  // catalog can tell whether deleting an override would add a role.
+  const ownsSkill = (repo: { name: string }) =>
+    'scope' in change && change.id.startsWith('checkout:' + repo.name.toLowerCase() + '/')
+  const origin = projects.find((repo) => applies(repo) && ownsSkill(repo))
+  if (origin) snapshots.set(origin.id, await projectSkills(access, origin))
+  const removesOnly = (before: Awaited<ReturnType<typeof savedSkills>>) => {
+    if (!('scope' in change)) return false
+    const skill = catalog(before, origin ? snapshots.get(origin.id) : []).find(
+      (s) => s.id === change.id,
+    )
+    if (!skill) return false
+    const current = rolesFor(before, skill, change.scope)
+    const inherited = change.scope === '*' ? { ...before, assignments: {} } : before
+    const next = change.roles ?? rolesFor(inherited, skill, '*')
+    return next.every((role) => current.includes(role))
+  }
+  const removal = 'scope' in change && removesOnly(await savedSkills(db))
+  const needsSnapshot = (repo: { name: string }) =>
+    !removal || ownsSkill(repo) || isFactoryRepository(repo.name)
   for (const repo of projects) {
-    if (!applies(repo)) continue
-    snapshots.set(repo.id, await projectSkills(access, repo))
+    if (!applies(repo) || !needsSnapshot(repo) || snapshots.has(repo.id)) continue
+    try {
+      snapshots.set(repo.id, await projectSkills(access, repo))
+    } catch (error) {
+      if (!removal || !isFactoryRepository(repo.name)) throw error
+      // Keep the proposal gated. finishCheck must still read the live checkout
+      // and match this measured snapshot before it can activate the removal.
+      snapshots.set(repo.id, (await activeSkills(db, repo.name)).evaluationCheckout ?? [])
+    }
   }
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SKILL_KEY}))`)
     const before = await savedSkills(tx)
     const config = { ...before, assignments: { ...before.assignments } }
-    if (change.version !== config.version)
+    if (change.version !== config.version || (removal && !removesOnly(before)))
       throw new ActionRefused('Skill settings changed. Reload before saving.')
     const repos = await tx
       .select({
@@ -237,7 +264,7 @@ export async function saveSkills(
     }
     if (!('scope' in change) || change.scope === '*') validate('*', [])
     for (const repo of repos) {
-      if (!applies(repo)) continue
+      if (!applies(repo) || !needsSnapshot(repo)) continue
       const snapshot = snapshots.get(repo.id)
       const original = projects.find((p) => p.id === repo.id)
       if (

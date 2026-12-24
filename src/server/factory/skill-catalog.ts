@@ -137,10 +137,12 @@ export function selectSkills(
   checkout: SkillBundle[] = [],
   trusted = true,
 ) {
-  const settings = trusted ? config : emptyConfig()
-  const skills = catalog(settings, trusted ? measuredCheckout(config, checkout) : [])
+  // Trust restricts origins, never the owner's role assignments for factory skills.
+  const skills = trusted
+    ? catalog(config, measuredCheckout(config, checkout))
+    : catalog(emptyConfig())
   const { chosen, duplicates } = roleSelection(
-    settings,
+    config,
     repo,
     role === 'lens' ? 'reviewer' : role,
     skills,
@@ -159,11 +161,11 @@ export async function passSkills(
   role: SkillRole | 'lens',
   trusted: boolean,
 ) {
-  if (!trusted) return selectSkills(emptyConfig(), repo, role)
   return selectSkills(
     await activeSkills(db, repo),
     repo,
     role,
-    await checkoutSkills(backend, cwd, repo),
+    trusted ? await checkoutSkills(backend, cwd, repo) : [],
+    trusted,
   )
 }

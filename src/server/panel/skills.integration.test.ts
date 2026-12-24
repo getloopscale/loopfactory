@@ -482,3 +482,62 @@ it('does not grant either overlapping pin an ambiguous legacy assignment', async
     entries[1].id,
   ])
 })
+
+it('allows global role removals with an unreadable enabled checkout but still checks additions and gates factory changes', async () => {
+  const { access, save, queued } = fixture()
+  await save({ version: 0, source })
+  const id = 'team/skills:skills//x/SKILL.md'
+  await save({ version: 1, scope: '*', id, roles: ['builder', 'security'] })
+  const read = access.api.filePaths
+  const calls: string[] = []
+  access.api.filePaths = async (repo) => {
+    calls.push(repo)
+    if (repo === 'o/r') throw new Error('missing integration branch')
+    return read(repo)
+  }
+  await save({ version: 2, scope: '*', id, roles: ['security'] })
+  await save({ version: 3, scope: '*', id: 'factory/builder', roles: [] })
+  expect(calls).not.toContain('o/r')
+  const db = getDb()
+  expect(selectSkills(await activeSkills(db, 'o/r'), 'o/r', 'builder')).toEqual([])
+  expect(selectSkills(await activeSkills(db, 'o/r'), 'o/r', 'security').map((s) => s.name)).toEqual(
+    ['x'],
+  )
+  expect(
+    selectSkills(await activeSkills(db, FACTORY_REPOSITORY), FACTORY_REPOSITORY, 'builder'),
+  ).toHaveLength(1)
+  expect((await candidate(db, queued[3])).skills.assignments['*']['factory/builder']).toEqual([])
+  await expect(save({ version: 4, scope: '*', id, roles: ['planner'] })).rejects.toThrow(
+    /missing integration branch/,
+  )
+  await expect(
+    save({ version: 4, scope: '*', id: 'factory/builder', roles: null }),
+  ).rejects.toThrow(/missing integration branch/)
+})
+
+it('keeps factory removals gated when its own checkout cannot be read', async () => {
+  const { access, save, queued } = fixture()
+  access.api.filePaths = async () => {
+    throw new Error('unreachable')
+  }
+  await save({ version: 0, scope: '*', id: 'factory/builder', roles: [] })
+  const db = getDb()
+  expect(selectSkills(await activeSkills(db, 'o/r'), 'o/r', 'builder')).toEqual([])
+  expect(
+    selectSkills(await activeSkills(db, FACTORY_REPOSITORY), FACTORY_REPOSITORY, 'builder'),
+  ).toHaveLength(1)
+  expect((await candidate(db, queued[0])).skills.assignments['*']['factory/builder']).toEqual([])
+})
+it('reads only the originating checkout and the factory when disabling a checkout skill globally', async () => {
+  const { access, save } = fixture()
+  await getPool().query("insert into repository(full_name,enabled) values ('gone/project',true)")
+  const path = '.agents/skills/x/SKILL.md'
+  access.api.filePaths = async (repo) => {
+    if (repo === 'gone/project') throw new Error('unreachable')
+    return repo === 'o/r' ? [path] : []
+  }
+  await save({ version: 0, scope: '*', id: 'checkout:o/r/' + path, roles: [] })
+  expect(
+    (await skillsView(getDb(), access, 'o/r')).entries.find((e) => e.name === 'x')?.active,
+  ).toEqual([])
+})

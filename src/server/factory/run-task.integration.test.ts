@@ -8806,6 +8806,20 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
       .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
       .where(eq(task.id, id))
 
+  it('respects disabled built-ins from the first public untrusted pass', async () => {
+    const id = await seedTask()
+    await labelled(id)
+    await disableBuilder()
+    const sandbox = new FakeSandbox(changed(checkoutSkillReply))
+    await runTask(
+      deps(sandbox, { fetchIssue: stranger(), fetchRepositoryPrivate: async () => false }),
+      id,
+    )
+    const [pass] = await runsOf(id)
+    expect(pass).toMatchObject({ role: 'builder', skills: [] })
+    expect(sandbox.backend.commands.some((c) => c.includes('ls-tree'))).toBe(false)
+  })
+
   it('on a public repository: opens no knowledge feed, and the builder is told nothing of one', async () => {
     const id = await seedTask()
     await labelled(id)
@@ -10894,6 +10908,41 @@ it('refreshes skills for builder rework while retaining the original checkout an
 })
 
 it.each(['claude', 'codex'])(
+  'persists only dispatched skills when %s launch returns a failure',
+  async (name) => {
+    const create = name === 'claude' ? claudeCodeHarness : codexHarness
+    await setRegisteredSkill('builder', true)
+    for (const dispatched of [false, true]) {
+      const id = await seedTask(dispatched ? 8 : 7)
+      const harness = create({ kind: 'api-key', secret: 'test' })
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes('--output-format') || command.includes('codex exec')) {
+            expect(command).toContain('sha256sum')
+            if (name === 'codex') expect(command).toContain('skills.config')
+            return {
+              exitCode: 1,
+              stdout: dispatched ? 'factory-agent-started\n' : '',
+              stderr: dispatched ? 'agent failed' : 'launch prerequisite failed',
+            }
+          }
+        }),
+      )
+      await runTask(deps(sandbox, { harness }), id)
+      const [pass] = await runsOf(id)
+      expect(pass).toMatchObject({ role: 'builder', ok: false })
+      expect(pass.skills?.map((s) => s.name)).toEqual(dispatched ? ['builder', 'example'] : [])
+      if (dispatched)
+        expect(pass.skills?.[1]).toEqual({
+          name: 'example',
+          source: registeredSkill.source,
+          commit: registeredSkill.commit,
+        })
+    }
+  },
+)
+
+it.each(['claude', 'codex'])(
   'records only installed skills when %s fails before or after launch',
   async (name) => {
     const create = name === 'claude' ? claudeCodeHarness : codexHarness
@@ -10905,6 +10954,8 @@ it.each(['claude', 'codex'])(
         changed((command) => {
           if (!launched && command.includes('/bin/rm -rf /tmp/factory-plugin-'))
             return { exitCode: 1 }
+          if (command.startsWith('/bin/rmdir /tmp/factory-dispatch-') && launched)
+            return { stdout: 'factory-agent-started\n' }
           if (command.includes('--output-format') || command.includes('codex exec'))
             throw Error('sandbox stopped after launch')
           return undefined
@@ -10918,54 +10969,74 @@ it.each(['claude', 'codex'])(
   },
 )
 
-it('removes surviving skills before resuming a now public untrusted issue from a snapshot', async () => {
-  const id = await seedTask()
-  await setRegisteredSkill('builder', true)
-  await getDb()
-    .update(task)
-    .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
-    .where(eq(task.id, id))
-  const stale = [
-    '/tmp/factory-plugin-builder/skills/example/SKILL.md',
-    '/tmp/factory-codex-skills/example/SKILL.md',
-    '$HOME/.agents/skills/example/SKILL.md',
-  ]
-  const sandbox = new FakeSandbox(
-    changed((command) => {
-      if (
-        command.startsWith('/bin/rm -rf /tmp/factory-plugin-') &&
-        command.includes('/tmp/factory-codex-skills') &&
-        command.includes('$HOME/.agents/skills')
-      ) {
-        for (const path of stale) sandbox.backend.files.delete(path)
-      }
-      return checkoutSkillReply(command)
-    }),
+async function disableBuilder() {
+  await getPool().query(
+    `insert into setting(key,value) values ('skills.catalog',$1) on conflict(key) do update set value=excluded.value`,
+    [
+      JSON.stringify({
+        version: 3,
+        sources: [],
+        assignments: { 'paulo/app': { 'factory/builder': [] } },
+      }),
+    ],
   )
-  const builder = askingBuilder()
-  const d = deps(sandbox, { harness: builder, fetchRepositoryPrivate: async () => true })
-  const read = d.fetchIssue!
-  d.fetchIssue = async (...args) => ({ ...(await read(...args)), authorAssociation: 'NONE' })
-  await runTask(d, id)
-  expect((await runsOf(id))[0].skills?.map((s) => s.name)).toEqual(['builder', 'example', 'local'])
-  for (const path of stale) await sandbox.backend.uploadFile(path, 'old skill')
-  replies(owner())
-  await poll(sandbox)
-  const resume = builder.resume!
-  const seen: string[] = []
-  builder.resume = async (...args) => {
-    seen.push(...args[2].skills!.map((s) => s.id))
-    expect(stale.some((path) => sandbox.backend.files.has(path))).toBe(false)
-    return resume(...args)
-  }
-  d.fetchRepositoryPrivate = async () => false
-  const result = await resumeTask(d, id)
-  expect(sandbox.backend.commands.filter((c) => c.includes('ls-tree'))).toHaveLength(1)
-  expect(sandbox.restored).toEqual(['snap-1'])
-  expect(seen).toEqual(['factory/builder'])
-  expect(result.status).toBe('done')
-  expect((await runsOf(id)).slice(1).map((r) => r.skills)).toMatchObject([
-    [{ name: 'builder', source: 'factory' }],
-    [{ name: 'reviewer', source: 'factory' }],
-  ])
-})
+}
+it.each([true, false])(
+  'removes surviving skills before resuming a now public untrusted issue from a snapshot (builder enabled %s)',
+  async (enabled) => {
+    const id = await seedTask()
+    await setRegisteredSkill('builder', true)
+    await getDb()
+      .update(task)
+      .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
+      .where(eq(task.id, id))
+    const stale = [
+      '/tmp/factory-plugin-builder/skills/example/SKILL.md',
+      '/tmp/factory-codex-skills/example/SKILL.md',
+      '$HOME/.agents/skills/example/SKILL.md',
+    ]
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (
+          command.startsWith('/bin/rm -rf /tmp/factory-plugin-') &&
+          command.includes('/tmp/factory-codex-skills') &&
+          command.includes('$HOME/.agents/skills')
+        ) {
+          for (const path of stale) sandbox.backend.files.delete(path)
+        }
+        return checkoutSkillReply(command)
+      }),
+    )
+    const builder = askingBuilder()
+    const d = deps(sandbox, { harness: builder, fetchRepositoryPrivate: async () => true })
+    const read = d.fetchIssue!
+    d.fetchIssue = async (...args) => ({ ...(await read(...args)), authorAssociation: 'NONE' })
+    await runTask(d, id)
+    expect((await runsOf(id))[0].skills?.map((s) => s.name)).toEqual([
+      'builder',
+      'example',
+      'local',
+    ])
+    for (const path of stale) await sandbox.backend.uploadFile(path, 'old skill')
+    replies(owner())
+    await poll(sandbox)
+    const resume = builder.resume!
+    const seen: string[] = []
+    builder.resume = async (...args) => {
+      seen.push(...args[2].skills!.map((s) => s.id))
+      expect(stale.some((path) => sandbox.backend.files.has(path))).toBe(false)
+      return resume(...args)
+    }
+    d.fetchRepositoryPrivate = async () => false
+    if (!enabled) await disableBuilder()
+    const result = await resumeTask(d, id)
+    expect(sandbox.backend.commands.filter((c) => c.includes('ls-tree'))).toHaveLength(1)
+    expect(sandbox.restored).toEqual(['snap-1'])
+    expect(seen).toEqual(enabled ? ['factory/builder'] : [])
+    expect(result.status).toBe('done')
+    expect((await runsOf(id)).slice(1).map((r) => r.skills)).toMatchObject([
+      enabled ? [{ name: 'builder', source: 'factory' }] : [],
+      [{ name: 'reviewer', source: 'factory' }],
+    ])
+  },
+)

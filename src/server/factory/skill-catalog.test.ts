@@ -39,8 +39,10 @@ it('rejects conflicting names and excludes both sources on public untrusted task
   c.assignments['*'] = { [skill.id]: ['builder'], 'factory/builder': [] }
   const checkout = bundles(files, 'checkout:o/r', '123', false, true)
   expect(() => selectSkills(c, 'o/r', 'builder', checkout)).toThrow(/Duplicate/)
-  expect(selectSkills(c, 'o/r', 'builder', checkout, false).map((s) => s.name)).toEqual(['builder'])
+  expect(selectSkills(c, 'o/r', 'builder', checkout, false)).toEqual([])
   expect(selectSkills(c, 'o/r', 'builder')).toEqual([skill])
+  c.assignments['o/r'] = { 'factory/planner': ['builder'] }
+  expect(selectSkills(c, 'o/r', 'builder', checkout, false).map((s) => s.name)).toEqual(['planner'])
 })
 
 it('keeps refused checkout skills visible but never selects them, even when explicitly enabled', () => {

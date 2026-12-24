@@ -1865,6 +1865,42 @@ describe('health', () => {
     expect(screen.getByText('finished')).toBeDefined()
   })
 
+  it('shows the saved skill pin on a failed pass and none when the next launch stopped in setup', async () => {
+    const failed = {
+      role: 'builder' as const,
+      harness: 'claude-code',
+      model: null,
+      effort: null,
+      tokensIn: null,
+      tokensOut: null,
+      costUsd: null,
+      durationMs: 500,
+      ok: false,
+      quota: false,
+      at: '2026-11-04T10:00:00Z',
+    }
+    serve({
+      'GET /api/panel/tasks/5': detail({
+        runs: [
+          {
+            ...failed,
+            id: 1,
+            attempt: 1,
+            skills: [{ name: 'migrate', source: 'team/guide', commit: 'abc123' }],
+          },
+          { ...failed, id: 2, attempt: 2, skills: [] },
+        ],
+      }),
+    })
+    renderTask()
+    const runs = await screen.findByRole('region', { name: 'Executions' })
+    const rows = within(runs).getAllByRole('row')
+    expect(rows[1].textContent).toContain('migrate · team/guide · abc123')
+    expect(rows[1].textContent).toContain('failed')
+    expect(within(rows[2]).getByText('None')).toBeDefined()
+    expect(rows[2].textContent).not.toContain('migrate')
+  })
+
   it('shows which agent, model and effort built and reviewed, and the tokens each used', async () => {
     const run = {
       attempt: 1,

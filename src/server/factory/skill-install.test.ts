@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
+import { executeAgent } from './harness'
 import { FakeBackend } from './fake-sandbox'
 import { installClaude, installCodex, resetSkills } from './skill-install'
 import { bundles, readSource } from './skill-source'
@@ -45,6 +46,7 @@ function localBackend(root: string, cwd = root) {
   const backend = new FakeBackend((command) => ({
     stdout: execFileSync('sh', ['-c', local(command)], {
       cwd,
+      stdio: 'pipe',
       env: { HOME: root, PATH: join(root, '.local/bin') + ':' + process.env.PATH },
       encoding: 'utf8',
     }),
@@ -269,6 +271,28 @@ it('stops before Codex when the linked tree cannot be fully scanned', async () =
         stdio: 'pipe',
       }),
     ).toThrow(/Cannot isolate checkout skills/)
+    expect(existsSync(join(base, 'launched'))).toBe(false)
+    let confirmed = false
+    const backend = localBackend(join(base, 'home'), base)
+    await expect(
+      executeAgent(
+        backend,
+        setup,
+        'touch launched',
+        {
+          cwd: base,
+          prompt: '',
+          timeoutMs: 5000,
+          skills: [],
+          onSkillsInstalled: () => {
+            confirmed = true
+          },
+        },
+        () => [],
+        false,
+      ),
+    ).rejects.toThrow(/Cannot isolate checkout skills/)
+    expect(confirmed).toBe(false)
     expect(existsSync(join(base, 'launched'))).toBe(false)
   } finally {
     rmSync(base, { recursive: true, force: true })

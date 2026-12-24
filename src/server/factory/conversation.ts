@@ -112,12 +112,12 @@ export async function askTurn(
         : await harness.run(backend, input)
     const after = await repositoryState(backend, turn.repoDir)
     return {
-      ...(turn.skills ? { skills: origins(turn.skills) } : {}),
+      ...(turn.skills ? { skills: installed || result.ok ? origins(turn.skills) : [] } : {}),
       changed: before !== after,
       result,
     }
   } catch (error) {
-    await turn.onFailure?.(installed || result ? origins(turn.skills ?? []) : [], result)
+    await turn.onFailure?.(installed || result?.ok ? origins(turn.skills ?? []) : [], result)
     throw error
   }
 }

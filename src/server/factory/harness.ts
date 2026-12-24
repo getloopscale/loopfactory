@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AnswerReply } from '../db/schema'
 import { issueRef } from './item-ref'
 import { personaPreamble, type PersonaRole } from '../agents/prompts/personas'
@@ -278,20 +279,60 @@ export const watched = (backend: SandboxBackend, input: HarnessInput): boolean =
  * Runs the agent's command. When the run is watched, each line of output goes through `read` and the
  * events it finds go to `onEvent` while the agent works; the result is the same either way.
  */
-export function executeAgent(
+export async function executeAgent(
   backend: SandboxBackend,
-  command: string,
+  setup: string,
+  launch: string,
   input: HarnessInput,
   read: (line: string) => AgentEvent[],
+  fromFile = true,
 ): Promise<ExecuteResult> {
-  const { onEvent, timeoutMs } = input
-  if (input.skills) command = `${systemPath} && ${command}`
-  input.onSkillsInstalled?.()
-  if (!onEvent || !streams(backend)) return backend.execute(command, { timeoutMs })
-  return backend.executeStreaming(command, {
-    timeoutMs,
-    onStdoutLine: (line) => read(line).forEach(onEvent),
-  })
+  const { onEvent, timeoutMs, onSkillsInstalled } = input
+  const streaming = streams(backend) && (onEvent !== undefined || onSkillsInstalled !== undefined)
+  const marker = 'factory-agent-started'
+  // A non-streaming transport may throw without returning any output. Leave
+  // evidence only for this command, consumed below even on a failed launch.
+  const receipt =
+    onSkillsInstalled && !streaming ? '/tmp/factory-dispatch-' + randomUUID() : undefined
+  const redirect = fromFile ? ` < ${PROMPT_FILE}` : ''
+  const command =
+    (input.skills ? systemPath + ' && ' : '') +
+    setup +
+    (onSkillsInstalled
+      ? (fromFile ? 'exec' + redirect + ' && ' : '') +
+        (receipt ? `/bin/mkdir ${receipt} && ` : '') +
+        `echo ${marker} && ${launch}`
+      : launch + redirect)
+  let confirmed = false
+  const confirm = () => {
+    if (!confirmed) onSkillsInstalled?.()
+    confirmed = true
+  }
+  try {
+    const result = streaming
+      ? await backend.executeStreaming(command, {
+          timeoutMs,
+          onStdoutLine: (line) => {
+            if (onSkillsInstalled && line === marker) confirm()
+            else if (onEvent) read(line).forEach(onEvent)
+          },
+        })
+      : await backend.execute(command, { timeoutMs })
+    if (onSkillsInstalled && result.stdout.startsWith(marker + '\n')) {
+      confirm()
+      return { ...result, stdout: result.stdout.slice(marker.length + 1) }
+    }
+    return result
+  } finally {
+    if (receipt) {
+      // Losing the entire sandbox leaves no confirmation. Preserve the
+      // original command error rather than replacing it with a cleanup error.
+      const probe = await backend
+        .execute(`/bin/rmdir ${receipt} && echo ${marker}`)
+        .catch(() => undefined)
+      if (probe?.exitCode === 0 && probe.stdout.trim() === marker) confirm()
+    }
+  }
 }
 
 const RESETS = /(?:try again at|resets?(?: at)?)\s+([^.|\n]{3,40})/i

@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   passes: [] as unknown[],
   paused: [] as string[],
   feeds: 0,
+  disableBuilder: false,
 }))
 
 vi.mock('./agent-session', () => ({
@@ -68,9 +69,23 @@ function fakeDb(results: unknown[] = []) {
       calls.push(String(key))
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
-    // Only trusted sessions read skill settings. Keep this optional query out of the shared script.
+    // Keep the skill settings query independent of the delivery script.
     apply: (_target, _receiver, args) => {
-      if (args[0] === setting) return { where: async () => [] }
+      if (args[0] === setting)
+        return {
+          where: async () =>
+            mocks.disableBuilder
+              ? [
+                  {
+                    value: JSON.stringify({
+                      sources: [],
+                      version: 1,
+                      assignments: { '*': { 'factory/builder': [] } },
+                    }),
+                  },
+                ]
+              : [],
+        }
       if (args[0]?.conversation === true) mocks.passes.push(args[0])
       return proxy
     },
@@ -173,6 +188,7 @@ describe('delivering a message', () => {
     mocks.saved.length = 0
     mocks.paused.length = 0
     mocks.feeds = 0
+    mocks.disableBuilder = false
     mocks.passes.length = 0
   })
 
@@ -301,11 +317,29 @@ describe('delivering a message', () => {
   })
 
   it.each([false, true])(
+    'records only dispatched skills when a conversation command fails (dispatched %s)',
+    async (dispatched) => {
+      const sandbox = new FakeSandbox((command) =>
+        command.includes('--resume')
+          ? { exitCode: 1, stdout: dispatched ? 'factory-agent-started\n' : '', stderr: 'failed' }
+          : {},
+      )
+      const { deps } = setup(deliveryRows(), sandbox)
+      expect((await deliverMessage(deps, message)).delivery).toBe('failed')
+      expect(mocks.passes).toMatchObject([
+        { ok: false, skills: dispatched ? [{ source: 'factory', name: 'builder' }] : [] },
+      ])
+    },
+  )
+
+  it.each([false, true])(
     'records confirmed skills when a conversation throws (launched %s)',
     async (launched) => {
       const sandbox = new FakeSandbox((command) => {
         if (!launched && command.startsWith('/bin/rm -rf /tmp/factory-plugin-'))
           return { exitCode: 1 }
+        if (command.startsWith('/bin/rmdir /tmp/factory-dispatch-') && launched)
+          return { stdout: 'factory-agent-started\n' }
         if (command.includes('--resume')) throw new Error('sandbox stopped')
         return {}
       })
@@ -362,6 +396,17 @@ describe('delivering a message', () => {
       const ended = await deliverMessage(deps, message)
       return { ended, prompt: sandbox.backend.files.get('/tmp/factory-prompt.md') ?? '' }
     }
+
+    it('keeps the guard but respects disabled built-ins in an untrusted conversation', async () => {
+      mocks.disableBuilder = true
+      const sandbox = repo(false)
+      expect((await deliver(sandbox, 'NONE', async () => false)).ended.delivery).toBe('delivered')
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
+        false,
+      )
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/hooks/guard.mjs')).toBe(true)
+      expect(mocks.passes).toMatchObject([{ skills: [] }])
+    })
 
     it('opens no feed and says nothing of the base to a kept session, on a public repository', async () => {
       const sandbox = repo(false)

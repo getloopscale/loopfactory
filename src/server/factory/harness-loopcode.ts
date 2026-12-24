@@ -96,7 +96,8 @@ export function loopcodeHarness(
     const verified = await cli.verify(backend, input)
     const result = await executeAgent(
       backend,
-      `cd ${shellEscapePosix(input.cwd)} && ${verified}${environment(mode)} ${LOOPCODE}${resume ? ` resume` : ''} --json -a never --skip-git-repo-check${model}${effort}${resume ? ` ${resume}` : ''} - < ${PROMPT_FILE}`,
+      `cd ${shellEscapePosix(input.cwd)} && ${verified}`,
+      `${environment(mode)} ${LOOPCODE}${resume ? ` resume` : ''} --json -a never --skip-git-repo-check${model}${effort}${resume ? ` ${resume}` : ''} -`,
       input,
       loopcodeEvents,
     )
