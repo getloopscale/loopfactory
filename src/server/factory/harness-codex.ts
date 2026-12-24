@@ -1,4 +1,10 @@
-import { assertSafeName, codexAuthPreference, type HarnessOptions } from './engine-models'
+import { codexCost, type CodexUsage } from './codex-cost'
+import {
+  isSafeName,
+  assertSafeName,
+  codexAuthPreference,
+  type HarnessOptions,
+} from './engine-models'
 import { existsSync } from 'node:fs'
 import { refreshCodexModels } from './codex-models'
 
@@ -170,7 +176,7 @@ export function codexHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, resume: string) {
     if (!input.live || !watched(backend, input)) {
       const result = await once(backend, input, input.prompt, resume)
-      return parseCodexResult(result.exitCode, result.stdout, result.stderr)
+      return parseCodexResult(result.exitCode, result.stdout, result.stderr, options.model)
     }
     return invokeLive(backend, input, input.live, resume)
   }
@@ -208,33 +214,34 @@ export function codexHarness(
       },
     })
     let prompt = input.prompt
-    let total: HarnessResult | undefined
+    // Each resumed process reports only its own completed turns.
+    const usage: PassUsage = {}
+    const stopped = (): HarnessResult => ({
+      ok: false,
+      summary: 'Stopped.',
+      ...(session ? { sessionId: session } : {}),
+      ...usageFields(usage),
+    })
     try {
       for (;;) {
         // A stop that came before the process ran: there is nothing to end, and nothing is started.
-        if (cancelled) return merged(total, { ok: false, summary: 'Stopped.' }, session)
+        if (cancelled) return stopped()
         const run = await once(backend, input, prompt, session, (line) => {
           const id = threadOf(line)
           if (id) session = id
         })
-        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr)
+        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr, options.model, usage)
         session = parsed.sessionId ?? session
         if (cancelled) {
           over = true
-          return merged(total, { ok: false, summary: 'Stopped.' }, session)
+          return stopped()
         }
         const message = waiting
         waiting = undefined
         if (message === undefined) {
           over = true
-          return total ? merged(total, parsed, session) : parsed
+          return session ? { ...parsed, sessionId: session } : parsed
         }
-        // The stopped process is not a result; what it spent still counts.
-        total = merged(
-          total,
-          { ok: true, summary: '', tokensIn: parsed.tokensIn, tokensOut: parsed.tokensOut },
-          session,
-        )
         prompt = message
       }
     } finally {
@@ -310,7 +317,8 @@ type CodexEvent = {
   message?: string
   item?: { type?: string; text?: string; message?: string }
   error?: { message?: string }
-  usage?: { input_tokens?: number; output_tokens?: number }
+  model?: string
+  usage?: CodexUsage
 }
 
 /**
@@ -484,21 +492,51 @@ type CodexStream = {
   summary: string
   completed: boolean
   failure?: string
+  model?: string
+}
+
+type PassUsage = {
   tokensIn?: number
   tokensOut?: number
+  costUsd?: number
+  incomplete?: boolean
+  model?: string | null
+}
+
+function usageFields(usage: PassUsage): Partial<HarnessResult> {
+  return {
+    ...tokenCounts(usage.tokensIn, usage.tokensOut),
+    ...(usage.model !== undefined ? { model: usage.model } : {}),
+    ...(!usage.incomplete && usage.costUsd !== undefined
+      ? { costUsd: usage.costUsd, costEstimated: true }
+      : {}),
+  }
 }
 
 /** Folds one event of the stream into what the stream said so far. */
-function foldCodexEvent(seen: CodexStream, event: CodexEvent): void {
+function foldCodexEvent(seen: CodexStream, event: CodexEvent, usage: PassUsage): void {
   if (event.type === 'thread.started' && event.thread_id) seen.sessionId = event.thread_id
   if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
     seen.summary = event.item.text ?? seen.summary
   }
+  if (
+    (event.type === 'thread.started' ||
+      event.type === 'turn.started' ||
+      event.type === 'turn.completed') &&
+    typeof event.model === 'string' &&
+    isSafeName(event.model)
+  )
+    seen.model = event.model
   if (event.type === 'turn.completed') {
+    const model = seen.model
+    usage.model = usage.model === undefined || usage.model === model ? model : null
+    const cost = codexCost(model, event.usage ?? {})
+    if (cost === undefined) usage.incomplete = true
+    else usage.costUsd = (usage.costUsd ?? 0) + cost
     seen.completed = true
     // A thread has several turns; what it used is what each one reports, added up.
-    seen.tokensIn = sum(seen.tokensIn, event.usage?.input_tokens)
-    seen.tokensOut = sum(seen.tokensOut, event.usage?.output_tokens)
+    usage.tokensIn = sum(usage.tokensIn, event.usage?.input_tokens)
+    usage.tokensOut = sum(usage.tokensOut, event.usage?.output_tokens)
   }
   if (event.type === 'turn.failed') seen.failure = event.error?.message ?? 'the turn failed'
   // A stream that fell back to another transport is reported as an error event but the turn goes on.
@@ -512,8 +550,8 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent): void {
 }
 
 /** Reads the JSON lines Codex prints, skipping any line that is not one. */
-function readCodexStream(stdout: string): CodexStream {
-  const seen: CodexStream = { summary: '', completed: false }
+function readCodexStream(stdout: string, usage: PassUsage, configured?: string): CodexStream {
+  const seen: CodexStream = { summary: '', completed: false, model: usage.model ?? configured }
   for (const line of stdout.split('\n')) {
     if (!line.startsWith('{')) continue
     let event: CodexEvent
@@ -522,13 +560,19 @@ function readCodexStream(stdout: string): CodexStream {
     } catch {
       continue
     }
-    foldCodexEvent(seen, event)
+    foldCodexEvent(seen, event, usage)
   }
   return seen
 }
 
-export function parseCodexResult(exitCode: number, stdout: string, stderr: string): HarnessResult {
-  const { sessionId, summary, completed, failure, tokensIn, tokensOut } = readCodexStream(stdout)
+export function parseCodexResult(
+  exitCode: number,
+  stdout: string,
+  stderr: string,
+  configured?: string,
+  usage: PassUsage = {},
+): HarnessResult {
+  const { sessionId, summary, completed, failure } = readCodexStream(stdout, usage, configured)
   const ok = exitCode === 0 && completed && failure === undefined
   const text =
     failure ?? (ok ? '' : withExitCode(exitCode, (cleaned(stderr) || stdout).trim().slice(-1000)))
@@ -538,22 +582,8 @@ export function parseCodexResult(exitCode: number, stdout: string, stderr: strin
     ok,
     summary: (ok ? summary : `codex failed: ${text || `exit ${exitCode}`}`).slice(0, SUMMARY_MAX),
     ...(sessionId ? { sessionId } : {}),
-    ...tokenCounts(tokensIn, tokensOut),
+    ...usageFields(usage),
     ...refusalFields(refusal, failure ?? text),
-  }
-}
-
-/** The pass so far and the segment that followed: the last one decides, what they used is added up. */
-function merged(
-  before: HarnessResult | undefined,
-  last: HarnessResult,
-  sessionId: string,
-): HarnessResult {
-  const { tokensIn, tokensOut, ...rest } = last
-  return {
-    ...rest,
-    ...(sessionId ? { sessionId } : {}),
-    ...tokenCounts(sum(before?.tokensIn, tokensIn), sum(before?.tokensOut, tokensOut)),
   }
 }
 

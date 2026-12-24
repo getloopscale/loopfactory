@@ -943,6 +943,7 @@ export class Run {
       tokensOut: result.tokensOut ?? null,
       attempt,
       costUsd: result.costUsd ?? null,
+      costEstimated: result.costEstimated ?? false,
       durationMs: Date.now() - started,
       ok: result.ok,
       quota: result.quota !== undefined,

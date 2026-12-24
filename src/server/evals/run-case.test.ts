@@ -1,3 +1,4 @@
+import { CODEX_PRICING } from '../factory/codex-cost'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -331,6 +332,21 @@ describe('runCase', () => {
     expect(builder.prompts).toHaveLength(1)
     expect(builder.prompts[0]).toContain('codex read the code and wrote this plan')
     expect(builder.prompts[0]).toContain('`src/cli.ts`')
+  })
+
+  it('includes a priced Codex planner and flags a partial total when its cost is missing', async () => {
+    for (const priced of [true, false]) {
+      const planner = agent('codex', [{
+        ok: true, summary: PLAN, sessionId: 'p1',
+        ...(priced ? { costUsd: 0.2, costEstimated: true } : {}),
+      }])
+      const builder = agent('builder', [built('done', 0.3)])
+      const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
+      const result = await runCase({ ...deps(sandbox(), builder, reviewer), planner }, evalCase)
+      expect(result.costComplete).toBe(priced)
+      expect(result.codexPricing).toBe(priced ? CODEX_PRICING : undefined)
+      expect(result.costUsd).toBeCloseTo(priced ? 0.6 : 0.4)
+    }
   })
 
   it('passes a case whose checks pass and whose review approves, with its cost and rounds', async () => {

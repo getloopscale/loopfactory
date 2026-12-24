@@ -18,7 +18,7 @@ import { retryableFailure } from '../../shared/panel'
 import { codexAccount, saveCodexLogin } from './codex-auth'
 import { engineModels } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
-import { providerRefusal } from './harness'
+import { type ActivePass, providerRefusal } from './harness'
 import {
   CODEX_VERSION,
   codexCredentialFromEnv,
@@ -53,6 +53,77 @@ function loginDir(expInSeconds: number, refresh = 'refresh-real') {
 }
 
 const line = (event: object) => JSON.stringify(event)
+
+describe('Codex pass cost', () => {
+  const turn = line({
+    type: 'turn.completed',
+    usage: {
+      input_tokens: 100_000,
+      cached_input_tokens: 20_000,
+      output_tokens: 1_000,
+    },
+  })
+  const credential = { kind: 'api-key', secret: 'k' } as const
+  const input = { prompt: 'P', cwd: '/work', timeoutMs: 5 }
+
+  it('estimates each turn on the reported model before falling back to the configured one', () => {
+    const stdout = [line({ type: 'thread.started', model: 'gpt-6.1-terra' }), turn, turn].join('\n')
+    const result = parseCodexResult(0, stdout, '', 'gpt-6.2-sol')
+    expect(result).toMatchObject({ costEstimated: true, model: 'gpt-6.1-terra', tokensIn: 200_000 })
+    expect(result.costUsd).toBeCloseTo(0.172, 8)
+    expect(
+      parseCodexResult(0, stdout + '\n' + line({ type: 'turn.completed' }), '').costUsd,
+    ).toBeUndefined()
+  })
+
+  it('leaves cost unknown and warns only once per unpriced model', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { backend } = await new FakeSandbox(() => ({ stdout: turn })).create({
+        timeoutMs: 1,
+        egress: [],
+      })
+      for (const model of ['unpriced-a', 'unpriced-a', 'unpriced-b']) {
+        const result = await codexHarness(credential, {}, { model }).run(backend, input)
+        expect(result.costUsd).toBeUndefined()
+        expect(result.costEstimated).toBeUndefined()
+      }
+      expect(warn.mock.calls).toEqual([
+        ['codex_cost_unknown model=unpriced-a'],
+        ['codex_cost_unknown model=unpriced-b'],
+      ])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('keeps completed usage across an interrupted live resume', async () => {
+    let pass: ActivePass
+    let calls = 0
+    const sandbox = new FakeSandbox(
+      (command) => {
+        if (command.includes('pkill')) return {}
+        if (++calls === 1) void pass.send('continue')
+        return { stdout: turn, exitCode: calls === 1 ? 143 : 0 }
+      },
+      { streaming: true },
+    )
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    const harness = codexHarness(credential, {}, { model: 'gpt-6.1-terra' })
+    const result = await harness.resume!(backend, '019a0000-0000-7000-8000-000000000001', {
+      ...input,
+      onEvent: () => {},
+      live: { attach: (p) => (pass = p) },
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      costEstimated: true,
+      tokensIn: 200_000,
+      tokensOut: 2_000,
+    })
+    expect(result.costUsd).toBeCloseTo(0.172, 8)
+  })
+})
 
 describe('parseCodexResult', () => {
   it('reads the thread id and the last thing the agent said', () => {

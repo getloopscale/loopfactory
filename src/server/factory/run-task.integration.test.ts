@@ -1,3 +1,4 @@
+import { parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -7983,6 +7984,58 @@ const runsOf = async (taskId: number) =>
   getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId)).orderBy(agentRun.id)
 
 describe('the cost of each execution', () => {
+  it('books an estimated Codex pass and a reported Claude cost on the task', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 100000, cached_input_tokens: 20000, output_tokens: 1000 },
+          }),
+          '',
+          'gpt-6.1-terra',
+        ),
+    }
+    const reviewer = { ...reviewerSaying(verdictJson('approve')), name: 'claude-code' }
+    await runTask(deps(new FakeSandbox(changed()), { harness, reviewer }), id)
+    const [build, review] = await runsOf(id)
+    expect(build.costUsd).toBeCloseTo(0.086, 6)
+    expect(build.costEstimated).toBe(true)
+    expect(review.costUsd).toBeCloseTo(0.01)
+    expect(review.costEstimated).toBe(false)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.costUsd).toBeCloseTo(0.096, 6)
+  })
+
+  it('stores null for an unpriced Codex pass', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      model: 'unpriced-model',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 1000, output_tokens: 10 },
+          }),
+          '',
+          'unpriced-model',
+        ),
+    }
+    await runTask(deps(new FakeSandbox(changed()), { harness }), id)
+    expect((await runsOf(id))[0]).toMatchObject({
+      model: 'unpriced-model',
+      costUsd: null,
+      costEstimated: false,
+    })
+  })
+
   it('records the builder and the reviewer as two executions, with their cost, time and outcome', async () => {
     const id = await seedTask()
 
