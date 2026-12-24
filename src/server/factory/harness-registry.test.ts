@@ -4,7 +4,15 @@ import { tmpdir } from 'node:os'
 import { saveKey } from './provider-keys'
 import { describe, expect, it } from 'vitest'
 
-import { canStart, harnessRegistry, pickHarness, plannerFor, reviewerFor } from './harness-registry'
+import {
+  automaticReviewers,
+  availableReviewer,
+  canStart,
+  harnessRegistry,
+  pickHarness,
+  plannerFor,
+  reviewerFor,
+} from './harness-registry'
 
 const env = { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'o' }
 
@@ -168,6 +176,26 @@ describe('reviewerFor', () => {
   const registry = harnessRegistry(env)
   const ready = () => true
   const onlyClaude = (name: string) => name === 'claude-code'
+
+  it('skips a quota-blocked preferred reviewer in preference order', () => {
+    const builder = { ...registry.codex(), name: 'loopcode' }
+    const candidates = automaticReviewers(registry, { builder: builder.name, labels: [], ready })
+    const quotas = new Map<string, string>()
+    expect(availableReviewer(candidates, builder, quotas).reviewer.name).toBe('codex')
+    quotas.set('codex', '2026-12-27T20:00:00Z')
+    const next = availableReviewer(candidates, builder, quotas)
+    expect(next.reviewer.name).toBe('claude-code')
+    expect(next.reason).toContain('codex')
+    quotas.set('claude-code', '2026-12-28T20:00:00Z')
+    expect(availableReviewer(candidates, builder, quotas).reviewer).toBe(builder)
+  })
+
+  it('keeps explicit choices and unavailable credentials out of automatic selection', () => {
+    const choice = { builder: 'codex', labels: [], ready }
+    expect(automaticReviewers(registry, { ...choice, configured: 'claude-code' })).toEqual([])
+    expect(automaticReviewers(registry, { ...choice, labels: ['reviewer:codex'] })).toEqual([])
+    expect(automaticReviewers(registry, { ...choice, ready: () => false })).toEqual([])
+  })
 
   it('is codex for work claude-code built, when codex can start', () => {
     expect(reviewerFor(registry, { builder: 'claude-code', labels: [], ready })?.name).toBe('codex')

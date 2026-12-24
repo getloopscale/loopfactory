@@ -59,6 +59,8 @@ export type RunTaskDeps = {
    * work in a fresh session, which is weaker: set a different agent for a real second opinion.
    */
   reviewer?: CodingHarness | ((labels: string[], builder: string) => CodingHarness | undefined)
+  /** In preference order, empty when the owner chose a reviewer or no alternative can start. */
+  automaticReviewers?: (labels: string[], builder: string) => CodingHarness[]
   /**
    * The security reviewer of approved work, at the highest effort its engine offers (`securityOptions`). When this
    * is set the review runs before every merge, and a function that returns nothing means the agent cannot start:

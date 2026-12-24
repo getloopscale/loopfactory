@@ -2539,6 +2539,63 @@ const reviewsOf = async (taskId: number) =>
 const finding = { severity: 'major', file: 'src/truncate.js', issue: 'max=0 is not rejected' }
 
 describe('runTask review loop', () => {
+  it('falls back to a fresh codex review for quota and restores the preferred reviewer at renewal', async () => {
+    const id = await seedTask()
+    const reset = new Date(Date.now() + 60_000)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: await seedTask(8),
+        stage: 'failed',
+        detail: {
+          quota: true,
+          error: 'the claude-code quota ran out, resets 8pm: usage limit',
+          resumesAt: reset.toISOString(),
+        },
+      })
+    const builder = resumableBuilder()
+    const claude = { ...approving(), name: 'claude-code' }
+    const fallback = reviewerSaying(verdictJson('changes', [finding]))
+    const codex: CodingHarness = {
+      ...builder,
+      name: 'codex',
+      run: (backend, input) =>
+        input.role === 'reviewer' ? fallback.run(backend, input) : builder.run(backend, input),
+      resume: async (...args) => {
+        vi.setSystemTime(reset)
+        return builder.resume!(...args)
+      },
+    }
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const result = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: codex,
+          automaticReviewers: () => [claude],
+        }),
+        id,
+      )
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(fallback.prompts).toHaveLength(1)
+    expect(builder.resumed).toHaveLength(1)
+    expect(claude.prompts).toHaveLength(1)
+    const reason = `Skipped claude-code because its quota is exhausted until ${reset.toISOString()}.`
+    expect(await reviewsOf(id)).toMatchObject([
+      { reviewer: 'codex', verdict: 'changes', summary: expect.stringContaining(reason) },
+      { reviewer: 'claude-code', verdict: 'approve', summary: 'ok' },
+    ])
+    const stages = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'review')))
+      .orderBy(stageEvent.id)
+    expect(stages[0].detail).toMatchObject({ reviewer: 'codex', reviewerReason: reason })
+    expect(stages[1].detail).not.toHaveProperty('reviewerReason')
+  })
+
   it('opens the pull request with the review in it when the reviewer approves', async () => {
     const id = await seedTask()
     const reviewer = reviewerSaying(verdictJson('approve', [], 'Does what the issue asks.'))

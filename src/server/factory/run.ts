@@ -188,6 +188,8 @@ import {
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
 import { labelsWithRepoChoice } from './repo-config'
+import { availableReviewer } from './harness-registry'
+import { reviewerQuotas } from './reviewer-quota'
 import {
   NEEDS_APPROVAL,
   type HandoffCause,
@@ -418,7 +420,8 @@ export class Run {
   private constructor(
     private readonly c: RunContext,
     private readonly builder: CodingHarness,
-    private readonly reviewer: CodingHarness,
+    private reviewer: CodingHarness,
+    private readonly candidates: CodingHarness[],
     private sandbox: IsolatedSandbox,
     private readonly spec: SandboxSpec,
     private readonly repoDir: string,
@@ -710,8 +713,10 @@ export class Run {
     const { deps, issue, resuming } = c
     const labels = labelsWithRepoChoice(issue.labels ?? [], c.repo)
     const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
+    const candidates = deps.automaticReviewers?.(labels, builder.name) ?? []
     const chosen =
-      typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
+      candidates[0] ??
+      (typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer)
     const reviewer = chosen ?? builder
     const planner = deps.planner?.(labels, builder.name) ?? builder
     const chosenMerger = typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger
@@ -721,6 +726,7 @@ export class Run {
     const agents = [
       builder,
       reviewer,
+      ...candidates,
       planner,
       merger,
       lens,
@@ -773,7 +779,17 @@ export class Run {
     c.state.sandbox = attached
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
-      const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
+      const run = new Run(
+        told,
+        builder,
+        reviewer,
+        candidates,
+        attached,
+        spec,
+        repoDir,
+        baseSha,
+        startedAt,
+      )
       run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
       run.planner = planner
       run.security = security
@@ -2021,11 +2037,29 @@ export class Run {
     return { changed: !(await this.hasNothingToCommit()), summary: result.summary }
   }
 
+  /** A quota can expire or another task can hit it between two rounds of the same run. */
+  private async chooseReviewer() {
+    if (!this.candidates.length) return
+    const { deps } = this.c
+    const quotas = await reviewerQuotas(
+      deps.db,
+      this.candidates.map((agent) => agent.name),
+    )
+    const { reviewer, reason } = availableReviewer(this.candidates, this.builder, quotas)
+    if (reviewer !== this.reviewer) {
+      this.reviewer = reviewer
+      this.lens = deps.lens?.(reviewer.name) ?? reviewer
+    }
+    return reason || undefined
+  }
+
   /** Has the reviewer check, without changing anything, that the code already resolves the issue. */
   private async reviewClaim(claim: string): Promise<ReviewVerdict> {
     const { deps, taskId, row, issue, state } = this.c
     state.current = 'review'
+    const reviewerReason = await this.chooseReviewer()
     await enterRunStage(deps.db, taskId, 'review', {
+      ...(reviewerReason ? { reviewerReason } : {}),
       sha: this.baseSha,
       attempt: 1,
       reviewer: this.reviewer.name,
@@ -2066,7 +2100,7 @@ export class Run {
       sha: this.baseSha,
       reviewer: this.reviewer.name,
       verdict: read.verdict,
-      summary: read.summary,
+      summary: reviewerReason ? `${read.summary}\n\n${reviewerReason}` : read.summary,
       findings: read.findings,
     })
     return read
@@ -2617,7 +2651,9 @@ export class Run {
     const { deps, taskId, row, issue, branch, state } = this.c
     state.current = 'review'
     await this.roomFor('the review', this.reviewMs)
+    const reviewerReason = await this.chooseReviewer()
     await enterRunStage(deps.db, taskId, 'review', {
+      ...(reviewerReason ? { reviewerReason } : {}),
       sha,
       attempt,
       ...reviewerFacts(this.reviewer),
@@ -2725,7 +2761,7 @@ export class Run {
       sha,
       reviewer: this.reviewer.name,
       verdict: merged.verdict,
-      summary: merged.summary,
+      summary: reviewerReason ? `${merged.summary}\n\n${reviewerReason}` : merged.summary,
       findings: merged.findings,
     })
     this.codeHistory.record(merged)
