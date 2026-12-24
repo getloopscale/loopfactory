@@ -1,6 +1,7 @@
 import { createJobRunner, type JobDefinition } from 'loopzero/server/jobs'
 import evaluationJob from '../jobs/evaluate-change'
 import * as evaluation from '../evals/evaluation'
+import { createGithubApp } from '../github/app'
 import * as github from '../github/pulls'
 import * as factory from './deps'
 import { compareWithBaseline } from '../evals/compare'
@@ -768,9 +769,10 @@ afterEach(() => {
 async function evaluationWorker() {
   const { deps, input } = await queue()
   vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
-  vi.spyOn(factory, 'githubAppFromEnv').mockReturnValue(
-    deps.github as ReturnType<typeof factory.githubAppFromEnv>,
-  )
+  vi.spyOn(factory, 'githubAppFromEnv').mockReturnValue({
+    ...createGithubApp({ appId: 'test', privateKey: 'test', fetch: vi.fn() }),
+    ...deps.github,
+  })
   vi.spyOn(github, 'createGithubApi').mockReturnValue(deps.githubApi)
   const comparison = compareWithBaseline([], {
     commit: input.sha,
