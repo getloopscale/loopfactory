@@ -910,3 +910,33 @@ describe('the inbox of a watched Claude pass', () => {
     expect(await late).toBe('ended')
   })
 })
+
+it('installs x for the builder and clears it before a disabled resume', async () => {
+  const sandbox = new FakeSandbox(() => ({ stdout: '{}' }))
+  const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+  const harness = claudeCodeHarness({ kind: 'api-key', secret: 'k' })
+  const input = { prompt: 'P', cwd: '/w', timeoutMs: 5, role: 'builder' as const }
+  const skill = {
+    name: 'x',
+    source: 'a/b',
+    commit: 'abc',
+    id: 'a/b/x',
+    files: { 'SKILL.md': 'procedure' },
+  }
+  await harness.run(backend, { ...input, skills: [skill] })
+  expect(sandbox.backend.commands.at(-1)).toContain(
+    '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
+  )
+  expect(sandbox.backend.files.get('/tmp/factory-plugin-builder/skills/x/SKILL.md')).toBe(
+    'procedure',
+  )
+  expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/hooks/guard.mjs')).toBe(true)
+  const start = sandbox.backend.commands.length
+  const uploaded = vi.spyOn(backend, 'uploadFile')
+  await harness.resume!(backend, '7db0be59-83ce-4961-a568-391f7b5c0327', { ...input, skills: [] })
+  expect(sandbox.backend.commands[start]).toContain('rm -rf')
+  expect(uploaded.mock.calls.some(([path]) => path.endsWith('/x/SKILL.md'))).toBe(false)
+  expect(sandbox.backend.commands.at(-1)).toContain(
+    '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
+  )
+})

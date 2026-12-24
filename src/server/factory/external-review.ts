@@ -1,3 +1,4 @@
+import { emptyConfig, selectSkills } from './skill-catalog'
 import { posix } from 'node:path'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -227,6 +228,7 @@ async function review(deps: ExternalReviewDeps, row: typeof externalReview.$infe
         cwd: REVIEWER_DIR,
         timeoutMs: deps.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
+        skills: selectSkills(emptyConfig(), '', 'reviewer'),
         readFilesOnly: true,
         readDirs: [repoDir, posix.dirname(DESCRIPTION_FILE)],
         prompt: pullRequestReviewPrompt({

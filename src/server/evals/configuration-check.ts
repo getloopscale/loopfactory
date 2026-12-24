@@ -1,8 +1,11 @@
+import type { SkillConfig } from '../../shared/skills'
+import { activeSkills } from '../factory/skill-catalog'
+import { activeConfiguration } from '../factory/role-instructions'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { and, eq, max, sql } from 'drizzle-orm'
+import { and, eq, max, sql, inArray } from 'drizzle-orm'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
 import { agentSettingChange, configurationRevision as revisions, repository } from '../db/schema'
@@ -17,24 +20,37 @@ import { fingerprint } from './check-receipt'
 export async function evaluationInputs(db: Database, cases: EvalCase[], target?: string) {
   const env = await effectiveEnv(db)
   const configs = new Map<string, RepoConfig>()
+  const skills = new Map<string, SkillConfig>()
   const names = new Set(cases.map((c) => c.repository))
   if (target) names.add(target)
-  for (const name of names) configs.set(name, await loadRepoConfig(db, name))
-  return { env, configs }
+  for (const name of names) {
+    configs.set(name, await loadRepoConfig(db, name))
+    skills.set(name, await activeSkills(db, name))
+  }
+  return { env, configs, skills }
 }
 export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
 
 const pending = (id: number) =>
-  and(eq(revisions.id, id), eq(revisions.section, 'instructions'), eq(revisions.state, 'pending'))
+  and(
+    eq(revisions.id, id),
+    inArray(revisions.section, ['instructions', 'skills']),
+    eq(revisions.state, 'pending'),
+  )
 
 export async function candidate(db: Database, id: number) {
   const [row] = await db.select().from(revisions).where(pending(id))
-  if (!row) throw new Error('Instruction revision is no longer pending')
-  const instructions = row.value as Instructions
+  if (!row) throw new Error('Configuration revision is no longer pending')
   const [target] = await db
     .select({ name: repository.fullName })
     .from(repository)
     .where(eq(repository.id, row.repositoryId))
+  const instructions =
+    row.section === 'instructions'
+      ? (row.value as Instructions)
+      : await activeConfiguration(db, target.name, 'instructions')
+  const skills =
+    row.section === 'skills' ? (row.value as SkillConfig) : await activeSkills(db, target.name)
   const cases = readFileSync('evals/cases.json', 'utf8')
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const quick = (JSON.parse(cases) as EvalCase[]).filter((c) => c.quick)
@@ -50,6 +66,7 @@ export async function candidate(db: Database, id: number) {
         id,
         repositoryId: row.repositoryId,
         instructions,
+        skills,
         generation,
         roles: effectiveOf(inputs.env),
         options: keys.map((k) => [k, inputs.env[k]]),
@@ -64,7 +81,7 @@ export async function candidate(db: Database, id: number) {
     )
     .digest('hex')
   const digest = fingerprint({ root: process.cwd(), setup: { revision }, cases, baseline })
-  return { instructions, digest, inputs, quick, baseline }
+  return { instructions, skills, target: target.name, digest, inputs, quick, baseline }
 }
 
 /** Written only by the check after a complete measured pass. The job also requires a successful exit. */
@@ -108,7 +125,7 @@ export async function finishCheck(
       .where(
         and(
           eq(revisions.repositoryId, row.repositoryId),
-          eq(revisions.section, 'instructions'),
+          eq(revisions.section, row.section),
           eq(revisions.state, 'active'),
         ),
       )

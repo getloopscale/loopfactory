@@ -1,3 +1,4 @@
+import { installCodex } from './skill-install'
 import { assertSafeName, codexAuthPreference, type HarnessOptions } from './engine-models'
 import { existsSync } from 'node:fs'
 import { refreshCodexModels } from './codex-models'
@@ -152,10 +153,11 @@ export function codexHarness(
     }
     // `cwd` is quoted, and `resume` is checked to be a UUID.
     if (resume) assertSessionId(resume)
-    return backend.uploadFile(PROMPT_FILE, prompt).then(() =>
-      executeAgent(
+    return backend.uploadFile(PROMPT_FILE, prompt).then(async () => {
+      const setup = input.skills ? await installCodex(backend, input.skills) : ''
+      return executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${setup}${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort}${setup ? ' -c "$disabled"' : ''} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
         input,
         seen
           ? (line) => {
@@ -163,8 +165,8 @@ export function codexHarness(
               return codexEvents(line)
             }
           : codexEvents,
-      ),
-    )
+      )
+    })
   }
 
   async function invoke(backend: SandboxBackend, input: HarnessInput, resume: string) {

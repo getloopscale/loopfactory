@@ -8285,7 +8285,8 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
     const capture: CodingHarness = {
       name: 'capture',
       egress: agentEgress,
-      run: async (_backend, { prompt }) => {
+      run: async (_backend, { prompt, skills }) => {
+        expect(skills?.map((s) => s.name)).toEqual(['builder'])
         prompts.push(prompt)
         return { ok: true, summary: 'done' }
       },
@@ -8303,6 +8304,10 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
     )
 
     expect(sandbox.specs).toHaveLength(1)
+    const [pass] = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
+    expect(pass.skills).toEqual([
+      { name: 'builder', source: 'factory', commit: expect.toBeOneOf([null, expect.any(String)]) },
+    ])
     expect(knowledge.deliveries).toEqual([])
     expect([...sandbox.backend.files.keys()].some((f) => f.startsWith('/tmp/knowledge'))).toBe(
       false,
@@ -10221,3 +10226,42 @@ it('appends the active reviewer text even when a later revision is pending', asy
   expect(reviewer.prompts[0]).toMatch(/active addition$/)
   expect(reviewer.prompts[0]).not.toMatch(/pending addition|builder only/)
 })
+
+it.each([true, false])(
+  'records the builder checkout skill only when enabled (%s)',
+  async (enabled) => {
+    const taskId = await seedTask()
+    const path = '.claude/skills/migrate/SKILL.md'
+    const file = '---\nname: migrate\ndescription: Example\n---\nRead the schema.'
+    const checkout = { sha: 'a'.repeat(40), files: { [path]: file } }
+    const sandbox = new FakeSandbox(
+      changed((command) =>
+        command.includes('ls-tree') ? { stdout: JSON.stringify(checkout) } : undefined,
+      ),
+    )
+    if (!enabled)
+      await getPool().query('insert into setting(key,value) values ($1,$2)', [
+        'skills.catalog',
+        JSON.stringify({
+          version: 1,
+          sources: [],
+          assignments: { 'paulo/app': { ['checkout:paulo/app/' + path]: [] } },
+        }),
+      ])
+    const result = await runTask(deps(sandbox), taskId)
+    expect(result.status).toBe('done')
+    const runs = await getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId))
+    expect(runs.find((r) => r.role === 'builder')?.skills?.map((s) => s.name)).toEqual(
+      enabled ? ['builder', 'migrate'] : ['builder'],
+    )
+    expect(runs.find((r) => r.role === 'reviewer')?.skills?.map((s) => s.name)).toEqual([
+      'reviewer',
+    ])
+    if (enabled)
+      expect(runs.find((r) => r.role === 'builder')?.skills?.[1]).toEqual({
+        name: 'migrate',
+        source: 'checkout:paulo/app',
+        commit: checkout.sha,
+      })
+  },
+)

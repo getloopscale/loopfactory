@@ -1,0 +1,85 @@
+import { and, eq, sql } from 'drizzle-orm'
+import type { SandboxBackend } from 'loopzero-agents/sandbox'
+import type { SkillConfig, SkillRole, SkillBundle, SkillOrigin } from '../../shared/skills'
+import type { Database } from '../db'
+import { setting, configurationRevision, repository } from '../db/schema'
+import { isFactoryRepository } from '../evals/cases'
+import { pluginFiles, type CodingRole } from './agent-plugin'
+import { buildCommit } from './build-identity'
+import { checkoutSkills } from './skill-source'
+
+export const SKILL_KEY = 'skills.catalog'
+export const emptyConfig = (): SkillConfig => ({ sources: [], assignments: {}, version: 0 })
+export async function savedSkills(db: Database): Promise<SkillConfig> {
+  const [row] = await db.select().from(setting).where(eq(setting.key, SKILL_KEY))
+  return row ? JSON.parse(row.value) : emptyConfig()
+}
+export async function activeSkills(db: Database, repo: string): Promise<SkillConfig> {
+  if (!isFactoryRepository(repo)) return savedSkills(db)
+  const [row] = await db
+    .select({ value: configurationRevision.value })
+    .from(configurationRevision)
+    .innerJoin(repository, eq(repository.id, configurationRevision.repositoryId))
+    .where(
+      and(
+        sql`lower(${repository.fullName})=lower(${repo})`,
+        eq(configurationRevision.section, 'skills'),
+        eq(configurationRevision.state, 'active'),
+      ),
+    )
+  return row ? (row.value as SkillConfig) : emptyConfig()
+}
+export function catalog(config: SkillConfig, checkout: SkillBundle[] = []): SkillBundle[] {
+  const builtin = (['builder', 'planner', 'reviewer'] as CodingRole[]).map((role) => ({
+    name: role,
+    builtin: role,
+    id: 'factory/' + role,
+    source: 'factory',
+    commit: buildCommit(),
+    files: { 'SKILL.md': pluginFiles(role)[`skills/${role}/SKILL.md`] },
+  }))
+  return [...builtin, ...config.sources.flatMap((s) => s.skills), ...checkout]
+}
+export function rolesFor(config: SkillConfig, skill: SkillBundle, repo: string): SkillRole[] {
+  return (
+    config.assignments[repo.toLowerCase()]?.[skill.id] ??
+    config.assignments['*']?.[skill.id] ??
+    (skill.builtin ? [skill.builtin] : skill.checkout ? ['builder'] : [])
+  )
+}
+export function selectSkills(
+  config: SkillConfig,
+  repo: string,
+  role: SkillRole | 'lens',
+  checkout: SkillBundle[] = [],
+  trusted = true,
+) {
+  const chosen = catalog(trusted ? config : emptyConfig(), trusted ? checkout : []).filter(
+    (skill) =>
+      rolesFor(trusted ? config : emptyConfig(), skill, repo).includes(
+        role === 'lens' ? 'reviewer' : role,
+      ),
+  )
+  if (new Set(chosen.map((s) => s.name.toLowerCase())).size !== chosen.length)
+    throw new Error('Duplicate enabled skill name for ' + role)
+  return chosen
+}
+export function origins(skills: SkillBundle[]): SkillOrigin[] {
+  return skills.map(({ name, source, commit }) => ({ name, source, commit }))
+}
+export async function passSkills(
+  db: Database,
+  backend: SandboxBackend,
+  cwd: string,
+  repo: string,
+  role: SkillRole | 'lens',
+  trusted: boolean,
+) {
+  if (!trusted) return selectSkills(emptyConfig(), repo, role)
+  return selectSkills(
+    await activeSkills(db, repo),
+    repo,
+    role,
+    await checkoutSkills(backend, cwd, repo),
+  )
+}

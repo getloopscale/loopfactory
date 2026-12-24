@@ -469,3 +469,12 @@ it('holds changes to the instruction composer for evaluation', () => {
   const path = 'src/server/factory/role-instructions.ts'
   expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
 })
+
+it('holds checkout skills, supporting scripts and the skill resolver for evaluation', () => {
+  const files = [
+    '.claude/skills/x/SKILL.md',
+    '.agents/skills/x/check.test.ts',
+    'src/server/factory/skill-catalog.ts',
+  ]
+  expect(agentConfigurationChanged([...files, 'README.md'])).toEqual(files)
+})

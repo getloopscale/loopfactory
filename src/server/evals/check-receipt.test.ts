@@ -121,3 +121,11 @@ it('binds the pass to the proposed instruction digest', () => {
     base(root, { setup: { revision: 'second' } }),
   )
 })
+
+it('invalidates a receipt when a checkout skill changes', () => {
+  const root = tree()
+  const before = base(root)
+  mkdirSync(join(root, '.claude/skills/x'), { recursive: true })
+  writeFileSync(join(root, '.claude/skills/x/SKILL.md'), 'new')
+  expect(base(root)).not.toBe(before)
+})

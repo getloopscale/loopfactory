@@ -1,3 +1,4 @@
+import { passSkills } from './skill-catalog'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -5,9 +6,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentMessage, agentSession, ingress, task } from '../db/schema'
+import { agentRun, agentMessage, agentSession, ingress, task } from '../db/schema'
 
 import {
+  askTurn,
+  bookCost,
   CLAIM_STALE_MS,
   claimNext,
   keepSessionIfStopped,
@@ -187,4 +190,34 @@ describe('a message to a running pass', () => {
     const [row] = await getDb().select().from(agentMessage).where(eq(agentMessage.id, m.id))
     expect(row).toMatchObject({ delivery: 'pending', claimedAt: null })
   })
+})
+
+it('records only built-ins when continuing a public untrusted session', async () => {
+  const db = getDb()
+  const taskId = await seedTask()
+  const backend = new FakeSandbox().backend
+  const skills = await passSkills(db, backend, '/work', 'paulo/app', 'builder', false)
+  expect(backend.commands).toEqual([])
+  const harness: CodingHarness = {
+    name: 'fake',
+    egress: async () => [],
+    run: async () => {
+      throw Error('expected resume')
+    },
+    resume: async (_backend, _session, input) => {
+      expect(input.skills?.map((s) => s.id)).toEqual(['factory/builder'])
+      return { ok: true, summary: 'done' }
+    },
+  }
+  const turn = await askTurn(backend, harness, {
+    repoDir: '/work',
+    sessionId: 'kept',
+    prompt: 'read',
+    timeoutMs: 100,
+    skills,
+  })
+  await bookCost(db, taskId, harness, turn.result, 1, true, turn.skills)
+  const [row] = await db.select().from(agentRun).where(eq(agentRun.taskId, taskId))
+  expect(row.skills).toMatchObject([{ source: 'factory', name: 'builder' }])
+  expect(row.skills?.[0]).not.toHaveProperty('files')
 })

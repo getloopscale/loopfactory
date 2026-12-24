@@ -1,0 +1,50 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { Skills } from './Skills'
+vi.mock('../Assist', () => ({ Assist: () => <span>Assist</span> }))
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+it('shows saved and moved pins, edits a source and overrides the builder for one repository', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push(JSON.parse(String(init.body)))
+    return Response.json({
+      version: 2,
+      repository: 'a/b',
+      repositories: ['a/b'],
+      sources: [
+        {
+          repository: 'a/s',
+          ref: 'main',
+          path: 'skills',
+          commit: 'abc',
+          latest: 'def',
+          allowHooks: false,
+        },
+      ],
+      entries: [
+        {
+          id: 'id',
+          name: 'migrate',
+          source: 'a/s',
+          commit: 'abc',
+          global: ['builder'],
+          active: ['builder'],
+        },
+      ],
+    })
+  })
+  render(<Skills back={() => {}} />)
+  expect(await screen.findByText(/def/)).toBeTruthy()
+  expect(screen.getAllByText('abc')).toHaveLength(2)
+  expect(screen.getAllByText('Assist')).toHaveLength(3)
+  const button = screen.getAllByRole('button')
+  fireEvent.click(button[2])
+  expect(screen.getByDisplayValue('a/s')).toBeTruthy()
+  fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'repo' } })
+  fireEvent.click(screen.getByLabelText('migrate · builder'))
+  await waitFor(() => expect(writes).toEqual([{ version: 2, id: 'id', scope: 'a/b', roles: [] }]))
+})

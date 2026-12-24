@@ -19,7 +19,7 @@ import {
   type HarnessResult,
   watched,
 } from './harness'
-import { pluginDir, type CodingRole, pluginFiles } from './agent-plugin'
+import { installClaude } from './skill-install'
 import { claudeEvents, type AgentEvent } from './transcript'
 
 /**
@@ -121,7 +121,7 @@ export function claudeCodeHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, flags: string) {
     const live = input.live && watched(backend, input) ? input.live : undefined
     if (!live) await backend.uploadFile(PROMPT_FILE, input.prompt)
-    const plugin = input.role ? await installPlugin(backend, input.role) : ''
+    const plugin = await installClaude(backend, input.role, input.skills)
     // A watched run prints one event per line, and its last line is the same result `json` prints.
     const format = watched(backend, input) ? 'stream-json --verbose' : 'json'
     const inbox = live ? await openInbox(backend, input.prompt, live) : undefined
@@ -294,19 +294,6 @@ async function openInbox(
     },
     end: close,
   }
-}
-
-/** Puts the role's plugin in the sandbox and answers the flag that loads it. */
-async function installPlugin(backend: SandboxBackend, role: CodingRole): Promise<string> {
-  const dir = pluginDir(role)
-  const files = pluginFiles(role)
-  const folders = [
-    ...new Set(Object.keys(files).map((f) => `${dir}/${f.split('/').slice(0, -1).join('/')}`)),
-  ]
-  await backend.execute(`mkdir -p ${folders.join(' ')}`)
-  for (const [path, content] of Object.entries(files))
-    await backend.uploadFile(`${dir}/${path}`, content)
-  return ` --plugin-dir ${dir}`
 }
 
 /**

@@ -1,3 +1,4 @@
+import { skillRoots } from '../../shared/skills'
 import type { CheckSpec } from '../factory/evidence'
 import type { ScriptChange } from '../factory/guards'
 
@@ -133,6 +134,12 @@ export const kindOf = (labels: string[]): EvalCase['kind'] =>
  * models they are given, the facts the factory checks without a model, and the sandbox they work in.
  */
 export const AGENT_CONFIGURATION = [
+  'src/shared/skills.ts',
+  'src/server/factory/skill-catalog.ts',
+  'src/server/factory/skill-source.ts',
+  'src/server/factory/skill-install.ts',
+  'src/server/panel/skills.ts',
+  'src/server/routes/panel/skills.ts',
   'src/server/factory/role-instructions.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
@@ -249,7 +256,8 @@ function describeManifest({ manifest, scripts, keys = [] }: ScriptChange): strin
 export function agentConfigurationChanged(changed: string[]): string[] {
   return changed.filter(
     (path) =>
-      !isTest(path) && (AGENT_CONFIGURATION.includes(path) || path.startsWith(AGENTS_FOLDER)),
+      skillRoots.some((root) => path.startsWith(root + '/')) ||
+      (!isTest(path) && (AGENT_CONFIGURATION.includes(path) || path.startsWith(AGENTS_FOLDER))),
   )
 }
 

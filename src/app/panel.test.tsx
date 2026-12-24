@@ -1721,6 +1721,7 @@ describe('health', () => {
         runs: [
           {
             id: 1,
+            skills: [{ name: 'migrate', source: 'team/guide', commit: 'abc123' }],
             role: 'builder',
             harness: 'claude-code',
             model: null,
@@ -1754,6 +1755,8 @@ describe('health', () => {
     })
     renderTask()
     await waitFor(() => expect(screen.getByRole('region', { name: 'Executions' })).toBeDefined())
+    expect(screen.getByText('abc123').parentElement?.textContent).toContain('migrate · team/guide')
+    expect(screen.getByText('No skill history')).toBeDefined()
     expect(screen.getByText('$0.12')).toBeDefined()
     expect(screen.getByText('31.5 s')).toBeDefined()
     // The reviewer's cost, and the tokens of both passes.

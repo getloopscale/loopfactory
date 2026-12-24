@@ -1,0 +1,72 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { FakeBackend } from './fake-sandbox'
+import { installClaude, installCodex } from './skill-install'
+import { bundles } from './skill-source'
+
+it('keeps authorized hooks separate from the role guard and loads them once per source', async () => {
+  const backend = new FakeBackend(() => undefined)
+  const skills = bundles(
+    {
+      'x/SKILL.md': '---\nname: x\ndescription: test\n---\nhello',
+      'hooks/hooks.json': '{"hooks":{}}',
+      'scripts/run.sh': 'echo ok',
+    },
+    'team',
+    'abc',
+    true,
+  )
+  const flags = await installClaude(backend, 'builder', skills)
+  expect(flags).toContain('--plugin-dir /tmp/factory-plugin-factory-hooks-1')
+  expect(backend.files.get('/tmp/factory-plugin-factory-hooks-1/scripts/run.sh')).toBe('echo ok')
+  expect(backend.files.get('/tmp/factory-plugin-builder/hooks/hooks.json')).toContain('PreToolUse')
+  expect(backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(false)
+})
+it('never starts with stale files if cleanup failed', async () => {
+  const backend = new FakeBackend(() => ({ exitCode: 1 }))
+  await expect(installCodex(backend, [])).rejects.toThrow(/prepare/)
+  await expect(installClaude(backend, 'builder', [])).rejects.toThrow(/prepare/)
+})
+
+it('replaces the actual skill directories and disables native Codex discovery without editing the checkout', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skill-install-'))
+  try {
+    const cwd = join(root, 'repo')
+    const native = join(cwd, '.agents/skills/x')
+    mkdirSync(native, { recursive: true })
+    const original = join(native, 'SKILL.md')
+    writeFileSync(original, 'repository copy')
+    const local = (s: string) => s.replaceAll('/tmp/factory-', root + '/factory-')
+    const backend = new FakeBackend((command) => ({
+      stdout: execFileSync('sh', ['-c', local(command)], {
+        cwd,
+        env: { HOME: root, PATH: process.env.PATH },
+        encoding: 'utf8',
+      }),
+    }))
+    backend.uploadFile = async (path, text) => {
+      writeFileSync(local(path), text)
+    }
+    const files = { 'x/SKILL.md': '---\nname: x\ndescription: test\n---\nx' }
+    const skills = bundles(files, 'team', 'sha')
+    const codex = join(root, '.agents/skills/x/SKILL.md')
+    const claude = join(root, 'factory-plugin-builder/skills/x/SKILL.md')
+    const prefix = await installCodex(backend, skills)
+    expect((await backend.execute(prefix + 'echo "$disabled"')).stdout).toContain(
+      '{path=' + JSON.stringify(original) + ',enabled=false}',
+    )
+    expect(readFileSync(codex, 'utf8')).toBe(files['x/SKILL.md'])
+    await installCodex(backend, [])
+    expect(existsSync(codex)).toBe(false)
+    await installClaude(backend, 'builder', skills)
+    expect(readFileSync(claude, 'utf8')).toBe(files['x/SKILL.md'])
+    await installClaude(backend, 'builder', [])
+    expect(existsSync(claude)).toBe(false)
+    expect(readFileSync(original, 'utf8')).toBe('repository copy')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

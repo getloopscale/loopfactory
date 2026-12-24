@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Database } from '../db'
+import { setting } from '../db/schema'
 import type { HarnessResult } from './harness'
 import type { RunTaskDeps } from './run-types'
 
@@ -66,7 +67,8 @@ function fakeDb(results: unknown[] = []) {
       calls.push(String(key))
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
-    apply: () => proxy,
+    // Only trusted sessions read skill settings. Keep this optional query out of the shared script.
+    apply: (_target, _receiver, args) => (args[0] === setting ? { where: async () => [] } : proxy),
   })
   return { db: proxy as Database, calls }
 }
@@ -343,6 +345,10 @@ describe('delivering a message', () => {
       const { ended, prompt } = await deliver(sandbox, 'NONE', async () => false)
       expect(ended.delivery).toBe('delivered')
       expect(mocks.feeds).toBe(0)
+      expect(sandbox.backend.commands.some((command) => command.includes('ls-tree'))).toBe(false)
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
+        true,
+      )
       expect(prompt).toContain('what did you do?')
       expect(prompt).not.toContain('/tmp/knowledge')
       expect(sandbox.stopped).toBe(1)

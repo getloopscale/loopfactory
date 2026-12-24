@@ -1,3 +1,4 @@
+import { skillRoots } from '../../shared/skills'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -64,7 +65,13 @@ function walk(root: string, folder: string): string[] {
 /** The agent configuration files of the working tree, tests left out, sorted. */
 export function configurationFiles(root: string): string[] {
   const all = [...AGENT_CONFIGURATION, ...walk(root, AGENTS_FOLDER)].filter((p) => !isTest(p))
-  return [...new Set([...all, ...CHECK_IMPLEMENTATION])].sort()
+  return [
+    ...new Set([
+      ...all,
+      ...skillRoots.flatMap((folder) => walk(root, folder)),
+      ...CHECK_IMPLEMENTATION,
+    ]),
+  ].sort()
 }
 
 /** What a pass measured: file contents and paths, the baseline, the quick cases and the effective agent setup. */
