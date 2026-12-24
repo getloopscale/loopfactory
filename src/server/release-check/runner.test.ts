@@ -81,6 +81,15 @@ describe('enabling a repository', () => {
   }
 
   it.each([
+    'Error: This is an intentional failure.',
+    'This test was designed to fail.',
+    'It was a deliberate failure.',
+    'This check was an intentional failure.',
+    'The failure was intentional.',
+    'The test has been deliberately failing.',
+    'This fixture was configured to fail.',
+    'This is a deliberately failing test.',
+    'This test failed intentionally.',
     'Error: release check intentionally fails',
     'This test is meant to fail.',
     'FAILED: AssertionError: This test is intended to fail.',
@@ -107,6 +116,11 @@ describe('enabling a repository', () => {
       [fixture, { ...second, saw: 'FAILED: unexpected error' }],
       [fixture, { ...second, saw: 'Checks passed, health still requires proof' }],
       [fixture, { ...second, saw: 'This test does not deliberately fail' }],
+      [fixture, { ...second, saw: 'Error: This is not an intentional failure.' }],
+      [fixture, { ...second, saw: 'This test was never designed to fail.' }],
+      [fixture, { ...second, saw: 'This test was designed to fail if the login broke.' }],
+      [fixture, { ...second, saw: 'The log said this test was designed to fail.' }],
+      [fixture, { ...second, saw: 'Was this an intentional failure?' }],
       [fixture, { ...second, saw: 'Error: This test is not meant to fail.' }],
       [fixture, { ...second, saw: 'Error: expected “This test is meant to fail.”' }],
       [fixture, { ...second, saw: 'ExpectedError: This test is meant to fail.' }],
@@ -129,7 +143,10 @@ describe('enabling a repository', () => {
   )
 
   it('keeps the evidence and leaves setup unknown when every repository fails deliberately', async () => {
-    const evidence = [fixture, second]
+    const evidence = [
+      { ...fixture, saw: 'Error: This is an intentional failure.' },
+      { ...second, saw: 'This test was designed to fail.' },
+    ]
     const result = await runSetup({ ...unavailable, evidence })
     expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
     expect(reportFinding).not.toHaveBeenCalled()

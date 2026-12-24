@@ -83,21 +83,24 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
   evidence: [],
 })
 
-// Match a quoted proof line, never a mention of a previous failure in a longer observation.
+// Strip only log labels and the grammatical subject. The whole predicate must affirm intent,
+// so a negation, quotation or condition cannot turn an ordinary failure into a skipped check.
 function deliberateFailure(line: string) {
-  const message = line
+  const statement = line
     .replace(/\s+/g, ' ')
     .replace(/^npm (?:err!|error):? /i, '')
     .replace(/^(?:(?:fail(?:ed|ure)?|(?:assertion|runtime|type|value)?error): ?)+/i, '')
-    .replace(/^(?:this|the) /i, '')
-    .replace(/^(?:release )?(?:check|test|fixture) (?:is )?/i, '')
     .replace(/[.!]$/, '')
+    .replace(/^(?:this|the|it) /i, '')
+    .replace(/^(?:release )?(?:check|test|fixture|script) /i, '')
+  const predicate = statement.replace(/^(?:is|was|has been|had been) /i, '')
   return (
-    /^(?:intentionally|deliberately) fail(?:s|ed|ing)?$/i.test(message) ||
-    /^fail(?:s|ed|ing)? (?:intentionally|deliberately|on purpose|by design)$/i.test(message) ||
-    /^(?:intentional|deliberate) failure$/i.test(message) ||
-    /^failure is (?:intentional|deliberate)$/i.test(message) ||
-    /^(?:designed|meant|intended) to fail$/i.test(message)
+    /^(?:intentionally|deliberately) fail(?:s|ed|ing)?$/i.test(predicate) ||
+    /^fail(?:s|ed|ing)? (?:intentionally|deliberately|on purpose|by design)$/i.test(predicate) ||
+    /^(?:an? )?(?:intentional|deliberate) failure$/i.test(predicate) ||
+    /^(?:a )?(?:intentionally|deliberately) failing (?:test|check|fixture)$/i.test(predicate) ||
+    /^failure (?:is|was|has been|had been) (?:intentional|deliberate)$/i.test(statement) ||
+    /^(?:designed|meant|intended|configured|written|built|created) to fail$/i.test(predicate)
   )
 }
 
