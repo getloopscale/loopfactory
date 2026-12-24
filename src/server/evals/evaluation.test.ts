@@ -39,7 +39,7 @@ vi.mock('./check-inputs', () => ({
   setupForCases: () => ({}),
   caseSettings: async () => ({
     selected: { builder: { name: 'codex', resumable: true } },
-    timeouts: { sandboxMs: 50000 },
+    timeouts: { sandboxMs: 50000, checkMs: 12345 },
   }),
   blockedIssues: [{ name: 'workflow' }],
   answersBlocked: vi.fn(),
@@ -157,7 +157,17 @@ it('permits a host receipt only after trusted checks and readiness succeed', asy
   )
 })
 it('refuses a timed out check and a failed readiness case', async () => {
-  expect((await run(124)).record).toBeUndefined()
+  const timeout = await run(124, undefined, '', (provider) => {
+    vi.spyOn(provider.backend, 'execute')
+  })
+  expect(state.provider?.backend.execute).toHaveBeenCalledWith(
+    expect.stringContaining('&& npm test'),
+    {
+      timeoutMs: 12345,
+    },
+  )
+  expect(timeout.cases?.[0].reason).toContain('too_slow')
+  expect(timeout.record).toBeUndefined()
   vi.mocked(answersBlocked).mockRejectedValueOnce(new Error('wrong'))
   expect((await run(0)).record).toBeUndefined()
 })

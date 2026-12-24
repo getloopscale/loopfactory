@@ -228,3 +228,36 @@ it('requires every recorded check including integration checks to finish within 
     reason: expect.stringContaining('too_slow'),
   })
 })
+
+it('observes installation alone only in trial, even with withheld tests', async () => {
+  const provider = new FakeSandbox((cmd) => {
+    if (cmd.includes('--diff-filter=AM')) return { stdout: 'test/original.test.js\0' }
+  })
+  const env = {
+    provider,
+    github: { domain: 'github.com' },
+    agents: [],
+    signal: new AbortController().signal,
+  }
+  const install = { ...c, checks: [{ name: 'install', command: 'npm ci' }] }
+  expect(await judgeCase(env, install, delivery)).toMatchObject({
+    trialOnly: true,
+    passed: false,
+    reachedVerdict: false,
+  })
+  expect(provider.specs).toHaveLength(0)
+  expect(await judgeCase(env, install, delivery, true)).toMatchObject({
+    trialOnly: true,
+    passed: false,
+    reachedVerdict: false,
+    reason: expect.stringContaining('Trial checks passed'),
+  })
+  expect(provider.backend.commands.at(-1)).toContain('npm ci')
+  expect(await judgeCase(env, { ...install, integrationChecks: c.checks }, delivery)).toMatchObject(
+    {
+      passed: true,
+      reachedVerdict: true,
+    },
+  )
+  expect(provider.backend.commands.at(-1)).toContain('npm test')
+})

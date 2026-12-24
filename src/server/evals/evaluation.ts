@@ -245,7 +245,9 @@ export async function evaluate(
     if (!delivery) continue
     const { costUsd, durationMs } = results[i]
     try {
-      const judged = await within(() => judgeCase(judgeEnv, c, delivery, trial))
+      const judged = await within(() =>
+        judgeCase(judgeEnv, c, delivery, trial, inputs[i].timeouts.checkMs),
+      )
       if (judged.trialOnly) observations.add(c.id)
       results[i] = { ...judged, costUsd, durationMs }
     } catch (error) {

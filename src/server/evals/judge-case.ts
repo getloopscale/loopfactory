@@ -31,7 +31,11 @@ export function unmeasured(c: EvalCase, reason: string): CaseResult {
 // Only trusted case metadata and the original test delta can establish this status.
 // A missing delivery, failed checkout or timeout must never shrink the required set.
 export function trialOnlyReason(c: EvalCase) {
-  if (!c.checks.length && !c.integrationChecks?.length) return 'The case has no checks'
+  const checks = [...c.checks, ...(c.integrationChecks ?? [])]
+  if (!checks.length) return 'The case has no checks'
+  // As in test-proof, installation prepares the checkout but cannot verify it alone.
+  if (!checks.some((check) => check.name !== 'install' && check.command.trim()))
+    return 'The case has no runnable check beyond installation'
   if (/^0{40}$/.test(c.original.mergedSha)) return 'The case has no reference merge'
 }
 
@@ -43,14 +47,15 @@ export async function judgeCase(
   c: EvalCase,
   delivery: Delivery,
   trial = false,
+  checkMs = DEFAULT_CHECK_MS,
 ): Promise<CaseResult & { trialOnly?: true }> {
   const original = c.original.mergedSha
   const checks = [...c.checks, ...(c.integrationChecks ?? [])]
-  const reference = /^[a-f0-9]{40}$/.test(original) && !/^0+$/.test(original)
+  const reference = !/^0{40}$/.test(original)
   const observation = trialOnlyReason(c)
   if (observation && (!trial || !checks.length))
     return { ...unmeasured(c, observation), trialOnly: true }
-  if (!reference && !observation) return unmeasured(c, 'Invalid reference merge')
+  if (!/^[a-f0-9]{40}$/.test(original)) return unmeasured(c, 'Invalid reference merge')
   return isolated(env, c.id, async (b, restrict) => {
     await command(b, checkout(c.repository, c.baseSha, dir))
     if (reference)
@@ -68,11 +73,8 @@ export async function judgeCase(
           TEST_FILE.test(p),
         )
       : []
-    const missing = !reference
-      ? 'The case has no reference merge'
-      : !tests.length
-        ? 'The original merge has no withheld tests'
-        : undefined
+    const missing =
+      observation ?? (!tests.length ? 'The original merge has no withheld tests' : undefined)
     if (missing && !trial) return { ...unmeasured(c, missing), trialOnly: true as const }
     await b.uploadFile('/tmp/delivered.bundle', delivery.bundle)
     try {
@@ -121,7 +123,7 @@ export async function judgeCase(
         )
       }
       await uploadChangesetCheck(b, [check])
-      const result = await silent(b, 'cd ' + dir + ' && ' + check.command, DEFAULT_CHECK_MS)
+      const result = await silent(b, 'cd ' + dir + ' && ' + check.command, checkMs)
       if (result.timedOut || result.exitCode === 124)
         return unmeasured(c, 'too_slow: ' + check.name + ' reached its time limit')
       if (missing && result.exitCode !== 0)
@@ -134,7 +136,7 @@ export async function judgeCase(
     }
     if (missing)
       return {
-        ...unmeasured(c, missing + '. Trial checks passed without withheld tests'),
+        ...unmeasured(c, missing + '. Trial checks passed'),
         trialOnly: true as const,
       }
     return { ...measured, passed: true, reason: 'Passed checks with the original tests' }
