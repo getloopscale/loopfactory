@@ -121,10 +121,6 @@ function riskSection(risk: RiskAssessment): string {
   return `\nThe factory rated this change ${risk.level} risk, without a model, because:\n${risk.reasons.map((r) => `- ${r}`).join('\n')}\nRead the parts it names with that in mind. The rating does not change what you must find.\n`
 }
 
-function ownerChange(request: string): string {
-  return `# Owner's change request\n\n${request}\n\n${OWNER_CHANGE_RULE}`
-}
-
 export function reviewPrompt(input: {
   ownerRequest?: string
   repo: string
@@ -159,9 +155,9 @@ You are an independent code reviewer for the repository ${input.repo}. Another a
 
 ${input.body || '(the issue has no description)'}
 ${input.plan === undefined ? saidSection(input.builderSummary) : planSection(input.plan, input.unplanned ?? [], input.builderSummary, required, input.acceptance ?? [])}${requiredSection(required)}${input.risk ? riskSection(input.risk) : ''}
-${input.ownerRequest ? ownerChange(input.ownerRequest) + '\nJudge the diff against the updated issue. For each affected acceptance ID, assess the revised requirement and cite its evidence.\n\n' : ''}Review the work:
+${input.ownerRequest ? ownerRequestSection(input.ownerRequest, input.acceptance) : ''}Review the work:
 - Read the change with \`git diff ${input.baseSha}...HEAD\` and the files it touches.
-- Decide whether it does what the issue asks, no more and no less.
+- Decide whether it does what the issue asks${input.ownerRequest ? ' as revised by the owner' : ''}, no more and no less.
 - Check that the tests test the behavior: not weakened, skipped, deleted or made to pass by changing the test command.
 - Look for bugs, missed edge cases, unrelated changes, secrets, and any edit under ${FORBIDDEN_PATHS.join(', ')}.
 - The builder was told:\n${forbiddenPathsRule().replace(/^/gm, '  ')}\n  A finding that can only be resolved by a change under those paths is not blocking: give it severity "minor" and say it is follow-up work for a person. An edit the change made under those paths is a blocker.
@@ -333,6 +329,19 @@ ${outside}
 ${acceptanceSection(acceptance)}
 Measure the diff against the plan. A file changed outside the plan is a finding, at least major, unless the builder's summary gives a reason the issue needs it; then judge the reason. Edits the issue does not need (a reformat, a lint fix in an unrelated file) are not a reason.
 ${saidSection(builderSummary)}`
+}
+
+function ownerRequestSection(note: string, acceptance?: Acceptance[]): string {
+  const evidence = acceptance?.some((entry) => !afterPublish(entry))
+    ? ' For each conflicting acceptance ID, assess the revised requirement under the same ID and cite its evidence in "where".'
+    : ''
+  return `# Changes requested by the owner
+
+${note}
+
+${OWNER_CHANGE_RULE}${evidence}
+
+`
 }
 
 function acceptanceSection(acceptance: Acceptance[]): string {
@@ -707,10 +716,15 @@ export function reworkPrompt(input: {
       findingsMethod(input.reviewedSha, input.changeBase),
     )
   }
-  if (input.ownerRequest) parts.push(ownerChange(input.ownerRequest))
+  if (input.ownerRequest) {
+    parts.push(
+      ownerRequestSection(input.ownerRequest).trimEnd(),
+      "If a finding asks you to undo the owner's change solely to satisfy an older requirement, decline that finding and explain why.",
+    )
+  }
   if (input.checks?.length) parts.push(checksRule(input.checks).trimEnd())
   parts.push(
-    'Keep the change limited to what the issue asks. Do not run git commit or git push: the factory commits and pushes.',
+    `Keep the change limited to what the issue asks${input.ownerRequest ? ' as revised by the owner' : ''}. Do not run git commit or git push: the factory commits and pushes.`,
   )
   return parts.join('\n\n')
 }

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { saveKey } from './provider-keys'
 import { describe, expect, it } from 'vitest'
 
 import { canStart, harnessRegistry, pickHarness, plannerFor, reviewerFor } from './harness-registry'
@@ -201,4 +205,33 @@ describe('reviewerFor', () => {
       reviewerFor(registry, { configured: 'gemini', builder: 'codex', labels: [], ready }),
     ).toThrow(/unknown agent "gemini"/)
   })
+})
+
+it('reads replacement credentials only into firewall rules when a harness starts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-keys-'))
+  const registry = harnessRegistry({
+    ...env,
+    FACTORY_PROVIDER_KEYS_DIR: dir,
+    OPENROUTER_API_KEY: 'original',
+  })
+  try {
+    for (const [provider, harness] of [
+      ['openrouter', 'loopcode'],
+      ['anthropic', 'claude-code'],
+      ['openai', 'codex'],
+    ] as const) {
+      const key = 'private-' + provider
+      expect(JSON.stringify(await registry[harness]().egress())).not.toContain(key)
+      saveKey(provider, key, { FACTORY_PROVIDER_KEYS_DIR: dir })
+      const agent = registry[harness]()
+      expect(JSON.stringify(await agent.egress())).toContain(key)
+      expect(
+        agent.interactive?.(
+          (harness === 'loopcode' ? 'exec-' : '') + '4ebe645d-68eb-4ae0-b666-e6911d9d6700',
+        ),
+      ).not.toContain(key)
+    }
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
 })

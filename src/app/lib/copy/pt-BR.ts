@@ -1,5 +1,9 @@
 import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
-import { settingsOff, type DoctorTriedSentences } from '../../../shared/doctor-say'
+import {
+  openRouterSentences,
+  settingsOff,
+  type DoctorTriedSentences,
+} from '../../../shared/doctor-say'
 
 import type { Copy } from './en'
 
@@ -1084,6 +1088,8 @@ export const ptBR: Copy = {
     unprovenLine: (names: string) => `Estas verificações ainda não foram provadas: ${names}.`,
     allProven: 'Todas as verificações salvas já foram provadas.',
     prove: 'Provar estas verificações',
+    verifyChecks: 'Rodar todas as verificações sem salvar',
+    proofReplaced: 'A prova foi substituída. Rode as verificações novamente.',
     proving: 'Provando…',
     passed: 'Passou',
     failed: 'Falhou',
@@ -1201,6 +1207,36 @@ export const ptBR: Copy = {
           v.provider === 'e2b'
             ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
+      },
+      ...openRouterSentences({
+        openrouter_low: {
+          cause: (v) =>
+            `O saldo da OpenRouter é de US$ ${v.remaining}, abaixo do mínimo de US$ ${v.minimum}.`,
+          repair: () => 'Adicione crédito à conta da OpenRouter.',
+        },
+        openrouter_limit: {
+          cause: (v) =>
+            `A chave da OpenRouter tem US$ ${v.remaining} disponíveis, abaixo do mínimo de US$ ${v.minimum}.`,
+          repair: () => 'Confira o limite de gastos desta chave.',
+        },
+        openrouter_model: {
+          cause: (v) =>
+            `A OpenRouter não lista o modelo configurado para os assistentes (${v.model}).`,
+          repair: () => 'Escolha um modelo disponível nas configurações do servidor.',
+        },
+        openrouter_unknown: {
+          cause: (v) => `Não foi possível verificar a OpenRouter usando ${v.tried}.`,
+          repair: () => 'Confira a chave de API e as permissões de leitura e tente novamente.',
+        },
+      }),
+      ok_openrouter: {
+        cause: () =>
+          `A OpenRouter tem crédito suficiente e lista os modelos configurados para os assistentes.`,
+        repair: () => '',
+      },
+      ok_openrouter_unused: {
+        cause: () => `Nenhum assistente do painel usa a OpenRouter.`,
+        repair: () => '',
       },
       security_model_missing: {
         cause: () => 'A última revisão de segurança não tem modelo registrado.',
@@ -1649,6 +1685,23 @@ export const ptBR: Copy = {
     },
   },
   setup: {
+    providerAccount: {
+      change: 'Trocar conta',
+      key: 'Nova chave de API',
+      save: 'Salvar chave',
+      cancel: 'Cancelar',
+      checking: 'Verificando a chave…',
+      environment: 'Do ambiente',
+      saved: 'Conta alterada.',
+      failed: 'Não foi possível salvar a chave. Tente novamente.',
+      unavailable: 'O provedor não confirmou a chave. Tente novamente.',
+      projectMissing: 'Configure a equipe e o projeto da Vercel antes de trocar o token.',
+      refused: 'O provedor recusou a chave',
+      queued: 'Aguardando a preparação dos modelos da E2B…',
+      default: 'Preparando o modelo padrão da E2B…',
+      browser: 'Preparando o modelo com navegador da E2B…',
+      buildFailed: 'A preparação dos modelos da E2B falhou. A conta anterior continua ativa.',
+    },
     labels: {
       events: 'Eventos do webhook',
       secret: 'Segredo do webhook',
@@ -2058,6 +2111,13 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    issueDetail: {
+      description: 'Descrição',
+      labels: 'Etiquetas',
+      comments: 'Comentários',
+      empty: 'Nenhum',
+      failed: 'Não foi possível ler esta issue do GitHub.',
+    },
     useLastMessage: 'Usar a última mensagem como issue',
     createManually: 'Criar issue manualmente',
     checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
@@ -2311,6 +2371,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    answerIssue: {
+      title: 'Responder à issue existente',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Publicar esta resposta em ${repository}#${issueNumber} e continuar a tarefa em espera?\n\n${answer}`,
+    },
     answerQuestion: {
       title: 'Responder a uma pergunta pendente',
       request: (repository: string, issueNumber: string, answer: string) =>
@@ -2413,6 +2478,7 @@ export const ptBR: Copy = {
       read_issue: 'a issue e os comentários no GitHub',
       list_tasks: 'as tarefas',
       task_detail: 'os detalhes de uma tarefa',
+      issue_detail: 'os detalhes de uma issue do GitHub',
       backlog_progress: 'o andamento do backlog',
       inbox_items: 'a caixa de entrada',
       health_report: 'a saúde da fábrica',
@@ -2424,6 +2490,7 @@ export const ptBR: Copy = {
       repo_file: 'um arquivo do projeto',
     } as Record<string, string>,
     changes: {
+      answer_issue: 'salvou uma resposta',
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
       answer_question: 'registrou a resposta',
@@ -2440,6 +2507,11 @@ export const ptBR: Copy = {
     } as Record<string, string>,
   },
   assistProblems: {
+    openRouterCredit: 'A OpenRouter recusou este pedido porque o saldo da conta é insuficiente.',
+    addCredit: 'Adicionar crédito na OpenRouter',
+    rateLimit: 'A OpenRouter está recebendo pedidos demais. Aguarde um momento e tente novamente.',
+    modelUnavailable:
+      'A OpenRouter não oferece mais este modelo. Escolha um modelo disponível nas configurações do servidor.',
     signIn: 'Entre de novo no painel e tente outra vez.',
     noCredit:
       'O assistente está sem crédito de modelo: defina ANTHROPIC_API_KEY no servidor (veja Configuração).',
@@ -2554,12 +2626,15 @@ export const ptBR: Copy = {
           'Lista tarefas, as de atividade mais recente primeiro, filtradas por etapa, por raia ou coluna do quadro, ou por parte do nome do repositório.',
         task_detail:
           'Uma tarefa em detalhe: os últimos eventos, os checks que rodaram e a revisão do trabalho.',
+        issue_detail: 'Lê a descrição, as etiquetas e os comentários de uma issue do GitHub.',
         backlog_progress:
           'Até onde o alimentador do backlog chegou: itens tentados, quantos terminaram de cada jeito e os que precisam de atenção, com o motivo.',
         retry_task:
           'Começa de novo, do início, uma tarefa que falhou ou foi entregue a uma pessoa. A branch e o pull request dela são apagados antes.',
         request_changes:
           'Devolve um pull request ao agente com uma nota precisa sobre o que mudar.',
+        answer_issue:
+          'Responde a uma pergunta pendente e publica a resposta na issue existente do GitHub.',
         start_issue:
           'Adiciona a etiqueta factory a uma issue existente em um repositório habilitado.',
         start_job:

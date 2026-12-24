@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  assistantProviderItem,
   branchesItem,
   labelItem,
   readOf,
@@ -69,6 +70,40 @@ const mount = (ui = <RepositoryDoctor repo={repo} />) => render(<CopyProvider>{u
 describe('the repository doctor', () => {
   const names = { integration: 'staging', preRelease: 'develop', release: 'stable' }
   const verified = branchesItem('me/app', readOf({ names, missing: [] }))
+
+  it('links to OpenRouter credit in Portuguese', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    const provider = assistantProviderItem(
+      readOf({ balance: 1.15, allowance: null, minimum: 5, configured: [], available: [] }),
+    )
+    api.get.mockResolvedValue({ ...allOk, items: [provider] })
+    mount()
+    expect(await screen.findByText(/O saldo da OpenRouter/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: ptBR.doctor.open }).getAttribute('href')).toBe(
+      'https://openrouter.ai/settings/credits',
+    )
+  })
+
+  it('keeps all OpenRouter causes and repairs together in Portuguese', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    const provider = assistantProviderItem(
+      readOf({
+        balance: 1.15,
+        allowance: 2.25,
+        minimum: 5,
+        configured: ['example/gone'],
+        available: [],
+      }),
+    )
+    api.get.mockResolvedValue({ ...allOk, items: [provider] })
+    mount()
+    const cause = await screen.findByText(/O saldo da OpenRouter/)
+    expect(cause.textContent).toContain('example/gone')
+    expect(cause.textContent).toContain('2.25')
+    const repair = screen.getByText(/Adicione crédito à conta/)
+    expect(repair.textContent).toContain('Confira o limite')
+    expect(repair.textContent).toContain('Escolha um modelo')
+  })
 
   it('shows the three verified branches on a ready repository without adding a finding', async () => {
     api.get.mockResolvedValue({ ...allOk, items: [verified] })
@@ -264,6 +299,30 @@ describe('proving the checks', () => {
     }
   })
 
+  it.each([repo.checks, null].map((checks) => ({ checks })))(
+    'checks the current head even when nothing is marked unproven (%#)',
+    async ({ checks }) => {
+      const proof = { ...started(), verifyOnly: true }
+      api.post.mockResolvedValue(proof)
+      api.get.mockResolvedValue({ proof: { ...proof, status: 'done', sha: 'a'.repeat(40) } })
+      mount(<ProveChecks repo={{ ...repo, checks, unprovenChecks: [] }} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Run all checks without saving' }))
+      expect(await screen.findByText('a'.repeat(40))).toBeTruthy()
+      expect(api.post).toHaveBeenCalledWith(`${base}/checks/prove`, { checks: 'effective' })
+    },
+  )
+
+  it('does not display a replacement proof as the requested head check', async () => {
+    api.post.mockResolvedValue({ ...started(), verifyOnly: true })
+    api.get.mockResolvedValue({
+      proof: { ...started(), status: 'done', at: 'later', sha: 'b'.repeat(40) },
+    })
+    mount(<ProveChecks repo={repo} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run all checks without saving' }))
+    expect(await screen.findByText(/proof was replaced/i)).toBeTruthy()
+    expect(screen.queryByText('b'.repeat(40))).toBeNull()
+  })
+
   it('names the unproven checks and shows the result of the proof', async () => {
     api.post.mockResolvedValue(started())
     api.get.mockResolvedValue({
@@ -301,7 +360,8 @@ describe('proving the checks twice in one mount', () => {
     api.post.mockResolvedValue(started())
     api.get.mockResolvedValue(failed('first broke'))
     mount(<ProveChecks repo={repo} />)
-    const button = () => screen.getByRole('button') as HTMLButtonElement
+    const button = () =>
+      screen.getByRole('button', { name: /Prove these checks|Proving…/ }) as HTMLButtonElement
 
     fireEvent.click(button())
     expect(await screen.findByText(/first broke/)).toBeTruthy()
@@ -326,7 +386,9 @@ describe('proving the checks twice in one mount', () => {
     api.post.mockReturnValue(new Promise((resolve) => (accept = resolve)))
     api.get.mockReturnValue(new Promise(() => {}))
     mount(<ProveChecks repo={repo} />)
-    const button = screen.getByRole('button') as HTMLButtonElement
+    const button = screen.getByRole('button', {
+      name: /Prove these checks|Proving…/,
+    }) as HTMLButtonElement
 
     fireEvent.click(button)
     fireEvent.click(button)
@@ -341,7 +403,9 @@ describe('proving the checks twice in one mount', () => {
   it('shows a refused request and lets the owner try again', async () => {
     api.post.mockRejectedValueOnce(new Error('no sandbox today'))
     mount(<ProveChecks repo={repo} />)
-    const button = screen.getByRole('button') as HTMLButtonElement
+    const button = screen.getByRole('button', {
+      name: /Prove these checks|Proving…/,
+    }) as HTMLButtonElement
 
     fireEvent.click(button)
 

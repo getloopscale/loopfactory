@@ -63,6 +63,15 @@ describe('the latest chat outcome', () => {
     expect(hasReply([request, tool('create_issue', 'output-error')])).toBe(false)
   })
 
+  it('keeps a panel issue reference as an answer without sending it back as prose', () => {
+    const message = tool('issue_detail', 'output-available')
+    message.parts[0].output = 'Panel will load owner/repo#60'
+    expect(hasReply([request, message])).toBe(true)
+    expect(promptWith([message], 'next')).toBe('next')
+    message.parts[0].output = 'Panel will load owner/repo#60 extra text'
+    expect(hasReply([request, message])).toBe(false)
+  })
+
   it('only extracts an issue from a successful start_job confirmation', () => {
     const url = 'https://github.com/org/repo.test/issues/42'
     const part = {
@@ -165,6 +174,19 @@ describe('groupChats', () => {
 })
 
 describe('describeApproval', () => {
+  it('shows the existing issue and the complete reply in both languages', () => {
+    const answer = 'Welcome, curious builders!\n' + 'x'.repeat(1000)
+    const input = { repository: 'owner/repo', issueNumber: 77, answer }
+    const english = describe_('answer_issue', input)
+    const portuguese = describeApproval('answer_issue', input)
+    expect(english.title).toBe('Reply to the existing issue')
+    expect(portuguese.title).toBe('Responder à issue existente')
+    for (const card of [english, portuguese]) {
+      expect(card.request).toContain('owner/repo#77')
+      expect(card.request).toContain(answer)
+    }
+  })
+
   it('shows the issue and entire proposed answer in both languages', () => {
     const input = {
       repository: 'owner/repo',

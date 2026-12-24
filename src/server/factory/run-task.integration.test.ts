@@ -1,4 +1,5 @@
 import { proposeAdjustment } from './overlay-store'
+import { parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -20,6 +21,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  agentMessage,
   agentRun,
   agentSession,
   changePlan,
@@ -110,6 +112,11 @@ import { JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
 import type { OneShot } from './assistant'
 import { jobBackend } from './job-backend'
 import { inTransactionForRun } from './resume-queue'
+import { deliverMessage } from './conversation'
+import { runTurn, type TurnDeps } from '../code/turn'
+import { sandboxOptions } from './e2b-sandbox'
+import { vercelCredentials } from './vercel-sandbox'
+import { saveKey, withSandboxAccount } from './provider-keys'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
 import { PROOF_DIR, UNPROVEN_TESTS } from './test-proof'
 
@@ -1947,6 +1954,102 @@ describe('runTask', () => {
         // Queued again, not running: a task left in `sandbox` would read as stalled while its job waits.
         const [row] = await getDb().select().from(task).where(eq(task.id, id))
         expect(row.stage).toBe('intake')
+      }
+    },
+  )
+
+  it.each(['start', 'resume', 'running', 'conversation', 'code', 'success'] as const)(
+    'ignores a superseded sandbox account response during %s',
+    async (path) => {
+      const id = await seedTask()
+      const dir = await mkdtemp(join(tmpdir(), 'sandbox-rotation-'))
+      const provider = path === 'code' ? 'vercel' : 'e2b'
+      const refusal = '403: team is blocked: credit_exhausted'
+      vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+      vi.stubEnv('FACTORY_SANDBOX', provider)
+      vi.stubEnv('VERCEL_TEAM_ID', 'team')
+      vi.stubEnv('VERCEL_PROJECT_ID', 'project')
+      const sandbox = new FakeSandbox(changed())
+      const create = sandbox.create.bind(sandbox)
+      sandbox.create = async (spec) => {
+        const key = provider === 'e2b' ? sandboxOptions(spec).apiKey : vercelCredentials()?.token
+        expect(key).toBe('old-account')
+        saveKey(provider, 'next-account')
+        if (path === 'success') {
+          await withSandboxAccount(() => {
+            expect(sandboxOptions(spec).apiKey).toBe('next-account')
+            return pauseOnRefusal(getDb(), refusal)
+          })
+          return create(spec)
+        }
+        if (path === 'running') return create(spec)
+        throw new Error(refusal)
+      }
+      try {
+        if (path === 'start') vi.stubEnv('E2B_API_KEY', 'old-account')
+        else saveKey(provider, 'old-account')
+        if (path === 'resume') {
+          const original = new FakeSandbox(changed())
+          const harness = askingBuilder()
+          await runTask(deps(original, { harness }), id)
+          replies(owner())
+          await poll(original)
+          expect(await resumeTask(deps(sandbox, { harness }), id)).toMatchObject({
+            status: 'deferred',
+            reason: refusal,
+          })
+        } else if (path === 'conversation') {
+          await getDb().update(task).set({ stage: 'done' }).where(eq(task.id, id))
+          const [message] = await getDb()
+            .insert(agentMessage)
+            .values({ taskId: id, author: 'owner', text: 'why?', mode: 'ask' })
+            .returning()
+          expect(await deliverMessage(deps(sandbox), message)).toMatchObject({ reason: refusal })
+        } else if (path === 'code') {
+          const turn = {
+            store: {
+              claim: async () => ({
+                kind: 'claimed',
+                session: {
+                  id: 's',
+                  repository: 'paulo/app',
+                  baseBranch: 'workspace',
+                  workBranch: 'code/s',
+                },
+                message: { seq: 1 },
+              }),
+              move: async () => {},
+            },
+            workspace: {
+              sandbox,
+              github: { installationToken: async () => ({ token: TOKEN }) },
+              store: { enabled: async () => true, knowledgeRepository: async () => undefined },
+            },
+            harnessFor: () => okHarness,
+            onRefusal: (error: string) => pauseOnRefusal(getDb(), error),
+          } as unknown as TurnDeps
+          expect(await runTurn(turn, 's')).toEqual({ status: 'deferred' })
+        } else {
+          const harness =
+            path === 'running'
+              ? {
+                  ...okHarness,
+                  run: async () => {
+                    throw new Error(refusal)
+                  },
+                }
+              : okHarness
+          const result = await runTask(deps(sandbox, { harness }), id)
+          if (path === 'success') expect(result.status).toBe('done')
+          else if (path === 'running')
+            expect(result).toMatchObject({ status: 'failed', error: refusal })
+          else expect(result).toMatchObject({ status: 'deferred', reason: refusal })
+        }
+        if (path === 'success') expect(await readPause(getDb())).not.toBeNull()
+        else expect(await readPause(getDb())).toBeNull()
+      } finally {
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true })
       }
     },
   )
@@ -3873,6 +3976,41 @@ describe('runTask continuing from a branch a person sent back', () => {
     )
     return { result, commands: sandbox.backend.commands }
   }
+
+  it('keeps the owner correction through review and rework on the existing branch', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const note = 'Use assert.notEqual(1, 2), rename the test and keep it enabled.'
+    const builder = resumableBuilder()
+    const first = vi.spyOn(builder, 'run')
+    const reviewer = reviewerSaying(
+      verdictJson('changes', [{ severity: 'major', issue: 'Rename the test to match.' }]),
+      verdictJson('approve'),
+    )
+    const { result, commands } = await sendBackAndRun(id, note, {
+      harness: builder,
+      reviewer,
+      fetchIssue: async () => ({
+        number: 7,
+        title: 'Fail the sentinel',
+        body: 'Use assert.equal(1, 2).',
+        labels: [],
+      }),
+    })
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(reviewer.prompts).toHaveLength(2)
+    expect(builder.resumed).toHaveLength(1)
+    for (const prompt of [first.mock.calls[0][1].prompt, ...reviewer.prompts, ...builder.resumed]) {
+      expect(prompt).toContain(note)
+      expect(prompt).toContain("owner's request takes precedence")
+    }
+  })
 
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */
   async function resolvedWithNoBranch() {
@@ -6279,6 +6417,78 @@ describe('runTask waiting for an answer', () => {
     expect((done.detail as { costUsd: number }).costUsd).toBeGreaterThan(0.1)
   })
 
+  it.each(['send-back', 'waiting changes', 'a revised send-back'])(
+    'keeps the owner correction from %s through another question, review and rework',
+    async (source) => {
+      const id = await seedTask()
+      const note = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder({ askOnResume: 1 })
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(sandbox, { harness: builder, reviewer })
+      const previous = 'Keep the failing assertion.'
+      const sentBack = source !== 'waiting changes'
+      if (sentBack) branchPushed()
+      await runTask(
+        run,
+        id,
+        undefined,
+        sentBack ? { feedback: source === 'send-back' ? note : previous } : undefined,
+      )
+      if (source === 'send-back') {
+        replies(owner())
+        await poll(sandbox)
+      } else {
+        await requestWaitingChanges(
+          { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+          id,
+          await newestQuestion(id),
+          note,
+        )
+      }
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ id: '902', body: 'Include the empty string.' }))
+      await poll(sandbox)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(3)
+      expect(reviewer.prompts).toHaveLength(2)
+      expect(builder.seen[1]).toContain('Include the empty string.')
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect(prompt.split(note)).toHaveLength(2)
+        expect(prompt).not.toContain(previous)
+        expect(prompt).toContain("owner's request takes precedence")
+      }
+    },
+  )
+
+  it('does not promote an ordinary answer or an old decision to an owner correction', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const builder = askingBuilder()
+    const reviewer = approving()
+    const run = deps(sandbox, { harness: builder, reviewer })
+    const text = 'Keep the test enabled.'
+    await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note: text })
+    await runTask(run, id, undefined, {
+      feedback: 'Automatic scope',
+      fromChecks: true,
+      fromReview: true,
+    })
+    await takeBoardAnswer(
+      inTx,
+      (await getDb().select().from(question).where(eq(question.taskId, id)))[0],
+      { text, by: 'owner', verifiedOwner: true },
+      new Date(),
+      60_000,
+      async () => {},
+    )
+    expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+    expect(builder.seen[0]).toContain(text)
+    expect(builder.seen[0]).not.toContain("owner's request takes precedence")
+    expect(reviewer.prompts[0]).not.toContain(text)
+    expect(reviewer.prompts[0]).not.toContain('Automatic scope')
+  })
+
   it('checks and reviews the pushed branch when a continuation resumed after an answer changes nothing', async () => {
     // The work was sent back on a branch it had already pushed; the agent asked instead of changing it,
     // and after the answer it still changed nothing. The checkout is at the pushed head, not at the base.
@@ -8335,6 +8545,58 @@ const runsOf = async (taskId: number) =>
   getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId)).orderBy(agentRun.id)
 
 describe('the cost of each execution', () => {
+  it('books an estimated Codex pass and a reported Claude cost on the task', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 100000, cached_input_tokens: 20000, output_tokens: 1000 },
+          }),
+          '',
+          'gpt-6.1-terra',
+        ),
+    }
+    const reviewer = { ...reviewerSaying(verdictJson('approve')), name: 'claude-code' }
+    await runTask(deps(new FakeSandbox(changed()), { harness, reviewer }), id)
+    const [build, review] = await runsOf(id)
+    expect(build.costUsd).toBeCloseTo(0.086, 6)
+    expect(build.costEstimated).toBe(true)
+    expect(review.costUsd).toBeCloseTo(0.01)
+    expect(review.costEstimated).toBe(false)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.costUsd).toBeCloseTo(0.096, 6)
+  })
+
+  it('stores null for an unpriced Codex pass', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      model: 'unpriced-model',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 1000, output_tokens: 10 },
+          }),
+          '',
+          'unpriced-model',
+        ),
+    }
+    await runTask(deps(new FakeSandbox(changed()), { harness }), id)
+    expect((await runsOf(id))[0]).toMatchObject({
+      model: 'unpriced-model',
+      costUsd: null,
+      costEstimated: false,
+    })
+  })
+
   it('records the builder and the reviewer as two executions, with their cost, time and outcome', async () => {
     const id = await seedTask()
 

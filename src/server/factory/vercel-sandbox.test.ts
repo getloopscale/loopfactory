@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { saveKey } from './provider-keys'
 import { APIError, Sandbox, Snapshot } from '@vercel/sandbox'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -121,4 +125,30 @@ describe('the delete of a snapshot', () => {
     expect(remove).toHaveBeenCalledOnce()
     get.mockRestore()
   })
+})
+
+it('uses the replacement token with the configured Vercel project on the next sandbox', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vercel-keys-'))
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  vi.stubEnv('VERCEL_PROJECT_ID', 'project')
+  vi.stubEnv('VERCEL_TEAM_ID', 'team')
+  vi.stubEnv('VERCEL_TOKEN', 'original')
+  const provider = vercelSandboxProvider()
+  const create = vi.spyOn(Sandbox, 'create').mockResolvedValue({} as never)
+  const spec = { timeoutMs: 1, egress: [{ domain: 'github.com' }] }
+  try {
+    await provider.create(spec)
+    saveKey('vercel', 'replacement')
+    await provider.create(spec)
+    expect(create.mock.calls[0][0]).toMatchObject({ token: 'original' })
+    expect(create.mock.calls[1][0]).toMatchObject({
+      token: 'replacement',
+      teamId: 'team',
+      projectId: 'project',
+    })
+  } finally {
+    create.mockRestore()
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
 })

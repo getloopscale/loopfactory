@@ -1,8 +1,9 @@
 import { withInstructions } from './role-instructions'
 import { describe, expect, it } from 'vitest'
 
-import { askPrompt, askTurn, CHANGED_IN_ASK } from './conversation'
+import { askPrompt, askTurn, conversationRun, CHANGED_IN_ASK } from './conversation'
 import { FakeSandbox } from './fake-sandbox'
+import { codexHarness } from './harness-codex'
 import { claudeCodeHarness } from './harness-claude'
 
 const SESSION = '7db0be59-83ce-4961-a568-391f7b5c0327'
@@ -81,4 +82,13 @@ it('keeps the read-only mode when a repository addition accompanies the question
   await askTurn(backend, claudeCodeHarness({ kind: 'api-key', secret: 'k' }), { ...turn, prompt })
   expect(sandbox.backend.files.get('/tmp/factory-prompt.md')).toMatch(/Explain tests$/)
   expect(sandbox.backend.commands.some((c) => c.includes('--permission-mode plan'))).toBe(true)
+})
+
+it('keeps the estimated cost of a conversation pass', () => {
+  const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+  const result = { ok: true, summary: 'done', costUsd: 0.25, costEstimated: true }
+  expect(conversationRun(1, harness, result, 10, true)).toMatchObject({
+    costUsd: 0.25,
+    costEstimated: true,
+  })
 })

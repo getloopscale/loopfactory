@@ -1,4 +1,12 @@
-import { Provider } from 'loopzero-agents'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { saveKey } from './provider-keys'
+import { AgentRunner, Provider } from 'loopzero-agents'
+import { resolveProvider } from 'loopzero/server/agent'
+import { oneShotAssistant } from './assistant'
+import { createContext } from '../context'
+import { panelSessions } from '../panel/oauth'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -66,6 +74,22 @@ function memoryStore() {
     current: (provider = 'anthropic') => refusals.get(provider) ?? null,
   }
 }
+
+it('records an OpenRouter 402 immediately and clears it on the next successful turn', async () => {
+  const { store, current } = memoryStore()
+  let tick = 0
+  const now = () => new Date(++tick)
+  const body = JSON.stringify({
+    error: { code: 402, message: "This request's maximum cost exceeds your available credits." },
+  })
+  for (const name of ['assist-business', 'chat']) {
+    await watchedFetch('openrouter', store, answer(402, body), now, name)('u')
+    expect(current('openrouter')?.reason).toBe('credit')
+  }
+  expect(current('openrouter')?.assistants).toEqual(['assist-business', 'chat'])
+  await watchedFetch('openrouter', store, answer(200, '{}'), now)('u')
+  expect(current('openrouter')).toBeNull()
+})
 
 const answer = (status: number, body: string) => async () => new Response(body, { status })
 
@@ -457,4 +481,38 @@ describe('parseRefusal', () => {
       parseRefusal(JSON.stringify({ provider: 'anthropic', reason: 'credit' }), undefined),
     ).toBeNull()
   })
+})
+
+it('resolves current credentials for the next owner turn and a previously built judge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-keys-'))
+  const secret = 's'.repeat(40)
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  vi.stubEnv('FACTORY_PANEL_SECRET', secret)
+  vi.stubEnv('OPENROUTER_API_KEY', undefined)
+  const model = 'openrouter/openai/gpt-4.1-mini'
+  try {
+    const headers = new Headers()
+    await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via: 'token' })
+    const cookie = headers.get('set-cookie')?.split(';')[0]
+    const run = vi
+      .spyOn(AgentRunner.prototype, 'run')
+      .mockResolvedValue({ response: 'done', cost: 0 } as never)
+    const judge = oneShotAssistant(
+      'judge',
+      model,
+      { system: 'judge', knowledge: false, tools: {}, asks: {} },
+      1,
+    )
+    for (const key of ['first-key', 'replacement-key']) {
+      saveKey('openrouter', key)
+      await createContext({ request: { url: '/api/agents/chat', headers: { cookie } } as never })
+      expect(resolveProvider(model).apiKey).toBe(key)
+      process.env.OPENROUTER_API_KEY = 'stale'
+      await judge('check')
+      expect(run).toHaveBeenLastCalledWith('check', expect.objectContaining({ apiKey: key }))
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
 })

@@ -1,6 +1,8 @@
 import { AgentErrorCard, ApprovalCard } from 'loopzero-ui'
 import { Button } from '@getloopscale/ui'
 
+import { OPENROUTER_CREDITS } from '../../../shared/panel'
+import { openRouterProblem } from '../../lib/assist'
 import type { RepositoriesView } from '../../../shared/panel'
 import { describeApproval } from '../../lib/chat'
 import { useCopy } from '../../lib/copy'
@@ -88,8 +90,16 @@ export function Pending({ conversation }: { conversation: Conversation }) {
           <AgentErrorCard
             kind="network"
             title={t.chat.failedTitle}
-            detail={explain(conversation.error, t.chat.failedHint)}
+            detail={
+              openRouterProblem(conversation.error, t.assistProblems) ??
+              explain(conversation.error, t.chat.failedHint)
+            }
           />
+          {conversation.error?.message === 'openrouter:credit' ? (
+            <a className="underline" href={OPENROUTER_CREDITS} target="_blank" rel="noreferrer">
+              {t.assistProblems.addCredit}
+            </a>
+          ) : null}
         </div>
       ) : null}
       {conversation.pendingApprovals.map((call) =>

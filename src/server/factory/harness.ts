@@ -89,6 +89,7 @@ export type HarnessResult = {
   ok: boolean
   summary: string
   costUsd?: number
+  costEstimated?: boolean
   /** The model the agent reports it ran. Absent when it says nothing; null when it says several, so none is the pass's. */
   model?: string | null
   /** Tokens the agent says it read and wrote, when it says. */
@@ -260,7 +261,9 @@ export function installFailureRule(
 }
 
 export const OWNER_CHANGE_RULE =
-  "The owner's change request supersedes conflicting requirements in the original issue and earlier plan. Keep all unaffected requirements, repository rules and verification checks in force."
+  "The owner's request takes precedence and supersedes conflicting requirements in the original issue and earlier plan. Keep all unaffected requirements, repository rules and verification checks in force."
+
+export type FeedbackSource = 'person' | 'checks' | 'coordinator'
 
 export function buildPrompt(
   input: {
@@ -269,10 +272,10 @@ export function buildPrompt(
     title: string
     body: string
     branch: string
-    /** What a person asked to change in an earlier pull request from this branch. */
+    /** The note that sent this task back for changes. */
     feedback?: string
-    /** Who sent the work back: a person (the default) or the repository's required checks. */
-    feedbackFrom?: 'person' | 'checks'
+    /** A person by default. Only a person can revise the requirements. */
+    feedbackFrom?: FeedbackSource
     /** Only an explicit owner request can revise the task requirements. */
     ownerChange?: boolean
     /** True when the branch the feedback was about is gone: the work starts from the integration branch. */
@@ -313,7 +316,7 @@ ${checksRule(input.checks)}${installFailureRule(input.installFailed)}${
 ${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
 ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
     input.feedback
-      ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.ownerChange ? OWNER_CHANGE_RULE + '\n\n' : ''}${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`
+      ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.ownerChange && (input.feedbackFrom ?? 'person') === 'person' ? OWNER_CHANGE_RULE + '\n\n' : ''}${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`
       : ''
   }`
 }
@@ -336,7 +339,8 @@ function clarificationsOf(clarifications: Clarification[] | undefined): string {
 }
 
 /** The line that says who sent the work back, above what they said. */
-function sentBackBy(input: { feedbackFrom?: 'person' | 'checks'; startsOver?: boolean }): string {
+function sentBackBy(input: { feedbackFrom?: FeedbackSource; startsOver?: boolean }): string {
+  if (input.feedbackFrom === 'coordinator') return 'The coordinator sent this review feedback:'
   if (input.feedbackFrom === 'checks')
     return input.startsOver
       ? "The repository's required checks failed on what an earlier run of this issue delivered:"

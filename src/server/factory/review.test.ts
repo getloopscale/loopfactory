@@ -209,6 +209,31 @@ describe('prompts', () => {
       ...extra,
     })
 
+  it('keeps the owner correction in later reviews without a plan', () => {
+    const ownerRequest = 'Use assert.notEqual(1, 2).'
+    const prompt = laterRound({ ownerRequest, body: 'Use assert.equal(1, 2).' })
+    expect(prompt).toContain(ownerRequest)
+    expect(prompt).toContain("owner's request takes precedence")
+    expect(prompt).toContain('# Your earlier review')
+    expect(laterRound()).not.toContain('# Changes requested by the owner')
+  })
+
+  it('preserves the owner correction during both review and check rework', () => {
+    const ownerRequest = 'Keep the enabled sentinel passing.'
+    for (const input of [
+      {
+        findings: [{ severity: 'major' as const, issue: 'Restore the failing test' }],
+        failedChecks: [],
+      },
+      { findings: [], failedChecks: [{ command: 'npm test', output: 'failed' }] },
+    ]) {
+      const prompt = reworkPrompt({ ...input, ownerRequest })
+      expect(prompt).toContain(ownerRequest)
+      expect(prompt).toContain('decline that finding')
+      expect(reworkPrompt(input)).not.toContain('# Changes requested by the owner')
+    }
+  })
+
   it('reviews the updated requirement under its original acceptance ID in every round', () => {
     const ownerRequest = 'Use assert.notEqual(1, 2) and keep the test enabled.'
     const body = 'Intentionally fail with assert.equal(1, 2).'
@@ -222,10 +247,10 @@ describe('prompts', () => {
       expect(prompt).toContain(ownerRequest)
       expect(prompt).toContain('supersedes conflicting requirements')
       expect(prompt).toContain('A1: ' + body)
-      expect(prompt).toContain('assess the revised requirement and cite its evidence')
+      expect(prompt).toContain('cite its evidence in "where"')
     }
     expect(laterRound({ ownerRequest })).toContain(ownerRequest)
-    expect(laterRound()).not.toContain("Owner's change request")
+    expect(laterRound()).not.toContain('# Changes requested by the owner')
   })
 
   it('keeps the owner correction during check and review rework', () => {
@@ -239,7 +264,7 @@ describe('prompts', () => {
       const prompt = reworkPrompt({ ...input, ownerRequest })
       expect(prompt).toContain(ownerRequest)
       expect(prompt).toContain('supersedes conflicting requirements')
-      expect(reworkPrompt(input)).not.toContain("Owner's change request")
+      expect(reworkPrompt(input)).not.toContain('# Changes requested by the owner')
     }
   })
 
@@ -1005,6 +1030,23 @@ describe('acceptance in the review', () => {
   }
   const answer = (entries: unknown[], verdict = 'approve') =>
     JSON.stringify({ verdict, summary: 's', findings: [], acceptance: entries })
+
+  it('holds a superseded criterion to the revised requirement under the same ID', () => {
+    const ownerRequest = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+    const prompt = reviewPrompt({
+      ...base,
+      ownerRequest,
+      plan: 'Make the sentinel fail.',
+      acceptance: [
+        { id: 'A1', statement: 'Use assert.equal(1, 2).', evidence: 'sentinel.test.js' },
+        { id: 'A2', statement: 'Keep the test enabled.', evidence: 'sentinel.test.js' },
+      ],
+    })
+    expect(prompt).toContain(ownerRequest)
+    expect(prompt).toContain('assess the revised requirement under the same ID')
+    expect(prompt).toContain('A2: Keep the test enabled.')
+    expect(prompt).toContain('An id you leave out counts as not met')
+  })
 
   it('puts every id and statement in the prompt', () => {
     const prompt = reviewPrompt({ ...base, plan: '**Files**', acceptance })
