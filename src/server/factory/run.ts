@@ -148,6 +148,7 @@ import {
   INSTANCE,
   checkSummary,
   feedbackSource,
+  ownerRequest,
   gitConfig,
   githubUrl,
   mergeEgress,
@@ -1513,6 +1514,10 @@ export class Run {
     )
   }
 
+  private get ownerRequest() {
+    return ownerRequest(this.c.continuation ?? this.c.startingOver)
+  }
+
   /** What the builder is told about the issue and its rules, the same for the plan and the work. */
   private buildInput(): Parameters<typeof buildPrompt>[0] {
     const { row, issue, branch, startingOver } = this.c
@@ -2412,6 +2417,7 @@ export class Run {
           this.instructions,
           'builder',
           reworkPrompt({
+            ownerRequest: this.ownerRequest,
             findings,
             failedChecks: failed,
             checks: this.checks,
@@ -2588,6 +2594,7 @@ export class Run {
                   risk: this.risk,
                 })
               : reviewPrompt({
+                  ownerRequest: this.ownerRequest,
                   securityHistory: this.securityHistory.prompt(),
                   repo: row.repository,
                   issueNumber: row.issueNumber,

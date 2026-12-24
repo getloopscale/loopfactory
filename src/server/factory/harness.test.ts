@@ -563,6 +563,25 @@ describe('buildPrompt', () => {
     expect(prompt).not.toContain('QUESTION:')
   })
 
+  it('gives only an owner request precedence over conflicting issue requirements', () => {
+    const input = {
+      repo: 'o/r',
+      issueNumber: 1,
+      title: 'Sentinel',
+      body: 'Use assert.equal(1, 2).',
+      branch: 'x',
+      feedback: 'Use assert.notEqual(1, 2).',
+    }
+    const prompt = buildPrompt(input)
+    expect(prompt).toContain(input.feedback)
+    expect(prompt).toContain("owner's request takes precedence")
+    for (const feedbackFrom of ['checks', 'coordinator'] as const) {
+      const automatic = buildPrompt({ ...input, feedbackFrom })
+      expect(automatic).toContain(input.feedback)
+      expect(automatic).not.toContain("owner's request takes precedence")
+    }
+  })
+
   it('says the repository checks, not a person, sent the work back when they did', () => {
     const base = { repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' }
     const fromChecks = buildPrompt({ ...base, feedback: 'CI failed', feedbackFrom: 'checks' })

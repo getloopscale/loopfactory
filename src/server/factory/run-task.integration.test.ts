@@ -3710,6 +3710,41 @@ describe('runTask continuing from a branch a person sent back', () => {
     return { result, commands: sandbox.backend.commands }
   }
 
+  it('keeps the owner correction through review and rework on the existing branch', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const note = 'Use assert.notEqual(1, 2), rename the test and keep it enabled.'
+    const builder = resumableBuilder()
+    const first = vi.spyOn(builder, 'run')
+    const reviewer = reviewerSaying(
+      verdictJson('changes', [{ severity: 'major', issue: 'Rename the test to match.' }]),
+      verdictJson('approve'),
+    )
+    const { result, commands } = await sendBackAndRun(id, note, {
+      harness: builder,
+      reviewer,
+      fetchIssue: async () => ({
+        number: 7,
+        title: 'Fail the sentinel',
+        body: 'Use assert.equal(1, 2).',
+        labels: [],
+      }),
+    })
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(reviewer.prompts).toHaveLength(2)
+    expect(builder.resumed).toHaveLength(1)
+    for (const prompt of [first.mock.calls[0][1].prompt, ...reviewer.prompts, ...builder.resumed]) {
+      expect(prompt).toContain(note)
+      expect(prompt).toContain("owner's request takes precedence")
+    }
+  })
+
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */
   async function resolvedWithNoBranch() {
     const id = await seedTask()

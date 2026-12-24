@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderChangePlan } from './change-plan'
 
 import {
+  ownerRequest,
   feedbackSource,
   pullRequestBody,
   pushWithRetry,
@@ -377,12 +378,23 @@ describe('runContinuation', () => {
 })
 
 describe('who the builder is told sent the work back', () => {
+  it('only treats an owner decision as a revision of the issue', () => {
+    const decision = { kind: 'request_changes', note: 'Keep it enabled.' }
+    expect(ownerRequest(runContinuation(decision, undefined))).toBe(decision.note)
+    expect(ownerRequest(runContinuation(undefined, 'CI failed'))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, 'scope', false, false, true))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, undefined, true))).toBeUndefined()
+    expect(ownerRequest(undefined)).toBeUndefined()
+  })
+
   it('is the checks for the feedback of the required checks', () => {
     expect(feedbackSource({ feedback: 'CI failed', fromChecks: true })).toBe('checks')
   })
 
   it("is never the checks for the coordinator's decision on a review", () => {
-    expect(feedbackSource({ feedback: 'n', fromChecks: true, fromReview: true })).toBe('person')
+    expect(feedbackSource({ feedback: 'n', fromChecks: true, fromReview: true })).toBe(
+      'coordinator',
+    )
   })
 
   it('is a person for a request for changes, or no continuation', () => {

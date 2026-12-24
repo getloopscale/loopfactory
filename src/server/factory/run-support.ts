@@ -14,6 +14,7 @@ import {
   type ReviewVerdict,
   type TestRun,
 } from './review'
+import type { FeedbackSource } from './harness'
 import type { RunResult } from './run-types'
 import { quotaResumesAt } from './quota-reset'
 import type { GithubStep } from './credential-renewal'
@@ -538,13 +539,15 @@ export function runContinuation(
   return resume ? { feedback: '', plain: true } : undefined
 }
 
-/**
- * Who the builder's prompt says sent the work back: the required checks only for their own feedback. The prompt
- * has no words yet for the coordinator's decision on a review (they belong in `harness.ts`, which is agent
- * configuration), so that one is read as a request for changes, which is what the review made.
- */
-export const feedbackSource = (sentBack: Continuation | undefined): 'person' | 'checks' =>
-  sentBack?.fromChecks && !sentBack.fromReview ? 'checks' : 'person'
+/** Only a person's request can revise the issue. A coordinator scope is automatic feedback too. */
+export function feedbackSource(sentBack: Continuation | undefined): FeedbackSource {
+  if (sentBack?.fromReview) return 'coordinator'
+  return sentBack?.fromChecks ? 'checks' : 'person'
+}
+
+export function ownerRequest(sentBack: Continuation | undefined): string | undefined {
+  return feedbackSource(sentBack) === 'person' && sentBack?.feedback ? sentBack.feedback : undefined
+}
 
 /** What the builder is told when the owner guides it: its own session continues, with the owner's words. */
 export function guidePrompt(text: string): string {

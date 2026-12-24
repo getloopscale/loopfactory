@@ -209,6 +209,31 @@ describe('prompts', () => {
       ...extra,
     })
 
+  it('keeps the owner correction in later reviews without a plan', () => {
+    const ownerRequest = 'Use assert.notEqual(1, 2).'
+    const prompt = laterRound({ ownerRequest, body: 'Use assert.equal(1, 2).' })
+    expect(prompt).toContain(ownerRequest)
+    expect(prompt).toContain("owner's request takes precedence")
+    expect(prompt).toContain('# Your earlier review')
+    expect(laterRound()).not.toContain('# Changes requested by the owner')
+  })
+
+  it('preserves the owner correction during both review and check rework', () => {
+    const ownerRequest = 'Keep the enabled sentinel passing.'
+    for (const input of [
+      {
+        findings: [{ severity: 'major' as const, issue: 'Restore the failing test' }],
+        failedChecks: [],
+      },
+      { findings: [], failedChecks: [{ command: 'npm test', output: 'failed' }] },
+    ]) {
+      const prompt = reworkPrompt({ ...input, ownerRequest })
+      expect(prompt).toContain(ownerRequest)
+      expect(prompt).toContain('decline that finding')
+      expect(reworkPrompt(input)).not.toContain('# Changes requested by the owner')
+    }
+  })
+
   it('shows security requests alongside the code reviewer’s own earlier findings', () => {
     const prompt = laterRound({ securityHistory: 'security-1-1 limit request size' })
     expect(prompt).toContain('security-1-1 limit request size')
@@ -971,6 +996,23 @@ describe('acceptance in the review', () => {
   }
   const answer = (entries: unknown[], verdict = 'approve') =>
     JSON.stringify({ verdict, summary: 's', findings: [], acceptance: entries })
+
+  it('holds a superseded criterion to the revised requirement under the same ID', () => {
+    const ownerRequest = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+    const prompt = reviewPrompt({
+      ...base,
+      ownerRequest,
+      plan: 'Make the sentinel fail.',
+      acceptance: [
+        { id: 'A1', statement: 'Use assert.equal(1, 2).', evidence: 'sentinel.test.js' },
+        { id: 'A2', statement: 'Keep the test enabled.', evidence: 'sentinel.test.js' },
+      ],
+    })
+    expect(prompt).toContain(ownerRequest)
+    expect(prompt).toContain('assess the revised requirement under the same ID')
+    expect(prompt).toContain('A2: Keep the test enabled.')
+    expect(prompt).toContain('An id you leave out counts as not met')
+  })
 
   it('puts every id and statement in the prompt', () => {
     const prompt = reviewPrompt({ ...base, plan: '**Files**', acceptance })
