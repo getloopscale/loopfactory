@@ -2,6 +2,7 @@ import { defineJob } from 'loopzero/server/jobs'
 import { z } from 'zod'
 
 import { getDb } from '../db'
+import { deliveredJob } from '../factory/job-holder'
 import { jobDeps } from '../factory/job-deps'
 import {
   GUARDED_ATTEMPTS,
@@ -24,8 +25,9 @@ export default defineJob('resume-task', {
   // A resume spends the agent's budget again, so like `run-task` it does not retry on its own.
   maxAttempts: GUARDED_ATTEMPTS,
   async handler({ input, signal, extendLease, attempt }) {
+    const jobId = await deliveredJob(getDb(), 'resume-task', input, attempt)
     // The worker that ran this job stopped and its lease lapsed. Stopped before the run left `waiting`, it gives the
-    // answer back to a new resume (#947); stopped later, the task fails for a person instead of resuming twice.
+    // answer back to a new resume (#947); later stops use the same deploy evidence as run-task.
     if (redelivered(attempt)) {
       const given = await giveBackStoppedResume(
         inTransactionForResume,
@@ -40,6 +42,7 @@ export default defineJob('resume-task', {
         job: 'resume-task',
         attempt,
         event: 'run_stopped',
+        jobId,
       })
       logStopped('resume-task', attempt, { taskId: input.taskId }, ended)
       return
@@ -52,7 +55,7 @@ export default defineJob('resume-task', {
     const deps = await jobDeps(input.taskId)
 
     await withLeaseHeartbeat(extendLease, async () => {
-      const result = await resumeTask(deps, input.taskId, input.questionId, signal)
+      const result = await resumeTask(deps, input.taskId, input.questionId, signal, jobId)
       if (result.status === 'held') {
         await holdJobForTerminal({ name: 'resume-task', input, taskId: input.taskId })
         return

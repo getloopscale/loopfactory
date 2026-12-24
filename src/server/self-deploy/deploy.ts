@@ -14,6 +14,7 @@ import {
   type Served,
 } from '../release-check/staging'
 
+import { isInvocation, recordDrainSql } from './drain-record'
 import { unitName } from './decide'
 import { planPath, resultPath, type DeployResult } from './results'
 
@@ -61,8 +62,15 @@ export const DEPLOY_PLAN = z.object({
 })
 export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
+type ConfirmDrain = (signal: AbortSignal, invocation: string) => Promise<void>
+
 export type DeployDeps = {
   run: DeployCommand
+  recordDrain: (
+    attemptId: number,
+    signal: AbortSignal,
+    invocations: string[],
+  ) => Promise<ConfirmDrain>
   served: () => Promise<Served>
   /** How many migrations the production database has applied. Throws when it cannot be read. */
   migrations: () => Promise<number>
@@ -102,12 +110,43 @@ export function workerUnits(output: string): string[] {
 export const DRAIN_MS = 120_000
 const FORCE_RESERVE_MS = 10_000
 
+// Read named properties together. A unit with only leftover children has no live job owner.
+function drainTargets(output: string, expected: string[]) {
+  const missing = new Set(expected)
+  const targets: { unit: string; invocation?: string }[] = []
+  for (const block of output.trim().split(/\n\n+/)) {
+    const fields = new Map<string, string>()
+    for (const line of block.split('\n')) {
+      const [name, value, extra] = line.split('=')
+      if (!name || value === undefined || extra !== undefined || fields.has(name))
+        throw new Error('Invalid worker properties during drain')
+      fields.set(name, value)
+    }
+    const unit = fields.get('Id')
+    const state = fields.get('ActiveState')
+    const pid = fields.get('MainPID')
+    const id = fields.get('InvocationID')
+    if (!unit || !missing.delete(unit) || !state)
+      throw new Error('Invalid worker state during drain')
+    if (state === 'inactive' || state === 'failed') continue
+    if (!['active', 'activating', 'reloading', 'deactivating'].includes(state))
+      throw new Error('Unknown worker state during drain')
+    if (pid === '0') targets.push({ unit })
+    else if (pid && /^[1-9]\d*$/.test(pid) && id && isInvocation(id))
+      targets.push({ unit, invocation: id })
+    else throw new Error('Missing worker identity during drain')
+  }
+  if (missing.size) throw new Error('Missing worker state during drain')
+  return targets
+}
+
 /** All workers share one clock, even when the systemd bus hangs. */
 export async function drainWorkers(
   deps: Pick<DeployDeps, 'run' | 'now' | 'sleep'>,
   dir: string,
   env: NodeJS.ProcessEnv,
   workers: string[],
+  beforeKill?: (signal: AbortSignal, invocations: string[]) => Promise<ConfirmDrain>,
 ) {
   const now = deps.now ?? Date.now
   const deadline = now() + DRAIN_MS
@@ -164,8 +203,37 @@ export async function drainWorkers(
       if (!draining.length) return
       if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
     }
-    // A worker can finish between show and kill. The final stop confirms all units are down.
-    await control(forceBy, 'kill', '--signal=KILL', ...draining).catch(() => undefined)
+    // A worker may have crashed during the last wait while its job still has a live lease.
+    let targets: { unit: string; invocation?: string }[] = draining.map((unit) => ({ unit }))
+    if (beforeKill) {
+      const states = await control(
+        forceBy,
+        'show',
+        '--property=Id,ActiveState,MainPID,InvocationID',
+        ...draining,
+      )
+      targets = drainTargets(states, draining)
+      if (!targets.length) return
+    }
+    const ids = targets.flatMap((target) => (target.invocation ? [target.invocation] : []))
+    if (new Set(ids).size !== ids.length) throw new Error('Duplicate worker invocation')
+    const confirm =
+      beforeKill && ids.length
+        ? await bounded(forceBy, (signal) => beforeKill(signal, ids))
+        : undefined
+    // Each kill has its own outcome. Confirm it immediately, leaving time for confirmation
+    // even if another unit hangs. Recovery must wait for all confirmations to settle.
+    const killBy = confirm ? forceBy - 2000 : forceBy
+    const results = await Promise.allSettled(
+      targets.map(async ({ unit, invocation }) => {
+        await control(killBy, 'kill', '--signal=KILL', unit)
+        if (confirm && invocation) await bounded(forceBy, (signal) => confirm(signal, invocation))
+      }),
+    )
+    const errors = results.flatMap((result) =>
+      result.status === 'rejected' ? [message(result.reason)] : [],
+    )
+    if (errors.length) throw new Error(errors.join('; '))
     await control(forceBy, 'stop', ...workers)
   } catch (error) {
     if (workers.length) {
@@ -283,7 +351,9 @@ export async function runDeploy(
   if (initial) return initial
 
   try {
-    await drainWorkers(deps, plan.dir, env, workers)
+    await drainWorkers(deps, plan.dir, env, workers, (signal, invocations) =>
+      deps.recordDrain(plan.attemptId, signal, invocations),
+    )
   } catch (error) {
     return failed('Could not drain workers: ' + message(error), plan.before)
   }
@@ -611,6 +681,31 @@ export async function launchDeploy(
 /** The deps of a real deploy. */
 export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps => ({
   run: runCommand,
+  recordDrain: async (attemptId, signal, invocations) => {
+    const c = configFromEnv(env)
+    const { record, confirm } = recordDrainSql(attemptId, invocations)
+    const execute = async (query: string, signal: AbortSignal) => {
+      await runCommand(
+        'docker',
+        [
+          'exec',
+          c.container,
+          'psql',
+          '-U',
+          c.user,
+          '-d',
+          c.db,
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-c',
+          query,
+        ],
+        { cwd: plan.dir, env, signal },
+      )
+    }
+    await execute(record, signal)
+    return (confirmationSignal, invocation) => execute(confirm(invocation), confirmationSignal)
+  },
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),
   restore: async (backup) => restoreDump(backup, configFromEnv(env).db, containerIo(env)),

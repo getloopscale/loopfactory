@@ -1,5 +1,5 @@
 // A job delivered again after its worker stopped: the task fails with a reason of its own, where a
-// person sees it, and nothing runs again.
+// person sees it unless a deploy recorded the interruption.
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { eq } from 'drizzle-orm'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -7,10 +7,23 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentMessage, ingress, question, stageEvent, task, type TaskStage } from '../db/schema'
+import {
+  agentMessage,
+  decision,
+  ingress,
+  question,
+  stageEvent,
+  task,
+  type TaskStage,
+} from '../db/schema'
 import { claimTurn, createSession, eventsAfter, getSession, sendMessage } from '../code/store'
 
-import { DRAIN_MS, runDeploy } from '../self-deploy/deploy'
+import { retryableFailure } from '../../shared/panel'
+import { FakeGithub } from '../../test/fake-github'
+import { runDueRetries } from '../panel/retry-waiting'
+import { recordDrainSql } from '../self-deploy/drain-record'
+import { inTransactionForRun } from './resume-queue'
+import { DRAIN_MS, drainWorkers, runDeploy } from '../self-deploy/deploy'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
 import { failStoppedTask, replacementKey, WORKER_STOPPED } from './job-redelivery'
@@ -32,6 +45,7 @@ beforeEach(async () => {
   await getPool().query(
     'truncate table loopzero_jobs, code_event, code_session, agent_message, question, stage_event, task, ingress restart identity cascade',
   )
+  await getPool().query("delete from setting where key like 'self-deploy:drain:%'")
   vi.resetAllMocks()
   jobDeps.mockResolvedValue({})
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -435,6 +449,209 @@ describe('a conversation delivered again when a message is not its own (#948)', 
   })
 })
 
+async function recordDrain(id: number, _signal: AbortSignal, invocations: string[]) {
+  const { record, confirm } = recordDrainSql(id, invocations)
+  await getPool().query(record)
+  return async (_signal: AbortSignal, invocation: string) => {
+    await getPool().query(confirm(invocation))
+  }
+}
+
+async function confirmedDrain() {
+  const confirm = await recordDrain(83, new AbortController().signal, [busyInvocation])
+  await confirm(new AbortController().signal, busyInvocation)
+}
+
+const busyInvocation = 'b'.repeat(32)
+const crashedInvocation = 'a'.repeat(32)
+
+it.each(['run-task', 'resume-task'])(
+  'excludes an independently stopped %s with a live lease from another worker’s drain',
+  async (name) => {
+    const crashed = await aTask('verify')
+    const input =
+      name === 'resume-task'
+        ? { taskId: crashed, questionId: await anAnswer(crashed) }
+        : { taskId: crashed }
+    const unrelated = await aJob(name, input)
+    await delivered(unrelated)
+    await holdRun(getDb(), crashed, unrelated, crashedInvocation)
+    // A failed drain of this worker left a snapshot. Replaying the plan must not confirm it.
+    await recordDrain(83, new AbortController().signal, [crashedInvocation])
+    const busy = await aTask('review')
+    const busyInput =
+      name === 'resume-task' ? { taskId: busy, questionId: await anAnswer(busy) } : { taskId: busy }
+    const killed = await aJob(name, busyInput)
+    await delivered(killed)
+    await holdRun(getDb(), busy, killed, busyInvocation)
+    await confirmedDrain()
+    await handler('../jobs/' + name, input, await delivered(unrelated))
+    const failure = (await lastEvent(crashed))?.detail as Record<string, unknown>
+    expect(failure).not.toHaveProperty('deployAttemptId')
+    expect(retryableFailure(failure)).toBeNull()
+    expect(await stageOf(crashed)).toBe('failed')
+    await handler('../jobs/' + name, busyInput, await delivered(killed))
+    expect((await lastEvent(busy))?.detail).toMatchObject({ deployAttemptId: 83 })
+  },
+)
+
+it.each(['ended', 'superseded', 'cancelled'])(
+  'leaves a recorded run alone after it is %s',
+  async (change) => {
+    const taskId = await aTask('verify')
+    const jobId = await aJob('run-task', { taskId })
+    await delivered(jobId)
+    await holdRun(getDb(), taskId, jobId, busyInvocation)
+    await confirmedDrain()
+    if (change === 'superseded') await holdRun(getDb(), taskId, 'new-job', busyInvocation)
+    else
+      await getDb()
+        .update(task)
+        .set(change === 'ended' ? { runJobEndedAt: new Date() } : { stage: 'cancelled' })
+        .where(eq(task.id, taskId))
+    await handler('../jobs/run-task', { taskId }, await delivered(jobId))
+    expect(await stageOf(taskId)).toBe(change === 'cancelled' ? 'cancelled' : 'verify')
+    expect(await lastEvent(taskId)).toBeUndefined()
+  },
+)
+
+it.each(['kill refused', 'deadline before kill'] as const)(
+  'keeps an independent stop manual after a drain fails (%s)',
+  async (failure) => {
+    const taskId = await aTask('verify')
+    const jobId = await aJob('run-task', { taskId })
+    await delivered(jobId)
+    await holdRun(getDb(), taskId, jobId, busyInvocation)
+    const worker = 'aifactory-worker@1.service'
+    let elapsed = 0
+    const calls: string[] = []
+    const result = await drainWorkers(
+      {
+        now: () => elapsed,
+        sleep: async (ms) => {
+          elapsed += ms
+        },
+        run: async (_, args) => {
+          if (args.includes('list-units')) return worker
+          if (args.some((arg) => arg.includes('InvocationID')))
+            return `Id=${worker}\nActiveState=deactivating\nMainPID=123\nInvocationID=${busyInvocation}`
+          if (args.includes('show')) return 'deactivating'
+          if (args.includes('kill')) {
+            calls.push('kill')
+            if (failure === 'kill refused') throw new Error(failure)
+          }
+          if (args.includes('restart')) calls.push('restart')
+          return ''
+        },
+      },
+      '/production',
+      {},
+      [],
+      async (signal, invocations) => {
+        const confirm = await recordDrain(83, signal, invocations)
+        calls.push('record')
+        if (failure === 'deadline before kill') elapsed = DRAIN_MS - 3000
+        return confirm
+      },
+    ).then(
+      () => 'success',
+      (error: Error) => error.message,
+    )
+    await handler('../jobs/run-task', { taskId }, await delivered(jobId))
+    const detail = (await lastEvent(taskId))?.detail as Record<string, unknown>
+    expect(detail).toMatchObject({ error: WORKER_STOPPED, job: 'run-task' })
+    expect(detail).not.toHaveProperty('deployAttemptId')
+    expect(retryableFailure(detail)).toBeNull()
+    expect(await stageOf(taskId)).toBe('failed')
+    expect(result).toContain(failure === 'deadline before kill' ? 'deadline' : failure)
+    expect(calls).toEqual(
+      failure === 'deadline before kill' ? ['record', 'restart'] : ['record', 'kill', 'restart'],
+    )
+  },
+)
+
+it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed out'] as const)(
+  'confirms each interrupted delivery independently when the drain fails (%s)',
+  async (failure) => {
+    const run = { taskId: await aTask('verify') }
+    const resumed = await aTask('review')
+    const resume = { taskId: resumed, questionId: await anAnswer(resumed) }
+    const jobs = [
+      {
+        name: 'run-task',
+        input: run,
+        unit: 'aifactory-worker@1.service',
+        invocation: '1'.repeat(32),
+      },
+      {
+        name: 'resume-task',
+        input: resume,
+        unit: 'aifactory-worker@2.service',
+        invocation: '2'.repeat(32),
+      },
+    ]
+    const held = []
+    for (const job of jobs) {
+      const id = await aJob(job.name, job.input)
+      await delivered(id)
+      await holdRun(getDb(), job.input.taskId, id, job.invocation)
+      held.push({ ...job, id })
+    }
+    let elapsed = 0
+    const killed: string[] = []
+    let restarted = false
+    await expect(
+      drainWorkers(
+        {
+          now: () => elapsed,
+          sleep: async (ms) => {
+            elapsed += ms
+          },
+          run: async (_, args) => {
+            if (args.includes('list-units')) return jobs.map((j) => j.unit).join('\n')
+            if (args.some((arg) => arg.includes('InvocationID')))
+              return jobs
+                .map(
+                  (j, i) =>
+                    `Id=${j.unit}\nActiveState=deactivating\nMainPID=${123 + i}\nInvocationID=${j.invocation}`,
+                )
+                .join('\n\n')
+            if (args.includes('show')) return 'deactivating\ndeactivating'
+            if (args.includes('kill')) {
+              for (const job of jobs.filter((j) => args.includes(j.unit))) {
+                if (failure === job.name + ' refused') throw new Error(failure)
+                killed.push(job.name)
+              }
+            }
+            if (args.includes('stop') && !args.includes('--no-block')) {
+              if (failure === 'stop refused') throw new Error(failure)
+              if (failure === 'stop timed out') elapsed = DRAIN_MS - 2000
+            }
+            if (args.includes('restart')) restarted = true
+            return ''
+          },
+        },
+        '/production',
+        {},
+        [],
+        (signal, invocations) => recordDrain(83, signal, invocations),
+      ),
+    ).rejects.toThrow(failure === 'stop timed out' ? 'deadline' : failure)
+    expect(restarted).toBe(true)
+    for (const { name, input, id } of held) {
+      const interrupted = failure !== name + ' refused'
+      expect(killed.includes(name)).toBe(interrupted)
+      await handler('../jobs/' + name, input, await delivered(id))
+      const event = await lastEvent(input.taskId)
+      expect(event?.stage).toBe('failed')
+      const detail = event?.detail as Record<string, unknown>
+      expect(detail.deployAttemptId).toBe(interrupted ? 83 : undefined)
+      expect(retryableFailure(detail)).toBe(interrupted ? 'environment' : null)
+    }
+    expect(await resumedAtOf(resume.questionId)).toEqual(claimedAt)
+  },
+)
+
 it('deploys after a bounded drain and redelivers the interrupted build to settle its holder', async () => {
   const taskId = await aTask('build')
   const jobId = await aJob('run-task', { taskId })
@@ -442,7 +659,7 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
   const options = { maxAttemptsByName: { 'run-task': definition.maxAttempts! } }
   const [first] = await jobBackend().dequeue(options)
   expect(first.jobId).toBe(jobId)
-  await getPool().query('update task set run_job_id=$1 where id=$2', [jobId, taskId])
+  await holdRun(getDb(), taskId, jobId, busyInvocation)
   const commit = 'b'.repeat(40)
   const worker = 'aifactory-worker@1.service'
   let elapsed = 0
@@ -461,6 +678,7 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
       resultFile: '/state/result',
     },
     {
+      recordDrain,
       now: () => elapsed,
       sleep: async (ms) => {
         elapsed += ms
@@ -468,6 +686,8 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
       run: async (_, args) => {
         if (args.includes('rev-parse')) return commit
         if (args.includes('list-units')) return worker
+        if (args.some((arg) => arg.includes('InvocationID')))
+          return `Id=${worker}\nActiveState=deactivating\nMainPID=123\nInvocationID=${busyInvocation}`
         if (args.includes('show')) return 'deactivating'
         if (args.includes('kill') && args.includes(worker)) {
           killedAt = elapsed
@@ -497,4 +717,88 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
   await handler('../jobs/run-task', { taskId }, again.attempts)
   expect(await stageOf(taskId)).toBe('failed')
   expect(runTask).not.toHaveBeenCalled()
+
+  expect((await lastEvent(taskId))?.detail).toMatchObject({
+    failedAt: 'build',
+    error: WORKER_STOPPED,
+    deployAttemptId: 1,
+  })
+  const api = new FakeGithub()
+  api.repo('paulo/app').heads.set(`factory/${seeded}`, 'pushed')
+  const deps = {
+    db: getDb(),
+    api,
+    inTransaction: inTransactionForRun,
+    github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
+    enqueueResume: async () => {},
+    deleteSnapshot: async () => {},
+  }
+  const pass = () => runDueRetries(deps, { limit: 1, now: new Date(Date.now() + 6 * 60_000) })
+  expect(await pass()).toMatchObject({ started: 1 })
+  expect(await pass()).toMatchObject({ started: 0 })
+  expect(await stageOf(taskId)).toBe('intake')
+  expect(api.callsTo('deleteBranch')).toEqual([])
+  expect(await getDb().select().from(decision)).toEqual([])
+  const queued = await getPool().query(
+    "select input from loopzero_jobs where name = 'run-task' and attempts = 0",
+  )
+  expect(queued.rows).toEqual([{ input: { taskId, resume: true } }])
+})
+
+it('gives back a claimed answer still waiting even when the deploy confirmed its worker kill', async () => {
+  const taskId = await aTask('waiting')
+  const questionId = await anAnswer(taskId)
+  const input = { taskId, questionId }
+  const id = await aJob('resume-task', input)
+  await delivered(id)
+  await holdRun(getDb(), taskId, id, busyInvocation)
+  await confirmedDrain()
+  await handler('../jobs/resume-task', input, await delivered(id))
+  expect(await stageOf(taskId)).toBe('waiting')
+  expect(await resumedAtOf(questionId)).toBeNull()
+  expect(
+    (await resumeJobs()).filter((job) => job.key === replacementKey(questionId, claimedAt)),
+  ).toEqual([{ key: replacementKey(questionId, claimedAt), input }])
+  expect(await lastEvent(taskId)).toBeUndefined()
+})
+
+it.each(['verify', 'review'] as const)(
+  'attributes a stopped resume in %s to its own drain',
+  async (stage) => {
+    const taskId = await aTask(stage)
+    const questionId = await anAnswer(taskId)
+    const input = { taskId, questionId }
+    const id = await aJob('resume-task', input)
+    await delivered(id)
+    await holdRun(getDb(), taskId, id, busyInvocation)
+    await confirmedDrain()
+    await handler('../jobs/resume-task', input, await delivered(id))
+    expect((await lastEvent(taskId))?.detail).toMatchObject({
+      failedAt: stage,
+      job: 'resume-task',
+      error: WORKER_STOPPED,
+      deployAttemptId: 83,
+    })
+    expect(await resumedAtOf(questionId)).toEqual(claimedAt)
+  },
+)
+
+it('does not transfer a drain to a later run of the same task or a stopped merge', async () => {
+  const taskId = await aTask('verify')
+  const old = await aJob('run-task', { taskId })
+  await delivered(old)
+  await holdRun(getDb(), taskId, old, busyInvocation)
+  const merge = { taskId: await aTask('merge', 'abc1234'), sha: 'abc1234' }
+  const mergeId = await aJob('merge-task', merge)
+  await delivered(mergeId)
+  await confirmedDrain()
+  const next = await aJob('run-task', { taskId })
+  await delivered(next)
+  await holdRun(getDb(), taskId, next)
+  await handler('../jobs/run-task', { taskId }, await delivered(next))
+  await handler('../jobs/merge-task', merge, await delivered(mergeId))
+  for (const id of [taskId, merge.taskId]) {
+    expect(await stageOf(id)).toBe('failed')
+    expect((await lastEvent(id))?.detail).not.toHaveProperty('deployAttemptId')
+  }
 })
