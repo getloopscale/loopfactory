@@ -152,10 +152,13 @@ export function codexHarness(
     }
     // `cwd` is quoted, and `resume` is checked to be a UUID.
     if (resume) assertSessionId(resume)
+    // Only exec accepts --sandbox, so it must precede the resume subcommand.
+    const exec = input.ask ? 'exec --sandbox read-only' : 'exec'
+    const bypass = input.ask ? '' : ' --dangerously-bypass-approvals-and-sandbox'
     return backend.uploadFile(PROMPT_FILE, prompt).then(() =>
       executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} exec${resume ? ` resume ${resume}` : ''}${model}${effort} --skip-git-repo-check ${input.ask ? '--sandbox read-only' : '--dangerously-bypass-approvals-and-sandbox'} --json - < ${PROMPT_FILE}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} ${exec}${resume ? ` resume ${resume}` : ''}${model}${effort} --skip-git-repo-check${bypass} --json - < ${PROMPT_FILE}`,
         input,
         seen
           ? (line) => {

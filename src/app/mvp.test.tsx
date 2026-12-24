@@ -1384,7 +1384,13 @@ describe('a new job', () => {
     await waitFor(() => expect(created).toHaveBeenCalledOnce())
     expect(calls.find((c) => c.method === 'POST')).toMatchObject({
       url: '/api/panel/jobs',
-      body: { repository: 'paulo/app', title: 'Add truncate', body: 'Write it.', start: true },
+      body: {
+        repository: 'paulo/app',
+        title: 'Add truncate',
+        body: 'Write it.',
+        start: true,
+        needsApproval: false,
+      },
       csrf: '1',
     })
     expect(created.mock.calls[0][0]).toMatchObject({ number: 14, started: true })
@@ -1401,10 +1407,14 @@ describe('a new job', () => {
     await open()
     await waitFor(() => expect(screen.getByLabelText('Repository')).toBeDefined())
     fireEvent.click(screen.getByLabelText('Start now'))
+    fireEvent.click(screen.getByLabelText(/Require owner approval/))
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Later' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('is not enabled'))
-    expect((calls.find((c) => c.method === 'POST')?.body as { start: boolean }).start).toBe(false)
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+      start: false,
+      needsApproval: true,
+    })
     expect(screen.getByRole('dialog')).toBeDefined()
     expect(created).not.toHaveBeenCalled()
   })

@@ -4,8 +4,9 @@ import { z } from 'zod'
 import { getDb } from '../../db'
 import { effectiveEnv } from '../../factory/settings'
 import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../factory/chat-tools'
-import { actionDeps, workDeps } from '../../panel/deps'
+import { actionDeps, businessDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
+import { readChatIssue, answerChatQuestion } from '../../panel/business-board'
 import { createJob, enabledRepository, startIssue } from '../../panel/work'
 
 /** Reading: free. These return facts about the factory, and nothing that can change it. */
@@ -47,21 +48,29 @@ export const taskDetailTool = tool('task_detail')
   .execute(async ({ id }) => describeTask(getDb(), id))
   .build()
 
-const existingIssue = z.object({
+const issueTarget = z.object({
   repository: z.string().trim().min(1).max(200).describe('owner/name of an enabled repository'),
-  issueNumber: z.number().int().positive().describe('GitHub issue number'),
+  issueNumber: z.number().int().positive().describe('GitHub issue number, not a task ID'),
 })
 
 export const issueDetailTool = tool('issue_detail')
   .describe(
     'Show a GitHub issue’s description, labels and comments directly in the panel, even without a factory task. No approval or label is needed.',
   )
-  .input(existingIssue)
+  .input(issueTarget)
   .execute(async ({ repository, issueNumber }) => {
-    // Only the panel fetches untrusted GitHub text. Keep it out of the model and chat history.
+    // For this display, only the panel fetches untrusted GitHub text. Keep it out of the model and chat history.
     const { fullName } = await enabledRepository({ db: getDb() }, repository)
     return `Panel will load ${fullName}#${issueNumber}`
   })
+  .build()
+
+export const readIssueTool = tool('read_issue')
+  .describe(
+    'Read a GitHub issue, its state and all comments, plus its factory task and current question if any.',
+  )
+  .input(issueTarget)
+  .execute(async (input) => readChatIssue(businessDeps(), input))
   .build()
 
 export const backlogProgressTool = tool('backlog_progress')
@@ -99,11 +108,30 @@ export const requestChangesTool = tool('request_changes')
   })
   .build()
 
+export const answerQuestionTool = tool('answer_question')
+  .describe(
+    "Record the owner's answer, queue continuation and post it on the GitHub issue. Retry an unconfirmed post with the same answer.",
+  )
+  .input(
+    issueTarget.extend({
+      questionId: z.number().int().positive().describe('Question ID returned by read_issue'),
+      answer: z.string().max(4000).regex(/\S/),
+    }),
+  )
+  .execute(async (input) => {
+    const { commentId } = await answerChatQuestion(businessDeps(), input)
+    const target = `${input.repository}#${input.issueNumber}`
+    return commentId === null
+      ? `Answer recorded and continuation queued for ${target}. GitHub has not confirmed the comment. Retry only the same answer.`
+      : `Answer recorded and posted to ${target}: https://github.com/${input.repository}/issues/${input.issueNumber}#issuecomment-${commentId}`
+  })
+  .build()
+
 export const startIssueTool = tool('start_issue')
   .describe(
     'Start work by adding the factory label to an existing GitHub issue. Never use this to read an issue.',
   )
-  .input(existingIssue)
+  .input(issueTarget)
   .execute(async ({ repository, issueNumber }) => {
     const name = await startIssue(workDeps(), repository, issueNumber)
     return `Added the factory label to ${name}#${issueNumber}.`

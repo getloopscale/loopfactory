@@ -217,12 +217,22 @@ describe('the settings form of a repository', () => {
   const s = en.repositories.settings
 
   /** Serves `current()` as the list, records every PUT body, and refuses a PUT while `refuse` is set. */
-  function serve(current: () => RepositoriesView, refuse = { on: false }) {
+  function serve(
+    current: () => RepositoriesView,
+    refuse = { on: false },
+    assistant?: () => Response,
+  ) {
     const puts: Record<string, unknown>[] = []
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/agents/assist-setup' && assistant) return assistant()
+        if (url === '/api/panel/repositories/paulo/app/setup')
+          return Response.json({
+            checks: 'install: npm ci\ntest: npm test',
+            integration: 'integration: npm run test:integration',
+          })
         if (init?.method === 'PUT') {
           if (refuse.on) {
             return new Response(JSON.stringify({ message: 'refused' }), { status: 500 })
@@ -265,6 +275,83 @@ describe('the settings form of a repository', () => {
   const refresh = () =>
     fireEvent.click(screen.getByRole('button', { name: en.repositories.refresh }))
   const save = () => fireEvent.click(screen.getByRole('button', { name: s.save }))
+
+  const stream = (...chunks: object[]) =>
+    new Response(
+      [{ type: 'start' }, ...chunks, { type: 'finish' }]
+        .map((chunk) => 'data: ' + JSON.stringify(chunk) + '\n\n')
+        .join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    )
+
+  it('recovers each checks field after a masked stream failure and saves only on request', async () => {
+    const puts = serve(
+      () => withRepo({ checks: [{ name: 'test', command: 'npm test' }] }),
+      undefined,
+      () => stream({ type: 'error', errorText: 'An error occurred.' }),
+    )
+    const buttons = await screen.findAllByRole('button', { name: en.assist.label.setup })
+    const checks = screen.getByPlaceholderText(s.checksPlaceholder) as HTMLTextAreaElement
+    fireEvent.click(buttons[0])
+    await screen.findByText(en.assist.fallbackChecks)
+    expect(screen.queryByText(en.assistProblems.couldNot('An error occurred.'))).toBeNull()
+    expect(checks.value).toBe('test: npm test')
+    fireEvent.click(screen.getByRole('button', { name: en.assist.dismiss }))
+    expect(checks.value).toBe('test: npm test')
+    for (const button of buttons.slice(0, 2)) {
+      fireEvent.click(button)
+      fireEvent.click(await screen.findByRole('button', { name: en.assist.use }))
+    }
+    expect(checks.value).toBe('install: npm ci\ntest: npm test')
+    expect(puts).toEqual([])
+    save()
+    await waitFor(() =>
+      expect(puts).toEqual([
+        {
+          checks: [
+            { name: 'install', command: 'npm ci' },
+            { name: 'test', command: 'npm test' },
+          ],
+          integrationChecks: [{ name: 'integration', command: 'npm run test:integration' }],
+        },
+      ]),
+    )
+  })
+
+  it.each([false, true])(
+    'applies the model proposal and domains only on acceptance (closing error %s)',
+    async (lateError) => {
+      const puts = serve(
+        () => withRepo({}),
+        undefined,
+        () =>
+          stream(
+            {
+              type: 'tool-input-available',
+              toolName: 'propose',
+              toolCallId: 'p',
+              dynamic: true,
+              input: { text: 'test: pytest', domains: ['pypi.org'], notes: 'Uses Python.' },
+            },
+            { type: 'tool-output-available', toolCallId: 'p', output: 'Shown.' },
+            ...(lateError ? [{ type: 'error', errorText: 'An error occurred.' }] : []),
+          ),
+      )
+      fireEvent.click((await screen.findAllByRole('button', { name: en.assist.label.setup }))[0])
+      const accept = await screen.findByRole('button', { name: en.assist.use })
+      expect(screen.queryByText(en.assistProblems.couldNot('An error occurred.'))).toBeNull()
+      expect(box(s.domains).value).toBe('')
+      fireEvent.click(accept)
+      expect(box(s.domains).value).toBe('pypi.org')
+      expect(puts).toEqual([])
+      save()
+      await waitFor(() =>
+        expect(puts).toEqual([
+          { checks: [{ name: 'test', command: 'pytest' }], egress: ['pypi.org'] },
+        ]),
+      )
+    },
+  )
 
   it('refreshes health when saving clears previously proven checks', async () => {
     const puts = serve(() => withRepo({ checks: [{ name: 'test', command: 'npm test' }] }))

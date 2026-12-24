@@ -5,7 +5,14 @@ import {
   type Staging,
 } from '../agents/prompts/release-check'
 
-import { parseExploration, parseJourney, parseReproduction, type SeenFinding } from './answer'
+import {
+  deliberateFailure,
+  parseExploration,
+  parseJourney,
+  parseReproduction,
+  type SeenEvidence,
+  type SeenFinding,
+} from './answer'
 import {
   blockRound,
   endJourney,
@@ -17,10 +24,10 @@ import {
   type BlockDeps,
   type Settled,
 } from './apply'
-import type { PreflightFailure } from './decide'
+import { EXPLORER, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress } from './facts'
-import { JOURNEYS, type Journey } from './journeys'
+import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys'
 
 /**
  * Runs a round: one agent per journey, one that explores, a second agent over every finding, and
@@ -41,9 +48,6 @@ export type RoundDeps = BlockDeps & {
   /** Every delivery must verify the release and see staging take a canary before any agent runs. */
   preflight: (round: { tag: string; sha: string }) => Promise<PreflightFailure | undefined>
 }
-
-/** The role exploration findings are filed under. */
-export const EXPLORER = 'explorer'
 
 const NO_ANSWER = 'The agent did not end with the answer asked for.'
 
@@ -77,12 +81,36 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
   evidence: [],
 })
 
+/** Account for each repository once. An access check can explain an alternative, never the proof itself. */
+function noSuitableRepository(staging: Staging, evidence: SeenEvidence[]) {
+  const pending = new Set(staging.repositories.map((name) => name.toLowerCase()))
+  if (evidence.length !== pending.size) return false
+  let proved = false
+  for (const { did, saw, url } of evidence) {
+    const match = /^(proof for|checked access for) (.+)$/.exec(did.toLowerCase())
+    if (!match || !pending.delete(match[2])) return false
+    if (match[1] === 'proof for') {
+      if (!deliberateFailure(saw)) return false
+      proved = true
+    } else {
+      const denied = NO_ACCESS_BADGES.some((badge) => badge.toLowerCase() === saw.toLowerCase())
+      if (!denied && saw !== NOT_LISTED) return false
+      if (!URL.canParse(url)) return false
+      const page = new URL(url)
+      if (page.origin !== new URL(staging.url).origin) return false
+      if (!/^\/repositories\/?$/.test(page.pathname)) return false
+    }
+  }
+  return proved
+}
+
 async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   await startJourney(deps.db, roundId, journey.key)
   const by = `journey:${journey.key}`
   const run = await deps.agent(journeyPrompt(deps.staging, journey), by)
   const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
-  const answer = run.ok ? parseJourney(run.answer) : undefined
+  const repositoryCount = journey.requiresUsableRepository ? deps.staging.repositories.length : 0
+  const answer = run.ok ? parseJourney(run.answer, repositoryCount) : undefined
   if (!answer) {
     const observed = run.ok ? NO_ANSWER : `The agent did not finish: ${run.reason}`
     await endJourney(deps.db, roundId, journey.key, {
@@ -92,7 +120,14 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     })
     return
   }
-  const missing = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  const missingTask = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  const missingRepository =
+    journey.requiresUsableRepository &&
+    answer.prepared === false &&
+    answer.passed === false &&
+    answer.findings.length === 0 &&
+    noSuitableRepository(deps.staging, answer.evidence)
+  const missing = missingTask || missingRepository
   if (!missing && answer.passed !== undefined) {
     const seen =
       !answer.passed && answer.findings.length === 0
@@ -103,7 +138,7 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   const named = [...answer.evidence, ...answer.findings.flatMap((finding) => finding.evidence)]
   await endJourney(deps.db, roundId, journey.key, {
     passed: missing ? undefined : answer.passed,
-    observed: missing ? 'no such task to work on' : answer.observed,
+    observed: missingTask ? 'no such task to work on' : answer.observed,
     evidence: [
       ...evidenceOf(by, 'step', missing ? named : answer.evidence, kept),
       ...unnamedShots(by, 'step', kept, named),
@@ -130,7 +165,7 @@ async function reproduce(deps: RoundDeps, roundId: number) {
     const verdict = run.ok ? parseReproduction(run.answer) : undefined
     const observed = verdict?.observed ?? (run.ok ? NO_ANSWER : run.reason)
     const pieces = verdict?.evidence ?? []
-    await recordReproduction(deps.db, finding.id, {
+    await recordReproduction(deps.db, finding, {
       reproduced: verdict?.reproduced ?? false,
       symptom: verdict?.symptom,
       surface: verdict?.surface,

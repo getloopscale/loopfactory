@@ -174,6 +174,22 @@ describe('groupChats', () => {
 })
 
 describe('describeApproval', () => {
+  it('shows the issue and entire proposed answer in both languages', () => {
+    const input = {
+      repository: 'owner/repo',
+      issueNumber: 88,
+      questionId: 3,
+      answer: 'Hello!\n' + 'x'.repeat(3900),
+    }
+    for (const card of [
+      describe_('answer_question', input),
+      describeApproval('answer_question', input),
+    ]) {
+      expect(card.request).toContain('owner/repo#88')
+      expect(card.request).toContain(input.answer)
+    }
+  })
+
   it('names the existing issue and the factory label in both languages', () => {
     const input = { repository: 'owner/repo', issueNumber: 14 }
     for (const card of [describe_('start_issue', input), describeApproval('start_issue', input)]) {
