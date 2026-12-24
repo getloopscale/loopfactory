@@ -6,7 +6,10 @@ import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
 import type { EvalCase } from './cases'
 
-export type JudgeCase = Pick<EvalCase, 'id' | 'repository' | 'baseSha' | 'checks' | 'egress'> & {
+export type JudgeCase = Pick<
+  EvalCase,
+  'id' | 'repository' | 'integrationBranch' | 'baseSha' | 'checks' | 'egress'
+> & {
   /** Repository-relative paths and bytes supplied by trusted case storage. */
   withheld: ReadonlyArray<{ path: string; content: string | Buffer }>
 }
@@ -39,6 +42,9 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
     backend,
     `git init -q ${REPO} && ${git} fetch --depth=1 ${origin} ${c.baseSha} && ${git} checkout --detach ${c.baseSha}`,
   )
+  // Recorded checks compare against origin/<branch> as it was when the case started.
+  const baseRef = quote(`refs/remotes/origin/${c.integrationBranch}`)
+  await setup(backend, `${git} update-ref ${baseRef} ${c.baseSha}`)
   await backend.uploadFile(BUNDLE, bundle)
   // Unbundle verifies prerequisites and imports objects without installing any supplied refs.
   const refs = await setup(backend, `${git} bundle unbundle ${BUNDLE}`)

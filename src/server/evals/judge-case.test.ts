@@ -15,6 +15,7 @@ function example(...commands: string[]): JudgeCase {
   return {
     id: 'o/r#7',
     repository: 'o/r',
+    integrationBranch: 'workspace',
     baseSha: 'a'.repeat(40),
     checks: commands.map((command) => ({ name: command, command })),
     egress: [],
@@ -76,6 +77,28 @@ describe('judgeCase', () => {
       rmSync(f.dir, { recursive: true, force: true })
     }
   })
+
+  it.each(['workspace', 'team/integration'])(
+    'pins origin/%s to the recorded base for comparisons with the delivered head',
+    async (integrationBranch) => {
+      const f = fixture()
+      try {
+        const ref = `origin/${integrationBranch}`
+        const c = {
+          ...example(
+            `test "$(git rev-parse --verify ${ref})" = ${f.baseSha}`,
+            `test "$(git rev-list ${ref}..HEAD)" = ${f.taskSha}`,
+            `test "$(git diff --name-only ${ref}...HEAD -- answer)" = answer`,
+          ),
+          integrationBranch,
+          baseSha: f.baseSha,
+        }
+        expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+      } finally {
+        rmSync(f.dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('overwrites a passing replacement test with the failing trusted copy', async () => {
     const f = fixture()
