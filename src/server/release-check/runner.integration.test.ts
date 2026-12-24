@@ -412,8 +412,11 @@ describe('running a release check round', () => {
     expect(passes.at(-1)).toBe('reproduce:1')
     expect(opened).toEqual(['release: The tag is missing'])
     const [row] = await getDb().select().from(releaseCheckFinding)
-    expect(row.signature).toBe('release-check:wrong_state_shown:/repositories')
-    expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
+    expect(row.signature).toBe('release-check:release:wrong_state_shown')
+    expect(row.evidence).toEqual([
+      { surface: '/repositories' },
+      { kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' },
+    ])
   })
 
   it('files a prepared journey failure only after a second agent reproduced it', async () => {
@@ -595,6 +598,7 @@ describe('running a release check round', () => {
     ])
     const [finding] = await getDb().select().from(releaseCheckFinding)
     expect(finding.evidence).toEqual([
+      { surface: '/work' },
       { kind: 'step', by: 'journey:release', ...step, shotId: shots[1].id },
       { kind: 'second_pass', by: 'reproduce:1', saw: 'The same.' },
       { kind: 'second_pass', by: 'reproduce:1', ...step, shotId: shots[3].id },
@@ -659,8 +663,12 @@ it('resumes interrupted filing without redeploying staging or running another ag
   expect(opened).toHaveLength(1)
 })
 
-async function reproducedAtExpiry(id: number, surface: string) {
-  const finding = await reportFinding(getDb(), id, { ...SEEN, source: 'release', severity: 'high' })
+async function reproducedAtExpiry(id: number, surface: string, source = 'release') {
+  const finding = await reportFinding(getDb(), id, {
+    ...SEEN,
+    source,
+    severity: 'high',
+  })
   await recordReproduction(getDb(), finding, {
     reproduced: true,
     symptom: 'wrong_state_shown',
@@ -687,7 +695,8 @@ it('reconciles a lost create after cron expiry without exceeding the quota or re
       { explored: false },
     ),
   ).rejects.toThrow('response lost')
-  for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++) await reproducedAtExpiry(id, '/more-' + i)
+  for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
+    await reproducedAtExpiry(id, '/more-' + i, 'explorer')
   const late = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
   expect(await endExpiredRounds(d.db, 'o/factory', late)).toEqual([id])
   const [ended] = await d.db.select().from(releaseCheckRound)
@@ -722,7 +731,7 @@ it('retries an unfinished claim after expiry even with browser work left in the 
   const late = Date.now() + ROUND_LIMIT_MS + 1000
   await d.db.insert(failureSignature).values({
     repository: 'o/factory',
-    signature: 'release-check:wrong_state_shown:/first',
+    signature: 'release-check:release:wrong_state_shown',
     filedAt: new Date(late - 2000),
   })
   let preflights = 0

@@ -155,7 +155,7 @@ export function roundState(progress: RoundProgress): RoundState {
 export type ReproducedFinding = {
   id: number
   severity: Severity
-  /** `release-check:<symptom>:<surface>`, the claim `fileOnce` files by. */
+  /** The claim produced by `findingSignature` for `fileOnce`. */
   signature: string
   /** An open issue that already says this, read before deciding. */
   openIssue?: number
@@ -222,8 +222,13 @@ export function pageSurface(value: string): string | undefined {
   }
 }
 
-export function findingSignature(symptom: Symptom, surface: string): string {
-  return `release-check:${symptom}:${surface}`
+/** The role exploration findings are filed under. */
+export const EXPLORER = 'explorer'
+
+export function findingSignature(source: string, symptom: Symptom, surface: string): string {
+  return source === EXPLORER
+    ? `release-check:${symptom}:${surface}`
+    : `release-check:${source}:${symptom}`
 }
 
 /** A finding an earlier round filed, and what GitHub says of its issue now. */

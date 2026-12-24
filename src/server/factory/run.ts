@@ -17,7 +17,7 @@ import {
   task,
   testProof,
 } from '../db/schema'
-import type { Issue } from '../github/issues'
+import { fetchIssue, issueLabels, type Issue } from '../github/issues'
 import { NEEDS_A_PERSON, type GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { KnowledgeFeed } from '../knowledge/feed'
@@ -37,6 +37,7 @@ import { evidenceOfNote } from './ci-wait'
 import { BaseProbe, sameChecks } from './base-checks'
 import {
   addsProofFinding,
+  checksForHead,
   alongside,
   proveTests,
   provedOnce,
@@ -72,6 +73,7 @@ import {
   installDetail,
   prepareInstall,
   type CheckResult,
+  type CheckSpec,
   type PreparedInstall,
   type Verdict,
 } from './evidence'
@@ -184,7 +186,13 @@ import {
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
 import { labelsWithRepoChoice } from './repo-config'
-import type { HandoffCause, Parked, RunResult, RunTaskDeps } from './run-types'
+import {
+  NEEDS_APPROVAL,
+  type HandoffCause,
+  type Parked,
+  type RunResult,
+  type RunTaskDeps,
+} from './run-types'
 import {
   createIsolatedSandbox,
   restoreIsolatedSandbox,
@@ -644,7 +652,13 @@ export class Run {
   private pushedFix: string | undefined
   /** The last commit the fixes ran on or made, so they never run twice on the same commit. */
   private fixedHead: string | undefined
+  private headChecks?: CheckSpec[]
+
   private get checks() {
+    return this.headChecks ?? this.configuredChecks
+  }
+
+  private get configuredChecks() {
     return withChangesetCheck(
       this.c.repo.checks ?? this.c.deps.checks ?? DEFAULT_CHECKS,
       this.usesChangesets,
@@ -2472,6 +2486,12 @@ export class Run {
     const { db } = deps
     state.current = 'verify'
     await this.roomFor('the checks', this.checkMs)
+    this.headChecks = await checksForHead(this.backend, {
+      repoDir: this.repoDir,
+      baseSha: this.baseSha,
+      headSha: sha,
+      checks: this.configuredChecks,
+    })
     await enterRunStage(
       db,
       taskId,
@@ -2857,6 +2877,19 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
+    // Labels can change while the builder works. Only the current issue decides this hold.
+    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
+    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
+    const labels = issueLabels.safeParse(issue.labels)
+    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
+    if (labels.data.includes(NEEDS_APPROVAL)) {
+      return this.handOver(sha, attempt, here, outcome, [], {
+        cause: 'owner_approval',
+        headline: 'The issue asks for owner approval',
+        reason:
+          'The issue has the needs-approval label. The owner must approve this change before it can be merged.',
+      })
+    }
     state.current = 'merge'
     await enterMerge(taskId, {
       branch,

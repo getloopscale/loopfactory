@@ -787,6 +787,7 @@ export const ptBR: Copy = {
     runsInDays: (n: number) => `roda de novo em ${n}d`,
   },
   newJob: {
+    chooseRepository: 'Escolha um repositório',
     open: 'Novo trabalho',
     title: 'Novo trabalho',
     description:
@@ -797,6 +798,7 @@ export const ptBR: Copy = {
     titleField: 'Título',
     bodyField: 'O que ele deve fazer, e como você vai saber que funcionou?',
     startNow: 'Começar agora',
+    needsApproval: 'Exigir aprovação do proprietário antes do merge (needs-approval)',
     create: 'Criar trabalho',
     close: 'Fechar',
   },
@@ -1129,9 +1131,8 @@ export const ptBR: Copy = {
             : 'A fábrica consegue criar o que falta a partir da branch de release.',
       },
       label_missing: {
-        cause: (v) =>
-          `${v.repo} não tem o label "factory", que é o que pede à fábrica para pegar uma issue.`,
-        repair: () => 'A fábrica consegue criar o label.',
+        cause: (v) => `Labels ausentes em ${v.repo}: ${v.missing ?? 'factory'}.`,
+        repair: () => 'A fábrica consegue criar os labels ausentes.',
       },
       auto_merge_off: {
         cause: (v) =>
@@ -1272,7 +1273,10 @@ export const ptBR: Copy = {
           `Branches verificadas no GitHub: ${v.integration} (integração), ${v.preRelease} (pré-release), ${v.release} (release).`,
         repair: () => '',
       },
-      ok_label: { cause: () => 'O label "factory" existe.', repair: () => '' },
+      ok_label: {
+        cause: () => 'Os labels "factory" e "needs-approval" existem.',
+        repair: () => '',
+      },
       ok_auto_merge_free: {
         cause: (v) =>
           `${v.integration} não exige checks, então a fábrica faz o merge dos próprios pull requests.`,
@@ -2000,6 +2004,9 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    useLastMessage: 'Usar a última mensagem como issue',
+    createManually: 'Criar issue manualmente',
+    checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
     issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',

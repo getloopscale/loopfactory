@@ -707,6 +707,27 @@ describe('the coordinator on the panel', () => {
 })
 
 describe('inbox', () => {
+  it('keeps a failed check actionable and omits integrated work from pending reviews', async () => {
+    await seed('done', { headSha: 'tested', mergedSha: 'merged' })
+    const ready = await seed('done', { headSha: 'waiting' })
+    const error = 'no pull request: "test" failed at abc123d'
+    const failed = await seed('failed', {}, [{ stage: 'failed', detail: { error } }])
+
+    const items = await inbox(getDb())
+
+    expect(items).toHaveLength(2)
+    expect(items).toContainEqual(
+      expect.objectContaining({ kind: 'review', task: expect.objectContaining({ id: ready }) }),
+    )
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        kind: 'failed',
+        task: expect.objectContaining({ id: failed }),
+        summary: error,
+      }),
+    )
+  })
+
   it('lists what waits for a person, with why, oldest first, and leaves the rest out', async () => {
     await seed('build', {}, [{ stage: 'build' }])
     const failed = await seed('failed', {}, [

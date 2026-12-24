@@ -934,7 +934,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         coordinatorReason,
         at,
       })
-    } else if (card.stage === 'done' && !card.approved && !card.resolved) {
+    } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({
         task: card,
         kind: 'review',

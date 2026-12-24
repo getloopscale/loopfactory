@@ -40,10 +40,12 @@ describe('the journeys of a release check round', () => {
       expect(prepare).toMatch(/^Only if you found no such task/)
     })
 
-    it('prepares work through panel chat before attempting approval in an empty inbox', () => {
+    it('prepares labelled work through Engineering before attempting approval in an empty inbox', () => {
       expect(pick).toContain('An empty inbox is normal')
-      expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
-      expect(prepare).toContain('owner decision')
+      expect(prepare).toMatch(
+        /Require owner approval before merging.*needs-approval label.*Start now.*Create job/,
+      )
+      expect(prepare).not.toMatch(/request that the wording|panel chat/i)
       expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
       const prompt = journeyPrompt(
         { url: 'https://staging.example', repositories: ['owner/test'] },
@@ -63,10 +65,8 @@ describe('the journeys of a release check round', () => {
       expect(follow).toMatch(/handed over.*missing from the inbox.*both views/)
     })
 
-    it('offers New job as an alternative only when there is no eligible handoff', () => {
-      expect(prepare).toMatch(
-        /Only if you found no such task.*Alternatively, open Engineering.*New job/,
-      )
+    it('uses New job only when there is no eligible handoff', () => {
+      expect(prepare).toMatch(/Only if you found no such task.*open Engineering.*New job/)
       expect(prepare).toMatch(/New job.*test repository.*Start now.*Create job/)
     })
 

@@ -596,6 +596,7 @@ export const en = {
     runsInDays: (n: number) => `runs again in ${n}d`,
   },
   newJob: {
+    chooseRepository: 'Choose a repository',
     open: 'New job',
     title: 'New job',
     description:
@@ -606,6 +607,7 @@ export const en = {
     titleField: 'Title',
     bodyField: 'What should it do, and how will you know it works?',
     startNow: 'Start now',
+    needsApproval: 'Require owner approval before merging (needs-approval)',
     create: 'Create job',
     close: 'Close',
   },
@@ -1493,6 +1495,9 @@ export const en = {
     failedTitle: "I couldn't answer",
     noAnswer:
       'The assistant returned no answer. I can’t confirm whether the requested action took place. Check before trying again.',
+    useLastMessage: 'Use last message as issue',
+    createManually: 'Create issue manually',
+    checkIssue: 'Check GitHub first to avoid opening the same issue twice.',
     issueCreated: 'Issue created',
     failedHint:
       'The model did not answer. The most common cause is the OpenRouter key being out of credit or without permission for this model. The "Setup" page shows what is ready. Try again in a moment.',

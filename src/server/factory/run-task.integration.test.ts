@@ -41,6 +41,7 @@ import {
 import type { GithubApp } from '../github/app'
 import type { ChangedFile, IssueComment } from '../github/pulls'
 
+import { parseChecks } from '../../app/lib/repo-form'
 import { retryableFailure, type Stage } from '../../shared/panel'
 import { retryAt } from './auto-retry'
 import {
@@ -753,6 +754,113 @@ describe('runTask', () => {
       )
     })
   })
+
+  it.each([
+    { problem: 'missing', fields: {} },
+    { problem: 'null', fields: { labels: null } },
+    { problem: 'not an array', fields: { labels: 'factory' } },
+    { problem: 'missing name', fields: { labels: [{ name: 'factory' }, {}] } },
+    { problem: 'invalid name', fields: { labels: [{ name: 42 }] } },
+    { problem: 'blank name', fields: { labels: [{ name: '  ' }] } },
+  ])(
+    'queues no merge when GitHub returns unreadable labels at review ($problem)',
+    async ({ fields }) => {
+      const id = await seedTask()
+      const issue = { number: 7, title: 'Add truncate', body: 'Write truncate.' }
+      let pushed = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' push ')) pushed = true
+          return undefined
+        }),
+      )
+      const result = await runOnly(
+        deps(sandbox, {
+          fetchIssue: (repo, number, token) =>
+            githubIssues.fetchIssue(repo, number, token, async () =>
+              Response.json({ ...issue, ...(pushed ? fields : { labels: [{ name: 'factory' }] }) }),
+            ),
+        }),
+        id,
+      )
+      expect(await stagesOf(id)).toContain('review')
+      expect(await queuedMerges(id)).toEqual([])
+      expect(result).toMatchObject({ status: 'failed' })
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+    },
+  )
+
+  function approvalRun(
+    initial: boolean,
+    atMerge: boolean,
+    title = 'Add truncate',
+    body = 'Write truncate.',
+  ) {
+    let labelled = initial
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes(' push ')) labelled = atMerge
+        return undefined
+      }),
+    )
+    return deps(sandbox, {
+      fetchIssue: async () => ({
+        number: 7,
+        title,
+        body,
+        labels: labelled ? ['needs-approval'] : [],
+      }),
+    })
+  }
+
+  it.each([true, false])(
+    'holds a checked draft for owner approval (label at intake: %s)',
+    async (initial) => {
+      const id = await seedTask()
+      const result = await runOnly(approvalRun(initial, true), id)
+      expect(result).toMatchObject({ status: 'handoff', sha: 'abc123def', pullRequestUrl: PR_URL })
+      expect(await stagesOf(id)).toEqual([
+        'sandbox',
+        'build',
+        'push',
+        'verify',
+        'review',
+        'handoff',
+      ])
+      expect(await queuedMerges(id)).toEqual([])
+      expect(seen.drafts).toEqual([true])
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+      const [handoff] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(eq(stageEvent.stage, 'handoff'))
+      expect(handoff.detail).toMatchObject({ cause: 'owner_approval' })
+      expect(await inbox(getDb())).toMatchObject([
+        {
+          kind: 'handoff',
+          summary: expect.stringMatching(/issue.*needs-approval.*owner must approve/i),
+          task: { id, approved: false },
+        },
+      ])
+    },
+  )
+
+  it.each([
+    { title: 'Add truncate', body: 'Write truncate.', initial: false },
+    { title: 'Add truncate', body: 'Do not merge until the owner approves.', initial: false },
+    { title: 'Wait for owner approval before merging', body: 'Write truncate.', initial: false },
+    { title: 'Add truncate', body: 'Write truncate.', initial: true },
+  ])(
+    'integrates without a current label ($title, $body, label at intake: $initial)',
+    async ({ title, body, initial }) => {
+      const id = await seedTask()
+      const result = await runTask(approvalRun(initial, false, title, body), id)
+      expect(result.status).toBe('done')
+      expect(seen.merges).toEqual([{ number: 12, sha: 'abc123def' }])
+    },
+  )
 
   it('ends an approved run in merge, with a merge-task job for the approved commit and no pull request yet', async () => {
     const id = await seedTask()
@@ -3024,6 +3132,56 @@ describe('runTask review loop', () => {
     expect(result.status === 'failed' && result.error).toContain('abc123d restored')
     expect(seen.pulls).toEqual([])
   })
+
+  it.each(['install: npm ci', 'npm ci', 'setup: npm ci', 'test: npm ci'])(
+    'blocks integration when npm test fails after %s',
+    async (line) => {
+      const checks = parseChecks(line)
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' diff -z ')) return { stdout: 'example.test.js\0' }
+          if (command.endsWith('npm test') && !onBase(command))
+            return { exitCode: 1, stderr: 'expected 2, got 3' }
+          return undefined
+        }),
+      )
+      const result = await runTask(
+        deps(sandbox, {
+          checks,
+          harness: resumableBuilder(),
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+      const rows = await getDb()
+        .select()
+        .from(evidence)
+        .where(eq(evidence.taskId, id))
+        .orderBy(evidence.id)
+      expect(rows[0]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name,
+        command: 'npm ci',
+        passed: true,
+      })
+      expect(rows[1]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name === 'test' ? 'npm-test' : 'test',
+        command: 'npm test',
+        passed: false,
+        output: expect.stringContaining('expected 2, got 3'),
+      })
+      expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+      const stages = await stagesOf(id)
+      expect(stages).not.toContain('review')
+      expect(stages).not.toContain('merge')
+      expect(seen.pulls).toEqual([])
+      expect(seen.merges).toEqual([])
+      expect(seen.branchMerges).toEqual([])
+    },
+  )
 
   it('runs the checks again on the same commit when a rework after failing checks changes nothing', async () => {
     const id = await seedTask()
@@ -6445,7 +6603,13 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    const result = await runTask(
+      deps(sandbox, {
+        ownRepository: 'paulo/app',
+        fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
+      }),
+      id,
+    )
 
     expect(result).toMatchObject({ status: 'handoff' })
     expect(seen.merges).toEqual([])
@@ -9558,7 +9722,13 @@ describe('the security review of approved work', () => {
       ]),
     )
 
-    const result = await runTask(deps(touchingSurface(), { security: () => security }), id)
+    const result = await runTask(
+      deps(touchingSurface(), {
+        security: () => security,
+        fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
+      }),
+      id,
+    )
 
     expect(result.status).toBe('handoff')
     expect(await queuedMerges(id)).toEqual([])

@@ -319,10 +319,10 @@ export async function reportFinding(db: Database, roundId: number, finding: NewF
       actual: redactSecrets(finding.actual),
       evidence: finding.evidence ?? [],
       // The reproducing agent supplies the classification before this can be filed.
-      signature: findingSignature('other', 'unknown'),
+      signature: findingSignature(finding.source, 'other', 'unknown'),
     })
-    .returning({ id: releaseCheckFinding.id })
-  return row.id
+    .returning({ id: releaseCheckFinding.id, source: releaseCheckFinding.source })
+  return row
 }
 
 /**
@@ -365,19 +365,19 @@ async function moveFinding(
 /** The second agent's verdict over a `found` finding, with what it saw added to the evidence. */
 export async function recordReproduction(
   db: Database,
-  findingId: number,
+  finding: { id: number; source: string },
   verdict: { reproduced: boolean; symptom?: Symptom; surface?: string; evidence?: Evidence },
 ) {
+  const surface = redactSecrets(verdict.surface ?? 'unknown')
+  // Keep the route first so the shared issue and comment report retains it when evidence is cut.
+  const route = verdict.reproduced && surface !== 'unknown' ? [{ surface }] : []
   return moveFinding(
     db,
-    { id: findingId, state: 'found' },
+    { id: finding.id, state: 'found' },
     verdict.reproduced ? 'reproduced' : 'not_reproduced',
     {
-      signature: findingSignature(
-        verdict.symptom ?? 'other',
-        redactSecrets(verdict.surface ?? 'unknown'),
-      ),
-      evidence: sql`${releaseCheckFinding.evidence} || ${JSON.stringify(verdict.evidence ?? [])}::jsonb`,
+      signature: findingSignature(finding.source, verdict.symptom ?? 'other', surface),
+      evidence: sql`${JSON.stringify(route)}::jsonb || ${releaseCheckFinding.evidence} || ${JSON.stringify(verdict.evidence ?? [])}::jsonb`,
     },
   )
 }
@@ -581,7 +581,7 @@ async function recoverFilings(
   return owners
 }
 
-/** The most severe reproduction, with evidence from every affected journey. */
+/** The most severe reproduction, with evidence from every matching finding. */
 export function findingIssue(round: RoundRead, group: FindingRow[], labels: string[]): NewIssue {
   const [finding] = group
   const body = [
@@ -694,7 +694,7 @@ async function signatureFindings(db: Database, roundId: number, signature: strin
     .orderBy(releaseCheckFinding.id)
 }
 
-/** Settle a signature together so a retry cannot leave some journeys behind. */
+/** Settle a signature together so a retry cannot leave some findings behind. */
 async function applyFiling(
   deps: SettleDeps,
   round: RoundRead,
@@ -782,7 +782,7 @@ async function applyFiling(
   }
 
   await deps.db.transaction(async (tx) => {
-    // Another delivery may have opened a report for more journeys than our snapshot contains.
+    // Another delivery may have opened a report for more findings than our snapshot contains.
     // Read both pending and settled members under the same lock before replacing any evidence.
     const current = await signatureFindings(tx, round.id, finding.signature)
     const previous = current.filter((member) => member.state !== 'reproduced')

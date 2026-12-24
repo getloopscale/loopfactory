@@ -749,7 +749,7 @@ describe('starting an existing issue', () => {
     work.issues = { ...issues, addLabels }
     expect(await startIssue(work, 'paulo/app', 14)).toBe('Paulo/App')
     expect(world.tokens.at(-1)).toBe('Paulo/App')
-    expect(world.labels).toEqual(['factory'])
+    expect(world.labels).toEqual(['factory', 'needs-approval'])
     expect(addLabels).toHaveBeenCalledExactlyOnceWith('Paulo/App', 't', 14, ['factory'])
     expect(world.created).toEqual([])
   })
@@ -790,7 +790,7 @@ describe('a job from the panel', () => {
       url: 'https://github.com/Paulo/App/issues/101',
       started: true,
     })
-    expect(world.labels).toEqual(['factory'])
+    expect(world.labels).toEqual(['factory', 'needs-approval'])
     expect(world.created[0].issue).toMatchObject({
       title: 'Add truncate',
       labels: ['factory', 'harness:codex'],
@@ -799,6 +799,24 @@ describe('a job from the panel', () => {
     expect(world.created[0].issue.body).toContain('Opened from the aifactory panel')
     expect(world.tokens.at(-1)).toBe('Paulo/App')
   })
+
+  it.each([true, false])(
+    'applies the approval label at issue creation (start: %s)',
+    async (start) => {
+      await enable()
+      await createJob(deps(), {
+        repository: 'paulo/app',
+        title: 'Add it',
+        body: '',
+        start,
+        needsApproval: true,
+      })
+      expect(world.labels).toContain('needs-approval')
+      expect(world.created[0].issue.labels).toEqual(
+        start ? ['factory', 'needs-approval'] : ['needs-approval'],
+      )
+    },
+  )
 
   it('says what GitHub answered when it refuses the issue, and leaves no task behind', async () => {
     await enable()
