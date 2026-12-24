@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CopyProvider, LANGUAGE_KEY, type Language } from '../lib/copy'
@@ -27,6 +27,8 @@ import Page from './page'
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
+  api.post.mockReset()
   served.repositories = []
 })
 afterEach(cleanup)
@@ -55,6 +57,76 @@ describe('the plans page', () => {
     show('en')
     expect(screen.getByRole('heading', { name: en.plans.heading })).toBeDefined()
     expect(screen.getByText(en.plans.none)).toBeDefined()
+  })
+})
+
+function Back() {
+  const navigate = useNavigate()
+  return <button onClick={() => void navigate(-1)}>Back</button>
+}
+
+describe('the unfinished plan objective', () => {
+  const objective = '  Add a usage guide.\nInclude examples.  '
+  const field = () => screen.getByPlaceholderText<HTMLTextAreaElement>(en.plans.goalPlaceholder)
+
+  beforeEach(() => {
+    served.repositories = [{ fullName: 'o/first', enabled: true }]
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    render(
+      <CopyProvider>
+        <MemoryRouter initialEntries={['/plans']}>
+          <Link to="/cockpit">Cockpit</Link>
+          <Routes>
+            <Route path="/plans" element={<Page />} />
+            <Route path="/cockpit" element={<Back />} />
+            <Route path="/plans/:planId" element={<Back />} />
+          </Routes>
+        </MemoryRouter>
+      </CopyProvider>,
+    )
+    fireEvent.change(field(), { target: { value: objective } })
+  })
+
+  async function goBack() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    await screen.findByPlaceholderText(en.plans.goalPlaceholder)
+  }
+
+  it('restores the unfinished objective after navigating away and back', async () => {
+    fireEvent.click(screen.getByText('Cockpit'))
+    await goBack()
+    expect(field().value).toBe(objective)
+  })
+
+  it('does not restore an explicitly cleared objective', async () => {
+    fireEvent.change(field(), { target: { value: '' } })
+    fireEvent.click(screen.getByText('Cockpit'))
+    await goBack()
+    expect(field().value).toBe('')
+  })
+
+  it('clears the objective after successful plan creation', async () => {
+    api.post.mockResolvedValueOnce({ planId: 7 })
+    fireEvent.click(screen.getByRole('button', { name: en.plans.make }))
+    await goBack()
+    expect(field().value).toBe('')
+  })
+
+  it('keeps edits made while plan creation is pending', async () => {
+    api.post.mockResolvedValueOnce({ planId: 7 })
+    fireEvent.click(screen.getByRole('button', { name: en.plans.make }))
+    fireEvent.change(field(), { target: { value: 'A newer objective' } })
+    await goBack()
+    expect(field().value).toBe('A newer objective')
+  })
+
+  it('retains the objective when plan creation fails', async () => {
+    api.post.mockRejectedValueOnce(new Error('Creation failed'))
+    fireEvent.click(screen.getByRole('button', { name: en.plans.make }))
+    await screen.findByText('Creation failed')
+    fireEvent.click(screen.getByText('Cockpit'))
+    await goBack()
+    expect(field().value).toBe(objective)
   })
 })
 
