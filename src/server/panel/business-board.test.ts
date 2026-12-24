@@ -51,3 +51,20 @@ it('recognizes only a unique final live review footer', () => {
   for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
     expect(reviewMarked(body, 'abc')).toBe(false)
 })
+
+it('recognizes a request marker only on the final line after an edit', async () => {
+  const { appendToIssueBody, requestMarker, requestMarked } =
+    await import('../factory/request-marker')
+  expect(
+    reviewMarked(
+      appendToIssueBody('Details\n\n<!-- aifactory:live-review:abc -->', 'Scope'),
+      'abc',
+    ),
+  ).toBe(true)
+  const marker = requestMarker('plan:1:2')
+  const body = 'Description\r\n' + marker
+  expect(requestMarked(body, 'plan:1:2')).toBe(true)
+  expect(requestMarked('quoted ' + marker, 'plan:1:2')).toBe(false)
+  expect(requestMarked(body + '\nmore', 'plan:1:2')).toBe(false)
+  expect(appendToIssueBody(body, 'more')).toBe('Description\n\nmore\n' + marker)
+})

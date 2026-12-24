@@ -52,6 +52,7 @@ export const POST = route()
         repository: z.string().max(200),
         kind: z.enum(REQUEST_KINDS),
         title: z.string().max(300),
+        large: z.boolean().optional(),
         description: z.string().max(12_000),
       }),
     ]),

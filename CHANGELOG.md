@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The assistants, the coordinator and the judges on OpenRouter now default to Claude Haiku 5.5 (`openrouter/anthropic/claude-haiku-5.5`), about thirty times cheaper than Claude Sonnet 4.6, which the writing assistant used. The `FACTORY_*_MODEL` variables still choose another.
 - The panel uses the LoopScale theme that ships with `loopzero-ui` 0.12 in place of its own copy, and `accent` is the brand lime again instead of gray. Code in the chat is easier to read, and a long link or table no longer pushes the page sideways
 - The Board page is now Engineering (Engenharia in Portuguese), at `/engineering` with `G` then `E`, and the Floor page is now Cockpit, at `/cockpit` with `G` then `K`, so the menu names the engineering team's work apart from the view the owner follows the whole factory from. The old addresses `/work` and `/floor` no longer exist
 - The Dogfooding page is now Release check (Verificação de release in Portuguese), at `/release-check` with `G` then `D`, because it is a check of each release on staging and the old word meant nothing to the owner. The rest follows the name: the variables are `FACTORY_RELEASE_CHECK_*` (formerly `FACTORY_DOGFOOD_*`, which are no longer read), the cron is `release-check`, the job `release-check-round`, the issue label `release-check` and the tables `release_check_*`. A migration renames the tables and the signatures already recorded, so no finding is filed twice

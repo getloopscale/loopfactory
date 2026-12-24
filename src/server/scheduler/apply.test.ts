@@ -253,3 +253,12 @@ describe('the readiness question as posted (#913)', () => {
     )
   })
 })
+
+it('adds drafted acceptance before the final request marker', async () => {
+  const marker = '<!-- aifactory:request:plan:1:2 -->'
+  const issue = { title: 'T', body: 'Do it.\n' + marker }
+  const f = fixture({ reads: [issue] })
+  await applyAcceptance(f.deps, run, issue, CRITERIA)
+  expect(f.written[0]).toContain(ACCEPTANCE_HEADING)
+  expect(f.written[0].split('\n').at(-1)).toBe(marker)
+})

@@ -1,9 +1,20 @@
 import type { Rules } from '../../shared/repository-configuration'
 import { activeConfiguration } from '../factory/role-instructions'
-import { and, eq, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import { appBotUserId, byFactory } from '../factory/issue-trust'
+import { linkedElsewhere, requestMarked } from '../factory/request-marker'
+import { and, eq, sql, isNull, isNotNull } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { externalReview, ingress, repository, stageEvent, task } from '../db/schema'
+import {
+  businessRequest,
+  planItem,
+  externalReview,
+  ingress,
+  repository,
+  stageEvent,
+  task,
+} from '../db/schema'
 import { validBranch } from '../factory/repo-config'
 
 import { askedOf, staleReason, stillSays, type IssueReader } from './current-issue'
@@ -159,6 +170,8 @@ export async function recordDelivery(
       return { status: 'ignored', code: ISSUE_CHANGED, reason: stale.reason }
     }
 
+    // Commit an identified step with its task even if the issue POST never returns.
+    await linkDeliveredStep(tx, delivery.payload, decision.repository, decision.issueNumber)
     const [created] = await tx
       .insert(task)
       .values({
@@ -269,4 +282,42 @@ export async function claimExternalReview(
     .onConflictDoNothing()
     .returning({ id: externalReview.id })
   return claimed?.id
+}
+
+async function linkDeliveredStep(db: Database, payload: unknown, repo: string, number: number) {
+  const parsed = z
+    .object({ issue: z.object({ user: z.object({ id: z.number() }), body: z.string() }) })
+    .safeParse(payload)
+  if (!parsed.success || !byFactory(parsed.data.issue.user.id, appBotUserId())) return
+  const body = parsed.data.issue.body
+  const match = /<!-- aifactory:request:([\w:-]+):([1-9]\d{0,9}) -->$/.exec(body.trimEnd())
+  if (!match || !requestMarked(body, match[1] + ':' + match[2]) || Number(match[2]) > 2147483647)
+    return
+  const [parent] = await db
+    .select({ id: businessRequest.planId })
+    .from(businessRequest)
+    .where(
+      and(
+        eq(businessRequest.submissionId, match[1]),
+        sql`lower(${businessRequest.repository})=lower(${repo})`,
+      ),
+    )
+  if (!parent?.id || (await linkedElsewhere(db, repo, number, match[1] + ':' + match[2]))) return
+  await db
+    .update(planItem)
+    .set({
+      issueNumber: number,
+      issueUrl: `https://github.com/${repo}/issues/${number}`,
+      started: true,
+      filingAt: null,
+    })
+    .where(
+      and(
+        eq(planItem.id, Number(match[2])),
+        eq(planItem.planId, parent.id),
+        isNotNull(planItem.filingAt),
+        isNull(planItem.issueNumber),
+        eq(planItem.selected, true),
+      ),
+    )
 }

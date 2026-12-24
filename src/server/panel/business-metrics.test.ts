@@ -4,6 +4,7 @@ import type { ColumnEvent } from '../../shared/business-board'
 import {
   answeredByPerson,
   businessMetrics,
+  planMetric,
   liveAt,
   personStepped,
   quantile,
@@ -278,5 +279,22 @@ describe('quantile', () => {
     expect(quantile([4], 0.9)).toBe(4)
     expect(quantile([1, 2, 3], 0.5)).toBe(2)
     expect(quantile([1, 3], 0.5)).toBe(2)
+  })
+})
+
+it('counts one request from submission through the last shipment with all recorded costs', () => {
+  const steps = [liveTask(4, 1, [], { costs: [1] }), liveTask(2, 12, [], { costs: [2, 3] })]
+  const group = planMetric(at(5), steps, { column: 'live', since: at(2, 12) }, 0.5)
+  expect(measure([group])).toMatchObject({
+    live: 1,
+    open: 0,
+    requestToLive: { medianMs: 84 * HOUR },
+    costPerRequest: { meanUsd: 6.5 },
+  })
+  expect(measure([group], false)).not.toHaveProperty('costPerRequest')
+  expect(measure([planMetric(at(5), steps, { column: 'queued', since: at(2) })])).toMatchObject({
+    live: 0,
+    open: 1,
+    requestToLive: null,
   })
 })

@@ -205,6 +205,16 @@ export type LiveReviewResult = LiveReview &
 
 /** One request on the business board. */
 export type BusinessCard = {
+  plan?: {
+    id: number
+    status: 'planning' | 'ready' | 'failed' | 'created'
+    confirmed: boolean
+    total: number
+    filed: number
+    live: number
+    canOpen: boolean
+    steps: { title: string; column: BusinessColumn; issueNumber: number | null }[]
+  }
   review?: LiveReview
   canAskForChanges?: boolean
   /** The task, or null for a request whose issue the factory has not taken yet. */
@@ -231,9 +241,9 @@ export type BusinessCard = {
   question: { id: number; text: string } | null
   /**
    * The question answered from the board whose comment on the issue is not confirmed: the answer counts already, and
-   * sending it again posts the comment unless GitHub has it.
+   * sending it again posts the comment unless GitHub has it. Its step may differ from the active question or review.
    */
-  unpostedAnswer: { questionId: number } | null
+  unpostedAnswer: { taskId: number; questionId: number } | null
   /** The versions it shipped in, in "Live", from the release that shipped it. */
   versions: string[]
   /** A passed Release check round of the same repository and one of those versions, if one passed. */
