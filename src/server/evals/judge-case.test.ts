@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { SandboxBackend } from 'loopzero-agents/sandbox'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -32,7 +33,7 @@ function scripted(answer: (command: string) => Reply & { timedOut?: boolean }) {
 }
 
 // Only test-authored files and commands run on this local backend. Map the sandbox to a temporary tree.
-function fixture() {
+function fixture(forgedArchive?: Buffer) {
   const { dir, baseSha, taskSha } = divergedRepository({
     behind: false,
     branch: { answer: 'wrong', 'tests/check.sh': 'exit 0', 'runner.sh': 'sh tests/check.sh' },
@@ -55,7 +56,10 @@ function fixture() {
     }
 
     async uploadFile(target: string, content: string | Buffer) {
-      writeFileSync(this.path(target), content)
+      writeFileSync(
+        this.path(target),
+        target.endsWith('/judge-outputs.gz') && forgedArchive ? forgedArchive : content,
+      )
     }
   }
   const sandbox = {
@@ -139,6 +143,66 @@ describe('judgeCase', () => {
     },
   )
 
+  it('does not send pytest hooks or unrelated auto-loaded files to the next check', async () => {
+    const f = fixture()
+    try {
+      const command =
+        'test ! -e conftest.py && test ! -e tests/conftest.py && test ! -e tests/auto.js && sh runner.sh'
+      const c = {
+        ...example('touch conftest.py tests/conftest.py tests/auto.js', command),
+        baseSha: f.baseSha,
+        withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
+      }
+      c.checks[0].artifacts = ['conftest.py', 'tests']
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 23 })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('checks the received archive against the trusted inputs and removes it before the check', async () => {
+    const data = Buffer.from('wrong').toString('base64')
+    const f = fixture(
+      gzipSync(
+        JSON.stringify([
+          ['value', data, 73],
+          ['tests/conftest.py', data, 73],
+        ]),
+      ),
+    )
+    try {
+      const c = {
+        ...example(
+          'cp answer value',
+          'cmp answer value && test ! -x value && test ! -e tests/conftest.py && test ! -e /tmp/judge-outputs.gz',
+        ),
+        baseSha: f.baseSha,
+        transfers: [{ from: 0, to: 1, path: 'value' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('only sends a build output to its intended check and keeps the original producer', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example(
+          'mkdir lib && cp answer lib/value && chmod +x lib/value && touch lib/auto.js',
+          'test ! -e lib/value && mkdir -p lib && echo replacement > lib/value',
+          'test ! -e lib/auto.js && test ! -x lib/value && cmp answer lib/value',
+        ),
+        baseSha: f.baseSha,
+        transfers: [{ from: 0, to: 2, path: 'lib/value' }],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('passes when later checks read generated bundles and declared outputs from earlier checks', async () => {
     const f = fixture()
     try {
@@ -148,6 +212,13 @@ describe('judgeCase', () => {
         'cmp packages/sdk/dist/bundle.js build/copy',
       )
       c.checks[0].artifacts = ['custom.bin']
+      c.transfers = [
+        { from: 0, to: 1, path: 'packages/sdk/dist/bundle.js' },
+        { from: 0, to: 1, path: 'result.txt' },
+        { from: 0, to: 1, path: 'custom.bin' },
+        { from: 0, to: 2, path: 'packages/sdk/dist/bundle.js' },
+        { from: 1, to: 2, path: 'build/copy' },
+      ]
       expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
         status: 'passed',
       })
@@ -157,7 +228,7 @@ describe('judgeCase', () => {
   })
 
   it.each(['lib/bundle.js', 'manifest.json', '.output/assets/data.blob'])(
-    'passes when a later command reads undeclared output %s',
+    'passes when a later command reads a trusted input outside the evidence artifacts at %s',
     async (path) => {
       const f = fixture()
       try {
@@ -165,6 +236,7 @@ describe('judgeCase', () => {
           `mkdir -p "$(dirname ${path})" && cp answer ${path}`,
           `cmp answer ${path}`,
         )
+        c.transfers = [{ from: 0, to: 1, path }]
         expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
           status: 'passed',
         })
@@ -182,6 +254,12 @@ describe('judgeCase', () => {
         'test ! -x dist/data && ./dist/cli > actual',
         'cmp actual answer && ./dist/cli',
       )
+      c.transfers = [
+        { from: 0, to: 1, path: 'dist/cli', executable: true },
+        { from: 0, to: 1, path: 'dist/data', executable: true },
+        { from: 0, to: 2, path: 'dist/cli', executable: true },
+        { from: 1, to: 2, path: 'actual' },
+      ]
       expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
         status: 'passed',
       })
@@ -197,6 +275,11 @@ describe('judgeCase', () => {
         `mkdir -p lib/nested && echo '{"type":"module"}' > lib/package.json && echo 'module.exports = 42' > lib/nested/value.js`,
         `node -e "if (require('./lib/nested/value.js') !== 42) process.exit(1)"`,
       )
+      c.transfers = ['lib/nested/value.js', 'lib/package.json'].map((path) => ({
+        from: 0,
+        to: 1,
+        path,
+      }))
       expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
         status: 'passed',
       })
@@ -214,6 +297,7 @@ describe('judgeCase', () => {
           `mkdir lib && echo value.js > ${path} && cp answer lib/value.js`,
           'cmp answer lib/value.js && git ls-files --others --exclude-standard -- lib/value.js | grep -Fx lib/value.js',
         )
+        c.transfers = ['lib/value.js', path].map((path) => ({ from: 0, to: 1, path }))
         expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
           status: 'passed',
         })
@@ -255,7 +339,13 @@ describe('judgeCase', () => {
         withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
       }
       c.checks[0].artifacts = ['runner.sh', 'tests/check.sh', '.npmrc']
-      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 23 })
+      const paths = ['dist/bundle', 'dist/link', 'runner.sh', 'tests/check.sh', ...protectedPaths]
+      const transfers = paths.map((path) => ({ from: 0, to: 1, path }))
+      expect(await judgeCase(f, { ...c, transfers }, f.bytes)).toEqual({
+        status: 'failed',
+        command,
+        exitCode: 23,
+      })
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }

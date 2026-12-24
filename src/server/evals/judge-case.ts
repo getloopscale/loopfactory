@@ -6,12 +6,17 @@ import { DEFAULT_TIMEOUTS } from '../factory/run'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
 import { QUALITY_GATE_FILES, type EvalCase } from './cases'
 
+/** A trusted case author approves one exact input for one check. Indices are zero-based. */
+type Transfer = { from: number; to: number; path: string; executable?: boolean }
+
 export type JudgeCase = Pick<
   EvalCase,
   'id' | 'repository' | 'integrationBranch' | 'baseSha' | 'checks' | 'egress'
 > & {
   /** Repository-relative paths and bytes supplied by trusted case storage. */
   withheld: ReadonlyArray<{ path: string; content: string | Buffer }>
+  /** Independent of evidence artifacts. A missing list shares nothing between checks. */
+  transfers?: readonly Transfer[]
 }
 
 export type Verdict =
@@ -89,7 +94,8 @@ const OUTPUTS = '/tmp/judge-outputs.gz'
 const transfer = String.raw`
 const fs = require('node:fs')
 const zlib = require('node:zlib')
-const [mode, archive] = process.argv.slice(1)
+const [mode, archive, policy] = process.argv.slice(1)
+const inputs = new Map(JSON.parse(policy))
 // A new manifest or ignore file can change a check even when no existing file is replaced.
 const protectedFiles = [
   ${QUALITY_GATE_FILES.join(',')},
@@ -98,19 +104,18 @@ const protectedFiles = [
   /^(?:jest|playwright|babel|webpack|rollup)\.config\..+$/, /^(?:biome|turbo)\.jsonc?$/,
 ]
 function allowed(path) {
-  if (typeof path !== 'string' || path.includes('\0')) return false
+  if (!inputs.has(path) || typeof path !== 'string' || path.includes('\0')) return false
   const parts = path.split('/')
   if (parts.some(p => ['', '.', '..', '.git', 'node_modules', '.turbo', '.cache'].includes(p))) return false
   return !parts.some(part => protectedFiles.some(pattern => pattern.test(part)))
 }
 if (mode === 'save') {
-  const files = require('node:child_process').execFileSync('git',
-    ['ls-files', '--others', '--exclude=node_modules/', '-z'], {encoding: 'utf8', maxBuffer: 16777216})
   const entries = []
-  for (const path of files.split('\0')) {
+  for (const path of inputs.keys()) {
     if (!allowed(path)) continue
-    const stat = fs.lstatSync(path)
-    if (stat.isFile()) entries.push([path, fs.readFileSync(path, 'base64'), stat.mode & 0o111])
+    const stat = fs.lstatSync(path, {throwIfNoEntry: false})
+    if (stat?.isFile() && fs.realpathSync(path) === process.cwd() + '/' + path)
+      entries.push([path, fs.readFileSync(path, 'base64'), stat.mode & 0o111])
   }
   if (entries.length) {
     const bytes = zlib.gzipSync(JSON.stringify(entries))
@@ -119,6 +124,7 @@ if (mode === 'save') {
   } else console.log(0)
 } else {
   const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
+  fs.unlinkSync(archive)
   next: for (const [path, data, execute] of entries) {
     if (!allowed(path)) continue
     let dir = '.'
@@ -129,18 +135,19 @@ if (mode === 'save') {
       else if (!stat.isDirectory()) continue next
     }
     if (!fs.lstatSync(path, {throwIfNoEntry: false}))
-      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (execute & 0o111)})
+      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (inputs.get(path) ? execute & 0o111 : 0)})
   }
 }
 `
 
-function transferCommand(mode: 'save' | 'load') {
-  return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS})`
+function transferCommand(mode: 'save' | 'load', rules: Transfer[]) {
+  const policy = rules.map(({ path, executable }) => [path, executable === true])
+  return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS} ${quote(JSON.stringify(policy))})`
 }
 
 /** Read bounded chunks even on providers that only support command output and uploads. */
-async function saveOutputs(backend: SandboxBackend) {
-  const measured = (await setup(backend, transferCommand('save'))).trim()
+async function saveOutputs(backend: SandboxBackend, rules: Transfer[]) {
+  const measured = (await setup(backend, transferCommand('save', rules))).trim()
   const size = Number(measured)
   if (!/^\d+$/.test(measured) || size > 64 * 1024 * 1024)
     throw new Error('Invalid or oversized judge output archive')
@@ -170,7 +177,8 @@ export async function judgeCase(
   if (!c.checks.length) return { status: 'unjudged' }
   // Never carry a writable filesystem, a package cache or a running process across checks.
   let preparePnpm = false
-  let outputs: Buffer | undefined
+  const transfers = c.transfers ?? []
+  const outputs = new Map<number, Buffer>()
   for (const [index, { name, command }] of c.checks.entries()) {
     const sandbox = await createIsolatedSandbox(deps.sandbox, {
       owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
@@ -188,17 +196,25 @@ export async function judgeCase(
         )
       }
       await restore(backend, c.withheld)
-      if (outputs?.length) {
-        await backend.uploadFile(OUTPUTS, outputs)
-        await setup(backend, transferCommand('load'))
+      // Filter again on receipt. The producer can forge any part of its archive.
+      for (const [from, bytes] of outputs) {
+        const inputs = transfers.filter((rule) => rule.from === from && rule.to === index)
+        if (!inputs.length) continue
+        await backend.uploadFile(OUTPUTS, bytes)
+        await setup(backend, transferCommand('load', inputs))
+        if (!transfers.some((rule) => rule.from === from && rule.to > index)) outputs.delete(from)
       }
       const { timedOut, exitCode } = await backend.execute(`cd ${REPO} && ${command}`, {
         timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
       })
       if (timedOut) return { status: 'too_slow', command }
       if (exitCode !== 0) return { status: 'failed', command, exitCode }
-      if (index + 1 < c.checks.length) {
-        outputs = await saveOutputs(backend)
+      const outgoing = transfers.filter(
+        (rule) => rule.from === index && rule.to > index && rule.to < c.checks.length,
+      )
+      if (outgoing.length) {
+        const bytes = await saveOutputs(backend, outgoing)
+        if (bytes.length) outputs.set(index, bytes)
       }
     } finally {
       await sandbox.stop()
