@@ -18,6 +18,7 @@ import { useChatgptConnection } from '../../lib/chatgpt-connection'
 import { useChats } from '../../lib/chats'
 import { useCopy } from '../../lib/copy'
 
+import { NewJob, type CreatedJob } from '../NewJob'
 import { ChatgptConnect } from './ChatgptConnect'
 import { FollowScroll } from './FollowScroll'
 import { ModelPicker } from './ModelPicker'
@@ -26,8 +27,7 @@ import { Pending } from './Pending'
 import { MessageBox } from './MessageBox'
 
 // A stream can fail before the agent has requested approval for start_issue.
-function requestsLabel(messages: ChatMessageView[]) {
-  const request = messages.filter((message) => message.role === 'user').at(-1)
+function requestsLabel(request: ChatMessageView | undefined) {
   if (!request) return false
   return /^(?:add|apply|adicionar|adicione|aplicar|aplique)\s+(?:(?:the|a)\s+)?(?:factory\s+label|(?:etiqueta|label)\s+factory)\b/i.test(
     textOf(request).trim(),
@@ -50,6 +50,10 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [loading, setLoading] = useState(chatId !== undefined && !handed)
   const [loadError, setLoadError] = useState(false)
   const [value, setValue] = useState('')
+  const [repository, setRepository] = useState('')
+  const [typed, setTyped] = useState<string>()
+  const [issueRequestId, setIssueRequestId] = useState<string>()
+  const [recovered, setRecovered] = useState<{ requestId: string; job: CreatedJob }>()
   const [saving, setSaving] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
   // Reuse the conversation if a failed save or agent error kept us on the new chat page.
@@ -134,6 +138,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
     [chatId, model, navigate, reload],
   )
 
+  const request = messages.filter((message) => message.role === 'user').at(-1)
   // Older chats could be saved with only the request. Reopening starts an idle agent.
   const restoredUnanswered =
     agent.status === 'idle' &&
@@ -152,7 +157,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
     // Keep a stopped label request in place. Let an immediate retry or approval result supersede it.
     const awaitingLabel =
       agent.status === 'done' && agent.pendingApprovals.some((a) => a.toolName === 'start_issue')
-    const failedLabel = agent.status === 'error' && requestsLabel(messages)
+    const failedLabel = agent.status === 'error' && requestsLabel(request)
     if (wasStreaming && messages.length && (failedLabel || awaitingLabel)) {
       let current = true
       queueMicrotask(() => {
@@ -162,13 +167,15 @@ export function ChatView({ chatId }: { chatId?: string }) {
         current = false
       }
     }
-  }, [agent.status, agent.pendingApprovals, answered, keep, messages, saving])
+  }, [agent.status, agent.pendingApprovals, answered, keep, messages, request, saving])
 
   const locked = saving || agent.pendingApprovals.length > 0
 
   function send(text: string) {
     const trimmed = text.trim()
     if (locked || trimmed === '' || agent.status === 'streaming') return
+    setIssueRequestId(undefined)
+    setTyped(text)
     agent.send({ message: promptWith(messages, trimmed) })
     setValue('')
   }
@@ -184,10 +191,37 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const empty = messages.length === 0
   const running = agent.status === 'streaming'
 
+  const unanswered =
+    request !== undefined &&
+    !locked &&
+    (agent.status === 'done' || agent.status === 'error') &&
+    !hasReply(messages, agent.status)
+  const createdIssue = unanswered && recovered?.requestId === request.id ? recovered.job : undefined
+  const canRecover = unanswered && !createdIssue
+
   const composer = (
     <div className="w-full">
-      <Pending conversation={agent} />
-      {(finished && !answered) || restoredUnanswered ? (
+      {createdIssue ? (
+        <a className="mb-2 block text-sm underline" href={createdIssue.url}>
+          {t.chat.issueCreated} #{createdIssue.number}
+        </a>
+      ) : (
+        <Pending conversation={agent} />
+      )}
+      {canRecover && issueRequestId === request.id ? (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          {t.chat.checkIssue}
+          <NewJob
+            key={request.id}
+            draft={typed ?? textOf(request)}
+            repository={repository}
+            onRepositoryChange={setRepository}
+            label={t.chat.createManually}
+            onCreated={(job) => setRecovered({ requestId: request.id, job })}
+          />
+        </div>
+      ) : null}
+      {((finished && !answered) || restoredUnanswered) && !createdIssue ? (
         <p role="alert" className="mb-2 text-sm">
           {t.chat.noAnswer}
         </p>
@@ -202,6 +236,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
         <MessageBox
           value={value}
           onValueChange={setValue}
+          onUseLastMessage={
+            canRecover && issueRequestId !== request.id
+              ? () => setIssueRequestId(request.id)
+              : undefined
+          }
           onSubmit={send}
           running={running}
           onStop={() => {
