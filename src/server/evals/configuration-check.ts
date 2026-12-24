@@ -26,9 +26,14 @@ export async function evaluationInputs(db: Database, cases: EvalCase[], target?:
   const names = new Set(cases.map((c) => c.repository))
   if (target) names.add(target)
   for (const name of names) configs.set(name, await loadRepoConfig(db, name))
-  return { env, configs }
+  return { env, configs, target }
 }
 export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
+
+// Keep the historical task and checkout, but exercise the target repository's agent settings.
+export function evaluationConfig(inputs: EvaluationInputs, repository: string) {
+  return inputs.configs.get(inputs.target ?? repository)!
+}
 
 const pending = (id: number) =>
   and(
@@ -37,8 +42,11 @@ const pending = (id: number) =>
     eq(revisions.state, 'pending'),
   )
 
-export async function candidate(db: Database, id: number) {
-  const [row] = await db.select().from(revisions).where(pending(id))
+export async function candidate(db: Database, id: number, forApproval = false) {
+  const where = forApproval
+    ? and(eq(revisions.id, id), eq(revisions.section, 'overlay'), eq(revisions.state, 'previous'))
+    : pending(id)
+  const [row] = await db.select().from(revisions).where(where)
   if (!row) throw new Error('Instruction revision is no longer pending')
   const [target] = await db
     .select({ name: repository.fullName })
@@ -82,6 +90,7 @@ export async function candidate(db: Database, id: number) {
     )
     .digest('hex')
   const digest = fingerprint({ root: process.cwd(), setup: { revision }, cases, baseline })
+  inputs.configs.set(target.name, { ...evaluationConfig(inputs, target.name), instructions })
   return { instructions, digest, inputs, quick, baseline }
 }
 
@@ -130,6 +139,8 @@ export async function finishCheck(
       return false
     }
     if (row.section === 'overlay') {
+      // Archive the evaluated revision atomically with the receipt. Redelivery only handles pending work.
+      await tx.update(revisions).set({ state: 'previous' }).where(pending(id))
       await tx
         .update(overlayAdjustment)
         .set({ evaluatedAt: new Date() })

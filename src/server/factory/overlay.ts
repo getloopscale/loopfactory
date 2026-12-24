@@ -6,7 +6,8 @@ import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import type { repository } from '../db/schema'
 import { checksSchema } from '../panel/repository-schema'
 import { supplement } from './role-instructions'
-import { DEFAULT_CHECKS } from './evidence'
+import { withRecipe, type Recipe } from './recipe'
+import { DEFAULT_CHECKS, type CheckSpec } from './evidence'
 import { CHANGESET_CHECK } from './changesets'
 
 export type Project = typeof repository.$inferSelect
@@ -32,43 +33,83 @@ const patch = z.strictObject({
   egress: z.array(z.string().toLowerCase().max(253)).max(50).optional(),
 })
 
-export function currentOverlay(repo: Project, instructions: Instructions): Overlay {
+export type Inheritance = { recipe?: Recipe; checks?: CheckSpec[] }
+export type ReadInheritance = (name: string) => Promise<Inheritance>
+
+function inherited(repo: Project, source: Inheritance) {
+  const base = withRecipe(
+    {
+      egress: repo.egress,
+      approvedRecipeEgress: repo.approvedRecipeEgress,
+      checks: repo.checks?.length ? repo.checks : undefined,
+    },
+    source.recipe,
+  )
+  return { checks: base.checks ?? source.checks ?? DEFAULT_CHECKS, egress: base.egress }
+}
+
+/** A recipe can change after approval. Keep its names and run distinct additions under fresh names. */
+export function composedChecks(base: CheckSpec[], additions: CheckSpec[] = []) {
+  const result = [...base]
+  for (const check of additions) {
+    if (result.some((c) => equal(c, check))) continue
+    let name = check.name
+    let suffix = 1
+    while (result.some((c) => c.name === name))
+      name = check.name.slice(0, 22) + '-extra-' + suffix++
+    result.push({ ...check, name })
+  }
+  return result
+}
+
+export function currentOverlay(
+  repo: Project,
+  instructions: Instructions,
+  source: Inheritance = {},
+): Overlay {
   const o = repo.overlay
+  const base = inherited(repo, source)
   return {
-    checks: [...(repo.checks?.length ? repo.checks : DEFAULT_CHECKS), ...(o.checks ?? [])],
+    checks: composedChecks(base.checks, o.checks),
     fixes: o.fixes ?? repo.fixes,
     skills: o.skills ?? [...skillNames],
     instructions: supplement(instructions, o.instructions),
     runLimitMinutes: o.runLimitMinutes ?? repo.runLimitMinutes ?? undefined,
     costLimitUsd: o.costLimitUsd,
-    egress: [
-      ...new Set([
-        ...repo.egress,
-        ...(o.egress ?? []).filter((d) => repo.approvedRecipeEgress.includes(d)),
-      ]),
-    ],
+    egress: base.egress,
   }
 }
 
 /** A closed set of changes. Never pass arbitrary proposal fields to the repository writer. */
-export function adjusted(repo: Project, change: Record<string, unknown>): Overlay | string {
+export function adjusted(
+  repo: Project,
+  change: Record<string, unknown>,
+  source: Inheritance = {},
+): Overlay | string {
   const parsed = patch.safeParse(change)
   if (!parsed.success) return 'Unsupported adjustment. Gates and reviews cannot be changed.'
   const { checks, addChecks, instructions, egress, ...rest } = parsed.data
   const next = { ...repo.overlay, ...rest }
   if (checks && addChecks) return 'Choose one check operation.'
   if (checks) {
-    const existing = currentOverlay(repo, {}).checks!
+    const existing = currentOverlay(repo, {}, source).checks!
     if (!existing.every((c, i) => equal(c, checks[i])))
       return 'Cannot remove, reorder or weaken an existing check.'
     next.checks = [...(repo.overlay.checks ?? []), ...checks.slice(existing.length)]
   }
   if (addChecks) next.checks = [...(repo.overlay.checks ?? []), ...addChecks]
+  if (checks || addChecks) {
+    const names = new Set(currentOverlay(repo, {}, source).checks!.map((c) => c.name))
+    for (const added of next.checks?.slice(repo.overlay.checks?.length ?? 0) ?? []) {
+      if (names.has(added.name)) return 'A check is already named ' + added.name
+      names.add(added.name)
+    }
+  }
   if (next.checks?.some((c) => c.name === CHANGESET_CHECK))
     return 'The mandatory changeset check is reserved.'
   if (egress) {
-    if (egress.some((d) => !repo.egress.includes(d) && !repo.approvedRecipeEgress.includes(d)))
-      return 'Egress exceeds the approved recipe.'
+    const allowed = inherited(repo, source).egress
+    if (egress.some((d) => !allowed.includes(d))) return 'Egress exceeds the approved recipe.'
     next.egress = egress.filter((d) => !repo.egress.includes(d))
   }
   if (instructions) next.instructions = supplement(repo.overlay.instructions ?? {}, instructions)
@@ -110,9 +151,4 @@ export function reverse(current: Overlay, previous: Overlay, next: Overlay): Ove
     else Object.assign(result, { [key]: previous[key] })
   }
   return result
-}
-
-export function checkBudget(cost: number, limit?: number) {
-  if (limit !== undefined && cost >= limit)
-    throw new Error('Task cost limit reached ($' + limit + ').')
 }

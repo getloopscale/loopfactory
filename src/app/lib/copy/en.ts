@@ -1025,6 +1025,8 @@ export const en = {
     },
   },
   overlay: {
+    keep: 'Keep',
+    unavailable: 'Recipe unavailable. Inherited checks and domains could not be verified.',
     title: 'Project overlay',
     checks: 'Checks',
     inherited: 'Recipe or factory defaults',

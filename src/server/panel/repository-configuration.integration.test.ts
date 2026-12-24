@@ -9,6 +9,7 @@ import { storageFromUrl } from '../db/config'
 import { FACTORY_REPOSITORY } from '../evals/cases'
 import {
   candidate,
+  evaluationConfig,
   evaluateConfiguration,
   finishCheck,
   measured,
@@ -286,4 +287,22 @@ it('keeps manual instructions and adjustments scoped even when revision and repo
   await save(a.id, 'second', 'o/r')
   expect((await loadRepoConfig(db, 'o/r')).instructions).toEqual({ builder: 'second' })
   expect((await loadRepoConfig(db, FACTORY_REPOSITORY)).instructions).toBeUndefined()
+})
+
+it('pins target harness, skills, limits and instructions for every quick fixture', async () => {
+  const { id } = await save(0, 'new text')
+  await getPool().query(
+    `update repository set harness='codex', reviewer='claude-code',run_limit_minutes=80,overlay='{"skills":["builder"],"costLimitUsd":4,"fixes":["fix-it"]}' where full_name=$1`,
+    [FACTORY_REPOSITORY],
+  )
+  const snapshot = await candidate(getDb(), id)
+  for (const fixture of snapshot.quick) {
+    expect(evaluationConfig(snapshot.inputs, fixture.repository)).toMatchObject({
+      harness: 'codex',
+      reviewer: 'claude-code',
+      runLimitMs: 4800000,
+      overlay: { skills: ['builder'], costLimitUsd: 4, fixes: ['fix-it'] },
+      instructions: { builder: 'new text' },
+    })
+  }
 })

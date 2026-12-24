@@ -97,8 +97,12 @@ export function RepositoryOverlay({ repository, view, reload }: Props) {
       <div className="space-y-3 break-words text-sm">
         <dl className="space-y-1">
           <dt className="font-medium">{c.checks}</dt>
-          {view.inheritedChecks && <dd>{c.inherited}</dd>}
-          {current.checks?.slice(view.inheritedChecks ? 1 : 0).map((check) => (
+          {view.recipeUnavailable ? (
+            <dd>{c.unavailable}</dd>
+          ) : (
+            view.inheritedChecks && <dd>{c.inherited}</dd>
+          )}
+          {current.checks?.map((check) => (
             <dd key={check.name}>
               {check.name} · <code>{check.command}</code>
             </dd>
@@ -156,6 +160,11 @@ export function RepositoryOverlay({ repository, view, reload }: Props) {
                 onClick={() => send({ action: 'apply', id: h.id })}
               >
                 {c.apply}
+              </Button>
+            )}
+            {h.canKeep && (
+              <Button disabled={busy} onClick={() => send({ action: 'keep', id: h.id })}>
+                {c.keep}
               </Button>
             )}
             {(h.state === 'applied' || h.state === 'kept') && (

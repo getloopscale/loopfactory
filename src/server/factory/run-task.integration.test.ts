@@ -10226,17 +10226,25 @@ it('appends the active reviewer text even when a later revision is pending', asy
 it('appends a builder adjustment only on the selected repository and preserves its instructions', async () => {
   await addInstructions({ builder: 'Owner guidance' })
   await getDb().insert(repository).values({ fullName: 'paulo/other', enabled: true })
-  await proposeAdjustment(getDb(), 'paulo/app', 'specialist', {
-    action: 'propose',
-    mode: 'auto',
-    reason: 'Repeated misses',
-    evidence: { tasks: [], findings: [] },
-    change: {
-      instructions: { builder: 'Project guidance' },
-      skills: ['planner'],
-      addChecks: [{ name: 'extra', command: 'npm run extra' }],
+  await proposeAdjustment(
+    getDb(),
+    'paulo/app',
+    'specialist',
+    {
+      action: 'propose',
+      mode: 'auto',
+      reason: 'Repeated misses',
+      evidence: { tasks: [], findings: [] },
+      change: {
+        instructions: { builder: 'Project guidance' },
+        skills: ['planner'],
+        addChecks: [{ name: 'extra', command: 'npm run extra' }],
+      },
     },
-  })
+    undefined,
+    undefined,
+    async () => ({}),
+  )
   const prompts: string[] = []
   const harness: CodingHarness = {
     ...okHarness,
@@ -10271,4 +10279,44 @@ it('stops before another agent pass once cumulative task cost reaches the overla
     error: expect.stringContaining('Task cost limit'),
   })
   expect(reviewer.prompts).toHaveLength(0)
+})
+
+it('preserves both checks if an inherited check name appears after an adjustment', async () => {
+  const id = await seedTask()
+  await getDb()
+    .insert(repository)
+    .values({
+      fullName: 'paulo/app',
+      enabled: true,
+      runLimitMinutes: 90,
+      overlay: {
+        checks: [{ name: 'lint', command: 'npm run extra' }],
+        runLimitMinutes: 150,
+        fixes: ['npm run fix'],
+      },
+    })
+  const sandbox = new FakeSandbox(
+    changed((command) => {
+      if (command.includes('write-tree')) return { stdout: 'tree0\n' }
+      if (command.includes('.changeset/config.json')) return { stdout: 'yes\n' }
+      return undefined
+    }),
+  )
+  const result = await runOnly(
+    deps(sandbox, {
+      fetchRecipe: async () => ({
+        egress: [],
+        checks: [{ name: 'lint', command: 'npm run base' }],
+      }),
+    }),
+    id,
+  )
+  expect(result.status).toBe('merging')
+  const rows = await getDb().select().from(evidence).where(eq(evidence.taskId, id))
+  expect(sandbox.specs[0]!.timeoutMs).toBe(150 * 60_000)
+  expect(sandbox.backend.commands.some((c) => c.endsWith('npm run fix'))).toBe(true)
+  expect(rows.map((r) => r.name)).toContain('changeset')
+  expect(rows.map((r) => r.command)).toEqual(
+    expect.arrayContaining(['npm run base', 'npm run extra']),
+  )
 })

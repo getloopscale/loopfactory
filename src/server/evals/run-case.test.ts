@@ -2251,3 +2251,20 @@ it('honours a project cost limit between evaluation passes', async () => {
   expect(result.passed).toBe(false)
   expect(reviewer.prompts).toHaveLength(0)
 })
+
+it('executes candidate overlay checks and fixes while preserving fixture checks', async () => {
+  const provider = sandbox()
+  const builder = agent('builder', planned(built()))
+  await runCase(
+    {
+      ...deps(provider, builder, agent('reviewer', [{ ok: true, summary: APPROVE }])),
+      overlay: { checks: [{ name: 'extra', command: 'npm run extra' }], fixes: ['fix-it'] },
+    },
+    evalCase,
+  )
+  expect(builder.prompts.join(' ')).toContain('npm run extra')
+  const commands = provider.backend.commands.join('\n')
+  expect(commands).toContain('fix-it')
+  expect(commands).toContain('pnpm test')
+  expect(commands).toContain('npm run extra')
+})

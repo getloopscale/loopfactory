@@ -33,6 +33,12 @@ export type Adjustment = {
   before: Measures | null
   after: Measures | null
   at: string
+  canKeep?: boolean
   evaluation: 'pending' | 'passed' | null
 }
-export type OverlayView = { current: Overlay; inheritedChecks: boolean; history: Adjustment[] }
+export type OverlayView = {
+  recipeUnavailable?: boolean
+  current: Overlay
+  inheritedChecks: boolean
+  history: Adjustment[]
+}

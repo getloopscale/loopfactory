@@ -1460,6 +1460,9 @@ export const ptBR: Copy = {
     },
   },
   overlay: {
+    keep: 'Manter',
+    unavailable:
+      'Receita indisponível. Não foi possível confirmar as verificações e os domínios herdados.',
     title: 'Ajustes do projeto',
     checks: 'Verificações',
     inherited: 'Receita ou padrões da fábrica',

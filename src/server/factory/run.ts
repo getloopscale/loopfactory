@@ -1,4 +1,3 @@
-import { checkBudget } from './overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
@@ -286,6 +285,11 @@ export function heldFor(evaluated: string[], reviewed: string[]): Held | undefin
 
 /** The stages that end a run; a task goes through them again when a person sends it back. */
 const ENDING_STAGES = ['done', 'released', 'handoff', 'failed', 'cancelled'] as const
+
+export function checkBudget(cost: number, limit?: number) {
+  if (limit !== undefined && cost >= limit)
+    throw new Error('Task cost limit reached ($' + limit + ').')
+}
 
 export const DEFAULT_TIMEOUTS: Timeouts = { sandboxMs: 90 * 60_000, agentMs: 45 * 60_000 }
 

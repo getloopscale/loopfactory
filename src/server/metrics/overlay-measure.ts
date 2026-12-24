@@ -58,6 +58,8 @@ export async function sample(db: Database, name: string, at: Date, side: 'before
     select c.id,
       c.stage='released' and not exists (select 1 from decision where task_id=c.id
         and kind <> 'would_release' and not (kind='release' and note like 'agent:%'))
+        and not exists (select 1 from agent_message where task_id=c.id and author='owner'
+          and mode='guide' and delivery='delivered')
         and not exists (select 1 from delivery where task_id=c.id and kind='release' and actor='human')
         and not exists (select 1 from stage_event where task_id=c.id and stage='waiting') as released,
       exists (select 1 from stage_event where task_id=c.id and stage='intake'

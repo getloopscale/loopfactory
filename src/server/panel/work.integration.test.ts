@@ -1,3 +1,4 @@
+import { loadRepoConfig } from '../factory/repo-config'
 import { ownerAdjustment, proposeAdjustment } from '../factory/overlay-store'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -1089,4 +1090,86 @@ it('records direct check removal and preserves later manual edits when an adjust
     checks: [{ name: 'test', command: 'npm test' }],
     fixes: [],
   })
+})
+
+it('lets direct saves override active fixes and time limits and rejects an earlier trial', async () => {
+  await enable()
+  const db = getDb(),
+    name = 'paulo/app'
+  const proposal = {
+    action: 'propose' as const,
+    mode: 'auto' as const,
+    reason: 'test',
+    evidence: { tasks: [], findings: [] },
+    change: { fixes: ['npm run fix'], runLimitMinutes: 100 },
+  }
+  const trial = await proposeAdjustment(db, name, 'specialist', { ...proposal, mode: 'trial' })
+  const applied = await proposeAdjustment(db, name, 'specialist', proposal)
+  await saveRepository(deps(), name, { fixes: [], runLimitMinutes: 70 })
+  const config = await loadRepoConfig(db, name)
+  expect(config.fixes ?? []).toEqual([])
+  expect(config.runLimitMs).toBe(70 * 60000)
+  await expect(ownerAdjustment(db, name, { action: 'undo', id: applied.id })).rejects.toThrow()
+  await expect(ownerAdjustment(db, name, { action: 'apply', id: trial.id })).rejects.toThrow(
+    /stale/i,
+  )
+  expect((await loadRepoConfig(db, name)).runLimitMs).toBe(70 * 60000)
+})
+it('rejects a trial after a direct edit even when the stored overlay never changed', async () => {
+  await enable()
+  const db = getDb(),
+    name = 'paulo/app'
+  const trial = await proposeAdjustment(db, name, 'specialist', {
+    action: 'propose',
+    mode: 'trial',
+    reason: 'test',
+    evidence: { tasks: [], findings: [] },
+    change: { fixes: ['npm run fix'] },
+  })
+  await saveRepository(deps(), name, { fixes: ['npm run owner'] })
+  await expect(ownerAdjustment(db, name, { action: 'apply', id: trial.id })).rejects.toThrow(
+    /stale/i,
+  )
+})
+it('keeps an owner override when undoing the remaining fields of a mixed adjustment', async () => {
+  await enable()
+  const db = getDb(),
+    name = 'paulo/app'
+  const row = await proposeAdjustment(db, name, 'specialist', {
+    action: 'propose',
+    mode: 'auto',
+    reason: 'test',
+    evidence: { tasks: [], findings: [] },
+    change: { fixes: ['npm run fix'], costLimitUsd: 3 },
+  })
+  expect(
+    (await listRepositories(deps())).repositories.find((r) => r.fullName === 'Paulo/App')?.fixes,
+  ).toEqual(['npm run fix'])
+  await saveRepository(deps(), name, { fixes: ['npm run owner'] })
+  await ownerAdjustment(db, name, { action: 'undo', id: row.id })
+  expect((await loadRepoConfig(db, name)).fixes).toEqual(['npm run owner'])
+  expect((await loadRepoConfig(db, name)).overlay).toBeUndefined()
+})
+
+it('does not undo a fresh override that reuses a fix retired by the owner', async () => {
+  await enable()
+  const db = getDb(),
+    name = 'paulo/app'
+  const apply = (change: Record<string, unknown>) =>
+    proposeAdjustment(db, name, 'specialist', {
+      action: 'propose',
+      mode: 'auto',
+      reason: 'test',
+      evidence: { tasks: [], findings: [] },
+      change,
+    })
+  const fixes = ['npm run fix']
+  const first = await apply({ fixes, costLimitUsd: 3 })
+  await saveRepository(deps(), name, { fixes: ['npm run owner'] })
+  const later = await apply({ fixes })
+  expect(later.state).toBe('applied')
+  await ownerAdjustment(db, name, { action: 'undo', id: first.id })
+  expect((await loadRepoConfig(db, name)).fixes).toEqual(fixes)
+  await ownerAdjustment(db, name, { action: 'undo', id: later.id })
+  expect((await loadRepoConfig(db, name)).fixes).toEqual(['npm run owner'])
 })

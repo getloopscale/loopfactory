@@ -1,3 +1,4 @@
+import { withRecipe } from './recipe'
 import { describe, expect, it } from 'vitest'
 
 import type { Database } from '../db'
@@ -191,4 +192,21 @@ it('loads adjusted limits and fixes without replacing inherited recipe checks', 
   const saved = await loadRepoConfig(fakeDb([{ overlay, egress: [], runLimitMinutes: 120 }]), 'o/r')
   expect(saved.checks).toBeUndefined()
   expect(saved).toMatchObject({ overlay, runLimitMs: 3600000, fixes: overlay.fixes })
+})
+
+it('does not promote a previously approved recipe domain to unconditional egress', async () => {
+  const saved = await loadRepoConfig(
+    fakeDb([
+      {
+        egress: ['manual.org'],
+        approvedRecipeEgress: ['old.org'],
+        overlay: { egress: ['old.org'] },
+      },
+    ]),
+    'o/r',
+  )
+  expect(saved.egress).toEqual(['manual.org'])
+  expect(withRecipe(saved, undefined).egress).toEqual(['manual.org'])
+  expect(withRecipe(saved, { egress: ['other.org'] }).egress).toEqual(['manual.org'])
+  expect(withRecipe(saved, { egress: ['old.org'] }).egress).toEqual(['manual.org', 'old.org'])
 })

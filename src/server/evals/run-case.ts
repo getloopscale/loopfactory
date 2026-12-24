@@ -1,4 +1,4 @@
-import { checkBudget } from '../factory/overlay'
+import { composedChecks } from '../factory/overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions } from '../factory/role-instructions'
 import { randomUUID } from 'node:crypto'
@@ -75,7 +75,7 @@ import {
   type Finding,
   type ReviewVerdict,
 } from '../factory/review'
-import { DEFAULT_TIMEOUTS, PLAN_MS } from '../factory/run'
+import { checkBudget, DEFAULT_TIMEOUTS, PLAN_MS } from '../factory/run'
 import {
   addsProofFinding,
   alongside,
@@ -1070,6 +1070,11 @@ export async function runCase(
   c: EvalCase,
   signal?: AbortSignal,
 ): Promise<CaseResult> {
+  c = {
+    ...c,
+    checks: composedChecks(c.checks, deps.overlay?.checks),
+    fixes: deps.overlay?.fixes ?? c.fixes,
+  }
   // Every step the case finishes is timed against its start, setup included (#711).
   const clock = new CaseClock()
   // The case's run once it exists, so a case stopped later still reports the reviews it completed.

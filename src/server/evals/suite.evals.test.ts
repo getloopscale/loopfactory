@@ -39,8 +39,7 @@ import {
 import { markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
-import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
-import type { Instructions } from '../../shared/repository-configuration'
+import { candidate, measured, evaluationConfig, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -74,8 +73,11 @@ async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabel
   // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
   const deps = factoryDeps(inputs.env)
   // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
-  const config = inputs.configs.get(repository)!
-  const labels = labelsWithRepoChoice(issueLabels, config)
+  const config = evaluationConfig(inputs, repository)
+  const labels = labelsWithRepoChoice(
+    inputs.target ? issueLabels.filter((label) => !/^(harness|reviewer):/i.test(label)) : issueLabels,
+    config,
+  )
   const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
   const planner = deps.planner?.(labels, builder.name)
@@ -155,7 +157,6 @@ async function runCases(
   cases: EvalCase[],
   testStartedAt: number,
   pinned?: EvaluationInputs,
-  instructions?: Instructions,
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
   const prepared = new Map(
@@ -195,11 +196,7 @@ async function runCases(
     cases.map((c) => c.id),
     async (id, signal) => {
       const c = byId.get(id)!
-      const result = await runCase(
-        { ...prepared.get(id)!, instructions: instructions ?? prepared.get(id)?.instructions },
-        c,
-        signal,
-      )
+      const result = await runCase(prepared.get(id)!, c, signal)
       appendFileSync(partial, `${JSON.stringify(result)}\n`)
       console.log(
         JSON.stringify({ event: 'eval_case', ...result, environment: failedForEnvironment(result) }),
@@ -341,12 +338,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           return currentSetup(quick, inputs)
         },
         runQuick: async (startedAt) => {
-          const { results, skipped } = await runCases(
-            quick,
-            startedAt,
-            pinned,
-            proposal?.instructions,
-          )
+          const { results, skipped } = await runCases(quick, startedAt, pinned)
           return { results, skipped }
         },
         runJudge: async () => {

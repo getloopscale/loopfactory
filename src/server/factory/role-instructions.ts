@@ -1,5 +1,4 @@
-import { isDeepStrictEqual as equal } from 'node:util'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import type { AgentRole } from '../../shared/panel'
 import {
   roles,
@@ -52,6 +51,30 @@ export function withInstructions(
     : prompt
 }
 
+export async function lastInstructionEdit(
+  db: Database,
+  repositoryId: number,
+  previous: Instructions,
+  next: Instructions,
+) {
+  const changed = roles.filter((role) => previous[role] !== next[role])
+  const history = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(
+      and(
+        eq(overlayAdjustment.repositoryId, repositoryId),
+        eq(overlayAdjustment.state, 'kept'),
+        sql`${overlayAdjustment.change}->'manualInstructions' is not null`,
+      ),
+    )
+    .orderBy(desc(overlayAdjustment.id))
+  const last = history.find((edit) =>
+    changed.some((role) => edit.previous.instructions?.[role] !== edit.next.instructions?.[role]),
+  )
+  return { last, changed }
+}
+
 /** Called under the repository lock only when a manual revision becomes active. */
 export async function recordManualInstructions(
   db: Database,
@@ -61,11 +84,17 @@ export async function recordManualInstructions(
   const previous = (prior?.value ?? {}) as Instructions
   const next = row.value as Instructions
   if (prior) {
-    const [last] = await db
-      .select()
-      .from(overlayAdjustment)
-      .where(eq(overlayAdjustment.revisionId, prior.id))
-    if (last?.state === 'kept' && equal(last.previous.instructions, next)) {
+    // A later revision for a different role does not prevent reversing this edit.
+    const { last, changed } = await lastInstructionEdit(db, row.repositoryId, previous, next)
+    if (
+      last &&
+      roles.every((role) =>
+        changed.includes(role)
+          ? last.previous.instructions?.[role] === next[role] &&
+            last.next.instructions?.[role] === previous[role]
+          : last.previous.instructions?.[role] === last.next.instructions?.[role],
+      )
+    ) {
       await db
         .update(overlayAdjustment)
         .set({ state: 'undone', outcome: 'Restored by the owner.', decidedAt: new Date() })

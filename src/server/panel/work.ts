@@ -195,7 +195,7 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       reachable: github !== undefined,
       enabled: row?.enabled ?? false,
       checks: row?.checks ?? null,
-      fixes: row?.fixes ?? [],
+      fixes: row?.overlay.fixes ?? row?.fixes ?? [],
       riskPatterns: row?.riskPatterns ?? [],
       egress: row?.egress ?? [],
       baseBranch: row?.baseBranch ?? null,
@@ -207,7 +207,7 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       harness: row?.harness ?? null,
       reviewer: row?.reviewer ?? null,
       releaseMode: row?.releaseMode ?? null,
-      runLimitMinutes: row?.runLimitMinutes ?? null,
+      runLimitMinutes: row?.overlay.runLimitMinutes ?? row?.runLimitMinutes ?? null,
       sandboxImage: row?.sandboxImage ?? 'default',
       leadTimeAtRiskMinutes: row?.leadTimeAtRiskMinutes ?? null,
       leadTimeOverdueMinutes: row?.leadTimeOverdueMinutes ?? null,
@@ -367,10 +367,62 @@ const manualFields = ['checks', 'fixes', 'egress', 'runLimitMinutes'] as const
 function manualSettings(row?: RepositoryRow) {
   return {
     checks: row?.checks ?? undefined,
-    fixes: row?.fixes ?? [],
+    fixes: row?.overlay.fixes ?? row?.fixes ?? [],
     egress: row?.egress ?? [],
-    runLimitMinutes: row?.runLimitMinutes ?? undefined,
+    runLimitMinutes: row?.overlay.runLimitMinutes ?? row?.runLimitMinutes ?? undefined,
   }
+}
+
+// Called under the repository lock for a direct save and its undo. Clear only overrides the
+// owner actually changed. The settings form also sends unchanged effective values.
+async function reconcileManual(db: Database, repo: RepositoryRow, patch: RepositoryPatch) {
+  const current = manualSettings(repo)
+  const fields = manualFields.filter(
+    (key) => patch[key] !== undefined && !equal(patch[key] ?? undefined, current[key]),
+  )
+  const overlay = { ...repo.overlay }
+  if (!fields.length) return overlay
+  for (const key of fields) if (key === 'fixes' || key === 'runLimitMinutes') delete overlay[key]
+  const rows = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(
+      and(
+        eq(overlayAdjustment.repositoryId, repo.id),
+        sql`${overlayAdjustment.state} in ('proposed','applied','kept')`,
+        sql`${overlayAdjustment.change}->'manual' is null and ${overlayAdjustment.change}->'manualInstructions' is null`,
+      ),
+    )
+  for (const row of rows) {
+    const proposed = row.state === 'proposed'
+    const changed = Object.keys(row.next).filter(
+      (key) =>
+        !equal(row.previous[key as keyof typeof overlay], row.next[key as keyof typeof overlay]),
+    )
+    if (
+      !fields.some(
+        (key) =>
+          (proposed || key === 'fixes' || key === 'runLimitMinutes') && changed.includes(key),
+      )
+    )
+      continue
+    const retained = changed.some(
+      (key) => (key !== 'fixes' && key !== 'runLimitMinutes') || overlay[key] !== undefined,
+    )
+    await db
+      .update(overlayAdjustment)
+      .set({
+        state: proposed ? 'refused' : retained ? 'kept' : 'undone',
+        outcome: proposed
+          ? 'The proposal is stale after an owner edit.'
+          : retained
+            ? 'Owner replaced part of this adjustment.'
+            : 'Replaced by the owner.',
+        decidedAt: new Date(),
+      })
+      .where(eq(overlayAdjustment.id, row.id))
+  }
+  return overlay
 }
 
 /** A direct edit has its own undo path and never grants specialists the owner's permissions. */
@@ -383,13 +435,21 @@ export async function undoManualSettings(
   const patch: RepositoryPatch = {}
   for (const key of manualFields) {
     if (equal(row.previous[key], row.next[key])) continue
-    if (!equal(current[key], row.next[key]))
+    if (
+      !equal(current[key], row.next[key]) ||
+      ((key === 'fixes' || key === 'runLimitMinutes') && repo.overlay[key] !== undefined)
+    )
       throw new ActionRefused('A later owner edit conflicts with undoing ' + key)
     Object.assign(patch, { [key]: row.previous[key] ?? null })
   }
   await db
     .update(repository)
-    .set({ ...patch, ...savedChecks(patch, repo).values, updatedAt: new Date() })
+    .set({
+      ...patch,
+      ...savedChecks(patch, repo).values,
+      overlay: await reconcileManual(db, repo, patch),
+      updatedAt: new Date(),
+    })
     .where(eq(repository.id, repo.id))
 }
 
@@ -455,10 +515,15 @@ export async function saveRepository(
       .from(repository)
       .where(eq(repository.fullName, canonical))
       .for('update')
+    const overlay = prior ? await reconcileManual(tx, prior, values) : undefined
+    // Do not copy an unchanged adjustment into the base settings when saving another field.
+    const update = { ...values, overlay }
+    if (overlay?.fixes !== undefined) delete update.fixes
+    if (overlay?.runLimitMinutes !== undefined) delete update.runLimitMinutes
     const [updated] = await tx
       .insert(repository)
       .values({ fullName: canonical, ...values })
-      .onConflictDoUpdate({ target: repository.fullName, set: values })
+      .onConflictDoUpdate({ target: repository.fullName, set: update })
       .returning()
     const previous = manualSettings(prior)
     const next = manualSettings(updated)

@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, inArray, isNull, notLike, or, sql } from 'drizzle-orm'
 
 import type { RepositoryDetail } from '../../shared/panel'
+import type { ReadInheritance } from '../factory/overlay'
 import { overlayView } from '../factory/overlay-store'
 import { causeOf } from '../coordinator/exceptions'
 import type { Database } from '../db'
@@ -33,6 +34,7 @@ export async function repositoryDetail(
   db: Database,
   fullName: string,
   now = new Date(),
+  read?: ReadInheritance,
 ): Promise<RepositoryDetail | null> {
   const [repo] = await db.select().from(repository).where(eq(repository.fullName, fullName))
   if (!repo?.enabled) return null
@@ -146,7 +148,7 @@ export async function repositoryDetail(
 
   return {
     repository: fullName,
-    overlay: await overlayView(db, repo),
+    overlay: await overlayView(db, repo, read),
     tasks: stages.map((s) => ({ stage: s.stage, count: s.count })),
     passes: passes.map((p) => ({
       ...p,

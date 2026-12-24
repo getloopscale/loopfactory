@@ -36,7 +36,11 @@ it.each([
   { instructions: { unknown: 'oops' } },
 ])('refuses unsafe changes %j', (change) => expect(typeof adjusted(repo, change)).toBe('string'))
 it('filters formerly approved domains on read', () => {
-  const next = adjusted(repo, { egress: ['approved.org'] })
+  const next = adjusted(
+    repo,
+    { egress: ['approved.org'] },
+    { recipe: { egress: ['approved.org'] } },
+  )
   if (typeof next === 'string') throw Error(next)
   expect(currentOverlay({ ...repo, overlay: next, approvedRecipeEgress: [] }, {}).egress).toEqual(
     [],
@@ -57,4 +61,15 @@ it('can undo independent checks and roles in either order', () => {
   const remaining = reverse(both, {}, first)
   expect(remaining).toEqual({ instructions: { reviewer: 'check docs' }, checks: [build] })
   if (typeof remaining !== 'string') expect(reverse(remaining, first, both)).toEqual({})
+})
+
+it('requires both a live recipe request and approval for overlay domains', () => {
+  const stored = { ...repo, overlay: { egress: ['approved.org'] } }
+  const live = { recipe: { egress: ['approved.org', 'unapproved.org'] } }
+  expect(currentOverlay(stored, {}).egress).toEqual([])
+  expect(currentOverlay(stored, {}, live).egress).toEqual(['approved.org'])
+  expect(adjusted(repo, { egress: ['approved.org'] }, { recipe: { egress: [] } })).toMatch(
+    /recipe/i,
+  )
+  expect(adjusted(repo, { egress: ['unapproved.org'] }, live)).toMatch(/recipe/i)
 })

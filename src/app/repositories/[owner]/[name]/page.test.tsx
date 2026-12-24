@@ -131,3 +131,38 @@ it('shows measured adjustments, disables pending approval and refreshes after un
     expect.objectContaining({ body: JSON.stringify({ action: 'undo', id: 1 }) }),
   )
 })
+
+it('shows the first inherited command and lets the owner retain an unmeasurable adjustment', async () => {
+  show({
+    ...empty,
+    overlay: {
+      inheritedChecks: true,
+      current: { checks: [{ name: 'install', command: 'npm ci' }] },
+      history: [
+        {
+          id: 3,
+          reason: 'Reduce retries',
+          change: { skills: [] },
+          mode: 'auto',
+          state: 'applied',
+          proposer: 'specialist',
+          at: new Date().toISOString(),
+          evaluation: null,
+          before: { tasks: [], red: 0, released: 0, sentBack: 0, cost: null },
+          after: null,
+          evidence: { tasks: [], findings: [] },
+          outcome: null,
+          canKeep: true,
+        },
+      ],
+    },
+  })
+  expect(await screen.findByText('npm ci')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/panel/repositories/paulo/app/overlay',
+      expect.objectContaining({ body: JSON.stringify({ action: 'keep', id: 3 }) }),
+    ),
+  )
+})

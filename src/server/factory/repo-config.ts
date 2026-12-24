@@ -84,12 +84,8 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
       row.integrationChecks && row.integrationChecks.length > 0 ? row.integrationChecks : undefined,
     fixes: overlay.fixes ?? (row.fixes?.length ? row.fixes : undefined),
     riskPatterns: row.riskPatterns && row.riskPatterns.length > 0 ? row.riskPatterns : undefined,
-    egress: [
-      ...new Set([
-        ...row.egress,
-        ...(overlay.egress ?? []).filter((d) => row.approvedRecipeEgress.includes(d)),
-      ]),
-    ],
+    // Recipe domains are conditional even when approved in the past. Only withRecipe grants them.
+    egress: row.egress,
     approvedRecipeEgress: row.approvedRecipeEgress,
     baseBranch: row.baseBranch ?? undefined,
     releaseBranch: row.releaseBranch ?? undefined,

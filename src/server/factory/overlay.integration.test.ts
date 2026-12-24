@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import { saveConfiguration } from '../panel/repository-configuration'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -6,7 +7,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { overlayAdjustment, repository } from '../db/schema'
 import { FACTORY_REPOSITORY } from '../evals/cases'
-import { evaluateConfiguration, measured } from '../evals/configuration-check'
+import { evaluateConfiguration, finishCheck, measured } from '../evals/configuration-check'
 import { measureAdjustments, ownerAdjustment, proposeAdjustment } from './overlay-store'
 import { sample } from '../metrics/overlay-measure'
 import { loadRepoConfig } from './repo-config'
@@ -195,4 +196,190 @@ it('counts real releases, human decisions and repeated send-backs once per task 
   expect(before.tasks).toHaveLength(9)
   expect(before.tasks).not.toContain(4)
   expect(before).toMatchObject({ released: 1 / 9, sentBack: 1 / 9, cost: 2 })
+})
+
+const lint = { name: 'lint', command: 'npm run lint' }
+const checkProposal = {
+  ...proposal,
+  evidence: { tasks: [], findings: [] },
+  change: { addChecks: [lint] },
+}
+it.each([{ recipe: { checks: [lint], egress: [] } }, { checks: [lint] }])(
+  'refuses collisions with inherited checks %j',
+  async (inheritance) => {
+    const row = await proposeAdjustment(
+      getDb(),
+      'a/b',
+      'specialist',
+      checkProposal,
+      undefined,
+      undefined,
+      async () => inheritance,
+    )
+    expect(row).toMatchObject({ state: 'refused', outcome: expect.stringMatching(/lint/) })
+    expect(await config()).toBeUndefined()
+  },
+)
+it('checks the live recipe again before approving a trial', async () => {
+  const row = await proposeAdjustment(
+    getDb(),
+    'a/b',
+    'person',
+    { ...checkProposal, mode: 'trial' },
+    undefined,
+    undefined,
+    async () => ({}),
+  )
+  const result = await ownerAdjustment(
+    getDb(),
+    'a/b',
+    { action: 'apply', id: row.id },
+    undefined,
+    async () => ({ recipe: { checks: [lint], egress: [] } }),
+  )
+  expect(result).toMatchObject({ state: 'refused', outcome: expect.stringMatching(/lint/) })
+  expect(await config()).toBeUndefined()
+})
+it('refuses a stored approval after its recipe disappears', async () => {
+  await getPool().query(`update repository set approved_recipe_egress='["old.org"]'`)
+  const row = await proposeAdjustment(
+    getDb(),
+    'a/b',
+    'specialist',
+    { ...checkProposal, change: { egress: ['old.org'] } },
+    undefined,
+    undefined,
+    async () => ({}),
+  )
+  expect(row).toMatchObject({ state: 'refused', outcome: expect.stringMatching(/recipe/i) })
+})
+
+it('lets the owner keep a cold-start adjustment without inventing an automatic verdict', async () => {
+  const row = await propose()
+  await cohort(10, false)
+  await getPool().query('update task set created_at=now()')
+  await measureAdjustments(getDb())
+  expect((await getDb().select().from(overlayAdjustment))[0].state).toBe('applied')
+  expect((await ownerAdjustment(getDb(), 'a/b', { action: 'keep', id: row.id })).state).toBe('kept')
+  const next = await propose('a/b', { costLimitUsd: 2 })
+  expect(next.state).toBe('applied')
+  expect(next.before?.tasks).toHaveLength(10)
+  expect(await config()).toEqual({ ...proposal.change, costLimitUsd: 2 })
+  await expect(ownerAdjustment(getDb(), 'a/b', { action: 'keep', id: next.id })).rejects.toThrow()
+})
+
+it('counts only delivered owner guidance as intervention among messages', async () => {
+  await cohort(0, false)
+  await getPool().query(`
+ update task set stage='released';
+ insert into delivery(task_id,kind,tag,url,sha,actor) select id,'release','v1','url','sha','factory' from task;
+ insert into agent_message(task_id,author,text,mode,delivery) values
+ (1,'owner','help','guide','delivered'),(2,'owner','ask','ask','delivered'),
+ (3,'owner','missed','guide','failed'),(4,'owner','next','guide','pending')`)
+  expect((await sample(getDb(), 'a/b', new Date(), 'before')).released).toBe(0.9)
+})
+
+it('retains a successful evaluation through redelivery before owner approval', async () => {
+  const db = getDb()
+  const row = await proposeAdjustment(
+    db,
+    FACTORY_REPOSITORY,
+    'specialist',
+    { ...proposal, evidence: { tasks: [], findings: [] } },
+    async () => {},
+  )
+  const id = row.revisionId!
+  await evaluateConfiguration(db, id, (n, digest) => measured(db, n, digest))
+  await finishCheck(db, id, false)
+  expect((await db.select().from(overlayAdjustment))[0].state).toBe('proposed')
+  expect((await loadRepoConfig(db, FACTORY_REPOSITORY)).overlay).toBeUndefined()
+  expect((await owner(row.id, 'apply', FACTORY_REPOSITORY)).state).toBe('applied')
+})
+
+it.each(['a/b', FACTORY_REPOSITORY])(
+  'undoes an older builder edit independently of a reviewer edit on %s',
+  async (name) => {
+    const db = getDb()
+    const evaluate = async (id: number) =>
+      evaluateConfiguration(db, id, (n, digest) => measured(db, n, digest))
+    const save = async (expected: number, value: { builder: string; reviewer?: string }) => {
+      const row = await saveConfiguration(
+        db,
+        { section: 'instructions', repository: name, expected, value },
+        async () => {},
+      )
+      if (row.state === 'pending') await evaluate(row.id)
+      return row.id
+    }
+    const id = await save(0, { builder: 'first' })
+    await save(id, { builder: 'first', reviewer: 'later' })
+    const [first] = await db
+      .select()
+      .from(overlayAdjustment)
+      .where(eq(overlayAdjustment.revisionId, id))
+    let queued = 0
+    await ownerAdjustment(db, name, { action: 'undo', id: first.id }, async (n) => (queued = n))
+    if (name === FACTORY_REPOSITORY) {
+      expect(queued).toBeGreaterThan(0)
+      expect((await loadRepoConfig(db, name)).instructions?.builder).toBe('first')
+      await evaluate(queued)
+    }
+    expect((await loadRepoConfig(db, name)).instructions).toEqual({ reviewer: 'later' })
+    expect(
+      (await db.select().from(overlayAdjustment).where(eq(overlayAdjustment.id, first.id)))[0]
+        .state,
+    ).toBe('undone')
+  },
+)
+it('refuses to reverse an edit over a later change to the same role', async () => {
+  const db = getDb()
+  const save = (expected: number, builder: string) =>
+    saveConfiguration(
+      db,
+      { section: 'instructions', repository: 'a/b', expected, value: { builder } },
+      async () => {},
+    )
+  const first = await save(0, 'first')
+  await save(first.id, 'later')
+  const [row] = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(eq(overlayAdjustment.revisionId, first.id))
+  await expect(owner(row.id, 'undo')).rejects.toThrow(/conflicts.*builder/)
+  expect((await loadRepoConfig(db, 'a/b')).instructions).toEqual({ builder: 'later' })
+})
+
+it('refuses a check adjustment when inherited checks cannot be verified', async () => {
+  const row = await proposeAdjustment(
+    getDb(),
+    'a/b',
+    'specialist',
+    checkProposal,
+    undefined,
+    undefined,
+    async () => {
+      throw new Error('private provider details')
+    },
+  )
+  expect(row).toMatchObject({ state: 'refused', outcome: expect.stringMatching(/recipe/i) })
+  expect(row.outcome).not.toContain('private provider')
+  expect(await config()).toBeUndefined()
+})
+it('does not undo a newer manual instruction that happens to reuse the same text', async () => {
+  const db = getDb()
+  const save = (expected: number, builder: string) =>
+    saveConfiguration(
+      db,
+      { section: 'instructions', repository: 'a/b', expected, value: { builder } },
+      async () => {},
+    )
+  const first = await save(0, 'first')
+  const later = await save(first.id, 'later')
+  await save(later.id, 'first')
+  const [row] = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(eq(overlayAdjustment.revisionId, first.id))
+  await expect(owner(row.id, 'undo')).rejects.toThrow(/conflict/)
+  expect((await loadRepoConfig(db, 'a/b')).instructions).toEqual({ builder: 'first' })
 })

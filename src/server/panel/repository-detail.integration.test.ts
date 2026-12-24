@@ -199,3 +199,11 @@ describe('repositoryDetail', () => {
     ])
   })
 })
+
+it('shows the live recipe install and checks before project additions', async () => {
+  await seedBoth()
+  const d = await repositoryDetail(getDb(), 'paulo/app', now, async () => ({
+    recipe: { install: 'npm ci', checks: [{ name: 'lint', command: 'npm run lint' }], egress: [] },
+  }))
+  expect(d?.overlay.current.checks?.map((c) => c.command)).toEqual(['npm ci', 'npm run lint'])
+})

@@ -8,6 +8,7 @@ import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
 import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
+import { composedChecks } from './overlay'
 import { DEFAULT_CHECKS } from './evidence'
 import { withRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
@@ -144,10 +145,7 @@ async function execute(
     // Additions cannot mask a recipe check, injected defaults or a mandatory factory check.
     if (repo.overlay?.checks?.length) {
       const inherited = repo.checks ?? deps.checks ?? DEFAULT_CHECKS
-      const extra = repo.overlay.checks
-      if (extra.some((check) => inherited.some((base) => base.name === check.name)))
-        throw new Error('An overlay check conflicts with an inherited check.')
-      repo.checks = [...inherited, ...extra]
+      repo.checks = composedChecks(inherited, repo.overlay.checks)
     }
     const run = await Run.open({
       deps: { ...deps, timeouts },
