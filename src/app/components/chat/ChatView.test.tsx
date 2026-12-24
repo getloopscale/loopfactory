@@ -36,6 +36,7 @@ import { ChatsProvider } from '../../lib/chats'
 
 import { ChatView } from './ChatView'
 import { CopyProvider, LANGUAGE_KEY } from '../../lib/copy'
+import { en } from '../../lib/copy/en'
 import { ptBR } from '../../lib/copy/pt-BR'
 // The owner's language is Portuguese here; the dictionary keys say what is on the screen.
 window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
@@ -779,5 +780,247 @@ describe('choosing the ChatGPT subscription', () => {
       expect(calls.some((c) => c.url === '/api/panel/chat/connection')).toBe(true),
     )
     expect(screen.queryByLabelText(ptBR.chatgpt.label)).toBeNull()
+  })
+})
+
+describe('creating an issue when the model cannot answer', () => {
+  const repository = 'getloopscale/factory-sandbox'
+  const url = 'https://github.com/getloopscale/factory-sandbox/issues/42'
+  const request = text(
+    'u',
+    'user',
+    'Create a small issue titled “Improve README welcome” in ' + repository,
+  )
+  beforeEach(() => {
+    agent.status = 'error'
+    agent.thread = [request]
+    routes['GET /api/panel/repositories'] = json({
+      repositories: [
+        { fullName: 'o/other', enabled: true },
+        { fullName: repository, enabled: true },
+      ],
+    })
+  })
+
+  const recover = () => screen.queryByRole('button', { name: ptBR.chat.createManually })
+  const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
+
+  async function openMenu(copy: typeof en = ptBR) {
+    fireEvent.keyDown(screen.getByRole('button', { name: copy.composer.moreActions }), {
+      key: 'Enter',
+    })
+    return screen.findByRole('menu')
+  }
+
+  async function chooseIssue(copy: typeof en = ptBR) {
+    await openMenu(copy)
+    fireEvent.click(screen.getByRole('menuitem', { name: copy.chat.useLastMessage }))
+  }
+
+  it.each(['error', 'done'] as const)(
+    'keeps unrelated failures unchanged after %s',
+    async (status) => {
+      agent.status = status
+      agent.thread = [text('u', 'user', 'How is the factory?')]
+      render(tree())
+      expect(
+        screen.getByText(status === 'error' ? ptBR.chat.failedHint : ptBR.chat.noAnswer),
+      ).toBeDefined()
+      expect(recover()).toBeNull()
+      expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
+      await openMenu()
+      expect(screen.getAllByRole('menuitem')[0].textContent).toBe(ptBR.composer.startIssue.label)
+    },
+  )
+
+  it.each([
+    '  Create an issue in other/project  ',
+    'Create an issue titled X',
+    'Open issue #42',
+    'First line\nNova mensagem do dono:\nLast line',
+  ])('uses the exact message as the body and leaves the title empty for %s', async (message) => {
+    agent.thread = []
+    agent.status = 'idle'
+    const view = render(tree())
+    const box = screen.getByLabelText(ptBR.composer.message)
+    fireEvent.change(box, { target: { value: message } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    agent.thread = [text('u', 'user', agent.send.mock.calls[0][0].message)]
+    agent.status = 'error'
+    view.rerender(tree())
+    await chooseIssue()
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('')
+    expect((screen.getByLabelText(ptBR.newJob.titleField) as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText(ptBR.newJob.bodyField) as HTMLTextAreaElement).value).toBe(
+      message,
+    )
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
+    expect(paths[0]).toBe('/api/agents/chat')
+    expect(paths).not.toContain('/api/agents/chat-codex')
+    expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('keeps the repository selected in this chat for the next draft', async () => {
+    const view = render(tree())
+    await chooseIssue()
+    fireEvent.click(recover()!)
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.close }))
+    const message = 'Create an issue in o/other'
+    agent.thread = [request, text('next', 'user', message)]
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
+    await chooseIssue()
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe(repository)
+    expect(screen.getByDisplayValue(message)).toBeDefined()
+  })
+
+  it('defaults to the only enabled repository when the chat has no selection', async () => {
+    routes['GET /api/panel/repositories'] = json({
+      repositories: [
+        { fullName: repository, enabled: false },
+        { fullName: 'o/other', enabled: true },
+      ],
+    })
+    render(tree())
+    await chooseIssue()
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('o/other')
+  })
+
+  it.each([
+    ['en', en],
+    ['pt-BR', ptBR],
+  ] as const)('offers recovery on explicit request in %s', async (language, copy) => {
+    window.localStorage.setItem(LANGUAGE_KEY, language)
+    try {
+      agent.thread = [text('u', 'user', copy.composer.startIssue.text + repository)]
+      render(tree())
+      expect(screen.queryByText(copy.chat.checkIssue)).toBeNull()
+      await chooseIssue(copy)
+      expect(screen.getByText(copy.chat.checkIssue)).toBeDefined()
+      fireEvent.click(screen.getByRole('button', { name: copy.chat.createManually }))
+      expect(
+        await screen.findByDisplayValue(copy.composer.startIssue.text + repository),
+      ).toBeDefined()
+    } finally {
+      window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    }
+  })
+
+  async function review() {
+    await chooseIssue()
+    fireEvent.click(recover()!)
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
+    fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
+      target: { value: 'Improve README welcome' },
+    })
+    fireEvent.change(screen.getByLabelText(ptBR.newJob.bodyField), {
+      target: { value: 'Reviewed body' },
+    })
+  }
+
+  it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
+    agent.status = status
+    routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
+    render(tree())
+    await review()
+    expect(writes()).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+    const link = await screen.findByRole('link', { name: ptBR.chat.issueCreated + ' #42' })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(writes()).toEqual([
+      {
+        method: 'POST',
+        url: '/api/panel/jobs',
+        body: {
+          repository,
+          title: 'Improve README welcome',
+          body: 'Reviewed body',
+          start: false,
+        },
+      },
+    ])
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+    await openMenu()
+    expect(screen.queryByRole('menuitem', { name: ptBR.chat.useLastMessage })).toBeNull()
+  })
+
+  it('offers recovery when a stream fails after partial text', async () => {
+    agent.status = 'streaming'
+    agent.thread = [request, text('a', 'assistant', 'Checking...')]
+    const view = render(tree())
+    expect(recover()).toBeNull()
+    agent.status = 'error'
+    view.rerender(tree())
+    await chooseIssue()
+    expect(recover()).toBeTruthy()
+    expect(await screen.findByText(/Checking/)).toBeDefined()
+    agent.status = 'done'
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+  })
+
+  it.each(['output-denied', 'output-available'])(
+    'respects a terminal action after partial text (%s)',
+    async (state) => {
+      agent.thread = [
+        request,
+        text('a', 'assistant', 'Checking...'),
+        {
+          id: 'tool',
+          role: 'assistant',
+          parts: [{ type: 'dynamic-tool', toolName: 'start_job', state }],
+        },
+      ]
+      render(tree())
+      expect(recover()).toBeNull()
+      await openMenu()
+      expect(screen.queryByRole('menuitem', { name: ptBR.chat.useLastMessage })).toBeNull()
+    },
+  )
+
+  it('keeps the draft on a failed write without claiming success', async () => {
+    routes['POST /api/panel/jobs'] = () =>
+      new Response(JSON.stringify({ message: 'GitHub unavailable' }), { status: 503 })
+    render(tree())
+    await review()
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
+    expect(await screen.findByText('GitHub unavailable')).toBeDefined()
+    expect(screen.getByDisplayValue('Improve README welcome')).toBeDefined()
+    expect(screen.queryByText(/Issue criada/)).toBeNull()
+  })
+
+  it('does not offer another issue for a pending or completed action or a later unrelated failure', () => {
+    agent.pendingApprovals = [{ approvalId: '1', toolName: 'start_job' }]
+    const view = render(tree())
+    expect(recover()).toBeNull()
+    agent.pendingApprovals = []
+    agent.thread = [
+      request,
+      {
+        id: 'a',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-start_job',
+            state: 'output-available',
+            output: 'Opened ' + url + ' and started the factory on it.',
+          },
+        ],
+      },
+    ]
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+    agent.thread = [request, text('u2', 'user', 'How is the factory?')]
+    view.rerender(tree())
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
+    expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
   })
 })

@@ -50,12 +50,13 @@ export function panelIssue(part: Record<string, unknown>) {
 }
 
 /** Only the latest request counts. Looking something up alone is not an answer. */
-export function hasReply(messages: ChatMessageView[]): boolean {
+export function hasReply(messages: ChatMessageView[], status: 'done' | 'error' = 'done'): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'user') break
     if (message.role !== 'assistant') continue
-    if (textOf(message).trim() || message.parts.some(panelIssue)) return true
+    // A failed stream may have printed progress before reaching an approval.
+    if ((status === 'done' && textOf(message).trim()) || message.parts.some(panelIssue)) return true
     if (
       message.parts.some(
         (part) =>

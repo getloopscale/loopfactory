@@ -787,6 +787,7 @@ export const ptBR: Copy = {
     runsInDays: (n: number) => `roda de novo em ${n}d`,
   },
   newJob: {
+    chooseRepository: 'Escolha um repositório',
     open: 'Novo trabalho',
     title: 'Novo trabalho',
     description:
@@ -2003,6 +2004,9 @@ export const ptBR: Copy = {
       empty: 'Nenhum',
       failed: 'Não foi possível ler esta issue do GitHub.',
     },
+    useLastMessage: 'Usar a última mensagem como issue',
+    createManually: 'Criar issue manualmente',
+    checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
     issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
