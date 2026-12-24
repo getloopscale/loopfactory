@@ -163,6 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  loopzero-agents@0.7.0: 5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01
   loopzero@0.8.0: ab8f7553b879c2d14772b8717d96c095cdb1a85fc62ff423ea43c0d99c283284
 
 importers:
@@ -195,7 +196,7 @@ importers:
         version: 0.8.0(patch_hash=ab8f7553b879c2d14772b8717d96c095cdb1a85fc62ff423ea43c0d99c283284)(b787b0de0f651a25b172455ba2b96757)
       loopzero-agents:
         specifier: ^0.7.0
-        version: 0.7.0(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
+        version: 0.7.0(patch_hash=5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01)(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
         version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=ab8f7553b879c2d14772b8717d96c095cdb1a85fc62ff423ea43c0d99c283284)(b787b0de0f651a25b172455ba2b96757))
@@ -8361,7 +8362,7 @@ snapshots:
 
   longest-streak@3.1.0: {}
 
-  loopzero-agents@0.7.0(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7):
+  loopzero-agents@0.7.0(patch_hash=5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01)(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7):
     dependencies:
       loopzero-http: 0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7)
       loopzero-presenter: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(zod@4.6.7)
@@ -8495,7 +8496,7 @@ snapshots:
       dotenv: 16.6.1
       dotenv-expand: 11.0.7
       goober: 2.2.0(csstype@3.2.4)
-      loopzero-agents: 0.7.0(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
+      loopzero-agents: 0.7.0(patch_hash=5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01)(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-http: 0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7)
       loopzero-presenter: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(zod@4.6.7)
       picomatch: 4.0.7

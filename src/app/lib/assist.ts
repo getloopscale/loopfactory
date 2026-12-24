@@ -112,17 +112,30 @@ export const providerName = (provider: string) =>
         ? 'OpenRouter'
         : provider
 
-/**
- * Why the assistant could not answer, in words an owner can act on. The framework sends the page only "An error
- * occurred." for a provider's refusal, so the cause comes from what the factory recorded of it (`refusal`, from
- * the health report); with none, the error is read as it came.
- */
+// Only the fixed classifications from the LoopZero stream masker are safe to interpret.
+export function openRouterProblem(error: Error | undefined, t: Copy['assistProblems']) {
+  switch (error?.message) {
+    case 'openrouter:credit':
+      return t.openRouterCredit
+    case 'openrouter:rate_limit':
+      return t.rateLimit
+    case 'openrouter:model_unavailable':
+      return t.modelUnavailable
+    default:
+      return undefined
+  }
+}
+
+/** A turn's own classification takes precedence over a stored refusal from the health report. */
 export function assistProblem(
   error: Error | undefined,
   t: Copy['assistProblems'] = en.assistProblems,
   refusal?: AssistProviderRefusal | null,
 ): string | undefined {
   if (!error) return undefined
+  const direct = openRouterProblem(error, t)
+  if (direct) return direct
+  if (refusal?.reason === 'credit' && refusal.provider === 'openrouter') return t.openRouterCredit
   if (refusal?.reason === 'credit') return t.creditRefused(providerName(refusal.provider))
   if (refusal?.reason === 'auth') return t.keyRefused(providerName(refusal.provider))
   const message = error.message

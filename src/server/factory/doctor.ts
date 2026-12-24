@@ -1,6 +1,7 @@
 import { parseDocument } from 'yaml'
 
 import {
+  OPENROUTER_CREDITS,
   retryableFailure,
   SANDBOX_PROVIDER_BLOCKED,
   SANDBOX_TEMPLATE_MISSING,
@@ -88,6 +89,7 @@ export const DOCTOR_ITEMS = [
   'sandbox',
   'provider_checks',
   'security_model',
+  'assistant_provider',
   'agent_guide',
   'lockfile',
   'test_entry',
@@ -178,6 +180,17 @@ export type DoctorFacts = {
   provider?: SandboxProviderName
   /** The latest request and saved checks alongside the last result on each provider. */
   providerProofs: Read<ProviderChecksFacts>
+  openRouter: Read<
+    | {
+        /** Undefined means that endpoint could not be read. A null allowance is unlimited. */
+        balance: number | undefined
+        allowance: number | null | undefined
+        minimum: number
+        configured: string[]
+        available: string[] | undefined
+      }
+    | undefined
+  >
   securityPass: Read<{ model: string | null } | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
@@ -816,6 +829,45 @@ const CODEBASE_ITEMS: readonly DoctorItemId[] = ['agent_guide', 'lockfile', 'tes
 const familyOf = (id: DoctorItemId): DoctorFamily =>
   CODEBASE_ITEMS.includes(id) ? 'codebase' : 'operation'
 
+export function assistantProviderItem(facts: DoctorFacts['openRouter']): DoctorItem {
+  const id = 'assistant_provider'
+  if (!facts.read) return problem(id, 'unknown', 'openrouter_unknown', { tried: facts.tried })
+  if (!facts.value) return fine(id, 'ok_openrouter_unused')
+  const { balance, allowance, minimum, configured, available } = facts.value
+  const failed = []
+  if (balance === undefined) failed.push('/api/v1/credits')
+  if (allowance === undefined) failed.push('/api/v1/key')
+  if (available === undefined) failed.push('/api/v1/models')
+  const missing = available ? configured.filter((model) => !available.includes(model)) : []
+  const values: DoctorSayValues = { minimum: String(minimum) }
+  if (failed.length) values.tried = failed.join(', ')
+  if (missing.length) values.model = missing.join(', ')
+  if (allowance != null && allowance < minimum) values.allowance = String(allowance)
+
+  // The first problem determines the link. Keep the known causes even for a partial read.
+  const status = failed.length ? 'unknown' : 'blocked'
+  if (balance !== undefined && balance < minimum)
+    return problem(
+      id,
+      status,
+      'openrouter_low',
+      { ...values, remaining: String(balance) },
+      { link: OPENROUTER_CREDITS },
+    )
+  if (values.allowance)
+    return problem(
+      id,
+      status,
+      'openrouter_limit',
+      { ...values, remaining: values.allowance },
+      { link: 'https://openrouter.ai/settings/keys' },
+    )
+  if (missing.length)
+    return problem(id, status, 'openrouter_model', values, { link: 'https://openrouter.ai/models' })
+  if (failed.length) return problem(id, 'unknown', 'openrouter_unknown', values)
+  return fine(id, 'ok_openrouter')
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -833,6 +885,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     sandboxItem(facts.sandbox),
     providerChecksItem(facts.providerProofs, facts.provider),
     securityModelItem(facts.securityPass),
+    assistantProviderItem(facts.openRouter),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -854,6 +907,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   publish_mode: 'the version a release carries is decided in the repository, by a commit',
   recipe: 'the recipe changes by a commit on the default branch, and a domain by your approval',
   sandbox: 'the credit and the key of the sandbox provider are outside the factory',
+  assistant_provider: 'the owner manages OpenRouter credit and assistant models',
   security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:
     "which provider a recipe runs on is the owner's choice, and a proof is asked for in the panel",
