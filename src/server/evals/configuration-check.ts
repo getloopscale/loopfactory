@@ -14,7 +14,7 @@ import { EFFORT_ENV, MODEL_ENV, engineModels } from '../factory/engine-models'
 import { loadRepoConfig, type RepoConfig } from '../factory/repo-config'
 import { effectiveEnv, effectiveOf, ROLE_ENV, SETTINGS_LOCK } from '../factory/settings'
 import type { EvalCase } from './cases'
-import { fingerprint } from './check-receipt'
+import { factoryCheckout, fingerprint } from './check-receipt'
 
 /** Keep credentials in memory only. All cases use the same environment and repository choices. */
 export async function evaluationInputs(db: Database, cases: EvalCase[], target?: string) {
@@ -51,6 +51,9 @@ export async function candidate(db: Database, id: number) {
       : await activeConfiguration(db, target.name, 'instructions')
   const skills =
     row.section === 'skills' ? (row.value as SkillConfig) : await activeSkills(db, target.name)
+  const checkout =
+    row.section === 'skills' ? skills.evaluationCheckout : factoryCheckout(process.cwd(), target.name)
+  if (!checkout) throw new Error('Missing candidate checkout snapshot')
   const cases = readFileSync('evals/cases.json', 'utf8')
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const quick = (JSON.parse(cases) as EvalCase[]).filter((c) => c.quick)
@@ -67,6 +70,7 @@ export async function candidate(db: Database, id: number) {
         repositoryId: row.repositoryId,
         instructions,
         skills,
+        checkout,
         generation,
         roles: effectiveOf(inputs.env),
         options: keys.map((k) => [k, inputs.env[k]]),
@@ -81,7 +85,7 @@ export async function candidate(db: Database, id: number) {
     )
     .digest('hex')
   const digest = fingerprint({ root: process.cwd(), setup: { revision }, cases, baseline })
-  return { instructions, skills, target: target.name, digest, inputs, quick, baseline }
+  return { instructions, skills, checkout, target: target.name, digest, inputs, quick, baseline }
 }
 
 /** Written only by the check after a complete measured pass. The job also requires a successful exit. */

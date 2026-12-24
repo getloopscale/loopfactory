@@ -65,3 +65,40 @@ it('requires permission for manifest lifecycle scripts but allows an ordinary te
   expect(() => bundles(tree({ postinstall: 'echo start' }), 'team', 'abc')).toThrow(/Allow hooks/)
   expect(bundles(tree({ test: 'echo ok' }), 'team', 'abc')).toHaveLength(1)
 })
+
+it('requires an explicit name and description even when the SDK infers the directory name', () => {
+  for (const header of [
+    'description: inferred',
+    'name: migrate',
+    'name: migrate\ndescription: 123',
+  ]) {
+    expect(() =>
+      bundles({ 'migrate/SKILL.md': '---\n' + header + '\n---\nDo it' }, 'team', 'abc'),
+    ).toThrow()
+  }
+})
+
+it('quarantines a linked checkout file without fetching it or losing a sibling', async () => {
+  const good = '.agents/skills/migrate/SKILL.md'
+  const bad = '.agents/skills/bad/SKILL.md'
+  const api: Parameters<typeof readSource>[0] = {
+    commitOf: async () => 'abc',
+    filePaths: async (_r, _t, _c, inspect) => {
+      inspect?.(bad, '120000', 10)
+      inspect?.(good, '100644', content.length)
+      return [bad, good]
+    },
+    readFile: async (_r, _t, path) => {
+      expect(path).toBe(good)
+      return content
+    },
+  }
+  const { skills } = await readSource(
+    api,
+    'token',
+    { repository: 'o/r', ref: 'workspace', path: '', allowHooks: false },
+    true,
+  )
+  expect(skills.find((s) => s.name === 'bad')?.refused).toBe(true)
+  expect(skills.find((s) => s.name === 'migrate')?.files['SKILL.md']).toBe(content)
+})

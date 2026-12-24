@@ -1081,6 +1081,8 @@ export async function runCase(
   c: EvalCase,
   signal?: AbortSignal,
 ): Promise<CaseResult> {
+  if (deps.skillRepository && (!deps.skillConfig || !deps.checkout))
+    throw new Error('Missing candidate skill configuration or checkout snapshot')
   // Every step the case finishes is timed against its start, setup included (#711).
   const clock = new CaseClock()
   // The case's run once it exists, so a case stopped later still reports the reviews it completed.
@@ -1143,7 +1145,8 @@ export async function runCase(
     sandbox = feed.attachTo(sandbox)
     held.sandbox = sandbox
     live()
-    const discovered = deps.skillConfig ? await checkoutSkills(sandbox.backend, repoDir, c.repository) : []
+    const discovered =
+      deps.checkout ?? (deps.skillConfig ? await checkoutSkills(sandbox.backend, repoDir, c.repository) : [])
     const run = new CaseRun({ ...deps, checkout: discovered }, c, sandbox, repoDir, feed.dir, signal, clock)
     held.run = run
     // Before the builder's first pass, so it can run the check it is told to run.

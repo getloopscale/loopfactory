@@ -1,9 +1,10 @@
 import { skillRoots } from '../../shared/skills'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { AGENT_CONFIGURATION } from './cases'
+import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
+import { bundles } from '../factory/skill-source'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -49,29 +50,50 @@ function digestOf(root: string, path: string): string {
   }
 }
 
-function walk(root: string, folder: string): string[] {
+function walk(root: string, folder: string, strict = false): string[] {
   let entries
   try {
     entries = readdirSync(join(root, folder), { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
   return entries.flatMap((entry) => {
     const path = `${folder}/${entry.name}`
-    return entry.isDirectory() ? walk(root, path) : [path]
+    if (strict && !entry.isDirectory() && !entry.isFile())
+      throw new Error('Unsupported skill link or special file: ' + path)
+    return entry.isDirectory() ? walk(root, path, strict) : [path]
   })
+}
+
+function skillFiles(root: string) {
+  return skillRoots
+    .flatMap((folder) => {
+      let current = root
+      for (const part of folder.split('/')) {
+        current = join(current, part)
+        const stat = lstatSync(current, { throwIfNoEntry: false })
+        if (!stat) return []
+        if (!stat.isDirectory())
+          throw new Error('Unsupported skill link or non-directory: ' + folder)
+      }
+      return walk(root, folder, true)
+    })
+    .sort()
+}
+
+/** Deploy checks measure the working tree, including edits not yet committed. */
+export function factoryCheckout(root: string, target = FACTORY_REPOSITORY) {
+  const files = Object.fromEntries(
+    skillFiles(root).map((path) => [path, readFileSync(join(root, path), 'utf8')]),
+  )
+  return bundles(files, 'checkout:' + target.toLowerCase(), null, false, true)
 }
 
 /** The agent configuration files of the working tree, tests left out, sorted. */
 export function configurationFiles(root: string): string[] {
   const all = [...AGENT_CONFIGURATION, ...walk(root, AGENTS_FOLDER)].filter((p) => !isTest(p))
-  return [
-    ...new Set([
-      ...all,
-      ...skillRoots.flatMap((folder) => walk(root, folder)),
-      ...CHECK_IMPLEMENTATION,
-    ]),
-  ].sort()
+  return [...new Set([...all, ...skillFiles(root), ...CHECK_IMPLEMENTATION])].sort()
 }
 
 /** What a pass measured: file contents and paths, the baseline, the quick cases and the effective agent setup. */

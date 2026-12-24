@@ -7,12 +7,15 @@ export type SkillBundle = SkillOrigin & {
   files: Record<string, string>
   builtin?: SkillRole
   checkout?: boolean
+  refused?: boolean
   hooks?: string
   hookFiles?: Record<string, string>
 }
 export type SourceSpec = { repository: string; ref: string; path: string; allowHooks: boolean }
 export type SkillSource = SourceSpec & { commit: string; skills: SkillBundle[] }
 export type SkillConfig = {
+  /** Only on a factory revision. A task always discovers its own checkout. */
+  evaluationCheckout?: SkillBundle[]
   version: number
   sources: SkillSource[]
   assignments: Record<string, Record<string, SkillRole[]>>
@@ -29,6 +32,7 @@ export type SkillsView = {
     active: SkillRole[]
     activeCommit?: string | null
     previousOnly?: boolean
+    refused?: boolean
   })[]
   evaluation?: import('./repository-configuration').Revision['state']
   checkoutUnavailable: boolean

@@ -10233,7 +10233,10 @@ it.each([true, false])(
     const taskId = await seedTask()
     const path = '.claude/skills/migrate/SKILL.md'
     const file = '---\nname: migrate\ndescription: Example\n---\nRead the schema.'
-    const checkout = { sha: 'a'.repeat(40), files: { [path]: file } }
+    const checkout = {
+      sha: 'a'.repeat(40),
+      files: { [path]: file, '.agents/skills/refused/SKILL.md': file + ' !`echo test`' },
+    }
     const sandbox = new FakeSandbox(
       changed((command) =>
         command.includes('ls-tree') ? { stdout: JSON.stringify(checkout) } : undefined,

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CopyProvider, LANGUAGE_KEY } from '../../lib/copy'
 import { Skills } from './Skills'
 vi.mock('../Assist', () => ({ Assist: () => <span>Assist</span> }))
 afterEach(() => {
   cleanup()
+  localStorage.removeItem(LANGUAGE_KEY)
   vi.unstubAllGlobals()
 })
 it('shows saved and moved pins, edits a source and overrides the builder for one repository', async () => {
@@ -45,6 +47,35 @@ it('shows saved and moved pins, edits a source and overrides the builder for one
   fireEvent.click(button[2])
   expect(screen.getByDisplayValue('a/s')).toBeTruthy()
   fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'repo' } })
-  fireEvent.click(screen.getByLabelText('migrate · builder'))
+  fireEvent.click(screen.getByLabelText('migrate · Builder'))
   await waitFor(() => expect(writes).toEqual([{ version: 2, id: 'id', scope: 'a/b', roles: [] }]))
+})
+
+it('localizes role headings, switches and active roles in Portuguese and marks refused skills', async () => {
+  localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+  const entry = {
+    name: 'migrate',
+    id: 'ok',
+    source: 'checkout:a/b',
+    commit: 'abc',
+    global: ['builder'],
+    active: ['builder', 'security'],
+  }
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      repository: 'a/b',
+      repositories: ['a/b'],
+      sources: [],
+      entries: [entry, { ...entry, id: 'bad', name: 'bad', refused: true, active: [] }],
+    }),
+  )
+  render(
+    <CopyProvider>
+      <Skills back={() => {}} />
+    </CopyProvider>,
+  )
+  expect(await screen.findByRole('columnheader', { name: 'Construtor' })).toBeTruthy()
+  expect(screen.getByLabelText('migrate · Revisor de segurança')).toBeTruthy()
+  expect(screen.getByText('Construtor, Revisor de segurança')).toBeTruthy()
+  expect(screen.getByText(/Habilidade recusada/)).toBeTruthy()
 })

@@ -129,3 +129,28 @@ it('invalidates a receipt when a checkout skill changes', () => {
   writeFileSync(join(root, '.claude/skills/x/SKILL.md'), 'new')
   expect(base(root)).not.toBe(before)
 })
+
+it('loads the same checked-in skill files the deploy receipt fingerprints', async () => {
+  const { factoryCheckout } = await import('./check-receipt')
+  const root = tree()
+  const folder = join(root, '.agents/skills/migrate')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: migrate\ndescription: migrate\n---\nsteps')
+  writeFileSync(join(folder, 'steps.md'), 'first')
+  const before = base(root)
+  const snapshot = factoryCheckout(root)
+  expect(snapshot[0].files['steps.md']).toBe('first')
+  writeFileSync(join(folder, 'steps.md'), 'second')
+  expect(base(root)).not.toBe(before)
+  expect(factoryCheckout(root)[0].files['steps.md']).toBe('second')
+  expect(snapshot[0].files['steps.md']).toBe('first')
+})
+
+it('refuses linked skill files instead of fingerprinting external content', async () => {
+  const { symlinkSync } = await import('node:fs')
+  const root = tree()
+  const folder = join(root, '.agents/skills/x')
+  mkdirSync(folder, { recursive: true })
+  symlinkSync(join(root, 'src/server/agents/prompts/a.ts'), join(folder, 'SKILL.md'))
+  expect(() => base(root)).toThrow(/link/)
+})

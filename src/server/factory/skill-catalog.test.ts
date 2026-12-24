@@ -42,3 +42,38 @@ it('rejects conflicting names and excludes both sources on public untrusted task
   expect(selectSkills(c, 'o/r', 'builder', checkout, false).map((s) => s.name)).toEqual(['builder'])
   expect(selectSkills(c, 'o/r', 'builder')).toEqual([skill])
 })
+
+it('keeps refused checkout skills visible but never selects them, even when explicitly enabled', () => {
+  const valid = files['x/SKILL.md']
+  const checkout = bundles(
+    {
+      '.claude/skills/x/SKILL.md': valid,
+      '.claude/skills/broken/SKILL.md': 'broken',
+      '.agents/skills/dynamic/SKILL.md': valid + ' !`echo test`',
+      '.agents/skills/hooked/SKILL.md': valid.replace('name: x', 'name: hooked\nhooks: {}'),
+      '.agents/skills/unsafe/SKILL.md': valid,
+      '.agents/skills/unsafe/hooks/hooks.json': '{}',
+      '.agents/skills/inferred/SKILL.md': valid.replace('name: x\n', ''),
+    },
+    'checkout:o/r',
+    'abc',
+    false,
+    true,
+  )
+  const c = emptyConfig()
+  expect(checkout.filter((s) => s.refused)).toHaveLength(5)
+  for (const s of checkout.filter((s) => s.refused)) {
+    expect(s.files).toEqual({})
+    c.assignments['o/r'] = { ...c.assignments['o/r'], [s.id]: ['builder'] }
+  }
+  expect(selectSkills(c, 'o/r', 'builder', checkout).map((s) => s.name)).toEqual(['builder', 'x'])
+})
+
+it('excludes old pins with only a directory-inferred name from history and installation', () => {
+  const c = config()
+  c.sources[0].skills = [
+    { ...skill, files: { 'SKILL.md': '---\ndescription: inferred\n---\nbody' } },
+  ]
+  c.assignments['*'] = { [skill.id]: ['builder'] }
+  expect(origins(selectSkills(c, 'o/r', 'builder')).map((s) => s.name)).toEqual(['builder'])
+})

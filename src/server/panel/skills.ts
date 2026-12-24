@@ -61,6 +61,18 @@ type Access = {
 }
 type Change = z.infer<typeof skillChange>
 
+type Project = { id: number; name: string; baseBranch: string | null }
+async function projectSkills({ github, api }: Access, repo: Project) {
+  const { token } = await github.installationToken(repo.name)
+  const source = await readSource(
+    api,
+    token,
+    { repository: repo.name, ref: integrationBranch(repo), path: '', allowHooks: false },
+    true,
+  )
+  return source.skills
+}
+
 export async function skillsView(
   db: Database,
   { api, github }: Access,
@@ -79,15 +91,7 @@ export async function skillsView(
   let checkoutUnavailable = false
   if (repo) {
     try {
-      const { token } = await github.installationToken(target)
-      checkout = (
-        await readSource(
-          api,
-          token,
-          { repository: target, ref: integrationBranch(repo), path: '', allowHooks: false },
-          true,
-        )
-      ).skills
+      checkout = await projectSkills({ github, api }, repo)
     } catch {
       checkoutUnavailable = true
     }
@@ -128,7 +132,8 @@ export async function skillsView(
       commit,
       global: rolesFor(config, skill, '*'),
       override: config.assignments[target.toLowerCase()]?.[id],
-      active: live ? rolesFor(active, live, target) : [],
+      refused: skill.refused,
+      active: live && !live.refused ? rolesFor(active, live, target) : [],
       activeCommit: live?.commit,
       previousOnly: !ids.has(id),
     }
@@ -159,17 +164,33 @@ export async function saveSkills(
       throw new ActionRefused(error instanceof Error ? error.message : 'Cannot read skill source')
     }
   }
+  // Snapshot outside the transaction. The revision and its job commit together, and
+  // neither the worker nor a repeated measurement follows a moving integration branch.
+  const projects = await db
+    .select({ id: repository.id, name: repository.fullName, baseBranch: repository.baseBranch })
+    .from(repository)
+  const snapshots = new Map<number, SkillBundle[]>()
+  for (const repo of projects) {
+    const relevant = !('scope' in change) || change.scope === '*' || change.scope === repo.name
+    if (!relevant) continue
+    const checkoutEdit =
+      'id' in change && change.id.startsWith('checkout:' + repo.name.toLowerCase() + '/')
+    if (isFactoryRepository(repo.name) || checkoutEdit)
+      snapshots.set(repo.id, await projectSkills(access, repo))
+  }
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SKILL_KEY}))`)
     const config = await savedSkills(tx)
     if (change.version !== config.version)
       throw new ActionRefused('Skill settings changed. Reload before saving.')
-    const repos = await tx.select({ id: repository.id, name: repository.fullName }).from(repository)
+    const repos = await tx
+      .select({ id: repository.id, name: repository.fullName, baseBranch: repository.baseBranch })
+      .from(repository)
     if ('scope' in change) {
       if (change.scope !== '*' && !repos.some((r) => r.name === change.scope))
         throw new ActionRefused('Unknown repository')
-      if (!catalog(config).some((s) => s.id === change.id) && !change.id.startsWith('checkout:'))
-        throw new ActionRefused('Unknown skill')
+      const skill = catalog(config, [...snapshots.values()].flat()).find((s) => s.id === change.id)
+      if (!skill) throw new ActionRefused('Unknown skill')
       const assignments = (config.assignments[change.scope.toLowerCase()] ??= {})
       if (change.roles === null) delete assignments[change.id]
       else assignments[change.id] = [...new Set(change.roles)]
@@ -199,11 +220,20 @@ export async function saveSkills(
       .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: new Date() } })
     for (const repo of repos.filter((r) => isFactoryRepository(r.name))) {
       if ('scope' in change && change.scope !== '*' && change.scope !== repo.name) continue
-      await tx
-        .select({ id: repository.id })
+      const evaluationCheckout = snapshots.get(repo.id)
+      const [locked] = await tx
+        .select({ name: repository.fullName, baseBranch: repository.baseBranch })
         .from(repository)
         .where(eq(repository.id, repo.id))
         .for('update')
+      const original = projects.find((p) => p.id === repo.id)
+      if (
+        !evaluationCheckout ||
+        !locked ||
+        locked.name !== original?.name ||
+        locked.baseBranch !== original.baseBranch
+      )
+        throw new ActionRefused('Repository changed. Reload before saving.')
       await tx
         .update(revisions)
         .set({ state: 'superseded' })
@@ -216,7 +246,12 @@ export async function saveSkills(
         )
       const [revision] = await tx
         .insert(revisions)
-        .values({ repositoryId: repo.id, section: 'skills', value: config, state: 'pending' })
+        .values({
+          repositoryId: repo.id,
+          section: 'skills',
+          value: { ...config, evaluationCheckout },
+          state: 'pending',
+        })
         .returning({ id: revisions.id })
       await enqueue(revision.id)
     }

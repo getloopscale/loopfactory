@@ -6,7 +6,7 @@ import { setting, configurationRevision, repository } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
 import { pluginFiles, type CodingRole } from './agent-plugin'
 import { buildCommit } from './build-identity'
-import { checkoutSkills } from './skill-source'
+import { checkoutSkills, manifestName } from './skill-source'
 
 export const SKILL_KEY = 'skills.catalog'
 export const emptyConfig = (): SkillConfig => ({ sources: [], assignments: {}, version: 0 })
@@ -38,7 +38,18 @@ export function catalog(config: SkillConfig, checkout: SkillBundle[] = []): Skil
     commit: buildCommit(),
     files: { 'SKILL.md': pluginFiles(role)[`skills/${role}/SKILL.md`] },
   }))
-  return [...builtin, ...config.sources.flatMap((s) => s.skills), ...checkout]
+  const registered = config.sources.flatMap((source) =>
+    source.skills.map((skill) => {
+      // Older pins can predate the common manifest requirements.
+      try {
+        if (manifestName(skill.files['SKILL.md'], source.allowHooks) === skill.name) return skill
+      } catch {
+        /* Keep the entry visible until the owner saves a corrected source. */
+      }
+      return { ...skill, refused: true, files: {} }
+    }),
+  )
+  return [...builtin, ...registered, ...checkout]
 }
 export function rolesFor(config: SkillConfig, skill: SkillBundle, repo: string): SkillRole[] {
   return (
@@ -56,6 +67,7 @@ export function selectSkills(
 ) {
   const chosen = catalog(trusted ? config : emptyConfig(), trusted ? checkout : []).filter(
     (skill) =>
+      !skill.refused &&
       rolesFor(trusted ? config : emptyConfig(), skill, repo).includes(
         role === 'lens' ? 'reviewer' : role,
       ),

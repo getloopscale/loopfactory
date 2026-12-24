@@ -83,3 +83,73 @@ it('activates only a measured factory skill revision and retains it on failure',
   expect(await evaluateConfiguration(db, queued[2], async () => {})).toBe(false)
   expect((await activeSkills(db, FACTORY_REPOSITORY)).sources[0].commit).toBe('a'.repeat(40))
 })
+
+it('keeps refused checkout entries visible and pins the factory checkout into the measured revision', async () => {
+  const { access, save, queued, move } = fixture()
+  const good = '.agents/skills/x/SKILL.md'
+  const bad = '.claude/skills/bad/SKILL.md'
+  access.api.filePaths = async () => [bad, good]
+  const read = access.api.readFile
+  access.api.readFile = async (repo, token, path, commit) =>
+    path === bad ? 'invalid' : read(repo, token, path, commit)
+  const db = getDb()
+  const view = await skillsView(db, access, FACTORY_REPOSITORY)
+  expect(view.checkoutUnavailable).toBe(false)
+  expect(view.entries.find((s) => s.name === 'bad')).toMatchObject({ refused: true, active: [] })
+  const id = 'checkout:' + FACTORY_REPOSITORY + '/' + good
+  expect(view.entries.find((s) => s.id === id)?.active).toEqual(['builder'])
+  await save({ version: 0, scope: FACTORY_REPOSITORY, id, roles: ['reviewer'] })
+  move()
+  const pending = await candidate(db, queued[0])
+  expect(pending.checkout.find((s) => s.id === id)?.files['SKILL.md']).toContain('a'.repeat(40))
+  expect(
+    selectSkills(pending.skills, pending.target, 'reviewer', pending.checkout).map((s) => s.name),
+  ).toEqual(['reviewer', 'x'])
+  expect(
+    selectSkills(pending.skills, pending.target, 'builder', pending.checkout).map((s) => s.name),
+  ).toEqual(['builder'])
+  await save({ version: 1, scope: FACTORY_REPOSITORY, id, roles: ['reviewer'] })
+  expect((await candidate(db, queued[1])).checkout.find((s) => s.id === id)?.commit).toBe(
+    'b'.repeat(40),
+  )
+  await save({
+    version: 2,
+    scope: FACTORY_REPOSITORY,
+    id: 'checkout:' + FACTORY_REPOSITORY + '/' + bad,
+    roles: [],
+  })
+  const updated = await skillsView(db, access, FACTORY_REPOSITORY)
+  expect(updated.entries.find((s) => s.name === 'bad')?.override).toEqual([])
+  expect(
+    await evaluateConfiguration(db, queued[2], async (revision, digest) => {
+      await measured(db, revision, digest)
+      await getPool().query(
+        "update configuration_revision set value=jsonb_set(value,'{evaluationCheckout}','[]') where id=$1",
+        [revision],
+      )
+    }),
+  ).toBe(false)
+})
+
+it('does not enqueue an assignment for a missing factory checkout skill', async () => {
+  const { save, queued } = fixture()
+  await expect(
+    save({
+      version: 0,
+      scope: FACTORY_REPOSITORY,
+      id: 'checkout:' + FACTORY_REPOSITORY + '/.agents/skills/gone/SKILL.md',
+      roles: ['builder'],
+    }),
+  ).rejects.toThrow(/Unknown skill/)
+  expect(queued).toEqual([])
+})
+
+it('cannot measure a saved skill revision whose checkout snapshot went missing', async () => {
+  const { save, queued } = fixture()
+  await save({ version: 0, source })
+  await getPool().query(
+    "update configuration_revision set value=value-'evaluationCheckout' where id=$1",
+    [queued[0]],
+  )
+  await expect(candidate(getDb(), queued[0])).rejects.toThrow(/checkout snapshot/)
+})

@@ -147,7 +147,7 @@ export function Skills({ back }: { back: () => void }) {
                     <th className={TABLE.th}>{c.title}</th>
                     {skillRoles.map((role) => (
                       <th className={TABLE.th} key={role}>
-                        {role}
+                        {t.engine.roleName[role]}
                       </th>
                     ))}
                     <th className={TABLE.th}>{t.configuration.effective}</th>
@@ -161,6 +161,7 @@ export function Skills({ back }: { back: () => void }) {
                       <tr key={entry.id} className={TABLE.row}>
                         <td className={TABLE.td}>
                           <strong>{entry.name}</strong>
+                          {entry.refused && <div>{c.refused}</div>}
                           <div>{entry.source}</div>
                           <code className="break-all">{entry.commit ?? c.unknown}</code>
                           {!global && !entry.previousOnly && (
@@ -183,8 +184,12 @@ export function Skills({ back }: { back: () => void }) {
                           <td key={role} className={TABLE.td}>
                             <input
                               type="checkbox"
-                              aria-label={entry.name + ' · ' + role}
-                              disabled={busy || entry.previousOnly}
+                              aria-label={entry.name + ' · ' + t.engine.roleName[role]}
+                              disabled={
+                                busy ||
+                                entry.previousOnly ||
+                                (entry.refused && !roles.includes(role))
+                              }
                               checked={!entry.previousOnly && roles.includes(role)}
                               onChange={(e) =>
                                 void save({
@@ -199,7 +204,8 @@ export function Skills({ back }: { back: () => void }) {
                           </td>
                         ))}
                         <td className={TABLE.td}>
-                          {entry.active.join(', ') || t.configuration.disabled}
+                          {entry.active.map((role) => t.engine.roleName[role]).join(', ') ||
+                            t.configuration.disabled}
                           {entry.activeCommit && entry.activeCommit !== entry.commit && (
                             <code className="block break-all">{entry.activeCommit}</code>
                           )}

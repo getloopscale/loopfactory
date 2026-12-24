@@ -202,6 +202,7 @@ function setupError(error: string): string {
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   skills: {
+    refused: 'Habilidade recusada. Confira o manifesto e as ações automáticas.',
     legacy: 'Sem histórico de habilidades',
     title: 'Habilidades',
     intro:

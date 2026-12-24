@@ -32,12 +32,13 @@ import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import type { KnowledgeSource } from '../knowledge/source'
 
 import {
+  factoryCheckout,
   findPass,
   fingerprint,
   receiptsFolder,
   recordPass,
 } from './check-receipt'
-import { markQuick, selectCandidates, type EvalCase } from './cases'
+import { FACTORY_REPOSITORY, markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
@@ -157,7 +158,9 @@ async function runCases(
   cases: EvalCase[],
   testStartedAt: number,
   pinned?: EvaluationInputs,
-  proposal?: Awaited<ReturnType<typeof candidate>>,
+  proposal?: Pick<Awaited<ReturnType<typeof candidate>>, 'skills' | 'target' | 'checkout'> & {
+    instructions?: Awaited<ReturnType<typeof candidate>>['instructions']
+  },
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
   const prepared = new Map(
@@ -203,6 +206,7 @@ async function runCases(
           instructions: proposal?.instructions,
           skillConfig: proposal?.skills ?? inputs.skills.get(c.repository),
           skillRepository: proposal?.target,
+          checkout: proposal?.checkout,
         },
         c,
         signal,
@@ -328,6 +332,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       ].filter(Boolean)
       const quick = proposal?.quick ?? readJson<EvalCase[]>(CASES).filter((c) => c.quick)
       let pinned = proposal?.inputs
+      let deploy: Parameters<typeof runCases>[3]
       let initial = true
       return checkWithRecord(testStartedAt, {
         candidate: !!proposal,
@@ -343,16 +348,25 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             const snapshot = first ? proposal : await candidate(getDb(), revision)
             return { ...(await currentSetup(quick, snapshot.inputs)), candidate: snapshot.digest }
           }
-          const inputs = await evaluationInputs(getDb(), quick)
-          if (first) pinned = inputs
-          return currentSetup(quick, inputs)
+          const inputs = await evaluationInputs(getDb(), quick, FACTORY_REPOSITORY)
+          const skills = inputs.skills.get(FACTORY_REPOSITORY)!
+          const checkout = factoryCheckout(process.cwd())
+          if (first) {
+            pinned = inputs
+            deploy = { skills, checkout, target: FACTORY_REPOSITORY }
+          }
+          const setup = await currentSetup(quick, inputs)
+          if (skills.version || checkout.length) {
+            setup['factory skills'] = createHash('sha256').update(JSON.stringify({ skills, checkout })).digest('hex')
+          }
+          return setup
         },
         runQuick: async (startedAt) => {
           const { results, skipped } = await runCases(
             quick,
             startedAt,
             pinned,
-            proposal,
+            proposal ?? deploy,
           )
           return { results, skipped }
         },
