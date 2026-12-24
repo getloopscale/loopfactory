@@ -64,7 +64,7 @@ export type Decision = {
   by?: 'unblocker'
   /** A `wait` after the first one: nothing is recorded, since the first says since when. */
   quiet?: true
-  /** `MAX_APPLIED` escalated it: the task used its budget, so the unblocker is not asked for another action. */
+  /** A rework limit escalated it, so the unblocker is not asked for another action. */
   limit?: 'family'
 }
 
@@ -74,6 +74,9 @@ export type Decision = {
  * other's budget.
  */
 export const MAX_APPLIED = 2
+
+/** Timeouts on new commits have their own allowance across the whole task. */
+const MAX_CONTINUATIONS = 4
 
 /**
  * What an action on the task answers: its checks (and its base), its review (and a run that stalled), or an advisory
@@ -106,6 +109,7 @@ export const UNKNOWN_LIMIT_MS = 60 * 60_000
 /** A `wait` older than this belongs to an earlier time the fact could not be read, not to this one. */
 const EPISODE_MS = 2 * UNKNOWN_LIMIT_MS
 
+const commitOf = (head: string) => head.split('@')[0]
 const short = (sha: string) => sha.slice(0, 7)
 
 /**
@@ -168,10 +172,9 @@ function mergeConflictingBase(
 
 /** Whether the checks of this commit were already rerun by the coordinator: one rerun per commit, whatever the exception. */
 export const rerunDone = (recorded: RecordedAction[], head: string): boolean => {
-  const sha = head.split('@')[0]
+  const sha = commitOf(head)
   return recorded.some(
-    (r) =>
-      r.action === 'rerun_checks' && r.outcome === 'applied' && r.headSha.split('@')[0] === sha,
+    (r) => r.action === 'rerun_checks' && r.outcome === 'applied' && commitOf(r.headSha) === sha,
   )
 }
 
@@ -466,6 +469,56 @@ const BY_KIND: Partial<
     ),
 }
 
+/** History is in decision order. A new failure event on the same commit is not progress. */
+function reworkLimit(exception: TaskException, recorded: RecordedAction[]): Decision | undefined {
+  const family = FAMILY[exception.kind]
+  if (!family) return
+
+  const commits = new Set<string>()
+  const applied: RecordedAction[] = []
+  let continuations = 0
+  for (const row of recorded) {
+    if (row.outcome !== 'applied') continue
+    const sha = commitOf(row.headSha)
+    const continued = row.exceptionKind === 'out_of_time' && row.action === 'send_back'
+    if (continued) continuations++
+    // Older runs could continue on an unchanged commit. Those still spent a checks rework.
+    if (FAMILY[row.exceptionKind] === family && (!continued || commits.has(sha))) {
+      applied.push(row)
+    }
+    commits.add(sha)
+  }
+
+  if (exception.kind === 'out_of_time') {
+    if (commits.has(commitOf(exception.head))) {
+      return {
+        ...escalate(
+          `the run ran out of time on ${short(exception.head)}, a commit the coordinator already acted on`,
+        ),
+        limit: 'family',
+      }
+    }
+    if (continuations >= MAX_CONTINUATIONS) {
+      return {
+        ...escalate(
+          `the coordinator already sent this task back ${continuations} times to continue after running out of time`,
+        ),
+        limit: 'family',
+      }
+    }
+    return
+  }
+  if (applied.length >= MAX_APPLIED) {
+    const tried = applied.map((r) => `${r.action} for ${r.exceptionKind} on ${short(r.headSha)}`)
+    return {
+      ...escalate(
+        `the coordinator already applied ${tried.join(', ')} on this task: a person decides what comes next`,
+      ),
+      limit: 'family',
+    }
+  }
+}
+
 /**
  * The one action for this exception, given what was already recorded for its task and the time. Only the kinds of a
  * family are limited: a release, a reordering or a fix of the base is the repository's, not a rework of the task it
@@ -476,19 +529,8 @@ export function decide(
   recorded: RecordedAction[],
   now: Date = new Date(),
 ): Decision {
-  const family = FAMILY[exception.kind]
-  const applied = recorded.filter(
-    (r) => r.outcome === 'applied' && FAMILY[r.exceptionKind] === family,
-  )
-  if (family !== undefined && applied.length >= MAX_APPLIED) {
-    const tried = applied.map((r) => `${r.action} for ${r.exceptionKind} on ${short(r.headSha)}`)
-    return {
-      ...escalate(
-        `the coordinator already applied ${tried.join(', ')} on this task: a person decides what comes next`,
-      ),
-      limit: 'family',
-    }
-  }
+  const limit = reworkLimit(exception, recorded)
+  if (limit) return limit
   if (exception.ownerOnly) return escalate(exception.evidence)
   const byKind = BY_KIND[exception.kind]
   if (byKind) return byKind(exception, { recorded, now })
