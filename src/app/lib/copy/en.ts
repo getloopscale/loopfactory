@@ -1673,6 +1673,7 @@ export const en = {
     noPreRelease: (error: string) => `no pre-release: ${error}`,
     nothingToChange: 'nothing to change',
     awaitingChecks: (checks: string) => `waiting for the repository checks: ${checks}`,
+    mergedAt: (sha: string) => `merged at ${sha}`,
     mergedBy: (by: string, sha: string) => `merged by ${by} at ${sha}`,
     byFactory: 'the factory',
     byPerson: 'a person',
