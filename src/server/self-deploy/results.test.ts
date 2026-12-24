@@ -32,6 +32,11 @@ describe('readResult (#1188)', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(RESULT)
   })
 
+  it('preserves a transient Git read failure for the next pass', () => {
+    const result = { ...RESULT, outcome: 'read_failed', reason: 'git fetch failed' }
+    expect(readResult('result', () => JSON.stringify(result))).toEqual({ kind: 'result', result })
+  })
+
   it('is missing only when the file is not there', () => {
     expect(readResult('/nowhere/attempt-1.result.json')).toEqual({ kind: 'missing' })
     expect(readResult('x', failWith('ENOENT'))).toEqual({ kind: 'missing' })
