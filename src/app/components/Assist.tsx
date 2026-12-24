@@ -72,6 +72,7 @@ export function Assist({
   repository,
   context,
   setupField,
+  fallbackChecks,
   onUse,
 }: {
   kind: AssistKind
@@ -81,6 +82,8 @@ export function Assist({
   /** What the assistant should know about where the text goes (for example the pull request). */
   context?: string
   setupField?: 'checks' | 'integration'
+  /** Only the primary repository checks box offers a local suggestion on failure. */
+  fallbackChecks?: string
   onUse: (proposal: Proposal) => void
 }) {
   const { t, language } = useCopy()
@@ -112,14 +115,18 @@ export function Assist({
     }
   }, [fallbackError, repository, setupField])
   const recovered = fallbackError && fallback?.error === fallbackError ? fallback : undefined
-  const proposal: Proposal | undefined =
-    suggested ??
-    (recovered?.text ? { text: recovered.text, notes: t.assist.manifestSuggestion } : undefined)
+  const localProposal: Proposal | undefined = recovered?.text
+    ? { text: recovered.text, notes: t.assist.manifestSuggestion }
+    : agent.error && fallbackChecks && !suggested
+      ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
+      : undefined
+  const proposal = suggested ?? localProposal
   const working = agent.status === 'streaming' || Boolean(fallbackError && !recovered)
   const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
-    refusal === undefined || ((recovered?.text || answered) && !refusal)
+    refusal === undefined ||
+    ((localProposal || answered) && !refusal && agent.error?.message === 'An error occurred.')
       ? undefined
       : assistProblem(agent.error, t.assistProblems, refusal)
   const ready = !NEEDS_WORDS[kind] || text.trim().length >= 3
@@ -199,7 +206,7 @@ export function Assist({
               {t.assist.dismiss}
             </Button>
           </div>
-          {!recovered?.text ? (
+          {!localProposal ? (
             <div className="flex items-center gap-2">
               <Input
                 aria-label={t.assist.askChange}

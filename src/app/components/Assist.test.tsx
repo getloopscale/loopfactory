@@ -99,6 +99,59 @@ describe('the assistant under a text box', () => {
     expect(onUse).not.toHaveBeenCalled()
   })
 
+  it('offers setup checks when the repository report arrives after a generic failure', async () => {
+    agent.error = new Error('An error occurred.')
+    agent.status = 'error'
+    const props = { kind: 'setup' as const, text: '', repository: 'o/r', onUse: vi.fn() }
+    const { rerender } = render(<Assist {...props} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('An error occurred.')
+    rerender(<Assist {...props} fallbackChecks="test: npm test" />)
+    expect(screen.getByText('test: npm test')).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByText('Use this'))
+    expect(props.onUse).toHaveBeenCalledWith({
+      text: 'test: npm test',
+      notes: en.assist.fallbackChecks,
+    })
+  })
+
+  it.each([
+    ['HTTP 401', en.assistProblems.signIn],
+    ['billing failed', en.assistProblems.creditRefused('Anthropic')],
+    ['invalid API key', en.assistProblems.noCredit],
+    ['socket hang up', en.assistProblems.couldNot('socket hang up')],
+  ])('keeps the direct diagnostic for %s alongside fallback checks', async (message, expected) => {
+    agent.error = new Error(message)
+    agent.status = 'error'
+    mount({ kind: 'setup', fallbackChecks: 'test: npm test' })
+    expect(screen.getByText('test: npm test')).toBeDefined()
+    expect((await screen.findByRole('alert')).textContent).toBe(expected)
+  })
+
+  it('keeps the provider warning alongside fallback checks in Portuguese', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    assistProviders = [creditRefusal]
+    agent.error = new Error('An error occurred.')
+    agent.status = 'error'
+    render(
+      <CopyProvider>
+        <Assist kind="setup" text="" fallbackChecks="test: npm test" onUse={vi.fn()} />
+      </CopyProvider>,
+    )
+    expect(screen.getByText(ptBR.assist.fallbackChecks)).toBeDefined()
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      ptBR.assistProblems.creditRefused('Anthropic'),
+    )
+  })
+
+  it('keeps a completed proposal when the assistant fails after proposing', () => {
+    agent.error = new Error('An error occurred.')
+    agent.thread = proposed({ text: 'test: pnpm test' })
+    mount({ kind: 'setup', fallbackChecks: 'test: npm test' })
+    expect(screen.getByText('test: pnpm test')).toBeDefined()
+    expect(screen.queryByText('test: npm test')).toBeNull()
+  })
+
   it('asks with what the owner wrote, starting from a clean conversation', () => {
     mount({ repository: 'o/r', context: 'ctx' })
     fireEvent.click(screen.getByRole('button', { name: 'Help me say it' }))

@@ -33,6 +33,7 @@ const COLUMN_TONE: Record<BusinessColumn, Tone> = {
   with_engineering: 'destructive',
   ready: 'info',
   live: 'success',
+  cancelled: 'neutral',
 }
 
 const HOUR_MS = 3_600_000
@@ -333,7 +334,7 @@ export function RequestCard({
         </p>
       ) : null}
       {card.column === 'with_engineering' ? <p>{t.requests.withEngineering}</p> : null}
-      {card.mayTakeMoreRounds && card.column !== 'live' ? (
+      {card.mayTakeMoreRounds && card.column !== 'live' && card.column !== 'cancelled' ? (
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
       {card.column === 'live' ? (

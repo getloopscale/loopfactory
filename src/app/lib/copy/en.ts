@@ -1,6 +1,14 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
+import {
+  SETUP_ACTIONS_EN,
+  SETUP_CLI_EN,
+  SETUP_SAY_EN,
+  type SetupSentences,
+} from '../../../shared/setup-say'
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
+
+const setupSentences: SetupSentences = SETUP_SAY_EN
 
 export const en = {
   configuration: {
@@ -85,6 +93,7 @@ export const en = {
       with_engineering: 'With engineering',
       ready: 'Ready, waiting for a release',
       live: 'Live',
+      cancelled: 'Cancelled',
     },
     empty: 'Nothing here.',
     olderLive: (n: number) => `Show older (${n})`,
@@ -905,6 +914,8 @@ export const en = {
     suggestion: 'Suggestion',
     manifestSuggestion:
       'The assistant was unavailable. These commands come from package.json and have not been tested.',
+    fallbackChecks:
+      'The assistant could not answer. These checks come from the project’s package.json and still need verification.',
     extraDomains: (domains: string) => `Extra domains: ${domains}`,
     use: 'Use this',
     dismiss: 'Dismiss',
@@ -1146,6 +1157,17 @@ export const en = {
     },
   },
   setup: {
+    say: setupSentences,
+    actions: SETUP_ACTIONS_EN,
+    cliMissing: SETUP_CLI_EN,
+    labels: {
+      events: 'Webhook events',
+      secret: 'Webhook secret',
+      assistant: 'Writing assistant',
+      chat: 'Chat and guides',
+      repositories: 'Repositories',
+      knowledge: 'Knowledge base',
+    },
     title: 'Setup',
     checkAgain: 'Check again',
     loading: 'Loading…',
@@ -1369,6 +1391,7 @@ export const en = {
     opened: 'Pull request opened:',
   },
   knowledge: {
+    okfProblem: (problem: string) => problem,
     label: 'Knowledge base',
     about: (branch: string) =>
       `A repository of yours that every agent consults, in the sandbox and in the panel. The rules live in knowledge/ and change only by your pull request. The factory fetches the repository every minute and writes its own notes to the branch ${branch}, never to yours.`,

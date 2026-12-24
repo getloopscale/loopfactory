@@ -44,7 +44,7 @@ const LANE_COLUMNS: Record<Lane, BusinessColumn[]> = {
   integrating: ['being_built'],
   awaiting_release: ['ready'],
   released: ['live', 'ready'],
-  cancelled: ['with_engineering'],
+  cancelled: ['cancelled'],
 }
 
 describe('the business column of a task', () => {
@@ -75,6 +75,7 @@ describe('the business column of a task', () => {
       expect(at(stage)).toBe('being_built')
     expect(at('done', { integrated: false })).toBe('being_built')
     expect(at('handoff')).toBe('with_engineering')
+    expect(at('cancelled')).toBe('cancelled')
     expect(at('failed')).toBe('with_engineering')
     expect(
       businessColumn({ stage: 'failed', column: columnOf('failed', 'environment') }, facts),
@@ -205,6 +206,15 @@ describe('how long a card is in its column', () => {
     const last = [...events, e('failed', '04T00:00:00', { error: 'socket hang up' })]
     expect(columnSince(last, 'queued', 'x')).toBe('2026-12-04T00:00:00Z')
     expect(columnSince(last, 'with_engineering', 'x')).toBe('2026-12-04T00:00:00Z')
+  })
+
+  it('counts from cancellation even after a handoff and never marks it stalled', () => {
+    const cancelled = e('cancelled', '05T00:00:00')
+    const history = [...events, e('handoff', '02T00:00:00'), cancelled]
+    expect(eventColumn(cancelled)).toBe('cancelled')
+    const since = columnSince(history, 'cancelled', 'x')
+    expect(since).toBe(cancelled.at)
+    expect(stalled('cancelled', since, Date.parse(since) + 10 * STALLED_MS)).toBe(false)
   })
 
   it('counts a column no event gives from the latest fact, and from creation with no event', () => {

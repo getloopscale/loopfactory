@@ -38,6 +38,29 @@ const ROW_TONE: Record<PlanView['status'], Tone> = {
   created: 'success',
 }
 
+const GOAL_KEY = 'aifactory.plans.goal'
+// A failed write can leave an older objective in storage. Prefer the latest edit until a write succeeds.
+let unsavedGoal: string | undefined
+
+function savedGoal() {
+  if (unsavedGoal !== undefined) return unsavedGoal
+  try {
+    return window.sessionStorage.getItem(GOAL_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveGoal(goal: string) {
+  try {
+    if (goal === '') window.sessionStorage.removeItem(GOAL_KEY)
+    else window.sessionStorage.setItem(GOAL_KEY, goal)
+    unsavedGoal = undefined
+  } catch {
+    unsavedGoal = goal
+  }
+}
+
 /** Where a goal becomes a plan: pick a repository, say what you want, and an agent splits it into issues. */
 export default function PlansPage() {
   const { t } = useCopy()
@@ -48,7 +71,7 @@ export default function PlansPage() {
   const plans = useResource<{ plans: PlanView[] }>('/api/panel/plans', { everyMs: 5_000 })
   const navigate = useNavigate()
   const [repository, setRepository] = useState('')
-  const [goal, setGoal] = useState('')
+  const [goal, setGoal] = useState(savedGoal)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -58,6 +81,11 @@ export default function PlansPage() {
     ? repository
     : (enabled[0]?.fullName ?? '')
 
+  function updateGoal(text: string) {
+    setGoal(text)
+    saveGoal(text)
+  }
+
   async function submit() {
     setBusy(true)
     setMessage(undefined)
@@ -66,6 +94,7 @@ export default function PlansPage() {
         repository: chosen,
         goal,
       })
+      if (savedGoal() === goal) saveGoal('')
       void navigate(`/plans/${planId}`)
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e))
@@ -110,7 +139,7 @@ export default function PlansPage() {
                 <span className="text-foreground">{t.plans.goal}</span>
                 <Textarea
                   value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
+                  onChange={(e) => updateGoal(e.target.value)}
                   onKeyDown={enterSends(() => {
                     if (!busy && chosen !== '' && goal.trim().length >= 10) void submit()
                   })}
@@ -119,7 +148,12 @@ export default function PlansPage() {
                   className="mt-1 w-full"
                 />
               </label>
-              <Assist kind="goal" text={goal} repository={chosen} onUse={(p) => setGoal(p.text)} />
+              <Assist
+                kind="goal"
+                text={goal}
+                repository={chosen}
+                onUse={(p) => updateGoal(p.text)}
+              />
               <div className="flex items-center gap-3">
                 <Button
                   size="sm"
