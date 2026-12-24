@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
-    round: { id: 7, state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
+    round: { id: 7, startedAt: new Date(), state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
     journeys: ['release', 'enable-a-repository'].map((journey) => ({ journey, state: 'planned' })),
     findings: [],
   }),
@@ -42,6 +42,7 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
     },
     openIssues: async () => [],
     contains: async () => false,
+    issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),

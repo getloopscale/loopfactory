@@ -7,6 +7,7 @@ WorkingDirectory=@ROOT@
 Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
 # The main process takes no job, so a restart never waits for a run and the crons stop only for seconds.
 Environment=FACTORY_SERVER_ONLY=1
+Environment=FACTORY_SELF_DEPLOY_MODE=auto
 # LoopZero issues the panel's session cookie with Secure only in production; the panel is reached on localhost.
 Environment=NODE_ENV=production
 Environment=PORT=3000

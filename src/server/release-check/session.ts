@@ -53,13 +53,16 @@ export type SessionDeps = {
 export async function stagingCookie(
   access: StagingAccess,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<string> {
   const response = await fetchImpl(new URL('/api/panel/login', access.url), {
     method: 'POST',
     // LoopZero refuses a write without this header (its CSRF check), as the panel's own client sends it.
     headers: { 'content-type': 'application/json', 'x-loopzero-action': '1' },
     body: JSON.stringify({ token: access.token }),
-    signal: AbortSignal.timeout(LOGIN_MS),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(LOGIN_MS)])
+      : AbortSignal.timeout(LOGIN_MS),
   })
   if (!response.ok) {
     throw new Error(`the staging panel answered ${response.status} to the sign-in`)

@@ -15,9 +15,16 @@ import {
   releaseCheckShot,
 } from '../db/schema'
 
-import { endExpiredRounds, endJourney, startRound } from './apply'
+import {
+  endExpiredRounds,
+  endJourney,
+  startRound,
+  reportFinding,
+  recordReproduction,
+  settleRound,
+} from './apply'
 import { runCanary } from './canary'
-import { ROUND_LIMIT_MS } from './decide'
+import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 import { PREREQUISITES, stagingPreflight } from './staging'
@@ -69,6 +76,7 @@ function deps(answers: Record<string, AgentRun | string>) {
     },
     openIssues: async () => [],
     contains: async () => false,
+    issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async (_repo, issue) => {
@@ -545,7 +553,7 @@ describe('running a release check round', () => {
     expect(passes).toEqual(['journey:send-work-back', 'explorer'])
   })
 
-  it('refuses a round that already ended', async () => {
+  it('refuses a first delivery for an already completed round', async () => {
     const id = await round()
     await getDb().update(releaseCheckRound).set({ state: 'passed', endedAt: new Date() })
     const { round: d, passes } = deps({})
@@ -950,3 +958,255 @@ describe('checking a closed finding against a release', () => {
     expect((await findings())[0][2]).toBe('filed')
   })
 })
+
+it('resumes interrupted filing without redeploying staging or running another agent', async () => {
+  const id = await round()
+  const {
+    round: d,
+    passes,
+    opened,
+  } = deps({
+    'journey:release': JSON.stringify({ passed: false, observed: 'No tag.', findings: [SEEN] }),
+    explorer: NOTHING,
+    reproduce:
+      '{"reproduced":true,"observed":"Same.","symptom":"wrong_state_shown","surface":"/repositories/"}',
+  })
+  await expect(
+    runRound(
+      {
+        ...d,
+        openIssue: async () => {
+          throw new Error('interrupted')
+        },
+      },
+      id,
+    ),
+  ).rejects.toThrow('interrupted')
+  const before = [...passes]
+  expect(
+    await runRound(
+      {
+        ...d,
+        preflight: async () => {
+          throw new Error('unexpected preflight')
+        },
+      },
+      id,
+    ),
+  ).toMatchObject({ state: 'found', filed: 1 })
+  expect(passes).toEqual(before)
+  expect(opened).toHaveLength(1)
+})
+
+async function reproducedAtExpiry(id: number, surface: string, source = 'release') {
+  const finding = await reportFinding(getDb(), id, {
+    ...SEEN,
+    source,
+    severity: 'high',
+  })
+  await recordReproduction(getDb(), finding, {
+    reproduced: true,
+    symptom: 'wrong_state_shown',
+    surface,
+  })
+}
+
+it('reconciles a lost create after cron expiry without exceeding the quota or restarting exploration', async () => {
+  const id = await round()
+  const { round: d, passes, opened } = deps({})
+  await reproducedAtExpiry(id, '/first')
+  let body = ''
+  await expect(
+    settleRound(
+      {
+        ...d,
+        openIssue: async (repo, issue) => {
+          body = issue.body
+          await d.openIssue(repo, issue)
+          throw new Error('response lost')
+        },
+      },
+      id,
+      { explored: false },
+    ),
+  ).rejects.toThrow('response lost')
+  for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
+    await reproducedAtExpiry(id, '/more-' + i, 'explorer')
+  const late = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+  expect(await endExpiredRounds(d.db, 'o/factory', late)).toEqual([id])
+  const [ended] = await d.db.select().from(releaseCheckRound)
+  await round('auto', 'v1.1.0')
+  const result = await runRound(
+    {
+      ...d,
+      now: () => late,
+      botUserId: 42,
+      issuesSince: async () => [{ number: 100, authorId: 42, body }],
+      preflight: async () => {
+        throw new Error('unexpected preflight')
+      },
+    },
+    id,
+  )
+  expect(result).toMatchObject({ state: 'incomplete', filed: MAX_ISSUES_PER_ROUND, held: 1 })
+  expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+  expect(passes).toEqual([])
+  const [first] = await d.db.select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+  expect(first).toMatchObject({ state: 'filed', issueNumber: 100 })
+  const rounds = await d.db.select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+  expect(rounds[0]).toEqual(ended)
+  expect(rounds[1].state).toBe('running')
+})
+
+it('retries an unfinished claim after expiry even with browser work left in the round', async () => {
+  const id = await round()
+  const { round: d, passes, opened } = deps({})
+  await reproducedAtExpiry(id, '/first')
+  await reportFinding(d.db, id, { ...SEEN, source: 'release', severity: 'high' })
+  const late = Date.now() + ROUND_LIMIT_MS + 1000
+  await d.db.insert(failureSignature).values({
+    repository: 'o/factory',
+    signature: 'release-check:release:wrong_state_shown',
+    filedAt: new Date(late - 2000),
+  })
+  let preflights = 0
+  d.preflight = async () => {
+    preflights++
+    return undefined
+  }
+  d.now = () => new Date(late)
+  expect((await runRound(d, id)).state).toBe('running')
+  expect((await d.db.select().from(releaseCheckRound))[0].state).toBe('incomplete')
+  expect(opened).toEqual([])
+  d.now = () => new Date(late + UNFINISHED_CLAIM_MS)
+  expect(await runRound(d, id)).toMatchObject({ state: 'incomplete', filed: 1 })
+  expect(opened).toHaveLength(1)
+  expect(preflights).toBe(0)
+  expect(passes).toEqual([])
+  expect((await findings()).map((f) => f[2])).toEqual(['filed', 'found'])
+})
+
+it('starts no further browser passes when a journey crosses the deadline', async () => {
+  const id = await round()
+  const { round: d, passes } = deps({ explorer: NOTHING })
+  const agent = d.agent
+  d.agent = async (...args) => {
+    d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    return agent(...args)
+  }
+  expect((await runRound(d, id)).state).toBe('incomplete')
+  expect(passes).toEqual(['journey:release'])
+})
+
+it('settles the reproduction that crossed the deadline without starting the next one', async () => {
+  const id = await round()
+  const {
+    round: d,
+    passes,
+    opened,
+  } = deps({
+    explorer: NOTHING,
+    reproduce:
+      '{"reproduced":true,"observed":"Same.","symptom":"wrong_state_shown","surface":"/repositories/"}',
+  })
+  for (const title of ['First', 'Second'])
+    await reportFinding(d.db, id, { ...SEEN, title, source: 'release', severity: 'high' })
+  const agent = d.agent
+  d.agent = async (prompt, label) => {
+    if (label.startsWith('reproduce:')) d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    return agent(prompt, label)
+  }
+  expect(await runRound(d, id)).toMatchObject({ state: 'incomplete', filed: 1 })
+  expect(passes.filter((label) => label.startsWith('reproduce:'))).toEqual(['reproduce:1'])
+  expect(opened).toHaveLength(1)
+  expect((await findings()).map((f) => f[2])).toEqual(['filed', 'found'])
+})
+
+it.each([false, true])(
+  'settles reproduced findings when redelivery preflight fails mid-reproduction (filing interrupted: %s)',
+  async (interrupt) => {
+    const id = await round()
+    const { round: d, passes, opened } = deps({})
+    for (const journey of JOURNEYS)
+      await endJourney(d.db, id, journey.key, { passed: true, observed: 'ok' })
+    await reproducedAtExpiry(id, '/first')
+    await reportFinding(d.db, id, { ...SEEN, source: 'release', severity: 'high' })
+    let checks = 0
+    d.preflight = async () => {
+      checks++
+      throw new Error('staging unavailable')
+    }
+    if (interrupt) {
+      const open = d.openIssue
+      d.openIssue = async (repo, issue) => {
+        if (issue.labels?.includes('bug')) throw new Error('interrupted')
+        return open(repo, issue)
+      }
+      await expect(runRound(d, id)).rejects.toThrow('interrupted')
+      d.openIssue = open
+    }
+    expect((await runRound(d, id)).state).toBe('blocked')
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'found'])
+    expect((await d.db.select().from(releaseCheckRound))[0]).toMatchObject({
+      state: 'blocked',
+      reason: expect.stringContaining('staging unavailable'),
+    })
+    expect(opened).toContain('release: The tag is missing')
+    expect(checks).toBe(1)
+    expect(passes).toEqual([])
+  },
+)
+
+it('settles a reproduction recorded during the failing preflight of another delivery', async () => {
+  const id = await round()
+  const { round: d, passes } = deps({})
+  const finding = await reportFinding(d.db, id, { ...SEEN, source: 'release', severity: 'high' })
+  d.preflight = async () => {
+    await recordReproduction(d.db, finding, {
+      reproduced: true,
+      symptom: 'wrong_state_shown',
+      surface: '/first',
+    })
+    return { step: 'health', reason: 'offline' }
+  }
+  expect((await runRound(d, id)).state).toBe('blocked')
+  expect((await findings())[0][2]).toBe('filed')
+  expect(passes).toEqual([])
+})
+
+it.each([
+  ['found', 1],
+  ['passed', 1],
+  ['found', 2],
+  ['passed', 2],
+] as const)(
+  'settles a late reproduction after a competing delivery ended the round as %s (attempt %i)',
+  async (state, attempt) => {
+    const id = await round()
+    const { round: d, passes, opened } = deps({})
+    await d.db.update(releaseCheckRound).set({ state, endedAt: new Date() })
+    await reproducedAtExpiry(id, '/late')
+    expect(await runRound(d, id, attempt)).toMatchObject({ state, filed: 1 })
+    expect(await runRound(d, id, 3)).toEqual({ state, filed: 1, held: 0, duplicate: 0 })
+    expect(opened).toHaveLength(1)
+    expect(passes).toEqual([])
+  },
+)
+
+it.each(['passed', 'found', 'blocked', 'incomplete'] as const)(
+  'acknowledges a settled %s round on redelivery without more agent or GitHub work',
+  async (state) => {
+    const id = await round()
+    const { round: d, passes, opened } = deps({})
+    await d.db.update(releaseCheckRound).set({ state, endedAt: new Date() })
+    const unexpected = async () => {
+      throw new Error('unexpected external work')
+    }
+    d.preflight = unexpected
+    d.issuesSince = unexpected
+    d.issueClosed = unexpected
+    expect(await runRound(d, id, 2)).toEqual({ state, filed: 0, held: 0, duplicate: 0 })
+    expect(passes).toEqual([])
+    expect(opened).toEqual([])
+  },
+)

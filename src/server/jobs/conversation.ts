@@ -5,7 +5,12 @@ import { deliverPending, failStoppedDeliveries } from '../factory/conversation'
 import { getDb } from '../db'
 import { jobDeps } from '../factory/job-deps'
 import { deliveredJob } from '../factory/job-holder'
-import { logStopped, redelivered, WORKER_STOPPED } from '../factory/job-redelivery'
+import {
+  GUARDED_ATTEMPTS,
+  logStopped,
+  redelivered,
+  WORKER_STOPPED,
+} from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
 import { deferJobWhileTerminal } from '../factory/task-writer'
 import { deferJobWhilePaused } from '../factory/provider-pause-store'
@@ -13,7 +18,7 @@ import { deferJobWhilePaused } from '../factory/provider-pause-store'
 export default defineJob('conversation', {
   input: z.object({ taskId: z.number().int().positive() }),
   // A delivery spends the agent's budget, so like a run it does not retry on its own: a message says why it failed.
-  maxAttempts: 1,
+  maxAttempts: GUARDED_ATTEMPTS,
   async handler({ input, signal, extendLease, attempt }) {
     // The worker that ran this job stopped: the message it had taken fails with that reason, and is not asked twice.
     // Only the message this job's own delivery claimed: one that another delivery holds stays pending.

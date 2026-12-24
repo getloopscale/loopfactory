@@ -152,3 +152,43 @@ it('limits review submission to board writers and validates their decision', asy
   await run(review.POST, { ctx: { subject: ALICE }, params: { task: 8 }, body })
   expect(calls.list).toEqual([['review', 'deps', ALICE, 8, body]])
 })
+
+it('admits creators to request plan routes and refuses viewers and anonymous callers', async () => {
+  const routes = [
+    (await import('./requests/plans/[id]')).GET,
+    (await import('./requests/plans/[id]/items')).PUT,
+    (await import('./requests/plans/[id]/issues')).POST,
+    (await import('./requests/plans/[id]/items/[itemId]/start')).POST,
+  ]
+  for (const route of routes) {
+    expect(await allowed(route, ALICE)).toBe(true)
+    expect(await allowed(route, PM)).toBe(true)
+    expect(await allowed(route, { id: 'person:9', role: 'viewer' })).toBe(false)
+    expect(await allowed(route, null)).toBe(false)
+  }
+  const input = {
+    submissionId: '00000000-0000-4000-8000-000000000001',
+    repository: 'paulo/app',
+    kind: 'bug',
+    title: 'T',
+    description: 'D',
+    large: true,
+  }
+  const body = (POST as unknown as { body: { parse: (arg: unknown) => unknown } }).body
+  expect(body.parse(input)).toEqual(input)
+  expect(() => body.parse({ ...input, large: 'yes' })).toThrow()
+})
+
+it('requires Requests to start approved steps and preserves deferred owner filing', async () => {
+  const { POST } = await import('./requests/plans/[id]/issues')
+  const body = (POST as unknown as { body: { parse: (input: unknown) => unknown } }).body
+  const deferred = { start: false, approved: [{ id: 11, title: 'Export', body: 'Help' }] }
+  expect(() => body.parse(deferred)).toThrow()
+  const started = { ...deferred, start: true }
+  expect(body.parse(started)).toEqual(started)
+  const owner = await import('./panel/plans/[id]/issues')
+  expect(await allowed(owner.POST, ALICE)).toBe(false)
+  const ownerBody = (owner.POST as unknown as { body: typeof body }).body
+  expect(ownerBody.parse({ start: false })).toEqual({ start: false })
+  expect(() => body.parse({ ...deferred, start: 'false' })).toThrow()
+})
