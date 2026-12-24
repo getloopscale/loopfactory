@@ -105,7 +105,9 @@ export async function endExpiredRounds(db: Database, repository: string, now = n
   return ended.map((round) => round.id)
 }
 
-export type BlockDeps = SettleDeps
+export type BlockDeps = SettleDeps & {
+  openIssues: (repository: string) => Promise<{ number: number; body: string }[]>
+}
 
 // Persist the block before contacting GitHub. Only the delivery that ended the round may file.
 export async function blockRound(
@@ -380,7 +382,10 @@ export const RELEASE_CHECK_LABELS = [
 
 export type SettleDeps = {
   botUserId?: number
-  openIssues: (repository: string) => Promise<{ number: number; body: string; authorId?: number }[]>
+  issuesSince: (
+    repository: string,
+    since: Date,
+  ) => Promise<{ number: number; body: string; authorId?: number }[]>
   db: Database
   now?: () => Date
   /** Whether the issue is closed on GitHub now. */
@@ -475,7 +480,7 @@ async function recoverFilings(
   now: Date,
 ) {
   const markers = new Map(pending.map((f) => [filingMarker(round, f.signature), f.signature]))
-  for (const issue of await deps.openIssues(round.repository)) {
+  for (const issue of await deps.issuesSince(round.repository, round.startedAt)) {
     const signature = markers.get(issue.body.trimEnd().split('\n').at(-1) ?? '')
     if (!signature) continue
     const bot = deps.botUserId ?? appBotUserId()
@@ -594,6 +599,18 @@ async function applyFiling(
     // durable claim on its own connection so a rollback of the round lock cannot undo it.
     const result = await deps.db.transaction(async (tx) => {
       await lockRound(tx, round.id)
+      // Another delivery may have lost the create response while this one waited for the lock.
+      // Recover every pending signature before allocating the next slot, even a lower priority one.
+      const pending = await tx
+        .select()
+        .from(releaseCheckFinding)
+        .where(
+          and(
+            eq(releaseCheckFinding.roundId, round.id),
+            eq(releaseCheckFinding.state, 'reproduced'),
+          ),
+        )
+      if (pending.length) await recoverFilings(deps, round, pending, now)
       const history = await filingHistory(tx, round)
       const existing = history.issues.get(finding.signature)
       if (existing !== undefined)

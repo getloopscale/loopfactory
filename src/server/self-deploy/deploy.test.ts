@@ -99,8 +99,8 @@ const RESTART = [
 const DEPLOY_STEPS = [
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
-  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading aifactory-worker@*.service',
-  'systemctl --user stop --no-block aifactory-worker@1.service aifactory-worker@2.service',
+  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating aifactory-worker@*.service',
+  'systemctl --user stop --no-block --job-mode=replace aifactory-worker@1.service aifactory-worker@2.service',
   'systemctl --user show --property=ActiveState --value aifactory-worker@1.service aifactory-worker@2.service',
   `git checkout --detach ${TARGET}`,
   'pnpm install --frozen-lockfile',
@@ -502,4 +502,47 @@ it('includes hung polling and recovery commands in the drain deadline', async ()
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('replaces a pending restart and drains an already deactivating worker before checkout', async () => {
+  const worker = 'aifactory-worker@8.service'
+  const calls: string[] = []
+  let restart = true
+  let time = 0
+  const result = await runDeploy(
+    PLAN,
+    {
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms
+      },
+      run: async (command, args) => {
+        const line = [command, ...args].join(' ')
+        calls.push(line)
+        if (args.includes('rev-parse')) return TARGET
+        if (args.includes('list-units'))
+          return line.includes('deactivating')
+            ? worker + ' loaded deactivating stop-sigterm worker'
+            : ''
+        if (args.includes('stop') && args.includes(worker) && args.includes('--job-mode=replace'))
+          restart = false
+        if (args.includes('show')) return 'deactivating'
+        if (args.includes('backup')) return JSON.stringify({ event: 'backup', path: DUMP })
+        return ''
+      },
+      served: async () => ({ commit: TARGET }),
+      migrations: async () => 80,
+      restore: async () => '',
+    },
+    {},
+  )
+  expect(restart).toBe(false)
+  expect(result.outcome).toBe('deployed')
+  expect(time).toBeGreaterThan(0)
+  expect(time).toBeLessThanOrEqual(DRAIN_MS)
+  const stopped = calls.indexOf('systemctl --user stop ' + worker)
+  expect(calls).toContain('systemctl --user kill --signal=KILL ' + worker)
+  expect(stopped).toBeGreaterThan(calls.indexOf('systemctl --user kill --signal=KILL ' + worker))
+  expect(stopped).toBeLessThan(calls.indexOf('git checkout --detach ' + TARGET))
+  expect(calls.at(-1)).toBe('systemctl --user restart --no-block ' + worker)
 })

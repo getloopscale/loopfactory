@@ -1,7 +1,7 @@
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { eq } from 'drizzle-orm'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -23,8 +23,16 @@ import {
   type NewFinding,
   type SettleDeps,
 } from './apply'
+import { roundDeps } from './deps'
 import { MAX_ISSUES_PER_ROUND, type Severity } from './decide'
 import type { Journey } from './journeys'
+
+vi.mock('../panel/deps', () => ({
+  actionDeps: () => ({
+    github: { installationToken: async () => ({ token: 'test-installation' }) },
+  }),
+}))
+vi.mock('../factory/plan-deps', () => ({ planDeps: () => ({}) }))
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -63,10 +71,7 @@ function github() {
   const opened: { number: number; title: string; body: string; labels?: string[] }[] = []
   const deps: SettleDeps = {
     botUserId: 42,
-    openIssues: async () =>
-      opened
-        .filter((issue) => !closed.has(issue.number))
-        .map((issue) => ({ ...issue, authorId: 42 })),
+    issuesSince: async () => opened.map((issue) => ({ ...issue, authorId: 42 })),
     db: getDb(),
     issueClosed: async (_repo, number) => closed.has(number),
     ensureLabels: async (_repo, labels) => {
@@ -199,7 +204,7 @@ describe('settling a round', () => {
     expect(writes).toEqual([])
   })
 
-  it('files a reproduced finding after deployment without changing production', async () => {
+  it('files a reproduced finding in auto, with the factory label and the release it was seen on', async () => {
     const [deployment] = await getDb()
       .insert(selfDeployAttempt)
       .values({
@@ -300,34 +305,69 @@ describe('settling a round', () => {
     expect((await states())[0]).toEqual(['held', null])
   })
 
-  it('recovers an accepted issue whose response was lost without creating a duplicate', async () => {
-    const id = await round('v1.0.0')
-    await passAll(id)
-    await reproduced(id, 'The tag is missing')
-    const { deps, opened } = github()
-    await expect(
-      settleRound(
-        {
-          ...deps,
-          openIssue: async (repo, issue) => {
-            await deps.openIssue(repo, issue)
-            throw new Error('lost response')
+  it.each(['open', 'closed'])(
+    'recovers a filing in state %s through the production reader and counts it against the filing quota',
+    async (state) => {
+      const id = await round('v1.0.0')
+      await passAll(id)
+      await reproduced(id, 'Lost response', 'low')
+      const { deps, opened } = github()
+      await expect(
+        settleRound(
+          {
+            ...deps,
+            openIssue: async (repo, issue) => {
+              await deps.openIssue(repo, issue)
+              throw new Error('lost response')
+            },
           },
-        },
-        id,
-        { explored: true },
-      ),
-    ).rejects.toThrow('lost response')
-    await getDb()
-      .insert(failureSignature)
-      .values({ repository: REPO, signature: 'release-check:wrong_state_shown:/repositories' })
-    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
-      state: 'found',
-      filed: 1,
-    })
-    expect(opened).toHaveLength(1)
-    expect(await states()).toEqual([['filed', 100]])
-  })
+          id,
+          { explored: true },
+        ),
+      ).rejects.toThrow('lost response')
+      if (state === 'open')
+        await getDb()
+          .insert(failureSignature)
+          .values({ repository: REPO, signature: 'release-check:wrong_state_shown:/repositories' })
+      for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
+        await reproduced(id, 'New blocker', 'blocker', '/new-' + i)
+      const wire = {
+        ...opened[0],
+        labels: [],
+        state,
+        user: { id: 42 },
+        created_at: new Date().toISOString(),
+      }
+      const fetcher = vi.fn(async (input: string, init: RequestInit) => {
+        expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-installation')
+        const url = new URL(input)
+        if (state === 'closed' && url.searchParams.get('state') === 'open') return Response.json([])
+        return Response.json([{ ...wire, number: 99, user: { id: 7 } }, wire])
+      })
+      vi.stubGlobal('fetch', fetcher)
+      try {
+        const real = roundDeps(
+          {
+            FACTORY_RELEASE_CHECK_STAGING_URL: 'https://staging.example',
+            FACTORY_RELEASE_CHECK_STAGING_TOKEN: 'test',
+            GITHUB_APP_BOT_USER_ID: '42',
+          },
+          id,
+        )
+        const result = await settleRound(
+          { ...deps, botUserId: real.botUserId, issuesSince: real.issuesSince },
+          id,
+          { explored: true },
+        )
+        expect(result).toMatchObject({ state: 'found', filed: MAX_ISSUES_PER_ROUND, held: 1 })
+        expect((await states())[0]).toEqual(['filed', 100])
+        expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+        expect(fetcher.mock.calls[0][0]).toContain('state=all')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 
   it('files nothing twice when it runs again', async () => {
     const id = await round('v1.0.0')
@@ -916,4 +956,34 @@ describe('a later round and the findings filed before it', () => {
 
     expect(await states()).toEqual([['filed', 100]])
   })
+})
+
+it('rechecks for a lost issue after a competing delivery won the round lock', async () => {
+  const id = await round('v1.0.0')
+  await passAll(id)
+  await reproduced(id, 'Lost acknowledgement')
+  const { deps, opened } = github()
+  const db = getDb()
+  const transact = db.transaction.bind(db)
+  db.transaction = async (work, config) => {
+    db.transaction = transact
+    await expect(
+      settleRound(
+        {
+          ...deps,
+          openIssue: async (...args) => {
+            await deps.openIssue(...args)
+            throw new Error('response lost')
+          },
+        },
+        id,
+        { explored: true },
+      ),
+    ).rejects.toThrow('response lost')
+    return transact(work, config)
+  }
+  const result = await settleRound({ ...deps, db }, id, { explored: true })
+  expect(result).toMatchObject({ state: 'found', filed: 1 })
+  expect(opened).toHaveLength(1)
+  expect(await states()).toEqual([['filed', 100]])
 })

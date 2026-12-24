@@ -36,5 +36,109 @@ it('never deploys the served commit, a divergent release or a rollback', () => {
   expect(decide(version(2, { attempted: true })).action).toBe('blocked')
 })
 it('names the unit after the tag, with only what a unit name may hold', () => {
+  expect(unitName('v1.2.3')).toBe('aifactory-self-deploy-v1.2.3')
   expect(unitName('release/v1')).toBe('aifactory-self-deploy-release_v1')
+})
+
+const pending = (n: number) => version(n, { gate: undefined })
+const failed = (n: number) => version(n, { gate: 'gate_failed' })
+const attempted = (n: number) => version(n, { attempted: true })
+const trial = (...releases: Candidate[]) => decideDeploy({ mode: 'trial', served: '0', releases })
+
+it('deploys the newest release whose current commit passed its gate', () => {
+  const choice = decide(version(3), version(2), version(1))
+  expect(choice).toMatchObject({ action: 'deploy', tag: 'v1.0.3', commit: '3' })
+  expect(choice.reason).toContain('staging gate passed')
+})
+
+it('does nothing for a release production already serves', () => {
+  expect(decide(version(0))).toEqual({ action: 'none', reason: 'served' })
+  expect(decide(pending(0))).toEqual({ action: 'none', reason: 'served' })
+  expect(trial(version(0))).toEqual({ action: 'none', reason: 'served' })
+})
+
+it('does nothing when there are no version tags', () => {
+  expect(decide()).toEqual({ action: 'none', reason: 'no_release' })
+  expect(trial()).toEqual({ action: 'none', reason: 'no_release' })
+})
+
+it('starts neither gates nor deployments when off', () => {
+  const off = (...releases: Candidate[]) => decideDeploy({ mode: 'off', served: '0', releases })
+  expect(off(version(1))).toEqual({ action: 'none', reason: 'off' })
+  expect(off(pending(2), version(1))).toEqual({ action: 'none', reason: 'off' })
+  expect(off(failed(3))).toEqual({ action: 'none', reason: 'off' })
+})
+
+it('records the newest eligible passed version in trial without deploying it', () => {
+  const choice = trial(attempted(4), failed(3), version(2), version(1))
+  expect(choice).toMatchObject({ action: 'trial', tag: 'v1.0.2', commit: '2' })
+  expect(choice.reason).toContain('Trial mode')
+})
+
+it('continues testing pending releases oldest first in trial', () => {
+  expect(trial(pending(4), version(3), pending(2))).toMatchObject({ action: 'gate', commit: '2' })
+  expect(trial(pending(4), version(3), failed(2))).toMatchObject({ action: 'gate', commit: '4' })
+})
+
+it('never deploys a release that is older than, or diverged from, the commit production serves', () => {
+  const divergent = version(2, { holdsServed: false })
+  expect(decide(divergent)).toMatchObject({
+    action: 'blocked',
+    tag: divergent.tag,
+    commit: divergent.commit,
+  })
+  expect(decide(divergent).reason).toMatch(/older or its history diverged/)
+  expect(trial(divergent).action).toBe('blocked')
+})
+
+it('does not gate a pending tag with incompatible history', () => {
+  const incompatible = version(1, { gate: undefined, holdsServed: false })
+  expect(decide(incompatible).action).toBe('blocked')
+  expect(decide(pending(2), incompatible)).toMatchObject({ action: 'gate', commit: '2' })
+})
+
+it('does not deploy again a tag whose deploy already ran', () => {
+  expect(decide(attempted(1))).toMatchObject({
+    action: 'blocked',
+    reason: expect.stringContaining('already ran'),
+  })
+  expect(trial(attempted(1)).action).toBe('blocked')
+  expect(decide(attempted(2), version(1))).toMatchObject({ action: 'deploy', commit: '1' })
+})
+
+it('keeps a failed gate terminal for its commit while allowing other releases to progress', () => {
+  expect(decide(failed(1))).toEqual({ action: 'none', reason: 'gate_failed' })
+  expect(decide(failed(2), version(1))).toMatchObject({ action: 'deploy', commit: '1' })
+  expect(decide(pending(2), failed(1))).toMatchObject({ action: 'gate', commit: '2' })
+})
+
+it('deploys a passed descendant while a newer release awaits its gate', () => {
+  expect(decide(pending(2), version(1))).toMatchObject({
+    action: 'deploy',
+    tag: 'v1.0.1',
+    commit: '1',
+  })
+  expect(decide(version(2), version(1))).toMatchObject({
+    action: 'deploy',
+    tag: 'v1.0.2',
+    commit: '2',
+  })
+})
+
+it('ignores a second tag for the served commit when selecting the next gate', () => {
+  const alias = version(5, { commit: '0', gate: undefined })
+  expect(decide(alias, version(0))).toEqual({ action: 'none', reason: 'served' })
+  expect(decide(alias, pending(3), version(0))).toMatchObject({ action: 'gate', commit: '3' })
+})
+
+it('preserves semver window order when selecting a gate or a deployment', () => {
+  const releases = [pending(3), pending(2), pending(1)]
+  const before = structuredClone(releases)
+  expect(decideDeploy({ mode: 'auto', served: '0', releases })).toMatchObject({
+    action: 'gate',
+    commit: '1',
+  })
+  expect(releases).toEqual(before)
+  releases[1] = version(2)
+  expect(decide(...releases)).toMatchObject({ action: 'deploy', commit: '2' })
 })

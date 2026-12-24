@@ -138,13 +138,14 @@ export async function drainWorkers(
           'list-units',
           '--plain',
           '--no-legend',
-          '--state=active,activating,reloading',
+          '--state=active,activating,reloading,deactivating',
           WORKER_PATTERN,
         ),
       ),
     )
     if (!workers.length) return
-    await control(stopAt, 'stop', '--no-block', ...workers)
+    // Replace any queued restart even when the unit is already stopping. Only resume after health.
+    await control(stopAt, 'stop', '--no-block', '--job-mode=replace', ...workers)
     const wait =
       deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     let draining = workers

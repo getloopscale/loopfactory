@@ -65,6 +65,7 @@ function deps(answers: Record<string, AgentRun | string>) {
       return typeof answer === 'string' ? { ok: true, answer } : answer
     },
     openIssues: async () => [],
+    issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async (_repo, issue) => {

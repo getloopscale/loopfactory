@@ -1,3 +1,9 @@
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { gateFromEnv, GATE_MS } from './gate'
 import { asc, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -13,6 +19,12 @@ import { StagingReadError } from '../release-check/staging'
 import { RateLimited } from '../github/rate-limit'
 import type { DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
+
+const spawnStage = vi.hoisted(() => vi.fn())
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  spawn: spawnStage,
+}))
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -82,7 +94,7 @@ const pass = (mode: 'off' | 'trial' | 'auto', d = deps()) =>
   selfDeployPass(getDb(), source, REPO, { mode, served: SERVED, stateDir: STATE }, d)
 
 describe('selfDeployPass (#1188)', () => {
-  it('in trial records a trial decision once and deploys nothing', async () => {
+  it('records one trial decision for a passed gate without launching production', async () => {
     await passed()
     const d = deps()
     expect(await pass('trial', d)).toMatchObject({ action: 'trial', tag: 'v0.31.0' })
@@ -103,6 +115,7 @@ describe('selfDeployPass (#1188)', () => {
     const d = deps()
     await pass('off', d)
     expect(d.launch).not.toHaveBeenCalled()
+    expect(d.gate).not.toHaveBeenCalled()
     expect(await rows()).toEqual([])
   })
 
@@ -170,7 +183,10 @@ describe('selfDeployPass (#1188)', () => {
   it('records an unreadable served identity without starting work', async () => {
     const d = deps()
     await selfDeployPass(getDb(), source, REPO, { mode: 'auto', served: null, stateDir: STATE }, d)
-    expect((await rows())[0].outcome).toBe('read_failed')
+    expect((await rows())[0]).toMatchObject({
+      outcome: 'read_failed',
+      reason: expect.stringContaining('served commit'),
+    })
     expect(d.gate).not.toHaveBeenCalled()
     expect(d.launch).not.toHaveBeenCalled()
   })
@@ -221,7 +237,9 @@ describe('selfDeployPass (#1188)', () => {
     await getDb()
       .insert(releaseCheckRound)
       .values({ repository: REPO, tag: 'v0.31.0', sha: TARGET, mode: 'auto', state: 'found' })
-    expect((await pass('auto')).action).toBe('deploy')
+    const d = deps()
+    expect((await pass('auto', d)).action).toBe('deploy')
+    expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: TARGET }))
   })
   it('keeps a run from entering its first busy stage while a deploy runs, and lets it once it ended', async () => {
     await passed()
@@ -251,6 +269,7 @@ describe('selfDeployPass (#1188)', () => {
     const unread = deps({ [resultPath(STATE, 2)]: { kind: 'error', error: 'EIO' } })
     expect(await pass('auto', unread)).toEqual({ action: 'none', reason: 'deploying' })
     expect(unread.launch).not.toHaveBeenCalled()
+    expect(unread.gate).not.toHaveBeenCalled()
     expect((await rows())[1]).toMatchObject({ outcome: 'deploying' })
 
     const rolledBack = deps({
@@ -307,4 +326,93 @@ describe('selfDeployPass (#1188)', () => {
       reason: 'the deploy could not start: systemd-run: no user bus',
     })
   })
+})
+
+it.each(['fetch', 'checkout', 'rev-parse'])(
+  'records every git %s deadline and gates the same commit after recovery',
+  async (operation) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-deadline-'))
+    writeFileSync(join(dir, '.env.local'), 'DATABASE_URL=postgres://localhost/staging')
+    const env = {
+      FACTORY_RELEASE_CHECK_MODE: 'off',
+      FACTORY_RELEASE_CHECK_STAGING_DIR: dir,
+      FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'gate.service',
+      FACTORY_RELEASE_CHECK_STAGING_URL: 'https://gate.example',
+      FACTORY_RELEASE_CHECK_STAGING_TOKEN: 'owner',
+    }
+    const d = deps()
+    const calls: string[] = []
+    spawnStage.mockImplementation((command: string, args: string[]) => {
+      calls.push(command + ' ' + args[0])
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      })
+      if (args[0] !== operation) queueMicrotask(() => child.emit('close', 0))
+      return child
+    })
+    d.gate = async (version) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const result = gateFromEnv(version, env).catch((error: unknown) => error)
+        await vi.advanceTimersByTimeAsync(GATE_MS)
+        throw await result
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+    try {
+      await pass('auto', d)
+      await pass('auto', d)
+      expect((await rows()).map((r) => r.outcome)).toEqual(['read_failed', 'read_failed'])
+      expect(
+        (await rows()).every(
+          (r) => r.commitTarget === TARGET && r.reason.includes('git ' + operation),
+        ),
+      ).toBe(true)
+      expect(calls.filter((call) => call === 'git ' + operation)).toHaveLength(2)
+      expect(d.launch).not.toHaveBeenCalled()
+      const recovered = deps()
+      await pass('auto', recovered)
+      expect(recovered.gate).toHaveBeenCalledWith({ tag: 'v0.31.0', commit: TARGET })
+      expect((await rows()).at(-1)?.outcome).toBe('gate_passed')
+    } finally {
+      spawnStage.mockReset()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+it('records a blocked decision once and reconsiders it when ancestry changes', async () => {
+  await passed()
+  history[TARGET] = false
+  const d = deps()
+  await pass('auto', d)
+  await pass('auto', d)
+  expect((await rows()).map((r) => r.outcome)).toEqual(['gate_passed', 'blocked'])
+  expect(d.launch).not.toHaveBeenCalled()
+  history[TARGET] = true
+  await pass('auto', d)
+  expect((await rows()).map((r) => r.outcome)).toEqual(['gate_passed', 'blocked', 'deploying'])
+  expect(d.launch).toHaveBeenCalledTimes(1)
+})
+it('abandons the whole pass when a later comparison fails after a deployable tag', async () => {
+  await passed()
+  published.push({ tag: 'v0.30.0', commit: OLDER })
+  const compare = vi
+    .spyOn(source, 'contains')
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(new Error('comparison unavailable'))
+  const d = deps()
+  try {
+    await pass('auto', d)
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(d.launch).not.toHaveBeenCalled()
+    expect((await rows()).at(-1)).toMatchObject({
+      outcome: 'read_failed',
+      reason: 'comparison unavailable',
+    })
+  } finally {
+    compare.mockRestore()
+  }
 })

@@ -94,13 +94,19 @@ function commands(signal: AbortSignal): DeployCommand {
 }
 
 type GateDeps = {
-  deploy: (version: Version, signal: AbortSignal) => Promise<string>
+  deploy: (version: Version, signal: AbortSignal, run: DeployCommand) => Promise<string>
   fetch: typeof fetch
 }
 
-async function check(version: Version, access: StagingAccess, deps: GateDeps, signal: AbortSignal) {
+async function check(
+  version: Version,
+  access: StagingAccess,
+  deps: GateDeps,
+  signal: AbortSignal,
+  run: DeployCommand,
+) {
   const { tag, commit } = version
-  if ((await deps.deploy(version, signal)) !== commit)
+  if ((await deps.deploy(version, signal, run)) !== commit)
     throw new Error('Staging checked out a different commit')
   const request: typeof fetch = (input, init) => {
     signal.throwIfAborted()
@@ -136,16 +142,30 @@ async function check(version: Version, access: StagingAccess, deps: GateDeps, si
 
 export async function runGate(version: Version, access: StagingAccess, deps: GateDeps) {
   const controller = new AbortController()
+  const execute = commands(controller.signal)
+  let activeGit: string | undefined
+  const run: DeployCommand = async (command, args, options) => {
+    if (command === 'git') activeGit = args[0]
+    try {
+      return await execute(command, args, options)
+    } finally {
+      activeGit = undefined
+    }
+  }
   let timer: NodeJS.Timeout | undefined
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const error = new Error('The staging gate exceeded 15 minutes')
+      // The deadline settles before a killed subprocess reports its exit.
+      const reason = 'The staging gate exceeded 15 minutes'
+      const error = activeGit
+        ? new StagingReadError(reason + ' during git ' + activeGit)
+        : new Error(reason)
       reject(error)
       controller.abort(error)
     }, GATE_MS)
   })
   try {
-    await Promise.race([check(version, access, deps, controller.signal), limit])
+    await Promise.race([check(version, access, deps, controller.signal, run), limit])
   } finally {
     clearTimeout(timer)
   }
@@ -209,8 +229,8 @@ export async function gateFromEnv(version: Version, env: NodeJS.ProcessEnv) {
     { url, token },
     {
       fetch,
-      deploy: ({ tag, commit }, signal) =>
-        deployStaging(tag, staging, process.cwd(), commands(signal), commit),
+      deploy: ({ tag, commit }, _signal, run) =>
+        deployStaging(tag, staging, process.cwd(), run, commit),
     },
   )
 }

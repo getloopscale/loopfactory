@@ -39,6 +39,7 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
       return { ok: true, answer: '{"passed":true,"observed":"ok","findings":[]}' }
     },
     openIssues: async () => [],
+    issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),
