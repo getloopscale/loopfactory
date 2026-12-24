@@ -11,6 +11,7 @@ export async function evaluationDraft(
   base: string,
   work: MergeDetail,
   reason: string,
+  remember: (url: string) => Promise<void>,
 ) {
   const repo = row.repository
   const pull = await api.openPullRequest(repo, token, {
@@ -20,6 +21,7 @@ export async function evaluationDraft(
     draft: true,
     body: work.pullRequestBody + '\n\n' + reason,
   })
+  await remember(pull.url)
   await holdPullRequest(api, repo, token, pull.number, { draft: true })
   let publicationError: string | undefined
   const failed = () => {

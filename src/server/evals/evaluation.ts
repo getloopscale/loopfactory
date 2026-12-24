@@ -73,6 +73,23 @@ export async function evaluate(
 ): Promise<Evaluation> {
   const started = Date.now()
   const signal = AbortSignal.any([abort, AbortSignal.timeout(SUITE_TIMEOUT_MS)])
+  // Some providers never settle, even after cancellation. Stop waiting at the
+  // suite deadline and let the job use its own live lease to publish the refusal.
+  async function within<T>(start: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    let interrupt!: () => void
+    const ended = new Promise<never>((_, reject) => {
+      interrupt = () => reject(signal.reason)
+      signal.addEventListener('abort', interrupt, { once: true })
+    })
+    try {
+      const result = await Promise.race([start(), ended])
+      signal.throwIfAborted()
+      return result
+    } finally {
+      signal.removeEventListener('abort', interrupt)
+    }
+  }
   const env = process.env
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const cases = readFileSync('evals/cases.json', 'utf8')
@@ -87,7 +104,7 @@ export async function evaluate(
   })
   const selected = trial ? quick : quick.filter((c) => !observations.has(c.id))
   const startupFailure = (reason: string): Evaluation => ({
-    reasons: [reason],
+    reasons: [signal.aborted ? 'Evaluation timed out during setup' : reason],
     cases: results,
     comparison: compareWithBaseline(results, previous),
     costNotes: [],
@@ -106,7 +123,7 @@ export async function evaluate(
   let candidateEnv: Environment
   let judgeEnv: Environment
   try {
-    inputs = await Promise.all(quick.map(caseSettings))
+    inputs = await within(() => Promise.all(quick.map(caseSettings)))
     setup = setupForCases(quick, inputs)
     const { key, github, agents } = account
     candidateEnv = {
@@ -131,7 +148,7 @@ export async function evaluate(
   let opening: Counters
   const windows = { agentUsd: 0, sandboxUsd: 0 }
   try {
-    opening = await usage(env)
+    opening = await within(() => usage(env, fetch, signal))
   } catch {
     return startupFailure('Could not verify the evaluation account spending limit and usage.')
   }
@@ -141,7 +158,7 @@ export async function evaluate(
   let invalidUsage = false
   async function read() {
     try {
-      const next = await usage(env).catch((error) => {
+      const next = await within(() => usage(env, fetch, signal)).catch((error) => {
         if (error instanceof SpendingLimit) return error.counters
         throw error
       })
@@ -156,55 +173,57 @@ export async function evaluate(
   }
   let blobs: Map<string, Buffer>
   try {
-    blobs = await candidate(
-      candidateEnv,
-      repo,
-      sha,
-      { base, ...deployedJudge() },
-      selected,
-      async (c) => inputs[quick.indexOf(c)],
-      async (c, deliver) => {
-        const start = Date.now()
-        const result = results[quick.indexOf(c)]
-        try {
-          const before = await read()
-          if (before.sandboxUsd >= before.sandboxLimitUsd) {
-            result.reason = 'Evaluation spending limit reached'
-            return
-          }
-          let delivery: Delivery | undefined
+    const runCandidate = () =>
+      candidate(
+        candidateEnv,
+        repo,
+        sha,
+        { base, ...deployedJudge() },
+        selected,
+        async (c) => inputs[quick.indexOf(c)],
+        async (c, deliver) => {
+          const start = Date.now()
+          const result = results[quick.indexOf(c)]
           try {
-            delivery = await deliver()
-            result.reason = 'Delivery received, judge did not start'
-          } catch (error) {
-            result.reason =
-              error instanceof EvaluationTimeout || signal.aborted
-                ? 'Candidate timed out'
-                : error instanceof DeliveryFailure
-                  ? error.message
-                  : 'Missing delivery or unreadable evidence'
+            const before = await read()
+            if (before.sandboxUsd >= before.sandboxLimitUsd) {
+              result.reason = 'Evaluation spending limit reached'
+              return
+            }
+            let delivery: Delivery | undefined
+            try {
+              delivery = await deliver()
+              result.reason = 'Delivery received, judge did not start'
+            } catch (error) {
+              result.reason =
+                error instanceof EvaluationTimeout || signal.aborted
+                  ? 'Candidate timed out'
+                  : error instanceof DeliveryFailure
+                    ? error.message
+                    : 'Missing delivery or unreadable evidence'
+            }
+            // The provider meters failed passes too. A valid bundle alone cannot
+            // advance to judgement without both readings.
+            const after = await read()
+            const spending = cost(before, after, true)
+            windows.agentUsd += spending.agentUsd
+            windows.sandboxUsd += spending.sandboxUsd
+            result.costUsd = spending.agentUsd
+            notes.push(
+              `${c.id} — provider reported $${spending.agentUsd.toFixed(3)} agent, $${spending.sandboxUsd.toFixed(3)} sandbox`,
+            )
+            if (after.sandboxUsd >= after.sandboxLimitUsd)
+              result.reason += '. Evaluation spending limit reached'
+            else if (!spending.agentUsd) result.reason += '. Missing agent usage'
+            else if (delivery) deliveries.set(c.id, delivery)
+          } catch {
+            result.reason += '. Could not verify provider usage'
+          } finally {
+            result.durationMs = Date.now() - start
           }
-          // The provider meters failed passes too. A valid bundle alone cannot
-          // advance to judgement without both readings.
-          const after = await read()
-          const spending = cost(before, after, true)
-          windows.agentUsd += spending.agentUsd
-          windows.sandboxUsd += spending.sandboxUsd
-          result.costUsd = spending.agentUsd
-          notes.push(
-            `${c.id} — provider reported $${spending.agentUsd.toFixed(3)} agent, $${spending.sandboxUsd.toFixed(3)} sandbox`,
-          )
-          if (after.sandboxUsd >= after.sandboxLimitUsd)
-            result.reason += '. Evaluation spending limit reached'
-          else if (!spending.agentUsd) result.reason += '. Missing agent usage'
-          else if (delivery) deliveries.set(c.id, delivery)
-        } catch {
-          result.reason += '. Could not verify provider usage'
-        } finally {
-          result.durationMs = Date.now() - start
-        }
-      },
-    )
+        },
+      )
+    blobs = await within(runCandidate)
   } catch (error) {
     const timedOut = signal.aborted || error instanceof EvaluationTimeout
     const unaccounted = await wholeRun(read, opening, windows, notes)
@@ -226,7 +245,7 @@ export async function evaluate(
     if (!delivery) continue
     const { costUsd, durationMs } = results[i]
     try {
-      const judged = await judgeCase(judgeEnv, c, delivery, trial)
+      const judged = await within(() => judgeCase(judgeEnv, c, delivery, trial))
       if (judged.trialOnly) observations.add(c.id)
       results[i] = { ...judged, costUsd, durationMs }
     } catch (error) {
@@ -243,6 +262,7 @@ export async function evaluate(
   if (!required.length || (observations.size > 0 && !comparison.ok))
     return {
       reasons: [
+        ...(signal.aborted ? ['Evaluation timed out'] : []),
         ...(comparison.reasons.length
           ? comparison.reasons
           : ['No independently runnable quick cases']),
@@ -272,8 +292,9 @@ export async function evaluate(
         const failures: string[] = []
         for (const issue of blockedIssues) {
           try {
-            await answersBlocked(issue)
+            await within(() => answersBlocked(issue, signal))
           } catch {
+            signal.throwIfAborted()
             failures.push(issue.name)
           }
         }
@@ -306,12 +327,17 @@ export async function evaluate(
   try {
     if (
       signal.aborted ||
-      JSON.stringify(await currentSetup(quick)) !== JSON.stringify(setup) ||
-      JSON.stringify(await Promise.all(quick.map(caseSettings))) !== JSON.stringify(inputs)
+      JSON.stringify(await within(() => currentSetup(quick))) !== JSON.stringify(setup) ||
+      JSON.stringify(await within(() => Promise.all(quick.map(caseSettings)))) !==
+        JSON.stringify(inputs)
     )
-      reasons.push('Evaluation expired or setup changed')
+      reasons.push(signal.aborted ? 'Evaluation timed out' : 'Evaluation setup changed')
   } catch {
-    reasons.push('Could not confirm the evaluation setup')
+    reasons.push(
+      signal.aborted
+        ? 'Evaluation timed out confirming settings'
+        : 'Could not confirm the evaluation setup',
+    )
   }
   const pass = receipt
   return {

@@ -972,3 +972,24 @@ it.each([
 it.each(['FACTORY_TEST_PROOF_MODE', 'FACTORY_LENS_MODE'])('rejects invalid %s', (key) => {
   expect(() => publicSettings({ [key]: 'invalid' })).toThrow(key)
 })
+
+it('forwards the evaluation signal to the readiness agent runner', async () => {
+  const { AgentRunner } = await import('loopzero-agents')
+  const { oneShotAssistant } = await import('../factory/assistant')
+  const run = vi.spyOn(AgentRunner.prototype, 'run').mockRejectedValue(new Error('stopped'))
+  vi.stubEnv('OPENAI_API_KEY', 'test-only')
+  try {
+    const ask = oneShotAssistant(
+      'readiness-judge',
+      'openai/gpt-4o',
+      { system: 's', tools: {}, asks: {}, knowledge: false },
+      0.25,
+    )
+    const { signal } = new AbortController()
+    await expect(ask('check', signal)).rejects.toThrow('stopped')
+    expect(run).toHaveBeenCalledWith('check', expect.objectContaining({ signal }))
+  } finally {
+    run.mockRestore()
+    vi.unstubAllEnvs()
+  }
+})

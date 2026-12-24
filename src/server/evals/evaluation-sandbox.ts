@@ -10,7 +10,13 @@ import {
   type EgressRule,
   type IsolatedSandboxProvider,
 } from '../factory/sandbox'
-import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION, IMAGE_INPUTS, type EvalCase } from './cases'
+import {
+  AGENT_CONFIGURATION,
+  CHECK_IMPLEMENTATION,
+  IMAGE_INPUTS,
+  SECURITY_ROLE,
+  type EvalCase,
+} from './cases'
 import type { caseSettings } from './check-inputs'
 import { SUITE_TIMEOUT_MS } from './suite'
 
@@ -193,6 +199,7 @@ export async function download(b: SandboxBackend, path: string, limit: number) {
 export const judgePaths = [
   ...CHECK_IMPLEMENTATION,
   ...IMAGE_INPUTS,
+  SECURITY_ROLE,
   'evals/cases.json',
   'evals/baseline.json',
 ]

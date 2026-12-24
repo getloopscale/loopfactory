@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_CONFIGURATION,
   CHECK_IMPLEMENTATION,
+  QUALITY_GATES,
   agentConfigurationChanged,
   kindOf,
   markQuick,
@@ -505,4 +506,11 @@ it.each(['ops/sandbox/Dockerfile', 'src/server/factory/e2b-template.ts'])(
 
 it('holds every check implementation path for a person', () => {
   expect(heldForReview(FACTORY_REPOSITORY, CHECK_IMPLEMENTATION)).toEqual(CHECK_IMPLEMENTATION)
+})
+
+it('keeps the coordinator categories distinct while holding security and evaluation paths', () => {
+  const files = ['src/server/factory/security-role.ts', 'src/server/scheduler/judge.ts']
+  expect(heldForReview(FACTORY_REPOSITORY, files)).toEqual(files)
+  expect(files.filter((file) => QUALITY_GATES.includes(file))).toEqual([])
+  expect(CHECK_IMPLEMENTATION).not.toContain(files[0])
 })

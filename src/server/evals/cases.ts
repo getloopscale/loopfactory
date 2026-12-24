@@ -128,6 +128,9 @@ export function markQuick(
 export const kindOf = (labels: string[]): EvalCase['kind'] =>
   labels.some((l) => l.toLowerCase() === 'bug') ? 'bug' : 'feature'
 
+// The host selects the security reviewer before starting the candidate.
+export const SECURITY_ROLE = 'src/server/factory/security-role.ts'
+
 /**
  * The files whose change can change what the agents do: their prompts, the harnesses that run them, the
  * models they are given, the facts the factory checks without a model, and the sandbox they work in.
@@ -150,7 +153,7 @@ export const AGENT_CONFIGURATION = [
   'src/server/factory/models.ts',
   'src/server/factory/guards.ts',
   'src/server/factory/security-scan.ts',
-  'src/server/factory/security-role.ts',
+  SECURITY_ROLE,
   'src/server/coordinator/security-judge.ts',
   'src/server/factory/security-review.ts',
   'src/server/coordinator/security-judgement.ts',
@@ -172,9 +175,9 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/factory/deps.ts',
   'src/server/factory/harness-registry.ts',
   'src/server/factory/engine-models.ts',
-  'src/server/factory/security-role.ts',
   'src/server/factory/repo-config.ts',
   'src/server/factory/settings.ts',
+  'src/server/factory/assistant.ts',
   'src/server/evals/candidate.ts',
   'src/server/evals/check-inputs.ts',
   'src/server/evals/evaluation.ts',
@@ -217,7 +220,6 @@ export const QUALITY_GATES = [
   'src/server/factory/test-proof.ts',
   'src/server/factory/merge-base.ts',
   'src/server/factory/base-checks.ts',
-  ...CHECK_IMPLEMENTATION,
   'src/server/jobs/evaluate-configuration.ts',
   'src/server/panel/repository-configuration.ts',
   'evals/baseline.json',
@@ -330,5 +332,8 @@ export function heldForReview(
   scripts: ScriptChange[] = [],
 ): string[] {
   if (!isFactoryRepository(repository, own)) return []
-  return [...changed.filter(isQualityGate), ...scripts.map(describeManifest)]
+  const protectedPaths = changed.filter(
+    (path) => isQualityGate(path) || CHECK_IMPLEMENTATION.includes(path) || path === SECURITY_ROLE,
+  )
+  return [...protectedPaths, ...scripts.map(describeManifest)]
 }

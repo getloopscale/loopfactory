@@ -3,6 +3,7 @@ import { stageEvent, task } from '../db/schema'
 import type { Evaluation } from '../evals/evaluation'
 import { createGithubApi } from '../github/pulls'
 import { evaluationDraft } from './approval-handoff'
+import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { itemRef } from './item-ref'
 import { deliverPreRelease, describeDelivery } from './integration'
 import { integrationBranch } from './branches'
@@ -88,6 +89,13 @@ export async function evaluateChange(
         if (signal?.aborted) return
         const approval = { eventId, record: result.record, owner, signal }
         if (integrated !== evaluation.base) {
+          const url = latest.row.pullRequestUrl
+          if (url) {
+            const number = pullRequestNumber(url)
+            if (!number) throw new Error('Invalid evaluated pull request URL')
+            if (!(await current(db)) || signal?.aborted) return
+            await holdPullRequest(api, row.repository, token, number, { draft: true })
+          }
           await queueApproval(taskId, work, { ...evaluation, base: integrated }, approval)
           return
         }
@@ -97,6 +105,11 @@ export async function evaluateChange(
             ...work,
             evaluated: evaluation,
             evaluationReport: report(result),
+            evaluationEvidence: {
+              ...result.comparison,
+              cases: result.cases,
+              costNotes: result.costNotes,
+            },
           },
           approval,
         )
@@ -126,15 +139,23 @@ export async function evaluateChange(
     })
     if (!saved || signal?.aborted) return
   }
-  let url = row.pullRequestUrl
+  let url = latest.row.pullRequestUrl
+  let held = false
   let publicationError: string | undefined
   let delivery: ReturnType<typeof describeDelivery> = {
     preReleaseError: 'No draft could be published',
   }
   try {
     const { token } = await deps.github.installationToken(row.repository)
-    const draft = await evaluationDraft(api, token, row, base, work, reason)
-    url = draft.url
+    const draft = await evaluationDraft(api, token, row, base, work, reason, async (opened) => {
+      url = opened
+      await db.transaction(async (tx) => {
+        await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
+        if (signal?.aborted || !(await current(tx))) throw new Error('Evaluation replaced')
+        await tx.update(task).set({ pullRequestUrl: opened }).where(eq(task.id, taskId))
+      })
+    })
+    held = true
     publicationError = draft.publicationError
     if (signal?.aborted || !(await current(db))) return
     delivery = describeDelivery(
@@ -155,7 +176,9 @@ export async function evaluateChange(
         },
       ),
     )
-  } catch {
+  } catch (error) {
+    // Retry the saved refusal if a known pull could still merge on its own.
+    if (url && !held) throw error
     publicationError = 'Could not publish the evaluation handover or pre-release'
     delivery = { preReleaseError: publicationError }
   }

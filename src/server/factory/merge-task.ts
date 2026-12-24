@@ -1,3 +1,4 @@
+import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -45,6 +46,7 @@ export type MergeDetail = {
   issueTitle: string
   pullRequestBody: string
   evaluationReport?: string
+  evaluationEvidence?: Record<string, unknown>
   evaluated?: PendingEvaluation
   /** Already published before a hold deferred this evaluated approval. */
   publishedPull?: number
@@ -247,7 +249,12 @@ class StaleEvaluation extends Error {
 }
 
 /** Where a merge is, so a failure is recorded at the stage it happened in. */
-type MergeState = { current: 'merge' | 'pr'; pullRequestUrl?: string }
+type MergeState = {
+  current: 'merge' | 'pr'
+  pullRequestUrl?: string
+  restoreHold?: () => Promise<void>
+  integrating?: boolean
+}
 
 /** The stages a merge job writes from: anything else (a cancel, above all) was written by someone else since. */
 const MERGING = ['merge', 'pr'] as const
@@ -313,18 +320,35 @@ export async function mergeTask(
     }
     if (error instanceof ReplacedApproval || error instanceof TaskCancelled)
       return leftWhileMerging(taskId, state.current)
-    if (error instanceof MovedBase && detail.evaluated) {
+    const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
+    if (
+      error instanceof MovedBase ||
+      error instanceof StaleEvaluation ||
+      (state.pullRequestUrl && !state.integrating)
+    ) {
+      try {
+        await state.restoreHold?.()
+      } catch (holdError) {
+        if (holdError instanceof ReplacedApproval) return leftWhileMerging(taskId, state.current)
+        failure = new Error(
+          'Could not restore the evaluation draft hold: ' + errorMessage(holdError),
+        )
+      }
+    }
+    if (failure instanceof MovedBase && detail.evaluated) {
       const { evaluated, ...approved } = detail
       delete approved.evaluationReport
+      delete approved.evaluationEvidence
       delete approved.publishedPull
       try {
         await queueApproval(
           taskId,
           approved,
-          { ...evaluated, base: error.head },
+          { ...evaluated, base: failure.head },
           {
             mergeEventId: event.id,
             stage: state.current,
+            pullRequestUrl: pullRequestUrl ?? undefined,
           },
         )
         return { status: 'evaluating', branch: detail.branch, sha, summary: detail.agentSummary }
@@ -338,7 +362,6 @@ export async function mergeTask(
     }
     const message = errorMessage(failure)
     if (failure instanceof StaleEvaluation) {
-      const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
       const reason = [message, detail.evaluationReport].filter(Boolean).join('\n\n')
       const recorded = await recordFailure(
         'handoff',
@@ -347,6 +370,7 @@ export async function mergeTask(
           sha,
           reason,
           cause: 'agent_configuration',
+          comparison: { ...detail.evaluationEvidence, ok: false, reasons: [message] },
           pullRequestUrl,
         },
         pullRequestUrl ? { pullRequestUrl } : {},
@@ -359,10 +383,14 @@ export async function mergeTask(
       const pullRequestUrl = state.pullRequestUrl ?? ''
       return mergedDespite(deps.db, taskId, detail, { mergedSha, pullRequestUrl }, message)
     }
-    const recorded = await recordFailure('failed', {
-      failedAt: state.current,
-      error: message,
-    })
+    const recorded = await recordFailure(
+      'failed',
+      {
+        failedAt: state.current,
+        error: message,
+      },
+      detail.evaluated && pullRequestUrl ? { pullRequestUrl } : {},
+    )
     if (!recorded) return leftWhileMerging(taskId, state.current)
     return { status: 'failed', stage: state.current, error: message }
   }
@@ -473,6 +501,14 @@ async function openAndIntegrate(
   const { evaluated, evaluationReport } = detail
   let validateApproval: (() => Promise<void>) | undefined
   if (evaluated || evaluationReport) {
+    state.restoreHold = async () => {
+      const url = state.pullRequestUrl ?? row.pullRequestUrl
+      if (!url) return
+      const number = pullRequestNumber(url)
+      if (!number) throw new Error('Invalid evaluated pull request URL')
+      await requireApproval(deps.db, row.id, detail.sha, eventId, state.current)
+      await holdPullRequest(api, row.repository, token, number, { draft: true })
+    }
     validateApproval = async () => {
       const db = deps.db
       let branch: string | undefined
@@ -534,11 +570,13 @@ async function openAndIntegrate(
   // and the pull request it just opened is closed, so none is left open that no task owns.
   if ((await stageNow(deps.db, row.id)) !== 'pr') return abandoned(work, pull.number)
   await validateApproval?.()
+  state.integrating = true
   const integrated = validateApproval
     ? await integrateEvaluated(work, detail.sha, pull, validateApproval)
     : await integrate(work, detail.sha, pull)
   if (validateApproval && integrated.heldUntil) {
     // No authorization yet. The CI cron must never take over this decision.
+    await state.restoreHold?.()
     await validateApproval()
     await queueApproval(row.id, { ...detail, publishedPull: pull.number }, undefined, {
       mergeEventId: eventId,

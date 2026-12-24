@@ -470,3 +470,64 @@ it('reports a trial observation without granting a receipt', async () => {
     state.issues = [63]
   }
 })
+
+it.each(['initial settings', 'readiness', 'final setup', 'final settings', 'billing'] as const)(
+  'ends a never-settling %s wait at the suite deadline with the available evidence',
+  async (at) => {
+    const settings = await import('./check-inputs')
+    const billing = await import('./evaluation-usage')
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+    const stall = () => {
+      queueMicrotask(() => deadline.abort())
+      return new Promise<never>(() => {})
+    }
+    const initial = settings.caseSettings
+    const read = vi.spyOn(settings, 'caseSettings')
+    const setup = vi.spyOn(settings, 'currentSetup')
+    const usage = vi.spyOn(billing, 'usage')
+    try {
+      if (at === 'initial settings') read.mockImplementationOnce(stall)
+      if (at === 'readiness') vi.mocked(answersBlocked).mockImplementationOnce(stall)
+      if (at === 'final setup') setup.mockImplementationOnce(stall)
+      if (at === 'final settings')
+        read.mockImplementationOnce(initial).mockImplementationOnce(stall)
+      if (at === 'billing') usage.mockImplementationOnce(stall)
+      const result = await run(0, undefined, 'deadline')
+      expect(result.reasons.join(' ')).toMatch(/timed out/i)
+      expect(result.record).toBeUndefined()
+      expect(result.comparison?.now.passed).toBe(
+        at === 'initial settings' || at === 'billing' ? 0 : 1,
+      )
+      if (at === 'readiness')
+        expect(vi.mocked(answersBlocked).mock.calls[0].at(1)).toMatchObject({ aborted: true })
+    } finally {
+      read.mockRestore()
+      setup.mockRestore()
+      usage.mockRestore()
+      timeout.mockRestore()
+    }
+  },
+  1000,
+)
+
+it('keeps the deadline reason when trial observations already prevent a pass', async () => {
+  state.issues = [63, 9004]
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  const judgeCase = vi
+    .spyOn(await import('./judge-case'), 'judgeCase')
+    .mockImplementationOnce(async () => {
+      deadline.abort()
+      return new Promise<never>(() => {})
+    })
+  try {
+    const result = await run(0, undefined, 'trial')
+    expect(result.reasons.join(' ')).toMatch(/timed out/i)
+    expect(result.comparison).toBeDefined()
+  } finally {
+    judgeCase.mockRestore()
+    timeout.mockRestore()
+    state.issues = [63]
+  }
+})

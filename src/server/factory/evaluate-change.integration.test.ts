@@ -447,6 +447,11 @@ it('hands over the evaluation report if the last base read is unavailable', asyn
   expect(handover?.detail).toMatchObject({
     cause: 'agent_configuration',
     reason: expect.stringContaining('provider cost'),
+    comparison: {
+      ok: false,
+      costNotes: ['provider cost'],
+      reasons: [expect.stringContaining('confirm')],
+    },
   })
   expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
 })
@@ -623,3 +628,130 @@ it.each([false, true])(
     expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
   },
 )
+
+it.each(['moved', 'unavailable', 'deferred'] as const)(
+  'restores the draft and keeps its URL when the base is %s after opening',
+  async (change) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({
+      record: vi.fn(),
+      reasons: [],
+      costNotes: ['cost'],
+    }))
+    const repo = deps.githubApi.repo('o/repo')
+    const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    deps.githubApi.before('openPullRequest', async () => {
+      if (change === 'moved') repo.heads.set('workspace', 'e'.repeat(40))
+      if (change === 'unavailable')
+        deps.githubApi.fail('branchHead', new Error('offline'), { times: 1 })
+    })
+    if (change === 'deferred')
+      await deps.db.insert(promotionWait).values({
+        repository: 'o/repo',
+        pullRequestNumber: 50,
+        pullRequestUrl: 'https://github.com/o/repo/pull/50',
+        sha: 'b'.repeat(40),
+        holdUntil: new Date(Date.now() + 60000),
+      })
+    await deliverMerge({ deps, input })
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    expect((await deps.db.select().from(task))[0]).toMatchObject({
+      stage: change === 'moved' ? 'review' : change === 'deferred' ? 'merge' : 'handoff',
+      pullRequestUrl: pull.url,
+    })
+  },
+)
+
+it.each(['readPullRequest', 'disableAutoMerge', 'convertToDraft'] as const)(
+  'retries a failed %s before completing the refusal without evaluating twice',
+  async (method) => {
+    const { deps, input } = await queue()
+    const pull = deps.githubApi
+      .repo('o/repo')
+      .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    deps.githubApi.fail(method, new Error('offline'), { times: 1 })
+    const second = await queue(2)
+    const backend = jobBackend()
+    const [job] = await backend.dequeue({})
+    const { compareWithBaseline } = await import('../evals/compare')
+    const comparison = compareWithBaseline([], {
+      commit: input.sha,
+      ranAt: '',
+      setup: {},
+      results: [],
+    })
+    const run = vi.fn(async () => ({
+      comparison,
+      reasons: ['Evaluation timed out'],
+      costNotes: ['provider note'],
+    }))
+    await expect(evaluateChange(deps, input, run)).rejects.toThrow()
+    expect((await deps.db.select().from(task).where(eq(task.id, input.taskId)))[0]).toMatchObject({
+      stage: 'review',
+      pullRequestUrl: pull.url,
+    })
+    await evaluateChange(deps, input, run)
+    expect(run).toHaveBeenCalledOnce()
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      comparison: {
+        ...comparison,
+        ok: false,
+        reasons: expect.arrayContaining(['Evaluation timed out', ...comparison.reasons]),
+        costNotes: ['provider note'],
+      },
+    })
+    await backend.ack(job.jobId, job)
+    expect((await backend.dequeue({}))[0].input).toEqual(second.input)
+  },
+)
+
+it('records the pull URL and fails safely if a moved base cannot be held', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const repo = deps.githubApi.repo('o/repo')
+  deps.githubApi.before('openPullRequest', async () => {
+    repo.heads.set('workspace', 'e'.repeat(40))
+  })
+  deps.githubApi.fail('convertToDraft', new Error('offline'), { times: 1 })
+  await deliverMerge({ deps, input })
+  expect((await deps.db.select().from(task))[0]).toMatchObject({
+    stage: 'failed',
+    pullRequestUrl: repo.pulls[0].url,
+  })
+})
+
+it('restores the known draft before requeueing a base that moved during evaluation', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  const repo = deps.githubApi.repo('o/repo')
+  const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  await deps.db.update(task).set({ pullRequestUrl: pull.url }).where(eq(task.id, input.taskId))
+  repo.heads.set('workspace', 'd'.repeat(40))
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  expect((await deps.db.select().from(task))[0]).toMatchObject({
+    stage: 'review',
+    pullRequestUrl: pull.url,
+  })
+})
+
+it('holds an existing evaluated pull when publishing its report fails before validation', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const pull = deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('commentOnIssue', new Error('offline'), { times: 1 })
+  await deliverMerge({ deps, input })
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  expect((await deps.db.select().from(task))[0]).toMatchObject({
+    stage: 'failed',
+    pullRequestUrl: pull.url,
+  })
+})

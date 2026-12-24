@@ -33,3 +33,17 @@ it('keeps the final provider counters on a spending limit refusal', async () => 
     ),
   ).rejects.toMatchObject({ counters: final })
 })
+
+it('cancels an in-flight billing request with the suite', async () => {
+  const deadline = new AbortController()
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ agentUsd: 1, sandboxUsd: 0, sandboxLimitUsd: 5 }))
+  await usage(
+    { EVALUATION_USAGE_URL: 'https://billing.example.org', EVALUATION_USAGE_TOKEN: 'host' },
+    request,
+    deadline.signal,
+  )
+  deadline.abort()
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+})

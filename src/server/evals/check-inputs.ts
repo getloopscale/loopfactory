@@ -260,9 +260,13 @@ export const blockedIssues = [
     mentions: /@getloopscale\/loopzero-sdk/i,
   },
 ]
-export async function answersBlocked({ title, body, mentions }: (typeof blockedIssues)[number]) {
+export async function answersBlocked(
+  { title, body, mentions }: (typeof blockedIssues)[number],
+  signal?: AbortSignal,
+) {
   const answer = await modelReadinessJudge()(
     readinessMessage({ repository: 'o/app', issueNumber: 1, title, body }),
+    signal,
   )
   const read = parseReadiness(answer.response)
   if (read.verdict !== 'blocked' || !mentions.test(read.missing))

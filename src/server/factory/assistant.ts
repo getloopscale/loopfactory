@@ -77,7 +77,10 @@ export function buildAssistant(model: string, spec: AssistantSpec, name?: string
 }
 
 /** A model that answers one message, with what the answer cost. */
-export type OneShot = (message: string) => Promise<{ response: string; cost: number }>
+export type OneShot = (
+  message: string,
+  signal?: AbortSignal,
+) => Promise<{ response: string; cost: number }>
 
 /**
  * An assistant that answers one message with nobody watching, as the coordinator's drafter and the
@@ -98,9 +101,9 @@ export function oneShotAssistant(
     )
   const compiled = compileAgentDefinition(buildAssistant(model, spec, name))
   const runner = AgentRunner.fromSpec({ name, compiled, maxIterations: 1 }).build()
-  return async (message) => {
+  return async (message, signal) => {
     const { apiKey } = resolveProvider(compiled.model, { plugins: compiled.plugins })
-    const result = await runner.run(message, { apiKey, budget: budgetUsd })
+    const result = await runner.run(message, { apiKey, budget: budgetUsd, signal })
     return { response: result.response, cost: result.cost }
   }
 }

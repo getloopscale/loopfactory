@@ -14,7 +14,7 @@ export class SpendingLimit extends Error {
     super('Evaluation spending limit reached')
   }
 }
-export async function usage(env: NodeJS.ProcessEnv, request = fetch) {
+export async function usage(env: NodeJS.ProcessEnv, request = fetch, signal?: AbortSignal) {
   const url = new URL(env.EVALUATION_USAGE_URL ?? '')
   const token = env.EVALUATION_USAGE_TOKEN
   if (url.protocol !== 'https:' || !token)
@@ -22,7 +22,9 @@ export async function usage(env: NodeJS.ProcessEnv, request = fetch) {
   const response = await request(url, {
     headers: { authorization: 'Bearer ' + token },
     redirect: 'error',
-    signal: AbortSignal.timeout(15000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      : AbortSignal.timeout(15000),
   })
   if (!response.ok) throw new Error('Cannot read evaluation spending')
   const read = counters.parse(await response.json())
