@@ -545,8 +545,17 @@ export function feedbackSource(sentBack: Continuation | undefined): FeedbackSour
   return sentBack?.fromChecks ? 'checks' : 'person'
 }
 
+/** Only an explicit request for changes updates the issue for this run. */
 export function ownerRequest(sentBack: Continuation | undefined): string | undefined {
-  return feedbackSource(sentBack) === 'person' && sentBack?.feedback ? sentBack.feedback : undefined
+  if (
+    !sentBack ||
+    feedbackSource(sentBack) !== 'person' ||
+    sentBack.conversation ||
+    sentBack.plain ||
+    sentBack.mergeBase
+  )
+    return undefined
+  return sentBack.feedback.trim() ? sentBack.feedback : undefined
 }
 
 /** What the builder is told when the owner guides it: its own session continues, with the owner's words. */

@@ -258,8 +258,8 @@ export function installFailureRule(
   return `- The factory ran \`${failed.command}\` before your pass to install the project, and it ${failed.timedOut ? 'ran out of time' : 'failed'}. Dependencies may be missing, so tests, the typecheck and the linter may not run here. Its last lines:\n\`\`\`\n${tail}\n\`\`\`\n`
 }
 
-export const OWNER_REQUEST_RULE =
-  "The owner's request takes precedence wherever it conflicts with the original issue or plan. Keep all other requirements, repository rules and verification checks in force."
+export const OWNER_CHANGE_RULE =
+  "The owner's request takes precedence and supersedes conflicting requirements in the original issue and earlier plan. Keep all unaffected requirements, repository rules and verification checks in force."
 
 export type FeedbackSource = 'person' | 'checks' | 'coordinator'
 
@@ -274,6 +274,8 @@ export function buildPrompt(
     feedback?: string
     /** A person by default. Only a person can revise the requirements. */
     feedbackFrom?: FeedbackSource
+    /** Only an explicit owner request can revise the task requirements. */
+    ownerChange?: boolean
     /** True when the branch the feedback was about is gone: the work starts from the integration branch. */
     startsOver?: boolean
     /** False when nobody is there to answer: the agent decides, and says what it assumed. */
@@ -312,7 +314,7 @@ ${checksRule(input.checks)}${installFailureRule(input.installFailed)}${
 ${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
 ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
     input.feedback
-      ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`
+      ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.ownerChange && (input.feedbackFrom ?? 'person') === 'person' ? OWNER_CHANGE_RULE + '\n\n' : ''}${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`
       : ''
   }`
 }
@@ -341,8 +343,7 @@ function sentBackBy(input: { feedbackFrom?: FeedbackSource; startsOver?: boolean
     return input.startsOver
       ? "The repository's required checks failed on what an earlier run of this issue delivered:"
       : "The repository's required checks failed on your earlier pull request:"
-  const introduction = input.startsOver
+  return input.startsOver
     ? 'A person read what an earlier run of this issue ended with and asked for these changes:'
     : 'A person reviewed your earlier pull request and asked for these changes:'
-  return `${OWNER_REQUEST_RULE}\n\n${introduction}`
 }

@@ -57,3 +57,14 @@ describe('the business board assistant (#1193)', () => {
     )
   })
 })
+
+it('keeps the install and domains specific to ordinary checks', () => {
+  expect(SETUP_INSTRUCTIONS).toContain('Give only the field named in the context')
+  expect(SETUP_INSTRUCTIONS).toContain('without an install')
+  expect(SETUP_INSTRUCTIONS).toContain('For ordinary checks only')
+})
+
+it('excludes duplicate ordinary checks and failing placeholders from setup proposals', () => {
+  expect(SETUP_INSTRUCTIONS).toContain('never repeat ordinary checks')
+  expect(SETUP_INSTRUCTIONS).toContain('no test specified')
+})

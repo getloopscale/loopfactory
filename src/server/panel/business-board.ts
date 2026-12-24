@@ -795,6 +795,77 @@ export async function taskFor(
   throw new ActionRefused('there is no such request')
 }
 
+const chatOwner = { id: 'owner', actor: 'owner:chat' }
+
+type IssueTarget = { repository: string; issueNumber: number }
+
+async function chatTarget(deps: BusinessDeps, target: IssueTarget) {
+  const { fullName } = await enabledRepository(deps, target.repository)
+  const [row] = await deps.db
+    .select({ id: task.id, stage: task.stage })
+    .from(task)
+    .where(
+      and(
+        sql`lower(${task.repository}) = lower(${fullName})`,
+        eq(task.issueNumber, target.issueNumber),
+        eq(task.source, 'github'),
+      ),
+    )
+  return { fullName, row }
+}
+
+/** GitHub is authoritative even when the factory has never taken the issue. */
+export async function readChatIssue(deps: BusinessDeps, target: IssueTarget) {
+  const { fullName, row } = await chatTarget(deps, target)
+  const { token } = await deps.github.installationToken(fullName)
+  const issue = await deps.readIssue(fullName, target.issueNumber, token)
+  const comments = await deps.api.listIssueComments(
+    fullName,
+    token,
+    target.issueNumber,
+    new Date(0),
+  )
+  const [latest] = row
+    ? await deps.db
+        .select({
+          id: question.id,
+          body: question.body,
+          answer: question.answer,
+          actor: requestAnswer.actor,
+          commentId: requestAnswer.commentId,
+        })
+        .from(question)
+        .leftJoin(requestAnswer, eq(requestAnswer.questionId, question.id))
+        .where(eq(question.taskId, row.id))
+        .orderBy(desc(question.id))
+        .limit(1)
+    : []
+  return {
+    repository: fullName,
+    issue,
+    comments: comments.map(({ author, body, createdAt }) => ({ author, body, createdAt })),
+    task: row ?? null,
+    question:
+      row?.stage === 'waiting' && latest?.answer === null
+        ? { id: latest.id, body: latest.body }
+        : null,
+    unconfirmedAnswer:
+      latest?.actor === chatOwner.actor && latest.commentId === null
+        ? { questionId: latest.id, answer: latest.answer }
+        : null,
+  }
+}
+
+/** Only the owner-only chat agents expose this action, behind their approval. */
+export async function answerChatQuestion(
+  deps: BusinessDeps,
+  input: IssueTarget & { questionId: number; answer: string },
+) {
+  const { row } = await chatTarget(deps, input)
+  if (!row) throw new ActionRefused('no GitHub task for this issue')
+  return answerRequest(deps, chatOwner, row.id, input.questionId, input.answer)
+}
+
 /**
  * Tells the issue the answer typed on the board, once. One pass at a time posts it: a pass takes the answer's
  * `posting_at`, and another finds it taken for `CLAIM_WAIT_MS` (no call to GitHub lasts that long). A pass after one
@@ -812,8 +883,7 @@ async function postAnswer(
   const [rec] = await deps.db.select().from(requestAnswer).where(eq(requestAnswer.questionId, q.id))
   if (!rec) throw new ActionRefused('this question was not answered from the board')
   // Another pass recorded the comment since this one read the answer: the same refusal as when it is read recorded.
-  if (rec.commentId !== null)
-    throw new ActionRefused('this question was already answered from the board')
+  if (rec.commentId !== null) throw new ActionRefused('this question was already answered')
   const at = nowOf(deps)
   const busy = () =>
     new ActionRefused('this answer is being posted on the issue: check again in a few minutes')
@@ -904,7 +974,14 @@ async function postAnswer(
         row.repository,
         token,
         row.issueNumber,
-        [boardAnswerMarker(q.id), '**Answer from the business board:**', '', text].join('\n'),
+        [
+          boardAnswerMarker(q.id),
+          rec.actor === chatOwner.actor
+            ? '**Owner answer from panel chat:**'
+            : '**Answer from the business board:**',
+          '',
+          text,
+        ].join('\n'),
       ),
     )
   } catch (error) {
@@ -937,22 +1014,25 @@ export async function answerRequest(
     .select()
     .from(requestAnswer)
     .where(eq(requestAnswer.questionId, questionId))
+  const actor = actorOf(subject)
+  const fromChat = actor === chatOwner.actor
   if (recorded) {
     if (recorded.commentId !== null || q.answer === null)
-      throw new ActionRefused('this question was already answered from the board')
+      throw new ActionRefused('this question was already answered')
+    if (fromChat && (recorded.actor !== actor || q.answer !== text))
+      throw new ActionRefused('only the original chat answer can be posted again')
     // The answer counts already: only the comment is missing.
     return { taskId, questionId, commentId: await postAnswer(deps, row, q, q.answer) }
   }
-  const reply = text.trim()
-  if (reply === '') throw new ActionRefused('an answer says something')
+  const reply = fromChat ? text : text.trim()
+  if (!reply.trim()) throw new ActionRefused('an answer says something')
   if (reply.length > 4_000) throw new ActionRefused('the answer is longer than 4,000 characters')
-  const actor = actorOf(subject)
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
     {
       text: reply,
-      by: `${actor}, on the business board`,
+      by: fromChat ? 'owner, in panel chat' : `${actor}, on the business board`,
       verifiedOwner: roleOf(subject) === 'owner',
     },
     nowOf(deps),

@@ -377,6 +377,22 @@ describe('runContinuation', () => {
   })
 })
 
+describe('ownerRequest', () => {
+  it('takes only an explicit request for changes as a revision of the issue', () => {
+    const decision = { kind: 'request_changes', note: 'Keep the test enabled.' }
+    expect(ownerRequest(runContinuation(decision, undefined))).toBe(decision.note)
+    expect(ownerRequest(undefined)).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, 'CI failed'))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, 'scope', false, false, true))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, undefined, true))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, undefined, false, true))).toBeUndefined()
+    expect(
+      ownerRequest(runContinuation(decision, undefined, false, false, false, true)),
+    ).toBeUndefined()
+    expect(ownerRequest({ feedback: ' ' })).toBeUndefined()
+  })
+})
+
 describe('who the builder is told sent the work back', () => {
   it('only treats an owner decision as a revision of the issue', () => {
     const decision = { kind: 'request_changes', note: 'Keep it enabled.' }

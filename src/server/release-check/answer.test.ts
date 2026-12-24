@@ -1,6 +1,32 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseExploration, parseJourney, parseReproduction } from './answer'
+import { deliberateFailure, parseExploration, parseJourney, parseReproduction } from './answer'
+import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
+
+describe('deliberate failure evidence', () => {
+  it.each(DELIBERATE_FAILURES)('accepts only the complete statement “%s”', (phrase) => {
+    expect(deliberateFailure(phrase)).toBe(true)
+    for (const prefix of PROOF_PREFIXES) {
+      expect(deliberateFailure(`${prefix} ${phrase}.`)).toBe(true)
+    }
+    expect(deliberateFailure(`Not true: ${phrase}`)).toBe(false)
+    expect(deliberateFailure(`Expected “${phrase}”`)).toBe(false)
+    expect(deliberateFailure(`${phrase} if setup failed`)).toBe(false)
+    expect(deliberateFailure(`${phrase}.\nActual error: timeout`)).toBe(false)
+  })
+
+  it.each([
+    'This test is not intended to fail.',
+    'This test is meant to fail?',
+    'Error: Error: This test is meant to fail.',
+    'This test is meant\nto fail.',
+    'This is intentionally fail',
+    'The script was built to fail.',
+    'Intentionally failing',
+  ])('rejects an unlisted observation “%s”', (line) => {
+    expect(deliberateFailure(line)).toBe(false)
+  })
+})
 
 const seen = {
   title: 'The tag is missing',
@@ -12,6 +38,45 @@ const seen = {
 }
 
 describe("reading a journey's answer", () => {
+  it('keeps an inaccessible GitHub check unknown even with a verdict and findings', () => {
+    const observed = 'Released v0.1.5 in the panel. GitHub required sign-in.'
+    const evidence = [{ saw: 'Sign in' }]
+    const barrier = { githubUnavailable: true, observed, evidence }
+    const answer = JSON.stringify({
+      ...barrier,
+      prepared: true,
+      passed: false,
+      findings: [seen],
+    })
+    for (const response of [JSON.stringify(barrier), answer]) {
+      expect(parseJourney(response)).toMatchObject({
+        passed: undefined,
+        observed,
+        evidence,
+        findings: [],
+      })
+    }
+    for (const response of [barrier, { ...barrier, reproduced: true }]) {
+      expect(parseReproduction(JSON.stringify(response))).toMatchObject({
+        reproduced: false,
+        observed,
+        evidence,
+      })
+    }
+  })
+
+  it('does not infer an access barrier from a sign-in link on a readable page', () => {
+    const answer = JSON.stringify({
+      githubUnavailable: false,
+      observed: 'Sign in link visible. The full tag list is missing the release tag.',
+      passed: false,
+      findings: [seen],
+      reproduced: true,
+    })
+    expect(parseJourney(answer)).toMatchObject({ passed: false, findings: [seen] })
+    expect(parseReproduction(answer)?.reproduced).toBe(true)
+  })
+
   it('reads the verdict, what was seen and the findings', () => {
     const answer = `I went through it.\n${JSON.stringify({ passed: false, observed: 'No tag.', findings: [seen] })}`
     expect(parseJourney(answer)).toEqual({
@@ -141,6 +206,22 @@ describe('reading the evidence of an answer', () => {
 
     expect(read.evidence).toEqual([piece])
     expect(read.findings[0].evidence).toEqual([piece])
+  })
+
+  it('allows one proof per repository plus one overflow entry only for unavailable setup', () => {
+    const evidence = Array(20).fill(piece)
+    const answer = JSON.stringify({
+      prepared: false,
+      passed: false,
+      observed: 'No eligible repository',
+      evidence,
+      findings: [{ ...seen, evidence }],
+    })
+    expect(parseJourney(answer)?.evidence).toHaveLength(12)
+    expect(parseJourney(answer, 13)?.evidence).toHaveLength(14)
+    expect(parseJourney(answer, 13)?.findings[0].evidence).toHaveLength(12)
+    const prepared = JSON.stringify({ prepared: true, passed: false, observed: 'Failed', evidence })
+    expect(parseJourney(prepared, 13)?.evidence).toHaveLength(12)
   })
 
   it('drops a piece that does not say what was seen', () => {

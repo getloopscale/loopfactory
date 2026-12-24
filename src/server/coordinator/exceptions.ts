@@ -395,6 +395,7 @@ function byCause(last: LastEvent, facts: TaskFacts): Found {
   const evidence = reason || 'the handoff recorded no reason'
   const base = integrationOf(facts)
   const pull = facts.pullRequest
+  if (last.detail?.cause === 'owner_approval') return { kind: 'handoff', evidence, ownerOnly: true }
   // A retargeted pull request says nothing about conflicts with the integration branch.
   const held = last.detail?.cause === 'agent_configuration'
   if (pull?.read && pull.value && pull.value.base !== (base ?? INTEGRATION_BRANCH)) {

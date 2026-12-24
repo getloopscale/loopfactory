@@ -6,6 +6,7 @@ import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
 import { DOMAIN, validBranch } from '../factory/repo-config'
+import { NEEDS_APPROVAL } from '../factory/run-types'
 import { riskPatternsProblem } from '../factory/risk'
 import { loadKnowledgeConfig } from '../knowledge/store'
 import type { AppRepos, GithubApp, ReachableRepository } from '../github/app'
@@ -31,6 +32,12 @@ export const FACTORY_LABEL_SPEC = {
   name: FACTORY_LABEL,
   color: '5319e7',
   description: 'The factory builds this issue',
+}
+
+const APPROVAL_LABEL_SPEC = {
+  name: NEEDS_APPROVAL,
+  color: 'fbca04',
+  description: 'Wait for owner approval before merging the pull request',
 }
 
 export type WorkDeps = {
@@ -450,6 +457,7 @@ export async function readyFactoryLabel(
   token: string,
 ) {
   await deps.issues.ensureLabel(repo, token, FACTORY_LABEL_SPEC)
+  await deps.issues.ensureLabel(repo, token, APPROVAL_LABEL_SPEC)
 }
 
 /* ------------------------------------------------------------------ one job */
@@ -460,6 +468,7 @@ export type NewJob = {
   body: string
   /** Put the `factory` label on at once, which is what starts the work. */
   start: boolean
+  needsApproval?: boolean
   harness?: string
   reviewer?: string
 }
@@ -476,12 +485,13 @@ export async function createJob(deps: WorkDeps, job: NewJob) {
     throw new ActionRefused('the description is longer than 10,000 characters')
 
   const { token } = await deps.github.installationToken(row.fullName)
-  if (job.start) await readyFactoryLabel(deps, row.fullName, token)
+  if (job.start || job.needsApproval) await readyFactoryLabel(deps, row.fullName, token)
   const created = await deps.issues.createIssue(row.fullName, token, {
     title,
     body: `${job.body.trim()}${FOOTER('Opened')}`,
     labels: [
       ...(job.start ? [FACTORY_LABEL] : []),
+      ...(job.needsApproval ? [NEEDS_APPROVAL] : []),
       ...(job.harness ? [`harness:${job.harness}`] : []),
       ...(job.reviewer ? [`reviewer:${job.reviewer}`] : []),
     ],

@@ -234,6 +234,40 @@ describe('prompts', () => {
     }
   })
 
+  it('reviews the updated requirement under its original acceptance ID in every round', () => {
+    const ownerRequest = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+    const body = 'Intentionally fail with assert.equal(1, 2).'
+    const plan = {
+      body,
+      ownerRequest,
+      plan: 'Add the failing sentinel.',
+      acceptance: [{ id: 'A1', statement: body, evidence: 'test/release-sentinel.test.js' }],
+    }
+    for (const prompt of [laterRound({ ...plan, earlier: undefined }), laterRound(plan)]) {
+      expect(prompt).toContain(ownerRequest)
+      expect(prompt).toContain('supersedes conflicting requirements')
+      expect(prompt).toContain('A1: ' + body)
+      expect(prompt).toContain('cite its evidence in "where"')
+    }
+    expect(laterRound({ ownerRequest })).toContain(ownerRequest)
+    expect(laterRound()).not.toContain('# Changes requested by the owner')
+  })
+
+  it('keeps the owner correction during check and review rework', () => {
+    const ownerRequest = 'Keep the passing assertion.'
+    const findings: Finding[] = [{ severity: 'major', issue: 'Restore the failing assertion.' }]
+    const failedChecks = [{ command: 'npm test', output: 'failed' }]
+    for (const input of [
+      { findings, failedChecks: [] },
+      { findings: [], failedChecks },
+    ]) {
+      const prompt = reworkPrompt({ ...input, ownerRequest })
+      expect(prompt).toContain(ownerRequest)
+      expect(prompt).toContain('supersedes conflicting requirements')
+      expect(reworkPrompt(input)).not.toContain('# Changes requested by the owner')
+    }
+  })
+
   it('shows security requests alongside the code reviewer’s own earlier findings', () => {
     const prompt = laterRound({ securityHistory: 'security-1-1 limit request size' })
     expect(prompt).toContain('security-1-1 limit request size')

@@ -24,6 +24,7 @@ export const TOOL =
  */
 export function MessageBox({
   starts: given,
+  onUseLastMessage,
   value,
   onValueChange,
   onSubmit,
@@ -34,6 +35,7 @@ export function MessageBox({
 }: {
   /** What the "+" offers. None hides it. */
   starts?: Start[]
+  onUseLastMessage?: () => void
   value: string
   onValueChange: (value: string) => void
   onSubmit: (value: string) => void
@@ -106,6 +108,12 @@ export function MessageBox({
                   {label}
                 </DropdownMenu.Item>
               ))}
+              {onUseLastMessage && (
+                <DropdownMenu.Item onSelect={onUseLastMessage}>
+                  <FilePlus2 className="mr-2 size-4" />
+                  {t.chat.useLastMessage}
+                </DropdownMenu.Item>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu>
         ) : null}

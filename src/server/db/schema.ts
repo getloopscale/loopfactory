@@ -337,7 +337,7 @@ export type AnswerReply = {
   by: string
   verifiedOwner: boolean
   source: 'comment' | 'automated' | 'board'
-  /** The panel recorded a request_changes decision with this answer. */
+  /** Ask for changes on this question, recorded with the owner's decision. */
   requestChanges?: true
   commentId?: string
   authorId?: number
@@ -1628,7 +1628,7 @@ export const releaseCheckFinding = pgTable(
     actual: text('actual').notNull(),
     evidence: jsonb('evidence').$type<Record<string, unknown>[]>().notNull().default([]),
     state: text('state', { enum: FINDING_STATES }).notNull().default('found'),
-    /** `release-check:<symptom>:<surface>`, the claim its issue is filed by. */
+    /** The filing key uses journey and symptom, or symptom and surface for exploration. */
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),

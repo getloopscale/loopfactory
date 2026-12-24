@@ -8,7 +8,7 @@ import {
   forbiddenPathsRule,
   FORBIDDEN_PATHS,
   isForbiddenPath,
-  OWNER_REQUEST_RULE,
+  OWNER_CHANGE_RULE,
 } from './harness'
 import type { RequiredByCheck } from './required-files'
 import { afterPublish, type Acceptance } from './change-plan'
@@ -333,13 +333,13 @@ ${saidSection(builderSummary)}`
 
 function ownerRequestSection(note: string, acceptance?: Acceptance[]): string {
   const evidence = acceptance?.some((entry) => !afterPublish(entry))
-    ? ' For each conflicting acceptance ID, assess the revised requirement under the same ID and cite the evidence in "where".'
+    ? ' For each conflicting acceptance ID, assess the revised requirement under the same ID and cite its evidence in "where".'
     : ''
   return `# Changes requested by the owner
 
 ${note}
 
-${OWNER_REQUEST_RULE}${evidence}
+${OWNER_CHANGE_RULE}${evidence}
 
 `
 }

@@ -48,6 +48,19 @@ describe('reading an issue that the network drops', () => {
 })
 
 describe('reading an issue', () => {
+  it.each([{}, { labels: null }, { labels: ['needs-approval'] }, { labels: [null] }])(
+    'rejects an unconfirmed label list from GitHub (%j)',
+    async (fields) => {
+      const response = answering({ number: 3, title: 'T', body: '', ...fields })
+      await expect(fetchIssue('o/r', 3, 't', response)).rejects.toThrow(/labels.*o\/r#3/)
+    },
+  )
+
+  it('accepts an explicitly empty label list', async () => {
+    const response = answering({ number: 3, title: 'T', body: '', labels: [] })
+    expect((await fetchIssue('o/r', 3, 't', response)).labels).toEqual([])
+  })
+
   it('says how GitHub relates its author to the repository, and leaves it out when GitHub does not (#843)', async () => {
     const issue = { number: 3, title: 'T', body: 'b', labels: [] }
     const told = await fetchIssue(
@@ -86,14 +99,14 @@ describe('reading an issue', () => {
       'o/r',
       3,
       'tok',
-      answering({ number: 3, title: 'T', body: 'B', state: 'merged' }),
+      answering({ number: 3, title: 'T', body: 'B', labels: [], state: 'merged' }),
     )
 
     expect(issue.state).toBeUndefined()
   })
 
   it('says when a closed issue closed, and nothing for one that never did', async () => {
-    const issue = { number: 3, title: 'T', body: '' }
+    const issue = { number: 3, title: 'T', body: '', labels: [] }
 
     const closed = await fetchIssue(
       'o/r',

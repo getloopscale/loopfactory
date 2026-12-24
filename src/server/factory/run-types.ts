@@ -12,6 +12,8 @@ import type { CheckSpec } from './evidence'
 import type { CodingHarness } from './harness'
 import type { IsolatedSandboxProvider } from './sandbox'
 
+export const NEEDS_APPROVAL = 'needs-approval'
+
 /**
  * Why a run handed its work to a person, as the handoff event records it next to its `reason`: the review
  * did not converge in the attempts, the review gave no verdict, the required checks failed and the agent
@@ -20,6 +22,7 @@ import type { IsolatedSandboxProvider } from './sandbox'
  * reads it (`coordinator/exceptions.ts`).
  */
 export type HandoffCause =
+  | 'owner_approval'
   | 'review_plateau'
   | 'review_disagreement'
   | 'review_unusable'
