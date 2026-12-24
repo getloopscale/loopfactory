@@ -1,4 +1,5 @@
 import { activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
+import { resetSkills } from './skill-install'
 import { checkoutSkills } from './skill-source'
 import type { SkillBundle } from '../../shared/skills'
 import type { Instructions } from '../../shared/repository-configuration'
@@ -408,7 +409,6 @@ export class Run {
 
   private instructions: Instructions = {}
   // Freeze the checkout before the first agent can change what later roles are offered.
-  private skillConfig = emptyConfig()
   private checkoutSkills: SkillBundle[] = []
   private constructor(
     private readonly c: RunContext,
@@ -751,6 +751,8 @@ export class Run {
     const { repoDir, baseSha } = await prep.step('clone', () =>
       Run.checkout(c, sandbox.backend, online),
     )
+    // A restored disk can still hold another role's or a formerly trusted pass's files.
+    if (c.resuming) await must(sandbox.backend, resetSkills)
     await prepareDeclaredPackageManager(sandbox.backend, repoDir)
     await prep.step('harness', async () => {
       for (const agent of agents) await agent.prepare?.(sandbox.backend)
@@ -764,7 +766,6 @@ export class Run {
       const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
       run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
       if (c.knowledge !== false) {
-        run.skillConfig = await activeSkills(deps.db, c.row.repository)
         run.checkoutSkills = await checkoutSkills(sandbox.backend, repoDir, c.row.repository)
       }
       run.planner = planner
@@ -904,29 +905,47 @@ export class Run {
     const { taskId } = this.c
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
-    const skills =
-      who.name === 'loopcode'
-        ? []
-        : selectSkills(this.skillConfig, this.c.row.repository, role, this.checkoutSkills)
     const firstSeq = this.transcript.last + 1
+    let installed: SkillBundle[] = []
+    const invoke = async () => {
+      const repo = this.c.row.repository
+      const trusted = this.c.knowledge !== false
+      const skills =
+        who.name === 'loopcode'
+          ? []
+          : selectSkills(
+              trusted ? await activeSkills(db, repo) : emptyConfig(),
+              repo,
+              role,
+              this.checkoutSkills,
+              trusted,
+            )
+      const result = await call(
+        this.transcript!.sink(transcriptRole(role), attempt),
+        liveFor(db, taskId, role),
+        {
+          skills,
+          onSkillsInstalled: () => {
+            installed = skills
+          },
+        },
+      )
+      installed = skills
+      return result
+    }
     let result: HarnessResult
     try {
-      result = await call(
-        this.transcript.sink(transcriptRole(role), attempt),
-        liveFor(db, taskId, role),
-        skills,
-      )
+      result = await invoke()
       if (providerRefusal(result) === 'unauthorized' && who.reauthorize) {
         await this.transcript.drain()
-        result = await this.afterRefusal(who, role, attempt, call, skills)
+        result = await this.afterRefusal(who, invoke)
       }
     } catch (error) {
       await endLive(taskId)
       await this.transcript.drain()
-      // The agent did not come back (the sandbox died, say, or its login could not be renewed). It still ran,
-      // and that is on record.
+      // Setup can fail before dispatch. Only report the last confirmed installation.
       await recordPass(db, {
-        skills: origins(skills),
+        skills: origins(installed),
         taskId,
         role,
         harness: who.name,
@@ -945,7 +964,7 @@ export class Run {
     this.cost += result.costUsd ?? 0
     await db.update(task).set({ costUsd: this.cost }).where(eq(task.id, taskId))
     await recordPass(db, {
-      skills: origins(skills),
+      skills: origins(installed),
       taskId,
       role,
       harness: who.name,
@@ -1006,10 +1025,7 @@ export class Run {
    */
   private async afterRefusal(
     who: CodingHarness,
-    role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens',
-    attempt: number,
-    call: PassCall,
-    skills: Parameters<PassCall>[2],
+    invoke: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     const refused = `the ${who.name} login was refused by the provider`
     const rules = this.spec.egress
@@ -1033,11 +1049,7 @@ export class Run {
         `Codex login was refused and could not be renewed (${error instanceof Error ? error.message : String(error)}): connect Codex again from the Setup page`,
       )
     }
-    const again = await call(
-      this.transcript!.sink(transcriptRole(role), attempt),
-      liveFor(this.c.deps.db, this.c.taskId, role),
-      skills,
-    )
+    const again = await invoke()
     if (providerRefusal(again) === 'unauthorized') {
       const now = rules[at]?.headers?.authorization?.replace(/^Bearer /, '')
       if (now) await who.markRefused?.(now).catch(() => {})
@@ -1424,10 +1436,10 @@ export class Run {
         resuming.answer ?? '',
         resuming.answeredBy ?? 'a person',
       )
-      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, skills) =>
+      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, selection) =>
         builder.resume!(backend, resuming.sessionId, {
           onEvent,
-          skills,
+          ...selection,
           live,
           cwd: repoDir,
           timeoutMs,
@@ -1445,10 +1457,10 @@ export class Run {
     })
     if (this.plan && this.plannedBy) {
       const prompt = givenPlanPrompt(this.buildInput(), this.plan, this.plannedBy)
-      return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+      return this.settle(builder, 'builder', 1, (onEvent, live, selection) =>
         builder.run(backend, {
           onEvent,
-          skills,
+          ...selection,
           live,
           cwd: repoDir,
           timeoutMs,
@@ -1460,10 +1472,10 @@ export class Run {
     if (this.planned && this.sessionId) {
       const prompt = implementPlanPrompt(this.planned)
       const sessionId = this.sessionId
-      return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+      return this.settle(builder, 'builder', 1, (onEvent, live, selection) =>
         builder.resume!(backend, sessionId, {
           onEvent,
-          skills,
+          ...selection,
           live,
           cwd: repoDir,
           timeoutMs,
@@ -1472,10 +1484,10 @@ export class Run {
         }),
       )
     }
-    return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+    return this.settle(builder, 'builder', 1, (onEvent, live, selection) =>
       builder.run(backend, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: repoDir,
         timeoutMs,
@@ -1502,10 +1514,10 @@ export class Run {
       conversation: true,
     })
     const prompt = guidePrompt(text)
-    return this.settle(builder, 'builder', 1, (onEvent, live, skills) =>
+    return this.settle(builder, 'builder', 1, (onEvent, live, selection) =>
       builder.resume!(backend, sessionId, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: repoDir,
         timeoutMs,
@@ -1583,10 +1595,10 @@ export class Run {
     state.current = 'plan'
     await enterRunStage(deps.db, taskId, 'plan', agentFacts(planner))
     const prompt = changePlanPrompt(this.buildInput())
-    const first = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
+    const first = await this.settle(planner, 'planner', 1, (onEvent, _live, selection) =>
       planner.run(this.backend, {
         onEvent,
-        skills,
+        ...selection,
         cwd: this.repoDir,
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', prompt),
@@ -1619,10 +1631,10 @@ export class Run {
   ): Promise<ChangePlan> {
     if (!sessionId)
       throw new StageFailure('the agent wrote no plan and gave no session to ask again')
-    const again = await this.settle(planner, 'planner', 1, (onEvent, _live, skills) =>
+    const again = await this.settle(planner, 'planner', 1, (onEvent, _live, selection) =>
       planner.resume!(this.backend, sessionId, {
         onEvent,
-        skills,
+        ...selection,
         cwd: this.repoDir,
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', planAgainPrompt()),
@@ -1988,10 +2000,10 @@ export class Run {
       attempt: 1,
       refuted: true,
     })
-    const result = await this.settle(this.builder, 'builder', 1, (onEvent, live, skills) =>
+    const result = await this.settle(this.builder, 'builder', 1, (onEvent, live, selection) =>
       this.builder.resume!(this.backend, this.sessionId!, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: this.repoDir,
         timeoutMs,
@@ -2026,10 +2038,10 @@ export class Run {
       reviewer: this.reviewer.name,
       resolved: true,
     })
-    const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live, skills) =>
+    const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live, selection) =>
       this.reviewer.run(this.backend, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: this.repoDir,
         timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
@@ -2201,10 +2213,10 @@ export class Run {
       merger: true,
       files: files.slice(0, 50),
     })
-    const result = await this.settle(merger, 'merger', attempt, (onEvent, live, skills) =>
+    const result = await this.settle(merger, 'merger', attempt, (onEvent, live, selection) =>
       merger.run(backend, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: this.repoDir,
         timeoutMs,
@@ -2430,10 +2442,10 @@ export class Run {
       attempt,
       rework: true,
     })
-    const result = await this.settle(this.builder, 'builder', attempt, (onEvent, live, skills) =>
+    const result = await this.settle(this.builder, 'builder', attempt, (onEvent, live, selection) =>
       this.builder.resume!(this.backend, this.sessionId!, {
         onEvent,
-        skills,
+        ...selection,
         live,
         cwd: this.repoDir,
         timeoutMs,
@@ -2596,10 +2608,10 @@ export class Run {
     // own while the reviewer reads this one, and is joined before the verdict is read (#716).
     const proving = this.resolvedMerge ? Promise.resolve(undefined) : this.provesTests(sha)
     const result = await alongside(proving, () =>
-      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live, skills) =>
+      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live, selection) =>
         this.reviewer.run(this.backend, {
           onEvent,
-          skills,
+          ...selection,
           live,
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
@@ -3022,10 +3034,10 @@ export class Run {
       }
       await this.roomFor('the security review', this.reviewMs)
       const diff = await securityDiff(this.backend, this.repoDir, base)
-      const result = await this.settle(agent, 'security', attempt, (onEvent, _live, skills) =>
+      const result = await this.settle(agent, 'security', attempt, (onEvent, _live, selection) =>
         agent.run(this.backend, {
           onEvent,
-          skills,
+          ...selection,
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
           prompt: withInstructions(
@@ -3133,10 +3145,10 @@ export class Run {
           ...agentFacts(agent),
         })
         const diff = await securityDiff(this.backend, this.repoDir, base)
-        const result = await this.settle(agent, 'lens', attempt, (onEvent, _live, skills) =>
+        const result = await this.settle(agent, 'lens', attempt, (onEvent, _live, selection) =>
           agent.run(this.backend, {
             onEvent,
-            skills,
+            ...selection,
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
             role: 'reviewer',

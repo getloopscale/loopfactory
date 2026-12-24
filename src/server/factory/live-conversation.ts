@@ -11,7 +11,7 @@ import type { AgentEvent } from './transcript'
 export type PassCall = (
   onEvent: (event: AgentEvent) => void,
   live: HarnessInput['live'],
-  skills: NonNullable<HarnessInput['skills']>,
+  selection: Pick<HarnessInput, 'skills' | 'onSkillsInstalled'>,
 ) => Promise<HarnessResult>
 
 /** Only the passes that write the work can be written to: the builder, the reviewer and the merger. */

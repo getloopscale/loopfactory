@@ -14,7 +14,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query('truncate setting,repository restart identity cascade')
-  await getPool().query("insert into repository(full_name) values ('o/r'),($1)", [
+  await getPool().query("insert into repository(full_name,enabled) values ('o/r',true),($1,true)", [
     FACTORY_REPOSITORY,
   ])
 })
@@ -25,7 +25,7 @@ function fixture() {
   const access = {
     github: { installationToken: async (repo: string) => ({ token: repo, expiresAt: new Date() }) },
     api: {
-      commitOf: async () => head,
+      commitOf: async (_repo: string, _token: string, _ref: string) => head,
       filePaths: async (repo: string) => (repo === source.repository ? ['skills/x/SKILL.md'] : []),
       readFile: async (_repo: string, _token: string, _path: string, commit: string) =>
         '---\nname: x\ndescription: example\n---\n' + commit,
@@ -97,7 +97,7 @@ it('keeps refused checkout entries visible and pins the factory checkout into th
   expect(view.checkoutUnavailable).toBe(false)
   expect(view.entries.find((s) => s.name === 'bad')).toMatchObject({ refused: true, active: [] })
   const id = 'checkout:' + FACTORY_REPOSITORY + '/' + good
-  expect(view.entries.find((s) => s.id === id)?.active).toEqual(['builder'])
+  expect(view.entries.find((s) => s.id === id)).toMatchObject({ global: ['builder'], active: [] })
   await save({ version: 0, scope: FACTORY_REPOSITORY, id, roles: ['reviewer'] })
   move()
   const pending = await candidate(db, queued[0])
@@ -244,3 +244,83 @@ it('withholds changed checkout content from active factory assignments and the e
     selectSkills(legacy, FACTORY_REPOSITORY, 'reviewer', [original]).map((s) => s.name),
   ).toEqual(['reviewer'])
 })
+
+it('withholds factory checkout skills before, during and after a failed first evaluation', async () => {
+  const { access, save, queued } = fixture()
+  const db = getDb()
+  const path = '.agents/skills/x/SKILL.md'
+  access.api.filePaths = async () => [path]
+  const check = async () => {
+    const view = await skillsView(db, access, FACTORY_REPOSITORY)
+    const x = view.entries.find((entry) => entry.name === 'x')!
+    expect(x.active).toEqual([])
+    const config = await activeSkills(db, FACTORY_REPOSITORY)
+    expect(config.evaluationCheckout).toEqual([])
+    return x.id
+  }
+  const id = await check()
+  await save({ version: 0, scope: FACTORY_REPOSITORY, id, roles: ['builder'] })
+  await check()
+  expect(await evaluateConfiguration(db, queued[0], async () => {}, undefined, access)).toBe(false)
+  await check()
+})
+
+it('saves a pin and global roles without reading a disabled project missing its integration branch', async () => {
+  const { access, save, queued } = fixture()
+  await getPool().query("insert into repository(full_name) values ('gone/project')")
+  const read = access.github.installationToken
+  access.github.installationToken = async (repo) => {
+    if (repo === 'gone/project') throw new Error('missing workspace')
+    return read(repo)
+  }
+  await save({ version: 0, source })
+  const view = await skillsView(getDb(), access, 'o/r')
+  const id = view.entries.find((entry) => entry.name === 'x')!.id
+  await save({ version: 1, scope: '*', id, roles: ['builder', 'merger', 'security'] })
+  expect(queued).toHaveLength(2)
+  const updated = await skillsView(getDb(), access, 'o/r')
+  expect(updated.entries.find((entry) => entry.id === id)?.active).toEqual([
+    'builder',
+    'merger',
+    'security',
+  ])
+  await expect(candidate(getDb(), queued[0])).rejects.toThrow(/pending/)
+  expect((await candidate(getDb(), queued[1])).skills.assignments['*'][id]).toEqual([
+    'builder',
+    'merger',
+    'security',
+  ])
+})
+
+it('supersedes pending factory settings even when a disabled factory can no longer be read', async () => {
+  const { access, save, queued } = fixture()
+  await save({ version: 0, source })
+  await getPool().query('update repository set enabled=false where full_name=$1', [
+    FACTORY_REPOSITORY,
+  ])
+  const read = access.github.installationToken
+  access.github.installationToken = async (repo) => {
+    if (repo === FACTORY_REPOSITORY) throw new Error('missing workspace')
+    return read(repo)
+  }
+  await save({ version: 1, scope: '*', id: 'factory/builder', roles: [] })
+  expect(queued).toHaveLength(1)
+  await expect(candidate(getDb(), queued[0])).rejects.toThrow(/pending/)
+  expect((await activeSkills(getDb(), FACTORY_REPOSITORY)).evaluationCheckout).toEqual([])
+})
+
+it.each(['topic/guide', 'v1.2.0', 'a'.repeat(40)])(
+  'pins and displays GitHub ref %s at the saved directory',
+  async (ref) => {
+    const { access, save } = fixture()
+    const commit = vi.spyOn(access.api, 'commitOf')
+    await save({ version: 0, source: { ...source, ref } })
+    expect(commit).toHaveBeenCalledWith(source.repository, source.repository, ref)
+    const view = await skillsView(getDb(), access, 'o/r')
+    expect(view.sources).toMatchObject([{ ...source, ref, commit: 'a'.repeat(40) }])
+    expect(view.entries.find((s) => s.name === 'x')).toMatchObject({
+      source: 'team/skills:skills',
+      commit: 'a'.repeat(40),
+    })
+  },
+)

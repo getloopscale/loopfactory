@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     integrationBranch: 'workspace',
   } as never,
   saved: [] as unknown[],
+  passes: [] as unknown[],
   paused: [] as string[],
   feeds: 0,
 }))
@@ -68,7 +69,11 @@ function fakeDb(results: unknown[] = []) {
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
     // Only trusted sessions read skill settings. Keep this optional query out of the shared script.
-    apply: (_target, _receiver, args) => (args[0] === setting ? { where: async () => [] } : proxy),
+    apply: (_target, _receiver, args) => {
+      if (args[0] === setting) return { where: async () => [] }
+      if (args[0]?.conversation === true) mocks.passes.push(args[0])
+      return proxy
+    },
   })
   return { db: proxy as Database, calls }
 }
@@ -168,6 +173,7 @@ describe('delivering a message', () => {
     mocks.saved.length = 0
     mocks.paused.length = 0
     mocks.feeds = 0
+    mocks.passes.length = 0
   })
 
   const message = { id: 9, taskId: 1, text: 'what did you do?', mode: 'ask' } as never
@@ -294,6 +300,22 @@ describe('delivering a message', () => {
     expect(prompt).not.toContain('Review the diff.')
   })
 
+  it.each([false, true])(
+    'records confirmed skills when a conversation throws (launched %s)',
+    async (launched) => {
+      const sandbox = new FakeSandbox((command) => {
+        if (!launched && command.startsWith('rm -rf /tmp/factory-plugin-')) return { exitCode: 1 }
+        if (command.includes('--resume')) throw new Error('sandbox stopped')
+        return {}
+      })
+      const { deps } = setup(deliveryRows(), sandbox)
+      expect((await deliverMessage(deps, message)).delivery).toBe('failed')
+      expect(mocks.passes).toMatchObject([
+        { ok: false, skills: launched ? [{ source: 'factory', name: 'builder' }] : [] },
+      ])
+    },
+  )
+
   it('records a delivery that throws as failed, and pauses the runs on a provider refusal', async () => {
     const sandbox = repo(false, () => {
       throw new Error('Status code 402')
@@ -349,6 +371,7 @@ describe('delivering a message', () => {
       expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
         true,
       )
+      expect(mocks.passes).toMatchObject([{ skills: [{ name: 'builder', source: 'factory' }] }])
       expect(prompt).toContain('what did you do?')
       expect(prompt).not.toContain('/tmp/knowledge')
       expect(sandbox.stopped).toBe(1)

@@ -478,3 +478,8 @@ it('holds checkout skills, supporting scripts and the skill resolver for evaluat
   ]
   expect(agentConfigurationChanged([...files, 'README.md'])).toEqual(files)
 })
+
+it.each(['conversation', 'external-review', 'run'])('holds %s skill decisions for evaluation', (module) => {
+  const path = 'src/server/factory/' + module + '.ts'
+  expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
+})

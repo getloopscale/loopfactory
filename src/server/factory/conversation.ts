@@ -76,6 +76,7 @@ export async function askTurn(
   harness: CodingHarness,
   turn: {
     skills?: SkillBundle[]
+    onFailure?: (skills: SkillOrigin[], result?: HarnessResult) => Promise<void>
     repoDir: string
     sessionId?: string
     prompt: string
@@ -86,22 +87,37 @@ export async function askTurn(
     throw new Error(`${harness.name} cannot resume a session`)
   }
   const before = await repositoryState(backend, turn.repoDir)
+  let installed = false
   const input = {
-    ...(turn.skills ? { skills: turn.skills, role: 'builder' as const } : {}),
+    ...(turn.skills
+      ? {
+          skills: turn.skills,
+          role: 'builder' as const,
+          onSkillsInstalled: () => {
+            installed = true
+          },
+        }
+      : {}),
     prompt: turn.prompt,
     cwd: turn.repoDir,
     timeoutMs: turn.timeoutMs,
     ask: true,
   }
-  const result =
-    turn.sessionId !== undefined && harness.resume
-      ? await harness.resume(backend, turn.sessionId, input)
-      : await harness.run(backend, input)
-  const after = await repositoryState(backend, turn.repoDir)
-  return {
-    ...(turn.skills ? { skills: origins(turn.skills) } : {}),
-    changed: before !== after,
-    result,
+  let result: HarnessResult | undefined
+  try {
+    result =
+      turn.sessionId !== undefined && harness.resume
+        ? await harness.resume(backend, turn.sessionId, input)
+        : await harness.run(backend, input)
+    const after = await repositoryState(backend, turn.repoDir)
+    return {
+      ...(turn.skills ? { skills: origins(turn.skills) } : {}),
+      changed: before !== after,
+      result,
+    }
+  } catch (error) {
+    await turn.onFailure?.(installed || result ? origins(turn.skills ?? []) : [], result)
+    throw error
   }
 }
 
@@ -418,6 +434,16 @@ async function attempt(
           feed?.dir,
         )
     const turn = await askTurn(backend, harness, {
+      onFailure: (skills, result) =>
+        bookCost(
+          db,
+          row.id,
+          harness,
+          result ?? { ok: false, summary: '' },
+          Date.now() - started,
+          false,
+          skills,
+        ),
       skills:
         harness.name === 'loopcode'
           ? []

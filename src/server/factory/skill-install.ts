@@ -30,7 +30,8 @@ async function upload(
 }
 
 // Only the factory owns these directories in the sandbox. Replace them even for an empty selection.
-const reset = 'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills "$HOME/.agents/skills"'
+export const resetSkills =
+  'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills "$HOME/.agents/skills"'
 
 async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillBundle[]) {
   const files: Record<string, string> = {}
@@ -52,7 +53,7 @@ export async function installClaude(
   const files: Record<string, string> = role
     ? pluginFiles(role, skills === undefined)
     : { '.claude-plugin/plugin.json': JSON.stringify({ name: 'factory-extra' }) }
-  await prepare(backend, reset)
+  await prepare(backend, resetSkills)
   await upload(backend, dir, files)
   if (skills) await uploadSkills(backend, dir + '/skills', skills)
   let flags = ' --setting-sources user --plugin-dir ' + dir
@@ -120,7 +121,7 @@ for(const root of ['.agents/skills','.codex/skills']){
 console.log('skills.config=['+[...entries].map(p=>'{path='+JSON.stringify(p)+',enabled=false}').join(',')+']')`
 export async function installCodex(backend: SandboxBackend, skills: SkillBundle[]) {
   const dir = '/tmp/factory-codex-skills'
-  await prepare(backend, reset)
+  await prepare(backend, resetSkills)
   await uploadSkills(backend, dir, skills)
   await prepare(backend, `mkdir -p "$HOME/.agents" && mv ${dir} "$HOME/.agents/skills"`)
   return `disabled=$(node -e ${shellEscapePosix(exclusions)}) && `

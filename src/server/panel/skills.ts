@@ -156,12 +156,20 @@ export async function saveSkills(
   // Snapshot outside the transaction. The revision and its job commit together, and
   // neither the worker nor a repeated measurement follows a moving integration branch.
   const projects = await db
-    .select({ id: repository.id, name: repository.fullName, baseBranch: repository.baseBranch })
+    .select({
+      id: repository.id,
+      name: repository.fullName,
+      baseBranch: repository.baseBranch,
+      enabled: repository.enabled,
+    })
     .from(repository)
+  // A global change affects working repositories. An explicit edit can also
+  // prepare a disabled project before the owner enables it.
+  const applies = (repo: { name: string; enabled: boolean }) =>
+    'scope' in change && change.scope !== '*' ? change.scope === repo.name : repo.enabled
   const snapshots = new Map<number, SkillBundle[]>()
   for (const repo of projects) {
-    const relevant = !('scope' in change) || change.scope === '*' || change.scope === repo.name
-    if (!relevant) continue
+    if (!applies(repo)) continue
     snapshots.set(repo.id, await projectSkills(access, repo))
   }
   return db.transaction(async (tx) => {
@@ -170,7 +178,12 @@ export async function saveSkills(
     if (change.version !== config.version)
       throw new ActionRefused('Skill settings changed. Reload before saving.')
     const repos = await tx
-      .select({ id: repository.id, name: repository.fullName, baseBranch: repository.baseBranch })
+      .select({
+        id: repository.id,
+        name: repository.fullName,
+        baseBranch: repository.baseBranch,
+        enabled: repository.enabled,
+      })
       .from(repository)
     if ('scope' in change) {
       if (change.scope !== '*' && !repos.some((r) => r.name === change.scope))
@@ -205,7 +218,7 @@ export async function saveSkills(
     }
     if (!('scope' in change) || change.scope === '*') validate('*', [])
     for (const repo of repos) {
-      if ('scope' in change && change.scope !== '*' && change.scope !== repo.name) continue
+      if (!applies(repo)) continue
       const snapshot = snapshots.get(repo.id)
       const original = projects.find((p) => p.id === repo.id)
       if (
@@ -223,20 +236,23 @@ export async function saveSkills(
       .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: new Date() } })
     for (const repo of repos.filter((r) => isFactoryRepository(r.name))) {
       if ('scope' in change && change.scope !== '*' && change.scope !== repo.name) continue
-      const evaluationCheckout = snapshots.get(repo.id)
       const [locked] = await tx
-        .select({ name: repository.fullName, baseBranch: repository.baseBranch })
+        .select({
+          name: repository.fullName,
+          baseBranch: repository.baseBranch,
+          enabled: repository.enabled,
+        })
         .from(repository)
         .where(eq(repository.id, repo.id))
         .for('update')
-      const original = projects.find((p) => p.id === repo.id)
       if (
-        !evaluationCheckout ||
         !locked ||
-        locked.name !== original?.name ||
-        locked.baseBranch !== original.baseBranch
+        locked.name !== repo.name ||
+        locked.baseBranch !== repo.baseBranch ||
+        locked.enabled !== repo.enabled
       )
         throw new ActionRefused('Repository changed. Reload before saving.')
+      // Even a disabled factory must not activate an older pending global proposal.
       await tx
         .update(revisions)
         .set({ state: 'superseded' })
@@ -247,6 +263,9 @@ export async function saveSkills(
             eq(revisions.state, 'pending'),
           ),
         )
+      if (!applies(repo)) continue
+      const evaluationCheckout = snapshots.get(repo.id)
+      if (!evaluationCheckout) throw new ActionRefused('Repository changed. Reload before saving.')
       const [revision] = await tx
         .insert(revisions)
         .values({

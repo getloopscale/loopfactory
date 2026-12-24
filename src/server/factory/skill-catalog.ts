@@ -28,7 +28,7 @@ export async function activeSkills(db: Database, repo: string): Promise<SkillCon
         eq(configurationRevision.state, 'active'),
       ),
     )
-  if (!row) return emptyConfig()
+  if (!row) return { ...emptyConfig(), evaluationCheckout: [] }
   const active = row.value as SkillConfig
   // An old revision without its measured files cannot authorize a checkout assignment.
   return { ...active, evaluationCheckout: active.evaluationCheckout ?? [] }

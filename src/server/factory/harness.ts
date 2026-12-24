@@ -33,6 +33,8 @@ export type HarnessInput = {
   /** The role this pass plays: its persona's plugin is loaded when the agent supports one. */
   role?: CodingRole
   skills?: import('../../shared/skills').SkillBundle[]
+  /** Called at dispatch, once the harness has installed the entire selection. */
+  onSkillsInstalled?: () => void
   /** A conversation turn that may only read: the agent runs in its CLI's read-only mode and the factory pushes nothing. */
   ask?: boolean
   /**
@@ -203,6 +205,7 @@ export function executeAgent(
   read: (line: string) => AgentEvent[],
 ): Promise<ExecuteResult> {
   const { onEvent, timeoutMs } = input
+  input.onSkillsInstalled?.()
   if (!onEvent || !streams(backend)) return backend.execute(command, { timeoutMs })
   return backend.executeStreaming(command, {
     timeoutMs,

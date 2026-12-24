@@ -185,3 +185,13 @@ it('requires a new measurement when only a checkout script executable bit change
   expect(base(root)).not.toBe(before)
   expect(measuredCheckout(config, checkout)).toEqual([])
 })
+
+it.each(['conversation', 'external-review', 'run'])('invalidates the receipt when %s skill decisions change', (module) => {
+  const root = tree()
+  mkdirSync(join(root, 'src/server/factory'))
+  const file = join(root, 'src/server/factory', module + '.ts')
+  writeFileSync(file, 'before')
+  const before = base(root)
+  writeFileSync(file, 'after')
+  expect(base(root)).not.toBe(before)
+})
