@@ -1387,6 +1387,7 @@ export const en = {
     opened: 'Pull request opened:',
   },
   knowledge: {
+    okfProblem: (problem: string) => problem,
     label: 'Knowledge base',
     about: (branch: string) =>
       `A repository of yours that every agent consults, in the sandbox and in the panel. The rules live in knowledge/ and change only by your pull request. The factory fetches the repository every minute and writes its own notes to the branch ${branch}, never to yours.`,

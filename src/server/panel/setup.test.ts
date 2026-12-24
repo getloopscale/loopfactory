@@ -163,10 +163,12 @@ describe('the setup report', () => {
     expect(item(report, 'github')).toMatchObject({
       status: 'missing',
       detail: 'GitHub answered 401 listing installations',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 listing installations' } },
     })
     expect(item(report, 'webhook')).toMatchObject({
       status: 'warn',
       detail: 'GitHub answered 401 listing deliveries',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 listing deliveries' } },
     })
     expect(item(report, 'sandbox').status).toBe('ok')
   })
@@ -795,6 +797,7 @@ describe('the events the App subscribes to', () => {
       label: 'Webhook events',
       status: 'warn',
       detail: 'GitHub answered 401 reading the App',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 reading the App' } },
     })
   })
 

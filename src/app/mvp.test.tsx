@@ -155,9 +155,9 @@ describe('setup', () => {
     return <button onClick={() => setLanguage('en')}>English</button>
   }
 
-  function portugueseSetup(data: SetupReport) {
+  function portugueseSetup(data: SetupReport, extra: Record<string, Reply> = {}) {
     localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
-    serve({ 'GET /api/panel/setup': data, 'PUT /api/panel/language': {} })
+    serve({ ...extra, 'GET /api/panel/setup': data, 'PUT /api/panel/language': {} })
     render(
       <MemoryRouter>
         <CopyProvider>
@@ -249,6 +249,280 @@ describe('setup', () => {
     const enable = screen.getByRole('link', { name: 'Ativar um repositório' })
     expect(enable.getAttribute('href')).toBe('/repositories')
     expect(enable.getAttribute('target')).toBeNull()
+  })
+
+  it.each([
+    ['index.md is missing at the root', 'Falta o arquivo index.md na raiz'],
+    ['index.md at the root does not say okf_version', 'index.md na raiz não informa okf_version'],
+    [
+      'index.md at the root says okf_version 0.1; the factory writes 0.2',
+      'index.md na raiz informa okf_version 0.1, mas a fábrica grava a versão 0.2',
+    ],
+    [
+      'index.md at the root has front matter that is not a mapping',
+      'index.md na raiz tem metadados que não formam um mapa',
+    ],
+    [
+      'index.md at the root has front matter that is not YAML (bad indent)',
+      'index.md na raiz tem metadados em YAML inválido (bad indent)',
+    ],
+    ['.md has no front matter', '.md não tem metadados'],
+    ['rules/a b.md has no front matter', 'rules/a b.md não tem metadados'],
+    ['rules/foo.MD has no type in its front matter', 'rules/foo.MD não informa type nos metadados'],
+    ['a.md has front matter that is not a mapping', 'a.md tem metadados que não formam um mapa'],
+    [
+      'p/a.md has front matter that is not YAML (bad (token))',
+      'p/a.md tem metadados em YAML inválido (bad (token))',
+    ],
+    ['custom diagnostic', 'custom diagnostic'],
+  ])('renders the OKF warning and its detail in Portuguese for %s', async (first, expected) => {
+    portugueseSetup(
+      {
+        ready: true,
+        items: [
+          {
+            id: 'knowledge',
+            label: 'Knowledge base',
+            status: 'warn',
+            detail: first,
+            say: { code: 'okf', values: { repository: 'me/kb', first, more: 1 } },
+          },
+        ],
+      },
+      {
+        'GET /api/panel/knowledge': {
+          repository: 'me/kb',
+          okfProblems: [first, 'other diagnostic'],
+        },
+        'GET /api/panel/knowledge/gaps': { gaps: [], candidates: [] },
+        'GET /api/panel/repositories': repos(),
+      },
+    )
+    await screen.findByText('other diagnostic')
+    expect(screen.getByText(/me\/kb: os agentes/).textContent).toContain(expected + ' (e mais 1)')
+    expect(screen.getByText(expected, { selector: 'li' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(first, { selector: 'li' })).toBeDefined()
+  })
+
+  it.each([
+    [
+      "the docker command is not on the server's PATH",
+      'o comando docker não está no PATH do servidor',
+    ],
+    ['no answer within 4 s', 'sem resposta em 4 s'],
+    ['no answer within 12.5 s', 'sem resposta em 12.5 s'],
+    [
+      "the factory's service user may not open the Docker socket",
+      'o usuário do serviço da fábrica não tem permissão para abrir o socket do Docker',
+    ],
+    [
+      'the Docker daemon is not running, or its socket is not where the client looks',
+      'o serviço do Docker está parado ou o socket não está onde o cliente procura',
+    ],
+    ['docker ps failed', 'o comando docker ps falhou'],
+    ['other diagnostic', 'other diagnostic'],
+  ])('renders the missing Docker reason in Portuguese for %s', async (reason, expected) => {
+    portugueseSetup(
+      report({
+        items: [
+          {
+            id: 'sandbox',
+            label: 'Sandbox',
+            status: 'missing',
+            detail: reason,
+            say: { code: 'dockerDown', values: { reason } },
+          },
+        ],
+      }),
+    )
+    const detail = await screen.findByText(/^FACTORY_SANDBOX/)
+    expect(detail.textContent).toContain('(' + expected + ')')
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(detail.textContent).toContain('(' + reason + ')')
+  })
+
+  it.each([
+    [
+      'FACTORY_CLAUDE_AUTH must be api-key or subscription, got bad',
+      'FACTORY_CLAUDE_AUTH deve ser api-key ou subscription, mas recebeu bad',
+    ],
+    [
+      'FACTORY_CODEX_AUTH must be api-key or subscription, got other',
+      'FACTORY_CODEX_AUTH deve ser api-key ou subscription, mas recebeu other',
+    ],
+    [
+      'CLAUDE_CODE_OAUTH_TOKEN is not set (run `claude setup-token`)',
+      'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`)',
+    ],
+    [
+      'CLAUDE_CODE_OAUTH_TOKEN is not set (run `claude setup-token`), and neither is ANTHROPIC_API_KEY',
+      'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`) e ANTHROPIC_API_KEY também não',
+    ],
+    ['OPENAI_API_KEY is not set', 'OPENAI_API_KEY não está configurada'],
+    [
+      'no Codex login in /my home (connect Codex from the Setup page)',
+      'Não há login do Codex em /my home (conecte o Codex na página Configuração)',
+    ],
+    [
+      'OPENAI_API_KEY is not set and there is no Codex login in /home (connect Codex from the Setup page)',
+      'OPENAI_API_KEY não está configurada e não há login do Codex em /home (conecte o Codex na página Configuração)',
+    ],
+    [
+      'GitHub answered 401 listing installations',
+      'O GitHub respondeu 401 ao listar as instalações',
+    ],
+    [
+      'GitHub answered 403 minting a listing token',
+      'O GitHub respondeu 403 ao gerar o token de listagem',
+    ],
+    [
+      'GitHub answered 502 listing repositories',
+      'O GitHub respondeu 502 ao listar os repositórios',
+    ],
+    ['GitHub answered 503 listing deliveries', 'O GitHub respondeu 503 ao listar as entregas'],
+    ['GitHub answered 404 reading the App', 'O GitHub respondeu 404 ao consultar o aplicativo'],
+    [
+      'GitHub described the App without its slug, owner or events: raw detail',
+      'O GitHub não informou o identificador, o proprietário ou os eventos do aplicativo: raw detail',
+    ],
+    [
+      'GitHub rate limit spent: GET /app was refused with 403 for the core limit, until 2026-12-24T10:00:00.000Z: original detail',
+      'Limite do GitHub atingido: GET /app recebeu 403 pelo limite de core até 2026-12-24T10:00:00.000Z: original detail',
+    ],
+    ['unexpected raw error', 'unexpected raw error'],
+  ])('renders the setup diagnostic in Portuguese for %s', async (error, expected) => {
+    portugueseSetup(
+      report({
+        items: [
+          {
+            id: 'events',
+            label: 'Webhook events',
+            status: 'warn',
+            detail: error,
+            say: { code: 'diagnostic', values: { error } },
+          },
+        ],
+      }),
+    )
+    await screen.findByText('Eventos do webhook')
+    expect(screen.getByText(expected)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(error)).toBeDefined()
+  })
+
+  it.each([
+    [
+      'me/kb has no branch trunk to read the rules from',
+      'me/kb não tem a branch trunk para ler as regras',
+    ],
+    [
+      'the remote factory-memory moved; the next pass fetches it and tries again',
+      'A branch remota factory-memory mudou. A próxima execução vai buscá-la e tentar de novo',
+    ],
+    [
+      'git fetch exited 128: fatal: raw error',
+      'git fetch terminou com código 128: fatal: raw error',
+    ],
+    ['git push exited by a signal: raw', 'git push foi interrompido por um sinal: raw'],
+    [
+      'not a branch name git can take: "bad branch"',
+      'Nome de branch inválido para o git: "bad branch"',
+    ],
+    ['not a commit id: "bad"', 'Identificador de commit inválido: "bad"'],
+    ['the GitHub App is not installed on me/kb', 'O GitHub App não está instalado em me/kb'],
+    [
+      'GitHub answered 401 looking up the installation of me/kb',
+      'O GitHub respondeu 401 ao consultar a instalação de me/kb',
+    ],
+    [
+      'GitHub answered 403 minting a token for me/kb',
+      'O GitHub respondeu 403 ao gerar um token para me/kb',
+    ],
+    ['GitHub answered 502 reading me/kb: raw', 'O GitHub respondeu 502 ao ler me/kb: raw'],
+    ['fatal: unknown diagnostic', 'fatal: unknown diagnostic'],
+  ])('renders the knowledge sync failure in Portuguese for %s', async (error, expected) => {
+    portugueseSetup(
+      {
+        ready: true,
+        items: [
+          {
+            id: 'knowledge',
+            label: 'Knowledge base',
+            status: 'warn',
+            detail: error,
+            say: { code: 'syncFailed', values: { repository: 'me/kb', error } },
+          },
+        ],
+      },
+      {
+        'GET /api/panel/knowledge': { repository: 'me/kb', okfProblems: [], error },
+        'GET /api/panel/knowledge/gaps': { gaps: [], candidates: [] },
+        'GET /api/panel/repositories': repos(),
+      },
+    )
+    await screen.findByText('Falhou')
+    expect(screen.getByText(/^me\/kb: a última/).textContent).toContain(expected)
+    expect(screen.getByText(/Os agentes seguem lendo/).textContent).toContain(expected)
+  })
+
+  it('translates the event subscription instruction and all remaining setup links', async () => {
+    portugueseSetup({
+      ready: true,
+      items: [
+        {
+          id: 'events',
+          label: 'Webhook events',
+          status: 'warn',
+          detail: 'Missing events',
+          say: { code: 'eventsMissing', values: { events: 'check_run, issues' } },
+          link: {
+            action: 'settings',
+            label: 'Open the App settings',
+            href: 'https://github.com/settings/apps/example',
+          },
+        },
+        {
+          id: 'assistant',
+          label: 'Writing assistant',
+          status: 'warn',
+          detail: 'Key refused',
+          say: {
+            code: 'refused',
+            values: { variable: 'OPENROUTER_API_KEY', status: 401, said: 'Raw provider reply' },
+          },
+          link: {
+            action: 'keys',
+            label: 'Manage the keys',
+            href: 'https://openrouter.ai/settings/keys',
+          },
+        },
+        {
+          id: 'chat',
+          label: 'Chat and guides',
+          status: 'warn',
+          detail: 'No credit',
+          say: { code: 'noCredit', values: {} },
+          link: {
+            action: 'credit',
+            label: 'Add credit',
+            href: 'https://openrouter.ai/settings/credits',
+          },
+        },
+      ],
+    })
+    const instruction = await screen.findByText(/check_run, issues/)
+    expect(instruction.textContent).toContain(
+      'Ative-os nas configurações de eventos do aplicativo.',
+    )
+    expect(screen.getByText(/HTTP 401: Raw provider reply/)).toBeDefined()
+    for (const name of [
+      'Abrir as configurações do aplicativo',
+      'Gerenciar as chaves',
+      'Adicionar crédito',
+    ]) {
+      expect(screen.getByRole('link', { name })).toBeDefined()
+    }
   })
 
   it('shows each part with what to do, and links to GitHub or to the panel page that fixes it', async () => {

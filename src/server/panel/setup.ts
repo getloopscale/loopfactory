@@ -251,7 +251,7 @@ export async function eventsItem(github: AppEvents): Promise<SetupItem> {
       link: link('settings', settingsUrl),
     }
   } catch (error) {
-    return { ...base, status: 'warn', detail: message(error) }
+    return { ...base, status: 'warn', ...say('diagnostic', { error: message(error) }) }
   }
 }
 
@@ -354,7 +354,12 @@ export async function setupReport({
             },
       )
     } catch (error) {
-      items.push({ id: 'github', label: 'GitHub App', status: 'missing', detail: message(error) })
+      items.push({
+        id: 'github',
+        label: 'GitHub App',
+        status: 'missing',
+        ...say('diagnostic', { error: message(error) }),
+      })
     }
 
     try {
@@ -382,7 +387,12 @@ export async function setupReport({
               },
       )
     } catch (error) {
-      items.push({ id: 'webhook', label: 'Webhook', status: 'warn', detail: message(error) })
+      items.push({
+        id: 'webhook',
+        label: 'Webhook',
+        status: 'warn',
+        ...say('diagnostic', { error: message(error) }),
+      })
     }
     items.push(await eventsItem(github))
   }
