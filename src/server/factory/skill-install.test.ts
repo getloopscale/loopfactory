@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  statSync,
   symlinkSync,
   readFileSync,
   rmSync,
@@ -13,7 +14,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { FakeBackend } from './fake-sandbox'
 import { installClaude, installCodex } from './skill-install'
-import { bundles } from './skill-source'
+import { bundles, readSource } from './skill-source'
 
 it('keeps authorized hooks separate from the role guard and loads them once per source', async () => {
   const backend = new FakeBackend(() => undefined)
@@ -59,7 +60,27 @@ it('replaces the actual skill directories and disables native Codex discovery wi
       writeFileSync(local(path), text)
     }
     const files = { 'x/SKILL.md': '---\nname: x\ndescription: test\n---\nx' }
-    const skills = bundles(files, 'team', 'sha')
+    const tree: Record<string, string> = {
+      'plugin/x/SKILL.md': files['x/SKILL.md'],
+      'plugin/x/scripts/check': '#!/bin/sh\necho check',
+      'plugin/hooks/hooks.json': '{"hooks":{}}',
+      'plugin/scripts/start': '#!/bin/sh\necho start',
+    }
+    const { skills } = await readSource(
+      {
+        commitOf: async () => 'sha',
+        filePaths: async (_repo, _token, _ref, inspect) => {
+          for (const [path, body] of Object.entries(tree)) {
+            inspect?.(path, path.includes('/scripts/') ? '100755' : '100644', body.length)
+          }
+          return Object.keys(tree)
+        },
+        readFile: async (_repo, _token, path) => tree[path],
+      },
+      'token',
+      { repository: 'a/b', ref: 'main', path: 'plugin', allowHooks: true },
+    )
+    const run = (file: string) => execFileSync(file, { encoding: 'utf8' }).trim()
     const codex = join(root, '.agents/skills/x/SKILL.md')
     const claude = join(root, 'factory-plugin-builder/skills/x/SKILL.md')
     const linked = join(cwd, '.codex/skills/linked')
@@ -83,11 +104,17 @@ it('replaces the actual skill directories and disables native Codex discovery wi
       '{path=' + JSON.stringify(original) + ',enabled=false}',
     )
     expect(readFileSync(codex, 'utf8')).toBe(files['x/SKILL.md'])
+    expect(run(join(root, '.agents/skills/x/scripts/check'))).toBe('check')
+    expect(statSync(codex).mode & 0o100).toBe(0)
     await installCodex(backend, [])
     expect(existsSync(codex)).toBe(false)
     await installClaude(backend, 'builder', skills)
     expect(readFileSync(claude, 'utf8')).toBe(files['x/SKILL.md'])
+    expect(run(join(root, 'factory-plugin-builder/skills/x/scripts/check'))).toBe('check')
+    const hook = join(root, 'factory-plugin-factory-hooks-1/scripts/start')
+    expect(run(hook)).toBe('start')
     await installClaude(backend, 'builder', [])
+    expect(existsSync(hook)).toBe(false)
     expect(existsSync(claude)).toBe(false)
     expect(readFileSync(original, 'utf8')).toBe('repository copy')
   } finally {

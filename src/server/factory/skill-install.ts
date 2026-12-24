@@ -8,7 +8,12 @@ async function prepare(backend: SandboxBackend, command: string) {
   if (result.exitCode !== 0) throw new Error('Could not prepare isolated skill folders')
 }
 
-async function upload(backend: SandboxBackend, dir: string, files: Record<string, string>) {
+async function upload(
+  backend: SandboxBackend,
+  dir: string,
+  files: Record<string, string>,
+  executables: string[] = [],
+) {
   const folders = new Set<string>([dir])
   for (const path of Object.keys(files)) {
     if (!safePath(path)) throw new Error('Invalid skill file path')
@@ -17,16 +22,24 @@ async function upload(backend: SandboxBackend, dir: string, files: Record<string
   await prepare(backend, `mkdir -p ${[...folders].map(shellEscapePosix).join(' ')}`)
   for (const [path, content] of Object.entries(files))
     await backend.uploadFile(dir + '/' + path, content)
+  // Only restore Git's executable bit on files we just validated and uploaded.
+  const targets = executables
+    .filter((path) => Object.hasOwn(files, path))
+    .map((path) => shellEscapePosix(dir + '/' + path))
+  if (targets.length) await prepare(backend, 'chmod u+x -- ' + targets.join(' '))
 }
 
 // Only the factory owns these directories in the sandbox. Replace them even for an empty selection.
 const reset = 'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills "$HOME/.agents/skills"'
 
-function skillFiles(skills: SkillBundle[]) {
+async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillBundle[]) {
   const files: Record<string, string> = {}
   for (const skill of skills)
     for (const [path, text] of Object.entries(skill.files)) files[skill.name + '/' + path] = text
-  return files
+  const executables = skills.flatMap((skill) =>
+    (skill.executables ?? []).map((path) => skill.name + '/' + path),
+  )
+  await upload(backend, dir, files, executables)
 }
 
 export async function installClaude(
@@ -41,7 +54,7 @@ export async function installClaude(
     : { '.claude-plugin/plugin.json': JSON.stringify({ name: 'factory-extra' }) }
   await prepare(backend, reset)
   await upload(backend, dir, files)
-  if (skills) await upload(backend, dir + '/skills', skillFiles(skills))
+  if (skills) await uploadSkills(backend, dir + '/skills', skills)
   let flags = ' --setting-sources user --plugin-dir ' + dir
   const installed = new Set<string>()
   for (const skill of skills ?? []) {
@@ -49,11 +62,16 @@ export async function installClaude(
     installed.add(skill.source)
     const name = 'factory-hooks-' + installed.size
     const hookDir = '/tmp/factory-plugin-' + name
-    await upload(backend, hookDir, {
-      ...skill.hookFiles,
-      '.claude-plugin/plugin.json': JSON.stringify({ name }),
-      'hooks/hooks.json': skill.hooks,
-    })
+    await upload(
+      backend,
+      hookDir,
+      {
+        ...skill.hookFiles,
+        '.claude-plugin/plugin.json': JSON.stringify({ name }),
+        'hooks/hooks.json': skill.hooks,
+      },
+      skill.hookExecutables,
+    )
     flags += ' --plugin-dir ' + hookDir
   }
   return flags
@@ -103,7 +121,7 @@ console.log('skills.config=['+[...entries].map(p=>'{path='+JSON.stringify(p)+',e
 export async function installCodex(backend: SandboxBackend, skills: SkillBundle[]) {
   const dir = '/tmp/factory-codex-skills'
   await prepare(backend, reset)
-  await upload(backend, dir, skillFiles(skills))
+  await uploadSkills(backend, dir, skills)
   await prepare(backend, `mkdir -p "$HOME/.agents" && mv ${dir} "$HOME/.agents/skills"`)
   return `disabled=$(node -e ${shellEscapePosix(exclusions)}) && `
 }

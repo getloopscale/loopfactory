@@ -69,6 +69,9 @@ function skillGroups(paths: string[]) {
 }
 
 type Entry = { path: string; mode: string; size: number }
+export function executablePaths(entries: Entry[]) {
+  return new Set(entries.filter((entry) => entry.mode === '100755').map((entry) => entry.path))
+}
 // Keep a marker for a refused manifest, without fetching its blobs or link targets.
 export function checkoutGroups<T extends Entry>(entries: T[]) {
   const byPath = new Map(entries.map((e) => [e.path, e]))
@@ -89,6 +92,7 @@ export function bundles(
   commit: string | null,
   allowHooks = false,
   checkout = false,
+  executables: ReadonlySet<string> = new Set(),
 ): SkillBundle[] {
   const paths = Object.keys(files)
   const groups = [...skillGroups(paths)]
@@ -98,7 +102,7 @@ export function bundles(
     return groups.map(([path, members]) => {
       const tree = Object.fromEntries(members.map((p) => [p, files[p]]))
       try {
-        const [skill] = bundles(tree, source, commit)
+        const [skill] = bundles(tree, source, commit, false, false, executables)
         return { ...skill, checkout: true }
       } catch {
         return {
@@ -150,6 +154,8 @@ export function bundles(
       : undefined)
   if (declared && !hooks) throw new Error('Missing hooks file')
   if (hooks) JSON.parse(hooks)
+  const hookPaths = hooks ? paths.filter((p) => /^(hooks|scripts)\//.test(p)) : []
+  const hookExecutables = hookPaths.filter((p) => executables.has(p)).sort()
   return groups.map(([path, members]) => {
     const dir = path.slice(0, -'SKILL.md'.length)
     const name = manifestName(files[path], allowHooks)
@@ -160,13 +166,14 @@ export function bundles(
       commit,
       id: source + '/' + path,
       files: contents,
+      executables: members
+        .filter((p) => executables.has(p))
+        .map((p) => p.slice(dir.length))
+        .sort(),
+      hookExecutables,
       checkout,
       hooks,
-      hookFiles: hooks
-        ? Object.fromEntries(
-            paths.filter((p) => /^(hooks|scripts)\//.test(p)).map((p) => [p, files[p]]),
-          )
-        : undefined,
+      hookFiles: hooks ? Object.fromEntries(hookPaths.map((p) => [p, files[p]])) : undefined,
     }
   })
 }
@@ -199,10 +206,12 @@ export async function readSource(
   const wanted = (p: string) =>
     checkout ? skillRoots.some((root) => p.startsWith(root + '/')) : p.startsWith(prefix)
   const metadata = new Map<string, Entry>()
+  const executables = new Set<string>()
   let bytes = 0
   const paths = (
     await api.filePaths(repository, token, commit, (p, mode, size) => {
       if (!wanted(p)) return
+      if (mode === '100755') executables.add(p.slice(prefix.length))
       if (checkout) {
         metadata.set(p, { path: p, mode, size })
         return
@@ -236,6 +245,7 @@ export async function readSource(
     commit,
     allowHooks,
     checkout,
+    executables,
   )
   if (!checkout && !skills.length) throw new Error('No SKILL.md found at this path')
   return { ...spec, commit, skills }
@@ -288,5 +298,12 @@ console.log(JSON.stringify(${JSON.stringify(ids)}.map(read)))`),
       files[entry.path] = blobs[i]
     })
   }
-  return bundles(files, 'checkout:' + repository.toLowerCase(), sha, false, true)
+  return bundles(
+    files,
+    'checkout:' + repository.toLowerCase(),
+    sha,
+    false,
+    true,
+    executablePaths(entries),
+  )
 }

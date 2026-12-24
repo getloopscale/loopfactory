@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -166,4 +166,22 @@ it('refuses linked skill files instead of fingerprinting external content', asyn
   const before = base(root)
   writeFileSync(outside, 'two')
   expect(base(root)).toBe(before)
+})
+
+it('requires a new measurement when only a checkout script executable bit changes', async () => {
+  const { factoryCheckout } = await import('./check-receipt')
+  const { measuredCheckout, emptyConfig } = await import('../factory/skill-catalog')
+  const root = tree()
+  const dir = join(root, '.agents/skills/x')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: x\ndescription: run checks\n---\nsteps')
+  const script = join(dir, 'check')
+  writeFileSync(script, 'echo ok', { mode: 0o644 })
+  const before = base(root)
+  const config = { ...emptyConfig(), evaluationCheckout: factoryCheckout(root) }
+  chmodSync(script, 0o755)
+  const checkout = factoryCheckout(root)
+  expect(checkout[0].executables).toEqual(['check'])
+  expect(base(root)).not.toBe(before)
+  expect(measuredCheckout(config, checkout)).toEqual([])
 })

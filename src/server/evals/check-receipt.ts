@@ -12,7 +12,7 @@ import {
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
-import { bundles, checkoutGroups } from '../factory/skill-source'
+import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -56,7 +56,7 @@ function digestOf(root: string, path: string): string {
     const stat = lstatSync(full)
     if (stat.isSymbolicLink()) return 'link:' + sha(readlinkSync(full))
     if (!stat.isFile()) return 'special'
-    return sha(readFileSync(full).toString('latin1'))
+    return sha(skillMode(stat.mode), readFileSync(full).toString('latin1'))
   }
   try {
     return sha(readFileSync(join(root, path)).toString('latin1'))
@@ -93,18 +93,27 @@ function skillFiles(root: string) {
     .sort()
 }
 
+const skillMode = (mode: number) => (mode & 0o100 ? '100755' : '100644')
+
 /** Deploy checks measure the working tree, including edits not yet committed. */
 export function factoryCheckout(root: string, target = FACTORY_REPOSITORY) {
   const files: Record<string, string> = Object.create(null)
   const entries = skillFiles(root).map((path) => {
     const stat = lstatSync(join(root, path))
-    return { path, mode: stat.isFile() ? '100644' : 'unsupported', size: stat.size }
+    return { path, mode: stat.isFile() ? skillMode(stat.mode) : 'unsupported', size: stat.size }
   })
   for (const group of checkoutGroups(entries)) {
     if (!group.entries.length) files[group.manifest] = '\0'
     for (const { path } of group.entries) files[path] = readFileSync(join(root, path), 'utf8')
   }
-  return bundles(files, 'checkout:' + target.toLowerCase(), null, false, true)
+  return bundles(
+    files,
+    'checkout:' + target.toLowerCase(),
+    null,
+    false,
+    true,
+    executablePaths(entries),
+  )
 }
 
 /** The agent configuration files of the working tree, tests left out, sorted. */

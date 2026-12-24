@@ -5,6 +5,8 @@ export type SkillOrigin = { name: string; source: string; commit: string | null 
 export type SkillBundle = SkillOrigin & {
   id: string
   files: Record<string, string>
+  executables?: string[]
+  hookExecutables?: string[]
   builtin?: SkillRole
   checkout?: boolean
   refused?: boolean

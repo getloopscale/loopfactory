@@ -73,6 +73,7 @@ export function measuredCheckout(config: SkillConfig, checkout: SkillBundle[]) {
       prior &&
       prior.name === skill.name &&
       !!prior.refused === !!skill.refused &&
+      isDeepStrictEqual(prior.executables ?? [], skill.executables ?? []) &&
       isDeepStrictEqual(prior.files, skill.files)
     )
   })
