@@ -23,6 +23,8 @@ export const redesignDraftSchema = z
   .object({
     /** The defect class, in one line. */
     defect: text,
+    input: z.enum(['structured', 'unstructured']),
+    signal: z.enum(['label', 'declared_field', 'form_input', 'exit_code', 'none', 'parser']),
     /** The code that goes. */
     remove: z.array(text).min(1),
     /** The rule that replaces it. */
@@ -121,135 +123,16 @@ function pathRefusal(path: string): string | undefined {
   return undefined
 }
 
-// Only compare the proposed rule with the defect. The removal list and replacement tests
-// are expected to mention the old recogniser. A structured contract can still be decoded.
-const PROSE = /\b(?:prose|free[- ]?text|unstructured (?:text|input)|natural language)\b/i
-// A message with a declared encoding is not free text, in either the defect or the rule.
-const STRUCTURED_MESSAGE = /\b(?:JSON|structured|schema[- ]validated) (?:chat )?messages?\b/gi
-const CHAT = /\b(?:chat|messages?|conversation)\b/i
-const BODY =
-  /\b(?:issue (?:body|bodies|text|description)|phrases?|phrase (?:and waiver )?rules?)\b/i
-const TRACE = /\b(?:runtime|traces?|instrument\w*|execution logs?)\b/i
-const IMPLICIT_RECOGNITION = /\b(?:files? named in prose|approval phrases?|reading intent)\b/i
-const RECOGNITION =
-  /\b(?:pars\w*|match\w*|extract\w*|recogni[tsz]\w*|infer\w*|detect\w*|scan\w*|heuristic\w*|regex\w*|instrument\w*|observ\w*|deriv\w*|misread\w*|phrase (?:and waiver )?rules?)\b/i
-
-// A rule can refer back to the input implicitly ("fall back to parsed values").
-// Do not mistake instructions to discard the old recogniser for instructions to keep it.
-const FALLBACK = /\b(?:parsed (?:values?|defaults?|results?)|fallback parser|stricter parser)\b/i
-const STRUCTURED =
-  /^(?:only )?(?:the |a )?(?:(?:declared|structured|explicit) )?(?:JSON|form|schema-validated) (?:fields?|array|envelope|contract|list|payload|object|document)\b/i
-const DECLARED =
-  /^(?:only )?(?:the |a )?(?:declared|structured|explicit) (?:fields?|array|envelope|contract|list)\b/i
-const REMOVAL = /\b(?:stop|remove|drop|eliminate|ignore|disable|avoid|replace)\b/i
-const NEGATION =
-  /\b(?:instead of|rather than|without)\b|\b(?:no|never|not|don't|no longer)(?:\s+(?:use|allow|fall back to|fallback to)\b.*)?\s*$/i
-
-// A passive subject or noun modifier names the input ("chat is parsed", "chat
-// title extraction"). An introductory phrase before an active verb need not.
-const NOMINAL = /(?:tion|ing|ence|ment|er|heuristic|regex)s?$/i
-const PASSIVE = /\b(?:is|are|was|were|be|been|being)(?:\s+\w+ly)?\s*$/i
-const DISCARDED =
-  /^(?:is|are|must be|will be) (?:removed|disabled|eliminated|forbidden|not allowed)\b/i
-
-function recognitionInput(before: string, action: string, object: string): string | undefined {
-  const nominal = NOMINAL.test(action)
-  if (nominal && (/^\s*no\b/i.test(before) || DISCARDED.test(object))) return undefined
-  const subject = nominal || PASSIVE.test(before) ? before.trim() : ''
-  // A leading "from" belongs to the following operation, just like a trailing one.
-  const source =
-    /\bfrom\s+(.+)/i.exec(object)?.[1] ?? /(?:^|,)\s*from\s+([^,]+),?\s*$/i.exec(before)?.[1]
-  if (source && (STRUCTURED.test(source) || DECLARED.test(source))) return undefined
-
-  // For a decoder the payload is the input and a message may just carry it.
-  // For inference the fields are outputs, so their names cannot exempt the source.
-  const input = source ?? [subject, action, object].join(' ')
-  const payload = PASSIVE.test(before) ? subject : object
-  if (
-    !PROSE.test(input) &&
-    ((/^pars/i.test(action) && (STRUCTURED.test(payload) || DECLARED.test(payload))) ||
-      (/^extract/i.test(action) && STRUCTURED.test(payload)))
-  )
-    return undefined
-  return input
-}
-
-// A prohibition governs the rest of a list, including a fallback introduced
-// by a verb such as "use". A new condition or a contrast starts a fresh action.
-const COORDINATED =
-  /(?:,|\b(?:and|or|nor))\s*(?:(?:fall back to|use|allow|rely on|default to)\s+(?:(?:a|the)\s+)?(?:fallback\s+)?)?$/i
-
-// Check each operation independently. Keep shared objects ("repository and title") together,
-// but exclude a following instruction that only mentions the old input.
-function recognitionInputs(rule: string): string[] {
-  const inputs: string[] = []
-  const clauses = rule
-    .replace(STRUCTURED_MESSAGE, '')
-    .split(
-      /[.;\n]|\b(?:but|otherwise|then|with|and (?:ignore|disregard|leave|remove|drop))\b|(?=\b(?:instead of|rather than)\b)/i,
-    )
-  for (const clause of clauses) {
-    const actions = [...clause.matchAll(new RegExp(RECOGNITION, 'gi'))]
-    let start = 0
-    let negated = false
-    let shared = false
-    for (const [i, action] of actions.entries()) {
-      const link = clause.slice(start, action.index)
-      const before = link.split(/\b(?:and|or)\b/i).at(-1)!
-      start = action.index + action[0].length
-      // A comma ends this object's span but can still connect the next verb
-      // to a shared prohibition or separate a fronted source from its verb.
-      const object = clause
-        .slice(start, actions[i + 1]?.index)
-        .split(',', 1)[0]
-        .trim()
-      // A relative clause may describe the recogniser being removed ("the parser that
-      // extracts ..."). A new independent operation gets its own polarity.
-      // "Never parse or extract" shares a prohibition. "Remove the parser and
-      // extract" instead gives two independent instructions.
-      shared =
-        NEGATION.test(before) ||
-        (shared && COORDINATED.test(link) && !/\b(?:if|when|unless|except|instead)\b/i.test(link))
-      negated =
-        shared ||
-        (negated && /^\s*(?:that|which|to)\b/i.test(before)) ||
-        REMOVAL.test(before) ||
-        /^(?:nothing|none|no|neither|not)\b/i.test(object)
-      if (negated) continue
-      const input = recognitionInput(before, action[0], object)
-      if (input) inputs.push(input)
-    }
-  }
-  return inputs
-}
-
-function keepsRecogniser(defect: string, rule: string): boolean {
-  if (!RECOGNITION.test(defect) && !IMPLICIT_RECOGNITION.test(defect)) return false
-  const original = defect.replace(STRUCTURED_MESSAGE, '')
-  const sources = [CHAT, BODY, TRACE].filter((source) => source.test(original))
-  const prose = PROSE.test(original)
-  if (!sources.length && !prose) return false
-
-  return recognitionInputs(rule).some((input) => {
-    if (FALLBACK.test(input)) return true
-    if (sources.some((source) => source.test(input))) return true
-    // Generic prose can refer to either text source, but chat and issue bodies are distinct.
-    if (prose && !sources.length) return PROSE.test(input) || CHAT.test(input) || BODY.test(input)
-    return PROSE.test(input) && !TRACE.test(original) && !CHAT.test(input) && !BODY.test(input)
-  })
-}
-
-/** File protection uses only declared paths. Check the replacement rule separately against
- * the judge's original defect, even when the draft describes it differently. */
-export function redesignRefusal(draft: RedesignDraft, defect = draft.defect): string | undefined {
+/** A review_same_defect redesign is judged only by its declarations. */
+export function redesignRefusal(draft: RedesignDraft): string | undefined {
   for (const declared of draft.files) {
     const normal = normalisedPath(declared)
     if (!normal.ok) return `the design change declares a path it may not: ${normal.error}`
     const why = pathRefusal(normal.path)
     if (why) return `the design change declares ${why}`
   }
-  if (keepsRecogniser(defect, draft.rule))
-    return 'the rule keeps recognising the same unstructured input. Use an explicit signal or no inference'
+  if (draft.input === 'unstructured' && draft.signal === 'parser')
+    return 'the redesign keeps a parser for unstructured input. Use an explicit signal or no inference'
   return undefined
 }
 

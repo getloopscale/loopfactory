@@ -652,6 +652,8 @@ describe('scoping a review that does not converge', () => {
     } else await db.delete(changePlan).where(eq(changePlan.taskId, id))
     model.answer = JSON.stringify({
       defect: 'stale checkpoint',
+      input: 'structured',
+      signal: 'none',
       remove: ['checkpoint'],
       rule: 'stateless passes',
       acceptance: [replacement],

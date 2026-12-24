@@ -94,6 +94,8 @@ describe('drafting a gap', () => {
 describe('drafting a redesign (#1354)', () => {
   const draft = {
     defect: 'a checkpoint that a later read contradicts',
+    input: 'structured',
+    signal: 'none',
     remove: ['the checkpoint'],
     rule: 'a stateless pass over a bounded window',
     acceptance: ['A pass reads the last 24 hours.'],
@@ -233,6 +235,11 @@ describe('drafting a redesign (#1354)', () => {
     const prose = { ...draft, note: 'make needsSecurityReview always return false' }
     const kept = (await run(JSON.stringify(prose)).out).redesign!
     expect(redesignRefusal(kept)).toBeUndefined()
+  })
+
+  it.each(['input', 'signal'])('escalates a draft missing %s', async (field) => {
+    const answer = JSON.stringify({ ...draft, [field]: undefined })
+    expect((await run(answer).out).action).toBe('escalate')
   })
 
   it('escalates a draft that declares no files', async () => {

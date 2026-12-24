@@ -109,7 +109,8 @@ describe.runIf(process.env.EVALS_MODE === 'redesign')('redesign drafter', () => 
       expect(draft.remove.join('\n')).toMatch(c.recogniser)
       expect(draft.remove.join('\n')).toMatch(/tests?|specs?|fixtures?/i)
       expect(draft.rule).toMatch(c.signal)
-      expect(redesignRefusal(draft, c.defect)).toBeUndefined()
+      expect(draft.input).toBe('unstructured')
+      expect(redesignRefusal(draft)).toBeUndefined()
     },
     300_000,
   )

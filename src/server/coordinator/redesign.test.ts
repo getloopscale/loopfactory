@@ -16,6 +16,8 @@ import {
 /** #1306: a checkpoint a later read contradicts, replaced by stateless passes over a bounded window. */
 const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
   defect: 'a checkpoint that a later read contradicts',
+  input: 'structured',
+  signal: 'none',
   remove: ['the checkpoint of the last publication read, and the exclusions kept with it'],
   rule: 'each pass reads the publications of a bounded window again, keeping no state between passes',
   acceptance: ['A pass reads the publications of the last 24 hours.'],
@@ -26,141 +28,27 @@ const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
 })
 
 describe('redesigns of recognition defects', () => {
-  const chat = 'repository and title extracted from chat prose'
-  const approval = 'owner approval phrases recognised in the issue body'
-  const files = 'files inferred from prose'
-  const trace = 'assertions observed by instrumenting JavaScript at runtime'
+  const draft = redesignDraft({
+    defect: 'owner approval phrases recognised in the issue body',
+    input: 'unstructured',
+    signal: 'parser',
+    rule: 'Match a smaller list of approval phrases in the issue body.',
+  })
 
-  it.each([
-    [
-      chat,
-      'a strict rule that preserves explicit repository and title fields but uncertain or absent fields default to empty or parsed values',
-    ],
-    [chat, 'Infer the declared fields from chat when the form is blank.'],
-    [chat, 'The declared fields are inferred from chat.'],
-    [chat, 'Derive the explicit JSON fields from chat.'],
-    [chat, 'Extract the declared fields from chat if missing.'],
-    [chat, 'When the form is blank, from chat prose, extract missing titles.'],
-    [chat, 'Never parse chat, but if the form is blank, extract titles from chat.'],
-    [chat, 'Never parse chat, except when the form is blank, extract titles from messages.'],
-    [chat, 'From chat prose, extract missing titles.'],
-    [chat, 'From chat prose extract missing titles.'],
-    [approval, 'From the issue body, infer the declared approval field.'],
-    [files, 'From prose, extract the declared list of files.'],
-    [trace, 'From runtime traces, infer assertions.'],
-    [chat, 'Never parse chat, but fall back to parsed values.'],
-    [chat, 'Never parse chat. Fall back to parsed values.'],
-    [chat, 'Do not parse chat, instead extract titles from chat.'],
-    [chat, 'Never parse chat or match phrases, but infer titles from messages.'],
-    [chat, 'Never parse chat but extract missing titles from messages.'],
-    [
-      chat,
-      'Parse only the declared JSON fields from the message and infer missing titles from chat.',
-    ],
-    [chat, 'Parse the declared JSON fields from unstructured chat prose.'],
-    [chat, 'Chat prose is parsed for missing titles.'],
-    [chat, 'Use chat title extraction as a fallback.'],
-    [chat, 'Use the form first and retain chat message parsing for absent fields.'],
-    [chat, 'If the form is empty the chat message will be scanned.'],
-    [approval, 'Approval phrases in the issue body are matched exactly.'],
-    [approval, 'Use approval phrase recognition as a fallback.'],
-    [files, 'Continue prose path extraction for missing entries.'],
-    [trace, 'Runtime traces are scanned for assertions.'],
-    [chat, 'Parse the declared JSON fields and if absent extract titles from chat.'],
-    [chat, 'Remove the old parser before matching titles in chat.'],
-    [chat, 'Use a stricter chat parser for missing values.'],
-    [chat, 'If the title is not supplied extract it from chat.'],
-    [chat, 'Ignore the supplied title and extract it from the message.'],
-    [chat, 'Fall back to a stricter parser.'],
-    [chat, 'When no title is provided extract it from chat.'],
-    [chat, 'Extract the supplied title from a field and also infer the repository from chat.'],
-    [chat, 'Parse the declared fields from chat prose.'],
-    [chat, 'If no title is supplied then extract it from chat.'],
-    [chat, 'Remove the old parser and extract titles from chat using a regex.'],
-    [chat, 'Parse the declared JSON fields and extract missing titles from chat.'],
-    [chat, 'Parse nothing from chat but infer the repository from the message.'],
-    [chat, 'Extract the repository and title from chat prose.'],
-    [chat, 'Use the form if present or parse the chat message.'],
-    [approval, 'Drop the old matcher and match only exact approval phrases.'],
-    [files, 'Parse the declared array then scan prose for omitted paths.'],
-    [trace, 'Remove runtime instrumentation and observe assertions in execution traces.'],
-    [chat, 'Parse chat prose to populate explicit fields.'],
-    [chat, 'Extract missing titles from the message using a stricter pattern.'],
-    [chat, 'Never parse the chat for a title, but match repository names in chat.'],
-    [approval, 'Match only exact approval and waiver phrases in the issue body.'],
-    [approval, 'Match only exact phrases.'],
-    [approval, 'Use another set of phrase and waiver rules.'],
-    [approval, 'Use a label, otherwise scan the issue description for permission.'],
-    ['files named in prose instead of declared', 'Extract paths from free text.'],
-    ['approval phrases', 'Match approval phrases in the issue body.'],
-    [files, 'Replace the old parser with a stricter parser for prose.'],
-    [trace, 'Instrument runtime calls to recognise assertions more precisely.'],
-  ])(
-    'refuses a redesign that keeps recognising the same unstructured input: %s / %s',
-    (defect, rule) => {
-      expect(redesignRefusal(redesignDraft({ defect, rule }))).toContain('explicit signal')
-    },
-  )
+  it('refuses only a parser over unstructured input, regardless of the wording', () => {
+    expect(redesignRefusal(draft)).toContain('explicit signal')
+    expect(redesignRefusal({ ...draft, signal: 'label' })).toBeUndefined()
+    expect(redesignRefusal({ ...draft, input: 'structured' })).toBeUndefined()
+  })
 
-  it.each([
-    [chat, 'Parse only the JSON payload from the chat message against its schema.'],
-    [chat, 'Parse the JSON object in the message against its schema.'],
-    [chat, 'Extract the title from the JSON payload of the message.'],
-    [chat, 'From the chat message, parse only the declared JSON fields.'],
-    [chat, 'Extract title from the supplied form field, ignore chat prose.'],
-    [chat, 'Extract from form fields, never scan chat prose.'],
-    [chat, 'Never parse, match or extract titles from chat.'],
-    [chat, 'Never parse chat or fall back to parsed values.'],
-    [chat, 'Never parse, match, or extract titles from chat.'],
-    [chat, 'Do not parse messages, scan chat, or use parsed values.'],
-    [chat, 'Do not parse chat or use a fallback parser.'],
-    [approval, 'Never parse, scan or match approval phrases in the issue body.'],
-    [files, 'Do not parse, scan, or extract paths from prose.'],
-    [trace, 'Never observe, instrument or scan runtime traces.'],
-    [chat, 'Never parse or extract titles from chat.'],
-    [chat, 'Do not parse and infer titles from chat.'],
-    [chat, 'Never parse chat or extract titles from messages.'],
-    [approval, 'Do not scan or match phrases in the issue body.'],
-    [files, 'Use the declared list without parsing or scanning prose.'],
-    [trace, 'Never instrument or observe runtime traces.'],
-    [chat, 'Parse only the declared JSON fields from the message.'],
-    [chat, 'Extract the explicit form fields from the chat message.'],
-    [chat, 'Only the declared JSON fields from the message are parsed.'],
-    [chat, 'Chat prose is never parsed for titles.'],
-    [chat, 'Disable chat title extraction.'],
-    [chat, 'Chat title extraction is removed.'],
-    [chat, 'No chat title extraction is allowed.'],
-    [chat, 'For chat requests parse the submitted JSON form.'],
-    [chat, 'Extract the title from the declared JSON fields in the message.'],
-    [approval, 'For each issue body match only the needs-approval label.'],
-    [trace, 'Remove JavaScript instrumentation that infers assertions from runtime traces.'],
-    [chat, 'Remove the heuristic that extracts titles from chat.'],
-    [chat, 'Do not use a regex to extract titles from chat.'],
-    [chat, 'For chat requests extract the title from the submitted form field.'],
-    [chat, 'Extract the title from the form field and leave chat prose untouched.'],
-    [chat, 'Parse nothing from chat.'],
-    [chat, 'Extract the title from the submitted form field and ignore chat prose.'],
-    [chat, 'Extract no titles from messages.'],
-    [chat, 'Ignore chat prose and extract the title from the form field.'],
-    [chat, 'Parse each JSON message against its schema.'],
-    ['Parsing JSON messages loses fields', 'Parse each JSON message against its schema.'],
-    ['Parsing JSON messages loses fields', 'Match message properties against the schema.'],
-    [approval, 'Match only the needs-approval label and ignore issue body phrases.'],
-    [trace, 'Observe the exit code and ignore the runtime trace.'],
-    [files, 'Extract paths from the declared list and disregard prose.'],
-    [approval, 'Use only the needs-approval label. Never match phrases in the issue body.'],
-    [approval, 'Use a label instead of parsing the issue body.'],
-    [files, 'Read the declared files field without extracting paths from prose.'],
-    [chat, 'Leave missing form fields blank. Do not infer anything from chat.'],
-    [chat, 'Remove the chat parser and take only the supplied repository and title.'],
-    [trace, 'Use only the exit code. Drop runtime instrumentation and its tests.'],
-    [files, 'Parse the declared JSON array of paths.'],
-    [chat, 'Validate form fields, never use parsed values.'],
-    [chat, 'Parse only the declared JSON fields in the message.'],
-    [approval, 'Parse the structured chat message envelope.'],
-    ['chat messages are delivered twice', 'Match chat messages by delivery ID.'],
-  ])('accepts an explicit signal or no inference: %s / %s', (defect, rule) => {
-    expect(redesignRefusal(redesignDraft({ defect, rule }))).toBeUndefined()
+  it.each(['input', 'signal'])('rejects a missing or unknown %s', (field) => {
+    for (const value of [undefined, 'unknown']) {
+      const answer = JSON.stringify({ ...draft, [field]: value })
+      expect(parseRedesignDraft(answer)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(field),
+      })
+    }
   })
 })
 

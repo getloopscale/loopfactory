@@ -273,6 +273,8 @@ describe('applying a redesign (#1354)', () => {
     redesignIssue: { title: 't', body: 'Do it.', hash: before, headSha: 'abc' },
     redesign: {
       defect: 'the parser misreads prose',
+      input: 'unstructured',
+      signal: 'declared_field',
       remove: ['the heuristic parser'],
       rule: 'a fenced verdict block parsed with JSON.parse',
       acceptance: ['The verdict is a fenced `verdict` block.'],
@@ -339,15 +341,8 @@ describe('applying a redesign (#1354)', () => {
     'refuses a repeated recogniser before applying the redesign in %s',
     async (mode) => {
       const { deps, bodies, hashes, plans, inserted } = setup()
-      const judged = {
-        ...sameDefect,
-        defect: 'owner approval phrases recognised in the issue body',
-      }
-      const decision = redesigned({
-        defect: 'incorrect approval state',
-        rule: 'Match a smaller list of phrases in the issue body.',
-      })
-      expect(await applyDecision(deps, judged, decision, mode)).toBe('refused')
+      const decision = redesigned({ signal: 'parser' })
+      expect(await applyDecision(deps, sameDefect, decision, mode)).toBe('refused')
       expect(inserted).toMatchObject([
         {
           outcome: 'refused',
