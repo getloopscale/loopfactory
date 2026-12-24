@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -229,6 +236,28 @@ describe('the business board', () => {
       expect(screen.getByRole('region', { name: column })).toBeDefined()
   })
 
+  it('keeps cancelled requests visible and separate from engineering handoffs', async () => {
+    const cancelled = card({ column: 'cancelled', mayTakeMoreRounds: true })
+    serve({
+      cards: [
+        cancelled,
+        card({ title: 'Handed over', issueNumber: 8, column: 'with_engineering' }),
+      ],
+    })
+    render(<Page />)
+    const stopped = within(await screen.findByRole('region', { name: 'Cancelled' }))
+    expect(stopped.getByText(cancelled.title)).toBeDefined()
+    expect(stopped.getByText('paulo/app#7')).toBeDefined()
+    expect(stopped.queryByText(en.requests.withEngineering)).toBeNull()
+    expect(stopped.queryByText(en.requests.stalled)).toBeNull()
+    expect(stopped.queryByText(en.requests.mayTakeMoreRounds)).toBeNull()
+    const engineering = within(
+      screen.getByRole('region', { name: en.requests.columns.with_engineering }),
+    )
+    expect(engineering.queryByText(cancelled.title)).toBeNull()
+    expect(engineering.getByText(en.requests.withEngineering)).toBeDefined()
+  })
+
   it('puts the columns side by side, each scrolling by itself, in a board that keeps the height of the window (#1237)', async () => {
     serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'live' })] })
     render(<Page />)
@@ -237,9 +266,9 @@ describe('the business board', () => {
     const regions = Object.values(en.requests.columns).map((name) =>
       screen.getByRole('region', { name }),
     )
-    expect(regions).toHaveLength(6)
+    expect(regions).toHaveLength(7)
     for (const region of regions) expect(region.parentElement).toBe(row)
-    expect(row.style.gridTemplateColumns).toContain('repeat(6,')
+    expect(row.style.gridTemplateColumns).toContain('repeat(7,')
     expect(row.parentElement!.className).toContain('overflow-x-auto')
     for (const region of regions)
       expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
@@ -296,12 +325,39 @@ describe('the business board', () => {
     const top = screen.getByRole('heading', { name: en.requests.title }).closest('[data-top]')!
     expect(top).not.toBeNull()
     expect(top.contains(form)).toBe(true)
+    const fields = within(form)
+    expect(fields.getByText(en.requests.form.scrollHint)).toBeDefined()
+    expect(fields.getByRole('textbox', { name: en.requests.form.titleField })).toBeDefined()
+    expect(fields.getByLabelText(en.requests.form.description)).toBeDefined()
+    expect(fields.getByRole('button', { name: en.requests.form.create })).toBeDefined()
     expect(top.className.split(' ')).toEqual(
       expect.arrayContaining(['max-h-[40%]', 'shrink-0', 'overflow-y-auto']),
     )
     const columns = screen.getByTestId('request-columns').parentElement!
     expect(columns.className.split(' ')).toEqual(expect.arrayContaining(['min-h-0', 'flex-1']))
     expect(columns.parentElement).toBe(top.parentElement)
+  })
+
+  it('shows where to scroll for the remaining request fields and submit button (#1449)', async () => {
+    serve({})
+    render(<Page />)
+    const toggle = await screen.findByRole('button', { name: en.requests.newRequest })
+    const f = en.requests.form
+    expect(screen.queryByText(f.scrollHint)).toBeNull()
+    fireEvent.click(toggle)
+    const hint = screen.getByText(f.scrollHint)
+    const product = screen.getByLabelText(f.repository)
+    expect(hint.compareDocumentPosition(product) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(toggle)
+    expect(screen.queryByText(f.scrollHint)).toBeNull()
+  })
+
+  it('omits the scroll hint when no product accepts requests', async () => {
+    serve({ repositories: [] })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    expect(screen.getByText(en.requests.form.noRepositories)).toBeDefined()
+    expect(screen.queryByText(en.requests.form.scrollHint)).toBeNull()
   })
 
   it('offers no older live requests when there are none', async () => {
@@ -503,6 +559,7 @@ describe('the business board', () => {
     serve({})
     render(<Page />, 'pt-BR')
     fireEvent.click(await screen.findByRole('button', { name: ptBR.requests.newRequest }))
+    expect(screen.getByText(ptBR.requests.form.scrollHint)).toBeDefined()
     expect(screen.getByText(ptBR.requests.form.hintBug)).toBeDefined()
     fireEvent.change(screen.getByRole('textbox', { name: ptBR.requests.form.titleField }), {
       target: { value: 'A exportação não funciona' },
@@ -581,6 +638,7 @@ describe('the business board', () => {
       await screen.findByRole('region', { name: ptBR.requests.columns.needs_answer }),
     ).toBeDefined()
     expect(screen.getByText(ptBR.requests.stalled)).toBeDefined()
+    expect(screen.getByRole('region', { name: 'Cancelada' })).toBeDefined()
     expect(screen.getByRole('button', { name: ptBR.requests.newRequest })).toBeDefined()
   })
 

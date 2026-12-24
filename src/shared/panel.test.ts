@@ -117,6 +117,12 @@ describe('a failure that passes by itself', () => {
     expect(retryableFailure({ error })).toBe('environment')
   })
 
+  it('retries a run whose job lease expired, as when a deploy restarts the workers under load', () => {
+    expect(retryableFailure({ error: 'the job lease expired before the run finished' })).toBe(
+      'environment',
+    )
+  })
+
   it.each([
     'remote: Permission to o/r.git denied to user.',
     ' ! [rejected] work -> work (non-fast-forward)',

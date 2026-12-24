@@ -140,6 +140,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A run whose job lease expired, as when a deploy restarts the workers on a loaded host, is now retried on its own like an environment failure; it used to stay failed until a person restarted it.
 - Staging and production share one sandbox account, and each stopped the other's running sandboxes as orphans, since their tasks and leases live in another database: a task, an evaluation case or a release check pass then failed with "the sandbox was not found". Each sandbox now records the instance that made it (`FACTORY_INSTANCE`, production unless set), and the supervisor stops only its own instance's
 - `pnpm github-app:setup` writes the variables to an absolute `ENV_FILE` where it points; it used to join it to the checkout and fail after GitHub had created the App, losing its webhook secret.
 - A task whose checks printed a NUL byte (Vite does, naming a virtual module in a warning) no longer stays in verify forever: the byte is kept as `␀`, since Postgres refused the evidence and the failure with it (#1193).
