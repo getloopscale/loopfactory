@@ -4,7 +4,10 @@ const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
     round: { id: 7, startedAt: new Date(), state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
-    journeys: ['release', 'enable-a-repository'].map((journey) => ({ journey, state: 'planned' })),
+    journeys: ['release', 'enable-a-repository', 'issue-to-pull-request'].map((journey) => ({
+      journey,
+      state: 'planned',
+    })),
     findings: [],
   }),
 }))
@@ -59,12 +62,17 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('enabling a repository', () => {
+describe('preparing a repository for setup or delivery', () => {
   const setup = JOURNEYS.find((journey) => journey.key === 'enable-a-repository')!
-  async function runSetup(answer: object, repositories = ['o/first', 'o/second']) {
+  const delivery = JOURNEYS.find((journey) => journey.key === 'issue-to-pull-request')!
+  async function runJourney(
+    journey: typeof setup,
+    answer: object,
+    repositories = ['o/first', 'o/second'],
+  ) {
     const d = deps(async () => undefined)
     d.staging.repositories = repositories
-    d.journeys = [setup]
+    d.journeys = [journey]
     d.agent = async (_, label) => ({
       ok: true,
       answer: JSON.stringify(label === 'explorer' ? { findings: [] } : answer),
@@ -72,6 +80,8 @@ describe('enabling a repository', () => {
     await runRound(d, 7)
     return vi.mocked(endJourney).mock.calls[0][3]
   }
+  const runSetup = (answer: object, repositories?: string[]) =>
+    runJourney(setup, answer, repositories)
 
   const fixture = { did: 'Proof for o/first', saw: 'FAILED: release check intentionally fails' }
   const second = { did: 'Proof for o/second', saw: 'This test deliberately fails.' }
@@ -86,6 +96,39 @@ describe('enabling a repository', () => {
     saw: 'App has no access',
     url: 'https://staging.example/repositories',
   }
+
+  it('leaves delivery unknown when every permitted repository is demonstrably unsuitable', async () => {
+    const evidence = [fixture, second]
+    const result = await runJourney(delivery, { ...unavailable, evidence })
+    expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { prepared: false, observed: 'Only one repository tried', evidence: [fixture] },
+    {
+      prepared: false,
+      observed: 'Unexpected failure',
+      evidence: [fixture, { ...second, saw: 'Error' }],
+    },
+    {
+      prepared: true,
+      observed: 'Waiting for you after labelling',
+      evidence: [{ saw: 'Needs you' }],
+    },
+  ])('reports delivery failures including $observed', async (answer) => {
+    const result = await runJourney(delivery, { ...answer, passed: false, findings: [] })
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledWith(
+      expect.anything(),
+      7,
+      expect.objectContaining({
+        source: delivery.key,
+        actual: answer.observed,
+        expected: delivery.oracle,
+      }),
+    )
+  })
 
   it.each([
     'App has no access',
