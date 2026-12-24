@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
-    round: { id: 7, state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
-    journeys: [{ journey: 'release', state: 'planned' }],
+    round: { id: 7, startedAt: new Date(), state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
+    journeys: ['release', 'enable-a-repository'].map((journey) => ({ journey, state: 'planned' })),
     findings: [],
   }),
 }))
@@ -14,9 +14,9 @@ vi.mock('./apply', () => ({
     return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
   },
   startJourney: async () => calls.push('start journey'),
-  endJourney: async () => calls.push('end journey'),
+  endJourney: vi.fn(async () => calls.push('end journey')),
   keepShots: async () => new Map(),
-  reportFinding: async () => {},
+  reportFinding: vi.fn(),
   recordReproduction: async () => {},
   settleRound: async () => {
     calls.push('settle')
@@ -24,6 +24,8 @@ vi.mock('./apply', () => ({
   },
 }))
 
+import { endJourney, reportFinding } from './apply'
+import { DELIBERATE_FAILURES, JOURNEYS } from './journeys'
 import { runRound, type RoundDeps } from './runner'
 
 const JOURNEY = { key: 'release', title: 'Release', steps: ['Ask.'], oracle: 'A tag.' }
@@ -39,6 +41,7 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
       return { ok: true, answer: '{"passed":true,"observed":"ok","findings":[]}' }
     },
     openIssues: async () => [],
+    issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
     openIssue: async () => ({ number: 1, url: '' }),
@@ -51,7 +54,247 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
   }
 }
 
-beforeEach(() => void calls.splice(0))
+beforeEach(() => {
+  calls.splice(0)
+  vi.clearAllMocks()
+})
+
+describe('enabling a repository', () => {
+  const setup = JOURNEYS.find((journey) => journey.key === 'enable-a-repository')!
+  async function runSetup(answer: object, repositories = ['o/first', 'o/second']) {
+    const d = deps(async () => undefined)
+    d.staging.repositories = repositories
+    d.journeys = [setup]
+    d.agent = async (_, label) => ({
+      ok: true,
+      answer: JSON.stringify(label === 'explorer' ? { findings: [] } : answer),
+    })
+    await runRound(d, 7)
+    return vi.mocked(endJourney).mock.calls[0][3]
+  }
+
+  const fixture = { did: 'Proof for o/first', saw: 'FAILED: release check intentionally fails' }
+  const second = { did: 'Proof for o/second', saw: 'This test deliberately fails.' }
+  const unavailable = {
+    prepared: false,
+    passed: false,
+    observed: 'No suitable test repository remained.',
+  }
+
+  const inaccessible = {
+    did: 'Checked access for o/second',
+    saw: 'App has no access',
+    url: 'https://staging.example/repositories',
+  }
+
+  it.each([
+    'App has no access',
+    'APP HAS NO ACCESS',
+    'O App não tem acesso',
+    'O APP NÃO TEM ACESSO',
+    'Not listed in Repositories',
+  ])(
+    'keeps proof and access evidence without a finding when the alternative is unavailable (%s)',
+    async (saw) => {
+      const evidence = [{ ...inaccessible, saw }, fixture]
+      const result = await runSetup({ ...unavailable, evidence, findings: [] })
+      expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+      expect(reportFinding).not.toHaveBeenCalled()
+    },
+  )
+
+  it('requires an attempt on the next repository after an inaccessible alternative', async () => {
+    const evidence = [fixture, inaccessible]
+    const names = ['o/first', 'o/second', 'o/third']
+    const result = await runSetup({ ...unavailable, evidence }, names)
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledOnce()
+  })
+
+  it('keeps judging the remaining repositories after an inaccessible alternative', async () => {
+    const evidence = [fixture, inaccessible, { ...second, did: 'Proof for o/third' }]
+    const result = await runSetup({ ...unavailable, evidence }, ['o/first', 'o/second', 'o/third'])
+    expect(result).toMatchObject({ passed: undefined, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'Error: This is an intentional failure.',
+    'RELEASE CHECK INTENTIONALLY FAILS!',
+    'This test intentionally fails.',
+    'This test fails by design.',
+    'This test fails on purpose.',
+    'This test fails intentionally.',
+    'This test fails deliberately.',
+    'This is a deliberate failure.',
+    'Deliberate failure',
+    'This failure is intentional.',
+    'This test was designed to fail.',
+    'It was a deliberate failure.',
+    'This check was an intentional failure.',
+    'The failure was intentional.',
+    'The test has been deliberately failing.',
+    'This fixture was configured to fail.',
+    'This is a deliberately failing test.',
+    'This test failed intentionally.',
+    'Error: release check intentionally fails',
+    'This test is meant to fail.',
+    'FAILED: AssertionError: This test is intended to fail.',
+    'npm ERR! Error: This test deliberately fails.',
+    'npm error: This test is meant to fail.',
+    'This test deliberately fails.',
+    'Test fails on purpose',
+    'Intentional failure',
+    'This check is intentionally failing',
+    'This test is designed to fail',
+    'This failure is deliberate',
+  ])('accepts explicit proof output with alternate wording: %s', async (saw) => {
+    const evidence = [{ ...second, saw }]
+    const result = await runSetup({ ...unavailable, evidence }, ['O/Second'])
+    expect(result).toMatchObject({ passed: undefined, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each(
+    [
+      [fixture],
+      [fixture, fixture],
+      [fixture, { ...inaccessible, saw: 'Not tried' }],
+      [fixture, { ...inaccessible, saw: 'Disabled' }],
+      [fixture, { ...inaccessible, saw: 'App has no access message absent' }],
+      [fixture, { ...inaccessible, url: 'https://other.example/repositories' }],
+      [fixture, { ...inaccessible, url: '' }],
+      [fixture, { ...inaccessible, did: 'Checked access for o/first' }],
+      [fixture, { ...inaccessible, did: 'Checked access for o/other' }],
+      [fixture, { ...inaccessible, did: second.did }],
+      [fixture, inaccessible, second],
+      [inaccessible, { ...inaccessible, did: 'Checked access for o/first' }],
+      [fixture, { ...fixture, did: 'Proof for o/other' }],
+      [fixture, { ...second, saw: 'FAILED: unexpected error' }],
+      [fixture, { ...second, saw: 'FAILED: Error: Error: Intentional failure' }],
+      [fixture, { ...second, saw: 'This test deliberately\nfails.' }],
+      [fixture, { ...second, saw: 'This test is intentionally fail' }],
+      [fixture, { ...second, saw: 'Checks passed, health still requires proof' }],
+      [fixture, { ...second, saw: 'This test does not deliberately fail' }],
+      [fixture, { ...second, saw: 'Error: This is not an intentional failure.' }],
+      [fixture, { ...second, saw: 'This test was never designed to fail.' }],
+      [fixture, { ...second, saw: 'This test was designed to fail if the login broke.' }],
+      [fixture, { ...second, saw: 'The log said this test was designed to fail.' }],
+      [fixture, { ...second, saw: 'Was this an intentional failure?' }],
+      [fixture, { ...second, saw: 'Error: This test is not meant to fail.' }],
+      [fixture, { ...second, saw: 'Error: expected “This test is meant to fail.”' }],
+      [fixture, { ...second, saw: 'ExpectedError: This test is meant to fail.' }],
+      [fixture, { ...second, saw: 'Error: release check intentionally fails was not found' }],
+      [fixture, { ...second, saw: 'Missing message: release check intentionally fails' }],
+      [fixture, second, { saw: 'Health still requires proof after a successful run' }],
+    ].map((evidence) => ({ evidence })),
+  )(
+    'preserves fallback findings without complete proof and access evidence (%#)',
+    async ({ evidence }) => {
+      const observed = 'Setup failed on the second repository.'
+      const result = await runSetup({ ...unavailable, observed, evidence })
+      expect(result.passed).toBe(false)
+      expect(reportFinding).toHaveBeenCalledWith(
+        expect.anything(),
+        7,
+        expect.objectContaining({ actual: observed, expected: setup.oracle }),
+      )
+    },
+  )
+
+  it('keeps the evidence and leaves setup unknown when every repository fails deliberately', async () => {
+    const evidence = [
+      { ...fixture, saw: 'Error: This is an intentional failure.' },
+      { ...second, saw: 'This test was designed to fail.' },
+    ]
+    const result = await runSetup({ ...unavailable, evidence })
+    expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('keeps every listed failure as evidence without filing a product finding', async () => {
+    const names = DELIBERATE_FAILURES.map((_, i) => `o/fixture-${i}`)
+    const evidence = DELIBERATE_FAILURES.map((saw, i) => ({
+      did: `Proof for ${names[i]}`,
+      saw,
+    }))
+    const result = await runSetup({ ...unavailable, evidence, findings: [] }, names)
+    expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  const repositories = Array.from({ length: 13 }, (_, i) => `o/test-${i}`)
+  const proofs = repositories.map((name) => ({ ...second, did: `Proof for ${name}` }))
+
+  it('keeps distinct proof for all 13 repositories beyond the screenshot limit', async () => {
+    const result = await runSetup({ ...unavailable, evidence: proofs }, repositories)
+    expect(result).toMatchObject({ passed: undefined, evidence: proofs })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { evidence: proofs.slice(0, 12) },
+    { evidence: [...proofs.slice(0, 12), proofs[0]] },
+    { evidence: [...proofs, { saw: 'Health still requires proof' }] },
+  ])(
+    'reports incomplete, duplicate or conflicting proof beyond 12 entries (%#)',
+    async ({ evidence }) => {
+      const result = await runSetup({ ...unavailable, evidence }, repositories)
+      expect(result.passed).toBe(false)
+      expect(reportFinding).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('does not truncate a conflicting observation after 12 deliberate failures', async () => {
+    const evidence = [...proofs.slice(0, 12), { saw: 'A check failed unexpectedly' }]
+    const result = await runSetup({ ...unavailable, evidence }, repositories.slice(0, 12))
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledOnce()
+  })
+
+  it('still reports an unexplained failure even if the agent says preparation failed', async () => {
+    const observed = 'Test failed and health still requires proof.'
+    const result = await runSetup({
+      prepared: false,
+      passed: false,
+      observed,
+      evidence: [{ saw: 'FAILED' }],
+    })
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledWith(
+      expect.anything(),
+      7,
+      expect.objectContaining({ actual: observed, expected: setup.oracle }),
+    )
+  })
+
+  it('judges the next repository even when the first deliberately failed', async () => {
+    const result = await runSetup({
+      prepared: true,
+      passed: true,
+      observed: 'All checks passed and health is clear.',
+      evidence: [fixture, { saw: 'Repository health 0' }],
+    })
+    expect(result.passed).toBe(true)
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('reports unresolved health after a successful proof', async () => {
+    const finding = { title: 'Health still requires proof', expected: setup.oracle, actual: 'Red' }
+    await runSetup({
+      prepared: true,
+      passed: false,
+      observed: 'The second repository passed both checks but health still requires proof.',
+      evidence: [fixture],
+      findings: [finding],
+    })
+    expect(reportFinding).toHaveBeenCalledWith(
+      expect.anything(),
+      7,
+      expect.objectContaining(finding),
+    )
+  })
+})
 
 describe('runRound and staging', () => {
   it('checks staging against the round’s tag before the first agent', async () => {

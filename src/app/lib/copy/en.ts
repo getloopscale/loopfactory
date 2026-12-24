@@ -83,6 +83,14 @@ export const en = {
     signOut: 'Sign out',
   },
   requests: {
+    large: 'Large request — propose steps before starting',
+    steps: 'View steps',
+    proposed: 'Proposed',
+    pending: 'Waiting to be filed',
+    confirmSteps: 'Confirm steps and start',
+    retrySteps: 'Retry remaining steps',
+    progress: (n: number, total: number) => `${n} of ${total} live`,
+    filed: (n: number, total: number) => `${n} of ${total} issues filed`,
     title: 'Requests',
     lede: 'Each request from the moment you ask until it is live.',
     newRequest: 'New request',
@@ -596,6 +604,7 @@ export const en = {
     runsInDays: (n: number) => `runs again in ${n}d`,
   },
   newJob: {
+    chooseRepository: 'Choose a repository',
     open: 'New job',
     title: 'New job',
     description:
@@ -606,6 +615,7 @@ export const en = {
     titleField: 'Title',
     bodyField: 'What should it do, and how will you know it works?',
     startNow: 'Start now',
+    needsApproval: 'Require owner approval before merging (needs-approval)',
     create: 'Create job',
     close: 'Close',
   },
@@ -1172,7 +1182,7 @@ export const en = {
     loading: 'Loading…',
     status: { ok: 'ready', warn: 'check', missing: 'needed' },
     readyTitle: 'Ready to build',
-    readyDescription: 'Plan the work, or open a job, and the factory takes it from there.',
+    readyDescription: 'Open Requests to describe the work and follow it until it goes live.',
     planTheWork: 'Plan the work',
     notReadyTitle: 'Not ready yet',
     notReadyDescription: 'Fix the lines marked needed, then check again.',
@@ -1331,7 +1341,11 @@ export const en = {
     selfDeploy: {
       title: 'Production deploys',
       none: 'No release has been decided over yet.',
+      serving: (commit: string) => `Production serves ${commit}`,
       outcome: {
+        gate_passed: 'staging gate passed',
+        gate_failed: 'staging gate failed',
+        read_failed: 'read failed',
         blocked: 'not deployed',
         waiting: 'waiting for running tasks',
         trial: 'trial, not deployed',
@@ -1489,6 +1503,9 @@ export const en = {
     failedTitle: "I couldn't answer",
     noAnswer:
       'The assistant returned no answer. I can’t confirm whether the requested action took place. Check before trying again.',
+    useLastMessage: 'Use last message as issue',
+    createManually: 'Create issue manually',
+    checkIssue: 'Check GitHub first to avoid opening the same issue twice.',
     issueCreated: 'Issue created',
     failedHint:
       'The model did not answer. The most common cause is the OpenRouter key being out of credit or without permission for this model. The "Setup" page shows what is ready. Try again in a moment.',
@@ -1735,6 +1752,11 @@ export const en = {
       request: (id: string, note: string) =>
         `Send task ${id} back to the agent with this note:\n${note}`,
     },
+    answerQuestion: {
+      title: 'Answer a waiting question',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Record this answer, continue the task and post it on ${repository}#${issueNumber}?\n\n${answer}`,
+    },
     startIssue: {
       title: 'Start an existing issue',
       request: (repository: string, issueNumber: string) =>
@@ -1829,6 +1851,7 @@ export const en = {
   activity: {
     reads: {
       factory_status: "the factory's state",
+      read_issue: 'the GitHub issue and comments',
       list_tasks: 'the tasks',
       task_detail: 'the details of a task',
       backlog_progress: 'the progress of the backlog',
@@ -1844,6 +1867,7 @@ export const en = {
     changes: {
       retry_task: 'started a task over',
       request_changes: 'sent work back with a note',
+      answer_question: 'recorded the answer',
       start_issue: 'added the factory label',
       start_job: 'opened an issue and started',
       create_issue: 'opened an issue',
@@ -1966,6 +1990,8 @@ export const en = {
           "Reads the knowledge base in /tmp/knowledge: your rules (knowledge/) and the factory's notes (memory/), only the global ones and this project's. The factory copies the base before the agent starts and again every minute it changes; the sandbox never fetches anything nor keeps a credential of the base.",
         factory_status:
           'The state of the factory now: tasks by stage, the repositories it works in and how each is set up, how it is configured, and the progress of the backlog feeder.',
+        read_issue: 'Reads a GitHub issue, its comments and any waiting question.',
+        answer_question: 'Records an answer, continues the task and posts the answer on GitHub.',
         list_tasks:
           'Lists tasks, the most recently active first, filtered by stage, by lane or column of the board, or by part of the repository name.',
         task_detail:
@@ -2145,7 +2171,7 @@ export const en = {
       'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
       'self-deploy':
-        'Moves production to the newest release of the factory once its release check round on staging passed, and rolls back when it does not come up.',
+        'Deploys the newest release that passed the short staging checks and contains the running build. Restores the previous build if health checks fail.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
       'watch-promotions':

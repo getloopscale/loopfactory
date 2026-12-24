@@ -165,8 +165,8 @@ export type DoctorFacts = {
     names: { integration: string; preRelease: string; release: string }
     missing: string[]
   }>
-  /** Whether the `factory` label exists. */
-  label: Read<boolean>
+  /** The repository labels used to start work and request approval. */
+  label: Read<{ name: string; exists: boolean }[]>
   /** The status checks the integration branch requires. */
   required: Read<string[]>
   recent: Read<RecentChecks>
@@ -312,14 +312,15 @@ export function branchesItem(repo: string, branches: DoctorFacts['branches']): D
   )
 }
 
-export function labelItem(repo: string, label: Read<boolean>): DoctorItem {
+export function labelItem(repo: string, label: DoctorFacts['label']): DoctorItem {
   if (!label.read) return unknownItem('label', label)
-  if (label.value) return fine('label', 'ok_label')
+  const missing = label.value.filter((l) => !l.exists).map((l) => l.name)
+  if (!missing.length) return fine('label', 'ok_label')
   return problem(
     'label',
     'warn',
     'label_missing',
-    { repo },
+    { repo, missing: missing.join(', ') },
     {
       link: `https://github.com/${repo}/labels`,
       canRepair: true,

@@ -233,14 +233,14 @@ describe('the catalog of agents', () => {
     expect(agent('reviewer', { FACTORY_REVIEWER: 'codex' }).engine.value).toBe(
       'codex · modelo padrão',
     )
-    expect(agent('chat').engine.value).toContain('openrouter/google/gemini-2.5-flash')
+    expect(agent('chat').engine.value).toContain('openrouter/anthropic/claude-haiku-5.5')
     expect(agent('chat', { FACTORY_CHAT_MODEL: 'openrouter/x/y' }).engine.value).toContain(
       'openrouter/x/y',
     )
     expect(agent('guide-board', { FACTORY_GUIDE_MODEL: 'openrouter/g/h' }).engine.value).toContain(
       'openrouter/g/h',
     )
-    expect(agent('assist').engine.value).toBe('anthropic/claude-sonnet-4-6')
+    expect(agent('assist').engine.value).toBe('openrouter/anthropic/claude-haiku-5.5')
     expect(agent('assist-setup', { FACTORY_ASSIST_MODEL: 'openrouter/a/b' }).engine.value).toBe(
       'openrouter/a/b',
     )

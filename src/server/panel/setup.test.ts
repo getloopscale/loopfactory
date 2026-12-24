@@ -317,7 +317,11 @@ describe('the link to choose repositories', () => {
 describe('the writing assistant', () => {
   const assistant = async (env: NodeJS.ProcessEnv) =>
     item(
-      await setupReport({ env: { ...full, ...env }, github: app(), enabledRepositories: 1 }),
+      await setupReport({
+        env: { ...full, FACTORY_ASSIST_MODEL: 'anthropic/claude-sonnet-4-6', ...env },
+        github: app(),
+        enabledRepositories: 1,
+      }),
       'assistant',
     )
 
@@ -327,7 +331,7 @@ describe('the writing assistant', () => {
     expect(off).toMatchObject({ status: 'warn' })
     expect(off.detail).toContain('ANTHROPIC_API_KEY')
     const report = await setupReport({
-      env: { ...full, ANTHROPIC_API_KEY: '' },
+      env: { ...full, FACTORY_ASSIST_MODEL: 'anthropic/claude-sonnet-4-6', ANTHROPIC_API_KEY: '' },
       github: app(),
       enabledRepositories: 1,
     })
@@ -392,7 +396,14 @@ describe('a key OpenRouter refuses (#1137)', () => {
   })
 
   it('leaves a writing assistant on another provider as it was', async () => {
-    const { run } = report({ OPENROUTER_API_KEY: 'k', ANTHROPIC_API_KEY: 'a' }, refused)
+    const { run } = report(
+      {
+        OPENROUTER_API_KEY: 'k',
+        ANTHROPIC_API_KEY: 'a',
+        FACTORY_ASSIST_MODEL: 'anthropic/claude-sonnet-4-6',
+      },
+      refused,
+    )
     const out = await run()
     expect(item(out, 'assistant').status).toBe('ok')
     expect(item(out, 'chat').status).toBe('warn')

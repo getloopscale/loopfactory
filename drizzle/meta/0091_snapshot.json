@@ -1,5 +1,5 @@
 {
-  "id": "e16559c0-9e40-43f7-b57f-2e605dddafca",
+  "id": "ac934d98-c1aa-48b6-91c5-1945bc765755",
   "prevId": "99a2396f-ff84-42a4-bf08-2756df308aae",
   "version": "7",
   "dialect": "postgresql",
@@ -319,13 +319,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "cost_estimated": {
-          "name": "cost_estimated",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "duration_ms": {
           "name": "duration_ms",
           "type": "integer",
@@ -568,6 +561,12 @@
       "name": "business_request",
       "schema": "",
       "columns": {
+        "plan_id": {
+          "name": "plan_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -638,6 +637,21 @@
         }
       },
       "indexes": {
+        "business_request_plan": {
+          "name": "business_request_plan",
+          "columns": [
+            {
+              "expression": "plan_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "business_request_submission": {
           "name": "business_request_submission",
           "columns": [
@@ -696,7 +710,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "business_request_plan_id_plan_id_fk": {
+          "name": "business_request_plan_id_plan_id_fk",
+          "tableFrom": "business_request",
+          "tableTo": "plan",
+          "columnsFrom": [
+            "plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3439,6 +3467,12 @@
       "name": "plan",
       "schema": "",
       "columns": {
+        "confirmed_at": {
+          "name": "confirmed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",
@@ -3517,6 +3551,12 @@
       "name": "plan_item",
       "schema": "",
       "columns": {
+        "filing_at": {
+          "name": "filing_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "serial",

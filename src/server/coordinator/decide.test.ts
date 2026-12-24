@@ -575,6 +575,20 @@ describe('a security exception that waits for a fix upstream', () => {
   })
 })
 
+it('reserves a labelled approval handoff for the owner even when the pull conflicts', () => {
+  const [hold] = recognise({
+    taskId: 7,
+    stage: 'handoff',
+    headSha: 'abc1234def',
+    last: readOf({ stage: 'handoff', id: 12, detail: { cause: 'owner_approval' } }),
+    automaticRuns: readOf(0),
+    findings: [],
+    pullRequest: readOf({ conflicting: true, base: 'workspace' }),
+  })
+  expect(hold).toMatchObject({ kind: 'handoff', ownerOnly: true })
+  expect(decide(hold!, []).action).toBe('escalate')
+})
+
 describe('work held for evaluation', () => {
   const held = (conflicting: boolean, base = 'integration') =>
     recognise({

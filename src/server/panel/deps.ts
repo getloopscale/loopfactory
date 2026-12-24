@@ -1,3 +1,4 @@
+import { modelReadinessJudge } from '../scheduler/judge'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { QueueClient } from 'loopzero/server/jobs'
 
@@ -112,6 +113,7 @@ export function workDeps(env: NodeJS.ProcessEnv = process.env): WorkDeps {
     installUrl: slug ? `https://github.com/apps/${slug}/installations/new` : undefined,
     agents: Object.keys(harnessRegistry(env)),
     inTransaction: inTransactionForPlan,
+    recovery: { listIssuesSince, botUserId: appBotUserId(env) },
   }
 }
 
@@ -167,6 +169,8 @@ export function answerDeps() {
 export function businessDeps(env: NodeJS.ProcessEnv = process.env): BusinessDeps {
   return {
     ...answerDeps(),
+    planTransaction: inTransactionForPlan,
+    judge: async (message) => modelReadinessJudge()(message),
     github: githubAppFromEnv(env),
     issues: createIssuesApi(),
     api: createGithubApi(),
