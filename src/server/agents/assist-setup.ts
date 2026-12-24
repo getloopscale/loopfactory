@@ -15,9 +15,13 @@ export const policy = ownerOnly
  * What it may read is limited to the files that say how a project is built and tested
  * (`factory/repo-reader.ts`).
  */
-export default buildAssistant(assistModel(), {
-  system: SETUP_INSTRUCTIONS,
-  tools: { propose: proposeTool, repo_files: repoTreeTool, repo_file: repoFileTool },
-  asks: {},
-  maxInput: 12_000,
-})
+export default buildAssistant(
+  assistModel(),
+  {
+    system: SETUP_INSTRUCTIONS,
+    tools: { propose: proposeTool, repo_files: repoTreeTool, repo_file: repoFileTool },
+    asks: {},
+    maxInput: 12_000,
+  },
+  'assist-setup',
+)
