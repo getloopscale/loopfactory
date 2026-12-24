@@ -14,6 +14,7 @@ import {
   type SandboxNetworkRule,
 } from 'e2b'
 
+import { providerKey } from './provider-keys'
 import { lineSplitter } from './docker-sandbox'
 import {
   isDroppedStream,
@@ -376,7 +377,7 @@ export function e2bMaxSessionMs(env: NodeJS.ProcessEnv = process.env): number {
 /** What a sandbox is created with, the owner included, so a listing says who it belongs to. */
 export function sandboxOptions(spec: SandboxSpec, env: NodeJS.ProcessEnv = process.env) {
   return {
-    apiKey: env.E2B_API_KEY,
+    apiKey: providerKey('e2b', env),
     timeoutMs: Math.min(spec.timeoutMs, e2bMaxSessionMs(env)),
     envs: envFor(spec.image),
     network: networkFor(spec),
@@ -395,7 +396,7 @@ export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): Isolat
   const maxSessionMs = e2bMaxSessionMs(env)
   const options = (spec: SandboxSpec) => sandboxOptions(spec, env)
   const remove = (snapshotId: string) =>
-    Sandbox.deleteSnapshot(snapshotId, { apiKey: env.E2B_API_KEY }).then(() => {})
+    Sandbox.deleteSnapshot(snapshotId, { apiKey: providerKey('e2b', env) }).then(() => {})
   // Snapshots a sandbox of this process was restored from. Deleting one now would fail; the sandbox deletes
   // it when it stops, which is what a caller asking for the deletion wants.
   const restoredFrom = new Set<string>()
@@ -404,7 +405,7 @@ export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): Isolat
     maxSessionMs,
     maxSandboxes: e2bSandboxLimit(env),
     async listSandboxes() {
-      const paginator = Sandbox.list({ apiKey: env.E2B_API_KEY })
+      const paginator = Sandbox.list({ apiKey: providerKey('e2b', env) })
       const found: ListedSandbox[] = []
       while (paginator.hasNext) {
         for (const info of await paginator.nextItems()) {
@@ -422,7 +423,7 @@ export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): Isolat
       // (docs.e2b.dev/sandbox/snapshots, read 2026-11-29) calls a snapshot "a persistent point-in-time capture of a
       // running sandbox", states no expiry, TTL or automatic deletion, and documents only `Sandbox.deleteSnapshot`,
       // so one whose delete failed stays at the provider until it is listed here and someone deletes it.
-      const paginator = Sandbox.listSnapshots({ apiKey: env.E2B_API_KEY })
+      const paginator = Sandbox.listSnapshots({ apiKey: providerKey('e2b', env) })
       const found: ListedSnapshot[] = []
       while (paginator.hasNext) {
         for (const info of await paginator.nextItems()) found.push({ id: info.snapshotId })
@@ -430,14 +431,14 @@ export function e2bSandboxProvider(env: NodeJS.ProcessEnv = process.env): Isolat
       return found
     },
     async killSandbox(id) {
-      await Sandbox.kill(id, { apiKey: env.E2B_API_KEY })
+      await Sandbox.kill(id, { apiKey: providerKey('e2b', env) })
     },
     async reconnect(sandboxId, spec) {
-      return wrap(await Sandbox.connect(sandboxId, { apiKey: env.E2B_API_KEY }), spec)
+      return wrap(await Sandbox.connect(sandboxId, { apiKey: providerKey('e2b', env) }), spec)
     },
     async imageAvailable(image) {
       return templateTagExists(templateFor(image), (name) =>
-        Template.getTags(name, { apiKey: env.E2B_API_KEY }),
+        Template.getTags(name, { apiKey: providerKey('e2b', env) }),
       )
     },
     async create(spec) {

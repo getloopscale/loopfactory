@@ -1595,6 +1595,23 @@ export const ptBR: Copy = {
     },
   },
   setup: {
+    providerAccount: {
+      change: 'Trocar conta',
+      key: 'Nova chave de API',
+      save: 'Salvar chave',
+      cancel: 'Cancelar',
+      checking: 'Verificando a chave…',
+      environment: 'Do ambiente',
+      saved: 'Conta alterada.',
+      failed: 'Não foi possível salvar a chave. Tente novamente.',
+      unavailable: 'O provedor não confirmou a chave. Tente novamente.',
+      projectMissing: 'Configure a equipe e o projeto da Vercel antes de trocar o token.',
+      refused: 'O provedor recusou a chave',
+      queued: 'Aguardando a preparação dos modelos da E2B…',
+      default: 'Preparando o modelo padrão da E2B…',
+      browser: 'Preparando o modelo com navegador da E2B…',
+      buildFailed: 'A preparação dos modelos da E2B falhou. A conta anterior continua ativa.',
+    },
     labels: {
       events: 'Eventos do webhook',
       secret: 'Segredo do webhook',

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 
+import type { KeyProvider } from '../../shared/panel'
 import type { KeyCheck, Probes } from './setup'
 
 const ASK_MS = 4_000
@@ -49,6 +50,7 @@ export async function openrouterCredit(
   try {
     const res = await ask('https://openrouter.ai/api/v1/credits', {
       headers: { authorization: `Bearer ${key}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(ASK_MS),
     })
     if (!res.ok) return undefined
@@ -73,7 +75,8 @@ const SAID_MAX = 200
 export function providerSaid(body: string, key: string): string | undefined {
   let said: unknown
   try {
-    said = (JSON.parse(body) as { error?: { message?: unknown } } | null)?.error?.message
+    const data = JSON.parse(body) as { error?: { message?: unknown }; message?: unknown } | null
+    said = data?.error?.message ?? data?.message
   } catch {
     return undefined
   }
@@ -91,22 +94,44 @@ export async function openrouterKey(
   key: string,
   ask: typeof fetch = fetch,
 ): Promise<KeyCheck | undefined> {
-  try {
-    const res = await ask('https://openrouter.ai/api/v1/key', {
-      headers: { authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(ASK_MS),
-    })
-    if (res.ok) return { state: 'accepted' }
-    if (res.status !== 401) return undefined
-    const said = providerSaid(await res.text().catch(() => ''), key)
-    return { state: 'refused', status: res.status, ...(said ? { said } : {}) }
-  } catch {
-    return undefined
-  }
+  const result = await checkProviderKey('openrouter', key, process.env, ask)
+  return result?.state === 'refused' && result.status !== 401 ? undefined : result
 }
 
 export const realProbes: Probes = {
   docker: dockerRunning,
   openrouterCredit: (key) => openrouterCredit(key),
   openrouterKey: (key) => openrouterKey(key),
+}
+
+/** A candidate must get a positive answer. Never follow a redirect with a provider header. */
+export async function checkProviderKey(
+  provider: KeyProvider,
+  key: string,
+  env = process.env,
+  ask: typeof fetch = fetch,
+): Promise<KeyCheck | undefined> {
+  const bearer = { authorization: `Bearer ${key}` }
+  const requests: Record<KeyProvider, [string, Record<string, string>]> = {
+    openrouter: ['https://openrouter.ai/api/v1/key', bearer],
+    anthropic: [
+      'https://api.anthropic.com/v1/models?limit=1',
+      { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    ],
+    openai: ['https://api.openai.com/v1/models', bearer],
+    e2b: ['https://api.e2b.dev/v2/sandboxes?limit=1', { 'x-api-key': key }],
+    vercel: [
+      `https://api.vercel.com/v9/projects/${encodeURIComponent(env.VERCEL_PROJECT_ID ?? '')}?teamId=${encodeURIComponent(env.VERCEL_TEAM_ID ?? '')}`,
+      bearer,
+    ],
+  }
+  const [url, headers] = requests[provider]
+  try {
+    const res = await ask(url, { headers, redirect: 'error', signal: AbortSignal.timeout(ASK_MS) })
+    if (res.ok) return { state: 'accepted' }
+    const said = providerSaid(await res.text(), key)
+    return { state: 'refused', status: res.status, said }
+  } catch {
+    return undefined
+  }
 }

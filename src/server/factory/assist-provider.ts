@@ -286,3 +286,9 @@ export function watchedProviders(
     }
   })
 }
+
+export async function clearProviderRefusal(db: Database, provider: string) {
+  const key = refusalKey(provider)
+  await db.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
+  await db.delete(setting).where(eq(setting.key, key))
+}

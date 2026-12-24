@@ -1430,3 +1430,55 @@ describe('a new job', () => {
     ).toMatchObject({ disabled: true })
   })
 })
+
+it('shows key controls alongside the existing subscription sign-ins on Setup', async () => {
+  const data: SetupReport = {
+    ready: true,
+    items: [
+      {
+        id: 'sandbox',
+        label: 'Sandbox',
+        status: 'ok',
+        detail: 'Sandbox',
+        account: { provider: 'vercel', lastFour: '1234' },
+      },
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        status: 'ok',
+        detail: 'Subscription',
+        account: { provider: 'anthropic' },
+      },
+      {
+        id: 'codex',
+        label: 'Codex',
+        status: 'ok',
+        detail: 'Subscription',
+        account: { provider: 'openai' },
+      },
+      {
+        id: 'chat',
+        label: 'Chat',
+        status: 'ok',
+        detail: 'Chat',
+        account: { provider: 'openrouter' },
+      },
+    ],
+  }
+  serve({
+    'GET /api/panel/setup': data,
+    'GET /api/panel/claude/login': { status: 'idle' },
+    'GET /api/panel/codex/login': { account: { connected: false }, login: { status: 'idle' } },
+  })
+  render(
+    <MemoryRouter>
+      <SetupPage />
+    </MemoryRouter>,
+  )
+  expect(await screen.findByText('Connect Codex')).toBeTruthy()
+  expect(screen.getByText(/Vercel.*1234/)).toBeTruthy()
+  expect(screen.getAllByText('Change account').length).toBeGreaterThanOrEqual(4)
+  expect(calls.map((call) => call.url)).toEqual(
+    expect.arrayContaining(['/api/panel/claude/login', '/api/panel/codex/login']),
+  )
+})

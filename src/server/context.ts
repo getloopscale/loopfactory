@@ -1,3 +1,4 @@
+import { refreshModelKeys } from './factory/provider-keys'
 import { sessionFromNodeRequest, subjectOfSession } from './panel/session'
 
 /**
@@ -18,5 +19,8 @@ export async function createContext({ request }: { request: never }) {
       return null
     }
   })
+  // LoopZero resolves a cached agent's key from process.env after checking the owner policy.
+  if (subject?.id === 'owner' && (request as { url?: string }).url?.startsWith('/api/agents/'))
+    refreshModelKeys()
   return subject ? { subject } : {}
 }

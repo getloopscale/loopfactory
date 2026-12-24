@@ -813,3 +813,32 @@ describe('the events the App subscribes to', () => {
     expect(report.items.map((i) => i.id)).not.toContain('events')
   })
 })
+
+it('attaches only masked metadata to each relevant Setup line', async () => {
+  const report = await setupReport({
+    env: {
+      ...full,
+      FACTORY_SANDBOX: 'e2b',
+      E2B_API_KEY: 'secret-team',
+      FACTORY_ASSIST_MODEL: 'openai/model',
+    },
+    github: app(),
+    enabledRepositories: 1,
+    accounts: {
+      e2b: { provider: 'e2b', lastFour: 'team', progress: 'browser' },
+      openai: { provider: 'openai' },
+      anthropic: { provider: 'anthropic' },
+      openrouter: { provider: 'openrouter' },
+    },
+  })
+  expect(item(report, 'sandbox').account).toEqual({
+    provider: 'e2b',
+    lastFour: 'team',
+    progress: 'browser',
+  })
+  expect(item(report, 'assistant').account?.provider).toBe('openai')
+  expect(item(report, 'chat').account?.provider).toBe('openrouter')
+  expect(item(report, 'claude').account?.provider).toBe('anthropic')
+  expect(item(report, 'codex').account?.provider).toBe('openai')
+  expect(JSON.stringify(report)).not.toContain('secret-team')
+})

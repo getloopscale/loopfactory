@@ -1,4 +1,12 @@
-import { Provider } from 'loopzero-agents'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { saveKey } from './provider-keys'
+import { AgentRunner, Provider } from 'loopzero-agents'
+import { resolveProvider } from 'loopzero/server/agent'
+import { oneShotAssistant } from './assistant'
+import { createContext } from '../context'
+import { panelSessions } from '../panel/oauth'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -457,4 +465,38 @@ describe('parseRefusal', () => {
       parseRefusal(JSON.stringify({ provider: 'anthropic', reason: 'credit' }), undefined),
     ).toBeNull()
   })
+})
+
+it('resolves current credentials for the next owner turn and a previously built judge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-keys-'))
+  const secret = 's'.repeat(40)
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  vi.stubEnv('FACTORY_PANEL_SECRET', secret)
+  vi.stubEnv('OPENROUTER_API_KEY', undefined)
+  const model = 'openrouter/openai/gpt-4.1-mini'
+  try {
+    const headers = new Headers()
+    await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via: 'token' })
+    const cookie = headers.get('set-cookie')?.split(';')[0]
+    const run = vi
+      .spyOn(AgentRunner.prototype, 'run')
+      .mockResolvedValue({ response: 'done', cost: 0 } as never)
+    const judge = oneShotAssistant(
+      'judge',
+      model,
+      { system: 'judge', knowledge: false, tools: {}, asks: {} },
+      1,
+    )
+    for (const key of ['first-key', 'replacement-key']) {
+      saveKey('openrouter', key)
+      await createContext({ request: { url: '/api/agents/chat', headers: { cookie } } as never })
+      expect(resolveProvider(model).apiKey).toBe(key)
+      process.env.OPENROUTER_API_KEY = 'stale'
+      await judge('check')
+      expect(run).toHaveBeenLastCalledWith('check', expect.objectContaining({ apiKey: key }))
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
 })

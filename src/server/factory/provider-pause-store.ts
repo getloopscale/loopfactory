@@ -189,3 +189,13 @@ export async function deferAfterRefusal(
 export function deferJobAfterRefusal(job: DeferredJob): Promise<void> {
   return deferAfterRefusal(getDb(), job, { enqueue: (queued) => jobBackend().enqueue(queued) })
 }
+
+/** Only jobs deferred by this module can be advanced. A held job must stay held. */
+export async function resumeAfterAccountChange(db: Database) {
+  await db.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
+  await endPause(db)
+  await db.execute(sql`update loopzero_jobs set available_at = now()
+    where idempotency_key ~ '-paused-[0-9]+-at-[0-9]+$'
+      and available_at > now() and available_at < 'infinity'
+      and failed_at is null and locked_until is null and attempts = 0`)
+}

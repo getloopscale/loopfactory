@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { changeAccount, prepareAccount, buildProgress } from '../panel/provider-account'
+import { providerKey } from './provider-keys'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -319,4 +324,107 @@ describe('a run queued again for after the pause, on the real queue (#1356)', ()
 
     expect(await queued()).toEqual([{ input: run.input }])
   })
+})
+
+describe('an E2B account change', () => {
+  const candidate = 'private-team-key'
+  let dir: string
+  let id: string
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'e2b-change-'))
+    vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+    vi.stubEnv('FACTORY_SANDBOX', 'e2b')
+    vi.stubEnv('E2B_API_KEY', 'old-team')
+    vi.stubGlobal('fetch', async () => Response.json([]))
+    await getPool().query('truncate loopzero_jobs')
+    await pauseOnRefusal(getDb(), REFUSED)
+    const queue = {
+      enqueueInTransaction: vi.fn(
+        async (
+          client: Parameters<ReturnType<typeof jobBackend>['enqueueInTransaction']>[0],
+          name: string,
+          input: { id: string },
+        ) => {
+          id = input.id
+          await jobBackend().enqueueInTransaction(client, { name, input })
+        },
+      ),
+    }
+    expect(await changeAccount('e2b', candidate, queue as never)).toEqual({ state: 'queued' })
+    expect(await buildProgress(getDb())).toBe('queued')
+    const jobs = await getPool().query('select input from loopzero_jobs')
+    expect(jobs.rows).toEqual([{ input: { id } }])
+    expect(JSON.stringify(jobs.rows)).not.toContain(candidate)
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    rmSync(dir, { recursive: true })
+  })
+
+  it('keeps the active key until both templates are ready, then wakes only paused jobs', async () => {
+    await deferWhilePaused(
+      getDb(),
+      { name: 'run-task', taskId: 23, input: { taskId: 23 } },
+      { enqueue: (job) => jobBackend().enqueue(job) },
+    )
+    await jobBackend().enqueue({ name: 'run-task', input: { taskId: 24 }, delaySeconds: 600 })
+    await prepareAccount(id, false, async (key, progress) => {
+      expect(key).toBe(candidate)
+      for (const step of ['default', 'browser'] as const) {
+        await progress(step)
+        expect(await buildProgress(getDb())).toBe(step)
+        expect(providerKey('e2b')).toBe('old-team')
+        expect(await readPause(getDb())).not.toBeNull()
+      }
+    })
+    expect(providerKey('e2b')).toBe(candidate)
+    expect(await buildProgress(getDb())).toBeUndefined()
+    expect(await readPause(getDb())).toBeNull()
+    expect(
+      (
+        await getPool().query(
+          "select input from loopzero_jobs where name='run-task' and available_at<=now()",
+        )
+      ).rows,
+    ).toEqual([{ input: { taskId: 23 } }])
+    expect(readdirSync(dir)).toEqual(['e2b'])
+  })
+
+  it('ignores a superseded delivery even when its last template succeeded', async () => {
+    const old = id
+    let replacement = ''
+    await prepareAccount(old, false, async (_key, progress) => {
+      await progress('browser')
+      const queue = {
+        enqueueInTransaction: async (_client: unknown, _name: string, input: { id: string }) => {
+          replacement = input.id
+        },
+      }
+      await changeAccount('e2b', 'newer-team-key', queue as never)
+    })
+    expect(providerKey('e2b')).toBe('old-team')
+    expect(await buildProgress(getDb())).toBe('queued')
+    await prepareAccount(replacement, false, async () => {})
+    expect(providerKey('e2b')).toBe('newer-team-key')
+    expect(readdirSync(dir)).toEqual(['e2b'])
+  })
+
+  it.each(['default', 'browser', 'interrupted'])(
+    'keeps the old key and pause on %s failure',
+    async (step) => {
+      await prepareAccount(id, step === 'interrupted', async (_key, progress) => {
+        await progress('default')
+        if (step === 'browser') await progress('browser')
+        throw new Error(candidate)
+      })
+      expect(providerKey('e2b')).toBe('old-team')
+      expect(await buildProgress(getDb())).toBe('failed')
+      expect(await readPause(getDb())).not.toBeNull()
+      expect(readdirSync(dir)).toEqual([])
+      expect(JSON.stringify((await getPool().query('select * from setting')).rows)).not.toContain(
+        candidate,
+      )
+    },
+  )
 })

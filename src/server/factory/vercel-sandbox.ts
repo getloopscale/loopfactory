@@ -1,6 +1,7 @@
 import { SandboxBackend } from 'loopzero-agents/sandbox'
 import { APIError, Sandbox, Snapshot, type NetworkPolicy } from '@vercel/sandbox'
 
+import { providerKey } from './provider-keys'
 import type { IsolatedSandbox, IsolatedSandboxProvider, SandboxSpec } from './sandbox'
 import { assertIsolated, ImageRefused } from './sandbox'
 
@@ -72,7 +73,8 @@ export function networkPolicyFor(spec: SandboxSpec): NetworkPolicy {
  * issues for 12 hours. Returns nothing unless all three variables are set.
  */
 export function vercelCredentials(env: NodeJS.ProcessEnv = process.env) {
-  const { VERCEL_TOKEN: token, VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId } = env
+  const token = providerKey('vercel', env)
+  const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId } = env
   return token && teamId && projectId ? { token, teamId, projectId } : undefined
 }
 

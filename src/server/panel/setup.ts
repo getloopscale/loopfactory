@@ -1,11 +1,12 @@
 import { SETUP_CLI_EN, SETUP_ACTIONS_EN, SETUP_SAY_EN, type SetupSay } from '../../shared/setup-say'
 import type { AppEvents, AppHooks, AppRepos } from '../github/app'
 import type { KnowledgeStatus } from '../../shared/knowledge'
-import type { SetupItem, SetupReport } from '../../shared/panel'
+import type { SetupItem, SetupReport, KeyProvider, ProviderAccount } from '../../shared/panel'
 
 import { claudeAvailable } from '../factory/claude-login'
 import { claudeCredentialFromEnv } from '../factory/harness-claude'
 import { codexCredentialFromEnv } from '../factory/harness-codex'
+import { KEY_VARIABLE } from '../factory/provider-keys'
 import { assistModel } from '../factory/models'
 import { e2bMaxSessionMs } from '../factory/e2b-sandbox'
 import { missingRoutedEvents } from '../ingest/decide'
@@ -38,6 +39,7 @@ function link(action: keyof typeof SETUP_ACTIONS_EN, href: string) {
 const KEYS_PAGE = link('keys', 'https://openrouter.ai/settings/keys')
 
 export type SetupInput = {
+  accounts?: Partial<Record<KeyProvider, ProviderAccount>>
   env: NodeJS.ProcessEnv
   probes?: Probes
   /** The App, when its credentials are there to build it. */
@@ -49,10 +51,11 @@ export type SetupInput = {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const PROVIDER_KEYS: Record<string, string> = {
-  anthropic: 'ANTHROPIC_API_KEY',
-  openrouter: 'OPENROUTER_API_KEY',
-  openai: 'OPENAI_API_KEY',
+function assistantProvider(
+  env: NodeJS.ProcessEnv,
+): 'openrouter' | 'anthropic' | 'openai' | undefined {
+  const name = assistModel(env).split('/')[0]
+  return name === 'anthropic' || name === 'openrouter' || name === 'openai' ? name : undefined
 }
 
 /**
@@ -103,17 +106,16 @@ export function knowledgeItem(status: KnowledgeStatus): SetupItem {
 
 /** The helper under every text box calls a model with the factory's own key, which a subscription cannot be. */
 export function assistantItem(env: NodeJS.ProcessEnv, openrouter?: KeyCheck): SetupItem {
-  const model = assistModel(env)
-  const provider = model.split('/')[0]
-  const key = PROVIDER_KEYS[provider]
-  if (!key) {
+  const provider = assistantProvider(env)
+  if (!provider) {
     return {
       id: 'assistant',
       label: 'Writing assistant',
       status: 'warn',
-      ...say('providerUnknown', { provider }),
+      ...say('providerUnknown', { provider: assistModel(env).split('/')[0] }),
     }
   }
+  const key = KEY_VARIABLE[provider]
   if (env[key] && provider === 'openrouter' && openrouter?.state === 'refused') {
     return {
       id: 'assistant',
@@ -309,6 +311,7 @@ export async function chatItem(
  * one is there and what pays for it.
  */
 export async function setupReport({
+  accounts,
   env,
   github,
   enabledRepositories,
@@ -444,5 +447,19 @@ export async function setupReport({
         },
   )
   if (knowledge) items.push(knowledgeItem(knowledge))
+  if (accounts) {
+    const sandbox = env.FACTORY_SANDBOX?.trim() || 'vercel'
+    const providers: Record<string, KeyProvider | undefined> = {
+      sandbox: sandbox === 'e2b' || sandbox === 'vercel' ? sandbox : undefined,
+      claude: 'anthropic',
+      codex: 'openai',
+      chat: 'openrouter',
+      assistant: assistantProvider(env),
+    }
+    for (const item of items) {
+      const provider = providers[item.id]
+      if (provider) item.account = accounts[provider]
+    }
+  }
   return { ready: items.every((i) => i.status !== 'missing'), items }
 }

@@ -7,6 +7,7 @@
  */
 declare module 'loopzero/server/jobs' {
   interface JobRegistry {
+    'prepare-e2b-account': { id: string }
     'evaluate-configuration': { id: number }
     /** Runs one task end to end: sandbox, agent, push of `factory/<issue>`. */
     'run-task': {

@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { changeAccount } from '../panel/provider-account'
+import { providerKey } from './provider-keys'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -91,4 +96,26 @@ describe('the refusals every process reads (#1137)', () => {
     ])
     expect(await inboxAlerts(getDb())).toEqual([])
   })
+})
+
+it('activates a verified model key and clears only its own refusal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'model-change-'))
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  vi.stubEnv('OPENROUTER_API_KEY', 'previous')
+  vi.stubGlobal('fetch', async () => Response.json({ data: {} }))
+  try {
+    const store = settingStore()
+    await store.refused('openrouter', at(0), 'credit')
+    await store.refused('anthropic', at(0), 'credit')
+    expect(await changeAccount('openrouter', 'new-private-key', {} as never)).toEqual({
+      state: 'saved',
+    })
+    expect(providerKey('openrouter')).toBe('new-private-key')
+    expect(process.env.OPENROUTER_API_KEY).toBe('new-private-key')
+    expect((await readRefusals(getDb())).map((r) => r.provider)).toEqual(['anthropic'])
+  } finally {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
 })

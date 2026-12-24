@@ -1,12 +1,14 @@
 import { eq } from 'drizzle-orm'
 
-import type { SetupReport } from '../../shared/panel'
+import { KEY_PROVIDERS, type SetupReport } from '../../shared/panel'
 import { getDb } from '../db'
 import { repository } from '../db/schema'
 import { withClaudeToken } from '../factory/claude-token'
 import { githubAppFromEnv } from '../factory/deps'
+import { accountInfo, withProviderKeys } from '../factory/provider-keys'
 import { knowledgeStatus } from '../knowledge/sync'
 
+import { buildProgress } from './provider-account'
 import { setupReport } from './setup'
 import { realProbes } from './setup-probes'
 
@@ -22,8 +24,13 @@ export async function readSetup(env: NodeJS.ProcessEnv = process.env): Promise<S
     .select({ id: repository.id })
     .from(repository)
     .where(eq(repository.enabled, true))
+  const accounts = Object.fromEntries(
+    KEY_PROVIDERS.map((provider) => [provider, accountInfo(provider, env)]),
+  )
+  accounts.e2b.progress = await buildProgress(getDb())
   return setupReport({
-    env: withClaudeToken(env),
+    accounts,
+    env: withProviderKeys(withClaudeToken(env)),
     github,
     enabledRepositories: enabled.length,
     knowledge: await knowledgeStatus(getDb()),
