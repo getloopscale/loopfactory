@@ -300,13 +300,30 @@ describe('board', () => {
   })
 
   it('shows the attempt a task is on once it is past the first', async () => {
-    serve({ tasks: [card({ attempts: 2 })] })
+    serve({ tasks: [0, 1, 2].map((attempts) => card({ id: attempts + 1, attempts })) })
     render(
       <MemoryRouter>
         <Page />
       </MemoryRouter>,
     )
-    await waitFor(() => expect(screen.getByText(en.board.attempt(2))).toBeDefined())
+    await screen.findByText('attempt 2')
+    expect(screen.queryByText(/^attempt [01]\b/)).toBeNull()
+  })
+
+  it.each([
+    ['en', 'attempt 4'],
+    ['pt-BR', 'tentativa 4'],
+  ])('shows the actual attempt count beyond three in %s', async (language, label) => {
+    window.localStorage.setItem('aifactory.language', language)
+    serve({ tasks: [card({ issueNumber: 121, attempts: 4 })] })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <Page />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText(label)
   })
 
   it('shows the queue in the order the worker serves it, the first ten ranked and the rest after them', async () => {
