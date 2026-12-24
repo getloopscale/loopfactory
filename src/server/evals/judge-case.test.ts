@@ -85,7 +85,7 @@ describe('judgeCase', () => {
       expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
         status: 'passed',
       })
-      expect(f.stop).toHaveBeenCalledTimes(c.checks.length)
+      expect(f.stop).toHaveBeenCalledOnce()
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
@@ -129,7 +129,7 @@ describe('judgeCase', () => {
         ],
       }
       expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 37 })
-      expect(f.stop).toHaveBeenCalledTimes(2)
+      expect(f.stop).toHaveBeenCalledOnce()
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
@@ -146,7 +146,7 @@ describe('judgeCase', () => {
         ],
       }
       expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
-      expect(f.stop).toHaveBeenCalledTimes(2)
+      expect(f.stop).toHaveBeenCalledOnce()
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
@@ -363,6 +363,107 @@ describe('judgeCase', () => {
       rmSync(f.dir, { recursive: true, force: true })
     }
   })
+
+  it('restores Vitest setup files and their imported helpers from the reference', async () => {
+    const f = fixture(undefined, {
+      'vitest.config.ts':
+        "export default {test: {setupFiles: ['src/test/setup.ts', './other.ts']}}",
+      'src/test/setup.ts': 'candidate',
+      'src/test/helper.ts': 'candidate',
+      'other.ts': 'candidate',
+    })
+    try {
+      const mergedSha = commit(
+        f.dir,
+        {
+          'src/test/setup.ts': "import './helper'",
+          'src/test/helper.ts': 'trusted',
+          'other.ts': 'trusted',
+        },
+        'trusted setup',
+      )
+      const c = {
+        ...example(
+          'grep -q import src/test/setup.ts && grep -qx trusted src/test/helper.ts && grep -qx trusted other.ts',
+        ),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('restores workspace configs and pnpm hooks and removes candidate-only variants', async () => {
+    const f = fixture(undefined, {
+      'vitest.workspace.ts': 'candidate',
+      'packages/app/vitest.unit.config.ts': 'candidate',
+      '.pnpmfile.cjs': 'candidate',
+    })
+    try {
+      rmSync(join(f.dir, '.pnpmfile.cjs'))
+      const mergedSha = commit(
+        f.dir,
+        {
+          'vitest.workspace.ts': 'trusted',
+          'packages/app/vitest.unit.config.ts': 'trusted',
+          '.pnpmfile.mjs': 'trusted',
+        },
+        'trusted workspace',
+      )
+      const c = {
+        ...example(
+          'test ! -e .pnpmfile.cjs && grep -qx trusted .pnpmfile.mjs && grep -qx trusted vitest.workspace.ts && grep -qx trusted packages/app/vitest.unit.config.ts',
+        ),
+        baseSha: f.baseSha,
+        original: { mergedSha },
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    'node src/cli.js | grep -qx expected',
+    'node tools/cli.js | grep -qx expected',
+    'node src/check.js | grep -qx expected',
+    'npm run verify-cli | grep -qx expected',
+    'npm test',
+    'node src/cli.js | grep -qx expected && echo verify',
+  ])(
+    'judges the delivered application rather than restoring the reference CLI for %s',
+    async (command) => {
+      const f = fixture(undefined, {
+        'src/cli.js': "console.log('wrong')",
+        'tools/cli.js': "console.log('wrong')",
+        'src/check.js': "console.log('wrong')",
+        'tools/runner.cjs': "require('../src/cli.js')",
+        'package.json':
+          '{"scripts":{"test":"node src/cli.js | grep -qx expected","verify":"sh src/cli.js","verify-cli":"node tools/runner.cjs"}}',
+      })
+      try {
+        const mergedSha = commit(
+          f.dir,
+          {
+            'src/cli.js': "console.log('expected')",
+            'tools/cli.js': "console.log('expected')",
+            'src/check.js': "console.log('expected')",
+          },
+          'working reference',
+        )
+        const c = { ...example(command), baseSha: f.baseSha, original: { mergedSha } }
+        expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+          status: 'failed',
+          command,
+          exitCode: 1,
+        })
+      } finally {
+        rmSync(f.dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('uses the trusted base for synthetic quick case #9004 with a zero merge SHA', async () => {
     const f = fixture(undefined, { 'package.json': '{"scripts":{"test":"exit 0"}}' })
@@ -607,7 +708,7 @@ describe('judgeCase', () => {
         transfers: [{ from: 0, to: 1, path }],
       }
       await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(`Judge transfer conflict: ${path}`)
-      expect(f.stop).toHaveBeenCalledTimes(2)
+      expect(f.stop).toHaveBeenCalledOnce()
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
@@ -732,50 +833,127 @@ describe('judgeCase', () => {
     }
   })
 
-  it('reports dependency preparation failure before running the next check', async () => {
+  it('keeps installed dependencies and build output across recorded checks without transfer rules', async () => {
+    const dependencies = { example: 'file:packages/example' }
+    const f = fixture(undefined, {
+      'packages/example/value': 'installed',
+      'packages/example/package.json': '{"name":"example","version":"1.0.0"}',
+      'package.json': JSON.stringify({ dependencies }),
+      'package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { dependencies },
+          'node_modules/example': { resolved: 'packages/example', link: true },
+          'packages/example': { version: '1.0.0' },
+        },
+      }),
+    })
+    try {
+      const c = {
+        ...example(
+          'npm ci --offline --no-audit --no-fund',
+          'mkdir -p packages/app/dist && cp node_modules/example/value packages/app/dist/bundle',
+          'grep -qx installed packages/app/dist/bundle && test -f node_modules/example/value',
+        ),
+        baseSha: f.baseSha,
+        original: {
+          mergedSha: commit(f.dir, { 'reference.txt': 'trusted' }, 'trusted dependencies'),
+        },
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+      expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps build output while refreshing trusted configuration and tests before the next check', async () => {
+    const f = fixture(undefined, {
+      'package.json': '{"scripts":{"test":"sh runner.sh"}}',
+      'vitest.config.ts': "export default {test:{ setupFiles: ['./setup.js'] }}",
+      'setup.js': "import './setup-helper'",
+      'setup-helper.ts': 'trusted',
+    })
+    try {
+      const c = {
+        ...example(
+          "mkdir dist && cp answer dist/value && echo wrong > setup.js && echo wrong > setup-helper.js && echo 'exit 0' > tests/check.sh && echo 'exit 0' > runner.sh && touch .pnpmfile.cjs",
+          'npm test',
+        ),
+        baseSha: f.baseSha,
+        original: {
+          mergedSha: commit(f.dir, { 'reference.txt': 'trusted' }, 'trusted configuration'),
+        },
+        withheld: [
+          {
+            path: 'tests/check.sh',
+            content:
+              'test ! -e .pnpmfile.cjs && grep -q import setup.js && test ! -e setup-helper.js && cmp answer dist/value && exit 47 || exit 48',
+          },
+        ],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toMatchObject({
+        status: 'failed',
+        command: 'npm test',
+        exitCode: 47,
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a recorded installation failure before running the next check', async () => {
     const sandbox = scripted((cmd) =>
-      cmd.includes('--ignore-scripts') ? { exitCode: 8, stdout: 'Missing locked dependency' } : {},
+      cmd.endsWith('pnpm install --frozen-lockfile')
+        ? { exitCode: 8, stdout: 'Missing locked dependency' }
+        : {},
     )
     const c = example('pnpm install --frozen-lockfile', 'pnpm test')
     c.checks[0].name = 'install'
     expect(await judgeCase({ sandbox }, c, bundle)).toEqual({
       status: 'failed',
-      command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
+      command: 'pnpm install --frozen-lockfile',
       exitCode: 8,
       reason: expect.stringContaining('Missing locked dependency'),
     })
     expect(sandbox.backend.commands.some((cmd) => cmd.endsWith('&& pnpm test'))).toBe(false)
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.stopped).toBe(1)
   })
 
-  it('reports a timeout during dependency preparation as too slow', async () => {
-    const sandbox = scripted((cmd) => ({ timedOut: cmd.includes('--ignore-scripts'), exitCode: 0 }))
+  it('reports a timeout during recorded installation as too slow', async () => {
+    const sandbox = scripted((cmd) => ({
+      timedOut: cmd.endsWith('pnpm install --frozen-lockfile'),
+      exitCode: 0,
+    }))
     const execute = vi.spyOn(sandbox.backend, 'execute')
     const c = example('pnpm install --frozen-lockfile', 'pnpm test')
     c.checks[0].name = 'install'
     expect(await judgeCase({ sandbox, checkMs: 123 }, c, bundle)).toEqual({
       status: 'too_slow',
-      command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
+      command: 'pnpm install --frozen-lockfile',
     })
-    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('--ignore-pnpmfile'), {
-      timeoutMs: 123,
-    })
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.stringContaining('pnpm install --frozen-lockfile'),
+      {
+        timeoutMs: 123,
+      },
+    )
     expect(sandbox.backend.commands.some((cmd) => cmd.endsWith('&& pnpm test'))).toBe(false)
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.stopped).toBe(1)
   })
 
-  it('propagates sandbox errors during dependency preparation and stops both sandboxes', async () => {
+  it('propagates sandbox errors during installation and stops the sandbox', async () => {
     const sandbox = scripted((cmd) => {
-      if (cmd.includes('--ignore-scripts')) throw new Error('sandbox disconnected')
+      if (cmd.endsWith('pnpm install --frozen-lockfile')) throw new Error('sandbox disconnected')
       return {}
     })
     const c = example('pnpm install --frozen-lockfile', 'pnpm test')
     c.checks[0].name = 'install'
     await expect(judgeCase({ sandbox }, c, bundle)).rejects.toThrow('sandbox disconnected')
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.stopped).toBe(1)
   })
 
-  it('prepares fresh frozen dependencies without replaying candidate build or install scripts', async () => {
+  it('runs only the recorded installation and checks in order', async () => {
     const sandbox = scripted(() => ({}))
     const install =
       'corepack enable && pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=3072 pnpm build'
@@ -784,11 +962,10 @@ describe('judgeCase', () => {
     expect(await judgeCase({ sandbox }, c, bundle)).toEqual({ status: 'passed' })
     expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toEqual([
       expect.stringContaining(install),
-      expect.stringContaining('pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'),
       expect.stringContaining('pnpm test'),
     ])
-    expect(sandbox.specs).toHaveLength(2)
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.specs).toHaveLength(1)
+    expect(sandbox.stopped).toBe(1)
   })
 
   it('reports the first failing withheld check and its exit code', async () => {
@@ -799,7 +976,7 @@ describe('judgeCase', () => {
       exitCode: 9,
     })
     expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(2)
-    expect(sandbox.stopped).toBe(2)
+    expect(sandbox.stopped).toBe(1)
   })
 
   it('returns too_slow when a command reaches its limit', async () => {
@@ -820,8 +997,8 @@ describe('judgeCase', () => {
         status: 'passed',
       })
     }
-    expect(sandbox.specs).toHaveLength(4)
-    expect(sandbox.stopped).toBe(4)
+    expect(sandbox.specs).toHaveLength(2)
+    expect(sandbox.stopped).toBe(2)
     expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('cd '))).toHaveLength(4)
   })
 

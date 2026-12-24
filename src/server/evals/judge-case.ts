@@ -17,7 +17,7 @@ export type JudgeCase = Pick<
   original?: Pick<EvalCase['original'], 'mergedSha'>
   /** Repository-relative paths, bytes and optional Unix permission bits from trusted storage. */
   withheld: ReadonlyArray<{ path: string; content: string | Buffer; mode?: number }>
-  /** Independent of evidence artifacts. A missing list shares nothing between checks. */
+  /** Optional restrictions on which generated outputs the next checks may receive. */
   transfers?: readonly Transfer[]
 }
 
@@ -31,19 +31,11 @@ const REPO = '/tmp/judge-work'
 const BUNDLE = '/tmp/delivered.bundle'
 
 const RUNNER_FILES = [
-  'package.json',
-  'pnpm-lock.yaml',
-  'package-lock.json',
-  'npm-shrinkwrap.json',
-  'yarn.lock',
-  'bun.lock',
-  'bun.lockb',
-  'vitest.config.*',
-  'vite.config.*',
-  'jest.config.*',
-  'tsconfig*.json',
-  '.npmrc',
-  'pnpm-workspace.yaml',
+  ...QUALITY_GATE_FILES,
+  /^(?:package|package-lock|npm-shrinkwrap)\.json$/,
+  /^(?:pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/,
+  /^(?:vitest|vite|jest)\.config\..*$/s,
+  /^tsconfig.*\.json$/s,
 ]
 
 // Read scripts as data from the trusted tree, never by loading a module from the checkout.
@@ -58,6 +50,25 @@ const git = (...args) => execFileSync('git', args, {encoding: 'utf8', maxBuffer:
 const files = new Set(git('ls-tree', '-rz', '--name-only', ref).split('\0').filter(Boolean))
 const added = new Set(git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', ref, 'HEAD').split('\0'))
 const read = path => git('show', ref + ':' + path)
+const configs = [${RUNNER_FILES.join(',')}]
+const inputs = new Set()
+const modules = new Set()
+function dependency(dir, spec) {
+  const path = join(dir, spec.replace(/^<rootDir>\//, ''))
+  // Include possible shadowing files in the checkout as well as the trusted module.
+  for (const base of [path, path + '/index']) {
+    for (const suffix of ['', '.js', '.ts', '.mjs', '.mts', '.cjs', '.cts', '.tsx', '.jsx', '.json']) {
+      const file = base + suffix
+      if (files.has(file)) modules.add(file)
+      inputs.add(file)
+    }
+  }
+}
+for (const path of [...files, ...added]) {
+  if (!configs.some(pattern => pattern.test(basename(path)))) continue
+  inputs.add(path)
+  if (files.has(path) && /\.[cm]?[jt]sx?$/.test(path)) modules.add(path)
+}
 const scripts = new Map()
 for (const path of files) {
   if (basename(path) !== 'package.json') continue
@@ -81,24 +92,38 @@ for (const item of pending) {
   for (const token of words) {
     const word = token.replace(/^(['"])(.*)\1$/, '$2')
     if (/^[;&|()\n]$/.test(word)) { entry = true; continue }
-    for (const name of [word, 'pre' + word, 'post' + word]) {
-      pending.push(...(scripts.get(name) ?? []))
-      scripts.delete(name)
+    if (entry === true && /^(?:npm|pnpm|yarn|turbo)$/.test(word)) { entry = 'package'; continue }
+    if (entry === 'package') {
+      if (/^(run|run-script|exec|turbo)$/.test(word) || word.startsWith('-')) continue
+      if (!scripts.has(word) && !['ci', 'install'].includes(word)) continue
+      const names = [word, 'pre' + word, 'post' + word]
+      if (word === 'ci' || word === 'install') names.push('preinstall', 'install', 'postinstall', 'prepare')
+      for (const name of names) {
+        pending.push(...(scripts.get(name) ?? []))
+        scripts.delete(name)
+      }
+      entry = false
+      continue
     }
-    if (word === 'cd') { entry = 'cd'; continue }
+    if (entry === true && word === 'cd') { entry = 'cd'; continue }
     if (entry === 'cd') { dir = join(dir, word); entry = false; continue }
     if (entry === 'inline') { pending.push({dir, command: word}); entry = false; continue }
     if (entry === 'shell' && word === '-c') { entry = 'inline'; continue }
-    if (/^(?:sh|bash|dash|zsh)$/.test(basename(word))) { entry = 'shell'; continue }
-    if (/^(?:node|tsx|ts-node|bun|python3?|ruby|source|\.|--config|-c)$/.test(basename(word))) {
-      entry = 'file'
+    if (entry === true && /^(?:sh|bash|dash|zsh|source|\.)$/.test(basename(word))) { entry = 'shell'; continue }
+    if (entry === true && /^(?:node|tsx|ts-node|bun|python3?|ruby)$/.test(basename(word))) {
+      entry = 'interpreter'
       continue
     }
-    if (/^--config=/.test(word)) entry = '--config'
+    if (word === '--config' || word === '-c') { entry = 'config'; continue }
+    if (/^--config=/.test(word)) entry = 'config'
     else if (/^-|^\w+=/.test(word)) continue
     const path = join(dir, word.replace(/^--config=/, ''))
-    const shell = entry === 'shell' || /\.(?:ba|z)?sh$/.test(path)
-    const runner = entry && (entry !== true || word.includes('/'))
+    const config = entry === 'config'
+    const shell = entry === 'shell' || (entry === true && /\.(?:ba|z)?sh$/.test(path))
+    // An interpreter argument may be the application under test. Only take tooling
+    // from the reference, never arbitrary source paths or CLI arguments.
+    const tool = !item.recorded && /^(?:\.\/)?(?:(?:tools|scripts|tests?)\/)*(?:runner|check|test|verify)(?:[.-][^/]*)?$/.test(word)
+    const runner = config || shell || (tool && (entry === 'interpreter' || entry === true))
     entry = false
     if (!runner || seen.has(path)) continue
     // A recorded command may exercise a newly delivered executable. A trusted wrapper
@@ -106,11 +131,26 @@ for (const item of pending) {
     if (!files.has(path) && item.recorded) continue
     seen.add(path)
     if (!files.has(path) && !added.has(path)) continue
-    process.stdout.write(path + '\0')
+    if (config && files.has(path)) modules.add(path)
     if (files.has(path) && (shell || !basename(path).includes('.'))) pending.push({dir, command: read(path)})
   }
 }
-require('node:fs').writeFileSync('${RUNNER_INPUTS}', JSON.stringify([...seen]))
+for (const path of seen) inputs.add(path)
+// Resolve literal setup paths and local imports without evaluating trusted or delivered code.
+// Iterating the growing set also handles shared helpers and import cycles.
+for (const path of modules) {
+  const text = read(path)
+  const dir = dirname(path)
+  for (const m of text.matchAll(/\b(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|setupFile|testEnvironment)\b["']?\s*:\s*(\[[^\]]*\]|"[^"]*"|'[^']*')/g)) {
+    for (const value of m[1].matchAll(/["']([^"']+)["']/g)) dependency(dir, value[1])
+  }
+  for (const m of text.matchAll(/\b(?:from|import|require)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g))
+    dependency(dir, m[1])
+}
+for (const path of inputs) {
+  if (files.has(path) || added.has(path)) process.stdout.write(path + '\0')
+}
+require('node:fs').writeFileSync('${RUNNER_INPUTS}', JSON.stringify([...inputs]))
 `
 
 /** Setup failures belong to the caller, never to a recorded check. */
@@ -157,13 +197,11 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
     `${git} merge-base --is-ancestor HEAD ${head} && ${git} checkout --detach ${head}`,
   )
   // Include additions and deletions at every workspace depth. Keep candidate paths out of the shell.
-  const patterns = RUNNER_FILES.map((name) => quote(`:(glob)**/${name}`)).join(' ')
   const paths = '/tmp/judge-runner-files'
   const commands = quote(JSON.stringify(c.checks.map((check) => check.command)))
   await setup(
     backend,
-    `${git} diff --no-renames --name-only -z HEAD ${reference} -- ${patterns} > ${paths} && ` +
-      `(cd ${REPO} && node -e ${quote(runnerPaths)} ${reference} ${commands}) >> ${paths} && ` +
+    `(cd ${REPO} && node -e ${quote(runnerPaths)} ${reference} ${commands}) > ${paths} && ` +
       `(test ! -s ${paths} || ${git} --literal-pathspecs restore --source=${reference} --worktree --pathspec-from-file=${paths} --pathspec-file-nul)`,
   )
 }
@@ -198,14 +236,35 @@ const zlib = require('node:zlib')
 const [mode, archive, policy] = process.argv.slice(1)
 const inputs = new Map(JSON.parse(policy))
 // Only the receiving sandbox still has a trusted list. A producer has already run candidate code.
-const runners = mode === 'load' ? new Set(JSON.parse(fs.readFileSync('${RUNNER_INPUTS}', 'utf8'))) : new Set()
+const runners = mode === 'load' || mode === 'carry' ? new Set(JSON.parse(fs.readFileSync('${RUNNER_INPUTS}', 'utf8'))) : new Set()
 // A new manifest or ignore file can change a check even when no existing file is replaced.
 const protectedFiles = [
-  ${QUALITY_GATE_FILES.join(',')},
-  ${RUNNER_FILES.map((glob) => new RegExp('^' + glob.replaceAll('.', '\\.').replaceAll('*', '.*') + '$', 's')).join(',')},
+  ${RUNNER_FILES.join(',')},
   /^\..*ignore$/, /^\.gitattributes$/, /^\..+rc(?:\..+)?$/, /^\.env(?:\..*)?$/,
   /^(?:playwright|babel|webpack|rollup)\.config\..+$/, /^(?:biome|turbo)\.jsonc?$/,
 ]
+// Ordinary cases share generated files and installed dependency trees. Rebuild the checkout
+// first so an earlier command cannot supply Git metadata, tracked files or the runner policy.
+if (mode === 'carry') {
+  function carry(dir) {
+    for (const entry of fs.readdirSync(archive + '/' + dir, {withFileTypes: true})) {
+      const name = entry.name
+      const path = dir + name
+      if (name === '.git' || runners.has(path) || protectedFiles.some(pattern => pattern.test(name))) continue
+      if (/^(?:conftest\.py|__pycache__|tests?|__tests__)$/.test(name) || /\.(?:test|spec)\./.test(name)) continue
+      const existing = fs.lstatSync(path, {throwIfNoEntry: false})
+      if (entry.isDirectory() && name !== 'node_modules') {
+        if (existing && !existing.isDirectory()) continue
+        if (!existing) fs.mkdirSync(path)
+        carry(path + '/')
+      } else if (!existing && (entry.isFile() || entry.isDirectory())) {
+        fs.renameSync(archive + '/' + path, path)
+      }
+    }
+  }
+  carry('')
+  process.exit(0)
+}
 function allowed(path) {
   if (!inputs.has(path) || runners.has(path) || typeof path !== 'string' || path.includes('\0')) return false
   const parts = path.split('/')
@@ -303,19 +362,13 @@ async function saveOutputs(backend: SandboxBackend, rules: Transfer[]) {
 function failure(
   command: string,
   result: Awaited<ReturnType<SandboxBackend['execute']>>,
-  preparing = false,
 ): Verdict | undefined {
   if (result.timedOut) return { status: 'too_slow', command }
   if (result.exitCode === 0) return
-  const detail = [result.stderr, result.stdout]
+  const reason = [result.stderr, result.stdout]
     .map((text) => text.trim().slice(0, 2000))
     .filter(Boolean)
     .join('\n')
-  const reason = preparing
-    ? ['Dependency preparation failed under the reference configuration', detail]
-        .filter(Boolean)
-        .join('\n')
-    : detail
   return { status: 'failed', command, exitCode: result.exitCode, ...(reason && { reason }) }
 }
 
@@ -326,29 +379,29 @@ export async function judgeCase(
   bundle: Buffer,
 ): Promise<Verdict> {
   if (!c.checks.length) return { status: 'unjudged' }
-  // Never carry a writable filesystem, a package cache or a running process across checks.
-  let preparePnpm = false
   const transfers = c.transfers ?? []
   const outputs = new Map<number, Buffer>()
-  for (const [index, { name, command }] of c.checks.entries()) {
-    const sandbox = await createIsolatedSandbox(deps.sandbox, {
-      owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
-      timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
-      egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
-    })
-    try {
-      const { backend } = sandbox
-      await checkout(backend, c, bundle)
-      // Recreate the recorded pnpm dependencies without re-running the earlier build or its hooks.
-      if (preparePnpm) {
-        const install = 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'
-        const prepared = await backend.execute(`cd ${REPO} && ${install}`, {
-          timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
-        })
-        const failed = failure(install, prepared, true)
-        if (failed) return failed
+  const sandbox = await createIsolatedSandbox(deps.sandbox, {
+    owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
+    timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
+    egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
+  })
+  try {
+    const { backend } = sandbox
+    for (const [index, { command }] of c.checks.entries()) {
+      const previous = '/tmp/judge-previous'
+      if (index) {
+        await setup(
+          backend,
+          `rm -rf -- ${previous} ${BUNDLE} ${RUNNER_INPUTS} /tmp/judge-runner-files ${OUTPUTS} && mv -- ${REPO} ${previous} && test ! -L ${previous}`,
+        )
       }
+      await checkout(backend, c, bundle)
       await restore(backend, c.withheld)
+      if (index && !transfers.length) {
+        await setup(backend, `(cd ${REPO} && node -e ${quote(transfer)} carry ${previous} '[]')`)
+      }
+      if (index) await setup(backend, `rm -rf -- ${previous}`)
       // Check declarations together, even when a producer omitted a protected file or sent nothing.
       const incoming = transfers.filter((rule) => rule.to === index)
       if (incoming.length) await setup(backend, transferCommand('check', incoming))
@@ -372,15 +425,9 @@ export async function judgeCase(
         const bytes = await saveOutputs(backend, outgoing)
         if (bytes.length) outputs.set(index, bytes)
       }
-    } finally {
-      await sandbox.stop()
     }
-    if (
-      name === 'install' &&
-      /^(?:corepack enable && )?pnpm install --frozen-lockfile(?: && |$)/.test(command)
-    ) {
-      preparePnpm = true
-    }
+    return { status: 'passed' }
+  } finally {
+    await sandbox.stop()
   }
-  return { status: 'passed' }
 }
