@@ -2640,7 +2640,8 @@ describe('health', () => {
           endedAt: hoursAgo(1),
         },
       ])
-    const { selfDeploys } = await health(getDb(), NOW)
+    const { selfDeploys, servedCommit } = await health(getDb(), NOW)
+    expect(servedCommit).toBe((await import('../factory/build-identity')).buildCommit())
     expect(selfDeploys).toEqual([
       {
         id: 2,

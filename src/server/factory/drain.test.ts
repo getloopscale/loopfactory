@@ -137,3 +137,10 @@ describe('a restart of a process that runs tasks', () => {
     expect(JOB_SHUTDOWN_WAIT_MS).toBeGreaterThan(DEFAULT_TIMEOUTS.sandboxMs)
   })
 })
+
+it('defaults production to auto and overrides inherited self-deployment on staging', () => {
+  const production = readFileSync('ops/systemd/aifactory.service', 'utf8')
+  const staging = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  expect(production).toMatch(/^Environment=FACTORY_SELF_DEPLOY_MODE=auto$/m)
+  expect(staging).toMatch(/^ExecStart=\/usr\/bin\/env .*FACTORY_SELF_DEPLOY_MODE=off /m)
+})

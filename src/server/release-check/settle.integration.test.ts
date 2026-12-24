@@ -7,6 +7,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
   failureSignature,
+  selfDeployAttempt,
   releaseCheckFinding,
   releaseCheckJourney,
   releaseCheckRound,
@@ -31,7 +32,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
+    'truncate table self_deploy_attempt, release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -61,6 +62,11 @@ function github() {
   const comments: { id: string; number: number; body: string }[] = []
   const opened: { number: number; title: string; body: string; labels?: string[] }[] = []
   const deps: SettleDeps = {
+    botUserId: 42,
+    openIssues: async () =>
+      opened
+        .filter((issue) => !closed.has(issue.number))
+        .map((issue) => ({ ...issue, authorId: 42 })),
     db: getDb(),
     issueClosed: async (_repo, number) => closed.has(number),
     ensureLabels: async (_repo, labels) => {
@@ -193,7 +199,18 @@ describe('settling a round', () => {
     expect(writes).toEqual([])
   })
 
-  it('files a reproduced finding in auto, with the factory label and the release it was seen on', async () => {
+  it('files a reproduced finding after deployment without changing production', async () => {
+    const [deployment] = await getDb()
+      .insert(selfDeployAttempt)
+      .values({
+        tag: 'v1.0.0',
+        commitTarget: 'sha-v1.0.0',
+        commitAfter: 'sha-v1.0.0',
+        mode: 'auto',
+        outcome: 'deployed',
+        reason: 'healthy',
+      })
+      .returning()
     const id = await round('v1.0.0')
     await passAll(id, ['release'])
     await reproduced(id, 'The tag is missing')
@@ -202,6 +219,7 @@ describe('settling a round', () => {
     const settled = await settleRound(deps, id, { explored: true })
 
     expect(settled).toEqual({ state: 'found', filed: 1, held: 0, duplicate: 0 })
+    expect(await getDb().select().from(selfDeployAttempt)).toEqual([deployment])
     expect(writes).toEqual(['labels release-check,bug,factory', 'open #100'])
     expect(opened[0].title).toBe('release: The tag is missing')
     expect(opened[0].labels).toEqual(['release-check', 'bug', 'factory'])
@@ -280,6 +298,35 @@ describe('settling a round', () => {
     expect(settled).toMatchObject({ filed: MAX_ISSUES_PER_ROUND, held: 1 })
     expect(opened.map((issue) => issue.title)).not.toContain('release: A typo')
     expect((await states())[0]).toEqual(['held', null])
+  })
+
+  it('recovers an accepted issue whose response was lost without creating a duplicate', async () => {
+    const id = await round('v1.0.0')
+    await passAll(id)
+    await reproduced(id, 'The tag is missing')
+    const { deps, opened } = github()
+    await expect(
+      settleRound(
+        {
+          ...deps,
+          openIssue: async (repo, issue) => {
+            await deps.openIssue(repo, issue)
+            throw new Error('lost response')
+          },
+        },
+        id,
+        { explored: true },
+      ),
+    ).rejects.toThrow('lost response')
+    await getDb()
+      .insert(failureSignature)
+      .values({ repository: REPO, signature: 'release-check:wrong_state_shown:/repositories' })
+    expect(await settleRound(deps, id, { explored: true })).toMatchObject({
+      state: 'found',
+      filed: 1,
+    })
+    expect(opened).toHaveLength(1)
+    expect(await states()).toEqual([['filed', 100]])
   })
 
   it('files nothing twice when it runs again', async () => {

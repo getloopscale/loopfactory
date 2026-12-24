@@ -1835,7 +1835,11 @@ export const ptBR: Copy = {
     selfDeploy: {
       title: 'Deploys em produção',
       none: 'Nenhuma release foi avaliada ainda.',
+      serving: (commit: string) => `Produção em execução ${commit}`,
       outcome: {
+        gate_passed: 'validação em staging aprovada',
+        gate_failed: 'validação em staging falhou',
+        read_failed: 'falha de leitura',
         blocked: 'não implantada',
         waiting: 'esperando tarefas em andamento',
         trial: 'teste, não implantada',
@@ -2655,7 +2659,7 @@ export const ptBR: Copy = {
       'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
       'self-deploy':
-        'Leva a produção para a release mais nova da fábrica quando a rodada de verificação dela em staging passou, e volta atrás quando ela não sobe.',
+        'Implanta a versão mais recente que passou na verificação rápida em staging e inclui a versão em execução. Restaura a anterior se a verificação de saúde falhar.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
       'watch-promotions':

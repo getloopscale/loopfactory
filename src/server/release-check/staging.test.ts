@@ -645,6 +645,12 @@ describe('deployStaging', () => {
     return { staging, here, calls, run, env }
   }
 
+  it('refuses a moved gate tag before installing or migrating', async () => {
+    const { here, run, calls, env } = setup()
+    await expect(deployStaging('v0.24.0', env, here, run, OLD)).rejects.toThrow('tag moved')
+    expect(calls.at(-1)).toBe('git rev-parse HEAD')
+  })
+
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
     const { here, calls, run, env } = setup()
     expect(await deployStaging('v0.24.0', env, here, run)).toBe(SHA)

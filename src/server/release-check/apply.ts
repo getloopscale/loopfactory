@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -11,7 +11,7 @@ import {
   releaseCheckShot,
   task,
 } from '../db/schema'
-import { recordFactoryEdit, textWritten } from '../factory/issue-trust'
+import { appBotUserId, byFactory, recordFactoryEdit, textWritten } from '../factory/issue-trust'
 import { redactSecrets } from '../factory/transcript'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import { FACTORY_LABEL_SPEC } from '../panel/work'
@@ -105,9 +105,7 @@ export async function endExpiredRounds(db: Database, repository: string, now = n
   return ended.map((round) => round.id)
 }
 
-export type BlockDeps = SettleDeps & {
-  openIssues: (repository: string) => Promise<{ number: number; body: string }[]>
-}
+export type BlockDeps = SettleDeps
 
 // Persist the block before contacting GitHub. Only the delivery that ended the round may file.
 export async function blockRound(
@@ -381,6 +379,8 @@ export const RELEASE_CHECK_LABELS = [
 ]
 
 export type SettleDeps = {
+  botUserId?: number
+  openIssues: (repository: string) => Promise<{ number: number; body: string; authorId?: number }[]>
   db: Database
   now?: () => Date
   /** Whether the issue is closed on GitHub now. */
@@ -464,6 +464,35 @@ async function refreshIssue(
   if (owner) await recordFactoryEdit(db, owner.id, issue, textWritten(issue, body))
 }
 
+const filingMarker = (round: RoundRead, signature: string) =>
+  `<!-- release-check-filing:${round.id}:${createHash('sha256').update(signature).digest('hex')} -->`
+
+/** Recover an accepted create whose response or local transaction was lost before allocating slots. */
+async function recoverFilings(
+  deps: SettleDeps,
+  round: RoundRead,
+  pending: FindingRow[],
+  now: Date,
+) {
+  const markers = new Map(pending.map((f) => [filingMarker(round, f.signature), f.signature]))
+  for (const issue of await deps.openIssues(round.repository)) {
+    const signature = markers.get(issue.body.trimEnd().split('\n').at(-1) ?? '')
+    if (!signature) continue
+    const bot = deps.botUserId ?? appBotUserId()
+    if (bot === undefined || issue.authorId === undefined)
+      throw new Error('Cannot verify the author of a recovered release check issue')
+    if (!byFactory(issue.authorId, bot)) continue
+    await deps.db
+      .insert(failureSignature)
+      .values({ repository: round.repository, signature, issueNumber: issue.number, filedAt: now })
+      .onConflictDoUpdate({
+        target: [failureSignature.repository, failureSignature.signature],
+        set: { issueNumber: issue.number, filedAt: now },
+        setWhere: isNull(failureSignature.issueNumber),
+      })
+  }
+}
+
 /** The most severe reproduction, with evidence from every affected journey. */
 export function findingIssue(round: RoundRead, group: FindingRow[], labels: string[]): NewIssue {
   const [finding] = group
@@ -488,6 +517,7 @@ export function findingIssue(round: RoundRead, group: FindingRow[], labels: stri
     '---',
     `Found by release check round ${round.id}: one agent saw it through the product's own interface and a second one reproduced it.`,
     'No secrets in the body.',
+    filingMarker(round, finding.signature),
   ].join('\n')
   return { title: `${finding.source}: ${finding.title}`, body, labels }
 }
@@ -681,6 +711,7 @@ export async function settleRound(
   const read = await roundProgress(db, roundId)
   const { round } = read
   const reproduced = read.findings.filter((f) => f.state === 'reproduced')
+  if (round.mode === 'auto' && reproduced.length) await recoverFilings(deps, round, reproduced, now)
   const before = round.mode === 'auto' ? await filedBefore(deps, round) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
   const { filed, issues } =

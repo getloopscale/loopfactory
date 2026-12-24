@@ -610,3 +610,42 @@ describe('running a release check round', () => {
     expect(journey.evidence).toMatchObject([{ by: 'journey:release', saw: 'Screenshot 01.png' }])
   })
 })
+
+it('resumes interrupted filing without redeploying staging or running another agent', async () => {
+  const id = await round()
+  const {
+    round: d,
+    passes,
+    opened,
+  } = deps({
+    'journey:release': JSON.stringify({ passed: false, observed: 'No tag.', findings: [SEEN] }),
+    explorer: NOTHING,
+    reproduce:
+      '{"reproduced":true,"observed":"Same.","symptom":"wrong_state_shown","surface":"/repositories/"}',
+  })
+  await expect(
+    runRound(
+      {
+        ...d,
+        openIssue: async () => {
+          throw new Error('interrupted')
+        },
+      },
+      id,
+    ),
+  ).rejects.toThrow('interrupted')
+  const before = [...passes]
+  expect(
+    await runRound(
+      {
+        ...d,
+        preflight: async () => {
+          throw new Error('unexpected preflight')
+        },
+      },
+      id,
+    ),
+  ).toMatchObject({ state: 'found', filed: 1 })
+  expect(passes).toEqual(before)
+  expect(opened).toHaveLength(1)
+})

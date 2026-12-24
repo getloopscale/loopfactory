@@ -8,6 +8,8 @@ import { join } from 'node:path'
 
 import {
   backupPath,
+  drainWorkers,
+  DRAIN_MS,
   launchDeploy,
   parseCount,
   restoreDump,
@@ -45,6 +47,7 @@ type Setup = {
   fails?: string
   /** What the tag points at once fetched. */
   tagged?: string
+  busy?: boolean
   /** Why the restore fails, when it does. */
   restoreFails?: string
 }
@@ -60,6 +63,8 @@ function deploy(setup: Setup) {
       steps.push(line)
       if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
       if (line.startsWith('systemctl --user list-units')) return WORKERS
+      if (line.startsWith('systemctl --user show'))
+        return setup.busy ? 'inactive\ndeactivating' : 'inactive\ninactive'
       if (line.startsWith('git rev-parse')) return `${setup.tagged ?? TARGET}\n`
       if (line === 'pnpm backup')
         return `> aifactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
@@ -92,9 +97,11 @@ const RESTART = [
 ]
 
 const DEPLOY_STEPS = [
-  'systemctl --user list-units --plain --no-legend --state=active aifactory-worker@*.service',
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
+  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading aifactory-worker@*.service',
+  'systemctl --user stop --no-block aifactory-worker@1.service aifactory-worker@2.service',
+  'systemctl --user show --property=ActiveState --value aifactory-worker@1.service aifactory-worker@2.service',
   `git checkout --detach ${TARGET}`,
   'pnpm install --frozen-lockfile',
   'pnpm build',
@@ -118,12 +125,19 @@ describe('runDeploy (#1188)', () => {
     expect(run.steps).toEqual(DEPLOY_STEPS)
   })
 
-  it('deploys nothing when the tag moved after its round passed', async () => {
+  it('finishes a deployment after forcing only workers still draining at the limit', async () => {
+    const run = deploy({ served: [{ commit: TARGET }], busy: true })
+    expect(await run.result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
+    expect(run.steps).toContain('systemctl --user kill --signal=KILL aifactory-worker@2.service')
+    expect(run.steps.slice(-2)).toEqual(RESTART)
+  })
+
+  it('deploys nothing when the tag moved after its gate passed', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], tagged: 'c'.repeat(40) })
     expect(await run.result).toMatchObject({
       outcome: 'failed',
       commitAfter: BEFORE,
-      reason: 'v0.31.0 points at cccccccccccc, not at bbbbbbbbbbbb, the commit its round passed on',
+      reason: 'v0.31.0 points at cccccccccccc, not at bbbbbbbbbbbb, the commit its gate passed on',
     })
     expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
   })
@@ -134,7 +148,7 @@ describe('runDeploy (#1188)', () => {
     expect(result).toMatchObject({ outcome: 'rolled_back', commitAfter: BEFORE, migrated: false })
     expect(result.reason).toMatch(/production serves commit aaaaaaaaaaaa, not v0\.31\.0/)
     expect(result.reason).toMatch(/production is back at aaaaaaaaaaaa$/)
-    expect(run.steps.slice(DEPLOY_STEPS.length)).toEqual([
+    expect(run.steps.slice(DEPLOY_STEPS.length - 1)).toEqual([
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
       'pnpm build',
@@ -143,7 +157,7 @@ describe('runDeploy (#1188)', () => {
     expect(run.restore).not.toHaveBeenCalled()
   })
 
-  it('stops the server and each worker by name, restores the backup and starts them again when a migration ran', async () => {
+  it('keeps workers stopped until the server recovers, restores the backup and starts them again when a migration ran', async () => {
     const run = deploy({
       served: [
         { error: 'connection refused' },
@@ -157,11 +171,11 @@ describe('runDeploy (#1188)', () => {
     expect(result.reason).toMatch(
       /the backup was restored \(the migrated database is kept as factory_before_restore_1\)$/,
     )
-    expect(run.steps.slice(DEPLOY_STEPS.length)).toEqual([
+    expect(run.steps.slice(DEPLOY_STEPS.length - 1)).toEqual([
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
       'pnpm build',
-      'systemctl --user stop aifactory.service aifactory-worker@1.service aifactory-worker@2.service',
+      'systemctl --user stop aifactory.service',
       `restore ${DUMP}`,
       ...RESTART,
     ])
@@ -246,8 +260,8 @@ describe('runDeploy (#1188)', () => {
 
   it('changes nothing when the tag cannot be fetched', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], fails: 'git fetch' })
-    expect(await run.result).toMatchObject({ outcome: 'failed', commitAfter: BEFORE })
-    expect(run.steps).toHaveLength(2)
+    expect(await run.result).toMatchObject({ outcome: 'read_failed', commitAfter: BEFORE })
+    expect(run.steps).toHaveLength(1)
   })
 
   it('reports a rollback that did not come back as failed', async () => {
@@ -423,4 +437,69 @@ describe('launchDeploy', () => {
       resultFile: join(state, 'attempt-9.result.json'),
     })
   })
+})
+
+describe('one deadline for every worker', () => {
+  it('counts discovery and stop time against the grace period and escalates together', async () => {
+    let now = 0
+    const calls: string[] = []
+    const deps = {
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms
+      },
+      run: async (_: string, args: string[]) => {
+        calls.push(args.join(' '))
+        if (args.includes('list-units')) {
+          now += 60000
+          return WORKERS
+        }
+        if (args.includes('show')) return 'deactivating\ndeactivating'
+        now += 2000
+        return ''
+      },
+    }
+    await drainWorkers(deps, PLAN.dir, {}, [])
+    expect(now).toBeLessThanOrEqual(DRAIN_MS)
+    expect(calls.at(-2)).toBe(
+      '--user kill --signal=KILL aifactory-worker@1.service aifactory-worker@2.service',
+    )
+  })
+  it.each(['list-units', 'stop', 'show', 'kill'])('bounds a hung %s command', async (hung) => {
+    vi.useFakeTimers()
+    try {
+      const deps = {
+        run: async (_: string, args: string[]) => {
+          if (args.includes(hung)) return new Promise<string>(() => {})
+          if (args.includes('list-units')) return WORKERS
+          return 'active\nactive'
+        },
+      }
+      const done = expect(drainWorkers(deps, PLAN.dir, {}, [])).rejects.toThrow('deadline')
+      await vi.advanceTimersByTimeAsync(DRAIN_MS)
+      await done
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('includes hung polling and recovery commands in the drain deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    const stalled = () => new Promise<never>(() => {})
+    const run = vi.fn(async (_: string, args: string[]) => {
+      if (args.includes('list-units')) return WORKERS
+      if (args.includes('restart')) return stalled()
+      return 'deactivating\ndeactivating'
+    })
+    const failure = expect(drainWorkers({ run, sleep: stalled }, PLAN.dir, {}, [])).rejects.toThrow(
+      'worker restart failed',
+    )
+    await vi.advanceTimersByTimeAsync(DRAIN_MS)
+    await failure
+    expect(run.mock.calls.at(-1)?.[1]).toContain('restart')
+  } finally {
+    vi.useRealTimers()
+  }
 })

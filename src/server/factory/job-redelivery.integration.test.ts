@@ -433,3 +433,22 @@ describe('a conversation delivered again when a message is not its own (#948)', 
     })
   })
 })
+
+it('redelivers an expired build lease under the run-task definition and settles its holder', async () => {
+  const taskId = await aTask('build')
+  const jobId = await aJob('run-task', { taskId })
+  const definition = (await import('../jobs/run-task')).default
+  const options = { maxAttemptsByName: { 'run-task': definition.maxAttempts! } }
+  const [first] = await jobBackend().dequeue(options)
+  expect(first.jobId).toBe(jobId)
+  await getPool().query('update task set run_job_id=$1 where id=$2', [jobId, taskId])
+  await getPool().query(
+    "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
+    [jobId],
+  )
+  const [again] = await jobBackend().dequeue(options)
+  expect(again).toMatchObject({ jobId, attempts: 2 })
+  await handler('../jobs/run-task', { taskId }, again.attempts)
+  expect(await stageOf(taskId)).toBe('failed')
+  expect(runTask).not.toHaveBeenCalled()
+})

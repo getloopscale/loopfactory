@@ -9,7 +9,9 @@ import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } f
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
 import { selfDeployPass, type PassDeps } from './apply'
-import { deployFacts, type DeploySource } from './facts'
+import { StagingReadError } from '../release-check/staging'
+import { RateLimited } from '../github/rate-limit'
+import type { DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
 
 beforeAll(async () => {
@@ -25,44 +27,23 @@ const OLDER = 'c'.repeat(40)
 const STATE = '/state'
 const NOW = new Date('2026-12-22T12:00:00Z')
 
-type Published = { tag: string; at: string; sha: string }
-let published: Published[]
-/** Whether the first commit holds the second, by pair; anything else throws. */
+let published: { tag: string; commit: string }[]
 let history: Record<string, boolean>
-/** Runs while the pass asks GitHub, after it read the busy tasks. */
-let duringRead: (() => Promise<void>) | undefined
-
 beforeEach(async () => {
   await getPool().query(
     'truncate table self_deploy_attempt, release_check_finding, release_check_journey, release_check_round, stage_event, task, ingress restart identity cascade',
   )
-  published = [{ tag: 'v0.31.0', at: '2026-12-22T09:00:00Z', sha: TARGET }]
-  history = { [`${TARGET}>${SERVED}`]: true }
-  duringRead = undefined
+  published = [{ tag: 'v0.31.0', commit: TARGET }]
+  history = { [TARGET]: true }
 })
-
 const source: DeploySource = {
-  releases: async () =>
-    published.map((r) => ({ tag: r.tag, publishedAt: new Date(r.at) })).reverse(),
-  commitOf: async (_repository, tag) => {
-    const found = published.find((r) => r.tag === tag)
-    if (!found) throw new Error(`no tag ${tag}`)
-    return found.sha
-  },
-  contains: async (_repository, descendant, ancestor) => {
-    await duringRead?.()
-    const known = history[`${descendant}>${ancestor}`]
-    if (known === undefined) throw new Error('GitHub answered 502 comparing')
-    return known
-  },
+  tags: async () => published,
+  contains: async (_, commit) => history[commit] ?? false,
 }
-
-const round = (
-  state: 'running' | 'passed' | 'found' | 'incomplete',
-  tag = 'v0.31.0',
-  sha = TARGET,
-) => getDb().insert(releaseCheckRound).values({ repository: REPO, tag, sha, mode: 'auto', state })
-
+const passed = (tag = 'v0.31.0', commitTarget = TARGET) =>
+  getDb()
+    .insert(selfDeployAttempt)
+    .values({ tag, commitTarget, outcome: 'gate_passed', reason: 'ok', mode: 'auto' })
 async function taskIn(stage: TaskStage) {
   const [i] = await getDb()
     .insert(ingress)
@@ -89,6 +70,7 @@ function deps(
   unit: boolean | null = false,
 ): PassDeps & { launch: ReturnType<typeof vi.fn> } {
   return {
+    gate: vi.fn(async () => {}),
     launch: vi.fn(async () => {}),
     unitActive: async () => unit,
     read: (path) => results[path] ?? { kind: 'missing' },
@@ -100,13 +82,13 @@ const pass = (mode: 'off' | 'trial' | 'auto', d = deps()) =>
   selfDeployPass(getDb(), source, REPO, { mode, served: SERVED, stateDir: STATE }, d)
 
 describe('selfDeployPass (#1188)', () => {
-  it('in trial records a passed round once and deploys nothing', async () => {
-    await round('passed')
+  it('in trial records a trial decision once and deploys nothing', async () => {
+    await passed()
     const d = deps()
     expect(await pass('trial', d)).toMatchObject({ action: 'trial', tag: 'v0.31.0' })
     await pass('trial', d)
     expect(d.launch).not.toHaveBeenCalled()
-    expect(await rows()).toMatchObject([
+    expect((await rows()).slice(1)).toMatchObject([
       {
         tag: 'v0.31.0',
         mode: 'trial',
@@ -118,7 +100,6 @@ describe('selfDeployPass (#1188)', () => {
   })
 
   it('does nothing at all when off', async () => {
-    await round('passed')
     const d = deps()
     await pass('off', d)
     expect(d.launch).not.toHaveBeenCalled()
@@ -126,11 +107,11 @@ describe('selfDeployPass (#1188)', () => {
   })
 
   it('settles a pending deploy when off, so runs can start again', async () => {
-    await round('passed')
+    await passed()
     await pass('auto')
     const id = await taskIn('intake')
     const off = deps({
-      [resultPath(STATE, 1)]: {
+      [resultPath(STATE, 2)]: {
         kind: 'result',
         result: {
           outcome: 'deployed',
@@ -143,91 +124,107 @@ describe('selfDeployPass (#1188)', () => {
     })
     expect(await pass('off', off)).toEqual({ action: 'none', reason: 'off' })
     expect(off.launch).not.toHaveBeenCalled()
-    expect((await rows())[0]).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
+    expect((await rows())[1]).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
     await enterRunStage(getDb(), id, 'sandbox')
   })
 
-  it('records why a release whose round found something is not deployed', async () => {
-    await round('found')
-    await pass('auto')
-    expect(await rows()).toMatchObject([
-      { outcome: 'blocked', reason: 'the release check round of v0.31.0 ended found, not passed' },
-    ])
-  })
-
-  it('does not deploy a tag that moved after its round passed', async () => {
-    await round('passed', 'v0.31.0', OLDER)
+  it('records every failed listing and recovers from fresh tags', async () => {
     const d = deps()
-    await pass('auto', d)
-    expect(d.launch).not.toHaveBeenCalled()
-    expect((await rows())[0]).toMatchObject({
-      outcome: 'blocked',
-      commitTarget: TARGET,
-      reason: expect.stringMatching(/but its release check round passed on cccccccccccc/),
-    })
-  })
-
-  it('does not deploy a release whose history diverged from, or is behind, the served commit', async () => {
-    await round('passed')
-    history = { [`${TARGET}>${SERVED}`]: false }
-    const d = deps()
-    await pass('auto', d)
-    expect(d.launch).not.toHaveBeenCalled()
-    expect((await rows())[0]).toMatchObject({
-      outcome: 'blocked',
-      reason: expect.stringMatching(/older or its history diverged/),
-    })
-  })
-
-  it('takes only the newest of several releases, and says why an older passed one is not deployed', async () => {
-    published = [
-      { tag: 'v0.30.0', at: '2026-12-21T09:00:00Z', sha: OLDER },
-      { tag: 'v0.31.0', at: '2026-12-22T09:00:00Z', sha: TARGET },
-    ]
-    await round('passed', 'v0.30.0', OLDER)
-    const facts = await deployFacts(getDb(), source, REPO, { mode: 'auto', served: SERVED })
-    expect(facts).toMatchObject({
-      release: { tag: 'v0.31.0', commit: TARGET },
-      round: null,
-      releaseHoldsServed: true,
-      skipped: { tag: 'v0.30.0', commit: OLDER },
-    })
-    const d = deps()
-    await pass('auto', d)
-    expect(d.launch).not.toHaveBeenCalled()
-    expect(await rows()).toMatchObject([
-      {
-        tag: 'v0.30.0',
-        outcome: 'blocked',
-        reason: expect.stringMatching(/v0\.31\.0 came after it/),
-      },
-      { tag: 'v0.31.0', outcome: 'blocked', reason: 'v0.31.0 has no release check round' },
-    ])
-  })
-
-  it('waits while a task is in a busy stage', async () => {
-    await round('passed')
-    await taskIn('build')
-    const d = deps()
-    expect((await pass('auto', d)).action).toBe('wait')
-    expect(d.launch).not.toHaveBeenCalled()
-    expect((await rows())[0]).toMatchObject({ outcome: 'waiting' })
-  })
-
-  it('does not start a deploy when a task became busy after the first read', async () => {
-    await round('passed')
-    duringRead = async () => {
-      duringRead = undefined
-      await taskIn('sandbox')
+    const listing = vi
+      .spyOn(source, 'tags')
+      .mockRejectedValue(new Error('git ls-remote unavailable'))
+    try {
+      await pass('auto', d)
+      await pass('auto', d)
+      expect((await rows()).map((r) => r.reason)).toEqual([
+        'git ls-remote unavailable',
+        'git ls-remote unavailable',
+      ])
+      expect(d.gate).not.toHaveBeenCalled()
+      expect(d.launch).not.toHaveBeenCalled()
+    } finally {
+      listing.mockRestore()
     }
-    const d = deps()
-    expect(await pass('auto', d)).toMatchObject({ action: 'wait' })
-    expect(d.launch).not.toHaveBeenCalled()
-    expect(await rows()).toMatchObject([{ outcome: 'waiting' }])
+    expect((await pass('auto', d)).action).toBe('gate')
   })
-
+  it('records recurring staging fetch failures without consuming a gate result', async () => {
+    const d = deps()
+    d.gate = async () => {
+      throw new StagingReadError('git fetch unavailable')
+    }
+    await pass('auto', d)
+    await pass('auto', d)
+    expect((await rows()).map((r) => r.outcome)).toEqual(['read_failed', 'read_failed'])
+    await pass('auto')
+    expect((await rows()).at(-1)?.outcome).toBe('gate_passed')
+  })
+  it('records a rate limited comparison before propagating it and starts nothing', async () => {
+    const d = deps()
+    const error = new RateLimited(403, 'core', NOW, 'refused')
+    vi.spyOn(source, 'contains').mockRejectedValueOnce(error)
+    await expect(pass('auto', d)).rejects.toBe(error)
+    expect((await rows())[0]).toMatchObject({ outcome: 'read_failed', reason: error.message })
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(d.launch).not.toHaveBeenCalled()
+  })
+  it('records an unreadable served identity without starting work', async () => {
+    const d = deps()
+    await selfDeployPass(getDb(), source, REPO, { mode: 'auto', served: null, stateDir: STATE }, d)
+    expect((await rows())[0].outcome).toBe('read_failed')
+    expect(d.gate).not.toHaveBeenCalled()
+    expect(d.launch).not.toHaveBeenCalled()
+  })
+  it('requires another gate for a moved tag', async () => {
+    await passed('v0.31.0', OLDER)
+    const d = deps()
+    await pass('auto', d)
+    expect(d.gate).toHaveBeenCalledWith(published[0])
+    expect(d.launch).not.toHaveBeenCalled()
+    expect((await rows())[1]).toMatchObject({ outcome: 'gate_passed', commitTarget: TARGET })
+  })
+  it('records a failed gate once without deploying the failed commit', async () => {
+    const d = deps()
+    d.gate = vi.fn(async () => {
+      throw new Error('health failed')
+    })
+    await pass('auto', d)
+    await pass('auto', d)
+    expect(d.gate).toHaveBeenCalledTimes(1)
+    expect((await rows())[0]).toMatchObject({
+      outcome: 'gate_failed',
+      reason: expect.stringContaining('health failed'),
+    })
+    expect(d.launch).not.toHaveBeenCalled()
+  })
+  it('serializes gates and selects the newest passing descendant after three arrivals during a gate', async () => {
+    const d = deps()
+    d.gate = async () => {
+      expect((await pass('auto')).action).toBe('none')
+      published = [
+        { tag: 'v0.34.0', commit: 'pending' },
+        { tag: 'v0.33.0', commit: 'divergent' },
+        { tag: 'v0.32.0', commit: 'new' },
+        ...published,
+      ]
+      history.new = true
+      history.pending = true
+    }
+    await pass('auto', d)
+    await passed('v0.32.0', 'new')
+    await passed('v0.33.0', 'divergent')
+    await pass('auto', d)
+    expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: 'new' }))
+  })
+  it('admits a passed gate with a build in progress regardless of a long round finding', async () => {
+    await passed()
+    await taskIn('build')
+    await getDb()
+      .insert(releaseCheckRound)
+      .values({ repository: REPO, tag: 'v0.31.0', sha: TARGET, mode: 'auto', state: 'found' })
+    expect((await pass('auto')).action).toBe('deploy')
+  })
   it('keeps a run from entering its first busy stage while a deploy runs, and lets it once it ended', async () => {
-    await round('passed')
+    await passed()
     const id = await taskIn('intake')
     await pass('auto')
     await expect(enterRunStage(getDb(), id, 'sandbox')).rejects.toBeInstanceOf(DeployHeld)
@@ -239,25 +236,25 @@ describe('selfDeployPass (#1188)', () => {
   })
 
   it('in auto starts one deploy, keeps it pending without a result and settles it with one', async () => {
-    await round('passed')
+    await passed()
     const d = deps()
     await pass('auto', d)
     expect(d.launch).toHaveBeenCalledWith({
-      attemptId: 1,
+      attemptId: 2,
       tag: 'v0.31.0',
       commit: TARGET,
       before: SERVED,
     })
-    expect((await rows())[0]).toMatchObject({ outcome: 'deploying' })
+    expect((await rows())[1]).toMatchObject({ outcome: 'deploying' })
 
     // A result that cannot be read leaves it pending, and no second deploy starts.
-    const unread = deps({ [resultPath(STATE, 1)]: { kind: 'error', error: 'EIO' } })
+    const unread = deps({ [resultPath(STATE, 2)]: { kind: 'error', error: 'EIO' } })
     expect(await pass('auto', unread)).toEqual({ action: 'none', reason: 'deploying' })
     expect(unread.launch).not.toHaveBeenCalled()
-    expect((await rows())[0]).toMatchObject({ outcome: 'deploying' })
+    expect((await rows())[1]).toMatchObject({ outcome: 'deploying' })
 
     const rolledBack = deps({
-      [resultPath(STATE, 1)]: {
+      [resultPath(STATE, 2)]: {
         kind: 'result',
         result: {
           outcome: 'rolled_back',
@@ -270,14 +267,14 @@ describe('selfDeployPass (#1188)', () => {
     })
     await pass('auto', rolledBack)
     expect(rolledBack.launch).not.toHaveBeenCalled()
-    const [attempt, next] = await rows()
+    const [, attempt, next] = await rows()
     expect(attempt).toMatchObject({ outcome: 'rolled_back', commitAfter: SERVED, migrated: true })
     // The tag's deploy ran, so it is not tried again on its own.
     expect(next).toMatchObject({ outcome: 'blocked', reason: expect.stringMatching(/already ran/) })
   })
 
   it('keeps an old attempt whose unit still runs or whose result cannot be read, and fails one whose unit is gone', async () => {
-    await round('passed')
+    await passed()
     await getDb()
       .insert(selfDeployAttempt)
       .values({
@@ -290,22 +287,22 @@ describe('selfDeployPass (#1188)', () => {
         createdAt: new Date(NOW.getTime() - PENDING_LIMIT_MS - 1),
       })
     await pass('auto', deps({}, true))
-    expect((await rows())[0]).toMatchObject({ outcome: 'deploying' })
-    await pass('auto', deps({ [resultPath(STATE, 1)]: { kind: 'error', error: 'EIO' } }, false))
-    expect((await rows())[0]).toMatchObject({ outcome: 'deploying' })
+    expect((await rows())[1]).toMatchObject({ outcome: 'deploying' })
+    await pass('auto', deps({ [resultPath(STATE, 2)]: { kind: 'error', error: 'EIO' } }, false))
+    expect((await rows())[1]).toMatchObject({ outcome: 'deploying' })
     await pass('auto', deps({}, false))
-    expect((await rows())[0]).toMatchObject({
+    expect((await rows())[1]).toMatchObject({
       outcome: 'failed',
       reason: 'the deploy wrote no result and its unit is gone',
     })
   })
 
   it('records a deploy that could not start as failed', async () => {
-    await round('passed')
+    await passed()
     const d = deps()
     d.launch.mockRejectedValueOnce(new Error('systemd-run: no user bus'))
     await pass('auto', d)
-    expect((await rows())[0]).toMatchObject({
+    expect((await rows())[1]).toMatchObject({
       outcome: 'failed',
       reason: 'the deploy could not start: systemd-run: no user bus',
     })

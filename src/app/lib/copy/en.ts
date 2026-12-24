@@ -1331,7 +1331,11 @@ export const en = {
     selfDeploy: {
       title: 'Production deploys',
       none: 'No release has been decided over yet.',
+      serving: (commit: string) => `Production serves ${commit}`,
       outcome: {
+        gate_passed: 'staging gate passed',
+        gate_failed: 'staging gate failed',
+        read_failed: 'read failed',
         blocked: 'not deployed',
         waiting: 'waiting for running tasks',
         trial: 'trial, not deployed',
@@ -2145,7 +2149,7 @@ export const en = {
       'release-check':
         'After each release of the factory, has agents use it on staging and files what they reproduce.',
       'self-deploy':
-        'Moves production to the newest release of the factory once its release check round on staging passed, and rolls back when it does not come up.',
+        'Deploys the newest release that passed the short staging checks and contains the running build. Restores the previous build if health checks fail.',
       'self-improve':
         'Has judges score a sample of finished agent passes, and turns failures that repeat into one issue.',
       'watch-promotions':

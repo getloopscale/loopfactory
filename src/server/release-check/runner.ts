@@ -149,11 +149,18 @@ async function reproduce(deps: RoundDeps, roundId: number) {
  */
 export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
-  const { round, journeys: rows } = await roundProgress(deps.db, roundId)
+  const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
   if (round.state !== 'running') {
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
-  // Every delivery checks again: a redelivered job may find staging moved since the first.
+  // Reproduction follows exploration. Once only filing remains, no browser or redeploy is needed.
+  if (
+    rows.every((j) => j.state !== 'planned' && j.state !== 'running') &&
+    findings.some((f) => ['reproduced', 'filed', 'duplicate', 'held'].includes(f.state)) &&
+    !findings.some((f) => f.state === 'found')
+  )
+    return settleRound(deps, roundId, { explored: true })
+  // Every browser delivery checks again: a redelivered job may find staging moved since the first.
   let failure: PreflightFailure | undefined
   try {
     failure = await deps.preflight({ tag: round.tag, sha: round.sha })

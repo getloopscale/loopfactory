@@ -245,7 +245,7 @@ const tail = (text: string, lines = 5) => text.trim().split('\n').slice(-lines).
 export type DeployCommand = (
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ) => Promise<string>
 
 const runCommand: DeployCommand = (command, args, { cwd, env }) =>
@@ -269,6 +269,8 @@ export class StagingDeployError extends Error {
   }
 }
 
+export class StagingReadError extends StagingDeployError {}
+
 const PRODUCTION_UNITS = /^(aifactory(\.service)?|aifactory-worker@.*|aifactory-feeder.*)$/
 
 /**
@@ -290,6 +292,7 @@ export async function deployStaging(
   env: NodeJS.ProcessEnv,
   root = process.cwd(),
   run: DeployCommand = runCommand,
+  expected?: string,
 ): Promise<string> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tag))
     throw new StagingDeployError(
@@ -329,6 +332,7 @@ export async function deployStaging(
       return await run(args[0], args.slice(1), { cwd: dir, env: stagingEnv })
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error)
+      if (expected && args[0] === 'git') throw new StagingReadError(`${failure}: ${why}`)
       throw new StagingDeployError(`${failure}: ${why}`)
     }
   }
@@ -342,6 +346,8 @@ export async function deployStaging(
     `could not check out ${tag} in ${dir}`,
   )
   const commit = (await step(['git', 'rev-parse', 'HEAD'], 'could not read the commit')).trim()
+  if (expected && commit !== expected)
+    throw new StagingReadError('The tag moved before the staging build')
   await step(
     ['pnpm', 'install', '--frozen-lockfile'],
     `the install of ${tag} failed; the checkout is at ${commit}`,

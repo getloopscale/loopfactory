@@ -1,46 +1,55 @@
 import { defineCron } from 'loopzero/server/cron'
 
 import { modeFromEnv } from '../coordinator/mode'
+import { gateFromEnv } from '../self-deploy/gate'
+import { readTags } from '../self-deploy/tags'
 import { getDb } from '../db'
 import { FACTORY_REPOSITORY } from '../evals/cases'
-import { buildCommit } from '../factory/build-identity'
+import { readServed } from '../release-check/staging'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
-import { launchDeploy, unitActive } from '../self-deploy/deploy'
+import { launchDeploy, unitActive, PRODUCTION_URL } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
-/** The decision over the newest release: it asks GitHub, so it runs under the rate-limit gate. */
+/** The decision over the current tag window: it asks GitHub, so it runs under the rate-limit gate. */
 const decide = githubPass(
   'self-deploy',
   async () => {
     const mode = modeFromEnv(process.env, 'FACTORY_SELF_DEPLOY_MODE')
     if (mode === 'off') return
-    let source: DeploySource
-    try {
+    // One token per pass, requested only if a comparison is needed.
+    const compare = async (repository: string) => {
       const { github, api } = actionDeps()
-      const token = async (repository: string) => (await github.installationToken(repository)).token
-      source = {
-        releases: async (repository) =>
-          api.releasesSince(repository, await token(repository), new Date(0)),
-        commitOf: async (repository, tag) => api.commitOf(repository, await token(repository), tag),
-        contains: async (repository, descendant, ancestor) =>
-          api.contains(repository, await token(repository), descendant, ancestor),
-      }
-    } catch (error) {
-      console.error(JSON.stringify({ event: 'self_deploy_not_configured', error: String(error) }))
-      return
+      return { api, token: (await github.installationToken(repository)).token }
+    }
+    let client: ReturnType<typeof compare> | undefined
+    const source: DeploySource = {
+      tags: () => readTags(process.env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin'),
+      contains: async (repository, descendant, ancestor) => {
+        const { api, token } = await (client ??= compare(repository))
+        return api.contains(repository, token, descendant, ancestor)
+      },
     }
     const dir = stateDir(process.env)
+    const health = await readServed(
+      process.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL,
+    )
     const decision = await selfDeployPass(
       getDb(),
       source,
       FACTORY_REPOSITORY,
-      { mode, served: buildCommit(), stateDir: dir },
+      {
+        mode,
+        served: 'commit' in health ? health.commit : null,
+        servedError: 'error' in health ? health.error : undefined,
+        stateDir: dir,
+      },
       {
         unitActive,
+        gate: async (version) => gateFromEnv(version, process.env),
         launch: async (attempt) => {
           const unit = await launchDeploy(attempt, { stateDir: dir, env: process.env })
           console.log(JSON.stringify({ event: 'self_deploy_started', unit, ...attempt }))
@@ -54,12 +63,11 @@ const decide = githubPass(
 )
 
 /**
- * Moves production to the newest release of the factory's own repository once its release check round on staging
- * passed (#1188) (`self-deploy/`; `FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`). The deploy runs in a
+ * Moves production to the newest descendant with a passed staging gate (#1306) (`self-deploy/`; `FACTORY_SELF_DEPLOY_MODE`: `off`, `trial` by default, `auto`). The deploy runs in a
  * transient unit of its own, since it restarts this process; its result is settled on a later pass.
  */
 export default defineCron('self-deploy', {
-  schedule: '*/10 * * * *',
+  schedule: '*/2 * * * *',
   concurrency: 'forbid',
   handler: mainProcessOnly(async () => {
     // A `deploying` row holds the start of every run until it is settled, and settling reads only files and
