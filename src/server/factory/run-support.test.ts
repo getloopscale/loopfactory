@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderChangePlan } from './change-plan'
 
 import {
+  ownerRequest,
   feedbackSource,
   pullRequestBody,
   pushWithRetry,
@@ -373,6 +374,22 @@ describe('runContinuation', () => {
   it('starts from the beginning for any other decision, or none', () => {
     expect(runContinuation({ kind: 'retry', note: '' }, undefined)).toBeUndefined()
     expect(runContinuation(undefined, undefined)).toBeUndefined()
+  })
+})
+
+describe('ownerRequest', () => {
+  it('takes only an explicit request for changes as a revision of the issue', () => {
+    const decision = { kind: 'request_changes', note: 'Keep the test enabled.' }
+    expect(ownerRequest(runContinuation(decision, undefined))).toBe(decision.note)
+    expect(ownerRequest(undefined)).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, 'CI failed'))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, 'scope', false, false, true))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, undefined, true))).toBeUndefined()
+    expect(ownerRequest(runContinuation(undefined, undefined, false, true))).toBeUndefined()
+    expect(
+      ownerRequest(runContinuation(decision, undefined, false, false, false, true)),
+    ).toBeUndefined()
+    expect(ownerRequest({ feedback: ' ' })).toBeUndefined()
   })
 })
 

@@ -328,6 +328,36 @@ describe('running a release check round', () => {
     expect(opened).toEqual([])
   })
 
+  it('keeps a prepared release unknown when GitHub sign-in prevents verification', async () => {
+    const selected = catalogue.filter((j) => j.key === 'release')
+    const observed =
+      'Task #81 released as v0.1.5. GitHub required sign-in to check the issue and tag.'
+    const evidence = [{ saw: 'Release v0.1.5' }, { saw: 'Sign in' }]
+    const {
+      round: d,
+      passes,
+      opened,
+    } = deps({
+      'journey:release': JSON.stringify({
+        prepared: true,
+        githubUnavailable: true,
+        passed: false,
+        findings: [],
+        observed,
+        evidence,
+      }),
+      explorer: NOTHING,
+    })
+    d.journeys = selected
+    const id = await round('auto', 'v1.0.0', selected)
+    expect((await runRound(d, id)).state).toBe('incomplete')
+    const [row] = await getDb().select().from(releaseCheckJourney)
+    expect(row).toMatchObject({ state: 'unknown', observed, evidence })
+    expect(await findings()).toEqual([])
+    expect(passes).toEqual(['journey:release', 'explorer'])
+    expect(opened).toEqual([])
+  })
+
   it('records a staging outage after preflight as unknown without explicit or fallback findings', async () => {
     const outage = {
       environmentUnavailable: true,
