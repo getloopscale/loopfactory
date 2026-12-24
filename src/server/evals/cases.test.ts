@@ -196,6 +196,7 @@ describe('the change the factory holds for the owner to review', () => {
       'src/server/evals/run-case.ts',
       'src/server/evals/suite.ts',
       'src/server/evals/compare.ts',
+      'src/server/evals/check-database.ts',
       'src/server/evals/suite.evals.test.ts',
       'evals/baseline.json',
       'evals/cases.json',

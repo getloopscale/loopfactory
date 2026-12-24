@@ -1,4 +1,4 @@
-// The evaluation suite against real agents, a real sandbox and the factory's own database. It costs
+// The evaluation suite against real agents, a real sandbox and the factory's data. It costs
 // money and runs only through `npm run evals`, `npm run evals:cases` or `npm run evals:check`, never with the
 // unit or integration tests.
 //
@@ -16,8 +16,8 @@ import { resolve } from 'node:path'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { getDb, readDatabaseUrl } from '../db'
-import { readLeaseUrl, storageFromUrl } from '../db/config'
+import { getDb } from '../db'
+import { checkDatabase } from './check-database'
 import { integrationBranch } from '../factory/branches'
 import { factoryDeps, githubAppFromEnv } from '../factory/deps'
 import { optionsFor } from '../factory/engine-models'
@@ -66,8 +66,18 @@ const mode = env.EVALS_MODE ?? 'run'
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
 
-beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), readLeaseUrl())))
-afterAll(() => getStorageManager().dispose())
+let database: Awaited<ReturnType<typeof checkDatabase>> | undefined
+beforeAll(async () => {
+  database = await checkDatabase(env)
+  getStorageManager().configure(database.storage)
+}, 15 * 60_000)
+afterAll(async () => {
+  try {
+    await getStorageManager().dispose()
+  } finally {
+    await database?.dispose()
+  }
+})
 
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {

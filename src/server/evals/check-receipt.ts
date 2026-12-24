@@ -24,6 +24,7 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/evals/suite.ts',
   'src/server/evals/run-case.ts',
   'src/server/evals/check-receipt.ts',
+  'src/server/evals/check-database.ts',
   'src/server/evals/suite.evals.test.ts',
   'src/server/scheduler/judge.ts',
   'src/server/scheduler/readiness.ts',

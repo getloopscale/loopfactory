@@ -1,0 +1,106 @@
+import { existsSync, writeFileSync } from 'node:fs'
+import { expect, it, vi } from 'vitest'
+
+import { checkDatabase } from './check-database'
+
+const env = {
+  DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
+  EVALS_MODE: 'check',
+}
+
+function fake() {
+  return {
+    sql: vi.fn(async (_url: URL, _statement: string) => {}),
+    transfer: vi.fn((tool: string, _url: URL, file: string) => {
+      if (tool === 'pg_dump') writeFileSync(file, 'dump')
+      else expect(existsSync(file)).toBe(true)
+    }),
+    migrate: vi.fn(async (_url: URL, _folder: string) => {}),
+  }
+}
+
+it.each([
+  { EVALS_MODE: 'cases' },
+  { EVALS_MODE: 'run' },
+  { EVALS_MODE: 'check', EVALS_REVISION: '42' },
+])('leaves the database in place for %o', async (options) => {
+  const io = fake()
+  const db = await checkDatabase({ ...env, ...options }, io)
+  expect(db.storage.databases!.main.database).toBe('factory')
+  await db.dispose()
+  expect(io.sql).not.toHaveBeenCalled()
+  expect(io.transfer).not.toHaveBeenCalled()
+  expect(io.migrate).not.toHaveBeenCalled()
+})
+
+it('restores and migrates a distinct copy per check and preserves explicit lease routing', async () => {
+  const io = fake()
+  const options = { ...env, FACTORY_LEASE_DATABASE_URL: 'postgres://u:p@other/leases' }
+  const [a, b] = await Promise.all([checkDatabase(options, io), checkDatabase(options, io)])
+  const names = [a, b].map((db) => db.storage.databases!.main.database)
+  expect(new Set(names).size).toBe(2)
+  for (const [i, name] of names.entries()) {
+    expect(name).toMatch(/^evals_[a-f0-9]{32}$/)
+    const target = new URL('/' + name, env.DATABASE_URL)
+    expect(io.sql).toHaveBeenNthCalledWith(
+      i + 1,
+      new URL(env.DATABASE_URL),
+      'create database ' + name,
+    )
+    const file = io.transfer.mock.calls[i * 2][2]
+    expect(io.transfer).toHaveBeenNthCalledWith(
+      i * 2 + 1,
+      'pg_dump',
+      new URL(env.DATABASE_URL),
+      file,
+    )
+    expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file)
+    expect(existsSync(file)).toBe(false)
+    expect(io.migrate).toHaveBeenNthCalledWith(i + 1, target, 'drizzle')
+    expect(io.migrate.mock.invocationCallOrder[i]).toBeGreaterThan(
+      io.transfer.mock.invocationCallOrder[i * 2 + 1],
+    )
+  }
+  expect(a.storage.databases!.lease.database).toBe('leases')
+  expect(a.storage.servers!.primary).toMatchObject({ port: 54329, password: 'p@ss' })
+  await a.dispose()
+  await b.dispose()
+  expect(io.sql.mock.calls.slice(2).map(([, sql]) => sql)).toEqual(
+    names.map((name) => `drop database ${name} with (force)`),
+  )
+})
+
+it('refuses to dump an implicit database', async () => {
+  const io = fake()
+  await expect(
+    checkDatabase({ ...env, DATABASE_URL: 'postgres://factory@localhost/' }, io),
+  ).rejects.toThrow('explicit database')
+  expect(io.sql).not.toHaveBeenCalled()
+})
+
+it('never drops a database it could not create', async () => {
+  const io = fake()
+  io.sql.mockRejectedValueOnce(new Error('already exists'))
+  await expect(checkDatabase(env, io)).rejects.toThrow('already exists')
+  expect(io.sql).toHaveBeenCalledTimes(1)
+  expect(io.transfer).not.toHaveBeenCalled()
+})
+
+it.each(['pg_dump', 'pg_restore', 'migrate'])(
+  'cleans up and preserves the %s error',
+  async (step) => {
+    const io = fake()
+    const failure = new Error(step)
+    io.transfer.mockImplementation((tool, _, file) => {
+      if (tool === 'pg_dump') writeFileSync(file, 'partial')
+      if (tool === step) throw failure
+    })
+    io.migrate.mockRejectedValueOnce(failure)
+    await expect(checkDatabase(env, io)).rejects.toBe(failure)
+    expect(existsSync(io.transfer.mock.calls[0][2])).toBe(false)
+    expect(io.sql.mock.calls[1][1]).toBe(
+      io.sql.mock.calls[0][1].replace('create', 'drop') + ' with (force)',
+    )
+    if (step !== 'migrate') expect(io.migrate).not.toHaveBeenCalled()
+  },
+)
