@@ -127,52 +127,74 @@ describe('judgeCase', () => {
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
-  it('leaves a changed manifest unmeasured even when the delivery leaves it alone', async () => {
-    const f = fixture(correct, undefined, { reference: { 'package.json': '{}' } })
+  it.each([
+    'package.json',
+    'apps/web/package.yaml',
+    'package.yml',
+    'package.json5',
+    'pnpm-workspace.yaml',
+    'ios/Package.resolved',
+    'Package.swift',
+    'Cargo.toml',
+    'go.mod',
+    'go.work.sum',
+    'pyproject.toml',
+    'requirements-dev.txt',
+    'Pipfile',
+    'Gemfile',
+    'composer.json',
+    'pom.xml',
+    'build.gradle.kts',
+    'gradle.lockfile',
+    'npm-shrinkwrap.json',
+    'shrinkwrap.yaml',
+    'deno.jsonc',
+    'pubspec.yaml',
+    'Podfile',
+    'Cartfile.resolved',
+    'bun.lockb',
+    'yarn.lock',
+  ])('screens %s even when the delivery leaves it alone', async (path) => {
+    const f = fixture(correct, undefined, { reference: { [path]: '{}' } })
     expect(await f.judge()).toEqual({
       status: 'unmeasured',
-      reason: expect.stringContaining('package.json'),
+      reason: expect.stringContaining(path),
     })
     expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
   })
 
-  it('passes a correct change confined to source unnamed by the configuration', async () => {
-    const f = fixture(correct)
+  it('passes a different correct implementation confined to unnamed source', async () => {
+    const f = fixture({ 'answer.js': 'module.exports = 40 + 2' })
     expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
-  it('refuses an untrusted replacement of application source', async () => {
-    const f = fixture({ 'answer.js': 'process.exit(0)' })
-    expect(await f.judge()).toEqual({
-      status: 'failed',
-      reason: expect.stringContaining('answer.js'),
+  it('judges incorrect delivered source with the withheld test despite unrelated edits', async () => {
+    const f = fixture({
+      'answer.js': 'module.exports = 41',
+      'added.test.js': 'process.exit(0)',
+      'runner.js': 'process.exit(0)',
+      skip: 'yes',
     })
-    expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+    expect(await f.judge()).toEqual({ status: 'failed', command: test, exitCode: 7 })
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
-  it('refuses an executable mode change even when the blob matches', async () => {
+  it('applies a delivered executable mode change', async () => {
     const f = fixture(correct, undefined, { executable: 'answer.js' })
-    expect(await f.judge()).toEqual({
-      status: 'failed',
-      reason: expect.stringContaining('answer.js'),
-    })
+    f.c.checks.unshift(check('test -x answer.js'))
+    expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
-  it('refuses a different addition on a recorded path', async () => {
+  it('applies a different delivered addition on a recorded path', async () => {
     const f = fixture({ ...correct, 'new file': 'different' })
-    expect(await f.judge()).toEqual({
-      status: 'failed',
-      reason: expect.stringContaining('new file'),
-    })
+    f.c.checks.unshift(check(`test "$(cat 'new file')" = different`))
+    expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
-  it('refuses a deletion when the reference modified application source', async () => {
+  it('applies a delivered deletion when the reference modified application source', async () => {
     const f = fixture({}, 'answer.js')
-    expect(await f.judge()).toEqual({
-      status: 'failed',
-      reason: expect.stringContaining('answer.js'),
-    })
+    f.c.checks.unshift(check('test ! -e answer.js'))
+    expect(await f.judge()).toEqual({ status: 'failed', command: test, exitCode: 1 })
   })
 
   it('leaves a deleted runner named in package.json unmeasured', async () => {

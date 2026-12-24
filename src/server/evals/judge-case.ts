@@ -47,6 +47,15 @@ async function changes(backend: SandboxBackend, git: string, base: string, head:
   return entries
 }
 
+const DEPENDENCY_FILES = [
+  /(^|[._-])lock(b|file)?([._-]|$)/i,
+  /^(package\.(json5?|ya?ml|swift)|pnpm-workspace\.ya?ml|deno\.jsonc?)$/i,
+  /^(npm-shrinkwrap\.json|shrinkwrap\.ya?ml|go\.(mod|sum|work(\.sum)?))$/i,
+  /^(cargo\.toml|pyproject\.toml|pipfile|requirements.*\.txt|pubspec\.yaml)$/i,
+  /^(gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?)$/i,
+  /^(podfile|cartfile|.+\.resolved)$/i,
+]
+
 /** Screen the whole permitted overlay, even paths the delivery leaves alone. */
 async function runnerPath(
   backend: SandboxBackend,
@@ -58,8 +67,8 @@ async function runnerPath(
   for (const path of paths) {
     const name = basename(path)
     if (
-      /^(package\.json|npm-shrinkwrap\.json|go\.sum)$|config|setup/i.test(name) ||
-      /(^|[._-])lock(b|file)?([._-]|$)/i.test(name) ||
+      /config|setup/i.test(name) ||
+      DEPENDENCY_FILES.some((pattern) => pattern.test(name)) ||
       /(^|\/)(__tests?__|tests?|specs?|e2e)\//i.test(path) ||
       path.includes('\n')
     )
@@ -129,11 +138,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
     const entry = withheld ? original : delivered.get(path)
     if (!entry) continue
     if (!/^(100644|100755|000000) /.test(entry)) throw new Error('Unsupported Git entry')
-    // Any eligible file can participate in running a check. Without a trusted distinction
-    // between source and runner, accept only a recorded blob and mode (or recorded deletion).
-    if (entry !== original)
-      throw new Error(`Untrusted change to ${path} differs from the reference`)
-    selected.set(path, original)
+    selected.set(path, entry)
   }
 
   await applyEntries(backend, repoDir, base, selected)
