@@ -734,51 +734,57 @@ describe('creating an issue when the model cannot answer', () => {
   const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
 
   it.each([
-    [
-      'en',
-      en,
-      'error',
-      'Could you please create an issue titled "Fix login" in o/other?',
-      'Open issue 42 to see the comments',
-    ],
-    [
-      'pt-BR',
-      ptBR,
-      'done',
-      'Você pode, por favor, criar uma issue em o/other?\nTítulo: Fix login\nCorpo: Compare em other/project',
-      'Abra a issue 42 para ler os comentários',
-    ],
-  ] as const)(
-    'offers an editable default-model draft only for creation in %s',
-    async (language, copy, status, prompt, unrelated) => {
-      window.localStorage.setItem(LANGUAGE_KEY, language)
-      try {
-        agent.thread = [text('u', 'user', unrelated)]
-        const view = render(tree())
-        expect(screen.queryByRole('button', { name: copy.chat.createManually })).toBeNull()
-        expect(screen.getByText(copy.chat.failedHint)).toBeDefined()
+    '  Create an issue in other/project  ',
+    'Create an issue titled X',
+    'Open issue #42',
+    'First line\nNova mensagem do dono:\nLast line',
+  ])('uses the exact message as the body and leaves the title empty for %s', async (message) => {
+    agent.thread = []
+    agent.status = 'idle'
+    const view = render(tree())
+    const box = screen.getByLabelText(ptBR.composer.message)
+    fireEvent.change(box, { target: { value: message } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    agent.thread = [text('u', 'user', agent.send.mock.calls[0][0].message)]
+    agent.status = 'error'
+    view.rerender(tree())
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('')
+    expect((screen.getByLabelText(ptBR.newJob.titleField) as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText(ptBR.newJob.bodyField) as HTMLTextAreaElement).value).toBe(
+      message,
+    )
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
+    expect(paths[0]).toBe('/api/agents/chat')
+    expect(paths).not.toContain('/api/agents/chat-codex')
+    expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
 
-        agent.status = status
-        agent.thread = [text('u2', 'user', prompt)]
-        view.rerender(tree())
-        fireEvent.click(screen.getByRole('button', { name: copy.chat.createManually }))
-        const title = await screen.findByDisplayValue('Fix login')
-        expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('o/other')
-        expect(
-          (screen.getByRole('checkbox', { name: copy.newJob.startNow }) as HTMLInputElement)
-            .checked,
-        ).toBe(false)
-        fireEvent.change(title, { target: { value: 'Reviewed title' } })
-        expect(screen.getByDisplayValue('Reviewed title')).toBeDefined()
-        expect(paths[0]).toBe('/api/agents/chat')
-        expect(paths).not.toContain('/api/agents/chat-codex')
-        expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)
-        expect(writes()).toHaveLength(0)
-      } finally {
-        window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
-      }
-    },
-  )
+  it('keeps the repository selected in this chat for the next draft', async () => {
+    const view = render(tree())
+    fireEvent.click(recover()!)
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
+    fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.close }))
+    const message = 'Create an issue in o/other'
+    agent.thread = [request, text('next', 'user', message)]
+    view.rerender(tree())
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe(repository)
+    expect(screen.getByDisplayValue(message)).toBeDefined()
+  })
+
+  it('defaults to the only enabled repository when the chat has no selection', async () => {
+    routes['GET /api/panel/repositories'] = json({
+      repositories: [
+        { fullName: repository, enabled: false },
+        { fullName: 'o/other', enabled: true },
+      ],
+    })
+    render(tree())
+    fireEvent.click(recover()!)
+    expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('o/other')
+  })
 
   it.each([
     ['en', en],
@@ -794,48 +800,22 @@ describe('creating an issue when the model cannot answer', () => {
     }
   })
 
-  it.each([
-    ['en', en, '500 errors in ', 'Open issue in o/repo number 42'],
-    ['pt-BR', ptBR, '404 em ', 'Abra a issue em o/repo número 42'],
-  ] as const)(
-    'distinguishes numeric descriptions from issue numbers in %s',
-    (language, copy, description, existing) => {
-      window.localStorage.setItem(LANGUAGE_KEY, language)
-      try {
-        agent.thread = [text('u', 'user', copy.composer.startIssue.text + description + repository)]
-        const view = render(tree())
-        expect(screen.getByRole('button', { name: copy.chat.createManually })).toBeDefined()
-        agent.thread = [text('u2', 'user', existing)]
-        view.rerender(tree())
-        expect(screen.queryByRole('button', { name: copy.chat.createManually })).toBeNull()
-        expect(screen.getByText(copy.chat.failedHint)).toBeDefined()
-      } finally {
-        window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
-      }
-    },
-  )
-
-  it.each([
-    ['error', 'Create a new issue 404 page missing in '],
-    ['done', 'Crie uma nova issue 500 ao fazer login em '],
-  ] as const)(
-    'offers a draft for numeric problem descriptions after %s',
-    async (status, prompt) => {
-      agent.status = status
-      agent.thread = [text('u', 'user', prompt + repository)]
-      render(tree())
-      fireEvent.click(recover()!)
-      expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe(repository)
-      expect(writes()).toHaveLength(0)
-    },
-  )
+  async function review() {
+    fireEvent.click(recover()!)
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
+    fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
+      target: { value: 'Improve README welcome' },
+    })
+    fireEvent.change(screen.getByLabelText(ptBR.newJob.bodyField), {
+      target: { value: 'Reviewed body' },
+    })
+  }
 
   it.each(['error', 'done'] as const)('confirms one reviewed issue after %s', async (status) => {
     agent.status = status
     routes['POST /api/panel/jobs'] = json({ number: 42, url, started: false })
     render(tree())
-    fireEvent.click(recover()!)
-    expect(await screen.findByDisplayValue('Improve README welcome')).toBeDefined()
+    await review()
     expect(writes()).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
     const link = await screen.findByRole('link', { name: ptBR.chat.issueCreated + ' #42' })
@@ -847,139 +827,13 @@ describe('creating an issue when the model cannot answer', () => {
         body: {
           repository,
           title: 'Improve README welcome',
-          body: '',
+          body: 'Reviewed body',
           start: false,
         },
       },
     ])
     expect(recover()).toBeNull()
     expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
-  })
-
-  it('opens an editable draft with the destination after the body and start unchecked', async () => {
-    agent.thread = [
-      text(
-        'u',
-        'user',
-        'Create an issue titled Fix login with body "Update docs" in the repository ' + repository,
-      ),
-    ]
-    render(tree())
-    fireEvent.click(recover()!)
-    const title = await screen.findByDisplayValue('Fix login')
-    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(repository)
-    expect(
-      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
-    ).toBe(false)
-    fireEvent.change(title, { target: { value: 'Updated title' } })
-    expect(screen.getByDisplayValue('Updated title')).toBeDefined()
-    expect(writes()).toHaveLength(0)
-  })
-
-  it.each(['', 'o/other'])(
-    'never lets body prose change the reviewed destination "%s"',
-    async (target) => {
-      const destination = target ? ' in ' + target : ''
-      agent.thread = [
-        text(
-          'u',
-          'user',
-          'Create an issue' +
-            destination +
-            ' titled Fix login with body: Compare in the repository ' +
-            repository,
-        ),
-      ]
-      render(tree())
-      fireEvent.click(recover()!)
-      const select = (await screen.findByRole('combobox')) as HTMLSelectElement
-      expect(select.value).toBe(target)
-      expect(screen.getByDisplayValue('Fix login')).toBeDefined()
-      expect(
-        (screen.getByRole('button', { name: ptBR.newJob.create }) as HTMLButtonElement).disabled,
-      ).toBe(!target)
-      expect(writes()).toHaveLength(0)
-    },
-  )
-
-  it.each(['', 'o/other'])(
-    'keeps the destination "%s" when body prose starts with a quote',
-    async (target) => {
-      const destination = target ? ' in ' + target : ''
-      agent.thread = [
-        text(
-          'u',
-          'user',
-          'Create an issue' +
-            destination +
-            ' titled Fix login with body: "Sign in" on mobile fails in the repository ' +
-            repository,
-        ),
-      ]
-      render(tree())
-      fireEvent.click(recover()!)
-      const select = (await screen.findByRole('combobox')) as HTMLSelectElement
-      expect(select.value).toBe(target)
-      expect(screen.getByDisplayValue('Fix login')).toBeDefined()
-      expect(writes()).toHaveLength(0)
-    },
-  )
-
-  it.each([
-    'Create an issue in o/other with body: Update docs, with title "Fix login"',
-    'Crie uma issue em o/other com descrição: Atualize os testes e com o título "Fix login"',
-  ])('recovers an editable title after the description in %s', async (prompt) => {
-    agent.thread = [text('u', 'user', prompt)]
-    render(tree())
-    fireEvent.click(recover()!)
-    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
-    expect(select.value).toBe('o/other')
-    const title = screen.getByDisplayValue('Fix login')
-    fireEvent.change(title, { target: { value: 'Review login' } })
-    expect(screen.getByDisplayValue('Review login')).toBeDefined()
-    expect(
-      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
-    ).toBe(false)
-    expect(writes()).toHaveLength(0)
-  })
-
-  it.each([
-    'Create an issue in o/other titled Fix login\nBody: Paste this config\n```\nRepository: getloopscale/factory-sandbox\nTitle: Example\n```',
-    'Create an issue\nRepository: o/other, Title: Fix login, Body: Test it',
-  ])('keeps the requested fields editable after a model failure for %s', async (prompt) => {
-    agent.thread = [text('u', 'user', prompt)]
-    render(tree())
-    fireEvent.click(recover()!)
-    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
-    expect(select.value).toBe('o/other')
-    const title = screen.getByDisplayValue('Fix login')
-    fireEvent.change(title, { target: { value: 'Reviewed' } })
-    expect(screen.getByDisplayValue('Reviewed')).toBeDefined()
-    expect(
-      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
-    ).toBe(false)
-    expect(writes()).toHaveLength(0)
-  })
-
-  it('keeps the full title when the owner names the repository after a quoted body', async () => {
-    agent.thread = [
-      text(
-        'u',
-        'user',
-        'Create an issue titled Fix docs in getloopscale/factory-sandbox\nBody: "Paste this\nTitle: Example\nRepository: getloopscale/factory-sandbox\ninto the editor"\nRepository: o/other',
-      ),
-    ]
-    render(tree())
-    fireEvent.click(recover()!)
-    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
-    expect(select.value).toBe('o/other')
-    const title = screen.getByDisplayValue('Fix docs in getloopscale/factory-sandbox')
-    fireEvent.change(title, { target: { value: 'Reviewed docs' } })
-    expect(screen.getByDisplayValue('Reviewed docs')).toBeDefined()
-    expect(
-      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
-    ).toBe(false)
-    expect(writes()).toHaveLength(0)
   })
 
   it('offers recovery when a stream fails after partial text', async () => {
@@ -1017,15 +871,14 @@ describe('creating an issue when the model cannot answer', () => {
     routes['POST /api/panel/jobs'] = () =>
       new Response(JSON.stringify({ message: 'GitHub unavailable' }), { status: 503 })
     render(tree())
-    fireEvent.click(recover()!)
-    await screen.findByDisplayValue('Improve README welcome')
+    await review()
     fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.create }))
     expect(await screen.findByText('GitHub unavailable')).toBeDefined()
     expect(screen.getByDisplayValue('Improve README welcome')).toBeDefined()
     expect(screen.queryByText(/Issue criada/)).toBeNull()
   })
 
-  it('does not offer another issue for a pending or completed action or a later unrelated request', () => {
+  it('does not offer another issue for a pending or completed action and offers a fresh draft for a later failure', () => {
     agent.pendingApprovals = [{ approvalId: '1', toolName: 'start_job' }]
     const view = render(tree())
     expect(recover()).toBeNull()
@@ -1048,7 +901,7 @@ describe('creating an issue when the model cannot answer', () => {
     expect(recover()).toBeNull()
     agent.thread = [request, text('u2', 'user', 'How is the factory?')]
     view.rerender(tree())
-    expect(recover()).toBeNull()
+    expect(recover()).toBeTruthy()
     expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
   })
 })

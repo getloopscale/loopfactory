@@ -11,7 +11,6 @@ import {
   handedOver,
   handOver,
   hasReply,
-  issueDraft,
   promptWith,
   textOf,
 } from '../../lib/chat'
@@ -51,6 +50,8 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [loading, setLoading] = useState(chatId !== undefined && !handed)
   const [loadError, setLoadError] = useState(false)
   const [value, setValue] = useState('')
+  const [repository, setRepository] = useState('')
+  const [typed, setTyped] = useState<string>()
   const [recovered, setRecovered] = useState<{ requestId: string; job: CreatedJob }>()
   const [saving, setSaving] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
@@ -166,6 +167,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   function send(text: string) {
     const trimmed = text.trim()
     if (locked || trimmed === '' || agent.status === 'streaming') return
+    setTyped(text)
     agent.send({ message: promptWith(messages, trimmed) })
     setValue('')
   }
@@ -181,14 +183,13 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const empty = messages.length === 0
   const running = agent.status === 'streaming'
 
-  const draft =
-    request &&
+  const canRecover =
+    request !== undefined &&
     !locked &&
     (agent.status === 'done' || agent.status === 'error') &&
     !hasReply(messages, agent.status)
-      ? issueDraft(textOf(request))
-      : undefined
-  const createdIssue = draft && recovered?.requestId === request?.id ? recovered?.job : undefined
+  const createdIssue =
+    canRecover && recovered?.requestId === request?.id ? recovered?.job : undefined
 
   const composer = (
     <div className="w-full">
@@ -199,12 +200,14 @@ export function ChatView({ chatId }: { chatId?: string }) {
       ) : (
         <Pending conversation={agent} />
       )}
-      {draft && request && !createdIssue ? (
+      {canRecover && !createdIssue ? (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           {t.chat.checkIssue}
           <NewJob
             key={request.id}
-            draft={draft}
+            draft={typed ?? textOf(request)}
+            repository={repository}
+            onRepositoryChange={setRepository}
             label={t.chat.createManually}
             onCreated={(job) => setRecovered({ requestId: request.id, job })}
           />

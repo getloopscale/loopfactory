@@ -119,7 +119,7 @@ describe('the repository the new job dialog sends', () => {
   it('requires a selection when the requested draft repository is disabled', async () => {
     api.get.mockResolvedValue(repos(['o/gone', false], ['o/first', true]))
     api.post.mockReset()
-    render(<NewJob onCreated={vi.fn()} draft={{ title: 'Review me', repository: 'o/gone' }} />)
+    render(<NewJob onCreated={vi.fn()} draft="Review me" repository="o/gone" />)
     fireEvent.click(screen.getByRole('button', { name: en.newJob.open }))
     const select = await screen.findByRole('combobox')
     expect((select as HTMLSelectElement).value).toBe('')
@@ -133,7 +133,7 @@ describe('the repository the new job dialog sends', () => {
     expect(api.post).toHaveBeenCalledWith('/api/panel/jobs', {
       repository: 'o/first',
       title: 'A job',
-      body: '',
+      body: 'Review me',
       start: false,
     })
   })
