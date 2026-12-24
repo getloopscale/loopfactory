@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
+import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound, task } from '../db/schema'
 
 import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
 
@@ -69,7 +69,7 @@ export async function roundProgress(db: Database, roundId: number) {
 }
 
 type FindingRow = typeof releaseCheckFinding.$inferSelect
-export type FiledFinding = FindingRow & FiledBefore
+export type FiledFinding = FindingRow & FiledBefore & { mergedSha: string | null }
 
 /**
  * The findings earlier rounds of the repository filed (`filed`, `verified`, `reopened`), each with whether
@@ -84,9 +84,16 @@ export async function filedBefore(
   round: RoundRead,
 ): Promise<FiledFinding[]> {
   const rows = await deps.db
-    .select({ finding: releaseCheckFinding })
+    .select({ finding: releaseCheckFinding, mergedSha: task.mergedSha })
     .from(releaseCheckFinding)
     .innerJoin(releaseCheckRound, eq(releaseCheckRound.id, releaseCheckFinding.roundId))
+    .leftJoin(
+      task,
+      and(
+        eq(task.repository, releaseCheckRound.repository),
+        eq(task.issueNumber, releaseCheckFinding.issueNumber),
+      ),
+    )
     .where(
       and(
         eq(releaseCheckRound.repository, round.repository),
@@ -97,8 +104,9 @@ export async function filedBefore(
     )
     .orderBy(asc(releaseCheckFinding.id))
   const filed: FiledFinding[] = []
-  for (const { finding } of rows) {
+  for (const { finding, mergedSha } of rows) {
     filed.push({
+      mergedSha,
       ...finding,
       state: finding.state as FiledBefore['state'],
       issueClosed: await deps.issueClosed(round.repository, finding.issueNumber!),

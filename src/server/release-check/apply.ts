@@ -14,6 +14,7 @@ import {
 import { recordFactoryEdit, textWritten } from '../factory/issue-trust'
 import { redactSecrets } from '../factory/transcript'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
+import { RateLimited } from '../github/rate-limit'
 import { FACTORY_LABEL_SPEC } from '../panel/work'
 
 import {
@@ -24,6 +25,7 @@ import {
   decideRound,
   decideVerifications,
   findingSignature,
+  needsReplay,
   nextFindingState,
   roundExpired,
   roundState,
@@ -37,7 +39,14 @@ import {
   type Symptom,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
-import { filedBefore, roundFacts, roundProgress, type ReleaseSource, type RoundRead } from './facts'
+import {
+  filedBefore,
+  roundFacts,
+  roundProgress,
+  type FiledFinding,
+  type ReleaseSource,
+  type RoundRead,
+} from './facts'
 import { JOURNEYS, type Journey } from './journeys'
 
 /** The only module of release check with side effects. It merges nothing and opens no pull request. */
@@ -383,6 +392,7 @@ export const RELEASE_CHECK_LABELS = [
 export type SettleDeps = {
   db: Database
   now?: () => Date
+  contains: (repository: string, descendant: string, ancestor: string) => Promise<boolean>
   /** Whether the issue is closed on GitHub now. */
   issueClosed: (repository: string, issueNumber: number) => Promise<boolean>
   ensureLabels: (repository: string, labels: typeof RELEASE_CHECK_LABELS) => Promise<void>
@@ -660,8 +670,79 @@ async function applyFiling(
   })
 }
 
+type Replay = (finding: FiledFinding) => Promise<
+  | {
+      result: 'expected' | 'reproduced'
+      observed: string
+      evidence: Evidence
+    }
+  | undefined
+>
+
+/** Keep a recurrence in this round so the normal reopen and comment retries apply to it. */
+async function recordRecurrence(
+  db: Database,
+  roundId: number,
+  finding: FiledFinding,
+  observed: string,
+  evidence: Evidence,
+) {
+  await db.transaction(async (tx) => {
+    const current = await signatureFindings(tx, roundId, finding.signature)
+    if (current.length) return
+    const { source, title, severity, steps, expected } = finding
+    const row = await reportFinding(tx, roundId, {
+      source,
+      title,
+      severity,
+      steps,
+      expected,
+      actual: observed,
+      evidence,
+    })
+    await moveFinding(tx, { id: row.id, state: 'found' }, 'reproduced', {
+      signature: finding.signature,
+    })
+  })
+}
+
+const reproducedSignatures = (findings: FindingRow[]) =>
+  findings
+    .filter((f) => f.state === 'reproduced' || f.state === 'duplicate' || f.state === 'filed')
+    .map((f) => f.signature)
+
+async function checkFixes(
+  deps: SettleDeps,
+  round: RoundRead,
+  before: FiledFinding[],
+  signatures: string[],
+  verify?: Replay,
+) {
+  const contained = new Set<number>()
+  const passed = new Map<number, Evidence>()
+  if (!verify) return { contained, passed }
+  for (const finding of before) {
+    if (!needsReplay(finding, signatures) || !finding.mergedSha || !finding.steps.trim()) continue
+    try {
+      if (!(await deps.contains(round.repository, round.sha, finding.mergedSha))) continue
+    } catch (error) {
+      if (error instanceof RateLimited) throw error
+      // An unreadable comparison proves nothing. Try this finding on a later release.
+      continue
+    }
+    contained.add(finding.id)
+    const replay = await verify(finding)
+    if (replay?.result === 'expected') passed.set(finding.id, replay.evidence)
+    if (replay?.result === 'reproduced') {
+      await recordRecurrence(deps.db, round.id, finding, replay.observed, replay.evidence)
+      signatures.push(finding.signature)
+    }
+  }
+  return { contained, passed }
+}
+
 const GONE = (round: RoundRead) =>
-  `Release check round ${round.id} went through this journey on ${round.tag} (\`${round.sha}\`) and no longer saw it.`
+  `Release check round ${round.id} repeated the reported steps on ${round.tag} (\`${round.sha}\`) and saw the expected result.`
 
 export type Settled = { state: RoundState; filed: number; held: number; duplicate: number }
 
@@ -674,14 +755,25 @@ export type Settled = { state: RoundState; filed: number; held: number; duplicat
 export async function settleRound(
   deps: SettleDeps,
   roundId: number,
-  seen: { explored: boolean; cleanRoles?: string[] },
+  seen: { explored: boolean; verify?: Replay },
 ): Promise<Settled> {
   const { db } = deps
-  const now = (deps.now ?? (() => new Date()))()
   const read = await roundProgress(db, roundId)
   const { round } = read
-  const reproduced = read.findings.filter((f) => f.state === 'reproduced')
   const before = round.mode === 'auto' ? await filedBefore(deps, round) : []
+  const checks = await checkFixes(
+    deps,
+    round,
+    before,
+    reproducedSignatures(read.findings),
+    seen.verify,
+  )
+  const now = (deps.now ?? (() => new Date()))()
+  // A replay can add a recurrence while the round is running.
+  const findings = checks.contained.size
+    ? (await roundProgress(db, roundId)).findings
+    : read.findings
+  const reproduced = findings.filter((f) => f.state === 'reproduced')
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
   const { filed, issues } =
     round.mode === 'auto'
@@ -698,13 +790,9 @@ export async function settleRound(
     filed.size,
   )
   const verdicts = decideVerifications(before, {
-    reproduced: read.findings
-      .filter((f) => f.state === 'reproduced' || f.state === 'duplicate' || f.state === 'filed')
-      .map((f) => f.signature),
-    clean: [
-      ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
-      ...(seen.cleanRoles ?? []),
-    ],
+    reproduced: reproducedSignatures(findings),
+    contained: checks.contained,
+    passed: new Set(checks.passed.keys()),
   })
   for (const filing of filings) {
     const first = reproduced.find((f) => f.id === filing.id)!
@@ -725,7 +813,10 @@ export async function settleRound(
   for (const verdict of verdicts) {
     if (verdict.event !== 'gone') continue
     const finding = before.find((b) => b.id === verdict.id)!
-    const moved = await moveFinding(db, finding, 'gone', { checkedRoundId: round.id })
+    const moved = await moveFinding(db, finding, 'gone', {
+      checkedRoundId: round.id,
+      evidence: sql`${releaseCheckFinding.evidence} || ${JSON.stringify(checks.passed.get(finding.id))}::jsonb`,
+    })
     if (moved && finding.issueNumber !== null)
       await deps.comment(round.repository, finding.issueNumber, GONE(round))
   }

@@ -117,3 +117,27 @@ Finish with one JSON object on its own, and nothing after it:
 {"symptom":"one of the listed symptoms","surface":"/path","reproduced":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
 `
 }
+
+/** A failed attempt to follow the steps cannot establish that the fix worked. */
+export function verificationPrompt(
+  staging: Staging,
+  finding: { title: string; steps: string; expected: string; actual: string },
+): string {
+  return `${ground(staging)}
+
+Check this previously reported problem on the current release. Starting from a fresh page, repeat the exact steps below, including the action that failed. Record what you did and saw at each step. Reaching the same goal by another path does not count.
+
+Problem: ${finding.title}
+Steps:
+${finding.steps}
+Expected: ${finding.expected}
+Reported: ${finding.actual}
+
+${GITHUB_ACCESS}
+
+Use "expected" only if you completed every step and directly saw the expected result. Use "reproduced" if repeating the steps showed the reported failure again. Use "inconclusive" for anything else, including missing prerequisites, skipped steps or a different failure.
+Finish with one JSON object on its own, and nothing after it:
+
+{"result":"expected|reproduced|inconclusive","completed":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
+`
+}

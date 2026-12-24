@@ -2,6 +2,7 @@ import {
   explorationPrompt,
   journeyPrompt,
   reproducePrompt,
+  verificationPrompt,
   type Staging,
 } from '../agents/prompts/release-check'
 
@@ -10,6 +11,7 @@ import {
   parseExploration,
   parseJourney,
   parseReproduction,
+  parseVerification,
   type SeenEvidence,
   type SeenFinding,
 } from './answer'
@@ -26,7 +28,7 @@ import {
 } from './apply'
 import { EXPLORER, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
-import { roundProgress } from './facts'
+import { roundProgress, type FiledFinding } from './facts'
 import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys'
 
 /**
@@ -146,14 +148,20 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   })
 }
 
-/** Whether the explorer answered: only then may its role vouch for a finding being gone. */
 async function explore(deps: RoundDeps, roundId: number, journeys: readonly Journey[]) {
   const run = await deps.agent(explorationPrompt(deps.staging, journeys), EXPLORER)
   const seen = run.ok ? parseExploration(run.answer) : undefined
-  if (!seen) return false
+  if (!seen) return
   const kept = await keepShots(deps.db, roundId, EXPLORER, run.shots ?? [])
   await report(deps, roundId, EXPLORER, EXPLORER, seen, kept)
-  return true
+}
+
+function replayEvidence(by: string, observed: string, pieces: SeenEvidence[], kept: Kept) {
+  return [
+    ...evidenceOf(by, 'second_pass', [{ did: '', saw: observed, url: '', shot: '' }], kept),
+    ...evidenceOf(by, 'second_pass', pieces, kept),
+    ...unnamedShots(by, 'second_pass', kept, pieces),
+  ]
 }
 
 async function reproduce(deps: RoundDeps, roundId: number) {
@@ -169,12 +177,21 @@ async function reproduce(deps: RoundDeps, roundId: number) {
       reproduced: verdict?.reproduced ?? false,
       symptom: verdict?.symptom,
       surface: verdict?.surface,
-      evidence: [
-        ...evidenceOf(by, 'second_pass', [{ did: '', saw: observed, url: '', shot: '' }], kept),
-        ...evidenceOf(by, 'second_pass', pieces, kept),
-        ...unnamedShots(by, 'second_pass', kept, pieces),
-      ],
+      evidence: replayEvidence(by, observed, pieces, kept),
     })
+  }
+}
+
+async function verify(deps: RoundDeps, roundId: number, finding: FiledFinding) {
+  const by = `verify:${finding.id}:round:${roundId}`
+  const run = await deps.agent(verificationPrompt(deps.staging, finding), by)
+  const verdict = run.ok ? parseVerification(run.answer) : undefined
+  if (!verdict) return undefined
+  const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
+  return {
+    result: verdict.result,
+    observed: verdict.observed,
+    evidence: replayEvidence(by, verdict.observed, verdict.evidence, kept),
   }
 }
 
@@ -202,7 +219,10 @@ export async function runRound(deps: RoundDeps, roundId: number): Promise<Settle
   for (const journey of journeys.filter((j) => open.has(j.key))) {
     await runJourney(deps, roundId, journey)
   }
-  const explored = await explore(deps, roundId, journeys)
+  await explore(deps, roundId, journeys)
   await reproduce(deps, roundId)
-  return settleRound(deps, roundId, { explored: true, cleanRoles: explored ? [EXPLORER] : [] })
+  return settleRound(deps, roundId, {
+    explored: true,
+    verify: (finding) => verify(deps, roundId, finding),
+  })
 }

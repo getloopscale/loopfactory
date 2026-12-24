@@ -62,6 +62,7 @@ function github() {
   const opened: { number: number; title: string; body: string; labels?: string[] }[] = []
   const deps: SettleDeps = {
     db: getDb(),
+    contains: async () => false,
     issueClosed: async (_repo, number) => closed.has(number),
     ensureLabels: async (_repo, labels) => {
       writes.push(`labels ${labels.map((l) => l.name).join(',')}`)
@@ -496,7 +497,7 @@ describe('a later round and the findings filed before it', () => {
     ])
   })
 
-  it('verifies a finding whose issue closed once its journey passes again', async () => {
+  it('leaves a closed finding filed when only its journey passed', async () => {
     const { deps, closed, writes } = await filedOnce()
     closed.add(100)
     const second = await round('v1.1.0')
@@ -504,8 +505,8 @@ describe('a later round and the findings filed before it', () => {
 
     expect((await settleRound(deps, second, { explored: true })).state).toBe('passed')
 
-    expect(await states()).toEqual([['verified', 100]])
-    expect(writes).toEqual([expect.stringMatching(/^comment #100: .*v1\.1\.0.*no longer saw it/)])
+    expect(await states()).toEqual([['filed', 100]])
+    expect(writes).toEqual([])
   })
 
   it('leaves it filed while its issue is open', async () => {
