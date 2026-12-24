@@ -1,12 +1,14 @@
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UNFINISHED_CLAIM_MS } from '../coordinator/file-once'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
   failureSignature,
+  ingress,
+  task,
   releaseCheckFinding,
   releaseCheckJourney,
   releaseCheckRound,
@@ -14,6 +16,7 @@ import {
 } from '../db/schema'
 
 import {
+  blockRound,
   endExpiredRounds,
   endJourney,
   startRound,
@@ -21,8 +24,9 @@ import {
   recordReproduction,
   settleRound,
 } from './apply'
-import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
 import { runCanary } from './canary'
+import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
+import { roundProgress } from './facts'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 import { PREREQUISITES, stagingPreflight } from './staging'
@@ -73,6 +77,7 @@ function deps(answers: Record<string, AgentRun | string>) {
       return typeof answer === 'string' ? { ok: true, answer } : answer
     },
     openIssues: async () => [],
+    contains: async () => false,
     issuesSince: async () => [],
     issueClosed: async () => false,
     ensureLabels: async () => {},
@@ -651,6 +656,487 @@ describe('running a release check round', () => {
       .orderBy(releaseCheckJourney.id)
     expect(journey.state).toBe('unknown')
     expect(journey.evidence).toMatchObject([{ by: 'journey:release', saw: 'Screenshot 01.png' }])
+  })
+})
+
+describe('checking a closed finding against a release', () => {
+  beforeEach(async () => {
+    await getPool().query('truncate table ingress, task restart identity cascade')
+  })
+
+  const steps = '1. Open Repositories. 2. Request configuration suggestions.'
+  const expected = 'The assistant suggests checks.'
+  const actual = 'An error occurred.'
+  const answer = (result: string, observed: string) =>
+    JSON.stringify({
+      completed: true,
+      result,
+      observed,
+      evidence: [{ did: 'Requested suggestions', saw: observed, shot: '01.png' }],
+    })
+
+  async function filed(mergedSha: string | null | undefined, source = 'explorer', second?: string) {
+    const first = deps({
+      explorer: NOTHING,
+      ...(second
+        ? { [second]: JSON.stringify({ passed: false, observed: SEEN.actual, findings: [SEEN] }) }
+        : {}),
+      [source]: JSON.stringify({
+        passed: false,
+        observed: actual,
+        findings: [{ ...SEEN, title: 'Missing suggestions', steps, expected, actual }],
+      }),
+      reproduce: JSON.stringify({
+        reproduced: true,
+        observed: actual,
+        symptom: 'page_error',
+        surface: '/repositories',
+      }),
+    })
+    await runRound(first.round, await round())
+    for (const index of first.opened.keys()) {
+      if (mergedSha === undefined) break
+      const issueNumber = 100 + index
+      const [delivery] = await getDb()
+        .insert(ingress)
+        .values({
+          deliveryId: `fix-${issueNumber}`,
+          event: 'issues',
+          payload: {},
+          outcome: 'task_created',
+          code: 'test',
+          reason: 'test',
+        })
+        .returning()
+      await getDb().insert(task).values({
+        ingressId: delivery.id,
+        repository: 'o/factory',
+        issueNumber,
+        issueTitle: SEEN.title,
+        mergedSha,
+      })
+    }
+    const answers: Record<string, AgentRun | string> = {
+      explorer: NOTHING,
+      verify: answer('expected', expected),
+    }
+    const { round: d, passes, opened } = deps(answers)
+    d.issueClosed = async () => true
+    const contains = vi.fn(async () => true)
+    d.contains = contains
+    const comment = vi.fn(async (_repo: string, _issue: number, _body: string) => {})
+    d.comment = comment
+    const reopen = vi.fn(async () => {})
+    d.reopenIssue = reopen
+    return { d, answers, passes, opened, contains, comment, reopen }
+  }
+
+  it.each([undefined, null, 'merge'])(
+    'leaves a closed finding filed without containment of %s',
+    async (sha) => {
+      const { d, contains, passes, comment } = await filed(sha, 'journey:release')
+      contains.mockResolvedValue(false)
+      await runRound(d, await round('auto', 'v1.1.0'))
+      expect(contains).toHaveBeenCalledTimes(sha ? 1 : 0)
+      expect(passes).toEqual(['journey:release', 'journey:send-work-back', 'explorer'])
+      expect((await findings())[0][2]).toBe('filed')
+      expect(comment).not.toHaveBeenCalled()
+    },
+  )
+
+  it('retries after an unreadable comparison and an unfinished pass, then verifies the exact steps', async () => {
+    const { d, contains, answers, comment, reopen } = await filed('merge')
+    contains.mockRejectedValueOnce(new Error('comparison unavailable'))
+    await runRound(d, await round('auto', 'v1.1.0'))
+    expect((await findings())[0][2]).toBe('filed')
+    answers.verify = { ok: false, reason: 'stopped' }
+    await runRound(d, await round('auto', 'v1.2.0'))
+    expect((await findings())[0][2]).toBe('filed')
+    answers.verify = '{"reproduced":false,"observed":"Could not reach the control."}'
+    await runRound(d, await round('auto', 'v1.3.0'))
+    expect((await findings())[0][2]).toBe('filed')
+    expect(comment).not.toHaveBeenCalled()
+
+    const id = await round('auto', 'v1.4.0')
+    const agent = vi.fn(d.agent)
+    d.agent = agent
+    answers.verify = {
+      ok: true,
+      answer: answer('expected', expected),
+      shots: [{ name: '01.png', png: Buffer.from('89504e470d0a1a0a01', 'hex') }],
+    }
+    await runRound(d, id)
+    expect(contains).toHaveBeenLastCalledWith('o/factory', 'sha-1', 'merge')
+    const [prompt, label] = agent.mock.calls.at(-1)!
+    expect(label).toBe(`verify:1:round:${id}`)
+    for (const detail of [steps, expected, actual]) expect(prompt).toContain(detail)
+    const [finding] = await getDb().select().from(releaseCheckFinding)
+    expect(finding).toMatchObject({ state: 'verified', checkedRoundId: id })
+    expect(finding.evidence.at(-1)).toMatchObject({
+      by: label,
+      did: 'Requested suggestions',
+      saw: expected,
+      shotId: 1,
+    })
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      100,
+      expect.stringContaining('repeated the reported steps on v1.4.0'),
+    )
+    expect(reopen).not.toHaveBeenCalled()
+  })
+
+  it('reopens the original issue with replay evidence even when no journey found it again', async () => {
+    const { d, answers, opened, comment, reopen } = await filed('merge')
+    answers.verify = answer('reproduced', actual)
+    const id = await round('auto', 'v1.1.0')
+    expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
+    const rows = await getDb().select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+    expect(rows[0]).toMatchObject({ state: 'reopened', checkedRoundId: id })
+    expect(rows[1]).toMatchObject({
+      state: 'duplicate',
+      issueNumber: 100,
+      signature: rows[0].signature,
+    })
+    expect(reopen).toHaveBeenCalledExactlyOnceWith('o/factory', 100)
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      100,
+      expect.stringContaining('Requested suggestions'),
+    )
+    expect(opened).toEqual([])
+  })
+
+  it.each(['before dispatch', 'during replay'])(
+    'stops verification if the issue opens %s',
+    async (when) => {
+      const { d, passes, comment } = await filed('merge')
+      let closed = true
+      d.issueClosed = async () => closed
+      d.contains = async () => {
+        if (when === 'before dispatch') closed = false
+        return true
+      }
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (label.startsWith('verify:')) closed = false
+        return agent(prompt, label)
+      }
+      await runRound(d, await round('auto', 'v1.1.0'))
+      expect(passes.some((label) => label.startsWith('verify:'))).toBe(when === 'during replay')
+      expect(comment).not.toHaveBeenCalled()
+      const [finding] = await getDb().select().from(releaseCheckFinding)
+      expect(finding).toMatchObject({ state: 'filed', checkedRoundId: null })
+    },
+  )
+
+  it('does not record a recurrence if the issue opens during replay', async () => {
+    const { d, answers, comment, reopen } = await filed('merge')
+    answers.verify = answer('reproduced', actual)
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:')) d.issueClosed = async () => false
+      return agent(prompt, label)
+    }
+    await runRound(d, await round('auto', 'v1.1.0'))
+    expect(reopen).not.toHaveBeenCalled()
+    expect(comment).not.toHaveBeenCalled()
+    expect((await findings()).map((f) => f[2])).toEqual(['filed'])
+  })
+
+  it('keeps duplicate evidence without reopening an issue opened during a second replay', async () => {
+    const { d, answers, passes, comment, reopen, opened } = await filed(
+      'merge',
+      'journey:release',
+      'explorer',
+    )
+    const id = await round('auto', 'v1.1.0')
+    answers[`verify:1:round:${id}`] = answer('reproduced', actual)
+    answers[`verify:2:round:${id}`] = answer('inconclusive', 'Could not reach the control.')
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:2:')) d.issueClosed = async (_, number) => number !== 100
+      return agent(prompt, label)
+    }
+    expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
+    expect(passes.slice(-2)).toEqual([`verify:1:round:${id}`, `verify:2:round:${id}`])
+    expect(reopen).not.toHaveBeenCalled()
+    expect(opened).toEqual([])
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      100,
+      expect.stringContaining('Requested suggestions'),
+    )
+    const rows = await d.db.select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+    expect(rows).toMatchObject([
+      { state: 'filed', issueNumber: 100, checkedRoundId: null },
+      { state: 'filed', issueNumber: 101, checkedRoundId: null },
+      { state: 'duplicate', issueNumber: 100 },
+    ])
+
+    // Only the inconclusive replay is eligible next round. The first issue is still open.
+    passes.length = 0
+    comment.mockClear()
+    const next = await round('auto', 'v1.2.0')
+    await runRound(d, next)
+    expect(passes.filter((label) => label.startsWith('verify:'))).toEqual([
+      `verify:2:round:${next}`,
+    ])
+    expect(comment).toHaveBeenCalledExactlyOnceWith(
+      'o/factory',
+      101,
+      expect.stringContaining('repeated the reported steps'),
+    )
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'verified', 'duplicate'])
+  })
+
+  it.each(['expected', 'reproduced'])(
+    'gives a recurrence priority when %s finishes first',
+    async (first) => {
+      const { d, reopen, opened, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      const replay = (result: string): AgentRun => ({
+        ok: true,
+        answer: answer(result, result === 'expected' ? expected : actual),
+      })
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (!label.startsWith('verify:')) return agent(prompt, label)
+        // Both deliveries have read the original as filed. Finish the other replay first.
+        await runRound(
+          {
+            ...d,
+            agent: async (prompt, label) =>
+              label.startsWith('verify:') ? replay(first) : agent(prompt, label),
+          },
+          id,
+        )
+        return replay(first === 'expected' ? 'reproduced' : 'expected')
+      }
+      await runRound(d, id)
+      const rows = await getDb().select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)
+      expect(rows[0]).toMatchObject({ state: 'reopened', checkedRoundId: id })
+      expect(rows[1]).toMatchObject({ state: 'duplicate', issueNumber: 100 })
+      expect(reopen).toHaveBeenCalledExactlyOnceWith('o/factory', 100)
+      expect(comment.mock.calls.at(-1)?.[2]).toContain('reproduced this again')
+      expect(opened).toEqual([])
+      const rounds = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+      expect(rounds.at(-1)?.state).toBe('found')
+    },
+  )
+
+  it('preserves the timeout when a replay finishes after expiry', async () => {
+    const { d, answers } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    const expiredAt = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    answers.verify = answer('reproduced', actual)
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:'))
+        expect(await endExpiredRounds(getDb(), 'o/factory', expiredAt)).toEqual([id])
+      return agent(prompt, label)
+    }
+    const result = await runRound(d, id)
+    const rounds = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+    expect(rounds.at(-1)).toMatchObject({
+      state: 'incomplete',
+      endedAt: expiredAt,
+      reason: 'The round exceeded its six-hour time limit.',
+    })
+    expect(result.state).toBe('incomplete')
+  })
+
+  it('retries interrupted verification after reproducing an unrelated finding', async () => {
+    const { d, answers, passes } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    answers.explorer = JSON.stringify({ findings: [SEEN] })
+    answers.reproduce = JSON.stringify({
+      reproduced: true,
+      observed: SEEN.actual,
+      symptom: 'wrong_state_shown',
+      surface: '/release',
+    })
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:')) throw new Error('interrupted')
+      return agent(prompt, label)
+    }
+    await expect(runRound(d, id)).rejects.toThrow('interrupted')
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'reproduced'])
+    passes.length = 0
+    const preflight = vi.fn(d.preflight)
+    await runRound({ ...d, agent, preflight }, id, 2)
+    expect(preflight).toHaveBeenCalledOnce()
+    expect(passes).toEqual([`verify:1:round:${id}`])
+    expect((await findings()).map((f) => f[2])).toEqual(['verified', 'filed'])
+  })
+
+  it.each(['blocked', 'incomplete'] as const)(
+    'settles only ordinary reproductions alongside a pending replay when %s',
+    async (state) => {
+      const { d, answers, reopen, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      answers.verify = answer('reproduced', actual)
+      reopen.mockRejectedValueOnce(new Error('reopen failed'))
+      await expect(runRound(d, id)).rejects.toThrow('reopen failed')
+      await reproducedAtExpiry(id, '/release')
+      if (state === 'blocked') {
+        await blockRound(d, (await roundProgress(d.db, id)).round, {
+          step: 'health',
+          reason: 'offline',
+        })
+      } else {
+        d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      }
+      expect((await runRound(d, id, 2)).state).toBe(state)
+      expect((await runRound(d, id, 3)).state).toBe(state)
+      expect(reopen).toHaveBeenCalledTimes(1)
+      expect(comment).not.toHaveBeenCalled()
+      expect((await findings()).map((f) => f[2])).toEqual(['filed', 'reproduced', 'filed'])
+    },
+  )
+
+  it.each(['issue read', 'filing recovery', 'reopen check', 'comment lookup'])(
+    'stops settling a pending replay when the deadline passes during %s',
+    async (when) => {
+      const { d, answers, reopen, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      answers.verify = answer('reproduced', actual)
+      reopen.mockRejectedValueOnce(new Error('interrupted'))
+      await expect(runRound(d, id)).rejects.toThrow('interrupted')
+      await reproducedAtExpiry(id, '/release')
+      const expire = () => {
+        d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      }
+      let reads = 0
+      d.issueClosed = async (_, number) => {
+        if (number === 100) reads++
+        if (when === 'issue read' || (when === 'reopen check' && reads === 2)) expire()
+        return true
+      }
+      d.issuesSince = async () => {
+        if (when === 'filing recovery') expire()
+        return []
+      }
+      d.findComment = async () => {
+        if (when === 'comment lookup') expire()
+        return undefined
+      }
+      expect(await runRound(d, id, 2)).toMatchObject({ state: 'incomplete', filed: 1 })
+      const original = when === 'comment lookup' ? 'reopened' : 'filed'
+      expect(reopen).toHaveBeenCalledTimes(original === 'reopened' ? 2 : 1)
+      expect(comment).not.toHaveBeenCalled()
+      expect((await findings()).map((f) => f[2])).toEqual([original, 'reproduced', 'filed'])
+    },
+  )
+
+  it('leaves a successful replay unverified if its comment lookup crosses the deadline', async () => {
+    const { d, comment } = await filed('merge')
+    d.findComment = async () => {
+      d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      return undefined
+    }
+    expect((await runRound(d, await round('auto', 'v1.1.0'))).state).toBe('incomplete')
+    expect((await findings())[0][2]).toBe('filed')
+    expect(comment).not.toHaveBeenCalled()
+  })
+
+  it('skips replay when the issue opens during deferred preflight on redelivery', async () => {
+    const { d, answers, passes, comment, reopen } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    for (const journey of JOURNEYS)
+      await endJourney(d.db, id, journey.key, { passed: true, observed: 'ok' })
+    await reproducedAtExpiry(id, '/release')
+    answers.verify = answer('reproduced', actual)
+    d.preflight = vi.fn(async () => {
+      d.issueClosed = async () => false
+      return undefined
+    })
+    await runRound(d, id, 2)
+    expect(d.preflight).toHaveBeenCalledOnce()
+    expect(passes).toEqual([])
+    expect(reopen).not.toHaveBeenCalled()
+    expect(comment).not.toHaveBeenCalled()
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'filed'])
+  })
+
+  it('refuses recovery of a pending recurrence after expiry', async () => {
+    const { d, answers, reopen, comment } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    answers.verify = answer('reproduced', actual)
+    reopen.mockRejectedValueOnce(new Error('reopen failed'))
+    await expect(runRound(d, id)).rejects.toThrow('reopen failed')
+    const expiredAt = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    expect(await endExpiredRounds(getDb(), 'o/factory', expiredAt)).toEqual([id])
+    await expect(runRound(d, id)).rejects.toThrow('already ended as incomplete')
+    expect(reopen).toHaveBeenCalledTimes(1)
+    expect(comment).not.toHaveBeenCalled()
+  })
+
+  it.each(['passed', 'incomplete'])(
+    'retries a late recurrence after ordinary settlement as %s',
+    async (state) => {
+      const { d, answers, passes, reopen, comment } = await filed('merge')
+      if (state === 'incomplete') answers['journey:release'] = { ok: false, reason: 'no answer' }
+      const id = await round('auto', 'v1.1.0')
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (!label.startsWith('verify:')) return agent(prompt, label)
+        expect((await runRound({ ...d, agent }, id)).state).toBe(state)
+        return { ok: true, answer: answer('reproduced', actual) }
+      }
+      reopen.mockRejectedValueOnce(new Error('reopen failed'))
+      await expect(runRound(d, id)).rejects.toThrow('reopen failed')
+      passes.length = 0
+      expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
+      expect(passes).toEqual([])
+      expect(reopen).toHaveBeenCalledTimes(2)
+      expect(comment.mock.calls.at(-1)?.[2]).toContain('reproduced this again')
+      expect((await findings())[0][2]).toBe('reopened')
+    },
+  )
+
+  it.each([false, true])(
+    'recovers a failed verification comment on redelivery (accepted=%s)',
+    async (accepted) => {
+      const { d, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      const posted: string[] = []
+      d.findComment = async (_, number, marker) => {
+        expect(number).toBe(100)
+        const body = posted.find((text) => text.endsWith(marker))
+        return body ? { id: '42', body } : undefined
+      }
+      comment
+        .mockImplementationOnce(async (_, _number, body) => {
+          if (accepted) posted.push(body)
+          throw new Error('comment failed')
+        })
+        .mockImplementation(async (_, _number, body) => {
+          posted.push(body)
+        })
+      await expect(runRound(d, id)).rejects.toThrow('comment failed')
+      expect((await findings())[0][2]).toBe('filed')
+      await runRound(d, id)
+      expect(posted).toHaveLength(1)
+      expect(posted[0]).toContain('repeated the reported steps')
+      const [finding] = await getDb().select().from(releaseCheckFinding)
+      expect(finding).toMatchObject({ state: 'verified', checkedRoundId: id })
+      expect(finding.evidence.filter((item) => item.did === 'Requested suggestions')).toHaveLength(
+        1,
+      )
+    },
+  )
+
+  it('skips verification in trial and while the issue is open', async () => {
+    const { d, passes, contains, comment } = await filed('merge')
+    await runRound(d, await round('trial', 'v1.1.0'))
+    d.issueClosed = async () => false
+    await runRound(d, await round('auto', 'v1.2.0'))
+    expect(contains).not.toHaveBeenCalled()
+    expect(passes.some((label) => label.startsWith('verify:'))).toBe(false)
+    expect(comment).not.toHaveBeenCalled()
+    expect((await findings())[0][2]).toBe('filed')
   })
 })
 

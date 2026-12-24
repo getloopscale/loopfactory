@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { deliberateFailure, parseExploration, parseJourney, parseReproduction } from './answer'
+import {
+  deliberateFailure,
+  parseExploration,
+  parseJourney,
+  parseReproduction,
+  parseVerification,
+} from './answer'
 import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
 
 describe('deliberate failure evidence', () => {
@@ -280,4 +286,42 @@ it('gives an outage verdict the symptom and surface every reproduction carries',
     observed: 'Staging stopped answering.',
   })
   expect(parseReproduction(outage)).toMatchObject({ symptom: 'other', surface: 'unknown' })
+})
+
+describe('verification of a filed finding', () => {
+  const pass = {
+    completed: true,
+    result: 'expected',
+    observed: 'Suggestions appeared.',
+    evidence: [{ did: 'Requested suggestions.', saw: 'Suggested checks' }],
+  }
+
+  it('distinguishes a confirmed fix from the same failure', () => {
+    expect(parseVerification(JSON.stringify(pass))?.result).toBe('expected')
+    expect(
+      parseVerification(JSON.stringify({ ...pass, result: 'reproduced', completed: false }))
+        ?.result,
+    ).toBe('reproduced')
+  })
+
+  it.each([
+    { completed: false },
+    { completed: undefined },
+    { result: 'inconclusive' },
+    { result: undefined, reproduced: false },
+    { environmentUnavailable: true },
+    { githubUnavailable: true },
+    { observed: '' },
+    { evidence: [] },
+    { evidence: [{ saw: 'Opened the page.' }] },
+  ])('does not confirm a fix with %j', (change) => {
+    expect(parseVerification(JSON.stringify({ ...pass, ...change }))).toBeUndefined()
+  })
+
+  it('rejects malformed or conflicting answers', () => {
+    expect(parseVerification('unfinished')).toBeUndefined()
+    expect(
+      parseVerification(JSON.stringify(pass) + '\n{"environmentUnavailable":true}'),
+    ).toBeUndefined()
+  })
 })

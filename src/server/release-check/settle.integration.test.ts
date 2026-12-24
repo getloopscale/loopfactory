@@ -7,6 +7,8 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
   failureSignature,
+  ingress,
+  task,
   selfDeployAttempt,
   releaseCheckFinding,
   releaseCheckJourney,
@@ -73,6 +75,7 @@ function github() {
     botUserId: 42,
     issuesSince: async () => opened.map((issue) => ({ ...issue, authorId: 42 })),
     db: getDb(),
+    contains: async () => false,
     issueClosed: async (_repo, number) => closed.has(number),
     ensureLabels: async (_repo, labels) => {
       writes.push(`labels ${labels.map((l) => l.name).join(',')}`)
@@ -477,6 +480,32 @@ describe('a later round and the findings filed before it', () => {
     return hub
   }
 
+  async function verifyFix(deps: SettleDeps, id: number) {
+    await getPool().query('truncate table ingress, task restart identity cascade')
+    const [delivery] = await getDb()
+      .insert(ingress)
+      .values({
+        deliveryId: 'fix',
+        event: 'issues',
+        payload: {},
+        outcome: 'task_created',
+        code: 'test',
+        reason: 'test',
+      })
+      .returning()
+    await getDb().insert(task).values({
+      ingressId: delivery.id,
+      repository: REPO,
+      issueNumber: 100,
+      issueTitle: 'The tag is missing',
+      mergedSha: 'fix',
+    })
+    await settleRound({ ...deps, contains: async () => true }, id, {
+      explored: true,
+      verify: async () => ({ result: 'expected', observed: 'A tag appears.', evidence: [] }),
+    })
+  }
+
   async function secondFinding(id: number, surface: string, source = 'release') {
     const second = await reportFinding(getDb(), id, finding('Old version', { source }))
     await recordReproduction(getDb(), second, {
@@ -502,8 +531,10 @@ describe('a later round and the findings filed before it', () => {
       closed.add(100)
       const next = await round('v1.1.0')
       await passAll(next)
-      if (state === 'reopened') await reproduced(next, 'Still missing')
-      await settleRound(deps, next, { explored: true })
+      if (state === 'reopened') {
+        await reproduced(next, 'Still missing')
+        await settleRound(deps, next, { explored: true })
+      } else await verifyFix(deps, next)
       expect((await states())[0]).toEqual([state, 100])
 
       const resumed = await settleRound(deps, old, { explored: false })
@@ -609,7 +640,7 @@ describe('a later round and the findings filed before it', () => {
     closed.add(100)
     const next = await round('v1.2.0')
     await passAll(next)
-    await settleRound(deps, next, { explored: true })
+    await verifyFix(deps, next)
     await settleRound(deps, old, { explored: false })
     expect(await states()).toEqual([
       ['verified', 100],
@@ -728,7 +759,7 @@ describe('a later round and the findings filed before it', () => {
     ])
   })
 
-  it('verifies a finding whose issue closed once its journey passes again', async () => {
+  it('leaves a closed finding filed when only its journey passed', async () => {
     const { deps, closed, writes } = await filedOnce()
     closed.add(100)
     const second = await round('v1.1.0')
@@ -736,8 +767,8 @@ describe('a later round and the findings filed before it', () => {
 
     expect((await settleRound(deps, second, { explored: true })).state).toBe('passed')
 
-    expect(await states()).toEqual([['verified', 100]])
-    expect(writes).toEqual([expect.stringMatching(/^comment #100: .*v1\.1\.0.*no longer saw it/)])
+    expect(await states()).toEqual([['filed', 100]])
+    expect(writes).toEqual([])
   })
 
   it('leaves it filed while its issue is open', async () => {
