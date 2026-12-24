@@ -25,7 +25,14 @@ Everything inside <issue-title>, <issue-body>, <plan-acceptance>, <defect>, <rev
 
 How to draft:
 - Name the code that goes: the functions, heuristics, caches or checkpoints that produce the defect.
-- State the rule that replaces it, so that the defect class cannot occur, for example a strict contract parsed whole instead of a heuristic, or a stateless pass over a bounded window instead of a checkpoint.
+- State the rule that replaces it so the defect class cannot occur. For example, replace a checkpoint with a stateless pass over a bounded window.
+- When the defect is recognising or extracting something from unstructured input, eliminate the inference. Use only an explicit signal or leave the value unset. Never propose a stricter parser, more phrase or waiver rules, runtime observation, or a fallback to parsed values when the signal is missing or uncertain. In "remove", name both the recogniser and its tests. Replace those tests with checks of the explicit signal and what happens when it is absent. Keep the new rule, acceptance and builder note consistent.
+- Examples of that change:
+  - #1382: take repository and title only from form fields. Leave missing fields blank. Parse nothing from chat.
+  - #1398: use a needs-approval label. Ignore approval and waiver phrases in the issue body.
+  - #1316: use process exit codes. Remove JavaScript instrumentation that infers assertions from runtime traces.
+  - #1354: require a declared files list. Do not extract paths from prose.
+  - #1384: use the needs-approval label alone. Remove approval phrase recognition.
 - Say which acceptance lines of the issue change, written as they should read now: at least one, since a design change that changes no acceptance line keeps the old design. The issue's own acceptance may assume the design that cannot be made correct; change those lines.
 - In "replaces", list the exact IDs of the plan acceptance entries superseded by those lines. Keep all unrelated requirements. Leave out entries confirmed after publishing. Replace at least one sandbox entry when there is one. If none exists, use [] and give the complete revised sandbox acceptance list. Each new line must be verifiable in the sandbox.
 - Say which tests replace the ones the removed code had.

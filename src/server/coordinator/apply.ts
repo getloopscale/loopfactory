@@ -581,8 +581,8 @@ function notCarried(
 }
 
 /** Why a decision may not be applied at all, whatever the mode, or nothing. */
-function forbidden(decision: Decision): string | undefined {
-  if (decision.redesign) return redesignRefusal(decision.redesign)
+function forbidden(decision: Decision, defect: string | undefined): string | undefined {
+  if (decision.redesign) return redesignRefusal(decision.redesign, defect)
   if (!decision.draft) return undefined
   const named = qualityConfigurationNamed(decision.draft)
   if (named)
@@ -622,7 +622,7 @@ async function carryOut(
   }
   if (decision.action === 'escalate') return { outcome: 'escalated', reason: decision.reason }
   if (decision.action === 'wait') return { outcome: 'deferred', reason: decision.reason }
-  const refusal = forbidden(decision)
+  const refusal = forbidden(decision, exception.defect)
   if (refusal) return notCarried(exception, decision, 'refused', refusal)
   if (mode !== 'auto') return inTrial(exception, decision)
   try {

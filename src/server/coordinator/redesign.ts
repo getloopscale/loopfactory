@@ -121,19 +121,58 @@ function pathRefusal(path: string): string | undefined {
   return undefined
 }
 
-/**
- * Why the factory may not write this design change, or nothing: one of the files it declares is protected. Only the
- * declared paths are compared, exactly, never the prose (#1354): matching words against identifiers cannot be
- * complete. The list is the first line, not the only one: whatever the draft declared, a run whose change touches a
- * quality gate or agent configuration is handed over by `heldForReview` and `heldForEvaluation`.
- */
-export function redesignRefusal(draft: RedesignDraft): string | undefined {
+// Only compare the proposed rule with the defect. The removal list and replacement tests
+// are expected to mention the old recogniser. A structured contract can still be decoded.
+const PROSE = /\b(?:prose|free[- ]?text|unstructured (?:text|input)|natural language)\b/i
+const CHAT = /\b(?:chat|messages?|conversation)\b/i
+const BODY =
+  /\b(?:issue (?:body|bodies|text|description)|phrases?|phrase (?:and waiver )?rules?)\b/i
+const TRACE = /\b(?:runtime|traces?|instrument\w*|execution logs?)\b/i
+const IMPLICIT_RECOGNITION = /\b(?:files? named in prose|approval phrases?|reading intent)\b/i
+const RECOGNITION =
+  /\b(?:pars\w*|match\w*|extract\w*|recogni[sz]\w*|infer\w*|detect\w*|scan\w*|heuristic\w*|regex\w*|instrument\w*|observ\w*|deriv\w*|misread\w*|phrase (?:and waiver )?rules?)\b/i
+
+// A rule can refer back to the input implicitly ("fall back to parsed values").
+// Do not mistake instructions to discard the old recogniser for instructions to keep it.
+const FALLBACK = /\b(?:parsed (?:values?|defaults?|results?)|fallback parser|stricter parser)\b/i
+const STRUCTURED =
+  /^pars\w* (?:only )?(?:the |a )?(?:declared|structured|explicit) (?:JSON |form )?(?:fields?|array|envelope|contract|list)\b/i
+const REMOVAL =
+  /\b(?:instead of|rather than|never|not|without|stop|remove|drop|eliminate|ignore|disable|avoid|replace|don't|no longer|no)\b/i
+
+function keepsRecogniser(defect: string, rule: string): boolean {
+  if (!RECOGNITION.test(defect) && !IMPLICIT_RECOGNITION.test(defect)) return false
+  const sources = [CHAT, BODY, TRACE].filter((source) => source.test(defect))
+  const prose = PROSE.test(defect)
+  if (!sources.length && !prose) return false
+
+  const clauses = rule.split(
+    /[.;,\n]|\b(?:but|otherwise|with)\b|(?=\b(?:instead of|rather than)\b)/i,
+  )
+  return clauses.some((clause) => {
+    const action = RECOGNITION.exec(clause)
+    if (!action || REMOVAL.test(clause.slice(0, action.index))) return false
+    if (FALLBACK.test(clause)) return true
+    if (STRUCTURED.test(clause.slice(action.index))) return false
+    if (sources.some((source) => source.test(clause))) return true
+    // Generic prose can refer to either text source, but chat and issue bodies are distinct.
+    if (prose && !sources.length)
+      return PROSE.test(clause) || CHAT.test(clause) || BODY.test(clause)
+    return PROSE.test(clause) && !TRACE.test(defect) && !CHAT.test(clause) && !BODY.test(clause)
+  })
+}
+
+/** File protection uses only declared paths. Check the replacement rule separately against
+ * the judge's original defect, even when the draft describes it differently. */
+export function redesignRefusal(draft: RedesignDraft, defect = draft.defect): string | undefined {
   for (const declared of draft.files) {
     const normal = normalisedPath(declared)
     if (!normal.ok) return `the design change declares a path it may not: ${normal.error}`
     const why = pathRefusal(normal.path)
     if (why) return `the design change declares ${why}`
   }
+  if (keepsRecogniser(defect, draft.rule))
+    return 'the rule keeps recognising the same unstructured input. Use an explicit signal or no inference'
   return undefined
 }
 

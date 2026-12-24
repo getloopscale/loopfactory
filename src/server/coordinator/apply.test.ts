@@ -335,6 +335,33 @@ describe('applying a redesign (#1354)', () => {
     expect(sendBack).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['auto', 'trial'] as const)(
+    'refuses a repeated recogniser before applying the redesign in %s',
+    async (mode) => {
+      const { deps, bodies, hashes, plans, inserted } = setup()
+      const judged = {
+        ...sameDefect,
+        defect: 'owner approval phrases recognised in the issue body',
+      }
+      const decision = redesigned({
+        defect: 'incorrect approval state',
+        rule: 'Match a smaller list of phrases in the issue body.',
+      })
+      expect(await applyDecision(deps, judged, decision, mode)).toBe('refused')
+      expect(inserted).toMatchObject([
+        {
+          outcome: 'refused',
+          draft: decision.redesign,
+          reason: expect.stringContaining('explicit signal'),
+        },
+      ])
+      expect(bodies).toEqual([])
+      expect(hashes).toEqual([])
+      expect(plans).toEqual([])
+      expect(sendBack).not.toHaveBeenCalled()
+    },
+  )
+
   it('refuses a draft declaring a file in QUALITY_GATES, and changes nothing', async () => {
     const { deps, bodies, hashes, inserted } = setup()
     const gate = redesigned({ files: ['src/server/factory/test-weakening.ts'] })

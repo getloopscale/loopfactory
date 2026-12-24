@@ -25,6 +25,52 @@ const redesignDraft = (over: Partial<RedesignDraft> = {}): RedesignDraft => ({
   ...over,
 })
 
+describe('redesigns of recognition defects', () => {
+  const chat = 'repository and title extracted from chat prose'
+  const approval = 'owner approval phrases recognised in the issue body'
+  const files = 'files inferred from prose'
+  const trace = 'assertions observed by instrumenting JavaScript at runtime'
+
+  it.each([
+    [
+      chat,
+      'a strict rule that preserves explicit repository and title fields but uncertain or absent fields default to empty or parsed values',
+    ],
+    [chat, 'Parse chat prose to populate explicit fields.'],
+    [chat, 'Extract missing titles from the message using a stricter pattern.'],
+    [chat, 'Never parse the chat for a title, but match repository names in chat.'],
+    [approval, 'Match only exact approval and waiver phrases in the issue body.'],
+    [approval, 'Match only exact phrases.'],
+    [approval, 'Use another set of phrase and waiver rules.'],
+    [approval, 'Use a label, otherwise scan the issue description for permission.'],
+    ['files named in prose instead of declared', 'Extract paths from free text.'],
+    ['approval phrases', 'Match approval phrases in the issue body.'],
+    [files, 'Replace the old parser with a stricter parser for prose.'],
+    [trace, 'Instrument runtime calls to recognise assertions more precisely.'],
+  ])(
+    'refuses a redesign that keeps recognising the same unstructured input: %s / %s',
+    (defect, rule) => {
+      expect(redesignRefusal(redesignDraft({ defect, rule }))).toContain('explicit signal')
+    },
+  )
+
+  it.each([
+    [approval, 'Use only the needs-approval label. Never match phrases in the issue body.'],
+    [approval, 'Use a label instead of parsing the issue body.'],
+    [files, 'Read the declared files field without extracting paths from prose.'],
+    [chat, 'Leave missing form fields blank. Do not infer anything from chat.'],
+    [chat, 'Remove the chat parser and take only the supplied repository and title.'],
+    [trace, 'Use only the exit code. Drop runtime instrumentation and its tests.'],
+    [files, 'Parse the declared JSON array of paths.'],
+    [chat, 'Validate form fields, never use parsed values.'],
+    [chat, 'Parse only the declared JSON fields in the message.'],
+    [approval, 'Parse the structured chat message envelope.'],
+    ['chat messages are delivered twice', 'Match chat messages by delivery ID.'],
+  ])('accepts an explicit signal or no inference: %s / %s', (defect, rule) => {
+    expect(redesignRefusal(redesignDraft({ defect, rule }))).toBeUndefined()
+  })
+})
+
 describe("the drafter's answer", () => {
   it('is the whole answer, alone or in one fenced json block', () => {
     const draft = redesignDraft()
