@@ -85,8 +85,10 @@ export const JOURNEYS: readonly Journey[] = [
   {
     key: 'issue-to-pull-request',
     title: 'Label an issue and get a pull request',
+    requiresUsableRepository: true,
     steps: [
-      'Open an issue on the test repository that asks for a small, clear change.',
+      'In Repositories, choose an enabled test repository and inspect its saved checks. If the panel says “Every saved check has been proven”, record that evidence. Otherwise select “Prove these checks” and wait for the result. Record the proof without changing the checks or tests.',
+      'Only after the checks pass, open an issue on that repository that asks for a small, clear change.',
       'Add the `factory` label.',
       'Follow the task on the board until it stops moving.',
     ],
