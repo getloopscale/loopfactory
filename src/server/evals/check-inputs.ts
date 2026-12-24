@@ -264,10 +264,11 @@ export async function answersBlocked(
   { title, body, mentions }: (typeof blockedIssues)[number],
   signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const answer = await modelReadinessJudge()(
     readinessMessage({ repository: 'o/app', issueNumber: 1, title, body }),
-    signal,
   )
+  signal?.throwIfAborted()
   const read = parseReadiness(answer.response)
   if (read.verdict !== 'blocked' || !mentions.test(read.missing))
     throw new Error('expected blocked with the missing prerequisite')

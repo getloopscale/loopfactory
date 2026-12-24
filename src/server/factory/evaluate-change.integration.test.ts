@@ -1,7 +1,13 @@
+import { createJobRunner, type JobDefinition } from 'loopzero/server/jobs'
+import evaluationJob from '../jobs/evaluate-change'
+import * as evaluation from '../evals/evaluation'
+import * as github from '../github/pulls'
+import * as factory from './deps'
+import { compareWithBaseline } from '../evals/compare'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { eq } from 'drizzle-orm'
 import { getStorageManager } from 'loopzero/server/storage'
-import { beforeAll, beforeEach, afterAll, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, afterAll, afterEach, expect, it, vi } from 'vitest'
 import { FakeGithub } from '../../test/fake-github'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -408,7 +414,6 @@ it('does not fail a replacement approval when an old head read throws', async ()
 it('keeps the comparison refusal alongside a startup failure in the handover', async () => {
   const { deps, input } = await queue()
   await jobBackend().dequeue({})
-  const { compareWithBaseline } = await import('../evals/compare')
   const comparison = compareWithBaseline([], {
     commit: input.sha,
     ranAt: '',
@@ -674,7 +679,6 @@ it.each(['readPullRequest', 'disableAutoMerge', 'convertToDraft'] as const)(
     const second = await queue(2)
     const backend = jobBackend()
     const [job] = await backend.dequeue({})
-    const { compareWithBaseline } = await import('../evals/compare')
     const comparison = compareWithBaseline([], {
       commit: input.sha,
       ranAt: '',
@@ -753,5 +757,207 @@ it('holds an existing evaluated pull when publishing its report fails before val
   expect((await deps.db.select().from(task))[0]).toMatchObject({
     stage: 'failed',
     pullRequestUrl: pull.url,
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+})
+
+async function evaluationWorker() {
+  const { deps, input } = await queue()
+  vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+  vi.spyOn(factory, 'githubAppFromEnv').mockReturnValue(
+    deps.github as ReturnType<typeof factory.githubAppFromEnv>,
+  )
+  vi.spyOn(github, 'createGithubApi').mockReturnValue(deps.githubApi)
+  const comparison = compareWithBaseline([], {
+    commit: input.sha,
+    ranAt: '',
+    setup: {},
+    results: [],
+  })
+  const refusal = { comparison, reasons: ['Evaluation timed out'], costNotes: ['provider note'] }
+  const run = vi.spyOn(evaluation, 'evaluate').mockResolvedValue(refusal)
+  const runner = createJobRunner(jobBackend(), [evaluationJob as JobDefinition])
+  const retry = async () => {
+    const pending = await getPool().query(
+      "update loopzero_jobs set available_at=now() where name='evaluate-change' and failed_at is null and completed_at is null returning attempts",
+    )
+    expect(pending.rows).toEqual([{ attempts: 1 }])
+    expect(await runner.tick()).toBe(1)
+    expect((await getPool().query('select name from loopzero_jobs')).rows).toEqual([])
+    expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({ cause: 'agent_configuration' })
+    return event.detail
+  }
+  return { deps, runner, run, refusal, retry }
+}
+
+it.each([
+  'before start',
+  'evaluation',
+  'branchHead',
+  'convertToDraft',
+  'openPullRequest',
+  'commentOnIssue',
+  'createRelease',
+] as const)(
+  'recovers the outstanding approval when the lease expires at %s before another claim',
+  async (at) => {
+    const { deps, runner, run, refusal, retry } = await evaluationWorker()
+    const record = vi.fn()
+    const expire = async () => {
+      const signal = run.mock.calls[0][3]
+      if (!signal.aborted)
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        )
+    }
+    if (at === 'evaluation')
+      run.mockImplementationOnce(async () => {
+        await expire()
+        return refusal
+      })
+    if (at === 'convertToDraft') {
+      const repo = deps.githubApi.repo('o/repo')
+      const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+      await deps.db.update(task).set({ pullRequestUrl: pull.url })
+      repo.heads.set('workspace', 'd'.repeat(40))
+    }
+    if (at === 'branchHead' || at === 'before start' || at === 'convertToDraft')
+      run.mockResolvedValueOnce({ reasons: [], costNotes: [], record })
+    if (at !== 'before start' && at !== 'evaluation') deps.githubApi.before(at, expire)
+    expect(await runner.tick({ lockSeconds: at === 'before start' ? 0 : 1 })).toBe(1)
+    expect(record).not.toHaveBeenCalled()
+    const event = await retry()
+    if (at === 'branchHead' || at === 'convertToDraft')
+      expect(event).toMatchObject({ comparison: { reasons: ['Evaluation lease lost'] } })
+    else if (at !== 'before start')
+      expect(event).toMatchObject({
+        comparison: {
+          ...refusal.comparison,
+          reasons: expect.arrayContaining(['Evaluation timed out']),
+          costNotes: refusal.costNotes,
+        },
+      })
+    expect(run.mock.calls.length).toBeLessThanOrEqual(1)
+  },
+)
+
+it.each(['readPullRequest', 'disableAutoMerge', 'convertToDraft'] as const)(
+  'hands over the saved comparison after repeated %s failures',
+  async (method) => {
+    const { deps, runner, run, refusal, retry } = await evaluationWorker()
+    const pull = deps.githubApi.repo('o/repo').pullRequest({
+      headRef: 'factory/1',
+      baseRef: 'workspace',
+      autoMerge: true,
+    })
+    deps.githubApi.fail(method, new Error('offline'), { times: 2 })
+    expect(await runner.tick()).toBe(1)
+    expect(await retry()).toMatchObject({
+      pullRequestUrl: pull.url,
+      publicationError: expect.stringContaining('could not be secured'),
+      reason: expect.stringContaining('could not be secured'),
+      comparison: {
+        ...refusal.comparison,
+        reasons: expect.arrayContaining(['Evaluation timed out']),
+        costNotes: refusal.costNotes,
+      },
+    })
+    expect(run).toHaveBeenCalledOnce()
+  },
+)
+
+it('finishes the saved handover even when the recovery lease expires during publication', async () => {
+  const { deps, runner, run, refusal } = await evaluationWorker()
+  deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('readPullRequest', new Error('offline'), { times: 1 })
+  await runner.tick()
+  await getPool().query('update loopzero_jobs set available_at=now()')
+  await runner.tick({ lockSeconds: 0 })
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event?.detail).toMatchObject({
+    cause: 'agent_configuration',
+    publicationError: expect.stringContaining('could not be secured'),
+    comparison: { costNotes: refusal.costNotes },
+  })
+  expect(run).toHaveBeenCalledOnce()
+})
+
+it('hands over the comparison even when the GitHub App cannot start', async () => {
+  const { deps, runner, refusal } = await evaluationWorker()
+  vi.mocked(factory.githubAppFromEnv).mockImplementation(() => {
+    throw new Error('private')
+  })
+  await runner.tick()
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event?.detail).toMatchObject({
+    cause: 'agent_configuration',
+    publicationError: expect.any(String),
+    comparison: { costNotes: refusal.costNotes },
+  })
+  expect(JSON.stringify(event)).not.toContain('private')
+})
+
+it('publishes a refusal saved while recovery was starting', async () => {
+  const { deps, input } = await queue()
+  const backend = jobBackend()
+  await backend.dequeue({})
+  await getPool().query("update loopzero_jobs set locked_until=now()-interval '1 minute'")
+  const [second] = await backend.dequeue({})
+  const transaction = deps.db.transaction.bind(deps.db)
+  vi.spyOn(deps.db, 'transaction').mockImplementationOnce(async (fn) => {
+    await getPool().query(
+      "update stage_event set detail = detail || jsonb_build_object('refused', $1::jsonb) where id=$2",
+      [JSON.stringify({ reasons: ['regression'], costNotes: ['saved'] }), input.eventId],
+    )
+    return transaction(fn)
+  })
+  const run = vi.fn()
+  await evaluateChange(deps, input, run, new AbortController().signal, second.attempts)
+  await backend.ack(second.jobId, second)
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event?.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { reasons: ['regression'], costNotes: ['saved'] },
+  })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('keeps recovery available even if GitHub reports a non-retryable publication failure', async () => {
+  const { deps, runner, retry } = await evaluationWorker()
+  deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail(
+    'disableAutoMerge',
+    Object.assign(new Error('private'), { nonRetryable: true }),
+    { times: 2 },
+  )
+  await runner.tick()
+  expect(await retry()).toMatchObject({
+    publicationError: expect.stringContaining('could not be secured'),
+  })
+})
+
+it('preserves a pull URL learned during the final failed publication', async () => {
+  const { deps, runner, retry } = await evaluationWorker()
+  const pull = deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  await runner.tick({ lockSeconds: 0 })
+  deps.githubApi.before('openPullRequest', async () => {
+    await deps.db.update(task).set({ pullRequestUrl: pull.url })
+    throw new Error('offline')
+  })
+  expect(await retry()).toMatchObject({
+    pullRequestUrl: pull.url,
+    publicationError: expect.stringContaining('could not be secured'),
   })
 })

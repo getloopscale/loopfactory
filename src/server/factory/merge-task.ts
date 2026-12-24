@@ -125,10 +125,10 @@ export async function queueApproval(
           outcome(row, 'evaluation_due').kind !== 'action' ||
           row.headSha !== detail.sha ||
           last?.id !== approval.eventId ||
-          (last.detail as { refused?: unknown })?.refused ||
-          approval.signal?.aborted
+          (last.detail as { refused?: unknown })?.refused
         )
           return
+        approval.signal?.throwIfAborted()
       }
       const [event] = await tx
         .insert(stageEvent)

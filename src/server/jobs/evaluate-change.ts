@@ -16,20 +16,22 @@ export default defineJob('evaluate-change', {
   async handler({ input, attempt, signal, extendLease }) {
     await withLeaseHeartbeat(extendLease, () =>
       evaluateChange(
-        { db: getDb(), github: githubAppFromEnv() },
+        {
+          db: getDb(),
+          github: { installationToken: (repo) => githubAppFromEnv().installationToken(repo) },
+        },
         input,
         async (repo, { work, evaluation }) =>
-          attempt > 1
-            ? { reasons: ['The evaluation worker stopped'], costNotes: [] }
-            : evaluate(
-                repo,
-                work.sha,
-                evaluation.paths,
-                signal,
-                evaluation.base,
-                evaluation.mode === 'trial' || evaluationMode(process.env) === 'trial',
-              ),
+          evaluate(
+            repo,
+            work.sha,
+            evaluation.paths,
+            signal,
+            evaluation.base,
+            evaluation.mode === 'trial' || evaluationMode(process.env) === 'trial',
+          ),
         signal,
+        attempt,
       ),
     )
   },

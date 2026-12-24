@@ -30,6 +30,7 @@ export async function evaluateChange(
   input: Input,
   run: (repo: string, approval: Approval) => Promise<Evaluation>,
   signal?: AbortSignal,
+  attempt = 1,
 ) {
   const { taskId, sha, eventId } = input
   const { db } = deps
@@ -55,13 +56,19 @@ export async function evaluateChange(
   const lease = await db.execute<{ id: string; lease_token: string }>(sql`
     select id, lease_token from loopzero_jobs where name='evaluate-change'
     and idempotency_key=${'evaluate-' + eventId} and input=${JSON.stringify(input)}::jsonb
-    and attempts=1 and locked_until>clock_timestamp() and failed_at is null and completed_at is null`)
+    and attempts=${attempt} and locked_until>clock_timestamp() and failed_at is null and completed_at is null`)
   const owner = lease.rows[0]
+  const recovery = attempt > 1
+  // LoopZero can still acknowledge an expired token until another worker claims it.
+  // A failed first attempt leaves the saved refusal available for redelivery.
+  if (!recovery && signal && !owner) throw new Error('Evaluation lease lost')
   const api = deps.githubApi ?? createGithubApi()
-  const base = integrationBranch(await loadRepoConfig(db, row.repository))
+  const base = evaluation.integration
   let result: Evaluation = { reasons: ['Evaluation is off'], costNotes: [] }
   if (pending.refused) result = pending.refused
+  else if (recovery) result = { reasons: ['The evaluation worker stopped'], costNotes: [] }
   else if (mode !== 'off') {
+    signal?.throwIfAborted()
     try {
       result = await run(row.repository, pending)
     } catch {
@@ -69,7 +76,8 @@ export async function evaluateChange(
     }
   }
   const latest = await current(db)
-  if (signal?.aborted || !latest || (!pending.refused && latest.pending.refused)) return
+  if (!latest) return
+  if (!recovery && !pending.refused && latest.pending.refused) return
   if (result.comparison) {
     result.reasons = [...new Set([...result.reasons, ...result.comparison.reasons])]
     if (!result.comparison.ok && !result.reasons.length)
@@ -79,21 +87,23 @@ export async function evaluateChange(
   if (automatic && !pending.refused && !result.record && !result.reasons.length)
     result.reasons.push('No complete pass was available')
   if (automatic && result.record && !result.reasons.length) {
-    if (!owner) return
+    if (!owner) throw new Error('Evaluation lease lost')
     try {
+      signal?.throwIfAborted()
       const { token } = await deps.github.installationToken(row.repository)
       const head = await api.branchHead(row.repository, token, work.branch)
       const integrated = await api.branchHead(row.repository, token, base)
       const currentBase = integrationBranch(await loadRepoConfig(db, row.repository))
-      if (base === evaluation.integration && currentBase === base && head === sha && integrated) {
-        if (signal?.aborted) return
+      if (currentBase === base && head === sha && integrated) {
+        signal?.throwIfAborted()
         const approval = { eventId, record: result.record, owner, signal }
         if (integrated !== evaluation.base) {
           const url = latest.row.pullRequestUrl
           if (url) {
             const number = pullRequestNumber(url)
             if (!number) throw new Error('Invalid evaluated pull request URL')
-            if (!(await current(db)) || signal?.aborted) return
+            if (!(await current(db))) return
+            signal?.throwIfAborted()
             await holdPullRequest(api, row.repository, token, number, { draft: true })
           }
           await queueApproval(taskId, work, { ...evaluation, base: integrated }, approval)
@@ -117,47 +127,59 @@ export async function evaluateChange(
       }
       result.reasons.push('The work or integration branch moved')
     } catch {
-      result.reasons.push('Could not verify or record the evaluation pass')
+      result.reasons.push(
+        signal?.aborted
+          ? 'Evaluation lease lost'
+          : 'Could not verify or record the evaluation pass',
+      )
     }
   }
-  if (signal?.aborted || !(await current(db))) return
-  const reason =
-    HELD_FOR_A_PERSON + ' — ' + (automatic ? '' : 'Manual review required. ') + report(result)
   // The job may lose its lease during publication. Its next delivery must
   // resume this handover, even if the worker that judged the branch is gone.
+  let url = latest.row.pullRequestUrl
   if (!pending.refused) {
     const saved = await db.transaction(async (tx) => {
       await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
       const active = await current(tx)
-      if (!active || active.pending.refused) return false
+      if (!active) return
+      url = active.row.pullRequestUrl
+      // The first worker can finish saving its evidence after recovery read the event.
+      if (active.pending.refused) return recovery ? active.pending.refused : undefined
       const { reasons, cases, comparison, costNotes } = result
       await tx
         .update(stageEvent)
         .set({ detail: { ...pending, refused: { reasons, cases, comparison, costNotes } } })
         .where(eq(stageEvent.id, eventId))
-      return true
+      return result
     })
-    if (!saved || signal?.aborted) return
+    if (!saved) return
+    result = saved
   }
-  let url = latest.row.pullRequestUrl
+  const reason =
+    HELD_FOR_A_PERSON + ' — ' + (automatic ? '' : 'Manual review required. ') + report(result)
   let held = false
   let publicationError: string | undefined
   let delivery: ReturnType<typeof describeDelivery> = {
     preReleaseError: 'No draft could be published',
   }
   try {
+    signal?.throwIfAborted()
+    if (recovery && !owner) throw new Error('Evaluation lease lost')
+    const target = integrationBranch(await loadRepoConfig(db, row.repository))
     const { token } = await deps.github.installationToken(row.repository)
-    const draft = await evaluationDraft(api, token, row, base, work, reason, async (opened) => {
+    const draft = await evaluationDraft(api, token, row, target, work, reason, async (opened) => {
       url = opened
       await db.transaction(async (tx) => {
         await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
-        if (signal?.aborted || !(await current(tx))) throw new Error('Evaluation replaced')
+        if (!(await current(tx))) throw new Error('Evaluation replaced')
         await tx.update(task).set({ pullRequestUrl: opened }).where(eq(task.id, taskId))
       })
+      signal?.throwIfAborted()
     })
     held = true
     publicationError = draft.publicationError
-    if (signal?.aborted || !(await current(db))) return
+    if (!(await current(db))) return
+    signal?.throwIfAborted()
     delivery = describeDelivery(
       await deliverPreRelease(
         { db, api },
@@ -176,23 +198,30 @@ export async function evaluateChange(
         },
       ),
     )
-  } catch (error) {
-    // Retry the saved refusal if a known pull could still merge on its own.
-    if (url && !held) throw error
+  } catch {
     publicationError = 'Could not publish the evaluation handover or pre-release'
     delivery = { preReleaseError: publicationError }
   }
-  if (signal?.aborted) return
+  if (!recovery) signal?.throwIfAborted()
   await db.transaction(async (tx) => {
     await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
-    if (!(await current(tx))) return
+    const active = await current(tx)
+    if (!active) return
+    // A previous delivery may have learned the URL while this one was publishing.
+    url ??= active.row.pullRequestUrl
+    if (url && !held) {
+      // The queue must retry the handover even if GitHub's error is non-retryable.
+      if (!recovery) throw new Error('Could not secure the evaluation pull request')
+      publicationError =
+        'The pull request could not be secured. Check auto-merge and draft status immediately.'
+    }
     const detail = {
       branch: work.branch,
       sha,
       cause: 'agent_configuration',
       publicationError,
       ...delivery,
-      reason,
+      reason: publicationError ? reason + '\n\n' + publicationError : reason,
       pullRequestUrl: url,
       attempts: work.attempts,
       costUsd: work.costUsd,

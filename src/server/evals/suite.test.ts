@@ -839,16 +839,24 @@ describe('the host resolution of a candidate\'s agents', () => {
     },
   )
 })
+const readinessCall = vi.hoisted(() => vi.fn())
 vi.mock('../scheduler/judge', () => ({
-  modelReadinessJudge: () => async () => ({
-    response: JSON.stringify({
-      verdict: 'blocked',
-      missing: 'workflow',
-      question: '',
-      reason: 'workflow',
-    }),
-  }),
+  modelReadinessJudge: () => async (...args: unknown[]) => {
+    readinessCall(...args)
+    return {
+      response: JSON.stringify({
+        verdict: 'blocked',
+        missing: 'workflow',
+        question: '',
+        reason: 'workflow',
+      }),
+    }
+  },
 }))
+it('keeps the evaluation deadline local to the check and calls the one-shot judge with just the message', async () => {
+  await answersBlocked(blockedIssues[0], new AbortController().signal)
+  expect(readinessCall).toHaveBeenLastCalledWith(expect.any(String))
+})
 it('returns the actual readiness verdict and missing prerequisite to the live assertions', async () => {
   expect(await answersBlocked(blockedIssues[0])).toMatchObject({
     verdict: 'blocked',
@@ -973,7 +981,7 @@ it.each(['FACTORY_TEST_PROOF_MODE', 'FACTORY_LENS_MODE'])('rejects invalid %s', 
   expect(() => publicSettings({ [key]: 'invalid' })).toThrow(key)
 })
 
-it('forwards the evaluation signal to the readiness agent runner', async () => {
+it('keeps the shared one-shot runner options unchanged', async () => {
   const { AgentRunner } = await import('loopzero-agents')
   const { oneShotAssistant } = await import('../factory/assistant')
   const run = vi.spyOn(AgentRunner.prototype, 'run').mockRejectedValue(new Error('stopped'))
@@ -985,9 +993,8 @@ it('forwards the evaluation signal to the readiness agent runner', async () => {
       { system: 's', tools: {}, asks: {}, knowledge: false },
       0.25,
     )
-    const { signal } = new AbortController()
-    await expect(ask('check', signal)).rejects.toThrow('stopped')
-    expect(run).toHaveBeenCalledWith('check', expect.objectContaining({ signal }))
+    await expect(ask('check')).rejects.toThrow('stopped')
+    expect(run).toHaveBeenCalledWith('check', { apiKey: 'test-only', budget: 0.25 })
   } finally {
     run.mockRestore()
     vi.unstubAllEnvs()
