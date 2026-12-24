@@ -71,6 +71,7 @@ export function Assist({
   text,
   repository,
   context,
+  setupField,
   onUse,
 }: {
   kind: AssistKind
@@ -79,6 +80,7 @@ export function Assist({
   repository?: string
   /** What the assistant should know about where the text goes (for example the pull request). */
   context?: string
+  setupField?: 'checks' | 'integration'
   onUse: (proposal: Proposal) => void
 }) {
   const { t, language } = useCopy()
@@ -86,12 +88,40 @@ export function Assist({
     headers: { 'x-loopzero-action': '1' },
   })
   const [instruction, setInstruction] = useState('')
-  const proposal = proposalOf(agent.thread)
-  const working = agent.status === 'streaming'
+  const suggested = proposalOf(agent.thread)
+  // Only recover the masked stream failure. A failure in the closing sentence can
+  // arrive after propose succeeded, so check this turn before looking up commands.
+  const maskedSetupError =
+    kind === 'setup' && repository && setupField && agent.error?.message === 'An error occurred.'
+      ? agent.error
+      : undefined
+  const answered = maskedSetupError && suggested && proposalOf(agent.messages)
+  const fallbackError = !suggested ? maskedSetupError : undefined
+  const [fallback, setFallback] = useState<{ error: Error; text: string | null }>()
+  useEffect(() => {
+    if (!fallbackError || !setupField) return
+    let live = true
+    get<Record<'checks' | 'integration', string | null> | null>(
+      `/api/panel/repositories/${repository}/setup`,
+    ).then(
+      (result) => live && setFallback({ error: fallbackError, text: result?.[setupField] ?? null }),
+      () => live && setFallback({ error: fallbackError, text: null }),
+    )
+    return () => {
+      live = false
+    }
+  }, [fallbackError, repository, setupField])
+  const recovered = fallbackError && fallback?.error === fallbackError ? fallback : undefined
+  const proposal: Proposal | undefined =
+    suggested ??
+    (recovered?.text ? { text: recovered.text, notes: t.assist.manifestSuggestion } : undefined)
+  const working = agent.status === 'streaming' || Boolean(fallbackError && !recovered)
   const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
-    refusal === undefined ? undefined : assistProblem(agent.error, t.assistProblems, refusal)
+    refusal === undefined || ((recovered?.text || answered) && !refusal)
+      ? undefined
+      : assistProblem(agent.error, t.assistProblems, refusal)
   const ready = !NEEDS_WORDS[kind] || text.trim().length >= 3
 
   const ask = (change?: string) =>
@@ -169,26 +199,28 @@ export function Assist({
               {t.assist.dismiss}
             </Button>
           </div>
-          <div className="flex items-center gap-2">
-            <Input
-              aria-label={t.assist.askChange}
-              value={instruction}
-              placeholder={t.assist.changePlaceholder}
-              onChange={(e) => setInstruction(e.target.value)}
-              className="flex-1"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={instruction.trim() === ''}
-              onClick={() => {
-                ask(instruction.trim())
-                setInstruction('')
-              }}
-            >
-              {t.assist.change}
-            </Button>
-          </div>
+          {!recovered?.text ? (
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={t.assist.askChange}
+                value={instruction}
+                placeholder={t.assist.changePlaceholder}
+                onChange={(e) => setInstruction(e.target.value)}
+                className="flex-1"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={instruction.trim() === ''}
+                onClick={() => {
+                  ask(instruction.trim())
+                  setInstruction('')
+                }}
+              >
+                {t.assist.change}
+              </Button>
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>

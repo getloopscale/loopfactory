@@ -55,6 +55,7 @@ function CommandsBox({
   rows,
   placeholder,
   context,
+  setupField,
   hint,
   onUse,
 }: {
@@ -66,6 +67,7 @@ function CommandsBox({
   placeholder: string
   /** What the assistant should know about this box, when it is not the checks. */
   context?: string
+  setupField?: 'checks' | 'integration'
   /** A line under the box saying what its commands are for. */
   hint?: string
   /** What taking the assistant's proposal does; filling the box when absent. */
@@ -78,6 +80,7 @@ function CommandsBox({
         text={value}
         repository={repository}
         context={context}
+        setupField={setupField}
         onUse={onUse ?? ((p) => onChange(p.text))}
       />
       <label className="block">
@@ -282,6 +285,8 @@ function Settings({
       <CommandsBox
         repository={repo.fullName}
         label={s.checks}
+        setupField="checks"
+        context="Ordinary checks in a clean sandbox, including installation and any extra domains."
         value={checks}
         onChange={setChecks}
         rows={3}
@@ -294,6 +299,7 @@ function Settings({
       <CommandsBox
         repository={repo.fullName}
         label={s.integrationChecks}
+        setupField="integration"
         value={integration}
         onChange={setIntegration}
         rows={2}

@@ -83,6 +83,22 @@ describe('the assistant under a text box', () => {
     expect(used[0].path).toBe('/api/agents/assist-setup')
   })
 
+  it('preserves the original failure when no repository commands can be suggested', async () => {
+    agent.status = 'error'
+    agent.error = new Error('An error occurred.')
+    const onUse = mount({
+      kind: 'setup',
+      repository: 'o/r',
+      setupField: 'checks',
+      text: 'test: npm test',
+    })
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      en.assistProblems.couldNot('An error occurred.'),
+    )
+    expect(screen.queryByRole('button', { name: en.assist.use })).toBeNull()
+    expect(onUse).not.toHaveBeenCalled()
+  })
+
   it('asks with what the owner wrote, starting from a clean conversation', () => {
     mount({ repository: 'o/r', context: 'ctx' })
     fireEvent.click(screen.getByRole('button', { name: 'Help me say it' }))

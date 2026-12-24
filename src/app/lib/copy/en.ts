@@ -903,6 +903,8 @@ export const en = {
     working: 'Working on it…',
     needsWords: 'Write a few words first.',
     suggestion: 'Suggestion',
+    manifestSuggestion:
+      'The assistant was unavailable. These commands come from package.json and have not been tested.',
     extraDomains: (domains: string) => `Extra domains: ${domains}`,
     use: 'Use this',
     dismiss: 'Dismiss',
