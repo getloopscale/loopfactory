@@ -22,7 +22,11 @@ import {
 const draft = (over: Partial<ScopeDraft> = {}): ScopeDraft => ({
   inScope: ['Validate the empty name'],
   outOfScope: ['Rename the module'],
-  followUp: { title: 'Rename the module', body: 'The reviewer asked for a new name.' },
+  followUp: {
+    forPerson: false,
+    title: 'Rename the module',
+    body: 'The reviewer asked for a new name.',
+  },
   note: 'Validate the empty name and leave the module name as it is.',
   ...over,
 })
@@ -41,8 +45,28 @@ describe('reading the drafter answer', () => {
 
   it('refuses an empty note and a follow-up without a title', () => {
     expect(parseScopeDraft(JSON.stringify(draft({ note: '  ' }))).ok).toBe(false)
-    const untitled = draft({ followUp: { title: '', body: 'b' } })
+    const untitled = draft({ followUp: { forPerson: false, title: '', body: 'b' } })
     expect(parseScopeDraft(JSON.stringify(untitled)).ok).toBe(false)
+  })
+
+  it.each([{}, { forPerson: true }, { forPerson: true, reason: 'other' }])(
+    'rejects an incomplete or unknown follow-up declaration %j',
+    (declaration) => {
+      const followUp = { title: 'Rename', body: 'Rename the module', ...declaration }
+      expect(parseScopeDraft(JSON.stringify({ ...draft(), followUp })).ok).toBe(false)
+    },
+  )
+
+  it.each([
+    ['Update .github/workflows/ci.yml', 'a change under .github/'],
+    ['Run pnpm publish', 'publishing a package'],
+    ['Edit the issue title', 'editing an issue or a pull request on GitHub'],
+  ])('requires a person when the follow-up title or body says %s', (item, reason) => {
+    for (const field of ['title', 'body']) {
+      const followUp = { ...draft().followUp, [field]: item, forPerson: false, reason: null }
+      const parsed = parseScopeDraft(JSON.stringify({ ...draft(), followUp }))
+      expect(parsed).toMatchObject({ ok: true, draft: { followUp: { forPerson: true, reason } } })
+    }
   })
 
   it('takes the last draft of an answer that holds two', () => {
@@ -96,7 +120,7 @@ describe('a draft that names quality configuration', () => {
   it('is not looked for in what goes to the follow-up', () => {
     const elsewhere = draft({
       outOfScope: ['lower the coverage threshold'],
-      followUp: { title: 'stryker', body: '.jscpd' },
+      followUp: { forPerson: false, title: 'stryker', body: '.jscpd' },
     })
     expect(qualityConfigurationNamed(elsewhere)).toBeUndefined()
   })

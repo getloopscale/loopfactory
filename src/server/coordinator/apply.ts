@@ -131,7 +131,7 @@ async function openFollowUp(deps: ApplyDeps, row: TaskRow, token: string, title:
 /**
  * The follow-up the draft files, once per task: a second scope of the task names the one the first filed, and an
  * open issue that already is the follow-up is named instead of filing another. It is labelled for the factory
- * only in a repository the owner enabled, and only when the issue is not a follow-up itself: a follow-up of a
+ * only for feasible work in an enabled repository when the issue is not itself a follow-up: a follow-up of a
  * follow-up is for a person to triage, so no chain of them grows on its own.
  */
 async function fileFollowUp(
@@ -146,7 +146,10 @@ async function fileFollowUp(
   const earlier =
     (await followUpOfTask(deps, row.id)) ?? (await openFollowUp(deps, row, token, issue.title))
   if (earlier !== undefined) return earlier
-  const forFactory = (await enabled(deps, row.repository)) && !followUpOrigin(body)
+  const forFactory =
+    draft.followUp?.forPerson === false &&
+    (await enabled(deps, row.repository)) &&
+    !followUpOrigin(body)
   await deps.issues.ensureLabel(row.repository, token, FOLLOW_UP_LABEL_SPEC)
   const labels = [...(forFactory ? [FACTORY_LABEL] : []), FOLLOW_UP_LABEL_SPEC.name]
   return (await deps.issues.createIssue(row.repository, token, { ...issue, labels })).number
