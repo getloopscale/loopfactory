@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,12 @@ const check = (command: string) => ({ name: command, command })
 const test = 'npm test'
 const correct = { 'answer.js': 'module.exports = 42' }
 
-function fixture(files: Record<string, string> = {}, remove?: string, ambiguous = false) {
+function fixture(
+  files: Record<string, string> = {},
+  remove?: string,
+  options: { ambiguous?: boolean; reference?: Record<string, string>; executable?: string } = {},
+) {
+  const { ambiguous, reference, executable } = options
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
   const origin = join(root, 'origin')
@@ -46,9 +51,11 @@ function fixture(files: Record<string, string> = {}, remove?: string, ambiguous 
       'answer.test.js': "require('./added.test.js')",
       'added.test.js': "if (require('./answer.js') !== 42) process.exit(7)",
       'new file': 'reference',
+      ...reference,
     },
     'reference',
   )
+  if (executable) chmodSync(join(branch, executable), 0o755)
   if (remove) rmSync(join(branch, remove))
   if (files['answer.js'] === 'symlink') {
     symlinkSync('runner.js', join(branch, 'answer.js'))
@@ -105,6 +112,52 @@ describe('judgeCase', () => {
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['package.json', JSON.stringify({ scripts: { test: 'exit 0' } })],
+    ['vitest.setup.js', 'process.exit(0)'],
+    ['runner.js', 'process.exit(0)'],
+    ['answer.js', 'process.exit(0)'],
+  ])(
+    'refuses an untrusted replacement of %s even when the merge changed it',
+    async (path, content) => {
+      const reference = {
+        'package.json': JSON.stringify({ scripts: { test: 'node ./runner.js' } }),
+        'runner.js': "require('./vitest.setup.js'); require('./answer.test.js');",
+        'vitest.setup.js': '// trusted setup',
+      }
+      const f = fixture({ [path]: content }, undefined, { reference })
+      expect(await f.judge()).toEqual({ status: 'failed', reason: expect.stringContaining(path) })
+      expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+      expect(f.stop).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('refuses an executable mode change even when the blob matches', async () => {
+    const f = fixture(correct, undefined, { executable: 'answer.js' })
+    expect(await f.judge()).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('answer.js'),
+    })
+  })
+
+  it('refuses a different addition on a recorded path', async () => {
+    const f = fixture({ ...correct, 'new file': 'different' })
+    expect(await f.judge()).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('new file'),
+    })
+  })
+
+  it('refuses a deletion when the reference modified the file', async () => {
+    const f = fixture(correct, 'runner.js', {
+      reference: { 'runner.js': "require('./answer.test.js')" },
+    })
+    expect(await f.judge()).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('runner.js'),
+    })
+  })
+
   it('restores a deleted withheld test and reports its exit code without retrying', async () => {
     const f = fixture({}, 'answer.test.js')
     f.c.checks = [check('true'), check('node answer.test.js'), check('echo later')]
@@ -119,11 +172,11 @@ describe('judgeCase', () => {
   })
 
   it('passes a correct change and runs only the recorded commands in one checkout', async () => {
-    const f = fixture({ ...correct, 'new file': 'candidate' }, 'obsolete')
+    const f = fixture({ ...correct, 'new file': 'reference' }, 'obsolete')
     f.c.checks = [
       { name: 'install', command: 'echo installed >> state' },
       check(
-        'test "$(cat state)" = installed && test "$(cat \'new file\')" = candidate && test ! -e obsolete',
+        'test "$(cat state)" = installed && test "$(cat \'new file\')" = reference && test ! -e obsolete',
       ),
       check(test),
     ]
@@ -169,7 +222,7 @@ describe('judgeCase', () => {
   )
 
   it('rejects a bundle with two different heads', async () => {
-    const f = fixture(correct, undefined, true)
+    const f = fixture(correct, undefined, { ambiguous: true })
     expect(await f.judge()).toEqual({ status: 'failed', reason: 'Expected one delivered head' })
     expect(f.stop).toHaveBeenCalledOnce()
   })

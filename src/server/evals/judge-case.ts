@@ -85,7 +85,11 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
     const entry = withheld ? original : delivered.get(path)
     if (!entry) continue
     if (!/^(100644|100755|000000) /.test(entry)) throw new Error('Unsupported Git entry')
-    selected.set(path, entry)
+    // Any eligible file can participate in running a check. Without a trusted distinction
+    // between source and runner, accept only a recorded blob and mode (or recorded deletion).
+    if (entry !== original)
+      throw new Error(`Untrusted change to ${path} differs from the reference`)
+    selected.set(path, original)
   }
 
   await applyEntries(backend, repoDir, base, selected)
