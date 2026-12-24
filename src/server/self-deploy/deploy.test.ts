@@ -286,7 +286,7 @@ describe('runDeploy (#1188)', () => {
     expect(run.steps.slice(-3)).toEqual([`restore ${DUMP}`, ...RESTART])
   })
 
-  it('rolls back a build that failed, with no restore since nothing migrated', async () => {
+  it('reports both build failures when the deploy and rollback builds fail before migration', async () => {
     const run = deploy({ served: [{ commit: BEFORE }], fails: 'pnpm build' })
     const result = await run.result
     expect(result.outcome).toBe('failed')
@@ -494,7 +494,7 @@ describe('launchDeploy', () => {
 })
 
 describe('one deadline for every worker', () => {
-  it('counts discovery and stop time against the grace period and escalates together', async () => {
+  it('counts discovery and stop time against the grace period and kills both remaining workers together', async () => {
     let now = 0
     const calls: string[] = []
     const deps = {

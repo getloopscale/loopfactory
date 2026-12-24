@@ -58,6 +58,18 @@ it('stops before owner login when migrations fail', async () => {
   await expect(run()).rejects.toThrow('migrations failed')
   expect(fetcher).not.toHaveBeenCalled()
 })
+it('rejects a late final health response even before the deadline timer runs', async () => {
+  vi.useFakeTimers()
+  const { responses, deploy } = setup()
+  const pending = runGate(version, access, {
+    deploy,
+    fetch: async () => {
+      if (responses.length === 1) vi.setSystemTime(Date.now() + GATE_MS)
+      return responses.shift()!
+    },
+  })
+  await expect(pending).rejects.toThrow('15 minutes')
+})
 it.each(['deployment', 'health', 'login', 'board', 'task', 'queue', 'final health'])(
   'aborts a hung %s within the same 15 minutes',
   async (step) => {

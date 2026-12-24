@@ -102,6 +102,7 @@ async function check(
   version: Version,
   access: StagingAccess,
   deps: GateDeps,
+  checkTime: () => void,
   signal: AbortSignal,
   run: DeployCommand,
 ) {
@@ -110,14 +111,18 @@ async function check(
     throw new Error('Staging checked out a different commit')
   const request: typeof fetch = (input, init) => {
     signal.throwIfAborted()
+    checkTime()
     return deps.fetch(input, {
       ...init,
       redirect: 'error',
       signal: AbortSignal.any([signal, init?.signal ?? AbortSignal.timeout(15000)]),
     })
   }
-  const verify = async () =>
-    servedReason(await readServed(access.url, request), { tag, sha: commit })
+  const verify = async () => {
+    const served = await readServed(access.url, request)
+    checkTime()
+    return servedReason(served, { tag, sha: commit })
+  }
   const until = Date.now() + HEALTH_WAIT_MS
   for (;;) {
     const why = await verify()
@@ -141,13 +146,25 @@ async function check(
 }
 
 export async function runGate(version: Version, access: StagingAccess, deps: GateDeps) {
+  const deadline = Date.now() + GATE_MS
   const controller = new AbortController()
   const execute = commands(controller.signal)
   let activeGit: string | undefined
+  const timeoutError = () => {
+    const reason = 'The staging gate exceeded 15 minutes'
+    return activeGit ? new StagingReadError(reason + ' during git ' + activeGit) : new Error(reason)
+  }
+  // A busy event loop may deliver a completion before the overdue timer.
+  const checkTime = () => {
+    if (Date.now() >= deadline) throw timeoutError()
+  }
   const run: DeployCommand = async (command, args, options) => {
     if (command === 'git') activeGit = args[0]
     try {
-      return await execute(command, args, options)
+      checkTime()
+      const output = await execute(command, args, options)
+      checkTime()
+      return output
     } finally {
       activeGit = undefined
     }
@@ -156,16 +173,13 @@ export async function runGate(version: Version, access: StagingAccess, deps: Gat
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       // The deadline settles before a killed subprocess reports its exit.
-      const reason = 'The staging gate exceeded 15 minutes'
-      const error = activeGit
-        ? new StagingReadError(reason + ' during git ' + activeGit)
-        : new Error(reason)
+      const error = timeoutError()
       reject(error)
       controller.abort(error)
     }, GATE_MS)
   })
   try {
-    await Promise.race([check(version, access, deps, controller.signal, run), limit])
+    await Promise.race([check(version, access, deps, checkTime, controller.signal, run), limit])
   } finally {
     clearTimeout(timer)
   }

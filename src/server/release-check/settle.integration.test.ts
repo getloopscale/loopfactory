@@ -1226,34 +1226,44 @@ it('does not charge an expired round for a newer unfinished filing whose marker 
   expect(opened[0].body).toBe('Original report')
 })
 
-it('remembers the recovered creator if the issue marker disappears before its delivery resumes', async () => {
-  const old = await round('v1.0.0')
-  await reproduced(old, 'Original')
-  const { deps, opened } = github()
-  await expect(
-    settleRound(
-      {
-        ...deps,
-        openIssue: async (...args) => {
-          await deps.openIssue(...args)
-          throw new Error('lost')
+it.each([false, true])(
+  'remembers the creating round after the marker disappears (issue number already saved: %s)',
+  async (saved) => {
+    const old = await round('v1.0.0')
+    await reproduced(old, 'Original')
+    const { deps, opened } = github()
+    await expect(
+      settleRound(
+        {
+          ...deps,
+          openIssue: async (...args) => {
+            await deps.openIssue(...args)
+            throw new Error('lost')
+          },
         },
-      },
-      old,
-      { explored: false },
-    ),
-  ).rejects.toThrow('lost')
-  await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
-  const next = await round('v1.1.0')
-  await reproduced(next, 'Duplicate')
-  expect(await settleRound(deps, next, { explored: false })).toMatchObject({ duplicate: 1 })
-  opened[0].body = 'Owner edit'
-  expect(await settleRound(deps, old, { explored: false })).toMatchObject({
-    filed: 1,
-    duplicate: 0,
-  })
-  expect(opened).toHaveLength(1)
-})
+        old,
+        { explored: false },
+      ),
+    ).rejects.toThrow('lost')
+    await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+    const next = await round('v1.1.0')
+    // An expired delivery can finish fileOnce while its successor is active.
+    if (saved)
+      await getDb().insert(failureSignature).values({
+        repository: REPO,
+        signature: 'release-check:wrong_state_shown:/repositories',
+        issueNumber: 100,
+      })
+    await reproduced(next, 'Duplicate')
+    expect(await settleRound(deps, next, { explored: false })).toMatchObject({ duplicate: 1 })
+    opened[0].body = 'Owner edit'
+    expect(await settleRound(deps, old, { explored: false })).toMatchObject({
+      filed: 1,
+      duplicate: 0,
+    })
+    expect(opened).toHaveLength(1)
+  },
+)
 
 it('retains a recovered issue when the original creator gives back its claim after recovery', async () => {
   const old = await round('v1.0.0')

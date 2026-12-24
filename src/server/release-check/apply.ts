@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -555,8 +555,13 @@ async function recoverFilings(
         })
         .onConflictDoUpdate({
           target: [failureSignature.repository, failureSignature.signature],
-          set: { issueNumber: issue.number, filedAt: now },
-          setWhere: isNull(failureSignature.issueNumber),
+          // fileOnce may already have saved this number before its worker stopped.
+          // Keep the claim time and link the creator even in that case.
+          set: { issueNumber: issue.number },
+          setWhere: or(
+            isNull(failureSignature.issueNumber),
+            eq(failureSignature.issueNumber, issue.number),
+          ),
         })
         .returning({ id: failureSignature.id })
       if (recovered.length)

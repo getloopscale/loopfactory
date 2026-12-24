@@ -24,7 +24,7 @@ it('orders plain semver numerically and prefers the peeled commit regardless of 
     { tag: 'v0.26.9', commit: sha },
   ])
 })
-it('excludes the eleventh version from both gate and deploy selection', () => {
+it('keeps the ten highest versions when eleven tags are listed', () => {
   const tags = versionWindow(Array.from({ length: 11 }, (_, i) => ref('v1.0.' + i)).join('\n'))
   expect(tags).toHaveLength(10)
   expect(tags.at(-1)?.tag).toBe('v1.0.1')
