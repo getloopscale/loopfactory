@@ -152,14 +152,16 @@ describe('localizeAgents (#1095)', () => {
     expect(guide.role).toBe(DICTIONARIES.en.agents.catalog.guideRole)
   })
 
-  it('keeps the prompts, the model and every other field the server sent', () => {
+  it('keeps the prompts, the model and all fields outside the translated copy', () => {
     const [builder] = localizeAgents(server, DICTIONARIES.en.agents.catalog, names)
-    const sandbox = DICTIONARIES.en.agents.catalog.tools.sandbox
+    const { builderDetails, tools } = DICTIONARIES.en.agents.catalog
     expect(builder).toEqual({
       ...server[0],
       name: 'Builder',
       role: DICTIONARIES.en.agents.catalog.agents.builder.role,
-      tools: [{ name: 'sandbox', description: sandbox, effect: 'sandbox' }],
+      when: builderDetails.when,
+      engine: { ...server[0].engine, change: builderDetails.change },
+      tools: [{ name: 'sandbox', description: tools.sandbox, effect: 'sandbox' }],
     })
   })
 
@@ -184,6 +186,20 @@ describe('localizeAgents (#1095)', () => {
     const catalog = agentCatalog({}, () => 'context').agents
     const copy = DICTIONARIES[language].agents.catalog
     const localized = localizeAgents(catalog, copy, DICTIONARIES[language].guides.names)
+
+    it('translates only the Builder timing and model guidance among agent details', () => {
+      for (const [index, agent] of catalog.entries()) {
+        const { when, engine } = localized[index]
+        if (agent.id === 'builder' && language === 'en') {
+          expect(when).toContain('When an issue with the factory label becomes a task')
+          expect(engine.change).toContain('on the Agents page')
+          expect(engine.change).toContain('harness:<name>')
+        } else {
+          expect(when).toBe(agent.when)
+          expect(engine.change).toBe(agent.engine.change)
+        }
+      }
+    })
 
     it('has a name and a role of its own for every agent', () => {
       for (const [index, agent] of catalog.entries()) {
