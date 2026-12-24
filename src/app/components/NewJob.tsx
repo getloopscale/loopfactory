@@ -14,10 +14,15 @@ export type CreatedJob = { number: number; url: string; started: boolean }
 /** One issue, written here, opened on GitHub, and started if asked. The task comes back through the webhook. */
 export function NewJob({
   onCreated,
+  draft,
   repository: preferred = '',
+  onRepositoryChange,
   label,
 }: {
   onCreated: (job: CreatedJob) => void
+  /** A chat draft needs a reviewed destination and starts only on request. */
+  draft?: string
+  onRepositoryChange?: (repository: string) => void
   /** The repository the form starts on, when it is not the first enabled one. */
   repository?: string
   /** The text of the button that opens the form. */
@@ -28,8 +33,8 @@ export function NewJob({
   const [repos, setRepos] = useState<RepositoriesView>()
   const [repository, setRepository] = useState(preferred)
   const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [start, setStart] = useState(true)
+  const [body, setBody] = useState(draft ?? '')
+  const [start, setStart] = useState(draft === undefined)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -48,9 +53,9 @@ export function NewJob({
 
   const enabled = repos?.repositories.filter((r) => r.enabled) ?? []
   // A remembered repository that is no longer enabled is not in the select, so it is not what is sent either.
-  const chosen = enabled.some((r) => r.fullName === repository)
-    ? repository
-    : (enabled[0]?.fullName ?? '')
+  const matched = enabled.find((r) => r.fullName.toLowerCase() === repository.toLowerCase())
+  const defaultToFirst = draft === undefined || (repository === '' && enabled.length === 1)
+  const chosen = matched?.fullName ?? (defaultToFirst ? (enabled[0]?.fullName ?? '') : '')
 
   async function submit() {
     setBusy(true)
@@ -97,9 +102,15 @@ export function NewJob({
                 <select
                   aria-label={t.newJob.repository}
                   value={chosen}
-                  onChange={(e) => setRepository(e.target.value)}
+                  onChange={(e) => {
+                    setRepository(e.target.value)
+                    onRepositoryChange?.(e.target.value)
+                  }}
                   className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
                 >
+                  {draft !== undefined && !defaultToFirst && (
+                    <option value="">{t.newJob.chooseRepository}</option>
+                  )}
                   {enabled.map((r) => (
                     <option key={r.fullName}>{r.fullName}</option>
                   ))}
