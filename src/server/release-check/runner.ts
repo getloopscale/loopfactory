@@ -208,6 +208,7 @@ export async function runRound(deps: RoundDeps, roundId: number): Promise<Settle
     if (
       round.mode === 'auto' &&
       round.state !== 'blocked' &&
+      round.reason === null &&
       findings.some((finding) => finding.state === 'reproduced' && finding.issueNumber !== null)
     )
       return settleRound(deps, roundId, { explored: true })

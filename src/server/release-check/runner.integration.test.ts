@@ -15,8 +15,9 @@ import {
   releaseCheckShot,
 } from '../db/schema'
 
-import { endJourney, startRound } from './apply'
+import { endExpiredRounds, endJourney, startRound } from './apply'
 import { runCanary } from './canary'
+import { ROUND_LIMIT_MS } from './decide'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 import { PREREQUISITES, stagingPreflight } from './staging'
@@ -849,24 +850,62 @@ describe('checking a closed finding against a release', () => {
     },
   )
 
-  it('retries a late recurrence after a concurrent verification ended the round', async () => {
-    const { d, passes, reopen, comment } = await filed('merge')
+  it('preserves the timeout when a replay finishes after expiry', async () => {
+    const { d, answers } = await filed('merge')
     const id = await round('auto', 'v1.1.0')
+    const expiredAt = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    answers.verify = answer('reproduced', actual)
     const agent = d.agent
     d.agent = async (prompt, label) => {
-      if (!label.startsWith('verify:')) return agent(prompt, label)
-      await runRound({ ...d, agent }, id)
-      return { ok: true, answer: answer('reproduced', actual) }
+      if (label.startsWith('verify:'))
+        expect(await endExpiredRounds(getDb(), 'o/factory', expiredAt)).toEqual([id])
+      return agent(prompt, label)
     }
+    const result = await runRound(d, id)
+    const rounds = await getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
+    expect(rounds.at(-1)).toMatchObject({
+      state: 'incomplete',
+      endedAt: expiredAt,
+      reason: 'The round exceeded its six-hour time limit.',
+    })
+    expect(result.state).toBe('incomplete')
+  })
+
+  it('refuses recovery of a pending recurrence after expiry', async () => {
+    const { d, answers, reopen, comment } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    answers.verify = answer('reproduced', actual)
     reopen.mockRejectedValueOnce(new Error('reopen failed'))
     await expect(runRound(d, id)).rejects.toThrow('reopen failed')
-    passes.length = 0
-    expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
-    expect(passes).toEqual([])
-    expect(reopen).toHaveBeenCalledTimes(2)
-    expect(comment.mock.calls.at(-1)?.[2]).toContain('reproduced this again')
-    expect((await findings())[0][2]).toBe('reopened')
+    const expiredAt = new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+    expect(await endExpiredRounds(getDb(), 'o/factory', expiredAt)).toEqual([id])
+    await expect(runRound(d, id)).rejects.toThrow('already ended as incomplete')
+    expect(reopen).toHaveBeenCalledTimes(1)
+    expect(comment).not.toHaveBeenCalled()
   })
+
+  it.each(['passed', 'incomplete'])(
+    'retries a late recurrence after ordinary settlement as %s',
+    async (state) => {
+      const { d, answers, passes, reopen, comment } = await filed('merge')
+      if (state === 'incomplete') answers['journey:release'] = { ok: false, reason: 'no answer' }
+      const id = await round('auto', 'v1.1.0')
+      const agent = d.agent
+      d.agent = async (prompt, label) => {
+        if (!label.startsWith('verify:')) return agent(prompt, label)
+        expect((await runRound({ ...d, agent }, id)).state).toBe(state)
+        return { ok: true, answer: answer('reproduced', actual) }
+      }
+      reopen.mockRejectedValueOnce(new Error('reopen failed'))
+      await expect(runRound(d, id)).rejects.toThrow('reopen failed')
+      passes.length = 0
+      expect(await runRound(d, id)).toMatchObject({ state: 'found', duplicate: 1 })
+      expect(passes).toEqual([])
+      expect(reopen).toHaveBeenCalledTimes(2)
+      expect(comment.mock.calls.at(-1)?.[2]).toContain('reproduced this again')
+      expect((await findings())[0][2]).toBe('reopened')
+    },
+  )
 
   it.each([false, true])(
     'recovers a failed verification comment on redelivery (accepted=%s)',

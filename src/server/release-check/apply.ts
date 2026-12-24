@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -855,24 +855,34 @@ export async function settleRound(
     })
   }
   const after = await roundProgress(db, roundId)
-  const state = roundState({
+  let state = roundState({
     journeys: after.journeys.map((j) => j.state),
     findings: after.findings.map((f) => f.state),
     explored: seen.explored,
   })
   if (state !== 'running') {
-    await db
+    const [ended] = await db
       .update(releaseCheckRound)
       .set({ state, endedAt: now })
       .where(
         and(
           eq(releaseCheckRound.id, roundId),
-          // A late recurrence supersedes a concurrent delivery's clean result.
+          // A late recurrence can supersede ordinary settlement, never a timeout or block.
+          isNull(releaseCheckRound.reason),
           state === 'found'
             ? inArray(releaseCheckRound.state, ['running', 'passed', 'incomplete'])
             : eq(releaseCheckRound.state, 'running'),
         ),
       )
+      .returning({ id: releaseCheckRound.id })
+    if (!ended) {
+      // Report the state that won the race, even if expiry happened after roundProgress.
+      const [current] = await db
+        .select({ state: releaseCheckRound.state })
+        .from(releaseCheckRound)
+        .where(eq(releaseCheckRound.id, roundId))
+      state = current.state
+    }
   }
   const count = (s: FindingState) => after.findings.filter((f) => f.state === s).length
   return { state, filed: count('filed'), held: count('held'), duplicate: count('duplicate') }
