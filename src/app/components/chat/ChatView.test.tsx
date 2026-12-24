@@ -733,6 +733,34 @@ describe('creating an issue when the model cannot answer', () => {
   const recover = () => screen.queryByRole('button', { name: ptBR.chat.createManually })
   const writes = () => calls.filter((c) => c.url === '/api/panel/jobs')
 
+  async function openMenu(copy: typeof en = ptBR) {
+    fireEvent.keyDown(screen.getByRole('button', { name: copy.composer.moreActions }), {
+      key: 'Enter',
+    })
+    return screen.findByRole('menu')
+  }
+
+  async function chooseIssue(copy: typeof en = ptBR) {
+    await openMenu(copy)
+    fireEvent.click(screen.getByRole('menuitem', { name: copy.chat.useLastMessage }))
+  }
+
+  it.each(['error', 'done'] as const)(
+    'keeps unrelated failures unchanged after %s',
+    async (status) => {
+      agent.status = status
+      agent.thread = [text('u', 'user', 'How is the factory?')]
+      render(tree())
+      expect(
+        screen.getByText(status === 'error' ? ptBR.chat.failedHint : ptBR.chat.noAnswer),
+      ).toBeDefined()
+      expect(recover()).toBeNull()
+      expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
+      await openMenu()
+      expect(screen.getAllByRole('menuitem')[0].textContent).toBe(ptBR.composer.startIssue.label)
+    },
+  )
+
   it.each([
     '  Create an issue in other/project  ',
     'Create an issue titled X',
@@ -748,6 +776,7 @@ describe('creating an issue when the model cannot answer', () => {
     agent.thread = [text('u', 'user', agent.send.mock.calls[0][0].message)]
     agent.status = 'error'
     view.rerender(tree())
+    await chooseIssue()
     fireEvent.click(recover()!)
     expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('')
     expect((screen.getByLabelText(ptBR.newJob.titleField) as HTMLInputElement).value).toBe('')
@@ -763,12 +792,16 @@ describe('creating an issue when the model cannot answer', () => {
 
   it('keeps the repository selected in this chat for the next draft', async () => {
     const view = render(tree())
+    await chooseIssue()
     fireEvent.click(recover()!)
     fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
     fireEvent.click(screen.getByRole('button', { name: ptBR.newJob.close }))
     const message = 'Create an issue in o/other'
     agent.thread = [request, text('next', 'user', message)]
     view.rerender(tree())
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
+    await chooseIssue()
     fireEvent.click(recover()!)
     expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe(repository)
     expect(screen.getByDisplayValue(message)).toBeDefined()
@@ -782,6 +815,7 @@ describe('creating an issue when the model cannot answer', () => {
       ],
     })
     render(tree())
+    await chooseIssue()
     fireEvent.click(recover()!)
     expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('o/other')
   })
@@ -789,18 +823,25 @@ describe('creating an issue when the model cannot answer', () => {
   it.each([
     ['en', en],
     ['pt-BR', ptBR],
-  ] as const)('offers recovery for the %s composer starter', (language, copy) => {
+  ] as const)('offers recovery on explicit request in %s', async (language, copy) => {
     window.localStorage.setItem(LANGUAGE_KEY, language)
     try {
       agent.thread = [text('u', 'user', copy.composer.startIssue.text + repository)]
       render(tree())
-      expect(screen.getByRole('button', { name: copy.chat.createManually })).toBeDefined()
+      expect(screen.queryByText(copy.chat.checkIssue)).toBeNull()
+      await chooseIssue(copy)
+      expect(screen.getByText(copy.chat.checkIssue)).toBeDefined()
+      fireEvent.click(screen.getByRole('button', { name: copy.chat.createManually }))
+      expect(
+        await screen.findByDisplayValue(copy.composer.startIssue.text + repository),
+      ).toBeDefined()
     } finally {
       window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
     }
   })
 
   async function review() {
+    await chooseIssue()
     fireEvent.click(recover()!)
     fireEvent.change(await screen.findByRole('combobox'), { target: { value: repository } })
     fireEvent.change(screen.getByLabelText(ptBR.newJob.titleField), {
@@ -834,6 +875,8 @@ describe('creating an issue when the model cannot answer', () => {
     ])
     expect(recover()).toBeNull()
     expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+    await openMenu()
+    expect(screen.queryByRole('menuitem', { name: ptBR.chat.useLastMessage })).toBeNull()
   })
 
   it('offers recovery when a stream fails after partial text', async () => {
@@ -843,6 +886,7 @@ describe('creating an issue when the model cannot answer', () => {
     expect(recover()).toBeNull()
     agent.status = 'error'
     view.rerender(tree())
+    await chooseIssue()
     expect(recover()).toBeTruthy()
     expect(await screen.findByText(/Checking/)).toBeDefined()
     agent.status = 'done'
@@ -852,7 +896,7 @@ describe('creating an issue when the model cannot answer', () => {
 
   it.each(['output-denied', 'output-available'])(
     'respects a terminal action after partial text (%s)',
-    (state) => {
+    async (state) => {
       agent.thread = [
         request,
         text('a', 'assistant', 'Checking...'),
@@ -864,6 +908,8 @@ describe('creating an issue when the model cannot answer', () => {
       ]
       render(tree())
       expect(recover()).toBeNull()
+      await openMenu()
+      expect(screen.queryByRole('menuitem', { name: ptBR.chat.useLastMessage })).toBeNull()
     },
   )
 
@@ -878,7 +924,7 @@ describe('creating an issue when the model cannot answer', () => {
     expect(screen.queryByText(/Issue criada/)).toBeNull()
   })
 
-  it('does not offer another issue for a pending or completed action and offers a fresh draft for a later failure', () => {
+  it('does not offer another issue for a pending or completed action or a later unrelated failure', () => {
     agent.pendingApprovals = [{ approvalId: '1', toolName: 'start_job' }]
     const view = render(tree())
     expect(recover()).toBeNull()
@@ -901,7 +947,8 @@ describe('creating an issue when the model cannot answer', () => {
     expect(recover()).toBeNull()
     agent.thread = [request, text('u2', 'user', 'How is the factory?')]
     view.rerender(tree())
-    expect(recover()).toBeTruthy()
+    expect(recover()).toBeNull()
+    expect(screen.queryByText(ptBR.chat.checkIssue)).toBeNull()
     expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
   })
 })

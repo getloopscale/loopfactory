@@ -52,6 +52,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const [value, setValue] = useState('')
   const [repository, setRepository] = useState('')
   const [typed, setTyped] = useState<string>()
+  const [issueRequestId, setIssueRequestId] = useState<string>()
   const [recovered, setRecovered] = useState<{ requestId: string; job: CreatedJob }>()
   const [saving, setSaving] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
@@ -167,6 +168,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
   function send(text: string) {
     const trimmed = text.trim()
     if (locked || trimmed === '' || agent.status === 'streaming') return
+    setIssueRequestId(undefined)
     setTyped(text)
     agent.send({ message: promptWith(messages, trimmed) })
     setValue('')
@@ -183,13 +185,13 @@ export function ChatView({ chatId }: { chatId?: string }) {
   const empty = messages.length === 0
   const running = agent.status === 'streaming'
 
-  const canRecover =
+  const unanswered =
     request !== undefined &&
     !locked &&
     (agent.status === 'done' || agent.status === 'error') &&
     !hasReply(messages, agent.status)
-  const createdIssue =
-    canRecover && recovered?.requestId === request?.id ? recovered?.job : undefined
+  const createdIssue = unanswered && recovered?.requestId === request.id ? recovered.job : undefined
+  const canRecover = unanswered && !createdIssue
 
   const composer = (
     <div className="w-full">
@@ -200,7 +202,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
       ) : (
         <Pending conversation={agent} />
       )}
-      {canRecover && !createdIssue ? (
+      {canRecover && issueRequestId === request.id ? (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           {t.chat.checkIssue}
           <NewJob
@@ -228,6 +230,11 @@ export function ChatView({ chatId }: { chatId?: string }) {
         <MessageBox
           value={value}
           onValueChange={setValue}
+          onUseLastMessage={
+            canRecover && issueRequestId !== request.id
+              ? () => setIssueRequestId(request.id)
+              : undefined
+          }
           onSubmit={send}
           running={running}
           onStop={() => {

@@ -1703,6 +1703,7 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    useLastMessage: 'Usar a última mensagem como issue',
     createManually: 'Criar issue manualmente',
     checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
     issueCreated: 'Issue criada',

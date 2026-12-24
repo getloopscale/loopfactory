@@ -1400,6 +1400,7 @@ export const en = {
     failedTitle: "I couldn't answer",
     noAnswer:
       'The assistant returned no answer. I can’t confirm whether the requested action took place. Check before trying again.',
+    useLastMessage: 'Use last message as issue',
     createManually: 'Create issue manually',
     checkIssue: 'Check GitHub first to avoid opening the same issue twice.',
     issueCreated: 'Issue created',
