@@ -7,7 +7,7 @@ import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from '
 const TITLE_MAX = 120
 const TEXT_MAX = 3_000
 
-/** How many pieces of evidence one answer, or one finding of it, may carry. */
+/** Default limit per answer and fixed limit per finding. */
 export const EVIDENCE_MAX = 12
 /** A screenshot is named by its file in the pass's own directory, never by a path. */
 export const SHOT_NAME = /^[\w-][\w.-]{0,79}\.png$/
@@ -81,8 +81,8 @@ function piece(value: unknown): SeenEvidence | undefined {
   }
 }
 
-const evidence = (value: unknown): SeenEvidence[] =>
-  Array.isArray(value) ? value.flatMap((item) => piece(item) ?? []).slice(0, EVIDENCE_MAX) : []
+const evidence = (value: unknown, limit = EVIDENCE_MAX): SeenEvidence[] =>
+  Array.isArray(value) ? value.flatMap((item) => piece(item) ?? []).slice(0, limit) : []
 
 /** One finding, or nothing when it lacks a title, what was expected or what was seen. */
 function finding(value: unknown): SeenFinding | undefined {
@@ -107,7 +107,7 @@ const findings = (value: unknown): SeenFinding[] =>
   Array.isArray(value) ? value.flatMap((item) => finding(item) ?? []) : []
 
 /** `{"passed":bool,"observed":"...","evidence":[...],"findings":[...]}`: what an agent saw of a journey against its oracle. */
-export function parseJourney(answer: string): JourneyAnswer | undefined {
+export function parseJourney(answer: string, repositoryCount = 0): JourneyAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
     if (parsed.environmentUnavailable === true) {
@@ -119,12 +119,17 @@ export function parseJourney(answer: string): JourneyAnswer | undefined {
       }
     }
     if (typeof parsed.passed !== 'boolean' || observed === '') return undefined
+    // Keep one extra observation so truncation cannot make conflicting evidence look complete.
+    const limit =
+      parsed.prepared === false && !parsed.passed
+        ? Math.max(EVIDENCE_MAX, repositoryCount + 1)
+        : EVIDENCE_MAX
     return {
       ...(typeof parsed.prepared === 'boolean' && { prepared: parsed.prepared }),
       passed: parsed.passed,
       observed,
       findings: findings(parsed.findings),
-      evidence: evidence(parsed.evidence),
+      evidence: evidence(parsed.evidence, limit),
     }
   })
 }

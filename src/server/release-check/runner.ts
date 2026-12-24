@@ -87,7 +87,8 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
 function deliberateFailure(line: string) {
   const message = line
     .replace(/\s+/g, ' ')
-    .replace(/^failed: ?/i, '')
+    .replace(/^npm (?:err!|error):? /i, '')
+    .replace(/^(?:(?:fail(?:ed|ure)?|(?:assertion|runtime|type|value)?error): ?)+/i, '')
     .replace(/^(?:this|the) /i, '')
     .replace(/^(?:release )?(?:check|test|fixture) (?:is )?/i, '')
     .replace(/[.!]$/, '')
@@ -96,7 +97,7 @@ function deliberateFailure(line: string) {
     /^fail(?:s|ed|ing)? (?:intentionally|deliberately|on purpose|by design)$/i.test(message) ||
     /^(?:intentional|deliberate) failure$/i.test(message) ||
     /^failure is (?:intentional|deliberate)$/i.test(message) ||
-    /^designed to fail$/i.test(message)
+    /^(?:designed|meant|intended) to fail$/i.test(message)
   )
 }
 
@@ -114,7 +115,8 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   const by = `journey:${journey.key}`
   const run = await deps.agent(journeyPrompt(deps.staging, journey), by)
   const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
-  const answer = run.ok ? parseJourney(run.answer) : undefined
+  const repositoryCount = journey.requiresUsableRepository ? deps.staging.repositories.length : 0
+  const answer = run.ok ? parseJourney(run.answer, repositoryCount) : undefined
   if (!answer) {
     const observed = run.ok ? NO_ANSWER : `The agent did not finish: ${run.reason}`
     await endJourney(deps.db, roundId, journey.key, {

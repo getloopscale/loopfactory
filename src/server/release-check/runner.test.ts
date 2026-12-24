@@ -81,6 +81,11 @@ describe('enabling a repository', () => {
   }
 
   it.each([
+    'Error: release check intentionally fails',
+    'This test is meant to fail.',
+    'FAILED: AssertionError: This test is intended to fail.',
+    'npm ERR! Error: This test deliberately fails.',
+    'npm error: This test is meant to fail.',
     'This test deliberately fails.',
     'Test fails on purpose',
     'Intentional failure',
@@ -102,6 +107,10 @@ describe('enabling a repository', () => {
       [fixture, { ...second, saw: 'FAILED: unexpected error' }],
       [fixture, { ...second, saw: 'Checks passed, health still requires proof' }],
       [fixture, { ...second, saw: 'This test does not deliberately fail' }],
+      [fixture, { ...second, saw: 'Error: This test is not meant to fail.' }],
+      [fixture, { ...second, saw: 'Error: expected “This test is meant to fail.”' }],
+      [fixture, { ...second, saw: 'ExpectedError: This test is meant to fail.' }],
+      [fixture, { ...second, saw: 'Error: release check intentionally fails was not found' }],
       [fixture, { ...second, saw: 'Missing message: release check intentionally fails' }],
       [fixture, second, { saw: 'Health still requires proof after a successful run' }],
     ].map((evidence) => ({ evidence })),
@@ -124,6 +133,35 @@ describe('enabling a repository', () => {
     const result = await runSetup({ ...unavailable, evidence })
     expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
     expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  const repositories = Array.from({ length: 13 }, (_, i) => `o/test-${i}`)
+  const proofs = repositories.map((name) => ({ ...second, did: `Proof for ${name}` }))
+
+  it('keeps distinct proof for all 13 repositories beyond the screenshot limit', async () => {
+    const result = await runSetup({ ...unavailable, evidence: proofs }, repositories)
+    expect(result).toMatchObject({ passed: undefined, evidence: proofs })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { evidence: proofs.slice(0, 12) },
+    { evidence: [...proofs.slice(0, 12), proofs[0]] },
+    { evidence: [...proofs, { saw: 'Health still requires proof' }] },
+  ])(
+    'reports incomplete, duplicate or conflicting proof beyond 12 entries (%#)',
+    async ({ evidence }) => {
+      const result = await runSetup({ ...unavailable, evidence }, repositories)
+      expect(result.passed).toBe(false)
+      expect(reportFinding).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('does not truncate a conflicting observation after 12 deliberate failures', async () => {
+    const evidence = [...proofs.slice(0, 12), { saw: 'A check failed unexpectedly' }]
+    const result = await runSetup({ ...unavailable, evidence }, repositories.slice(0, 12))
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledOnce()
   })
 
   it('still reports an unexplained failure even if the agent says preparation failed', async () => {

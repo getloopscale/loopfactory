@@ -143,6 +143,22 @@ describe('reading the evidence of an answer', () => {
     expect(read.findings[0].evidence).toEqual([piece])
   })
 
+  it('allows one proof per repository plus one overflow entry only for unavailable setup', () => {
+    const evidence = Array(20).fill(piece)
+    const answer = JSON.stringify({
+      prepared: false,
+      passed: false,
+      observed: 'No eligible repository',
+      evidence,
+      findings: [{ ...seen, evidence }],
+    })
+    expect(parseJourney(answer)?.evidence).toHaveLength(12)
+    expect(parseJourney(answer, 13)?.evidence).toHaveLength(14)
+    expect(parseJourney(answer, 13)?.findings[0].evidence).toHaveLength(12)
+    const prepared = JSON.stringify({ prepared: true, passed: false, observed: 'Failed', evidence })
+    expect(parseJourney(prepared, 13)?.evidence).toHaveLength(12)
+  })
+
   it('drops a piece that does not say what was seen', () => {
     const answer = JSON.stringify({ reproduced: true, observed: 'x', evidence: [{ did: 'y' }, 3] })
 
