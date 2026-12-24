@@ -192,6 +192,12 @@ export async function runDeploy(
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
   }
+  // An older rollback checkout may have no pruning script. Cleanup must never trigger rollback.
+  const pruneAssets = async () => {
+    await step(['pnpm', 'run', '--if-present', 'assets:prune'], 'asset cleanup failed').catch(
+      (error) => console.warn(message(error)),
+    )
+  }
   const resumeWorkers = async () => {
     if (workers.length > 0)
       await step(
@@ -322,6 +328,7 @@ export async function runDeploy(
     await restart()
     const health = await serves(plan.commit, plan.tag)
     if (!health.reason) {
+      await pruneAssets()
       await resumeWorkers()
       return {
         outcome: 'deployed',
@@ -366,6 +373,7 @@ export async function runDeploy(
     await restart()
     stopped = false
     const health = await serves(plan.before, 'the commit served before')
+    if (!health.reason) await pruneAssets()
     await resumeWorkers()
     if (health.reason)
       return failed(

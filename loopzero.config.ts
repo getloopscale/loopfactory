@@ -20,6 +20,8 @@ import { isServerOnly, mainProcessCronLock } from './src/server/factory/worker-o
  * future default change from silently relocating anyone's code.
  */
 export default config()
+  // LoopZero clears distDir before it calls Vite. Keep that cleanup away from the live client.
+  .distDir(process.env.FACTORY_STAGE_BUILD === '1' ? '.loopzero/next' : '.loopzero')
   .appDir('src/app')
   .serverDir('src/server')
   .agentsDir('src/server/agents')
