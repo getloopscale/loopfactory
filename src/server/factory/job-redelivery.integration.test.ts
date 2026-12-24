@@ -1,4 +1,4 @@
-// A job of one attempt delivered again after its worker stopped: the task fails with a reason of its own, where a
+// A job delivered again after its worker stopped: the task fails with a reason of its own, where a
 // person sees it, and nothing runs again.
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { eq } from 'drizzle-orm'
@@ -10,6 +10,7 @@ import { storageFromUrl } from '../db/config'
 import { agentMessage, ingress, question, stageEvent, task, type TaskStage } from '../db/schema'
 import { claimTurn, createSession, eventsAfter, getSession, sendMessage } from '../code/store'
 
+import { DRAIN_MS, runDeploy } from '../self-deploy/deploy'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
 import { failStoppedTask, replacementKey, WORKER_STOPPED } from './job-redelivery'
@@ -434,7 +435,7 @@ describe('a conversation delivered again when a message is not its own (#948)', 
   })
 })
 
-it('redelivers an expired build lease under the run-task definition and settles its holder', async () => {
+it('deploys after a bounded drain and redelivers the interrupted build to settle its holder', async () => {
   const taskId = await aTask('build')
   const jobId = await aJob('run-task', { taskId })
   const definition = (await import('../jobs/run-task')).default
@@ -442,10 +443,55 @@ it('redelivers an expired build lease under the run-task definition and settles 
   const [first] = await jobBackend().dequeue(options)
   expect(first.jobId).toBe(jobId)
   await getPool().query('update task set run_job_id=$1 where id=$2', [jobId, taskId])
-  await getPool().query(
-    "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
-    [jobId],
+  const commit = 'b'.repeat(40)
+  const worker = 'aifactory-worker@1.service'
+  let elapsed = 0
+  let killedAt: number | undefined
+  let resumed = false
+  const result = await runDeploy(
+    {
+      attemptId: 1,
+      tag: 'v1.0.0',
+      commit,
+      before: 'a'.repeat(40),
+      dir: '/production',
+      remote: 'origin',
+      healthUrl: 'http://localhost',
+      waitMs: 1000,
+      resultFile: '/state/result',
+    },
+    {
+      now: () => elapsed,
+      sleep: async (ms) => {
+        elapsed += ms
+      },
+      run: async (_, args) => {
+        if (args.includes('rev-parse')) return commit
+        if (args.includes('list-units')) return worker
+        if (args.includes('show')) return 'deactivating'
+        if (args.includes('kill') && args.includes(worker)) {
+          killedAt = elapsed
+          // The stopped worker can no longer renew its lease. Let the real queue reclaim it.
+          await getPool().query(
+            "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
+            [jobId],
+          )
+        }
+        if (args.includes('backup')) return JSON.stringify({ event: 'backup', path: '/dump' })
+        if (args.includes('restart') && args.includes(worker)) resumed = true
+        return ''
+      },
+      migrations: async () => 1,
+      restore: async () => '',
+      served: async () => ({ commit }),
+    },
+    {},
   )
+  expect(result).toMatchObject({ outcome: 'deployed', commitAfter: commit })
+  expect(killedAt).toBeGreaterThan(0)
+  expect(killedAt).toBeLessThanOrEqual(DRAIN_MS)
+  expect(resumed).toBe(true)
+  expect(await stageOf(taskId)).toBe('build')
   const [again] = await jobBackend().dequeue(options)
   expect(again).toMatchObject({ jobId, attempts: 2 })
   await handler('../jobs/run-task', { taskId }, again.attempts)

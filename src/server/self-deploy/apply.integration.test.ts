@@ -153,7 +153,7 @@ describe('selfDeployPass (#1188)', () => {
     await enterRunStage(getDb(), id, 'sandbox')
   })
 
-  it('records every failed listing and recovers from fresh tags', async () => {
+  it('records every failed tag read and recovers from a fresh listing', async () => {
     const d = deps()
     const listing = vi
       .spyOn(source, 'tags')
@@ -171,6 +171,37 @@ describe('selfDeployPass (#1188)', () => {
       listing.mockRestore()
     }
     expect((await pass('auto', d)).action).toBe('gate')
+  })
+  it('keeps each failed production tag read in history and rechecks the tag before retrying', async () => {
+    await passed()
+    const results: Record<string, ResultRead> = {}
+    const d = deps(results)
+    for (const id of [2, 3]) {
+      expect((await pass('auto', d)).action).toBe('deploy')
+      results[resultPath(STATE, id)] = {
+        kind: 'result',
+        result: {
+          outcome: 'read_failed',
+          reason: 'git fetch unavailable',
+          commitAfter: SERVED,
+          migrated: false,
+          backup: null,
+        },
+      }
+    }
+    published[0].commit = OLDER
+    history[OLDER] = true
+    expect(await pass('auto', d)).toMatchObject({ action: 'gate', commit: OLDER })
+    const attempts = await rows()
+    expect(attempts.map((row) => row.outcome)).toEqual([
+      'gate_passed',
+      'read_failed',
+      'read_failed',
+      'gate_passed',
+    ])
+    for (const row of attempts.slice(1, 3))
+      expect(row).toMatchObject({ commitTarget: TARGET, reason: 'git fetch unavailable' })
+    expect(d.launch).toHaveBeenCalledTimes(2)
   })
   it('records recurring staging fetch failures without consuming a gate result', async () => {
     const d = deps()

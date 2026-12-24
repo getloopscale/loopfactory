@@ -1,4 +1,4 @@
-// Each job of one attempt reads `attempt`: delivered a second time (its worker stopped and the lease lapsed), it
+// Each guarded job reads `attempt`: delivered a second time (its worker stopped and the lease lapsed), it
 // records the failure of what it ran and does not run it again (#796).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -90,7 +90,7 @@ const deliver = async (module: string, input: Record<string, unknown>, attempt: 
   await job.handler({ input, signal: undefined, extendLease: async () => {}, attempt })
 }
 
-describe('a second delivery of a job of one attempt', () => {
+describe('a second delivery after a worker stopped', () => {
   it('fails the run of run-task before it waits, reads its deps or starts a sandbox', async () => {
     await deliver('../jobs/run-task', { taskId: 7 }, 2)
 

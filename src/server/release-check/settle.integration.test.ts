@@ -204,7 +204,7 @@ describe('settling a round', () => {
     expect(writes).toEqual([])
   })
 
-  it('files a reproduced finding in auto, with the factory label and the release it was seen on', async () => {
+  it('files a reproduced finding with the factory label and leaves the deployed release unchanged', async () => {
     const [deployment] = await getDb()
       .insert(selfDeployAttempt)
       .values({
