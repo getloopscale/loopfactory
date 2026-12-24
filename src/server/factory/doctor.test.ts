@@ -8,6 +8,7 @@ import {
   agentGuideItem,
   fileTried,
   lockfileItem,
+  suggestedChecks,
   testEntryItem,
   appAccessItem,
   appEventsItem,
@@ -1013,6 +1014,50 @@ describe('providerChecksItem', () => {
     expect(
       providerChecksItem({ read: false, tried: 'reading the proofs', error: 'boom' }, 'e2b').status,
     ).toBe('unknown')
+  })
+})
+
+describe('suggested setup checks', () => {
+  const manifest = readOf('{"scripts":{"test":"node --test"}}')
+
+  it.each([
+    ['package-lock.json', 'npm ci', 'npm test'],
+    ['pnpm-lock.yaml', 'corepack enable && pnpm install --frozen-lockfile', 'pnpm test'],
+    ['yarn.lock', 'corepack enable && yarn install --frozen-lockfile', 'yarn test'],
+  ] as const)('derives install and test commands with %s', (file, install, test) => {
+    expect(suggestedChecks({ manifest, lockfile: readOf(file) })).toEqual([
+      { name: 'install', command: install },
+      { name: 'test', command: test },
+    ])
+  })
+
+  it('requires manager evidence even when the test script exists', () => {
+    expect(suggestedChecks({ manifest, lockfile: readOf(undefined) })).toBeUndefined()
+    const npm = readOf('{"packageManager":"npm@11.0.0","scripts":{"test":"node --test"}}')
+    expect(suggestedChecks({ manifest: npm, lockfile: readOf(undefined) })).toEqual([
+      { name: 'install', command: 'npm install' },
+      { name: 'test', command: 'npm test' },
+    ])
+  })
+
+  it('uses the declared manager without copying manifest commands into the suggestion', () => {
+    const declared = readOf('{"packageManager":"pnpm@10.0.0","scripts":{"test":"custom"}}')
+    expect(suggestedChecks({ manifest: declared, lockfile: readOf(undefined) })).toEqual([
+      { name: 'install', command: 'corepack enable && pnpm install' },
+      { name: 'test', command: 'pnpm test' },
+    ])
+    expect(suggestedChecks({ manifest: declared, lockfile: readOf('yarn.lock') })).toBeUndefined()
+  })
+
+  it('does not guess when reads fail, the manager is unsupported or the test script is missing', () => {
+    for (const value of [undefined, '{', '{}', '{"scripts":{"test":" "}}']) {
+      expect(
+        suggestedChecks({ manifest: readOf(value), lockfile: readOf('yarn.lock') }),
+      ).toBeUndefined()
+    }
+    expect(suggestedChecks({ manifest: down, lockfile: readOf(undefined) })).toBeUndefined()
+    expect(suggestedChecks({ manifest, lockfile: down })).toBeUndefined()
+    expect(suggestedChecks({ manifest, lockfile: readOf('bun.lockb') })).toBeUndefined()
   })
 })
 

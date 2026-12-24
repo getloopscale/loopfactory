@@ -912,6 +912,8 @@ export const en = {
     working: 'Working on it…',
     needsWords: 'Write a few words first.',
     suggestion: 'Suggestion',
+    fallbackChecks:
+      'The assistant could not answer. These checks come from the project’s package.json and still need verification.',
     extraDomains: (domains: string) => `Extra domains: ${domains}`,
     use: 'Use this',
     dismiss: 'Dismiss',
