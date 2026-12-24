@@ -792,7 +792,7 @@ it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
   },
 )
 
-it('shows confirmed filing progress even when the remaining steps are private', async () => {
+it.each([0, 1])('shows confirmed filing progress with private steps and %i live', async (live) => {
   serve({
     role: 'viewer',
     cards: [
@@ -807,16 +807,19 @@ it('shows confirmed filing progress even when the remaining steps are private', 
           status: 'ready',
           total: 5,
           filed: 2,
-          live: 1,
+          live,
           canOpen: false,
-          steps: [{ title: 'Export', issueNumber: 100, column: 'live' }],
+          steps: [
+            { title: 'Export', issueNumber: 100, column: live ? 'live' : 'queued' },
+            { title: 'Import', issueNumber: 101, column: 'queued' },
+          ],
         },
       }),
     ],
   })
   render(<Page />)
   expect(await screen.findByText('2 of 5 issues filed')).toBeDefined()
-  expect(screen.getByText('1 of 5 live')).toBeDefined()
+  expect(screen.getByText(`${live} of 5 live`)).toBeDefined()
   expect(screen.queryByText(en.requests.steps)).toBeNull()
   expect(screen.queryByText(en.requests.beingOpened)).toBeNull()
 })

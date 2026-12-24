@@ -337,16 +337,16 @@ export function RequestCard({
       </div>
       {card.plan ? (
         <div className="space-y-1">
-          <p>
-            {!card.plan.confirmed
-              ? t.plans.status[card.plan.status]
-              : card.plan.filed < card.plan.total
-                ? t.requests.filed(card.plan.filed, card.plan.total)
-                : t.requests.progress(card.plan.live, card.plan.total)}
-          </p>
-          {card.plan.confirmed && card.plan.filed < card.plan.total && card.plan.live > 0 ? (
-            <p>{t.requests.progress(card.plan.live, card.plan.total)}</p>
-          ) : null}
+          {card.plan.confirmed ? (
+            <>
+              {card.plan.filed < card.plan.total ? (
+                <p>{t.requests.filed(card.plan.filed, card.plan.total)}</p>
+              ) : null}
+              <p>{t.requests.progress(card.plan.live, card.plan.total)}</p>
+            </>
+          ) : (
+            <p>{t.plans.status[card.plan.status]}</p>
+          )}
           <ol className="list-decimal space-y-1 pl-5 text-xs">
             {card.plan.steps.map((step, i) => (
               <li key={i}>
