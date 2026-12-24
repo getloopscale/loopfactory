@@ -2001,6 +2001,7 @@ export const ptBR: Copy = {
     noPreRelease: (error: string) => `sem pré-release: ${error}`,
     nothingToChange: 'nada a mudar',
     awaitingChecks: (checks: string) => `esperando as verificações do repositório: ${checks}`,
+    mergedAt: (sha: string) => `integrada em ${sha}`,
     mergedBy: (by: string, sha: string) => `integrada por ${by} em ${sha}`,
     byFactory: 'a fábrica',
     byPerson: 'uma pessoa',

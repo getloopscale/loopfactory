@@ -170,6 +170,18 @@ describe('describeEvent', () => {
     ).toBe('u\nmerged by auto-merge at merge00')
   })
 
+  it('shows the immediate merge commit separately from the work commit and pre-release', () => {
+    expect(
+      line('done', {
+        pullRequestUrl: 'u',
+        sha: 'def123456',
+        mergedSha: 'abc123456',
+        preRelease: 'pre/7-def1234',
+      }),
+    ).toBe('u\nmerged at abc1234\npre-release pre/7-def1234')
+    expect(line('done', { pullRequestUrl: 'u', sha: 'def123456' })).toBe('u')
+  })
+
   it('names the sandbox, the branch and the review', () => {
     expect(line('sandbox', { provider: 'vercel-sandbox' })).toBe('vercel-sandbox')
     expect(line('sandbox', { provider: 'e2b', renewed: true, sessionMinutes: 36 })).toBe(
