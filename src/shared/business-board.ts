@@ -12,6 +12,7 @@ export const BUSINESS_COLUMNS = [
   'with_engineering',
   'ready',
   'live',
+  'cancelled',
 ] as const
 export type BusinessColumn = (typeof BUSINESS_COLUMNS)[number]
 
@@ -36,8 +37,7 @@ export const STAGE_COLUMN: Record<Stage, BusinessColumn> = {
   released: 'live',
   handoff: 'with_engineering',
   failed: 'with_engineering',
-  // The issue was closed or lost its label: nothing more happens without a person.
-  cancelled: 'with_engineering',
+  cancelled: 'cancelled',
 }
 
 /** The column of each column of the Engineering board, which is the stage with what the task's record adds. */

@@ -166,6 +166,7 @@ export const ptBR: Copy = {
       with_engineering: 'Com a engenharia',
       ready: 'Pronto, esperando uma versão',
       live: 'No ar',
+      cancelled: 'Cancelada',
     },
     empty: 'Nada aqui.',
     olderLive: (n: number) => `Mostrar anteriores (${n})`,
