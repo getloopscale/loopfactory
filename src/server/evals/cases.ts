@@ -147,6 +147,7 @@ export const AGENT_CONFIGURATION = [
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
+  'src/server/factory/harness-loopcode.ts',
   'src/server/factory/harness-registry.ts',
   'src/server/factory/agent-plugin.ts',
   'src/shared/personas.ts',

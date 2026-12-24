@@ -191,6 +191,76 @@ export interface CodingHarness {
   interactiveEgress?(): EgressRule[]
 }
 
+// Keep the provider's Node installation on PATH, never a user-installed
+// replacement for npm or for the interpreter in a launcher's shebang.
+const systemPath = `PATH=$(/usr/bin/awk 'BEGIN {
+  n=split(ENVIRON["PATH"], dirs, ":")
+  for(i=1;i<=n;i++) if(substr(dirs[i],1,1)=="/" && index(dirs[i],ENVIRON["HOME"] "/")!=1) {
+    printf "%s%s", sep, dirs[i]; sep=":"
+  }
+}') && test -n "$PATH" && export PATH`
+
+/**
+ * A skill hook runs as the sandbox user. Keep the fingerprint of the clean npm
+ * installation outside that user's disk, including the package behind the bin
+ * link. A new backend (including a restored disk) must establish its own pin.
+ * All three arguments are harness constants.
+ */
+export function pinnedCli(bin: string, pkg: string, version: string) {
+  const pins = new WeakMap<SandboxBackend, string>()
+  const modules = 'lib/node_modules'
+  const parents = ['.', 'bin', 'lib', modules]
+  if (pkg.startsWith('@')) parents.push(modules + '/' + pkg.split('/')[0])
+  const guard = parents.map((p) => 'test ! -L "$HOME/.local' + (p === '.' ? '' : '/' + p) + '"').join(' && ')
+  const files = `bin/${bin} ${modules}/${pkg}`
+  const measure = `${guard} && cd "$HOME/.local" && /bin/bash -o pipefail -c '/usr/bin/tar --sort=name -cf - ${files} | /usr/bin/sha256sum'`
+  const fingerprint = async (backend: SandboxBackend) => {
+    const result = await backend.execute(measure)
+    if (result.exitCode !== 0) throw new Error(`${bin} installation changed or cannot be verified`)
+    return result.stdout.trim()
+  }
+
+  async function prepare(backend: SandboxBackend) {
+    pins.delete(backend)
+    // Do not let a restored npm configuration, cache or existing package supply
+    // the executable, even for the version probe. Propagate npm's own exit code.
+    const install = await backend.execute(
+      [
+        guard,
+        systemPath,
+        'prefix="$HOME/.local"',
+        `/bin/rm -rf -- "$prefix/bin/${bin}" "$prefix/${modules}/${pkg}"`,
+        'clean=$(/usr/bin/mktemp -d)',
+        `trap '/bin/rm -rf -- "$clean"' EXIT`,
+        'cd "$clean"',
+        `HOME="$clean" npm i -g --prefix "$prefix" --cache "$clean/cache" --userconfig /dev/null ${pkg}@${version} 2>&1`,
+      ].join(' && '),
+      { timeoutMs: 180_000 },
+    )
+    if (install.exitCode !== 0) {
+      throw new Error(`${bin} did not install: ${(install.stdout || install.stderr).trim().slice(-300)}`)
+    }
+    const check = await backend.execute(`${systemPath} && $HOME/.local/bin/${bin} --version`)
+    if (check.exitCode !== 0) {
+      throw new Error(`${bin} did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`)
+    }
+    const pin = await fingerprint(backend)
+    // Only a complete digest permits reuse. Without one the next managed
+    // launch must install again, just as on a new backend.
+    if (/^[a-f0-9]{64}  -$/.test(pin)) pins.set(backend, pin)
+  }
+
+  async function verify(backend: SandboxBackend, input: HarnessInput) {
+    if (!pins.has(backend) && input.skills) await prepare(backend)
+    const expected = pins.get(backend)
+    if (!expected) return ''
+    if ((await fingerprint(backend)) !== expected) throw new Error(`${bin} installation changed`)
+    // Do not rely on a previous backend call across dispatch (including inbox setup).
+    return `actual=$(${measure}) && test "$actual" = '${expected}' && `
+  }
+  return { prepare, verify }
+}
+
 /** Whether a run can be watched: someone listens, and the sandbox hands output over as it comes. */
 export const watched = (backend: SandboxBackend, input: HarnessInput): boolean =>
   input.onEvent !== undefined && streams(backend)
@@ -206,6 +276,7 @@ export function executeAgent(
   read: (line: string) => AgentEvent[],
 ): Promise<ExecuteResult> {
   const { onEvent, timeoutMs } = input
+  if (input.skills) command = `${systemPath} && ${command}`
   input.onSkillsInstalled?.()
   if (!onEvent || !streams(backend)) return backend.execute(command, { timeoutMs })
   return backend.executeStreaming(command, {

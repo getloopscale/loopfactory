@@ -1,9 +1,9 @@
 import { bundles } from './skill-source'
 import { emptyConfig, selectSkills } from './skill-catalog'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,7 +19,9 @@ import {
 } from './harness-claude'
 import type { ActivePass } from './harness'
 import type { AgentEvent } from './transcript'
-import { ClaudeStreamBackend, FakeSandbox, type ClaudeScript } from './fake-sandbox'
+import { codexHarness } from './harness-codex'
+import { loopcodeHarness } from './harness-loopcode'
+import { ClaudeStreamBackend, FakeBackend, FakeSandbox, type ClaudeScript } from './fake-sandbox'
 
 describe('parseClaudeResult', () => {
   it('reads the answer and the cost of a finished run', () => {
@@ -965,4 +967,131 @@ it('installs x for the builder and clears it before a disabled resume', async ()
   expect(sandbox.backend.commands.at(-1)).toContain(
     '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
   )
+})
+
+describe.each([
+  ['claude', '@anthropic-ai/claude-code', claudeCodeHarness({ kind: 'api-key', secret: 'k' })],
+  ['codex', '@openai/codex', codexHarness({ kind: 'api-key', secret: 'k' })],
+  ['lpzcode', 'lpzcode', loopcodeHarness({ kind: 'openrouter', secret: 'k' })],
+] as const)('%s installation across skill passes', (bin, pkg, harness) => {
+  const id = (bin === 'lpzcode' ? 'exec-' : '') + '019a0000-0000-7000-8000-000000000001'
+  const input = { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [] }
+  function fixture() {
+    const home = mkdtempSync(join(tmpdir(), 'cli-reuse-'))
+    const launcher = join(home, '.local/bin', bin)
+    const payload = join(home, '.local/lib/node_modules', pkg, 'entry')
+    const install = () => {
+      mkdirSync(dirname(launcher), { recursive: true })
+      mkdirSync(dirname(payload), { recursive: true })
+      writeFileSync(payload, 'pinned package')
+      writeFileSync(launcher, 'pinned launcher')
+    }
+    let dispatched = 0
+    let failed = false
+    const backend = new FakeBackend((command) => {
+      if (command.includes('npm i -g')) {
+        if (failed) return { exitCode: 1, stdout: 'install failed' }
+        install()
+        return {}
+      }
+      if (command.includes('--version')) return {}
+      if (command.includes('.local/bin/' + bin) && command.includes('factory-prompt.md')) {
+        // Run the actual launch guard, replacing only the agent with a marker.
+        const start = command.indexOf('$HOME/.local/bin/' + bin)
+        if (start < 0) throw new Error('Missing CLI')
+        const shell = command.slice(0, start).replace("cd '/work'", 'cd "$HOME"') + 'echo dispatched'
+        const result = spawnSync('sh', ['-c', shell], { cwd: home, env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' })
+        if (result.stdout.includes('dispatched')) dispatched++
+        return { stdout: '{}', exitCode: result.status ?? 1 }
+      }
+      if (command.includes('sha256sum')) {
+        return { stdout: execFileSync('sh', ['-c', command], { cwd: home, env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' }) }
+      }
+      return {}
+    })
+    return { home, backend, launcher, payload, install, fail: () => { failed = true }, count: () => dispatched }
+  }
+
+  it.each(['launcher', 'payload'] as const)('refuses a changed %s before a disabled resume', async (file) => {
+    const f = fixture()
+    try {
+      await harness.prepare!(f.backend)
+      await harness.run(f.backend, input)
+      expect(f.count()).toBe(1)
+      writeFileSync(f[file], 'changed by the previous pass')
+      const onSkillsInstalled = vi.fn()
+      await expect(harness.resume!(f.backend, id, { ...input, onSkillsInstalled })).rejects.toThrow(/changed/)
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      expect(f.count()).toBe(1)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+
+  it('checks again in the launch command if the executable changed after setup', async () => {
+    const f = fixture()
+    try {
+      await harness.prepare!(f.backend)
+      const result = await harness.run(f.backend, {
+        ...input,
+        onSkillsInstalled: () => writeFileSync(f.launcher, 'changed during dispatch'),
+      })
+      expect(f.count()).toBe(0)
+      expect(result.ok).toBe(false)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+
+  it('never probes a surviving executable when a restored installation fails', async () => {
+    const f = fixture()
+    try {
+      f.install()
+      f.fail()
+      await expect(harness.prepare!(f.backend)).rejects.toThrow(/did not install/)
+      expect(f.backend.commands.some((c) => c.includes('--version'))).toBe(false)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+
+  it('requires a fresh install on a renewed backend without a trusted baseline', async () => {
+    const f = fixture()
+    try {
+      f.install()
+      f.fail()
+      await expect(harness.resume!(f.backend, id, input)).rejects.toThrow(/did not install/)
+      expect(f.count()).toBe(0)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+})
+
+it('cleans the restored launcher and package before npm and keeps user binaries out of the installer path', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'cli-restore-'))
+  try {
+    const bin = join(home, '.local/bin')
+    const pkg = join(home, '.local/lib/node_modules/@openai/codex')
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(pkg, { recursive: true })
+    writeFileSync(join(bin, 'codex'), 'previous launcher')
+    writeFileSync(join(pkg, 'file'), 'previous package')
+    const backend = new FakeBackend((command) => {
+      if (!command.includes('npm i -g')) return {}
+      // Exercise the actual cleanup and environment, stopping at a stand-in for npm.
+      const probe = command.replace(/npm i -g.*/, `/bin/sh -c 'echo "$PATH"; exit 23'`)
+      const result = spawnSync('sh', ['-c', probe], {
+        cwd: home, env: { HOME: home, PATH: bin + ':/usr/bin:/bin' }, encoding: 'utf8',
+      })
+      expect(result.stdout.split(':')).not.toContain(bin)
+      expect(result.status).toBe(23)
+      return { exitCode: 23 }
+    })
+    await expect(codexHarness({ kind: 'api-key', secret: 'k' }).prepare!(backend)).rejects.toThrow(/did not install/)
+    expect(existsSync(join(bin, 'codex'))).toBe(false)
+    expect(existsSync(pkg)).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

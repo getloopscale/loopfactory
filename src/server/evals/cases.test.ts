@@ -139,6 +139,7 @@ describe('agentConfigurationChanged', () => {
     expect(AGENT_CONFIGURATION).toEqual(
       expect.arrayContaining([
         'src/server/factory/harness.ts',
+        'src/server/factory/harness-loopcode.ts',
         'src/server/factory/review.ts',
         'src/server/factory/engine-models.ts',
         'ops/sandbox/Dockerfile',

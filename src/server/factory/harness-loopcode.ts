@@ -3,6 +3,7 @@ import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import { assertSafeName, type HarnessOptions } from './engine-models'
 import {
   executeAgent,
+  pinnedCli,
   KILLED,
   PROMPT_FILE,
   refusalFields,
@@ -20,6 +21,7 @@ import { loopcodeEvents } from './transcript'
 
 /** Pinned so a new release cannot change what a run does. The package is `lpzcode`; its commands are `loopcode` and `lpzcode`. */
 export const LOOPCODE_VERSION = '0.29.3'
+const cli = pinnedCli('lpzcode', 'lpzcode', LOOPCODE_VERSION)
 
 /** Where LoopCode keeps its sessions, under `$HOME` (`LOOPZERO_HOME`): one folder per working directory. */
 export const LOOPCODE_SESSION_FOLDER = '.loopzero/projects'
@@ -91,9 +93,10 @@ export function loopcodeHarness(
     }
     const mode = input.ask ? 'read-only' : 'workspace-write'
     await backend.uploadFile(PROMPT_FILE, input.prompt)
+    const verified = await cli.verify(backend, input)
     const result = await executeAgent(
       backend,
-      `cd ${shellEscapePosix(input.cwd)} && ${environment(mode)} ${LOOPCODE}${resume ? ` resume` : ''} --json -a never --skip-git-repo-check${model}${effort}${resume ? ` ${resume}` : ''} - < ${PROMPT_FILE}`,
+      `cd ${shellEscapePosix(input.cwd)} && ${verified}${environment(mode)} ${LOOPCODE}${resume ? ` resume` : ''} --json -a never --skip-git-repo-check${model}${effort}${resume ? ` ${resume}` : ''} - < ${PROMPT_FILE}`,
       input,
       loopcodeEvents,
     )
@@ -111,16 +114,7 @@ export function loopcodeHarness(
     },
 
     async prepare(backend) {
-      const install = await backend.execute(
-        `npm i -g --prefix $HOME/.local lpzcode@${LOOPCODE_VERSION} 2>&1 | tail -3`,
-        { timeoutMs: 180_000 },
-      )
-      const check = await backend.execute(`${LOOPCODE} --version`)
-      if (check.exitCode !== 0) {
-        throw new Error(
-          `lpzcode did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`,
-        )
-      }
+      await cli.prepare(backend)
     },
 
     run: (backend, input) => invoke(backend, input, ''),

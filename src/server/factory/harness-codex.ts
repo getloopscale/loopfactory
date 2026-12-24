@@ -29,6 +29,7 @@ import {
   refusalFields,
   refusalOfStatus,
   executeAgent,
+  pinnedCli,
   PROMPT_FILE,
   SUMMARY_MAX,
   sum,
@@ -43,6 +44,7 @@ import type { EgressRule } from './sandbox'
 
 /** Pinned so a new release cannot change what a run does. */
 export const CODEX_VERSION = '0.166.0'
+const cli = pinnedCli('codex', '@openai/codex', CODEX_VERSION)
 
 /** Codex's sessions, under `$HOME`; its login (`.codex/auth.json`) is outside it. */
 export const CODEX_SESSION_FOLDER = '.codex/sessions'
@@ -164,9 +166,10 @@ export function codexHarness(
     const bypass = input.ask ? '' : ' --dangerously-bypass-approvals-and-sandbox'
     return backend.uploadFile(PROMPT_FILE, prompt).then(async () => {
       const setup = input.skills ? await installCodex(backend, input.skills) : ''
+      const verified = await cli.verify(backend, input)
       return executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${setup}${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} ${exec}${resume ? ` resume ${resume}` : ''}${model}${effort}${setup ? ' -c "$disabled"' : ''} --skip-git-repo-check${bypass} --json - < ${PROMPT_FILE}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${setup}${verified}${credential.kind === 'api-key' ? 'OPENAI_API_KEY=placeholder-not-a-secret ' : ''}${CODEX} ${exec}${resume ? ` resume ${resume}` : ''}${model}${effort}${setup ? ' -c "$disabled"' : ''} --skip-git-repo-check${bypass} --json - < ${PROMPT_FILE}`,
         input,
         seen
           ? (line) => {
@@ -277,16 +280,7 @@ export function codexHarness(
     },
 
     async prepare(backend) {
-      const install = await backend.execute(
-        `npm i -g --prefix $HOME/.local @openai/codex@${CODEX_VERSION} 2>&1 | tail -3`,
-        { timeoutMs: 180_000 },
-      )
-      const check = await backend.execute(`${CODEX} --version`)
-      if (check.exitCode !== 0) {
-        throw new Error(
-          `codex did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`,
-        )
-      }
+      await cli.prepare(backend)
       const current = await subscriptionLogin()
       if (current) await placeAuth(backend, current)
     },
