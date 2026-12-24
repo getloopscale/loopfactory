@@ -170,3 +170,24 @@ it('prunes locally only once the replacement answers with the built commit', asy
   expect(readdirSync(join(live, 'assets'))).not.toContain(old[0])
   expect(scripts['deploy:local']).toContain('tsx src/server/ops/prune-client-assets.ts --local')
 })
+
+it.each([
+  ['PORT=3100\nFACTORY_SELF_DEPLOY_HEALTH_URL=http://127.0.0.1:3100', 'http://127.0.0.1:3100'],
+  ['PORT=3101', 'http://127.0.0.1:3101'],
+  ['PORT=3102\nFACTORY_SELF_DEPLOY_HEALTH_URL=https://panel.example', 'https://panel.example'],
+])('checks local startup against the service configuration %s', async (settings, endpoint) => {
+  const live = fixture()
+  vi.stubEnv('PORT', '9999')
+  vi.stubEnv(
+    'FACTORY_SELF_DEPLOY_HEALTH_URL',
+    settings.includes('HEALTH_URL') ? 'http://localhost:9999' : undefined,
+  )
+  writeFileSync(join(root, '.env.local'), settings)
+  await buildClient()
+  publishBuild(root)
+  const commit = 'a'.repeat(40)
+  const served = vi.fn(async (url: string) => ({ commit: url === endpoint ? commit : null }))
+  await restartLocal({ root, restart: () => activateClient(root), served, commit, waitMs: 0 })
+  expect(served).toHaveBeenCalledWith(endpoint)
+  expect(readdirSync(join(live, 'assets'))).not.toContain(old[0])
+})

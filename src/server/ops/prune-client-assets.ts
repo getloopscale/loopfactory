@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { readBuildCommit } from '../factory/build-identity'
 import { readServed, type Served } from '../release-check/staging'
-import { HEALTH_WAIT_MS, PRODUCTION_URL } from '../self-deploy/deploy'
+import { HEALTH_WAIT_MS, productionEnv, productionHealthUrl } from '../self-deploy/deploy'
 
 import { pruneClientAssets } from './client-assets'
 
@@ -20,16 +20,18 @@ function prune(root: string) {
 export async function restartLocal(options: {
   root: string
   restart: () => void
-  served: () => Promise<Served>
+  served: (url: string) => Promise<Served>
   commit: string | null
   waitMs: number
 }) {
   const { commit, root, restart, served, waitMs } = options
+  // The unit sets PORT itself before loading .env.local, independently of the caller's shell.
+  const url = productionHealthUrl(productionEnv(root, { ...process.env, PORT: '3000' }))
   restart()
   if (!commit) throw new Error('Cannot verify startup without a build commit')
   const deadline = Date.now() + waitMs
   for (;;) {
-    const answer = await served()
+    const answer = await served(url)
     if ('commit' in answer && answer.commit === commit) return prune(root)
     if (Date.now() >= deadline) {
       const reason = 'error' in answer ? answer.error : 'served commit ' + answer.commit
@@ -45,8 +47,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       root: process.cwd(),
       restart: () =>
         execFileSync('systemctl', ['--user', 'restart', 'aifactory.service'], { stdio: 'inherit' }),
-      served: () =>
-        readServed(process.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL),
+      served: readServed,
       commit: readBuildCommit(),
       waitMs: HEALTH_WAIT_MS,
     })

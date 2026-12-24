@@ -463,6 +463,18 @@ describe('parseCount', () => {
 })
 
 describe('launchDeploy', () => {
+  it('uses the service port when no explicit health URL is set', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
+    await launchDeploy(
+      { attemptId: 9, tag: 'v0.31.0', commit: TARGET, before: BEFORE },
+      { stateDir: state, env: { PORT: '3100' } },
+      async () => '',
+    )
+    expect(JSON.parse(readFileSync(join(state, 'attempt-9.json'), 'utf8')).healthUrl).toBe(
+      'http://127.0.0.1:3100',
+    )
+  })
+
   it('writes the plan and starts the runner in a transient unit named after the tag', async () => {
     const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
     const commands: { command: string; args: string[]; cwd: string }[] = []

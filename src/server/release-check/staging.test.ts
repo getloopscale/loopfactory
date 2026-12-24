@@ -645,6 +645,34 @@ describe('deployStaging', () => {
     return { staging, here, calls, run, env }
   }
 
+  it.each([true, false])(
+    'prunes only the verified staging checkout (healthy=%s)',
+    async (healthy) => {
+      const { here, calls, run, env } = setup()
+      const c = clock(healthy ? [{ commit: OLD }, { commit: SHA }] : [{ commit: OLD }])
+      const prune = 'pnpm run --if-present assets:prune'
+      const result = await stagingPreflight(
+        {
+          ...c,
+          deploy: deployFromEnv(env, here, run),
+          served: async () => {
+            calls.push('health')
+            return c.served()
+          },
+          waitMs: 2000,
+        },
+        ROUND,
+      )
+      if (healthy) {
+        expect(result).toBeUndefined()
+        expect(calls.slice(-3)).toEqual(['health', 'health', prune])
+      } else {
+        expect(result?.step).toBe('health')
+        expect(calls).not.toContain(prune)
+      }
+    },
+  )
+
   it('refuses a moved gate tag before installing or migrating', async () => {
     const { here, run, calls, env } = setup()
     await expect(deployStaging('v0.24.0', env, here, run, OLD)).rejects.toThrow('tag moved')
@@ -691,7 +719,7 @@ describe('deployStaging', () => {
 
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
     const { here, calls, run, env } = setup()
-    expect(await deployStaging('v0.24.0', env, here, run)).toBe(SHA)
+    expect((await deployStaging('v0.24.0', env, here, run)).commit).toBe(SHA)
     expect(calls).toEqual([
       'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
       'git checkout --detach refs/tags/v0.24.0^{commit}',
