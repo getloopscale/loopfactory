@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { AGENT_GUIDES, LOCKFILES, appAccessItem } from './doctor'
-import { firstFile, readAccess, readImage, readSecurityPass } from './doctor-facts'
+import { AGENT_GUIDES, LOCKFILES, appAccessItem, readOf, unread } from './doctor'
+import { firstFile, readAccess, readBranches, readImage, readSecurityPass } from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
   ({ api: { readFile }, name: 'o/r', token: 't' }) as unknown as Parameters<typeof firstFile>[0]
@@ -16,6 +16,61 @@ it('reports when the latest security pass could not be read', async () => {
     read: false,
     error: 'database down',
     what: { code: 'security_pass', values: { repo: 'o/r' } },
+  })
+})
+
+describe('readBranches', () => {
+  const settings = readOf({ defaultBranch: 'trunk' })
+  const unavailable = unread('reading settings', 'GitHub answered 502')
+  const source = (branchHead: Parameters<typeof readBranches>[0]['api']['branchHead']) => ({
+    api: { branchHead },
+    name: 'o/r',
+    token: 't',
+    integration: 'workspace',
+    config: { egress: [] },
+  })
+
+  it('checks all three heads using the repository default for release', async () => {
+    const head = vi.fn(async (_repo: string, _token: string, branch: string) =>
+      branch === 'trunk' ? undefined : 'sha',
+    )
+    expect(await readBranches(source(head), settings)).toEqual(
+      readOf({
+        names: { integration: 'workspace', preRelease: 'develop', release: 'trunk' },
+        missing: ['trunk'],
+      }),
+    )
+    expect(head.mock.calls.map((call) => call[2])).toEqual(['workspace', 'develop', 'trunk'])
+  })
+
+  it('checks configured names even when settings are unavailable', async () => {
+    const head = vi.fn(async () => 'sha')
+    const custom = {
+      ...source(head),
+      integration: 'staging',
+      config: { egress: [], releaseBranch: 'stable' },
+    }
+    expect(await readBranches(custom, unavailable)).toEqual(
+      readOf({
+        names: { integration: 'staging', preRelease: 'develop', release: 'stable' },
+        missing: [],
+      }),
+    )
+    expect(head).toHaveBeenCalledWith('o/r', 't', 'staging')
+    expect(head).toHaveBeenCalledWith('o/r', 't', 'stable')
+  })
+
+  it('keeps an unavailable default or failed head read unknown', async () => {
+    const reader = source(async (_repo, _token, branch) => {
+      if (branch === 'trunk') throw new Error('GitHub answered 502')
+      return 'sha'
+    })
+    expect(await readBranches(reader, unavailable)).toEqual(unavailable)
+    expect(await readBranches(reader, settings)).toMatchObject({
+      read: false,
+      error: 'GitHub answered 502',
+      what: { code: 'branches' },
+    })
   })
 })
 

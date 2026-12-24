@@ -160,8 +160,11 @@ export type DoctorFacts = {
   settings: Read<RepositorySettings>
   access: Read<AccessFacts>
   events: Read<EventsFacts>
-  /** The integration and pre-release branches that do not exist. */
-  branches: Read<{ missing: string[] }>
+  /** The three branch heads checked on GitHub and any that were absent. */
+  branches: Read<{
+    names: { integration: string; preRelease: string; release: string }
+    missing: string[]
+  }>
   /** Whether the `factory` label exists. */
   label: Read<boolean>
   /** The status checks the integration branch requires. */
@@ -227,7 +230,7 @@ const unknownItem = (id: DoctorItemId, { tried, error, what }: Unread): DoctorIt
     ...(what ? { what: what.code, ...what.values } : {}),
   })
 
-/** An item that is fine: its sentence has a code too, though the panel shows nothing for it. */
+/** An item that is fine: its sentence has a code too, so the panel can show verified branches. */
 const fine = (id: DoctorItemId, code: DoctorSayCode, values: DoctorSayValues = {}): DoctorItem => ({
   id,
   status: 'ok',
@@ -293,18 +296,19 @@ export function appEventsItem(events: Read<EventsFacts>): DoctorItem {
   )
 }
 
-export function branchesItem(repo: string, branches: Read<{ missing: string[] }>): DoctorItem {
+export function branchesItem(repo: string, branches: DoctorFacts['branches']): DoctorItem {
   if (!branches.read) return unknownItem('branches', branches)
-  const { missing } = branches.value
+  const { names, missing } = branches.value
   if (missing.length === 0) {
-    return fine('branches', 'ok_branches')
+    return fine('branches', 'ok_branches', names)
   }
+  const releaseMissing = missing.includes(names.release)
   return problem(
     'branches',
     'blocked',
     'branches_missing',
-    { repo, missing: missing.join(', ') },
-    { link: `https://github.com/${repo}/branches`, canRepair: true },
+    { repo, missing: missing.join(', '), ...(releaseMissing ? { release: names.release } : {}) },
+    { link: `https://github.com/${repo}/branches`, canRepair: !releaseMissing },
   )
 }
 

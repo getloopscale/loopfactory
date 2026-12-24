@@ -119,6 +119,10 @@ describe('the doctor of a repository', () => {
 
     expect(report.fullName).toBe(NAME)
     expect(report.at).toBe(NOW.toISOString())
+    expect(found(report.items, 'branches').say).toEqual({
+      code: 'ok_branches',
+      values: { integration: 'workspace', preRelease: 'develop', release: 'main' },
+    })
     expect(report.items.map((i) => [i.id, i.status])).toEqual([
       ['issues_disabled', 'ok'],
       ['app_access', 'ok'],
@@ -362,7 +366,7 @@ describe('the doctor of a repository', () => {
     const issues = found(report.items, 'issues_disabled')
     expect(issues.status).toBe('unknown')
     expect(issues.cause).toContain('reading the settings of Paulo/App failed (GitHub answered 502')
-    expect(found(report.items, 'branches').status).toBe('ok')
+    expect(found(report.items, 'branches').status).toBe('unknown')
     expect(found(report.items, 'label').status).toBe('ok')
   })
 
@@ -494,7 +498,12 @@ describe('repairing what the doctor found', () => {
     await getDb().update(repository).set({ baseBranch: 'staging', releaseBranch: 'stable' })
     repo().heads.set('stable', 'd'.repeat(40))
 
-    await repairRepository(deps(), NAME, 'branches')
+    const report = await repairRepository(deps(), NAME, 'branches')
+    expect(found(report.items, 'branches').say?.values).toEqual({
+      integration: 'staging',
+      preRelease: 'develop',
+      release: 'stable',
+    })
 
     expect(fake.answered('createBranch')).toEqual([['staging', 'd'.repeat(40)]])
   })
