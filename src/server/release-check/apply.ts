@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -621,43 +621,62 @@ async function lockRound(db: Database, roundId: number) {
 
 /** fileOnce commits before the finding transaction. Include those claims in both lookup and quota. */
 async function filingHistory(db: Database, round: RoundRead, owners: FilingOwners) {
+  const signatures = db
+    .select({ signature: releaseCheckFinding.signature })
+    .from(releaseCheckFinding)
+    .where(eq(releaseCheckFinding.roundId, round.id))
+  // Read the claim and its possible creators in one snapshot, including a creator
+  // that finished while the GitHub marker lookup was in flight.
   const rows = await db
     .select({
+      roundId: releaseCheckFinding.roundId,
       signature: releaseCheckFinding.signature,
       state: releaseCheckFinding.state,
       issueNumber: releaseCheckFinding.issueNumber,
       claim: failureSignature.issueNumber,
-      // A legacy claim without a marker belongs to the round active when it was taken.
-      claimedIn: sql<number | null>`(
-        select ${releaseCheckRound.id} from ${releaseCheckRound}
-        where ${releaseCheckRound.repository} = ${round.repository}
-          and ${releaseCheckRound.startedAt} <= ${failureSignature.filedAt}
-        order by ${releaseCheckRound.id} desc limit 1
-      )`,
     })
     .from(releaseCheckFinding)
+    .innerJoin(releaseCheckRound, eq(releaseCheckRound.id, releaseCheckFinding.roundId))
     .leftJoin(
       failureSignature,
       and(
         eq(failureSignature.repository, round.repository),
         eq(failureSignature.signature, releaseCheckFinding.signature),
-        isNotNull(failureSignature.issueNumber),
       ),
     )
-    .where(eq(releaseCheckFinding.roundId, round.id))
+    .where(
+      and(
+        eq(releaseCheckRound.repository, round.repository),
+        eq(releaseCheckRound.mode, 'auto'),
+        inArray(releaseCheckFinding.signature, signatures),
+        inArray(releaseCheckFinding.state, ['reproduced', 'duplicate', ...FILED_STATES]),
+      ),
+    )
+  const other = new Set<string>()
+  for (const row of rows) {
+    if (row.roundId !== round.id) other.add(row.signature)
+    if (row.issueNumber !== null && row.state !== 'duplicate')
+      owners.set(row.signature, { roundId: row.roundId, number: row.issueNumber })
+  }
   const filed = new Set<string>()
+  const reserved = new Set<string>()
   const issues = new Map<string, number>()
   for (const row of rows) {
-    // A failed create can give back its claim after a competing delivery has
-    // recovered it. The creator's linked finding still identifies the issue.
+    if (row.roundId !== round.id) continue
     const linked = owners.get(row.signature)
-    const number = row.issueNumber ?? row.claim ?? linked?.number ?? null
-    if (number !== null) issues.set(row.signature, number)
-    const owner = linked && linked.number === number ? linked.roundId : row.claimedIn
-    if (FILED_STATES.includes(row.state) || (row.state === 'reproduced' && owner === round.id))
+    const number = row.issueNumber ?? row.claim ?? linked?.number
+    if (number == null) continue
+    issues.set(row.signature, number)
+    // An older claim without a creator link or marker may belong to either
+    // round. Keep its slot even after linking the recurrence as a duplicate.
+    if (!linked && other.has(row.signature)) reserved.add(row.signature)
+    else if (
+      FILED_STATES.includes(row.state) ||
+      (row.state === 'reproduced' && (!linked || linked.roundId === round.id))
+    )
       filed.add(row.signature)
   }
-  return { filed, issues }
+  return { filed, issues, used: filed.size + reserved.size }
 }
 
 async function signatureFindings(db: Database, roundId: number, signature: string) {
@@ -714,14 +733,29 @@ async function applyFiling(
       const existing = history.issues.get(finding.signature)
       if (existing !== undefined)
         return { number: existing, recovered: history.filed.has(finding.signature) }
-      if (history.filed.size >= MAX_ISSUES_PER_ROUND) return { number: undefined, recovered: false }
+      if (history.used >= MAX_ISSUES_PER_ROUND) return { number: undefined, recovered: false }
       const claim = { signature: finding.signature, repository: round.repository, now }
       const done = await fileOnce(deps.db, claim, async () => {
         await deps.ensureLabels(
           round.repository,
           RELEASE_CHECK_LABELS.filter((label) => filing.labels.includes(label.name)),
         )
-        return deps.openIssue(round.repository, findingIssue(round, group, filing.labels))
+        const issue = await deps.openIssue(
+          round.repository,
+          findingIssue(round, group, filing.labels),
+        )
+        // Save the creator before fileOnce publishes the issue number to other rounds.
+        // This write survives interruption or rollback of the outer round transaction.
+        await deps.db
+          .update(releaseCheckFinding)
+          .set({ issueNumber: issue.number })
+          .where(
+            and(
+              eq(releaseCheckFinding.id, finding.id),
+              eq(releaseCheckFinding.state, 'reproduced'),
+            ),
+          )
+        return issue
       })
       if ('filed' in done) return { number: done.filed.number, created: true }
       if (done.already === null) return undefined
@@ -817,6 +851,15 @@ const GONE = (round: RoundRead) =>
 
 export type Settled = { state: RoundState; filed: number; held: number; duplicate: number }
 
+export function filingTotals(findings: FindingRow[]) {
+  const count = (s: FindingState) => findings.filter((f) => f.state === s).length
+  return {
+    filed: findings.filter((f) => FILED_STATES.includes(f.state)).length,
+    held: count('held'),
+    duplicate: count('duplicate'),
+  }
+}
+
 /**
  * Decides over what a round found and ends it when nothing is left open: each reproduced finding is filed,
  * named a duplicate or held (`decideFilings`), and in `auto` the findings earlier rounds filed are verified or
@@ -839,10 +882,10 @@ export async function settleRound(
   const pendingOnly = round.state === 'running' ? undefined : reproduced.map((f) => f.signature)
   const before = round.mode === 'auto' ? await filedBefore(deps, round, pendingOnly) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
-  const { filed, issues } =
+  const { filed, issues, used } =
     round.mode === 'auto'
       ? await filingHistory(db, round, owners)
-      : { filed: new Set<string>(), issues: new Map<string, number>() }
+      : { filed: new Set<string>(), issues: new Map<string, number>(), used: 0 }
   const filings = decideFilings(
     round.mode,
     reproduced.map((f) => ({
@@ -851,7 +894,7 @@ export async function settleRound(
       signature: f.signature,
       openIssue: issues.get(f.signature) ?? known.get(f.signature)?.issueNumber ?? undefined,
     })),
-    filed.size,
+    used,
   )
   const verdicts = decideVerifications(before, {
     reproduced: read.findings
@@ -889,15 +932,13 @@ export async function settleRound(
       await deps.comment(round.repository, finding.issueNumber, GONE(round))
   }
   const after = await roundProgress(db, roundId)
-  const count = (s: FindingState) => after.findings.filter((f) => f.state === s).length
-  const totals = {
-    filed: after.findings.filter((f) => FILED_STATES.includes(f.state)).length,
-    held: count('held'),
-    duplicate: count('duplicate'),
-  }
+  const totals = filingTotals(after.findings)
   // Keep the terminal state and retry only outstanding issue claims.
   if (after.round.state !== 'running')
-    return { state: count('reproduced') ? 'running' : after.round.state, ...totals }
+    return {
+      state: after.findings.some((f) => f.state === 'reproduced') ? 'running' : after.round.state,
+      ...totals,
+    }
   const state = roundState({
     journeys: after.journeys.map((j) => j.state),
     findings: after.findings.map((f) => f.state),

@@ -67,7 +67,7 @@ const decide = githubPass(
  * transient unit of its own, since it restarts this process; its result is settled on a later pass.
  */
 export default defineCron('self-deploy', {
-  schedule: '*/2 * * * *',
+  schedule: '*/10 * * * *',
   concurrency: 'forbid',
   handler: mainProcessOnly(async () => {
     // A `deploying` row holds the start of every run until it is settled, and settling reads only files and

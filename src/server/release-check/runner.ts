@@ -10,6 +10,7 @@ import {
   blockRound,
   endExpiredRounds,
   endJourney,
+  filingTotals,
   keepShots,
   recordReproduction,
   reportFinding,
@@ -149,13 +150,14 @@ async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolea
  * Runs what is left of a round and settles it. A journey that already ended is not run again, so a job
  * delivered twice goes on from where the first stopped; one left `running` by a worker that stopped runs again.
  */
-export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
+export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
   const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
   // A stopped browser round may still have outstanding issue writes.
   const pending = findings.some((f) => f.state === 'reproduced')
   if (round.state !== 'running') {
     if (pending) return settleRound(deps, roundId, { explored: false })
+    if (attempt > 1) return { state: round.state, ...filingTotals(findings) }
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
   const now = () => deps.now?.() ?? new Date()

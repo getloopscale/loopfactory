@@ -517,7 +517,7 @@ describe('running a release check round', () => {
     expect(passes).toEqual(['journey:send-work-back', 'explorer'])
   })
 
-  it('refuses a round that already ended', async () => {
+  it('refuses a first delivery for an already completed round', async () => {
     const id = await round()
     await getDb().update(releaseCheckRound).set({ state: 'passed', endedAt: new Date() })
     const { round: d, passes } = deps({})
@@ -830,15 +830,39 @@ it('settles a reproduction recorded during the failing preflight of another deli
   expect(passes).toEqual([])
 })
 
-it.each(['found', 'passed'] as const)(
-  'settles a late reproduction after a competing delivery ended the round as %s',
-  async (state) => {
+it.each([
+  ['found', 1],
+  ['passed', 1],
+  ['found', 2],
+  ['passed', 2],
+] as const)(
+  'settles a late reproduction after a competing delivery ended the round as %s (attempt %i)',
+  async (state, attempt) => {
     const id = await round()
     const { round: d, passes, opened } = deps({})
     await d.db.update(releaseCheckRound).set({ state, endedAt: new Date() })
     await reproducedAtExpiry(id, '/late')
-    expect(await runRound(d, id)).toMatchObject({ state, filed: 1 })
+    expect(await runRound(d, id, attempt)).toMatchObject({ state, filed: 1 })
+    expect(await runRound(d, id, 3)).toEqual({ state, filed: 1, held: 0, duplicate: 0 })
     expect(opened).toHaveLength(1)
     expect(passes).toEqual([])
+  },
+)
+
+it.each(['passed', 'found', 'blocked', 'incomplete'] as const)(
+  'acknowledges a settled %s round on redelivery without more agent or GitHub work',
+  async (state) => {
+    const id = await round()
+    const { round: d, passes, opened } = deps({})
+    await d.db.update(releaseCheckRound).set({ state, endedAt: new Date() })
+    const unexpected = async () => {
+      throw new Error('unexpected external work')
+    }
+    d.preflight = unexpected
+    d.issuesSince = unexpected
+    d.issueClosed = unexpected
+    expect(await runRound(d, id, 2)).toEqual({ state, filed: 0, held: 0, duplicate: 0 })
+    expect(passes).toEqual([])
+    expect(opened).toEqual([])
   },
 )

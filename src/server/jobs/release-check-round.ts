@@ -17,12 +17,13 @@ export default defineJob('release-check-round', {
   input: z.object({ roundId: z.number().int().positive() }),
   // Allow redelivery across a six-hour round with releases as often as every ten minutes.
   maxAttempts: Math.ceil(ROUND_LIMIT_MS / (10 * 60_000)) + 2,
-  async handler({ input, extendLease }) {
+  async handler({ input, extendLease, attempt }) {
     // A round is hours of agent passes and the lease is two minutes: renew it meanwhile.
     await withLeaseHeartbeat(extendLease, async () => {
       const settled = await runRound(
         roundDeps(await effectiveEnv(getDb()), input.roundId),
         input.roundId,
+        attempt,
       )
       if (settled.state === 'running')
         throw new RetryLaterError(

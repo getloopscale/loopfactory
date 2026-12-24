@@ -204,7 +204,7 @@ describe('settling a round', () => {
     expect(writes).toEqual([])
   })
 
-  it('files a reproduced finding in auto with the factory label and release tag, leaving production unchanged', async () => {
+  it('files a reproduced finding with the factory label and release tag without changing the deployment record', async () => {
     const [deployment] = await getDb()
       .insert(selfDeployAttempt)
       .values({
@@ -1203,7 +1203,7 @@ it.each([true, false])(
   },
 )
 
-it('does not charge an expired round for a newer unfinished filing whose marker is unavailable', async () => {
+it('links an expired round as a duplicate without rewriting an unmarked issue shared with a newer round', async () => {
   const old = await round('v1.0.0')
   await reproduced(old, 'Earlier')
   await getDb()
@@ -1300,4 +1300,74 @@ it('retains a recovered issue when the original creator gives back its claim aft
   expect(await settleRound(deps, next, { explored: false })).toMatchObject({ duplicate: 1 })
   expect(await settleRound(deps, old, { explored: false })).toMatchObject({ filed: 1 })
   expect(opened).toHaveLength(1)
+})
+
+it.each([true, false])(
+  'counts the fifth issue against its expired creator after marker loss (successor settles first: %s)',
+  async (successorFirst) => {
+    const old = await round('v1.0.0')
+    const { deps, opened, comments } = github()
+    for (let i = 1; i < MAX_ISSUES_PER_ROUND; i++)
+      await reproduced(old, 'Earlier', 'medium', '/old-' + i)
+    await settleRound(deps, old, { explored: false })
+    await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+    const next = await round('v1.1.0')
+    await reproduced(old, 'Fifth')
+    await reproduced(next, 'Same symptom')
+
+    // Stop after the issue claim commits, before settlement can mark the group filed.
+    const db = getDb()
+    const transact = db.transaction.bind(db)
+    db.transaction = async (work, config) => {
+      db.transaction = transact
+      await transact(work, config)
+      throw new Error('worker stopped')
+    }
+    await expect(settleRound({ ...deps, db }, old, { explored: false })).rejects.toThrow(
+      'worker stopped',
+    )
+    expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+    opened[4].body = 'Owner edit'
+    await reproduced(old, 'Sixth', 'blocker', '/extra')
+    for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
+      await reproduced(next, 'Next', 'low', '/new-' + i)
+    const settleOld = () => settleRound(deps, old, { explored: false })
+    const settleNext = () => settleRound(deps, next, { explored: true })
+    const first = await (successorFirst ? settleNext() : settleOld())
+    const second = await (successorFirst ? settleOld() : settleNext())
+    expect(successorFirst ? second : first).toMatchObject({ filed: 5, held: 1, duplicate: 0 })
+    expect(successorFirst ? first : second).toMatchObject({ filed: 5, held: 0, duplicate: 1 })
+    expect(opened).toHaveLength(2 * MAX_ISSUES_PER_ROUND)
+    expect(opened.some((issue) => issue.title.includes('Sixth'))).toBe(false)
+    expect(comments).toHaveLength(1)
+    expect((await states()).slice(4, 7)).toEqual([
+      ['filed', 104],
+      ['duplicate', 104],
+      ['held', null],
+    ])
+  },
+)
+
+it('reserves a slot across retries when a legacy claim has two possible creators', async () => {
+  const old = await round('v1.0.0')
+  await reproduced(old, 'Earlier')
+  await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+  const next = await round('v1.1.0')
+  await reproduced(next, 'Later')
+  const { deps, opened } = github()
+  opened.push({ number: 100, title: 'Shared', body: 'No marker' })
+  await getDb().insert(failureSignature).values({
+    repository: REPO,
+    signature: 'release-check:wrong_state_shown:/repositories',
+    issueNumber: 100,
+  })
+  await settleRound(deps, old, { explored: false })
+  for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
+    await reproduced(old, 'More', 'medium', '/extra-' + i)
+  expect(await settleRound(deps, old, { explored: false })).toMatchObject({
+    duplicate: 1,
+    held: 1,
+    filed: MAX_ISSUES_PER_ROUND - 1,
+  })
+  expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
 })

@@ -265,7 +265,7 @@ describe('selfDeployPass (#1188)', () => {
     await pass('auto', d)
     expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: 'new' }))
   })
-  it('admits a passed gate with a build in progress regardless of a long round finding', async () => {
+  it('starts deployment after a passed gate despite an active build and a long round with findings', async () => {
     await passed()
     await taskIn('build')
     await getDb()
@@ -474,7 +474,7 @@ it('gates only the ten newest tags, one per pass oldest first, and never deploys
   expect(d.launch).not.toHaveBeenCalled()
 })
 
-it('uses only production ancestry to select the newest passing tag below pending, failed and divergent tags', async () => {
+it('deploys the newest passing descendant below pending, failed and divergent tags', async () => {
   published = [5, 4, 3, 2, 1].map((n) => ({ tag: 'v1.0.' + n, commit: String(n).repeat(40) }))
   for (const [index, v] of published.entries()) {
     history[v.commit] = index !== 2
