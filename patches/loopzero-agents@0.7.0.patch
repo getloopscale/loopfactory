@@ -6,8 +6,8 @@ diff --git a/dist/chunk-JQAG4VBM.js b/dist/chunk-JQAG4VBM.js
    "malformed_api_key"
  ]);
 -var MASK_ERROR = /* @__PURE__ */ __name((error) => error.code !== void 0 && UNMASKED_CODES.has(error.code) ? error.message : "An error occurred.", "MASK_ERROR");
-+// getloopscale/loopzero#390 masks provider details. The file-based HTTP handler
-+// supplies no onError override. Pass only fixed refusal classes to the panel.
++// File-based agents cannot customize stream errors (getloopscale/loopzero#204).
++// Pass only fixed refusal classes to the panel.
 +var MASK_ERROR = /* @__PURE__ */ __name((error) => {
 +  if (error.code !== void 0 && UNMASKED_CODES.has(error.code)) return error.message;
 +  if (error.code === "AGENT_ERROR") {
