@@ -25,9 +25,15 @@ export const DEPLOY_LIMIT_MS = 30 * 60_000
 
 export type Served = { commit: string | null } | { error: string }
 
+export type StagingDeployment = {
+  commit: string
+  /** Run only after health confirms this commit, in the same validated staging checkout. */
+  prune: () => Promise<void>
+}
+
 export type PreflightDeps = {
   /** Moves staging to the tag; nothing when no staging checkout is configured. Throws with why it failed. */
-  deploy?: (tag: string) => Promise<void>
+  deploy?: (tag: string) => Promise<StagingDeployment | void>
   /** What staging's `/api/health` says it serves. */
   served: () => Promise<Served>
   /** Staging's own Setup report, read once it serves the tag's commit. */
@@ -62,7 +68,7 @@ export async function stagingPreflight(
   // A thrown error and a reported failure at the same step share an environment issue.
   let step: PreflightFailure['step'] = 'deploy'
   try {
-    if (deps.deploy) await deps.deploy(round.tag)
+    const deployment = await deps.deploy?.(round.tag)
 
     step = 'health'
     const now = deps.now ?? Date.now
@@ -74,6 +80,8 @@ export async function stagingPreflight(
       if (now() >= deadline) return { step, reason }
       await sleep(2_000)
     }
+
+    if (deployment && deployment.commit === round.sha) await deployment.prune()
 
     step = 'setup'
     const missing = setupReason(await deps.setup())
@@ -293,7 +301,7 @@ export async function deployStaging(
   root = process.cwd(),
   run: DeployCommand = runCommand,
   expected?: string,
-): Promise<string> {
+): Promise<StagingDeployment> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(tag))
     throw new StagingDeployError(
       `give the tag to deploy, as in v1.2.3 (got ${JSON.stringify(tag)})`,
@@ -396,7 +404,15 @@ export async function deployStaging(
       `could not restart ${workers.join(', ')}`,
     )
   await step(['systemctl', '--user', 'restart', service], `could not restart ${service}`)
-  return commit
+  return {
+    commit,
+    prune: async () => {
+      await step(
+        ['pnpm', 'run', '--if-present', 'assets:prune'],
+        'staging asset cleanup failed',
+      ).catch((error) => console.warn(error.message))
+    },
+  }
 }
 
 /**
@@ -434,9 +450,7 @@ export function deployFromEnv(
   env: NodeJS.ProcessEnv,
   root = process.cwd(),
   run: DeployCommand = runCommand,
-): ((tag: string) => Promise<void>) | undefined {
+): ((tag: string) => Promise<StagingDeployment>) | undefined {
   if (!env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()) return undefined
-  return async (tag) => {
-    await deployStaging(tag, env, root, run)
-  }
+  return (tag) => deployStaging(tag, env, root, run)
 }
