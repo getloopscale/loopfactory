@@ -211,8 +211,8 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
   const pending = findings.some((f) => f.state === 'reproduced')
   if (round.state !== 'running') {
     // A late replay can supersede ordinary settlement, but never a timeout or block.
-    if (findings.some((f) => pendingFiling(round, f)))
-      return settleRound(deps, roundId, { explored: allowsReplay(round) })
+    if (findings.some((f) => pendingFiling(round, f, deps)))
+      return settleRound(deps, roundId, { explored: allowsReplay(round, deps) })
     if (attempt > 1) return { state: round.state, ...filingTotals(findings) }
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
@@ -269,6 +269,14 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
       if (!prepared && !expired()) {
         blocked = await prepare()
         prepared = true
+        // Deployment and the canary may have taken minutes since the last issue read.
+        if (
+          !blocked &&
+          !expired() &&
+          (finding.issueNumber === null ||
+            !(await deps.issueClosed(round.repository, finding.issueNumber)))
+        )
+          return undefined
       }
       if (blocked) return undefined
       const replay = expired() ? undefined : await verify(deps, roundId, finding)

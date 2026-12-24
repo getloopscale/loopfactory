@@ -825,6 +825,20 @@ describe('checking a closed finding against a release', () => {
     },
   )
 
+  it('does not record a recurrence if the issue opens during replay', async () => {
+    const { d, answers, comment, reopen } = await filed('merge')
+    answers.verify = answer('reproduced', actual)
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:')) d.issueClosed = async () => false
+      return agent(prompt, label)
+    }
+    await runRound(d, await round('auto', 'v1.1.0'))
+    expect(reopen).not.toHaveBeenCalled()
+    expect(comment).not.toHaveBeenCalled()
+    expect((await findings()).map((f) => f[2])).toEqual(['filed'])
+  })
+
   it.each(['expected', 'reproduced'])(
     'gives a recurrence priority when %s finishes first',
     async (first) => {
@@ -930,6 +944,68 @@ describe('checking a closed finding against a release', () => {
       expect((await findings()).map((f) => f[2])).toEqual(['filed', 'reproduced', 'filed'])
     },
   )
+
+  it.each(['issue read', 'filing recovery', 'comment lookup'])(
+    'stops settling a pending replay when the deadline passes during %s',
+    async (when) => {
+      const { d, answers, reopen, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      answers.verify = answer('reproduced', actual)
+      reopen.mockRejectedValueOnce(new Error('interrupted'))
+      await expect(runRound(d, id)).rejects.toThrow('interrupted')
+      await reproducedAtExpiry(id, '/release')
+      const expire = () => {
+        d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      }
+      d.issueClosed = async () => {
+        if (when === 'issue read') expire()
+        return true
+      }
+      d.issuesSince = async () => {
+        if (when === 'filing recovery') expire()
+        return []
+      }
+      d.findComment = async () => {
+        if (when === 'comment lookup') expire()
+        return undefined
+      }
+      expect(await runRound(d, id, 2)).toMatchObject({ state: 'incomplete', filed: 1 })
+      const original = when === 'comment lookup' ? 'reopened' : 'filed'
+      expect(reopen).toHaveBeenCalledTimes(original === 'reopened' ? 2 : 1)
+      expect(comment).not.toHaveBeenCalled()
+      expect((await findings()).map((f) => f[2])).toEqual([original, 'reproduced', 'filed'])
+    },
+  )
+
+  it('leaves a successful replay unverified if its comment lookup crosses the deadline', async () => {
+    const { d, comment } = await filed('merge')
+    d.findComment = async () => {
+      d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      return undefined
+    }
+    expect((await runRound(d, await round('auto', 'v1.1.0'))).state).toBe('incomplete')
+    expect((await findings())[0][2]).toBe('filed')
+    expect(comment).not.toHaveBeenCalled()
+  })
+
+  it('skips replay when the issue opens during deferred preflight on redelivery', async () => {
+    const { d, answers, passes, comment, reopen } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    for (const journey of JOURNEYS)
+      await endJourney(d.db, id, journey.key, { passed: true, observed: 'ok' })
+    await reproducedAtExpiry(id, '/release')
+    answers.verify = answer('reproduced', actual)
+    d.preflight = vi.fn(async () => {
+      d.issueClosed = async () => false
+      return undefined
+    })
+    await runRound(d, id, 2)
+    expect(d.preflight).toHaveBeenCalledOnce()
+    expect(passes).toEqual([])
+    expect(reopen).not.toHaveBeenCalled()
+    expect(comment).not.toHaveBeenCalled()
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'filed'])
+  })
 
   it('refuses recovery of a pending recurrence after expiry', async () => {
     const { d, answers, reopen, comment } = await filed('merge')
