@@ -114,6 +114,16 @@ describe('stalled work', () => {
     )
     expect(await keys()).toEqual([])
   })
+  it('recognizes a queued retry and a running evaluation beyond the usual run limit', async () => {
+    const queued = await seed('review', MAX_RUN_MINUTES + 60)
+    const running = await seed('review', MAX_RUN_MINUTES + 60)
+    await getPool().query(
+      `insert into loopzero_jobs (id,name,input,attempts,locked_until) values
+        ('retry','evaluate-change',$1,1,null), ('live','evaluate-change',$2,1,$3)`,
+      [JSON.stringify({ taskId: queued }), JSON.stringify({ taskId: running }), minutesAgo(-2)],
+    )
+    expect(await keys()).toEqual([])
+  })
   it('flags a run that has been silent longer than any run should take', async () => {
     const stuck = await seed('build', 50)
     await seed('build', 10)

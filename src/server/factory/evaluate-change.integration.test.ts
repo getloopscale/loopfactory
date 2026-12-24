@@ -1,5 +1,8 @@
 import { createJobRunner, type JobDefinition } from 'loopzero/server/jobs'
 import evaluationJob from '../jobs/evaluate-change'
+import mergeJob from '../jobs/merge-task'
+import * as jobDeps from './job-deps'
+import { FakeSandbox } from './fake-sandbox'
 import * as evaluation from '../evals/evaluation'
 import { createGithubApp } from '../github/app'
 import * as github from '../github/pulls'
@@ -224,13 +227,16 @@ it('rejects a pass that lost its queue lease during the final head check', async
   expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
 })
 
-async function deliverMerge({ deps, input }: Awaited<ReturnType<typeof queue>>) {
+async function deliverMerge(
+  { deps, input }: Awaited<ReturnType<typeof queue>>,
+  signal?: AbortSignal,
+) {
   const { rows } = await getPool().query(
     "select input from loopzero_jobs where name='merge-task' and completed_at is null order by (input->>'eventId')::int desc limit 1",
   )
   const queued = rows[0].input as typeof input
   expect(queued).toEqual({ ...input, eventId: expect.any(Number) })
-  return mergeTask(deps, queued.taskId, queued.sha, queued.eventId)
+  return mergeTask(deps, queued.taskId, queued.sha, queued.eventId, signal)
 }
 
 it.each(['evaluation', 'merge'])(
@@ -629,7 +635,9 @@ it.each([false, true])(
     deps.githubApi.before('requiredChecks', async () => {
       controller.abort()
     })
-    await mergeTask(deps, input.taskId, input.sha, retry.eventId, controller.signal)
+    const result = await mergeTask(deps, input.taskId, input.sha, retry.eventId, controller.signal)
+    expect(result).toMatchObject({ status: 'handoff', reason: expect.stringContaining('lease') })
+    expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
     expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
     expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
   },
@@ -963,3 +971,63 @@ it('preserves a pull URL learned during the final failed publication', async () 
     publicationError: expect.stringContaining('could not be secured'),
   })
 })
+
+it('settles an expired evaluated merge before the runner acknowledges its unreplaced token', async () => {
+  const { deps, input } = await queue()
+  const backend = jobBackend()
+  const [evaluation] = await backend.dequeue({})
+  await evaluateChange(deps, input, async () => ({
+    record: vi.fn(),
+    reasons: [],
+    costNotes: ['provider cost'],
+  }))
+  await backend.ack(evaluation.jobId, evaluation)
+  vi.spyOn(jobDeps, 'jobDeps').mockResolvedValue({
+    ...deps,
+    author: { name: 'test', email: 'test@example.org' },
+    sandbox: new FakeSandbox(),
+    harness: () => {
+      throw new Error('unexpected agent')
+    },
+  })
+  const runner = createJobRunner(backend, [mergeJob as JobDefinition])
+  expect(await runner.tick({ lockSeconds: 0 })).toBe(1)
+  expect((await getPool().query('select name from loopzero_jobs')).rows).toEqual([])
+  expect((await deps.db.select().from(task))[0].stage).toBe('handoff')
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event.detail).toMatchObject({
+    cause: 'agent_configuration',
+    reason: expect.stringContaining('lease'),
+    comparison: { ok: false, costNotes: ['provider cost'] },
+  })
+  expect(deps.githubApi.callsTo('openPullRequest')).toEqual([])
+})
+
+it.each(['openPullRequest', 'convertToDraft'] as const)(
+  'restores the draft and settles the current approval on lease loss during %s',
+  async (method) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+    if (method === 'convertToDraft')
+      await deps.db.insert(promotionWait).values({
+        repository: 'o/repo',
+        pullRequestNumber: 50,
+        pullRequestUrl: 'https://github.com/o/repo/pull/50',
+        sha: 'b'.repeat(40),
+        holdUntil: new Date(Date.now() + 60000),
+      })
+    const controller = new AbortController()
+    deps.githubApi.before(method, async () => controller.abort())
+    const result = await deliverMerge({ deps, input }, controller.signal)
+    expect(result).toMatchObject({ status: 'handoff', reason: expect.stringContaining('lease') })
+    const pull = deps.githubApi.repo('o/repo').pulls[0]
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    expect((await deps.db.select().from(task))[0]).toMatchObject({
+      stage: 'handoff',
+      pullRequestUrl: pull.url,
+    })
+    expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+    expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+  },
+)

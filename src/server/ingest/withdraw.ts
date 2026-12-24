@@ -20,17 +20,18 @@ type Withdrawal = Extract<RoutedIntent, { actorLogin: string; issueNumber: numbe
 const isWithdrawal = (intent: RoutedIntent): intent is Withdrawal => intent.kind in WITHDRAWN
 
 /**
- * The jobs that would start work for a task, as long as no worker ever took them: a lease, even an expired one,
- * may belong to a run going on, which is left alone and stops at its next stage (`enterRunStage`), as `resume-queue.ts`
- * leaves it. A failed job is already over. A `merge-task` job finds its task no longer
- * in `merge` and does nothing, and a `resume-task` would take a waiting task back into a run, so both go too.
+ * Remove jobs no worker has taken and evaluation retries returned to the queue.
+ * Even an expired lease may belong to a worker still running. Leave it alone
+ * so the worker can observe cancellation at the next stage.
  * SQL on the backend's table because `JobBackend` cannot cancel a job yet.
  */
 const deleteQueuedJobs = (tx: Database, taskId: number) =>
   tx.execute(
     sql`delete from loopzero_jobs
-        where name in ('run-task', 'merge-task', 'resume-task','evaluate-change') and input->>'taskId' = ${String(taskId)}
-          and failed_at is null and locked_until is null and attempts = 0`,
+        where input->>'taskId' = ${String(taskId)}
+          and failed_at is null and locked_until is null
+          and ((name in ('run-task', 'merge-task', 'resume-task') and attempts = 0)
+            or (name = 'evaluate-change' and completed_at is null))`,
   )
 
 /**

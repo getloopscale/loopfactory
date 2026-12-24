@@ -242,10 +242,38 @@ describe('an issue that no longer asks for the work', () => {
 
   it('withdraws an unclaimed evaluation', async () => {
     const id = await taskIn('review')
-    await queue.enqueue('evaluate-change', { taskId: id, sha: 'abc1234', eventId: 42 })
+    const input = { taskId: id, sha: 'abc1234', eventId: 42 }
+    await backend.enqueue({ name: 'evaluate-change', input, maxAttempts: 2 })
+    expect(await jobs()).toContainEqual({ name: 'evaluate-change', input })
     await record(delivery('close', closed()), queue)
     expect(await jobs()).toEqual([])
   })
+
+  it.each([false, true])(
+    'withdraws only an unleased evaluation retry (active: %s)',
+    async (active) => {
+      const id = await taskIn('review')
+      await getPool().query(
+        "update loopzero_jobs set attempts=1, available_at=now()+interval '1 hour'",
+      )
+      const input = { taskId: id, sha: 'abc1234', eventId: 42 }
+      await backend.enqueue({ name: 'evaluate-change', input, maxAttempts: 2 })
+      const [first] = await backend.dequeue({})
+      await backend.nack(first.jobId, {
+        leaseToken: first.leaseToken,
+        error: 'retry',
+        maxAttempts: 2,
+        retryAfterSeconds: 0,
+      })
+      if (active) expect((await backend.dequeue({}))[0].attempts).toBe(2)
+      await record(delivery('close', closed()), queue)
+      expect(await stageOf(id)).toBe('cancelled')
+      const remaining = await jobs()
+      expect(remaining).toHaveLength(active ? 2 : 1)
+      expect(remaining).toContainEqual({ name: 'run-task', input: { taskId: id } })
+      if (active) expect(remaining).toContainEqual({ name: 'evaluate-change', input })
+    },
+  )
 
   it('deletes the merge-task job of approved work waiting in merge', async () => {
     const id = await taskIn('merge')

@@ -522,7 +522,9 @@ async function openAndIntegrate(
         throw new StaleEvaluation('Could not confirm the evaluated work and integration heads')
       }
       await requireApproval(db, row.id, detail.sha, eventId, state.current)
-      if (signal?.aborted) throw new ReplacedApproval()
+      // An expired token can still be acknowledged. Settle this approval before
+      // returning, unless the event or task changed while the worker was away.
+      if (signal?.aborted) throw new StaleEvaluation('The evaluated merge lost its job lease')
       if (
         !evaluated ||
         !evaluationReport ||
