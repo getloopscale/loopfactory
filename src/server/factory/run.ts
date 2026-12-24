@@ -1,5 +1,6 @@
+import { checkBudget } from './overlay'
 import type { Instructions } from '../../shared/repository-configuration'
-import { withInstructions, activeConfiguration } from './role-instructions'
+import { withInstructions } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
@@ -416,7 +417,9 @@ export class Run {
     private readonly startedAt: number,
   ) {
     this.sessionStartedAt = startedAt
-    this.cost = c.resuming?.costUsd ?? 0
+    this.cost = c.repo.overlay?.costLimitUsd
+      ? Math.max(c.row.costUsd, c.resuming?.costUsd ?? 0)
+      : (c.resuming?.costUsd ?? 0)
     this.sessionId = c.resuming?.sessionId
   }
 
@@ -756,7 +759,7 @@ export class Run {
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
       const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
+      run.instructions = c.repo.instructions ?? {}
       run.planner = planner
       run.security = security
       run.securityRequired = deps.security !== undefined
@@ -892,6 +895,7 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    checkBudget(this.cost, this.c.repo.overlay?.costLimitUsd)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1
@@ -1413,6 +1417,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skills: this.c.repo.overlay?.skills,
         }),
       )
     }
@@ -1433,6 +1438,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skills: this.c.repo.overlay?.skills,
         }),
       )
     }
@@ -1447,6 +1453,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skills: this.c.repo.overlay?.skills,
         }),
       )
     }
@@ -1458,6 +1465,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'builder', buildPrompt(this.buildInput())),
         role: 'builder',
+        skills: this.c.repo.overlay?.skills,
       }),
     )
   }
@@ -1487,6 +1495,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'builder', prompt),
         role: 'builder',
+        skills: this.c.repo.overlay?.skills,
       }),
     )
   }
@@ -1566,6 +1575,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', prompt),
         role: 'planner',
+        skills: this.c.repo.overlay?.skills,
       }),
     )
     if (!first.ok) throw new StageFailure(`the agent did not finish the plan: ${first.summary}`)
@@ -1601,6 +1611,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
+        skills: this.c.repo.overlay?.skills,
       }),
     )
     if (planner.name === this.builder.name) this.sessionId = again.sessionId ?? this.sessionId
@@ -1969,6 +1980,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
+        skills: this.c.repo.overlay?.skills,
         prompt: withInstructions(
           this.instructions,
           'builder',
@@ -2006,6 +2018,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
+        skills: this.c.repo.overlay?.skills,
         prompt: withInstructions(
           this.instructions,
           'reviewer',
@@ -2408,6 +2421,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
+        skills: this.c.repo.overlay?.skills,
         prompt: withInstructions(
           this.instructions,
           'builder',
@@ -2573,6 +2587,7 @@ export class Run {
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
           role: 'reviewer',
+          skills: this.c.repo.overlay?.skills,
           prompt: withInstructions(
             this.instructions,
             'reviewer',
@@ -3107,6 +3122,7 @@ export class Run {
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
             role: 'reviewer',
+            skills: this.c.repo.overlay?.skills,
             prompt: withInstructions(
               this.instructions,
               'lens',

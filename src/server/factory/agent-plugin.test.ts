@@ -81,3 +81,10 @@ it('shows the same built-in instructions that the plugin installs', () => {
     expect(pluginFiles(role)['skills/' + role + '/SKILL.md']).toContain(SKILLS[role])
   }
 })
+
+it('disabling a role skill retains the mandatory plugin hooks', () => {
+  const files = pluginFiles('planner', false)
+  expect(files['skills/planner/SKILL.md']).toBeUndefined()
+  expect(files['hooks/guard.mjs']).toBe(GUARD_SCRIPT)
+  expect(files['hooks/hooks.json']).toEqual(pluginFiles('planner')['hooks/hooks.json'])
+})

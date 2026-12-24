@@ -12,6 +12,7 @@ import {
 import type { Database } from '../db'
 import { configurationRevision as revisions, repository } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
+import { recordManualInstructions } from '../factory/role-instructions'
 import { ROLE_SKILLS } from '../factory/agent-plugin'
 import { ActionRefused } from './actions'
 
@@ -136,10 +137,11 @@ export async function saveConfiguration(
     if ('restore' in change && change.section === 'triggers' && !rules.safeParse(value).success)
       throw new ActionRefused('This version contains an unsupported trigger filter.')
     const gated = change.section === 'instructions' && isFactoryRepository(repo.fullName, own)
-    await tx
+    const [prior] = await tx
       .update(revisions)
       .set({ state: gated ? 'superseded' : 'previous' })
       .where(and(where, eq(revisions.state, gated ? 'pending' : 'active')))
+      .returning()
     const [row] = await tx
       .insert(revisions)
       .values({
@@ -150,6 +152,7 @@ export async function saveConfiguration(
       })
       .returning()
     if (gated) await enqueue(row.id)
+    else if (change.section === 'instructions') await recordManualInstructions(tx, row, prior)
     return { id: row.id, state: row.state }
   })
 }

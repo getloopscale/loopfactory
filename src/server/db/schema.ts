@@ -805,6 +805,7 @@ export const webhookRedelivery = pgTable('webhook_redelivery', {
  * an empty one means the factory's default.
  */
 export const repository = pgTable('repository', {
+  overlay: jsonb('overlay').$type<import('../../shared/overlay').Overlay>().notNull().default({}),
   id: serial('id').primaryKey(),
   fullName: text('full_name').notNull().unique(),
   enabled: boolean('enabled').notNull().default(false),
@@ -1977,7 +1978,7 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'overlay'>().notNull(),
     value: jsonb('value')
       .$type<import('../../shared/repository-configuration').Revision['value']>()
       .notNull(),
@@ -1992,5 +1993,41 @@ export const configurationRevision = pgTable(
     uniqueIndex('configuration_active')
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
+  ],
+)
+
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    revisionId: integer('revision_id')
+      .unique()
+      .references(() => configurationRevision.id),
+    proposer: text('proposer', { enum: ['person', 'specialist'] }).notNull(),
+    reason: text('reason').notNull(),
+    evidence: jsonb('evidence')
+      .$type<import('../../shared/overlay').Adjustment['evidence']>()
+      .notNull(),
+    mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
+    state: text('state', { enum: ['proposed', 'applied', 'kept', 'undone', 'refused'] }).notNull(),
+    change: jsonb('change').$type<Record<string, unknown>>().notNull(),
+    previous: jsonb('previous').$type<import('../../shared/overlay').Overlay>().notNull(),
+    next: jsonb('next').$type<import('../../shared/overlay').Overlay>().notNull(),
+    before: jsonb('before').$type<import('../../shared/overlay').Measures>(),
+    after: jsonb('after').$type<import('../../shared/overlay').Measures>(),
+    outcome: text('outcome'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    evaluatedAt: timestamp('evaluated_at', { withTimezone: true }),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('overlay_history').on(t.repositoryId, t.id),
+    uniqueIndex('overlay_measuring')
+      .on(t.repositoryId)
+      .where(sql`${t.state} = 'applied'`),
   ],
 )

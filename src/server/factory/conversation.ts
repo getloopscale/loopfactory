@@ -1,4 +1,4 @@
-import { withInstructions, activeConfiguration } from './role-instructions'
+import { withInstructions } from './role-instructions'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 
@@ -13,7 +13,7 @@ import { knowledgeAllowed } from './knowledge-allowed'
 import { cloneRepository } from './clone'
 import { dropGithubCredential, githubEgress } from './credential-renewal'
 import { errorMessage } from './error-message'
-import type { CodingHarness, HarnessResult } from './harness'
+import type { CodingHarness, HarnessInput, HarnessResult } from './harness'
 import { INSTANCE, mergeEgress } from './run-support'
 import { DEFAULT_TIMEOUTS } from './run'
 import { labelsWithRepoChoice, loadRepoConfig } from './repo-config'
@@ -72,13 +72,25 @@ export type AskTurn = { changed: boolean; result: HarnessResult }
 export async function askTurn(
   backend: SandboxBackend,
   harness: CodingHarness,
-  turn: { repoDir: string; sessionId?: string; prompt: string; timeoutMs: number },
+  turn: {
+    repoDir: string
+    sessionId?: string
+    prompt: string
+    timeoutMs: number
+    skills?: HarnessInput['skills']
+  },
 ): Promise<AskTurn> {
   if (turn.sessionId !== undefined && !harness.resume) {
     throw new Error(`${harness.name} cannot resume a session`)
   }
   const before = await repositoryState(backend, turn.repoDir)
-  const input = { prompt: turn.prompt, cwd: turn.repoDir, timeoutMs: turn.timeoutMs, ask: true }
+  const input = {
+    prompt: turn.prompt,
+    cwd: turn.repoDir,
+    timeoutMs: turn.timeoutMs,
+    ask: true,
+    ...(turn.skills ? { role: 'builder' as const, skills: turn.skills } : {}),
+  }
   const result =
     turn.sessionId !== undefined && harness.resume
       ? await harness.resume(backend, turn.sessionId, input)
@@ -274,6 +286,8 @@ export async function readyToDeliver(deps: RunTaskDeps, message: Message): Promi
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await (deps.fetchIssue ?? defaultFetchIssue)(row.repository, row.issueNumber, token)
   const repo = await loadRepoConfig(db, row.repository)
+  if (repo.overlay?.costLimitUsd !== undefined && row.costUsd >= repo.overlay.costLimitUsd)
+    return { delivery: 'failed', reason: 'Task cost limit reached.' }
   const labels = labelsWithRepoChoice(issue.labels ?? [], repo)
   const harness = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   if (stored && stored.harness !== harness.name) {
@@ -399,11 +413,8 @@ async function attempt(
     const turn = await askTurn(backend, harness, {
       repoDir,
       sessionId,
-      prompt: withInstructions(
-        await activeConfiguration(db, row.repository, 'instructions'),
-        'builder',
-        prompt,
-      ),
+      prompt: withInstructions(repo.instructions, 'builder', prompt),
+      skills: repo.overlay?.skills,
       timeoutMs: resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, repo.runLimitMs).agentMs,
     })
     return await settleTurn(db, backend, ready, turn, Date.now() - started)

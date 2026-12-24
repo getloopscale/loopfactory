@@ -171,6 +171,12 @@ reads that file, not a convention.
   read, and its item is `unknown` with what was tried. A new diagnosis is a new item function and a new
   fact, listed in `DOCTOR_ITEMS`. The doctor asks GitHub only for what the App's permissions allow, and
   `repairRepository` does only what the App can do (create a branch, create the label).
+- **A project adjustment belongs to one repository.** Use `proposeAdjustment` in
+  `factory/overlay-store.ts` for a specialist. The repository lock protects application, owner undo and
+  the hourly measurement pass. Only one adjustment is measured at a time. The pass compares ten earlier
+  tasks with ten later ones and undoes a regression. Keep extra checks additive after recipe selection,
+  role guards independent of skills and instructions supplementary. Factory instruction adjustments
+  stay proposed after a passing `pnpm evals:check` until the owner applies that exact candidate.
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check

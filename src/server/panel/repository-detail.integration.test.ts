@@ -110,6 +110,11 @@ describe('repositoryDetail', () => {
   it('returns only the repository asked for', async () => {
     await seedBoth()
     const d = await repositoryDetail(getDb(), 'paulo/app', now)
+    expect(d?.overlay).toMatchObject({
+      inheritedChecks: true,
+      history: [],
+      current: { skills: ['builder', 'planner', 'reviewer'] },
+    })
     expect(d?.tasks).toEqual([{ stage: 'intake', count: 1 }])
     expect(d?.passes).toHaveLength(2)
     expect(d?.findings.map((f) => f.detail).sort()).toEqual(['bm', 'mine'])

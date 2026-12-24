@@ -2240,3 +2240,14 @@ it('applies candidate instructions to quick fixtures by role even for a shared p
   expect(builder.prompts[1]).toMatch(/Build addition$/)
   expect(reviewer.prompts[0]).toMatch(/Review addition$/)
 })
+
+it('honours a project cost limit between evaluation passes', async () => {
+  const builder = agent('builder', planned(built('done', 2)))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const result = await runCase(
+    { ...deps(sandbox(), builder, reviewer), overlay: { costLimitUsd: 1 } },
+    evalCase,
+  )
+  expect(result.passed).toBe(false)
+  expect(reviewer.prompts).toHaveLength(0)
+})

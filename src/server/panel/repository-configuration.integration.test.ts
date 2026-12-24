@@ -1,3 +1,4 @@
+import { loadRepoConfig } from '../factory/repo-config'
 import { jobBackend } from '../factory/job-backend'
 import { SKILLS } from '../factory/agent-plugin'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -277,4 +278,12 @@ it('returns the selected repository permissions independently of trigger overrid
     repositoryEnabled: true,
     reviewExternalPulls: true,
   })
+})
+
+it('keeps manual instructions and adjustments scoped even when revision and repository ids differ', async () => {
+  const db = getDb()
+  const a = await save(0, 'first', 'o/r')
+  await save(a.id, 'second', 'o/r')
+  expect((await loadRepoConfig(db, 'o/r')).instructions).toEqual({ builder: 'second' })
+  expect((await loadRepoConfig(db, FACTORY_REPOSITORY)).instructions).toBeUndefined()
 })

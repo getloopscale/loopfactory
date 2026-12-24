@@ -1,7 +1,8 @@
+import { isDeepStrictEqual as equal } from 'node:util'
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 
 import { getPool, type Database } from '../db'
-import { plan, planItem, repository } from '../db/schema'
+import { overlayAdjustment, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
@@ -362,6 +363,36 @@ async function refuseTakenLinearTeam(deps: WorkDeps, canonical: string, patch: R
   }
 }
 
+const manualFields = ['checks', 'fixes', 'egress', 'runLimitMinutes'] as const
+function manualSettings(row?: RepositoryRow) {
+  return {
+    checks: row?.checks ?? undefined,
+    fixes: row?.fixes ?? [],
+    egress: row?.egress ?? [],
+    runLimitMinutes: row?.runLimitMinutes ?? undefined,
+  }
+}
+
+/** A direct edit has its own undo path and never grants specialists the owner's permissions. */
+export async function undoManualSettings(
+  db: Database,
+  repo: RepositoryRow,
+  row: typeof overlayAdjustment.$inferSelect,
+) {
+  const current = manualSettings(repo)
+  const patch: RepositoryPatch = {}
+  for (const key of manualFields) {
+    if (equal(row.previous[key], row.next[key])) continue
+    if (!equal(current[key], row.next[key]))
+      throw new ActionRefused('A later owner edit conflicts with undoing ' + key)
+    Object.assign(patch, { [key]: row.previous[key] ?? null })
+  }
+  await db
+    .update(repository)
+    .set({ ...patch, ...savedChecks(patch, repo).values, updatedAt: new Date() })
+    .where(eq(repository.id, repo.id))
+}
+
 /**
  * Saves what the owner set for a repository. A repository the App does not reach cannot be created or
  * enabled, so the list is also the limit of what the factory can be pointed at. Enabling one runs the
@@ -418,10 +449,39 @@ export async function saveRepository(
       : { leadTimeOverdueMinutes: patch.leadTimeOverdueMinutes }),
     updatedAt: new Date(),
   }
-  await deps.db
-    .insert(repository)
-    .values({ fullName: canonical, ...values })
-    .onConflictDoUpdate({ target: repository.fullName, set: values })
+  await deps.db.transaction(async (tx) => {
+    const [prior] = await tx
+      .select()
+      .from(repository)
+      .where(eq(repository.fullName, canonical))
+      .for('update')
+    const [updated] = await tx
+      .insert(repository)
+      .values({ fullName: canonical, ...values })
+      .onConflictDoUpdate({ target: repository.fullName, set: values })
+      .returning()
+    const previous = manualSettings(prior)
+    const next = manualSettings(updated)
+    const fields = manualFields.filter((key) => !equal(previous[key], next[key]))
+    if (!fields.length) return
+    const now = new Date()
+    await tx
+      .insert(overlayAdjustment)
+      .values({
+        repositoryId: updated.id,
+        proposer: 'person',
+        mode: 'auto',
+        state: 'kept',
+        reason: 'Owner edited repository settings.',
+        evidence: { tasks: [], findings: [] },
+        previous,
+        next,
+        change: { manual: Object.fromEntries(fields.map((key) => [key, next[key] ?? null])) },
+        appliedAt: now,
+        decidedAt: now,
+        outcome: 'Saved directly by the owner.',
+      })
+  })
   const saved = {
     fullName: canonical,
     unprovenChecks: checks.unprovenChecks,

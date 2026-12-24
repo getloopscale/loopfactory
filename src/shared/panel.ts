@@ -1311,6 +1311,7 @@ export type StoppedLine = {
 
 /** What the page of one repository shows (`/repositories/<owner>/<name>`). A cost or a value that is unknown is null, never zero. */
 export type RepositoryDetail = {
+  overlay: import('./overlay').OverlayView
   repository: string
   /** The repository's tasks, one entry per stage that has any. */
   tasks: { stage: string; count: number }[]

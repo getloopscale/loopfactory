@@ -180,3 +180,15 @@ describe('loadRepoConfig', () => {
     expect(config.riskPatterns).toBeUndefined()
   })
 })
+
+it('loads adjusted limits and fixes without replacing inherited recipe checks', async () => {
+  const overlay = {
+    runLimitMinutes: 60,
+    costLimitUsd: 2,
+    fixes: ['npm run format'],
+    checks: [{ name: 'lint', command: 'npm run lint' }],
+  }
+  const saved = await loadRepoConfig(fakeDb([{ overlay, egress: [], runLimitMinutes: 120 }]), 'o/r')
+  expect(saved.checks).toBeUndefined()
+  expect(saved).toMatchObject({ overlay, runLimitMs: 3600000, fixes: overlay.fixes })
+})

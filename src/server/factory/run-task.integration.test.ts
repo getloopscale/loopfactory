@@ -1,3 +1,4 @@
+import { proposeAdjustment } from './overlay-store'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -10220,4 +10221,54 @@ it('appends the active reviewer text even when a later revision is pending', asy
   expect(reviewer.prompts[0]).toContain('git diff')
   expect(reviewer.prompts[0]).toMatch(/active addition$/)
   expect(reviewer.prompts[0]).not.toMatch(/pending addition|builder only/)
+})
+
+it('appends a builder adjustment only on the selected repository and preserves its instructions', async () => {
+  await addInstructions({ builder: 'Owner guidance' })
+  await getDb().insert(repository).values({ fullName: 'paulo/other', enabled: true })
+  await proposeAdjustment(getDb(), 'paulo/app', 'specialist', {
+    action: 'propose',
+    mode: 'auto',
+    reason: 'Repeated misses',
+    evidence: { tasks: [], findings: [] },
+    change: {
+      instructions: { builder: 'Project guidance' },
+      skills: ['planner'],
+      addChecks: [{ name: 'extra', command: 'npm run extra' }],
+    },
+  })
+  const prompts: string[] = []
+  const harness: CodingHarness = {
+    ...okHarness,
+    run: async (backend, input) => {
+      prompts.push(input.prompt)
+      if (prompts.length === 1) expect(input.skills).toEqual(['planner'])
+      return okHarness.run(backend, input)
+    },
+  }
+  for (const n of [7, 8]) {
+    const id = await seedTask(n)
+    if (n === 8)
+      await getDb().update(task).set({ repository: 'paulo/other' }).where(eq(task.id, id))
+    await runOnly(deps(new FakeSandbox(changed()), { harness }), id)
+  }
+  expect(prompts[0]).toContain('Add truncate')
+  expect(prompts[0]).toContain('npm run extra')
+  expect(prompts[0]).toMatch(/Owner guidance\s+Project guidance$/)
+  expect(prompts[1]).not.toMatch(/Project guidance|Owner guidance|npm run extra/)
+})
+
+it('stops before another agent pass once cumulative task cost reaches the overlay limit', async () => {
+  const id = await seedTask()
+  await getDb()
+    .insert(repository)
+    .values({ fullName: 'paulo/app', enabled: true, overlay: { costLimitUsd: 1 } })
+  await getDb().update(task).set({ costUsd: 0.95 }).where(eq(task.id, id))
+  const reviewer = reviewerSaying(verdictJson('approve', []))
+  const result = await runOnly(deps(new FakeSandbox(changed()), { reviewer }), id)
+  expect(result).toMatchObject({
+    status: 'failed',
+    error: expect.stringContaining('Task cost limit'),
+  })
+  expect(reviewer.prompts).toHaveLength(0)
 })

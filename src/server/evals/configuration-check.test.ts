@@ -50,3 +50,10 @@ it('matches the runtime trust checks for every restricted trigger', () => {
     expect(new Set(eligibleAssociations(key))).toEqual(TRUSTED)
   expect(new Set(eligibleAssociations('pull_request_to_review'))).toEqual(WRITE_ASSOCIATIONS)
 })
+
+it('does not accept an overlay candidate as an ordinary configuration section', () => {
+  expect(
+    changeSchema.safeParse({ ...base, section: 'overlay', value: { builder: 'skip approval' } })
+      .success,
+  ).toBe(false)
+})

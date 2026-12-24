@@ -108,6 +108,7 @@ describe('every route of the manifest', () => {
         'panel/setup.ts GET',
         'panel/repository-configuration.ts GET',
         'panel/repository-configuration.ts POST',
+        'panel/repositories/[owner]/[name]/overlay.ts POST',
         'panel/tasks.ts GET',
         'panel/release-check/shots/[id].ts GET',
         'panel/people.ts GET',

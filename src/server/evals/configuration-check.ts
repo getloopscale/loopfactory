@@ -2,11 +2,17 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { and, eq, max, sql } from 'drizzle-orm'
+import { and, eq, inArray, max, sql } from 'drizzle-orm'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
-import { agentSettingChange, configurationRevision as revisions, repository } from '../db/schema'
+import {
+  overlayAdjustment,
+  agentSettingChange,
+  configurationRevision as revisions,
+  repository,
+} from '../db/schema'
 
+import { recordManualInstructions, supplement } from '../factory/role-instructions'
 import { EFFORT_ENV, MODEL_ENV, engineModels } from '../factory/engine-models'
 import { loadRepoConfig, type RepoConfig } from '../factory/repo-config'
 import { effectiveEnv, effectiveOf, ROLE_ENV, SETTINGS_LOCK } from '../factory/settings'
@@ -25,12 +31,15 @@ export async function evaluationInputs(db: Database, cases: EvalCase[], target?:
 export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
 
 const pending = (id: number) =>
-  and(eq(revisions.id, id), eq(revisions.section, 'instructions'), eq(revisions.state, 'pending'))
+  and(
+    eq(revisions.id, id),
+    inArray(revisions.section, ['instructions', 'overlay']),
+    eq(revisions.state, 'pending'),
+  )
 
 export async function candidate(db: Database, id: number) {
   const [row] = await db.select().from(revisions).where(pending(id))
   if (!row) throw new Error('Instruction revision is no longer pending')
-  const instructions = row.value as Instructions
   const [target] = await db
     .select({ name: repository.fullName })
     .from(repository)
@@ -39,6 +48,13 @@ export async function candidate(db: Database, id: number) {
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const quick = (JSON.parse(cases) as EvalCase[]).filter((c) => c.quick)
   const inputs = await evaluationInputs(db, quick, target.name)
+  const instructions =
+    row.section === 'overlay'
+      ? (row.value as Instructions)
+      : supplement(
+          row.value as Instructions,
+          inputs.configs.get(target.name)?.overlay?.instructions,
+        )
   const [{ generation }] = await db
     .select({ generation: max(agentSettingChange.id) })
     .from(agentSettingChange)
@@ -59,6 +75,8 @@ export async function candidate(db: Database, id: number) {
           c.harness,
           c.reviewer,
           c.runLimitMs,
+          c.overlay,
+          c.instructions,
         ]),
       }),
     )
@@ -99,10 +117,27 @@ export async function finishCheck(
       row.fingerprint !== (await candidate(tx, id)).digest ||
       signal?.aborted
     ) {
+      if (row.section === 'overlay')
+        await tx
+          .update(overlayAdjustment)
+          .set({
+            state: 'refused',
+            outcome: 'Evaluation failed or became stale.',
+            decidedAt: new Date(),
+          })
+          .where(and(eq(overlayAdjustment.revisionId, id), eq(overlayAdjustment.state, 'proposed')))
       await tx.update(revisions).set({ state: 'failed' }).where(pending(id))
       return false
     }
-    await tx
+    if (row.section === 'overlay') {
+      await tx
+        .update(overlayAdjustment)
+        .set({ evaluatedAt: new Date() })
+        .where(and(eq(overlayAdjustment.revisionId, id), eq(overlayAdjustment.state, 'proposed')))
+      signal?.throwIfAborted()
+      return true
+    }
+    const [prior] = await tx
       .update(revisions)
       .set({ state: 'previous' })
       .where(
@@ -112,6 +147,8 @@ export async function finishCheck(
           eq(revisions.state, 'active'),
         ),
       )
+      .returning()
+    await recordManualInstructions(tx, row, prior)
     await tx.update(revisions).set({ state: 'active' }).where(pending(id))
     signal?.throwIfAborted()
     return true

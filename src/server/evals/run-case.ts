@@ -1,3 +1,4 @@
+import { checkBudget } from '../factory/overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions } from '../factory/role-instructions'
 import { randomUUID } from 'node:crypto'
@@ -120,6 +121,7 @@ import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
   instructions?: Instructions
+  overlay?: import('../../shared/overlay').Overlay
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -291,6 +293,7 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
+    checkBudget(this.cost, this.deps.overlay?.costLimitUsd)
     const result = await this.clock.time(step, start, role)
     ensureLive(this.signal)
     return result
@@ -336,7 +339,7 @@ class CaseRun {
 
   private agentInput(prompt: string, longest = Infinity, role?: CodingRole): HarnessInput {
     return {
-      ...(role ? { role } : {}),
+      ...(role ? { role, skills: this.deps.overlay?.skills } : {}),
       cwd: this.repoDir,
       prompt: withInstructions(this.deps.instructions, role ?? 'builder', prompt),
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
@@ -414,6 +417,7 @@ class CaseRun {
         timeoutMs,
         prompt: withInstructions(this.deps.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
+        skills: this.deps.overlay?.skills,
       }),
     )
     this.cost += again.costUsd ?? 0
@@ -612,6 +616,7 @@ class CaseRun {
       cwd: this.repoDir,
       timeoutMs: this.reviewMs,
       role: 'reviewer',
+      skills: this.deps.overlay?.skills,
       prompt: withInstructions(this.deps.instructions, 'reviewer', reviewPrompt({
         securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
@@ -765,6 +770,7 @@ class CaseRun {
             cwd: this.repoDir,
             timeoutMs: this.reviewMs,
             role: 'reviewer',
+            skills: this.deps.overlay?.skills,
             prompt: withInstructions(this.deps.instructions, 'lens', lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,

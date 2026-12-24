@@ -81,10 +81,10 @@ export const SKILLS: Record<CodingRole, string> = {
 export const ROLE_SKILLS: Partial<Record<AgentRole, string>> = { ...SKILLS, lens: SKILLS.reviewer }
 
 /** The files of a role's plugin, by path relative to its folder. */
-export function pluginFiles(role: CodingRole): Record<string, string> {
+export function pluginFiles(role: CodingRole, enabled = true): Record<string, string> {
   const persona = PERSONAS[role]
   const command = `node "\${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs" ${role}`
-  return {
+  const files: Record<string, string> = {
     '.claude-plugin/plugin.json': JSON.stringify({
       name: `factory-${role}`,
       version: '1.0.0',
@@ -104,4 +104,6 @@ You are ${persona.name}. Your one job: ${persona.job}.
 ${SKILLS[role]}
 `,
   }
+  if (!enabled) delete files[`skills/${role}/SKILL.md`]
+  return files
 }

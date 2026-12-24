@@ -1,7 +1,9 @@
-import { sql } from 'drizzle-orm'
+import { getTableColumns, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { repository } from '../db/schema'
+import type { Instructions } from '../../shared/repository-configuration'
+import { supplement } from './role-instructions'
+import { configurationRevision, repository } from '../db/schema'
 
 import type { CheckSpec } from './evidence'
 import type { ReleaseMode } from './deliver'
@@ -9,6 +11,8 @@ import type { SandboxImage } from './sandbox'
 
 /** What the owner set for one repository. Every field is optional: absent means the factory's default. */
 export type RepoConfig = {
+  instructions?: Instructions
+  overlay?: import('../../shared/overlay').Overlay
   checks?: CheckSpec[]
   /** Checks run on the work merged with the integration branch, before it is integrated (not by the builder). */
   integrationChecks?: CheckSpec[]
@@ -57,17 +61,35 @@ export const DOMAIN = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 /** The owner's settings for a repository, matched without regard to case as GitHub does. */
 export async function loadRepoConfig(db: Database, fullName: string): Promise<RepoConfig> {
   const [row] = await db
-    .select()
+    .select({
+      ...getTableColumns(repository),
+      ownerInstructions: sql<Instructions | null>`(
+      select ${configurationRevision.value} from ${configurationRevision}
+      where ${configurationRevision.repositoryId}="repository"."id"
+      and ${configurationRevision.section}='instructions' and ${configurationRevision.state}='active'
+    )`,
+    })
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
   if (!row) return NO_CONFIG
+  const overlay = row.overlay ?? {}
+  const minutes = overlay.runLimitMinutes ?? row.runLimitMinutes
   return {
+    ...(row.ownerInstructions || overlay.instructions
+      ? { instructions: supplement(row.ownerInstructions ?? {}, overlay.instructions) }
+      : {}),
+    ...(Object.keys(overlay).length ? { overlay } : {}),
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,
     integrationChecks:
       row.integrationChecks && row.integrationChecks.length > 0 ? row.integrationChecks : undefined,
-    fixes: row.fixes && row.fixes.length > 0 ? row.fixes : undefined,
+    fixes: overlay.fixes ?? (row.fixes?.length ? row.fixes : undefined),
     riskPatterns: row.riskPatterns && row.riskPatterns.length > 0 ? row.riskPatterns : undefined,
-    egress: row.egress,
+    egress: [
+      ...new Set([
+        ...row.egress,
+        ...(overlay.egress ?? []).filter((d) => row.approvedRecipeEgress.includes(d)),
+      ]),
+    ],
     approvedRecipeEgress: row.approvedRecipeEgress,
     baseBranch: row.baseBranch ?? undefined,
     releaseBranch: row.releaseBranch ?? undefined,
@@ -76,7 +98,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     reviewer: row.reviewer ?? undefined,
     releaseMode: row.releaseMode ?? undefined,
     sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
-    runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
+    runLimitMs: minutes ? minutes * 60_000 : undefined,
   }
 }
 

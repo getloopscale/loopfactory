@@ -8,6 +8,7 @@ import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
 import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
+import { DEFAULT_CHECKS } from './evidence'
 import { withRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
 
@@ -139,12 +140,21 @@ async function execute(
     })
     const { token, issue, saved } = read
     const timeouts = resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, saved.runLimitMs)
+    const repo = withRecipe(saved, read.recipe)
+    // Additions cannot mask a recipe check, injected defaults or a mandatory factory check.
+    if (repo.overlay?.checks?.length) {
+      const inherited = repo.checks ?? deps.checks ?? DEFAULT_CHECKS
+      const extra = repo.overlay.checks
+      if (extra.some((check) => inherited.some((base) => base.name === check.name)))
+        throw new Error('An overlay check conflicts with an inherited check.')
+      repo.checks = [...inherited, ...extra]
+    }
     const run = await Run.open({
       deps: { ...deps, timeouts },
       taskId,
       row,
       issue,
-      repo: withRecipe(saved, read.recipe),
+      repo,
       token,
       api: deps.githubApi ?? createGithubApi(),
       branch: `factory/${row.issueNumber}`,

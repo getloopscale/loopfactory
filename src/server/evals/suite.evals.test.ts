@@ -97,6 +97,8 @@ async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabel
     ...(security !== undefined ? { security } : {}),
     author: deps.author,
     knowledge,
+    overlay: config.overlay,
+    instructions: config.instructions,
     // The time a task of this repository gets: the owner's limit, else the default.
     timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
   }
@@ -194,7 +196,7 @@ async function runCases(
     async (id, signal) => {
       const c = byId.get(id)!
       const result = await runCase(
-        { ...prepared.get(id)!, instructions },
+        { ...prepared.get(id)!, instructions: instructions ?? prepared.get(id)?.instructions },
         c,
         signal,
       )

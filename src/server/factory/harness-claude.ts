@@ -121,7 +121,9 @@ export function claudeCodeHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, flags: string) {
     const live = input.live && watched(backend, input) ? input.live : undefined
     if (!live) await backend.uploadFile(PROMPT_FILE, input.prompt)
-    const plugin = input.role ? await installPlugin(backend, input.role) : ''
+    const plugin = input.role
+      ? await installPlugin(backend, input.role, input.skills?.includes(input.role))
+      : ''
     // A watched run prints one event per line, and its last line is the same result `json` prints.
     const format = watched(backend, input) ? 'stream-json --verbose' : 'json'
     const inbox = live ? await openInbox(backend, input.prompt, live) : undefined
@@ -297,9 +299,13 @@ async function openInbox(
 }
 
 /** Puts the role's plugin in the sandbox and answers the flag that loads it. */
-async function installPlugin(backend: SandboxBackend, role: CodingRole): Promise<string> {
-  const dir = pluginDir(role)
-  const files = pluginFiles(role)
+async function installPlugin(
+  backend: SandboxBackend,
+  role: CodingRole,
+  enabled = true,
+): Promise<string> {
+  const dir = pluginDir(role) + (enabled ? '' : '-guards')
+  const files = pluginFiles(role, enabled)
   const folders = [
     ...new Set(Object.keys(files).map((f) => `${dir}/${f.split('/').slice(0, -1).join('/')}`)),
   ]

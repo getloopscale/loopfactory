@@ -1,3 +1,4 @@
+import { ownerAdjustment, proposeAdjustment } from '../factory/overlay-store'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -5,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { plan, planItem, repository, task } from '../db/schema'
+import { overlayAdjustment, plan, planItem, repository, task } from '../db/schema'
 import type { ReachableRepository } from '../github/app'
 import type { IssuesApi, NewIssue } from '../github/issues-api'
 
@@ -1059,5 +1060,33 @@ describe('plans', () => {
     await expect(createPlanIssues(deps(), id, { start: true })).rejects.toThrow(/is not enabled/)
     expect(world.created).toEqual([])
     expect(ActionRefused).toBeDefined()
+  })
+})
+
+it('records direct check removal and preserves later manual edits when an adjustment is undone', async () => {
+  await enable()
+  const name = 'paulo/app'
+  await saveRepository(deps(), name, { checks: [{ name: 'test', command: 'npm test' }] })
+  const row = await proposeAdjustment(getDb(), name, 'specialist', {
+    action: 'propose',
+    mode: 'auto',
+    reason: 'Reduce retries',
+    change: { costLimitUsd: 4 },
+    evidence: { tasks: [], findings: [] },
+  })
+  await saveRepository(deps(), name, { checks: null, fixes: ['npm run format'] })
+  await ownerAdjustment(getDb(), name, { action: 'undo', id: row.id })
+  const [project] = await getDb().select().from(repository)
+  expect(project).toMatchObject({ overlay: {}, checks: null, fixes: ['npm run format'] })
+  const manual = (await getDb().select().from(overlayAdjustment)).find((r) => r.id > row.id)!
+  expect(manual).toMatchObject({
+    proposer: 'person',
+    state: 'kept',
+    change: { manual: { checks: null } },
+  })
+  await ownerAdjustment(getDb(), name, { action: 'undo', id: manual.id })
+  expect((await getDb().select().from(repository))[0]).toMatchObject({
+    checks: [{ name: 'test', command: 'npm test' }],
+    fixes: [],
   })
 })
