@@ -1,3 +1,5 @@
+import { detect } from './supervise'
+import { withdrawTask } from '../ingest/withdraw'
 import { createJobRunner, type JobDefinition } from 'loopzero/server/jobs'
 import evaluationJob from '../jobs/evaluate-change'
 import mergeJob from '../jobs/merge-task'
@@ -1215,5 +1217,239 @@ it.each(['off', 'trial', undefined] as const)(
       comparison: mode === 'off' ? { reasons: ['Evaluation is off'] } : { costNotes: ['reported'] },
     })
     expect(await mergeDetailOf(deps.db, event.taskId)).toBeUndefined()
+  },
+)
+
+it.each(['missing', 'closed'] as const)(
+  'retries unknown discovery with a %s URL until the replacement is secured',
+  async (previous) => {
+    const { deps, runner, run, refusal } = await evaluationWorker()
+    const repo = deps.githubApi.repo('o/repo')
+    if (previous === 'closed') {
+      const old = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', state: 'closed' })
+      await deps.db.update(task).set({ pullRequestUrl: old.url })
+    }
+    const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    let offline = true
+    const unavailable = async () => {
+      if (offline) throw new Error('offline')
+    }
+    deps.githubApi.before('openPullRequest', unavailable)
+    deps.githubApi.before('openPullRequestsBetween', unavailable)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await getPool().query('update loopzero_jobs set available_at=now()')
+      expect(await runner.tick()).toBe(1)
+      expect((await deps.db.select().from(task))[0].stage).toBe('review')
+      expect(
+        await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff')),
+      ).toEqual([])
+    }
+    offline = false
+    await getPool().query('update loopzero_jobs set available_at=now()')
+    expect(await runner.tick()).toBe(1)
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      pullRequestUrl: pull.url,
+      comparison: {
+        costNotes: refusal.costNotes,
+        reasons: expect.arrayContaining(['Evaluation timed out']),
+      },
+    })
+    expect(run).toHaveBeenCalledOnce()
+  },
+)
+
+it.each(['revoked', 'moved'] as const)(
+  'protects a known open pull when discovery fails during a %s merge',
+  async (change) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({
+      record: vi.fn(),
+      reasons: [],
+      costNotes: ['cost'],
+    }))
+    const repo = deps.githubApi.repo('o/repo')
+    const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    await deps.db.update(task).set({ pullRequestUrl: pull.url })
+    deps.githubApi.fail('openPullRequestsBetween', new Error('offline'))
+    if (change === 'moved') repo.heads.set('workspace', 'd'.repeat(40))
+    else repo.heads.set('factory/1', 'e'.repeat(40))
+    await deliverMerge({ deps, input })
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    expect((await deps.db.select().from(task))[0].stage).toBe(
+      change === 'moved' ? 'review' : 'handoff',
+    )
+  },
+)
+
+it.each(['withdrawn', 'replaced'] as const)(
+  'does not enqueue a retry for an approval %s during a failing hold',
+  async (change) => {
+    const { deps, runner, run } = await evaluationWorker()
+    deps.githubApi
+      .repo('o/repo')
+      .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    let calls = 0
+    deps.githubApi.before('disableAutoMerge', async () => {
+      if (++calls === 3) {
+        if (change === 'withdrawn')
+          await deps.db.transaction((tx) =>
+            withdrawTask(tx as never, {
+              kind: 'issue_closed',
+              repository: 'o/repo',
+              issueNumber: 1,
+              actorLogin: 'owner',
+            }),
+          )
+        else {
+          const [review] = await deps.db.select().from(stageEvent)
+          await deps.db
+            .insert(stageEvent)
+            .values({ taskId: review.taskId, stage: 'review', detail: review.detail })
+        }
+      }
+      throw new Error('offline')
+    })
+    await runner.tick()
+    await getPool().query('update loopzero_jobs set available_at=now()')
+    await runner.tick()
+    expect(calls).toBe(3)
+    expect((await getPool().query('select name from loopzero_jobs')).rows).toEqual([])
+    expect((await deps.db.select().from(task))[0].stage).toBe(
+      change === 'withdrawn' ? 'cancelled' : 'review',
+    )
+    expect(run).toHaveBeenCalledOnce()
+  },
+)
+
+it('retries only the handover when a revoked merge cannot discover the replacement pull', async () => {
+  const { deps, input } = await queue()
+  const backend = jobBackend()
+  const [evaluation] = await backend.dequeue({})
+  await evaluateChange(deps, input, async () => ({
+    record: vi.fn(),
+    reasons: [],
+    costNotes: ['cost'],
+  }))
+  await backend.ack(evaluation.jobId, evaluation)
+  const [merge] = await backend.dequeue({})
+  const repo = deps.githubApi.repo('o/repo')
+  const old = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', state: 'closed' })
+  await deps.db.update(task).set({ pullRequestUrl: old.url })
+  const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('openPullRequestsBetween', new Error('offline'), { times: 1 })
+  await mergeTask(
+    { ...deps, evaluationMode: 'off' },
+    input.taskId,
+    input.sha,
+    (merge.input as typeof input).eventId,
+  )
+  await backend.ack(merge.jobId, merge)
+  expect((await deps.db.select().from(task))[0].stage).toBe('review')
+  const [retry] = await backend.dequeue({})
+  const run = vi.fn()
+  await evaluateChange(deps, retry.input as typeof input, run)
+  expect(run).not.toHaveBeenCalled()
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { ok: false, costNotes: ['cost'] },
+    reason: expect.stringContaining('mode'),
+  })
+})
+
+it('supervises the publication retry while queued and running and removes it on withdrawal', async () => {
+  const { deps, runner } = await evaluationWorker()
+  deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('disableAutoMerge', new Error('offline'))
+  await runner.tick()
+  await getPool().query('update loopzero_jobs set available_at=now()')
+  await runner.tick()
+  await getPool().query("update stage_event set at=now()-interval '1 day'")
+  const stalled = async () =>
+    (await detect({ db: deps.db })).found.filter((finding) => finding.subject === 'run')
+  expect(await stalled()).toEqual([])
+  await getPool().query('update loopzero_jobs set available_at=now()')
+  const [retry] = await jobBackend().dequeue({})
+  expect(await stalled()).toEqual([])
+  await jobBackend().nack(retry.jobId, {
+    leaseToken: retry.leaseToken,
+    error: 'offline',
+    maxAttempts: 2,
+    retryAfterSeconds: 30,
+  })
+  await deps.db.transaction((tx) =>
+    withdrawTask(tx as never, {
+      kind: 'issue_closed',
+      repository: 'o/repo',
+      issueNumber: 1,
+      actorLogin: 'owner',
+    }),
+  )
+  expect((await getPool().query('select name from loopzero_jobs')).rows).toEqual([])
+})
+
+it('still requests a draft when listing and reading a known pull both fail at merge', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const pull = deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  await deps.db.update(task).set({ pullRequestUrl: pull.url })
+  deps.githubApi.fail('openPullRequestsBetween', new Error('offline'))
+  deps.githubApi.fail('readPullRequest', new Error('offline'))
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'merge'))
+  await mergeTask({ ...deps, evaluationMode: 'trial' }, input.taskId, input.sha, event.id)
+  expect(pull.draft).toBe(true)
+  expect((await deps.db.select().from(task))[0].stage).toBe('review')
+})
+
+it('acknowledges a withdrawn approval when its first discovery fallback fails', async () => {
+  const { deps, runner } = await evaluationWorker()
+  deps.githubApi.fail('openPullRequest', new Error('offline'))
+  let discoveries = 0
+  deps.githubApi.before('openPullRequestsBetween', async () => {
+    if (++discoveries === 2)
+      await deps.db.transaction((tx) =>
+        withdrawTask(tx as never, {
+          kind: 'issue_closed',
+          repository: 'o/repo',
+          issueNumber: 1,
+          actorLogin: 'owner',
+        }),
+      )
+    throw new Error('offline')
+  })
+  await runner.tick()
+  expect((await deps.db.select().from(task))[0].stage).toBe('cancelled')
+  expect((await getPool().query('select name from loopzero_jobs')).rows).toEqual([])
+})
+
+it.each(['open', 'empty listing'] as const)(
+  'restores the recorded pull on a merge failure with %s',
+  async (failure) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+    const repo = deps.githubApi.repo('o/repo')
+    const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+    await deps.db.update(task).set({ pullRequestUrl: pull.url })
+    if (failure === 'open') {
+      deps.githubApi.fail('openPullRequest', new Error('offline'))
+      deps.githubApi.fail('openPullRequestsBetween', new Error('offline'))
+    } else {
+      vi.spyOn(deps.githubApi, 'openPullRequestsBetween').mockResolvedValue([])
+      repo.heads.set('factory/1', 'e'.repeat(40))
+    }
+    await deliverMerge({ deps, input })
+    expect(pull).toMatchObject({ draft: true, autoMerge: false })
+    expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
   },
 )

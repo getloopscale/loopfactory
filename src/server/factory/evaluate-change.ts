@@ -1,9 +1,17 @@
 import { desc, eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { getPool } from '../db'
+import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import type { Evaluation } from '../evals/evaluation'
 import { createGithubApi } from '../github/pulls'
-import { evaluationDraft, evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
-import { pullRequestNumber } from './pull-request-hold'
+import {
+  evaluationDraft,
+  evaluationMode,
+  evaluationPullUrl,
+  holdEvaluation,
+  UnknownEvaluationPull,
+} from './approval-handoff'
 import { itemRef } from './item-ref'
 import { deliverPreRelease, describeDelivery } from './integration'
 import { integrationBranch } from './branches'
@@ -106,15 +114,18 @@ export async function evaluateChange(
           signal,
         }
         if (integrated !== evaluation.base) {
-          const url =
-            (await evaluationPull(api, row.repository, token, work.branch, base))?.url ??
-            latest.row.pullRequestUrl
+          const url = await evaluationPullUrl(
+            api,
+            row.repository,
+            token,
+            work.branch,
+            base,
+            latest.row.pullRequestUrl,
+          )
           if (url) {
-            const number = pullRequestNumber(url)
-            if (!number) throw new Error('Invalid evaluated pull request URL')
             if (!(await current(db))) return
             signal?.throwIfAborted()
-            await holdEvaluation(api, row.repository, token, number)
+            await holdEvaluation(api, row.repository, token, url, base)
           }
           await queueApproval(
             taskId,
@@ -175,6 +186,7 @@ export async function evaluateChange(
   const reason =
     HELD_FOR_A_PERSON + ' — ' + (automatic ? '' : 'Manual review required. ') + report(result)
   let held = false
+  let unknown = false
   let publicationError: string | undefined
   let delivery: ReturnType<typeof describeDelivery> = {
     preReleaseError: 'No draft could be published',
@@ -215,28 +227,48 @@ export async function evaluateChange(
         },
       ),
     )
-  } catch {
+  } catch (error) {
+    unknown = error instanceof UnknownEvaluationPull || Boolean(pending.refused)
     publicationError = 'Could not publish the evaluation handover or pre-release'
     delivery = { preReleaseError: publicationError }
   }
   if (!recovery) signal?.throwIfAborted()
-  if (recovery && !held) {
+  if ((recovery || unknown) && !held) {
     const active = await current(db)
     if (!active) return
     url ??= active.row.pullRequestUrl
-    if (url) {
-      const number = pullRequestNumber(url)
-      if (!number) throw new Error('Invalid evaluated pull request URL')
+    if (url || unknown) {
       try {
         const { token } = await deps.github.installationToken(row.repository)
-        if (!(await current(db))) return
-        await holdEvaluation(api, row.repository, token, number)
+        const target = integrationBranch(await loadRepoConfig(db, row.repository))
+        const open = await evaluationPullUrl(api, row.repository, token, work.branch, target, url)
+        if (open) {
+          if (!(await current(db))) return
+          await holdEvaluation(api, row.repository, token, open, target)
+          url = open
+          publicationError =
+            'The pull request could not be secured during publication. The draft hold was restored separately.'
+        }
         held = true
-        publicationError =
-          'The pull request could not be secured during publication. The draft hold was restored separately.'
       } catch {
-        // Only retry publication. The refusal on the event forbids another evaluation.
-        await jobBackend().enqueue({
+        unknown = true
+      }
+    }
+  }
+
+  // Withdrawal takes this same lock before removing queued jobs. Check the
+  // approval again after GitHub responds and settle it or enqueue its retry
+  // in that transaction, never after a withdrawal or a replacement review.
+  const client = await getPool().connect()
+  try {
+    await drizzle(client, { schema }).transaction(async (tx) => {
+      await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
+      const active = await current(tx)
+      if (!active?.pending.refused) return
+      url ??= active.row.pullRequestUrl
+      if (!held && (url || unknown)) {
+        if (!recovery) throw new Error('Could not secure the evaluation pull request')
+        await jobBackend().enqueueInTransaction(client, {
           name: 'evaluate-change',
           input,
           concurrencyKey: 'factory-evaluation',
@@ -245,41 +277,35 @@ export async function evaluateChange(
         })
         return
       }
-    }
+      const detail = {
+        branch: work.branch,
+        sha,
+        cause: 'agent_configuration',
+        publicationError,
+        ...delivery,
+        reason: publicationError ? reason + '\n\n' + publicationError : reason,
+        pullRequestUrl: url,
+        attempts: work.attempts,
+        costUsd: work.costUsd,
+        change: work.change,
+        risk: work.risk,
+        comparison: {
+          ...result.comparison,
+          ok: result.reasons.length === 0,
+          reasons: result.reasons,
+          costNotes: result.costNotes,
+          cases: result.cases,
+        },
+      }
+      await tx.insert(stageEvent).values({ taskId, stage: 'handoff', detail })
+      await tx
+        .update(task)
+        .set({ stage: 'handoff', pullRequestUrl: url })
+        .where(eq(task.id, taskId))
+    })
+  } finally {
+    client.release()
   }
-  await db.transaction(async (tx) => {
-    await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
-    const active = await current(tx)
-    if (!active) return
-    // A previous delivery may have learned the URL while this one was publishing.
-    url ??= active.row.pullRequestUrl
-    if (url && !held) {
-      // The queue must retry the handover even if GitHub's error is non-retryable.
-      throw new Error('Could not secure the evaluation pull request')
-    }
-    const detail = {
-      branch: work.branch,
-      sha,
-      cause: 'agent_configuration',
-      publicationError,
-      ...delivery,
-      reason: publicationError ? reason + '\n\n' + publicationError : reason,
-      pullRequestUrl: url,
-      attempts: work.attempts,
-      costUsd: work.costUsd,
-      change: work.change,
-      risk: work.risk,
-      comparison: {
-        ...result.comparison,
-        ok: result.reasons.length === 0,
-        reasons: result.reasons,
-        costNotes: result.costNotes,
-        cases: result.cases,
-      },
-    }
-    await tx.insert(stageEvent).values({ taskId, stage: 'handoff', detail })
-    await tx.update(task).set({ stage: 'handoff', pullRequestUrl: url }).where(eq(task.id, taskId))
-  })
 }
 
 function report(result: Evaluation) {

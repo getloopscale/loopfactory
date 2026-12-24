@@ -60,7 +60,7 @@ import {
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge, queueApproval, type MergeDetail } from './merge-task'
-import { evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
+import { evaluationMode, evaluationPullUrl, holdEvaluation } from './approval-handoff'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
@@ -1797,11 +1797,19 @@ export class Run {
 
   private async holdForEvaluation() {
     const { api, row, token, branch, repo } = this.c
-    const open = await evaluationPull(api, row.repository, token, branch, integrationBranch(repo))
-    if (open) await holdEvaluation(api, row.repository, token, open.number)
-    if (row.pullRequestUrl && row.pullRequestUrl !== open?.url)
+    const base = integrationBranch(repo)
+    const url = await evaluationPullUrl(
+      api,
+      row.repository,
+      token,
+      branch,
+      base,
+      row.pullRequestUrl,
+    )
+    if (url) await holdEvaluation(api, row.repository, token, url, base)
+    if (row.pullRequestUrl && row.pullRequestUrl !== url)
       await this.holdForPerson(row.pullRequestUrl)
-    return open?.url
+    return url
   }
 
   /**

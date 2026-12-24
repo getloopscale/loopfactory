@@ -1,6 +1,6 @@
 import { NEEDS_A_PERSON, pullRequestMismatch, type GithubApi } from '../github/pulls'
 import type { task } from '../db/schema'
-import { holdPullRequest } from './pull-request-hold'
+import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { handoffComment } from './run-support'
 import type { MergeDetail } from './merge-task'
 
@@ -9,31 +9,73 @@ export function evaluationMode(env: NodeJS.ProcessEnv): 'auto' | 'trial' | 'off'
   return mode === 'auto' || mode === 'off' ? mode : 'trial'
 }
 
+export class UnknownEvaluationPull extends Error {
+  constructor() {
+    super('Could not confirm the open pull request for evaluation')
+  }
+}
+
 // The task may never have recorded the URL of a pull opened by an earlier run.
-export async function evaluationPull(
+async function evaluationPull(
   api: GithubApi,
   repo: string,
   token: string,
   branch: string,
   base: string,
 ) {
-  const pulls = await api.openPullRequestsBetween(repo, token, branch, base)
+  const pulls = await api.openPullRequestsBetween(repo, token, branch, base).catch(() => {
+    throw new UnknownEvaluationPull()
+  })
   return pulls.find(
     (pull) => pull.headRef === branch && !pullRequestMismatch(pull, { repository: repo, base }),
   )
 }
 
+// A recorded URL is a fallback only if it still names an open pull. A closed
+// one cannot establish that there is no replacement when discovery failed.
+export async function evaluationPullUrl(
+  api: GithubApi,
+  repo: string,
+  token: string,
+  branch: string,
+  base: string,
+  known: string | null,
+) {
+  try {
+    const open = await evaluationPull(api, repo, token, branch, base)
+    if (open) return open.url
+    const number = pullRequestNumber(known)
+    if (!number) return
+    // An empty listing alone does not disprove an earlier open pull.
+    const recorded = await api.readPullRequest(repo, token, number)
+    if (recorded.state === 'open' && !recorded.merged) return recorded.url
+  } catch (error) {
+    // holdEvaluation checks the recorded pull before counting it as held.
+    if (!known) throw error
+    return known
+  }
+}
+
 // Even if GitHub cannot read the pull or disable auto-merge, try to block
 // integration immediately. Both operations must succeed before handover.
-export async function holdEvaluation(api: GithubApi, repo: string, token: string, number: number) {
+export async function holdEvaluation(
+  api: GithubApi,
+  repo: string,
+  token: string,
+  url: string,
+  base: string,
+) {
+  const number = pullRequestNumber(url)
+  if (!number) throw new UnknownEvaluationPull()
   const pull = await holdPullRequest(api, repo, token, number, { draft: false }).catch(
     async (error: unknown) => {
       await api.convertToDraft(repo, token, number)
       throw error
     },
   )
-  if (!pull.merged && pull.state === 'open' && !pull.draft)
-    await api.convertToDraft(repo, token, number)
+  if (pull.merged || pull.state !== 'open') throw new UnknownEvaluationPull()
+  if (!pull.draft) await api.convertToDraft(repo, token, number)
+  if (pull.baseRef !== base) throw new UnknownEvaluationPull()
 }
 
 export async function evaluationDraft(
@@ -63,9 +105,9 @@ export async function evaluationDraft(
       return existing
     })
   const mismatch = pullRequestMismatch(pull, { repository: repo, base })
-  if (mismatch) throw new Error(mismatch)
+  if (mismatch) throw new UnknownEvaluationPull()
   await remember(pull.url)
-  await holdEvaluation(api, repo, token, pull.number)
+  await holdEvaluation(api, repo, token, pull.url, base)
   const failed = () => {
     publicationError = 'Could not post the evaluation review or comment'
   }

@@ -6488,6 +6488,34 @@ describe('the factory always makes a pre-release', () => {
     },
   )
 
+  it('protects the recorded pull before a configuration push when listing fails', async () => {
+    const id = await seedTask()
+    const pull = repo().pullRequest({
+      number: 12,
+      url: PR_URL,
+      headRef: 'factory/7',
+      baseRef: 'workspace',
+      autoMerge: true,
+    })
+    await getDb().update(task).set({ pullRequestUrl: PR_URL }).where(eq(task.id, id))
+    githubApi.fail('openPullRequestsBetween', new Error('offline'))
+    const path = 'src/server/factory/review.ts'
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes('log --format= --name-only')) return { stdout: path }
+        if (command.includes('diff --name-status')) return { stdout: 'M\t' + path + '\n' }
+        if (command.includes('push origin'))
+          expect(pull).toMatchObject({ autoMerge: false, draft: true })
+      }),
+    )
+    const result = await runOnly(
+      deps(sandbox, { ownRepository: 'paulo/app', evaluationMode: 'trial' }),
+      id,
+    )
+    expect(pull).toMatchObject({ autoMerge: false, draft: true })
+    expect(result.status).toBe('evaluating')
+  })
+
   it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(

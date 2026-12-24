@@ -1,9 +1,15 @@
-import { evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
-import { pullRequestNumber } from './pull-request-hold'
+import {
+  evaluationMode,
+  evaluationPullUrl,
+  holdEvaluation,
+  UnknownEvaluationPull,
+} from './approval-handoff'
 import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
+import type { Evaluation } from '../evals/evaluation'
+import type { Comparison } from '../evals/compare'
 import { getPool } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
@@ -47,7 +53,8 @@ export type MergeDetail = {
   issueTitle: string
   pullRequestBody: string
   evaluationReport?: string
-  evaluationEvidence?: Record<string, unknown>
+  evaluationEvidence?:
+    Pick<Evaluation, 'cases' | 'costNotes'> | (Comparison & Pick<Evaluation, 'cases'>)
   evaluated?: PendingEvaluation
   /** Already published before a hold deferred this evaluated approval. */
   publishedPull?: number
@@ -102,6 +109,7 @@ export async function queueApproval(
         mergeEventId: number
         stage: MergeState['current']
         heldUntil?: Date
+        refused?: Omit<Evaluation, 'record'>
         pullRequestUrl?: string
       },
 ) {
@@ -134,7 +142,11 @@ export async function queueApproval(
       }
       const [event] = await tx
         .insert(stageEvent)
-        .values({ taskId, stage, detail: evaluation ? { evaluation, work: detail } : detail })
+        .values({
+          taskId,
+          stage,
+          detail: evaluation ? { evaluation, work: detail, refused: deferred?.refused } : detail,
+        })
         .returning({ id: stageEvent.id })
       await tx
         .update(task)
@@ -302,6 +314,7 @@ export async function mergeTask(
     return await openAndIntegrate(deps, row, detail, state, event.id, signal)
   } catch (error) {
     let failure = error
+    let retryHold = false
     const recordFailure = async (
       stage: 'handoff' | 'failed',
       facts: Record<string, unknown>,
@@ -325,19 +338,20 @@ export async function mergeTask(
     if (
       error instanceof MovedBase ||
       error instanceof StaleEvaluation ||
-      (state.pullRequestUrl && !state.integrating)
+      (state.restoreHold && !state.integrating)
     ) {
       try {
         await state.restoreHold?.()
       } catch (holdError) {
         if (holdError instanceof ReplacedApproval) return leftWhileMerging(taskId, state.current)
+        retryHold = holdError instanceof UnknownEvaluationPull || error instanceof StaleEvaluation
         failure = new Error(
           'Could not restore the evaluation draft hold: ' + errorMessage(holdError),
         )
       }
     }
     const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
-    if (failure instanceof MovedBase && detail.evaluated) {
+    if ((failure instanceof MovedBase || retryHold) && detail.evaluated) {
       const { evaluated, ...approved } = detail
       delete approved.evaluationReport
       delete approved.evaluationEvidence
@@ -346,8 +360,26 @@ export async function mergeTask(
         await queueApproval(
           taskId,
           approved,
-          { ...evaluated, base: failure.head },
+          failure instanceof MovedBase ? { ...evaluated, base: failure.head } : evaluated,
           {
+            // Once authorization was refused, recovery can only publish the
+            // handover, even if the owner switches back to auto.
+            refused: retryHold
+              ? {
+                  reasons: [
+                    error instanceof StaleEvaluation || error instanceof MovedBase
+                      ? error.message
+                      : 'Could not publish the evaluated pull request',
+                    'Could not confirm the evaluation draft hold',
+                  ],
+                  costNotes: detail.evaluationEvidence?.costNotes ?? [],
+                  cases: detail.evaluationEvidence?.cases,
+                  comparison:
+                    detail.evaluationEvidence && 'ok' in detail.evaluationEvidence
+                      ? detail.evaluationEvidence
+                      : undefined,
+                }
+              : undefined,
             mergeEventId: event.id,
             stage: state.current,
             pullRequestUrl: pullRequestUrl ?? undefined,
@@ -357,6 +389,7 @@ export async function mergeTask(
       } catch (retryError) {
         if (retryError instanceof ReplacedApproval || retryError instanceof TaskCancelled)
           return leftWhileMerging(taskId, state.current)
+        if (retryHold) throw retryError
         failure = new StaleEvaluation(
           'The integration head moved and the evaluation could not be queued again',
         )
@@ -506,14 +539,18 @@ async function openAndIntegrate(
     state.restoreHold = async () => {
       const url =
         state.pullRequestUrl ??
-        (await evaluationPull(api, row.repository, token, work.branch, work.integration))?.url ??
-        row.pullRequestUrl
+        (await evaluationPullUrl(
+          api,
+          row.repository,
+          token,
+          work.branch,
+          work.integration,
+          row.pullRequestUrl,
+        ))
       if (!url) return
       state.pullRequestUrl = url
-      const number = pullRequestNumber(url)
-      if (!number) throw new Error('Invalid evaluated pull request URL')
       await requireApproval(deps.db, row.id, detail.sha, eventId, state.current)
-      await holdEvaluation(api, row.repository, token, number)
+      await holdEvaluation(api, row.repository, token, url, work.integration)
     }
     validateApproval = async () => {
       const db = deps.db
