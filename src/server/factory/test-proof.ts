@@ -1,7 +1,7 @@
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { modeFromEnv, type CoordinatorMode } from '../coordinator/mode'
-import { CHANGESET_CHECK_PATH } from './changesets'
+import { CHANGESET_CHECK, CHANGESET_CHECK_PATH } from './changesets'
 import { DEFAULT_CHECKS, runChecks, type CheckResult, type CheckSpec } from './evidence'
 import type { Finding } from './review'
 import { must } from './run-support'
@@ -110,6 +110,9 @@ async function changedTests(
   return listed.stdout.split('\0').filter((path) => path !== '' && TEST_FILE.test(path))
 }
 
+const npmCi = (check: CheckSpec) => /^npm[ \t]+ci$/.test(check.command.trim())
+const isInstall = (check: CheckSpec) => check.name === 'install' || npmCi(check)
+
 /**
  * Installation alone cannot verify a changed test. Use the default npm test on the work itself,
  * independently of whether the optional proof on the base runs. A failed diff must stop verification.
@@ -119,14 +122,16 @@ export async function checksForHead(
   run: Omit<ProofRun, 'timeoutMs'>,
 ): Promise<CheckSpec[]> {
   const { checks } = run
-  const configured = checks.filter((c) => !c.command.startsWith(`node ${CHANGESET_CHECK_PATH} `))
-  if (
-    configured.length !== 1 ||
-    configured[0].name !== 'install' ||
-    configured[0].command.trim() !== 'npm ci'
+  const configured = checks.filter(
+    (c) => c.name !== CHANGESET_CHECK || !c.command.startsWith(`node ${CHANGESET_CHECK_PATH} `),
   )
-    return checks
-  return (await changedTests(backend, run)).length ? [...checks, ...DEFAULT_CHECKS] : checks
+  if (configured.length !== 1 || !npmCi(configured[0])) return checks
+  if (!(await changedTests(backend, run)).length) return checks
+
+  // Evidence and the gate group results by name. Keep the owner's name for the install.
+  const [test] = DEFAULT_CHECKS
+  const fallback = configured[0].name === test.name ? { ...test, name: 'npm-test' } : test
+  return [...checks, fallback]
 }
 
 /** Removes the checkout and the list. It never throws: the step ends with what it found. */
@@ -229,7 +234,7 @@ export async function proveTests(backend: SandboxBackend, run: ProofRun): Promis
   }
   if (files.length === 0) return { outcome: 'no_tests', files }
   const checks = proofChecks(run.checks)
-  if (!checks.some((check) => check.name !== 'install')) {
+  if (checks.every(isInstall)) {
     return { outcome: 'not_run', detail: 'no check of the task runs tests', files }
   }
   try {
@@ -408,7 +413,7 @@ export function namedRunner(
   scripts: Record<string, string>,
 ): NamedRunner | undefined {
   const found = checks
-    .filter((check) => check.name !== 'install')
+    .filter((check) => !isInstall(check))
     .map((check) => checkRunner(check, scripts))
     .filter((runner) => runner !== undefined)
   return found.length === 1 ? found[0] : undefined
@@ -434,7 +439,7 @@ async function runNamed(
   files: string[],
   timeoutMs: number,
 ): Promise<Pick<TestProof, 'outcome' | 'detail'>> {
-  const installs = checks.filter((check) => check.name === 'install')
+  const installs = checks.filter(isInstall)
   const installed = await runChecks(backend, PROOF_DIR, installs, timeoutMs)
   const install = installed[installed.length - 1]
   if (install && !install.passed) {

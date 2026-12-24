@@ -364,19 +364,23 @@ describe('runCase', () => {
       return provider
     }
 
-    it.each([true, false])('gates install-only cases on npm test with proof off (passes = %s)', async (passes) => {
+    it.each([
+      { name: 'install', passes: true, fallback: 'test' },
+      { name: 'npm', passes: false, fallback: 'test' },
+      { name: 'test', passes: false, fallback: 'npm-test' },
+    ])('gates install-only cases named $name on npm test with proof off', async ({ name, passes, fallback }) => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'off')
       const provider = withTests(sandbox({ checkExits: Array(6).fill(passes ? 0 : 1) }))
       const builder = agent('builder', planned(built(), built('try 2'), built('try 3')))
       const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
       const result = await runCase(deps(provider, builder, reviewer), {
         ...evalCase,
-        checks: [{ name: 'install', command: 'npm ci' }],
+        checks: [{ name, command: 'npm ci' }],
       })
 
       expect(provider.backend.commands.some((c) => c.endsWith('&& npm test'))).toBe(true)
       expect(result.passed).toBe(passes)
-      if (!passes) expect(result.reason).toBe('checks failed: test')
+      if (!passes) expect(result.reason).toBe(`checks failed: ${fallback}`)
     })
 
     it('does not approve in auto when the tests the case adds pass on its base', async () => {
