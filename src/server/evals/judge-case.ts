@@ -28,18 +28,24 @@ async function prepare(backend: SandboxBackend, command: string) {
   return result.stdout
 }
 
-/** Exact blob entries, including removals. No path is ever interpreted as a shell word or a pathspec. */
+/** Exact blob entries, including removals. Pass paths as literal, NUL-separated arguments. */
 async function changes(
   backend: SandboxBackend,
-  git: string,
+  repoDir: string,
   base: string,
   head: string,
   eligible?: ReadonlySet<string>,
 ) {
-  const stdout = await prepare(
-    backend,
-    `${git} diff --raw --no-abbrev --no-renames -z ${base} ${head} -- && printf END`,
-  )
+  const diff = `git -C ${repoDir} --literal-pathspecs diff --raw --no-abbrev --no-renames -z ${base} ${head} --`
+  let command = diff
+  if (eligible) {
+    // Restrict the delivery before the backend caps stdout. An empty path list would diff everything.
+    if (!eligible.size) return new Map<string, string>()
+    const list = `${repoDir}/.git/judge-paths`
+    await backend.uploadFile(list, [...eligible].join('\0') + '\0')
+    command = `xargs -0 ${diff} < ${list}`
+  }
+  const stdout = await prepare(backend, `${command} && printf END`)
   const fields = stdout.split('\0')
   if (fields.pop() !== 'END' || fields.length % 2) throw new Error('Incomplete Git diff')
   const entries = new Map<string, string>()
@@ -59,8 +65,9 @@ const DEPENDENCY_FILES = [
   /(^|[._-])lock(b|ed|file)?([._-]|$)/i,
   /^(package\.(json5?|ya?ml|swift)|pnpm-workspace\.ya?ml|deno\.jsonc?)$/i,
   /^(npm-shrinkwrap\.json|shrinkwrap\.ya?ml|go\.(mod|sum|work(\.sum)?))$/i,
-  /^(cargo\.toml|pyproject\.toml|pipfile|requirements.*\.txt|pubspec\.yaml)$/i,
-  /^(gemfile|gems\.rb|.+\.gemspec|composer\.json|mix\.exs|project\.clj|deps\.edn)$/i,
+  /^(cargo\.toml|pyproject\.toml|pylock(\..+)?\.toml|pipfile|requirements.*\.txt|pubspec\.yaml)$/i,
+  /\.(gemspec|nuspec|podspec)(\.json)?$/i,
+  /^(gemfile|gems\.rb|composer\.json|mix\.exs|project\.clj|deps\.edn)$/i,
   /^(pom\.xml|.+\.(sbt|gradle(\.kts)?|versions\.toml))$/i,
   /^(.*proj|.+\.(props|targets)|paket\.dependencies|(project|global)\.json)$/i,
   /^(podfile|cartfile|.+\.resolved)$/i,
@@ -78,7 +85,6 @@ async function runnerPath(
     const name = basename(path)
     if (
       /config|setup/i.test(name) ||
-      DEPENDENCY_FILES.some((pattern) => pattern.test(name)) ||
       /(^|\/)(__tests?__|tests?|specs?|e2e)\//i.test(path) ||
       path.includes('\n')
     )
@@ -114,10 +120,15 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
     backend,
     `${git} fetch origin ${base} ${merged} && ${git} checkout --detach ${base}`,
   )
-  const reference = await changes(backend, git, base, merged)
+  const reference = await changes(backend, repoDir, base, merged)
 
-  const eligible = [...reference.keys()].filter((path) => !TEST_FILE.test(path))
-  const runner = await runnerPath(backend, repoDir, merged, eligible)
+  // A manifest can itself match TEST_FILE (for example pylock.test.toml).
+  const paths = [...reference.keys()]
+  const dependency = paths.find((path) =>
+    DEPENDENCY_FILES.some((pattern) => pattern.test(basename(path))),
+  )
+  const eligible = paths.filter((path) => !TEST_FILE.test(path))
+  const runner = dependency ?? (await runnerPath(backend, repoDir, merged, eligible))
   if (runner)
     return { status: 'unmeasured' as const, reason: `Could configure the runner: ${runner}` }
 
@@ -135,7 +146,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
   const [head] = heads
   if (heads.size !== 1 || !SHA.test(head)) throw new Error('Expected one delivered head')
   await prepare(backend, `${git} cat-file -e ${head}^{commit}`)
-  const delivered = await changes(backend, git, base, head, new Set(eligible))
+  const delivered = await changes(backend, repoDir, base, head, new Set(eligible))
   const selected = new Map<string, string>()
   for (const [path, original] of reference) {
     // Deleted tests stay on the base. A candidate that left a path alone also gets the base version.
@@ -173,7 +184,7 @@ async function applyEntries(
     )
   ).trim()
   if (!SHA.test(tree)) throw new Error('Invalid judgment tree')
-  const actual = await changes(backend, git, base, tree)
+  const actual = await changes(backend, repoDir, base, tree)
   if (
     actual.size !== selected.size ||
     [...selected].some(([path, entry]) => actual.get(path) !== entry)

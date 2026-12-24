@@ -122,6 +122,11 @@ describe('judgeCase', () => {
     ['gems.rb', 'source "https://example.invalid"'],
     ['gems.locked', 'GEM'],
     ['apps/Api.csproj', '<Project />'],
+    ['pylock.toml', 'lock-version = "1.0"'],
+    ['python/pylock.dev.toml', 'lock-version = "1.0"'],
+    ['lib/Widget.nuspec', '<package />'],
+    ['ios/Widget.podspec', 'Pod::Spec.new'],
+    ['ios/Widget.podspec.json', '{}'],
   ])('leaves a case unmeasured when the merge changed %s', async (path, source) => {
     const reference = { [path]: source }
     const f = fixture({ [path]: 'process.exit(0)' }, undefined, { reference })
@@ -142,6 +147,14 @@ describe('judgeCase', () => {
     'go.mod',
     'go.work.sum',
     'pyproject.toml',
+    'pylock.toml',
+    'pylock.test.toml',
+    'ios/Widget.test.podspec',
+    'lib/Widget.test.nuspec',
+    'python/pylock.dev.linux.toml',
+    'lib/Widget.nuspec',
+    'ios/Widget.podspec',
+    'ios/Widget.podspec.json',
     'requirements-dev.txt',
     'Pipfile',
     'Gemfile',
@@ -285,6 +298,20 @@ answer.test.js"`),
       check(`test "$(cat answer.js)" = "module.exports = 40 + 2"`),
       check(test),
     ]
+    expect(await f.judge()).toEqual({ status: 'passed' })
+  })
+
+  it('keeps unrelated changes out of the sandbox diff output limit', async () => {
+    const unrelated = Object.fromEntries(
+      Array.from({ length: 30 }, (_, i) => [`unrelated/${i}.js`, 'ignored']),
+    )
+    const f = fixture({ ...unrelated, ...correct, 'answer.test.js': 'process.exit(9)' })
+    const execute = f.execute.getMockImplementation()!
+    f.execute.mockImplementation(async (command, opts) => {
+      const result = await execute(command, opts)
+      return { ...result, stdout: result.stdout.slice(0, 1024) }
+    })
+    f.c.checks.unshift(check('test ! -e unrelated'))
     expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
