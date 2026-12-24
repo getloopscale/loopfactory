@@ -88,7 +88,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
     selected.set(path, entry)
   }
 
-  if (selected.size) await applyEntries(backend, repoDir, base, selected)
+  await applyEntries(backend, repoDir, base, selected)
   return repoDir
 }
 
@@ -120,7 +120,13 @@ async function applyEntries(
     [...selected].some(([path, entry]) => actual.get(path) !== entry)
   )
     throw new Error('Unexpected paths in judgment tree')
-  await prepare(backend, `${git} read-tree -m -u ${base} ${tree}`)
+  // Recorded checks compare HEAD with its parent or the integration branch. Give them the
+  // verified tree and only the case's history, even when the selected change is empty.
+  await prepare(
+    backend,
+    `head=$(${git} -c user.name=Judge -c user.email=judge@example.invalid ` +
+      `commit-tree ${tree} -p ${base} -m "Evaluation case") && ${git} checkout --detach "$head"`,
+  )
 }
 
 /** Judge one delivery independently. Only the recorded commands run, each at most once. */
@@ -139,6 +145,7 @@ export async function judgeCase(
       timeoutMs: Math.min(deps.sandbox.maxSessionMs ?? Infinity, 90 * 60_000),
       egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
     })
+    let passed = false
     try {
       const repoDir = await checkout(sandbox.backend, c, bundle)
       await uploadChangesetCheck(sandbox.backend, c.checks)
@@ -150,9 +157,19 @@ export async function judgeCase(
         if (result.timedOut) return { status: 'too_slow', command }
         if (result.exitCode !== 0) return { status: 'failed', command, exitCode: result.exitCode }
       }
+      passed = true
       return { status: 'passed' }
     } finally {
-      await sandbox.stop()
+      try {
+        await sandbox.stop()
+      } catch (error) {
+        // Cleanup can invalidate a pass, but must preserve the first failure or timeout.
+        if (passed) {
+          command = undefined
+          throw error
+        }
+        console.warn('Could not stop evaluation sandbox', c.id, error)
+      }
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

@@ -143,6 +143,31 @@ describe('judgeCase', () => {
     expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
+  it('exposes the judged change to a recorded merge-base check', async () => {
+    const f = fixture(correct)
+    const command = 'git diff --quiet "$(git merge-base origin/workspace HEAD)" HEAD -- answer.js'
+    f.c.checks = [check(command)]
+    expect(await f.judge()).toEqual({ status: 'failed', command, exitCode: 1 })
+  })
+
+  it.each([true, false])(
+    'gives HEAD the case base as parent, empty selection %s',
+    async (empty) => {
+      const f = fixture({ ...correct, skip: 'ignored' })
+      if (empty) f.c.original.mergedSha = f.c.baseSha
+      f.c.checks = [
+        check(`test "$(git rev-parse HEAD~1)" = ${f.c.baseSha}`),
+        check('git diff --exit-code HEAD && test ! -e skip'),
+        check(
+          empty
+            ? 'git diff --exit-code HEAD~1 HEAD'
+            : 'git show HEAD:added.test.js && node runner.js',
+        ),
+      ]
+      expect(await f.judge()).toEqual({ status: 'passed' })
+    },
+  )
+
   it('rejects a bundle with two different heads', async () => {
     const f = fixture(correct, undefined, true)
     expect(await f.judge()).toEqual({ status: 'failed', reason: 'Expected one delivered head' })
@@ -155,6 +180,22 @@ describe('judgeCase', () => {
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
+  it.each([false, true])(
+    'refuses an unavailable reference with cleanup failure %s',
+    async (stopFails) => {
+      const f = fixture(correct)
+      if (stopFails) f.stop.mockRejectedValue(new Error('stop failed'))
+      const missing = 'a'.repeat(40)
+      f.c.original.mergedSha = missing
+      expect(await f.judge()).toEqual({
+        status: 'failed',
+        reason: expect.stringContaining(missing),
+      })
+      expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+      expect(f.stop).toHaveBeenCalledOnce()
+    },
+  )
+
   it('fails closed on an invalid bundle and stops the sandbox', async () => {
     const f = fixture()
     expect(await judgeCase(f.deps, f.c, Buffer.from('invalid'))).toMatchObject({
@@ -164,8 +205,15 @@ describe('judgeCase', () => {
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
-  it.each(['timeout', 'error'])('stops on a command %s', async (kind) => {
+  it.each([
+    ['timeout', true],
+    ['timeout', false],
+    ['error', true],
+    ['error', false],
+  ] as const)('stops on a command %s with cleanup failure %s', async (kind, stopFails) => {
     const f = fixture(correct)
+    if (stopFails) f.stop.mockRejectedValue(new Error('stop failed'))
+    f.c.checks.push(check('echo later'))
     const execute = f.execute.getMockImplementation()!
     f.execute.mockImplementation(async (command, opts) => {
       if (!command.endsWith(' && npm test')) return execute(command, opts)
@@ -177,6 +225,28 @@ describe('judgeCase', () => {
         ? { status: 'too_slow', command: test }
         : { status: 'failed', command: test, reason: 'could not start' },
     )
+    expect(f.execute.mock.calls.filter(([command]) => command.startsWith('cd '))).toEqual([
+      [expect.stringContaining(' && npm test'), { timeoutMs: 1234 }],
+    ])
+    expect(f.stop).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the first nonzero exit when stopping fails', async () => {
+    const f = fixture()
+    f.stop.mockRejectedValue(new Error('stop failed'))
+    f.c.checks = [check('exit 23'), check('echo later')]
+    expect(await f.judge()).toEqual({ status: 'failed', command: 'exit 23', exitCode: 23 })
+    expect(f.calls.filter(({ command }) => command.startsWith('cd '))).toEqual([
+      { command: expect.stringContaining(' && exit 23'), timeoutMs: 1234 },
+    ])
+    expect(f.stop).toHaveBeenCalledOnce()
+  })
+
+  it('fails closed when stopping after success fails', async () => {
+    const f = fixture(correct)
+    f.c.checks = [check('true')]
+    f.stop.mockRejectedValue(new Error('stop failed'))
+    expect(await f.judge()).toEqual({ status: 'failed', reason: 'stop failed' })
     expect(f.stop).toHaveBeenCalledOnce()
   })
 
