@@ -623,6 +623,7 @@ describe('the page a new conversation is taken to', () => {
   })
 
   it.each([
+    ['openrouter:credit', ptBR.assistProblems.openRouterCredit],
     ['sem chave', 'sem chave'],
     ['An error occurred.', ptBR.chat.failedHint],
   ])('keeps the first request error visible for %s', async (error, detail) => {

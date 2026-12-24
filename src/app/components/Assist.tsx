@@ -2,6 +2,7 @@ import { Button, Input } from '@getloopscale/ui'
 import { useAgent } from 'loopzero/client'
 import { useEffect, useState } from 'react'
 
+import { OPENROUTER_CREDITS } from '../../shared/panel'
 import type { AssistProviderRefusal, HealthReport } from '../../shared/panel'
 import { get } from '../lib/api'
 import {
@@ -33,8 +34,7 @@ const NEEDS_WORDS: Record<AssistKind, boolean> = {
 }
 
 /**
- * What the factory recorded of the assistants' provider, read once the assistant failed: the framework sends the
- * page only "An error occurred." for a provider's refusal. `undefined` while it is being read, `null` for nothing.
+ * Legacy fallback for a masked error. Only an owner can read health. A classified turn needs no lookup.
  */
 function useProviderRefusal(
   failed: Error | undefined,
@@ -44,21 +44,23 @@ function useProviderRefusal(
   useEffect(() => {
     setRefusal(undefined)
     if (!failed) return
-    // The health report is the owner's: a person of the business board is told the error as it came (#1193).
-    if (!readsHealth) {
-      setRefusal(null)
-      return
-    }
+    if (!readsHealth) return
     let live = true
     get<HealthReport>('/api/panel/health').then(
-      (report) => live && setRefusal(report.assistProviders?.[0] ?? null),
+      (report) => {
+        // A masked turn cannot be an OpenRouter credit error. Never guess among providers.
+        const candidates = report.assistProviders?.filter(
+          (r) => r.provider !== 'openrouter' || r.reason !== 'credit',
+        )
+        if (live) setRefusal(candidates?.length === 1 ? candidates[0] : null)
+      },
       () => live && setRefusal(null),
     )
     return () => {
       live = false
     }
   }, [failed, readsHealth])
-  return refusal
+  return readsHealth ? refusal : null
 }
 
 /**
@@ -96,7 +98,10 @@ export function Assist({
       : undefined
   const proposal = answer ?? fallback
   const working = agent.status === 'streaming'
-  const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
+  const refusal = useProviderRefusal(
+    agent.error,
+    !BUSINESS_KINDS.includes(kind) && agent.error?.message === 'An error occurred.',
+  )
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
     refusal === undefined || (fallback && !refusal && agent.error?.message === 'An error occurred.')
@@ -142,6 +147,14 @@ export function Assist({
       {problem && !working ? (
         <p role="alert" className="text-destructive">
           {problem}
+          {agent.error?.message === 'openrouter:credit' ? (
+            <>
+              {' '}
+              <a className="underline" href={OPENROUTER_CREDITS} target="_blank" rel="noreferrer">
+                {t.assistProblems.addCredit}
+              </a>
+            </>
+          ) : null}
         </p>
       ) : null}
       {proposal && !working ? (

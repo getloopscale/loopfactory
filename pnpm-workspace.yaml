@@ -40,3 +40,6 @@ minimumReleaseAgeExclude:
 
 packages:
   - desktop
+
+patchedDependencies:
+  loopzero-agents@0.7.0: patches/loopzero-agents@0.7.0.patch

@@ -1606,6 +1606,44 @@ describe('health', () => {
     expect(screen.getByText(new RegExp(d.after('aaaaaaaaaaaa')))).toBeDefined()
   })
 
+  it.each([false, true])(
+    'shows one OpenRouter finding with recorded refusal %s',
+    async (refused) => {
+      serve({
+        'GET /api/panel/health': report({
+          openRouter: {
+            id: 'assistant_provider',
+            status: 'blocked',
+            cause: 'OpenRouter is low',
+            repair: 'Add credit',
+            link: 'https://openrouter.ai/settings/credits',
+            canRepair: false,
+          },
+          assistProviders: refused
+            ? [
+                {
+                  provider: 'openrouter',
+                  reason: 'credit',
+                  since: '2026-11-28T10:00:00Z',
+                  lastAt: '2026-11-28T10:40:00Z',
+                  assistants: ['chat', 'assist-business'],
+                },
+              ]
+            : [],
+        }),
+      })
+      render(
+        <MemoryRouter>
+          <HealthPage />
+        </MemoryRouter>,
+      )
+      expect(
+        await screen.findAllByRole('link', { name: en.assistProblems.addCredit }),
+      ).toHaveLength(1)
+      expect(Boolean(screen.queryByText('OpenRouter is low'))).toBe(!refused)
+    },
+  )
+
   it('reports a provider that refuses the assistants for credit once, and nothing once it answers again', async () => {
     serve({
       'GET /api/panel/health': report({

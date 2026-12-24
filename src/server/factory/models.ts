@@ -18,3 +18,11 @@ export const assistModel = (env: NodeJS.ProcessEnv = process.env) =>
  */
 export const coordinatorModel = (env: NodeJS.ProcessEnv = process.env) =>
   env.FACTORY_COORDINATOR_MODEL || 'openrouter/openai/gpt-4.1-mini'
+
+/**
+ * The model the guides answer with. They must look at the live data before they answer, and a cheaper
+ * model (gemini-2.5-flash) answered from the page description instead. gpt-4.1-mini looks, and answers in
+ * a few seconds; the reasoning models took twenty and more.
+ */
+export const guideModel = (env: NodeJS.ProcessEnv = process.env) =>
+  env.FACTORY_GUIDE_MODEL ?? env.FACTORY_CHAT_MODEL ?? 'openrouter/openai/gpt-4.1-mini'

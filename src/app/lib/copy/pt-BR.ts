@@ -1193,6 +1193,34 @@ export const ptBR: Copy = {
             ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
+      openrouter_low: {
+        cause: (v) =>
+          `O saldo da OpenRouter é de US$ ${v.remaining}, abaixo do mínimo de US$ ${v.minimum}.`,
+        repair: () => 'Adicione crédito à conta da OpenRouter.',
+      },
+      openrouter_limit: {
+        cause: (v) =>
+          `A chave da OpenRouter tem US$ ${v.remaining} disponíveis, abaixo do mínimo de US$ ${v.minimum}.`,
+        repair: () => 'Confira o limite de gastos desta chave.',
+      },
+      openrouter_model: {
+        cause: (v) =>
+          `A OpenRouter não lista o modelo configurado para os assistentes (${v.model}).`,
+        repair: () => 'Escolha um modelo disponível nas configurações do servidor.',
+      },
+      openrouter_unknown: {
+        cause: (v) => `Não foi possível verificar a OpenRouter usando ${v.tried}.`,
+        repair: () => 'Confira a chave de API e as permissões de leitura e tente novamente.',
+      },
+      ok_openrouter: {
+        cause: () =>
+          `A OpenRouter tem crédito suficiente e lista os modelos configurados para os assistentes.`,
+        repair: () => '',
+      },
+      ok_openrouter_unused: {
+        cause: () => `Nenhum assistente do painel usa a OpenRouter.`,
+        repair: () => '',
+      },
       security_model_missing: {
         cause: () => 'A última revisão de segurança não tem modelo registrado.',
         repair: () =>
@@ -2368,6 +2396,11 @@ export const ptBR: Copy = {
     } as Record<string, string>,
   },
   assistProblems: {
+    openRouterCredit: 'A OpenRouter recusou este pedido porque o saldo da conta é insuficiente.',
+    addCredit: 'Adicionar crédito na OpenRouter',
+    rateLimit: 'A OpenRouter está recebendo pedidos demais. Aguarde um momento e tente novamente.',
+    modelUnavailable:
+      'A OpenRouter não oferece mais este modelo. Escolha um modelo disponível nas configurações do servidor.',
     signIn: 'Entre de novo no painel e tente outra vez.',
     noCredit:
       'O assistente está sem crédito de modelo: defina ANTHROPIC_API_KEY no servidor (veja Configuração).',

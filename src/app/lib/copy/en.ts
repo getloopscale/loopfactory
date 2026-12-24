@@ -1857,6 +1857,12 @@ export const en = {
     } as Record<string, string>,
   },
   assistProblems: {
+    openRouterCredit:
+      'OpenRouter refused this request because the account has insufficient credit.',
+    addCredit: 'Add credit to OpenRouter',
+    rateLimit: 'OpenRouter is receiving too many requests. Wait a moment and try again.',
+    modelUnavailable:
+      'OpenRouter no longer serves this model. Choose an available model in the server settings.',
     signIn: 'Sign in to the panel again, then retry.',
     noCredit: 'The assistant has no model credit: set ANTHROPIC_API_KEY on the server (see Setup).',
     creditRefused: (provider: string) =>

@@ -23,6 +23,12 @@ export const DOCTOR_SAY_CODES = [
   'recipe_pending',
   'sandbox_refused',
   'sandbox_image_missing',
+  'openrouter_low',
+  'openrouter_limit',
+  'openrouter_model',
+  'openrouter_unknown',
+  'ok_openrouter',
+  'ok_openrouter_unused',
   'security_model_missing',
   'provider_checks_failed',
   'provider_checks_untried',
@@ -264,6 +270,28 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
         ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
+  openrouter_low: {
+    cause: (v) => `OpenRouter has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
+    repair: () => 'Add credit to the OpenRouter account.',
+  },
+  openrouter_limit: {
+    cause: (v) =>
+      `The OpenRouter key has USD ${v.remaining} left, below the USD ${v.minimum} minimum.`,
+    repair: () => 'Review the spending limit for this key.',
+  },
+  openrouter_model: {
+    cause: (v) => `OpenRouter does not list the configured assistant model ${v.model}.`,
+    repair: () => 'Choose an available model in the server settings.',
+  },
+  openrouter_unknown: {
+    cause: (v) => `Could not check OpenRouter using ${v.tried}.`,
+    repair: () => 'Check the API key and its read permissions, then try again.',
+  },
+  ok_openrouter: {
+    cause: () => `OpenRouter has enough credit and lists the configured assistant models.`,
+    repair: () => '',
+  },
+  ok_openrouter_unused: { cause: () => `No panel assistant uses OpenRouter.`, repair: () => '' },
   security_model_missing: {
     cause: () => 'The latest security review has no recorded model.',
     repair: () => 'Choose a supported security model on the Agents page and run the review again.',

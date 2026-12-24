@@ -2,7 +2,8 @@
 //
 // The framework drops the provider's answer on the way to the page: a refusal for credit reaches the stream as
 // `Anthropic API error: invalid_request (HTTP 400)` and the page as "An error occurred." (the SDK masks every code
-// but a missing or malformed key, getloopscale/loopzero has no hook for an agent's provider failure). The profile's
+// but a missing or malformed key by default). The stream patch passes fixed OpenRouter classes for the
+// current turn. Health also needs to see refusals from background agents without a UI stream. The profile's
 // `transform.fetch` sees the response before the SDK reads it, so the factory classifies it there, keeps only that
 // classification and hands the response on untouched. Nothing of the body, and never the key, is kept or logged.
 // A key the provider refuses (#1137) is watched the same way: the judges, the drafter and the coordinator on
@@ -98,7 +99,10 @@ export function watchedFetch(
     try {
       if (response.ok) await store.accepted(provider, startedAt)
       else {
-        const reason = refusalReason(response.status, await response.clone().text())
+        const reason =
+          provider === 'openrouter' && response.status === 402
+            ? 'credit'
+            : refusalReason(response.status, await response.clone().text())
         if (reason) {
           await store.refused(provider, now(), reason, assistant)
           console.log(

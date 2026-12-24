@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  assistantProviderItem,
   branchesItem,
   labelItem,
   readOf,
@@ -69,6 +70,19 @@ const mount = (ui = <RepositoryDoctor repo={repo} />) => render(<CopyProvider>{u
 describe('the repository doctor', () => {
   const names = { integration: 'staging', preRelease: 'develop', release: 'stable' }
   const verified = branchesItem('me/app', readOf({ names, missing: [] }))
+
+  it('links to OpenRouter credit in Portuguese', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    const provider = assistantProviderItem(
+      readOf({ balance: 1.15, allowance: null, minimum: 5, configured: [], available: [] }),
+    )
+    api.get.mockResolvedValue({ ...allOk, items: [provider] })
+    mount()
+    expect(await screen.findByText(/O saldo da OpenRouter/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: ptBR.doctor.open }).getAttribute('href')).toBe(
+      'https://openrouter.ai/settings/credits',
+    )
+  })
 
   it('shows the three verified branches on a ready repository without adding a finding', async () => {
     api.get.mockResolvedValue({ ...allOk, items: [verified] })
