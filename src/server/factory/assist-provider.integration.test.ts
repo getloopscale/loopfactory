@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { changeAccount } from '../panel/provider-account'
-import { providerKey } from './provider-keys'
+import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
+import { jobBackend } from './job-backend'
+import { pauseOnRefusal, readPause, PROVIDER_PAUSE_KEY } from './provider-pause-store'
+import { refusalKey } from './assist-provider'
+import { providerKey, storedKey } from './provider-keys'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,9 +23,10 @@ const at = (minute: number) => new Date(Date.UTC(2026, 11, 12, 8, minute))
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
 })
 beforeEach(async () => {
-  await getPool().query('truncate table setting')
+  await getPool().query('truncate table setting, loopzero_jobs')
   vi.spyOn(console, 'log').mockImplementation(() => {})
 })
 afterAll(() => getStorageManager().dispose())
@@ -102,18 +107,158 @@ it('activates a verified model key and clears only its own refusal', async () =>
   const dir = mkdtempSync(join(tmpdir(), 'model-change-'))
   vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
   vi.stubEnv('OPENROUTER_API_KEY', 'previous')
-  vi.stubGlobal('fetch', async () => Response.json({ data: {} }))
+  vi.stubGlobal('fetch', async () => Response.json({ data: { label: 'factory', usage: 0 } }))
   try {
     const store = settingStore()
     await store.refused('openrouter', at(0), 'credit')
     await store.refused('anthropic', at(0), 'credit')
-    expect(await changeAccount('openrouter', 'new-private-key', {} as never)).toEqual({
+    expect(
+      await changeAccount(
+        'openrouter',
+        'new-private-key',
+        createQueueClient(jobBackend(), createOutbox()),
+      ),
+    ).toEqual({
       state: 'saved',
     })
     expect(providerKey('openrouter')).toBe('new-private-key')
     expect(process.env.OPENROUTER_API_KEY).toBe('new-private-key')
     expect((await readRefusals(getDb())).map((r) => r.provider)).toEqual(['anthropic'])
   } finally {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+it.each(['anthropic', 'openrouter', 'openai', 'vercel'] as const)(
+  'recovers %s after a failed commit following the credential rename',
+  async (provider) => {
+    const dir = mkdtempSync(join(tmpdir(), 'recover-'))
+    vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+    vi.stubEnv('FACTORY_SANDBOX', 'vercel')
+    vi.stubEnv('VERCEL_TEAM_ID', 'team')
+    vi.stubEnv('VERCEL_PROJECT_ID', 'project')
+    for (const name of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY'])
+      vi.stubEnv(name, 'old-key')
+    const replies = {
+      anthropic: { data: [], has_more: false },
+      openrouter: { data: { label: 'factory', usage: 0 } },
+      openai: { object: 'list', data: [] },
+      vercel: { id: 'project', accountId: 'team' },
+    }
+    vi.stubGlobal('fetch', async () => Response.json(replies[provider]))
+    const pool = getPool()
+    const key = provider === 'vercel' ? PROVIDER_PAUSE_KEY : refusalKey(provider)
+    const refuse = async () =>
+      provider === 'vercel'
+        ? pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted')
+        : settingStore().refused(provider, new Date(), 'credit')
+    const blocked = async () =>
+      provider === 'vercel'
+        ? !!(await readPause(getDb()))
+        : (await readRefusals(getDb())).some((r) => r.provider === provider)
+    try {
+      await refuse()
+      await pool.query(`create or replace function reject_recovery() returns trigger language plpgsql as $$
+        begin raise exception 'forced failure at commit'; end $$;
+      create constraint trigger reject_recovery after delete on setting deferrable initially deferred
+        for each row when (old.key='${key}') execute function reject_recovery()`)
+      const result = await changeAccount(
+        provider,
+        'new-private-key',
+        createQueueClient(jobBackend(), createOutbox()),
+      ).catch(() => ({ state: 'failed' }))
+      const active = storedKey(provider)
+      expect(active?.key).toBe('new-private-key')
+      expect(result).toEqual({ state: 'saved' })
+      expect(await blocked()).toBe(true)
+      await pool.query('drop trigger reject_recovery on setting')
+      await pool.query('update loopzero_jobs set available_at=now()')
+      if (provider === 'openai') {
+        // Another request stopping before rename must not supersede the published key's cleanup.
+        await pool.query(`create trigger reject_recovery before delete on setting
+        for each row when (old.key='${key}') execute function reject_recovery()`)
+        await expect(
+          changeAccount(provider, 'another-key', createQueueClient(jobBackend(), createOutbox())),
+        ).rejects.toThrow()
+        await pool.query('drop trigger reject_recovery on setting')
+      }
+      const [lease] = await jobBackend().dequeue({})
+      expect(lease).toMatchObject({
+        name: 'recover-provider-account',
+        input: { provider, id: active?.id },
+      })
+      expect(JSON.stringify(lease.input)).not.toContain('new-private-key')
+      const job = (await import('../jobs/recover-provider-account')).default
+      const input = { provider, id: active!.id }
+      const retry = () =>
+        job.handler({
+          input,
+          inputs: [input],
+          traceId: 'recovery',
+          attempt: lease.attempts,
+          signal: new AbortController().signal,
+          extendLease: async () => {},
+          queue: undefined as never,
+        })
+      await retry()
+      expect(await blocked()).toBe(false)
+      expect(storedKey(provider)).toEqual(active)
+      await refuse()
+      await retry()
+      expect(await blocked()).toBe(true)
+    } finally {
+      await pool.query(
+        'drop trigger if exists reject_recovery on setting; drop function if exists reject_recovery()',
+      )
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      rmSync(dir, { recursive: true })
+    }
+  },
+)
+
+it('never activates a failed request later if it stopped before rename', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'before-rename-'))
+  vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+  vi.stubEnv('OPENAI_API_KEY', 'previous')
+  vi.stubGlobal('fetch', async () => Response.json({ object: 'list', data: [] }))
+  const pool = getPool()
+  try {
+    await settingStore().refused('openai', new Date(), 'credit')
+    await pool.query(`create or replace function reject_before() returns trigger language plpgsql as $$
+        begin raise exception 'forced failure before rename'; end $$;
+      create trigger reject_before before delete on setting for each row
+       when (old.key='assist.provider_refusal.openai') execute function reject_before()`)
+    const result = await changeAccount(
+      'openai',
+      'new-private-key',
+      createQueueClient(jobBackend(), createOutbox()),
+    ).catch(() => ({ state: 'failed' }))
+    expect(result).toEqual({ state: 'failed' })
+    expect(providerKey('openai')).toBe('previous')
+    await pool.query('drop trigger reject_before on setting')
+    const { rows } = await pool.query(
+      "select input from loopzero_jobs where name='recover-provider-account'",
+    )
+    const job = (await import('../jobs/recover-provider-account')).default
+    const input = rows[0].input
+    await job.handler({
+      input,
+      inputs: [input],
+      traceId: 'recovery',
+      attempt: 1,
+      signal: new AbortController().signal,
+      extendLease: async () => {},
+      queue: undefined as never,
+    })
+    expect(providerKey('openai')).toBe('previous')
+    expect(await readRefusals(getDb())).toMatchObject([{ provider: 'openai' }])
+  } finally {
+    await pool.query(
+      'drop trigger if exists reject_before on setting; drop function if exists reject_before()',
+    )
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
     rmSync(dir, { recursive: true })

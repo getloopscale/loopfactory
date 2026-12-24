@@ -11,7 +11,6 @@ import {
   deferSeconds,
   parsePause,
   pauseAfter,
-  PROVIDER_PAUSE_MS,
   type Admission,
   type ProviderPause,
 } from './provider-pause'
@@ -117,6 +116,32 @@ export type DeferDeps = {
   spreadMs?: number
 }
 
+// A recovery UPDATE can finish between the admission read and the queue insert. Once the
+// insert is visible, either this check sees recovery or the next recovery sees the job.
+async function enqueueDeferred(
+  db: Database,
+  job: DeferredJob,
+  deps: DeferDeps,
+  until: Date,
+  now: Date,
+) {
+  const idempotencyKey = pausedKey(job, until.getTime(), now)
+  const spread = Math.floor(Math.random() * (deps.spreadMs ?? DEFER_SPREAD_MS))
+  const delaySeconds = until > now ? deferSeconds(until, now, spread) : 0
+  await deps.enqueue({ name: job.name, input: job.input, idempotencyKey, delaySeconds })
+  if (!delaySeconds) return
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
+    const current = await readPause(tx as unknown as Database)
+    if (current?.until !== until.toISOString()) {
+      await tx.execute(sql`update loopzero_jobs set available_at=now()
+        where name=${job.name} and idempotency_key=${idempotencyKey}
+          and available_at>now() and available_at<'infinity'
+          and failed_at is null and locked_until is null and attempts=0`)
+    }
+  })
+}
+
 /**
  * Queues the job again, with the same input, for after the pause, when the provider is paused; the caller then
  * returns without running it. The task stays where it is and spends no automatic retry.
@@ -129,14 +154,7 @@ export async function deferWhilePaused(
   const now = deps.now ?? new Date()
   const admission = await admitSandbox(db, now)
   if (admission.kind !== 'wait') return false
-  const spread = Math.floor(Math.random() * (deps.spreadMs ?? DEFER_SPREAD_MS))
-  const delaySeconds = deferSeconds(admission.until, now, spread)
-  await deps.enqueue({
-    name: job.name,
-    input: job.input,
-    idempotencyKey: pausedKey(job, admission.until.getTime(), now),
-    delaySeconds,
-  })
+  await enqueueDeferred(db, job, deps, admission.until, now)
   console.log(
     JSON.stringify({
       event: 'run_deferred',
@@ -154,10 +172,7 @@ export function deferJobWhilePaused(job: DeferredJob): Promise<boolean> {
   return deferWhilePaused(getDb(), job, { enqueue: (queued) => jobBackend().enqueue(queued) })
 }
 
-/**
- * Queues the job again, with the same input, for after the pause a refusal just recorded. When no pause is in
- * force any more (it ended meanwhile), the job waits one `PROVIDER_PAUSE_MS` instead of starting at once.
- */
+/** A refusal still needs a replacement job even when activation already ended its pause. */
 export async function deferAfterRefusal(
   db: Database,
   job: DeferredJob,
@@ -166,21 +181,14 @@ export async function deferAfterRefusal(
   const now = deps.now ?? new Date()
   // Read only: claiming the probe here would hold other runs for a cool-down for a run that does not start.
   const pause = await readPause(db)
-  const end = pause ? Date.parse(pause.until) : Number.NaN
-  const until = end > now.getTime() ? end : now.getTime() + PROVIDER_PAUSE_MS
-  const spread = Math.floor(Math.random() * (deps.spreadMs ?? DEFER_SPREAD_MS))
-  await deps.enqueue({
-    name: job.name,
-    input: job.input,
-    idempotencyKey: pausedKey(job, until, now),
-    delaySeconds: deferSeconds(new Date(until), now, spread),
-  })
+  const until = pause && Date.parse(pause.until) > now.getTime() ? new Date(pause.until) : now
+  await enqueueDeferred(db, job, deps, until, now)
   console.log(
     JSON.stringify({
       event: 'run_deferred',
       job: job.name,
       taskId: job.taskId,
-      until: new Date(until).toISOString(),
+      until: until.toISOString(),
     }),
   )
 }
@@ -191,8 +199,12 @@ export function deferJobAfterRefusal(job: DeferredJob): Promise<void> {
 }
 
 /** Only jobs deferred by this module can be advanced. A held job must stay held. */
-export async function resumeAfterAccountChange(db: Database) {
+export async function resumeAfterAccountChange(db: Database, cutoff?: Date) {
   await db.execute(sql`select pg_advisory_xact_lock(hashtext(${PROVIDER_PAUSE_KEY}))`)
+  if (cutoff) {
+    const [row] = await db.select().from(setting).where(eq(setting.key, PROVIDER_PAUSE_KEY))
+    if (row && row.updatedAt > cutoff) return
+  }
   await endPause(db)
   await db.execute(sql`update loopzero_jobs set available_at = now()
     where idempotency_key ~ '-paused-[0-9]+-at-[0-9]+$'

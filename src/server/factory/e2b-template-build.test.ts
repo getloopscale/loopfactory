@@ -42,3 +42,18 @@ it('does not assume a forbidden alias is usable', async () => {
     statusCode: 403,
   })
 })
+
+it('refuses activation if the standard tag disappears during the browser build', async () => {
+  let browserReady = false
+  vi.mocked(Template.getTags).mockImplementation(async (name) => {
+    const tag = browserReady ? E2B_BROWSER_TEMPLATE : E2B_TEMPLATE
+    return (name === tag.split(':')[0] ? [{ tag: tag.split(':')[1] }] : []) as Awaited<
+      ReturnType<typeof Template.getTags>
+    >
+  })
+  vi.mocked(Template.build).mockImplementation(async () => {
+    browserReady = true
+    return {} as Awaited<ReturnType<typeof Template.build>>
+  })
+  await expect(prepareTemplates('candidate', async () => {})).rejects.toThrow(/tag unavailable/)
+})

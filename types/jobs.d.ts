@@ -7,6 +7,10 @@
  */
 declare module 'loopzero/server/jobs' {
   interface JobRegistry {
+    'recover-provider-account': {
+      provider: Exclude<import('../src/shared/panel').KeyProvider, 'e2b'>
+      id: string
+    }
     'prepare-e2b-account': { id: string }
     'evaluate-configuration': { id: number }
     /** Runs one task end to end: sandbox, agent, push of `factory/<issue>`. */

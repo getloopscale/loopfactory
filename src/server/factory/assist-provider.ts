@@ -8,7 +8,7 @@
 // A key the provider refuses (#1137) is watched the same way: the judges, the drafter and the coordinator on
 // OpenRouter failed for days with `auth_failed (HTTP 401)` and only the service log said so.
 import type { Plugin } from 'loopzero-agents'
-import { and, eq, like, lt, sql } from 'drizzle-orm'
+import { and, eq, like, lt, lte, sql } from 'drizzle-orm'
 
 import type { AssistProviderRefusal, AssistRefusalReason } from '../../shared/panel'
 import { getDb, type Database } from '../db'
@@ -287,8 +287,10 @@ export function watchedProviders(
   })
 }
 
-export async function clearProviderRefusal(db: Database, provider: string) {
+export async function clearProviderRefusal(db: Database, provider: string, cutoff?: Date) {
   const key = refusalKey(provider)
   await db.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
-  await db.delete(setting).where(eq(setting.key, key))
+  await db
+    .delete(setting)
+    .where(and(eq(setting.key, key), cutoff ? lte(setting.updatedAt, cutoff) : undefined))
 }

@@ -5,6 +5,7 @@ import { changeAccount, prepareAccount, buildProgress } from '../panel/provider-
 import { providerKey } from './provider-keys'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,6 +13,7 @@ import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { setting } from '../db/schema'
 
+import prepareJob from '../jobs/prepare-e2b-account'
 import { jobBackend } from './job-backend'
 import { holdJob, type HeldJob } from './task-writer'
 import { PROVIDER_PAUSE_MS } from './provider-pause'
@@ -219,7 +221,7 @@ describe('a job whose sandbox the provider refused', () => {
     })
   })
 
-  it('waits one pause when none is in force any more, instead of starting at once', async () => {
+  it('queues immediately when recovery already ended the pause', async () => {
     const enqueue = vi.fn(async () => {})
 
     await deferAfterRefusal(getDb(), job, { enqueue, now: NOW, spreadMs: 0 })
@@ -227,7 +229,7 @@ describe('a job whose sandbox the provider refused', () => {
     expect(enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         input: { taskId: 41, mergeBase: true },
-        delaySeconds: PROVIDER_PAUSE_MS / 1000,
+        delaySeconds: 0,
       }),
     )
   })
@@ -338,21 +340,11 @@ describe('an E2B account change', () => {
     vi.stubGlobal('fetch', async () => Response.json([]))
     await getPool().query('truncate loopzero_jobs')
     await pauseOnRefusal(getDb(), REFUSED)
-    const queue = {
-      enqueueInTransaction: vi.fn(
-        async (
-          client: Parameters<ReturnType<typeof jobBackend>['enqueueInTransaction']>[0],
-          name: string,
-          input: { id: string },
-        ) => {
-          id = input.id
-          await jobBackend().enqueueInTransaction(client, { name, input })
-        },
-      ),
-    }
-    expect(await changeAccount('e2b', candidate, queue as never)).toEqual({ state: 'queued' })
+    const queue = createQueueClient(jobBackend(), createOutbox())
+    expect(await changeAccount('e2b', candidate, queue)).toEqual({ state: 'queued' })
     expect(await buildProgress(getDb())).toBe('queued')
     const jobs = await getPool().query('select input from loopzero_jobs')
+    id = jobs.rows[0].input.id
     expect(jobs.rows).toEqual([{ input: { id } }])
     expect(JSON.stringify(jobs.rows)).not.toContain(candidate)
   })
@@ -361,6 +353,56 @@ describe('an E2B account change', () => {
     vi.unstubAllGlobals()
     rmSync(dir, { recursive: true })
   })
+
+  it('recovers an expired template lease through the real queue without rebuilding', async () => {
+    const backend = jobBackend()
+    const options = { maxAttemptsByName: { [prepareJob.name]: prepareJob.maxAttempts } }
+    expect(await backend.dequeue(options)).toMatchObject([{ attempts: 1, input: { id } }])
+    await getPool().query("update loopzero_jobs set locked_until=now()-interval '1 second'")
+    const [delivery] = await backend.dequeue(options)
+    expect(delivery?.attempts).toBe(2)
+    const input = { id }
+    await prepareJob.handler({
+      input,
+      inputs: [input],
+      traceId: 'recovery',
+      attempt: delivery.attempts,
+      signal: new AbortController().signal,
+      extendLease: async () => {},
+      queue: undefined as never,
+    })
+    expect(await buildProgress(getDb())).toBe('failed')
+    expect(providerKey('e2b')).toBe('old-team')
+    expect(await readPause(getDb())).not.toBeNull()
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it.each(['admission', 'refusal', 'already resumed'])(
+    'wakes a job racing activation at %s',
+    async (timing) => {
+      const recover = () => prepareAccount(id, false, async () => {})
+      if (timing === 'already resumed') await recover()
+      const defer = timing === 'admission' ? deferWhilePaused : deferAfterRefusal
+      await defer(
+        getDb(),
+        { name: 'run-task', input: { taskId: 26 }, taskId: 26 },
+        {
+          enqueue: async (queued) => {
+            if (timing !== 'already resumed') await recover()
+            await jobBackend().enqueue(queued)
+          },
+        },
+      )
+      expect(providerKey('e2b')).toBe(candidate)
+      expect(
+        (
+          await getPool().query(
+            "select available_at <= now() as due from loopzero_jobs where name='run-task'",
+          )
+        ).rows,
+      ).toEqual([{ due: true }])
+    },
+  )
 
   it('keeps the active key until both templates are ready, then wakes only paused jobs', async () => {
     await deferWhilePaused(

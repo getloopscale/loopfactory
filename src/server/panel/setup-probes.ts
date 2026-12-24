@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 
+import { z } from 'zod'
 import type { KeyProvider } from '../../shared/panel'
 import type { KeyCheck, Probes } from './setup'
 
@@ -104,6 +105,21 @@ export const realProbes: Probes = {
   openrouterKey: (key) => openrouterKey(key),
 }
 
+const identifier = z.string().trim().min(1)
+const confirmation = {
+  e2b: z.array(z.object({ sandboxID: identifier })),
+  openrouter: z.object({ data: z.object({ label: identifier, usage: z.number() }) }),
+  anthropic: z.object({
+    data: z.array(z.object({ type: z.literal('model'), id: identifier })),
+    has_more: z.boolean(),
+  }),
+  openai: z.object({
+    object: z.literal('list'),
+    data: z.array(z.object({ object: z.literal('model'), id: identifier })),
+  }),
+  vercel: z.object({ id: identifier, accountId: identifier }),
+}
+
 /** A candidate must get a positive answer. Never follow a redirect with a provider header. */
 export async function checkProviderKey(
   provider: KeyProvider,
@@ -128,7 +144,20 @@ export async function checkProviderKey(
   const [url, headers] = requests[provider]
   try {
     const res = await ask(url, { headers, redirect: 'error', signal: AbortSignal.timeout(ASK_MS) })
-    if (res.ok) return { state: 'accepted' }
+    if (res.ok) {
+      if (res.status !== 200) return undefined
+      const body: unknown = await res.json()
+      if (provider === 'vercel') {
+        const project = confirmation.vercel.safeParse(body)
+        if (
+          !project.success ||
+          project.data.id !== env.VERCEL_PROJECT_ID ||
+          project.data.accountId !== env.VERCEL_TEAM_ID
+        )
+          return undefined
+      } else if (!confirmation[provider].safeParse(body).success) return undefined
+      return { state: 'accepted' }
+    }
     const said = providerSaid(await res.text(), key)
     return { state: 'refused', status: res.status, said }
   } catch {

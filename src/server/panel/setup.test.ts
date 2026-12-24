@@ -430,7 +430,9 @@ describe('asking OpenRouter whether it takes the key', () => {
     (async () => new Response(body, { status })) as unknown as typeof fetch
 
   it('tells a refused key, with what OpenRouter said, from an accepted one', async () => {
-    expect(await openrouterKey('k', answer(200, '{"data":{}}'))).toEqual({ state: 'accepted' })
+    expect(await openrouterKey('k', answer(200, '{"data":{"label":"factory","usage":0}}'))).toEqual(
+      { state: 'accepted' },
+    )
     expect(
       await openrouterKey('k', answer(401, '{"error":{"message":"User not found.","code":401}}')),
     ).toEqual({ state: 'refused', status: 401, said: 'User not found.' })

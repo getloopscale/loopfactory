@@ -12,7 +12,7 @@ import { AHEAD_OF_RUNS } from '../factory/job-backend'
 import {
   discardCandidate,
   readCandidate,
-  refreshModelKeys,
+  KEY_VARIABLE,
   saveKey,
   stageCandidate,
   storedKey,
@@ -45,40 +45,72 @@ async function lock(db: Database) {
   await db.execute(sql`select pg_advisory_xact_lock(hashtext(${STATE}))`)
 }
 
-async function queueBuild(key: string, queue: QueueClient): Promise<AccountResult> {
+type ImmediateProvider = Exclude<KeyProvider, 'e2b'>
+const activationLock = (provider: ImmediateProvider) => 'setup.activation.' + provider
+const pendingKey = (provider: ImmediateProvider, id: string) => activationLock(provider) + '.' + id
+
+/** Commit the recovery delivery before publishing a key. The queue and setting hold only its UUID. */
+async function schedule(provider: KeyProvider, key: string, queue: QueueClient) {
   const id = randomUUID()
   const client = await getPool().connect()
   try {
-    stageCandidate(id, key)
+    if (provider === 'e2b') stageCandidate(id, key)
     await drizzle(client, { schema }).transaction(async (tx) => {
-      const db = tx as unknown as Database
-      await lock(db)
-      await record(db, { id, progress: 'queued' })
-      await queue.enqueueInTransaction(
-        client,
-        'prepare-e2b-account',
-        { id },
-        { idempotencyKey: 'prepare-e2b-' + id, ...AHEAD_OF_RUNS },
-      )
+      if (provider === 'e2b') {
+        const db = tx as unknown as Database
+        await lock(db)
+        await record(db, { id, progress: 'queued' })
+        await queue.enqueueInTransaction(
+          client,
+          'prepare-e2b-account',
+          { id },
+          { idempotencyKey: 'prepare-e2b-' + id, ...AHEAD_OF_RUNS },
+        )
+      } else {
+        await tx.insert(schema.setting).values({ key: pendingKey(provider, id), value: id })
+        await queue.enqueueInTransaction(
+          client,
+          'recover-provider-account',
+          { provider, id },
+          { idempotencyKey: 'recover-provider-' + id, delaySeconds: 5 },
+        )
+      }
     })
-    return { state: 'queued' }
-  } catch {
-    discardCandidate(id)
-    return { state: 'failed' }
+    return id
+  } catch (error) {
+    if (provider === 'e2b') discardCandidate(id)
+    throw error
   } finally {
     client.release()
   }
 }
 
-async function activate(db: Database, provider: KeyProvider, key: string, id?: string) {
+async function activate(db: Database, provider: KeyProvider, id: string, key?: string) {
+  const active = storedKey(provider)
+  const replay = active?.id === id
+  // Recovery can finish a published change but cannot publish one that the request failed.
+  if (!replay && provider !== 'e2b' && key === undefined) return
+  const cutoff = replay ? new Date(active.setAt) : undefined
   if (provider === 'e2b' || provider === 'vercel') {
     if ((process.env.FACTORY_SANDBOX?.trim() || 'vercel') === provider)
-      await resumeAfterAccountChange(db)
+      await resumeAfterAccountChange(db, cutoff)
   } else {
-    await clearProviderRefusal(db, provider)
+    await clearProviderRefusal(db, provider, cutoff)
   }
-  saveKey(provider, key, process.env, id)
-  if (provider !== 'e2b' && provider !== 'vercel') refreshModelKeys()
+  if (!replay) saveKey(provider, key ?? readCandidate(id), process.env, id)
+}
+
+/** The request normally finishes first. A worker can finish the very same activation after a crash.
+ * The conditional delete locks the intent until commit and makes duplicate and superseded jobs inert. */
+export async function finishActivation(provider: ImmediateProvider, id: string, key?: string) {
+  await getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${activationLock(provider)}))`)
+    const claimed = await tx
+      .delete(schema.setting)
+      .where(eq(schema.setting.key, pendingKey(provider, id)))
+      .returning({ key: schema.setting.key })
+    if (claimed.length) await activate(tx as unknown as Database, provider, id, key)
+  })
 }
 
 export async function changeAccount(
@@ -91,8 +123,16 @@ export async function changeAccount(
   const result = await checkProviderKey(provider, key)
   if (!result) return { state: 'unavailable' }
   if (result.state === 'refused') return result
-  if (provider === 'e2b') return queueBuild(key, queue)
-  await getDb().transaction((tx) => activate(tx as unknown as Database, provider, key))
+  const id = await schedule(provider, key, queue)
+  if (provider === 'e2b') return { state: 'queued' }
+  try {
+    await finishActivation(provider, id, key)
+  } catch (error) {
+    // A failed commit cannot undo the rename. The durable job still owns the cleanup.
+    if (storedKey(provider)?.id !== id) throw error
+  }
+  if (storedKey(provider)?.id !== id) return { state: 'failed' }
+  if (provider !== 'vercel') process.env[KEY_VARIABLE[provider]] = key
   return { state: 'saved' }
 }
 
@@ -108,7 +148,7 @@ export async function prepareAccount(id: string, interrupted: boolean, prepare =
       const active = storedKey('e2b')
       if (step === 'activate' || active?.id === id) {
         await db.delete(schema.setting).where(eq(schema.setting.key, STATE))
-        await activate(db, 'e2b', active?.id === id ? active.key : readCandidate(id), id)
+        await activate(db, 'e2b', id)
         return false
       }
       await record(db, { id, progress: step })

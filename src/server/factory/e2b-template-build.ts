@@ -36,13 +36,14 @@ export async function prepareTemplates(
   key: string,
   progress: (step: 'default' | 'browser') => Promise<void>,
 ) {
+  const available = (tag: string) =>
+    templateTagExists(tag, (name) => Template.getTags(name, { apiKey: key }))
   for (const browser of [false, true]) {
     await progress(browser ? 'browser' : 'default')
     const tag = browser ? E2B_BROWSER_TEMPLATE : E2B_TEMPLATE
-    const available = () =>
-      templateTagExists(tag, (name) => Template.getTags(name, { apiKey: key }))
-    if (await available()) continue
-    await buildTemplate(browser, key)
-    if (!(await available())) throw new Error('Template tag unavailable after build')
+    if (!(await available(tag))) await buildTemplate(browser, key)
   }
+  // The second build can take minutes. Confirm the pair on this team immediately before activation.
+  const ready = await Promise.all([E2B_TEMPLATE, E2B_BROWSER_TEMPLATE].map(available))
+  if (!ready.every(Boolean)) throw new Error('Template tag unavailable after build')
 }

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { KEY_PROVIDERS } from '../../shared/panel'
 import { providerKey, saveKey } from '../factory/provider-keys'
 import { changeAccount } from './provider-account'
+import { checkProviderKey } from './setup-probes'
 
 let dir: string
 beforeEach(() => {
@@ -42,5 +43,38 @@ it.each(KEY_PROVIDERS)(
     expect(await changeAccount(provider, key, {} as never)).toEqual({ state: 'unavailable' })
     expect(providerKey(provider)).toBe('previous')
     expect(JSON.stringify([result, log.mock.calls, error.mock.calls])).not.toContain(key)
+  },
+)
+
+const replies = {
+  e2b: [{ sandboxID: 's123' }],
+  vercel: { id: 'project', accountId: 'team' },
+  anthropic: { data: [{ type: 'model', id: 'claude' }], has_more: false },
+  openai: { object: 'list', data: [{ object: 'model', id: 'gpt' }] },
+  openrouter: { data: { label: 'factory', usage: 0 } },
+}
+it.each(KEY_PROVIDERS)(
+  'requires a recognizable %s confirmation before changing accounts',
+  async (provider) => {
+    saveKey(provider, 'previous')
+    const ask = vi.fn(async () => Response.json(replies[provider]))
+    vi.stubGlobal('fetch', ask)
+    expect(await checkProviderKey(provider, 'candidate')).toEqual({ state: 'accepted' })
+    for (const response of [
+      new Response(null, { status: 204 }),
+      new Response('<html>login</html>'),
+      new Response('{'),
+      Response.json({ data: {} }),
+      Response.json({ data: [{}] }),
+      Response.json([{}]),
+      Response.json({ id: 'other', accountId: 'team' }),
+      Response.json({ id: 'project', accountId: 'other' }),
+    ]) {
+      ask.mockResolvedValueOnce(response)
+      expect(await changeAccount(provider, 'candidate', {} as never)).toEqual({
+        state: 'unavailable',
+      })
+      expect(providerKey(provider)).toBe('previous')
+    }
   },
 )
