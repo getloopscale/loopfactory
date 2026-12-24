@@ -14,9 +14,11 @@ function setup() {
     Response.json({ commit: version.commit }),
   ]
   const fetcher = vi.fn<typeof fetch>(async () => responses.shift()!)
-  const deploy = vi.fn(async () => version.commit)
+  const prune = vi.fn(async () => {})
+  const deploy = vi.fn(async () => ({ commit: version.commit, prune }))
   return {
     responses,
+    prune,
     fetcher,
     deploy,
     run: () => runGate(version, access, { fetch: fetcher, deploy }),
@@ -25,6 +27,23 @@ function setup() {
 afterEach(() => {
   vi.useRealTimers()
 })
+it('prunes the gate checkout after the replacement passes health', async () => {
+  const { run, fetcher, prune } = setup()
+  await run()
+  expect(prune).toHaveBeenCalledOnce()
+  expect(prune.mock.invocationCallOrder[0]).toBeGreaterThan(fetcher.mock.invocationCallOrder[0])
+})
+
+it('retains gate assets when the replacement never serves the commit', async () => {
+  vi.useFakeTimers()
+  const { run, fetcher, prune } = setup()
+  fetcher.mockImplementation(async () => Response.json({ commit: null }))
+  const failed = expect(run()).rejects.toThrow('staging serves')
+  await vi.advanceTimersByTimeAsync(125_000)
+  await failed
+  expect(prune).not.toHaveBeenCalled()
+})
+
 it('authenticates, opens a listed task, reads the queue and checks the build again', async () => {
   const { run, fetcher } = setup()
   await run()
@@ -81,7 +100,7 @@ it.each(['deployment', 'health', 'login', 'board', 'task', 'queue', 'final healt
     const pending = runGate(version, access, {
       deploy: async (_, s) => {
         signal = s
-        return step === 'deployment' ? hang() : version.commit
+        return step === 'deployment' ? hang() : { commit: version.commit, prune: async () => {} }
       },
       fetch: async () =>
         ['health', 'login', 'board', 'task', 'queue', 'final health'][index++] === step
