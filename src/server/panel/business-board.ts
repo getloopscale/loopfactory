@@ -401,7 +401,8 @@ export async function businessBoard(
         stalled: stalled(column, since, now),
         queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
         question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
-        unpostedAnswer: unpostedQuestion === undefined ? null : { questionId: unpostedQuestion },
+        unpostedAnswer:
+          unpostedQuestion === undefined ? null : { taskId: card.id, questionId: unpostedQuestion },
         versions,
         releaseCheck: round ?? null,
         mayTakeMoreRounds: mayTakeMoreRounds(labels),

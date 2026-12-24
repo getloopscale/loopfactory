@@ -1,5 +1,3 @@
-ALTER TABLE "business_review" ADD COLUMN "plan_id" integer;--> statement-breakpoint
-ALTER TABLE "business_review" ADD CONSTRAINT "business_review_plan_id_plan_id_fk" FOREIGN KEY ("plan_id") REFERENCES "public"."plan"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "business_request" ADD COLUMN "plan_id" integer;--> statement-breakpoint
 ALTER TABLE "plan" ADD COLUMN "confirmed_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "plan_item" ADD COLUMN "filing_at" timestamp with time zone;--> statement-breakpoint

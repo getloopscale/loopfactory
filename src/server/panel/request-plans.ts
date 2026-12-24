@@ -88,7 +88,8 @@ export function planCard(
     issueNumber: i.issueNumber,
     column: children[index]?.column ?? ('queued' as const),
   }))
-  const waiting = children.find((c) => c?.question || c?.unpostedAnswer)
+  const waiting = children.find((c) => c?.question)
+  const retry = children.find((c) => c?.unpostedAnswer)
   const order: BusinessColumn[] = [
     'needs_answer',
     'with_engineering',
@@ -136,7 +137,7 @@ export function planCard(
     stalled: stalled(column, since, now),
     queuePosition: null,
     question: waiting?.question ?? null,
-    unpostedAnswer: waiting?.unpostedAnswer ?? null,
+    unpostedAnswer: retry?.unpostedAnswer ?? null,
     review: column === 'live' ? anchor?.review : undefined,
     canAskForChanges: column === 'live' && anchor?.canAskForChanges,
     versions: [...new Set(children.flatMap((c) => c?.versions ?? []))],

@@ -311,6 +311,7 @@ export function RequestCard({
 }) {
   const { t } = useCopy()
   const time = inColumn(card.since, now)
+  const retry = card.unpostedAnswer
   return (
     <li className="space-y-1.5 px-4 py-3 text-sm" data-stalled={card.stalled || undefined}>
       <div className="flex flex-wrap items-center gap-2">
@@ -396,14 +397,15 @@ export function RequestCard({
           <LiveActions card={card} role={role} onChange={onChange} />
         </>
       ) : null}
-      {role !== 'viewer' && card.unpostedAnswer && card.taskId !== null ? (
+      {role !== 'viewer' && retry ? (
         <div className="space-y-1">
           <p className="text-xs">{t.requests.answerNotPosted}</p>
           <Retry
+            key={`retry:${retry.taskId}:${retry.questionId}`}
             label={t.requests.postAgain}
             send={() =>
-              post(`/api/requests/${card.taskId}/answer`, {
-                questionId: card.unpostedAnswer!.questionId,
+              post(`/api/requests/${retry.taskId}/answer`, {
+                questionId: retry.questionId,
                 text: '',
               }).then(() => undefined)
             }
@@ -418,7 +420,12 @@ export function RequestCard({
             <p className="whitespace-pre-wrap">{card.question.text}</p>
           </div>
         ) : (
-          <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
+          <Answer
+            key={`answer:${card.taskId}:${card.question.id}`}
+            taskId={card.taskId}
+            question={card.question}
+            onAnswered={onChange}
+          />
         )
       ) : null}
       {!card.plan && (role === 'pm' || role === 'owner') && card.taskId !== null ? (

@@ -1502,6 +1502,12 @@ describe('reviewing a live request', () => {
 })
 
 describe('plans inside Requests', () => {
+  it('has a review-to-plan foreign key after upgrading a database that recorded 0091', async () => {
+    const { rows } = await getPool().query(
+      `select conname from pg_constraint where conrelid='business_review'::regclass and confrelid='plan'::regclass and contype='f'`,
+    )
+    expect(rows).toEqual([{ conname: 'business_review_plan_id_plan_id_fk' }])
+  })
   it('backfills historical plans without losing their dates, selections or issued steps', async () => {
     const db = getDb()
     const createdAt = new Date(Date.now() - 3 * 86_400_000)
@@ -1731,6 +1737,28 @@ describe('plans inside Requests', () => {
     await ship(102)
     return { deps, world, first }
   }
+  it('keeps a retry on its own step while another needs an answer and after all steps ship', async () => {
+    const { first } = await shippedPlan()
+    const db = getDb()
+    const [second] = await db.select().from(task).where(eq(task.issueNumber, 101))
+    const pending = await aQuestion(second.id, { answer: 'Earlier', answeredAt: new Date() })
+    await db.insert(requestAnswer).values({ questionId: pending.id, actor: ALICE.actor })
+    const retry = { taskId: second.id, questionId: pending.id }
+    expect((await cardsOf(ALICE))[0]).toMatchObject({
+      column: 'live',
+      taskId: first,
+      unpostedAnswer: retry,
+    })
+    await db.update(task).set({ stage: 'waiting' }).where(eq(task.issueNumber, 102))
+    const [third] = await db.select().from(task).where(eq(task.issueNumber, 102))
+    const q = await aQuestion(third.id)
+    expect((await cardsOf(ALICE))[0]).toMatchObject({
+      column: 'needs_answer',
+      taskId: third.id,
+      question: { id: q.id },
+      unpostedAnswer: retry,
+    })
+  })
   const change = { kind: 'changes', note: 'Add navigation' } as const
   it('preserves the requester and request kind on a plan follow-up', async () => {
     const { deps, first } = await shippedPlan()
