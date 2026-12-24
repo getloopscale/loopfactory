@@ -5651,6 +5651,10 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Wait for owner approval after CI passes and before merging.',
+    'Wait for owner approval after pushing the commit and before merging.',
+    'Wait for owner approval for the wording and release notes before merging.',
+    'Do not merge without owner approval for the wording, and the footer is optional.',
     'Draft a welcome note, and do not merge until the owner approves.',
     'Update the README and tests and do not merge until the owner approves.',
     'Update `README.md` and wait for owner approval before merging.',
@@ -5732,6 +5736,9 @@ describe('run-task delivery for a newly opened factory issue', () => {
     'Do not wait for owner approval before merging.',
     'Only merge after owner approval for this change has been waived.',
     'Update the README to say that contributors must run tests and wait for owner approval before merging.',
+    'Only merge after owner approval for build and release is waived.',
+    'Only merge after owner approval for design and review is waived.',
+    'Only merge after owner approval for the wording and release notes is waived.',
     'Only merge after owner approval for the wording and the layout is waived.',
     'Only merge after owner approval for `README.md` is waived.',
     'Only merge after owner approval is no longer mandatory.',

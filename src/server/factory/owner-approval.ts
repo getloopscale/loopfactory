@@ -12,8 +12,17 @@ const objects =
 const action =
   /(?:draft|write|add|run|update|revise|create|fix|push|implement|prepare|change|do not change|(?:document|describe|explain)(?= the (?:setup|changes)\b))/
 const task = `${action.source}${objects.source}`
-const pushed = /(?:the )?(?:(?:commit|work) is|changes are) pushed/
-const milestone = `(?:after|once|when) (?:(?:the )?checks pass(?: and ${pushed.source})?|${pushed.source})`
+// The same prerequisites can introduce a request, qualify it, or precede
+// approval in a merge condition ("only merge after CI passes and ...").
+const checks =
+  /(?:all )?(?:the )?(?:required )?(?:ci|build|verification|checks?|tests?)(?: checks?)?/
+const passed =
+  /(?:pass(?:es)?|succeeds?|completes?|finish(?:es)?|(?:is|are) green|(?:has|have) (?:passed|succeeded|completed|finished))/
+const verified = `(?:${checks.source}(?: and ${checks.source})? ${passed.source}|running ${checks.source})`
+const work = /(?:the )?(?:commit|code|work|changes?|branch)/
+const pushed = `(?:${work.source} (?:is|are|has been|have been) pushed|(?:you push|pushing)(?: ${work.source})?)`
+const prerequisite = `(?:${verified}(?: and ${pushed})?|${pushed}(?: and ${verified})?)`
+const milestone = `(?:after|once|when) ${prerequisite}`
 const connector = /(?:, (?:and )?| and | then )(?:then )?/
 const explicit = /(?:you do not need to|(?:document|explain) how to)/
 const independent = /(?=you must |(?:do not|don't|never) merge )/
@@ -26,13 +35,13 @@ const approval =
   /(?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b)/
 const subject = `(?! (?:[\\w-]+ )*waiver\\b)${objects.source}`
 const passive = /(?:explicitly )?approved by (?:the )?owner\b/
-const gate = `${merge.source}(?: checks pass and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
+const gate = `${merge.source}(?: ${prerequisite} and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
 const request =
   /(?:(?:wait for|ask for|request|require|get|obtain) owner approval|(?:wait for|ask) (?:the )?owner to (?:explicitly )?approve|hand\b[^.!?;]*? over (?:to (?:the )?owner for approval|for owner approval)|(?:the )?owner must (?:explicitly )?approve|owner approval (?:(?:is )?required|must be obtained))\b/
-// A merge deadline belongs to the request only until another action or
-// deadline starts. Check completion can qualify the same approval request.
+// A bare word after "and" may name another object ("design and review").
+// Only a separate instruction with its own object ends the request here.
 const qualifier =
-  /(?:,? (?!before\b|after\b|then\b|but\b|owner approval\b|and (?:run|check|verify|test|review|update|write|create|add|push|publish|release|deploy|make|ensure|leave|keep|ask|request|wait)\b)[\w'/-]+)*?/
+  /(?:,? (?!before\b|after\b|then\b|but\b|owner approval\b|and (?:(?:run|verify|check) (?:lint|checks|tests|ci|formatting)\b|[\w-]+ (?:the|a|an|this|all|your) ))[\w'/-]+)*?/
 const timing = `(?:,? ${milestone})?,?(?: and)?`
 const beforeMerge = /\bbefore (?:merging|merge|integration)\b/
 // Keep the merge condition local to the request, in either word order.
@@ -42,9 +51,11 @@ const required = [
   `${beforeMerge.source},? (?:${task}${connector.source})?(?:please )?${request.source}(?! (?:for|on) (?:the )?(?:publishing|publication|release|deployment) only\\b)`,
 ].map((form) => new RegExp(`${command}${form}(?![^.!?;]*\\?)`))
 
-// A scoped waiver needs a predicate about approval itself. An adjective about
-// another action ("leave the footer optional") does not waive approval.
-const scope = `(?:for|of|on)${qualifier.source}`
+// Waivers describe a list of subjects, never actions. A comma before "and"
+// starts an independent clause unless it closes a list of three or more.
+const item =
+  /(?: (?!and\b|but\b|then\b|before\b|after\b|owner approval\b|make sure\b|ensure\b)[\w'/-]+)+/
+const scope = `(?:for|of|on)${item.source}(?:(?:,${item.source})+(?:,? and${item.source})?|(?: and${item.source})*)`
 const waived =
   /(?:made )?(?:waived|bypassed|optional|unnecessary|(?:not|no longer) (?:required|needed|necessary|mandatory|compulsory))/
 const waiver = new RegExp(
@@ -62,7 +73,6 @@ function mandatory(line: string): boolean {
     .replace(/\b(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
     .replace(/\b(merge|merging) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, '$1')
-    .replace(/\b(?:all (?:the )?|the )?(?:required )?(?:checks|tests) pass\b/g, 'checks pass')
     .replace(/\b(?:the )?owner has approved a waiver of owner approval\b/g, '…')
     .replace(waiver, '…')
 
