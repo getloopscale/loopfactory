@@ -61,6 +61,7 @@ describe('the tools of the assistant', () => {
       'create_issue',
       'start_issue',
       'answer_issue',
+      'answer_question',
     ])
   })
 
@@ -76,6 +77,7 @@ describe('the tools of the assistant', () => {
       'factory_status',
       'list_tasks',
       'task_detail',
+      'read_issue',
       'backlog_progress',
       'history_search',
       'history_read',

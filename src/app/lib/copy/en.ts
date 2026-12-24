@@ -607,6 +607,7 @@ export const en = {
     titleField: 'Title',
     bodyField: 'What should it do, and how will you know it works?',
     startNow: 'Start now',
+    needsApproval: 'Require owner approval before merging (needs-approval)',
     create: 'Create job',
     close: 'Close',
   },
@@ -1744,6 +1745,11 @@ export const en = {
       request: (repository: string, issueNumber: string, answer: string) =>
         `Post this answer on ${repository}#${issueNumber} and continue the waiting task?\n\n${answer}`,
     },
+    answerQuestion: {
+      title: 'Answer a waiting question',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Record this answer, continue the task and post it on ${repository}#${issueNumber}?\n\n${answer}`,
+    },
     startIssue: {
       title: 'Start an existing issue',
       request: (repository: string, issueNumber: string) =>
@@ -1838,6 +1844,7 @@ export const en = {
   activity: {
     reads: {
       factory_status: "the factory's state",
+      read_issue: 'the GitHub issue and comments',
       list_tasks: 'the tasks',
       task_detail: 'the details of a task',
       backlog_progress: 'the progress of the backlog',
@@ -1854,6 +1861,7 @@ export const en = {
       answer_issue: 'saved an answer',
       retry_task: 'started a task over',
       request_changes: 'sent work back with a note',
+      answer_question: 'recorded the answer',
       start_issue: 'added the factory label',
       start_job: 'opened an issue and started',
       create_issue: 'opened an issue',
@@ -1976,6 +1984,8 @@ export const en = {
           "Reads the knowledge base in /tmp/knowledge: your rules (knowledge/) and the factory's notes (memory/), only the global ones and this project's. The factory copies the base before the agent starts and again every minute it changes; the sandbox never fetches anything nor keeps a credential of the base.",
         factory_status:
           'The state of the factory now: tasks by stage, the repositories it works in and how each is set up, how it is configured, and the progress of the backlog feeder.',
+        read_issue: 'Reads a GitHub issue, its comments and any waiting question.',
+        answer_question: 'Records an answer, continues the task and posts the answer on GitHub.',
         list_tasks:
           'Lists tasks, the most recently active first, filtered by stage, by lane or column of the board, or by part of the repository name.',
         task_detail:

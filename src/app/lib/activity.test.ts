@@ -55,6 +55,21 @@ describe('what an answer did besides writing', () => {
     expect(result('output-error').did).toEqual([])
   })
 
+  it('distinguishes issue reads from accepted and declined answers', () => {
+    const result = (state: string) =>
+      activityOf({
+        parts: [call('read_issue', 'output-available'), call('answer_question', state)],
+      })
+    expect(result('output-available')).toEqual({
+      looked: ['a issue e os comentários no GitHub'],
+      did: ['registrou a resposta'],
+      refused: [],
+    })
+    expect(result('output-denied').refused).toEqual(['registrou a resposta'])
+    expect(result('output-denied').did).toEqual([])
+    expect(result('output-error').did).toEqual([])
+  })
+
   it('reports the factory label only after success and distinguishes rejection', () => {
     const result = (state: string) => activityOf({ parts: [call('start_issue', state)] })
     expect(result('output-available').did).toEqual(['adicionou a etiqueta factory'])

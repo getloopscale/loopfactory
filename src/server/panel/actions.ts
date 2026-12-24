@@ -433,7 +433,7 @@ export async function requestWaitingChanges(
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
-    { text, by: 'owner', verifiedOwner: true },
+    { text, by: 'owner', verifiedOwner: true, requestChanges: true },
     new Date(),
     deps.answerTtlMs,
     async (tx) => {

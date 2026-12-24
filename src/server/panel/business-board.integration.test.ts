@@ -26,6 +26,8 @@ import type { Issue } from '../github/issues'
 import type { IssueComment } from '../github/pulls'
 
 import {
+  answerChatQuestion,
+  readChatIssue,
   answerRequest,
   boardAnswerMarker,
   businessBoard,
@@ -636,6 +638,96 @@ const jobs = async () =>
   (await getPool().query<{ name: string }>('select name from loopzero_jobs order by id')).rows.map(
     (r) => r.name,
   )
+
+describe('answering GitHub issues from owner chat', () => {
+  const target = { repository: 'paulo/app', issueNumber: 88 }
+  const reply = (questionId: number) => ({ ...target, questionId, answer: 'Hello!\n' })
+
+  it('reads the GitHub state and comments with or without a released task', async () => {
+    const { world, deps } = github()
+    world.issues.push({
+      repo: 'Paulo/App',
+      number: 88,
+      title: 'Greeting',
+      body: 'Choose one',
+      labels: [],
+      state: 'closed',
+    })
+    await deps.api.commentOnIssue('Paulo/App', 't', 88, 'First')
+    await deps.api.commentOnIssue('Paulo/App', 't', 89, 'Unrelated')
+    await deps.api.commentOnIssue('Paulo/App', 't', 88, 'Last')
+    expect(await readChatIssue(deps, target)).toMatchObject({
+      repository: 'Paulo/App',
+      issue: { state: 'closed', body: 'Choose one' },
+      comments: [{ body: 'First' }, { body: 'Last' }],
+      task: null,
+      question: null,
+    })
+    const id = await aTask(88, ['released'])
+    expect((await readChatIssue(deps, target)).task).toEqual({ id, stage: 'released' })
+  })
+
+  it('resolves the exact waiting issue and records one verified owner reply and resume', async () => {
+    const { world, deps } = github()
+    const other = await aTask(88, ['waiting'])
+    await getDb().update(task).set({ repository: 'other/app' }).where(eq(task.id, other))
+    const unrelated = await aQuestion(other)
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id, { origin: 'agent', body: 'Greeting?' })
+    expect(id).not.toBe(88)
+    expect(await readChatIssue(deps, target)).toMatchObject({
+      task: { id, stage: 'waiting' },
+      question: { id: q.id, body: 'Greeting?' },
+    })
+    await expect(answerChatQuestion(deps, reply(unrelated.id))).rejects.toThrow('not waiting')
+    expect(await answerChatQuestion(deps, reply(q.id))).toMatchObject({
+      taskId: id,
+      commentId: '500',
+    })
+    await expect(answerChatQuestion(deps, reply(q.id))).rejects.toThrow('already answered')
+    const [stored] = await getDb().select().from(question).where(eq(question.id, q.id))
+    expect(stored.answerReplies).toMatchObject([
+      { verifiedOwner: true, text: 'Hello!\n', by: 'owner, in panel chat' },
+    ])
+    expect(world.comments).toMatchObject([{ issue: 88, body: expect.stringContaining('Hello!\n') }])
+    expect(world.comments[0].body).toContain('panel chat')
+    expect(await jobs()).toEqual(['resume-task'])
+    expect((await readChatIssue(deps, target)).question).toBeNull()
+  })
+
+  it('refuses disabled repositories, missing tasks and superseded questions without side effects', async () => {
+    const { world, deps } = github()
+    await expect(answerChatQuestion(deps, reply(1))).rejects.toThrow('no GitHub task')
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id)
+    await aQuestion(id)
+    const disabled = { ...reply(q.id), repository: 'paulo/off' }
+    await expect(readChatIssue(deps, disabled)).rejects.toThrow('not enabled')
+    await expect(answerChatQuestion(deps, disabled)).rejects.toThrow('not enabled')
+    await expect(answerChatQuestion(deps, reply(q.id))).rejects.toThrow('not waiting')
+    expect(world.comments).toEqual([])
+    expect(await jobs()).toEqual([])
+  })
+
+  it('reconciles a lost comment confirmation without replacing the answer or queuing a second run', async () => {
+    const { world, deps } = github()
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id)
+    world.comment = 'lose_answer'
+    expect((await answerChatQuestion(deps, reply(q.id))).commentId).toBeNull()
+    expect((await readChatIssue(deps, target)).unconfirmedAnswer).toEqual({
+      questionId: q.id,
+      answer: 'Hello!\n',
+    })
+    later(world)
+    await expect(answerChatQuestion(deps, { ...reply(q.id), answer: 'Welcome!' })).rejects.toThrow(
+      'original chat answer',
+    )
+    expect((await answerChatQuestion(deps, reply(q.id))).commentId).toBe('500')
+    expect(world.comments).toHaveLength(1)
+    expect(await jobs()).toEqual(['run-task'])
+  })
+})
 
 describe('answering from the board', () => {
   it.each([

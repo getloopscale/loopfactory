@@ -35,6 +35,7 @@ export function NewJob({
   const [title, setTitle] = useState('')
   const [body, setBody] = useState(draft ?? '')
   const [start, setStart] = useState(draft === undefined)
+  const [needsApproval, setNeedsApproval] = useState(false)
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
 
@@ -66,9 +67,11 @@ export function NewJob({
         title,
         body,
         start,
+        needsApproval,
       })
       setTitle('')
       setBody('')
+      setNeedsApproval(false)
       setOpen(false)
       onCreated(created)
     } catch (e) {
@@ -152,6 +155,14 @@ export function NewJob({
                   onChange={(e) => setStart(e.target.checked)}
                 />
                 <span className="text-foreground">{t.newJob.startNow}</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={needsApproval}
+                  onChange={(e) => setNeedsApproval(e.target.checked)}
+                />
+                <span className="text-foreground">{t.newJob.needsApproval}</span>
               </label>
             </>
           )}
