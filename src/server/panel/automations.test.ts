@@ -155,3 +155,9 @@ describe('the newest decision', () => {
     ).toBe('verbosity · builder · error')
   })
 })
+
+it('keeps self-deploy on the same ten-minute schedule in the cron and panel', async () => {
+  const { default: cron } = await import('../crons/self-deploy')
+  expect(cron.schedule).toBe('*/10 * * * *')
+  expect(view({})['self-deploy']?.schedule).toBe(cron.schedule)
+})

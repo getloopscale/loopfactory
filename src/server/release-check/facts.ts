@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound } from '../db/schema'
 
-import type { ReleaseCheckMode, FiledBefore, RoundFacts } from './decide'
+import type { ReleaseCheckMode, FiledBefore, RoundFacts, FindingState } from './decide'
 
 /** Reads what `decide.ts` decides over, and decides nothing. */
 
@@ -71,6 +71,9 @@ export async function roundProgress(db: Database, roundId: number) {
 type FindingRow = typeof releaseCheckFinding.$inferSelect
 export type FiledFinding = FindingRow & FiledBefore
 
+/** Verification changes the verdict, never which round created the issue. */
+export const FILED_STATES: FindingState[] = ['filed', 'verified', 'reopened']
+
 /**
  * The findings earlier rounds of the repository filed (`filed`, `verified`, `reopened`), each with whether
  * GitHub says its issue is closed now. An issue that cannot be read fails the pass: a round never calls gone
@@ -82,6 +85,7 @@ export async function filedBefore(
     issueClosed: (repository: string, issueNumber: number) => Promise<boolean>
   },
   round: RoundRead,
+  signatures?: string[],
 ): Promise<FiledFinding[]> {
   const rows = await deps.db
     .select({ finding: releaseCheckFinding })
@@ -90,8 +94,9 @@ export async function filedBefore(
     .where(
       and(
         eq(releaseCheckRound.repository, round.repository),
-        ne(releaseCheckFinding.roundId, round.id),
-        inArray(releaseCheckFinding.state, ['filed', 'verified', 'reopened']),
+        lt(releaseCheckFinding.roundId, round.id),
+        signatures ? inArray(releaseCheckFinding.signature, signatures) : undefined,
+        inArray(releaseCheckFinding.state, FILED_STATES),
         isNotNull(releaseCheckFinding.issueNumber),
       ),
     )
