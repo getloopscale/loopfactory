@@ -294,10 +294,23 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
-    const result = await this.clock.time(step, start, role)
-    if (result.costUsd === undefined) this.costComplete = false
-    else this.cost += result.costUsd
-    if (result.costEstimated) this.estimated = true
+    let result: HarnessResult
+    try {
+      result = await this.clock.time(step, start, role)
+    } catch (error) {
+      // A lens may let the case continue after a failed call, but its cost is still unknown.
+      this.costComplete = false
+      throw error
+    }
+    const cost = result.costUsd
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      this.cost += cost
+      if (result.costEstimated) this.estimated = true
+    } else {
+      this.costComplete = false
+      // Per-role totals also consume this result. Keep an invalid provider value out of both.
+      result = { ...result, costUsd: undefined }
+    }
     ensureLive(this.signal)
     return result
   }
@@ -1074,7 +1087,8 @@ export async function runCase(
   const stoppedAs = (reason: string, cause?: FailureCause): CaseResult => ({
     id: c.id,
     ...caseOutcome({ stopped: reason, ...(cause ? { cause } : {}) }),
-    costUsd: 0,
+    costUsd: held.run?.cost ?? 0,
+    costComplete: false,
     ...clock.read(),
     attempts: 0,
     reviewRounds: 0,

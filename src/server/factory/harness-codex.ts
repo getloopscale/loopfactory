@@ -492,7 +492,8 @@ type CodexStream = {
   summary: string
   completed: boolean
   failure?: string
-  model?: string
+  processModel?: string
+  turnModel?: string
 }
 
 type PassUsage = {
@@ -519,17 +520,16 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent, usage: PassUsage):
   if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
     seen.summary = event.item.text ?? seen.summary
   }
-  if (
-    (event.type === 'thread.started' ||
-      event.type === 'turn.started' ||
-      event.type === 'turn.completed') &&
-    typeof event.model === 'string' &&
-    isSafeName(event.model)
-  )
-    seen.model = event.model
+  const reported =
+    typeof event.model === 'string' && isSafeName(event.model) ? event.model : undefined
+  if (event.type === 'thread.started' && reported) seen.processModel = reported
+  if (event.type === 'turn.started') seen.turnModel = reported
   if (event.type === 'turn.completed') {
-    const model = seen.model
-    usage.model = usage.model === undefined || usage.model === model ? model : null
+    const model = reported ?? seen.turnModel ?? seen.processModel
+    seen.turnModel = undefined
+    // Only the first turn establishes provenance. A different or unidentified turn makes it mixed.
+    if (!('model' in usage)) usage.model = model
+    else if (usage.model !== model) usage.model = null
     const cost = codexCost(model, event.usage ?? {})
     if (cost === undefined) usage.incomplete = true
     else usage.costUsd = (usage.costUsd ?? 0) + cost
@@ -538,7 +538,10 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent, usage: PassUsage):
     usage.tokensIn = sum(usage.tokensIn, event.usage?.input_tokens)
     usage.tokensOut = sum(usage.tokensOut, event.usage?.output_tokens)
   }
-  if (event.type === 'turn.failed') seen.failure = event.error?.message ?? 'the turn failed'
+  if (event.type === 'turn.failed') {
+    seen.turnModel = undefined
+    seen.failure = event.error?.message ?? 'the turn failed'
+  }
   // A stream that fell back to another transport is reported as an error event but the turn goes on.
   if (
     event.type === 'error' &&
@@ -551,7 +554,7 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent, usage: PassUsage):
 
 /** Reads the JSON lines Codex prints, skipping any line that is not one. */
 function readCodexStream(stdout: string, usage: PassUsage, configured?: string): CodexStream {
-  const seen: CodexStream = { summary: '', completed: false, model: usage.model ?? configured }
+  const seen: CodexStream = { summary: '', completed: false, processModel: configured }
   for (const line of stdout.split('\n')) {
     if (!line.startsWith('{')) continue
     let event: CodexEvent

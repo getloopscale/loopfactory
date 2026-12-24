@@ -12,7 +12,7 @@ import { parseClaudeResult } from '../factory/harness-claude'
 import { parseCodexResult } from '../factory/harness-codex'
 
 import type { EvalCase } from './cases'
-import { failedForEnvironment, type CaseResult } from './compare'
+import { compareWithBaseline, failedForEnvironment, type CaseResult } from './compare'
 import { runCase } from './run-case'
 import { writeJson } from './suite'
 
@@ -347,6 +347,16 @@ describe('runCase', () => {
       expect(result.codexPricing).toBe(priced ? CODEX_PRICING : undefined)
       expect(result.costUsd).toBeCloseTo(priced ? 0.6 : 0.4)
     }
+  })
+
+  it.each([null, -0.1])('excludes a provider cost of %s from the case subtotal', async (cost) => {
+    const builder = agent('builder', [built(PLAN, 0.1), built('done', 0.2)])
+    const reply = JSON.stringify({ result: APPROVE, total_cost_usd: cost })
+    const reviewer = agent('reviewer', [parseClaudeResult(0, reply, '')])
+    const result = await runCase(deps(sandbox(), builder, reviewer), evalCase)
+    expect(result).toMatchObject({ passed: true, costComplete: false })
+    expect(result.costUsd).toBeCloseTo(0.3)
+    expect(result.costByRole?.reviewer).toBe(0)
   })
 
   it('passes a case whose checks pass and whose review approves, with its cost and rounds', async () => {
@@ -1560,27 +1570,29 @@ describe('runCase review record', () => {
   })
 
   it('keeps the completed reviews of a case that is abandoned during a later review', async () => {
-    const builder = agent('builder', planned(built(), built()))
-    const reviewer = agent('reviewer', [answer(1)])
+    const builder = agent('builder', [built(PLAN, 0.1), built('done', 0.2), built('fixed', 0.3)])
+    const reviewer = agent('reviewer', [{ ...answer(1), costUsd: 0.4 }])
     const first = reviewer.run
     const controller = new AbortController()
+    const second = vi.fn(() => new Promise<HarnessResult>(() => {}))
     reviewer.run = (backend, input) => {
-      reviewer.run = () => new Promise(() => {})
+      reviewer.run = second
       return first(backend, input)
     }
     const pending = runCase(deps(sandbox(), builder, reviewer), evalCase, controller.signal)
-    await vi.waitFor(() => expect(builder.prompts.length).toBeGreaterThanOrEqual(3))
-    await new Promise((r) => setTimeout(r, 50))
+    await vi.waitFor(() => expect(second).toHaveBeenCalledOnce())
     controller.abort()
 
     const result = await pending
     expect(result.reason).toContain('abandoned')
     expect(result.reviews).toEqual([round(1)])
+    expect(result.costComplete).toBe(false)
+    expect(result.costUsd).toBeCloseTo(1)
   })
 
   it('keeps the completed reviews of a case that fails with an error after a review', async () => {
-    const builder = agent('builder', planned(built(), built()))
-    const reviewer = agent('reviewer', [answer(1)])
+    const builder = agent('builder', [built(PLAN, 0.1), built('done', 0.2), built('fixed', 0.3)])
+    const reviewer = agent('reviewer', [{ ...answer(1), costUsd: 0.4 }])
     const first = reviewer.run
     reviewer.run = (backend, input) => {
       reviewer.run = () => Promise.reject(new Error('boom'))
@@ -1589,6 +1601,8 @@ describe('runCase review record', () => {
     const result = await runCase(deps(sandbox(), builder, reviewer), evalCase)
     expect(result.reason).toContain('boom')
     expect(result.reviews).toEqual([round(1)])
+    expect(result.costComplete).toBe(false)
+    expect(result.costUsd).toBeCloseTo(1)
   })
 })
 
@@ -1885,6 +1899,30 @@ describe('the lens in a case', () => {
     expect(result.passed).toBe(true)
     expect(reviewer.prompts).toHaveLength(2)
     expect(reviewer.prompts[1]).toContain('AGENTS.md')
+  })
+
+  it('keeps the verdict but excludes the subtotal after a rejecting lens', async () => {
+    vi.stubEnv('FACTORY_LENS_MODE', 'trial')
+    const builder = agent('builder', [built(PLAN, 0.1), built('done', 0.2)])
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.3 }])
+    const lens = agent('lens', [])
+    const call = vi.spyOn(lens, 'run').mockRejectedValue(new Error('lens disconnected'))
+    const result = await runCase(
+      { ...deps(sandbox({ tracked }), builder, reviewer), lens },
+      evalCase,
+    )
+    expect(call).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ passed: true, reachedVerdict: true, costComplete: false })
+    expect(result.costUsd).toBeCloseTo(0.6)
+    const compared = compareWithBaseline([result], {
+      commit: BASE,
+      ranAt: '2026-12-23T18:20:00Z',
+      setup: {},
+      results: [{ ...result, costComplete: true, costUsd: 0.7 }],
+    })
+    expect(compared.costNotes[0]).toContain('cost could not be compared for o/r#7 (candidate) missing cost')
+    expect(compared.now.meanCostUsd).toBe(0)
+    expect(compared.before.meanCostUsd).toBe(0)
   })
 
   it('goes on without a lens the sandbox has no time left for', async () => {
