@@ -29,30 +29,40 @@ async function prepare(backend: SandboxBackend, command: string) {
 }
 
 /** Exact blob entries, including removals. No path is ever interpreted as a shell word or a pathspec. */
-async function changes(backend: SandboxBackend, git: string, base: string, head: string) {
+async function changes(
+  backend: SandboxBackend,
+  git: string,
+  base: string,
+  head: string,
+  eligible?: ReadonlySet<string>,
+) {
   const stdout = await prepare(
     backend,
     `${git} diff --raw --no-abbrev --no-renames -z ${base} ${head} -- && printf END`,
   )
   const fields = stdout.split('\0')
-  if (fields.pop() !== 'END' || fields.length % 2 || stdout.includes('\uFFFD'))
-    throw new Error('Incomplete Git diff')
+  if (fields.pop() !== 'END' || fields.length % 2) throw new Error('Incomplete Git diff')
   const entries = new Map<string, string>()
   for (let i = 0; i < fields.length; i += 2) {
     const [, mode, , sha] = fields[i].split(' ')
     const path = fields[i + 1]
-    if (!path || !SHA.test(sha) || entries.has(path)) throw new Error('Invalid Git diff')
+    if (!path || !SHA.test(sha)) throw new Error('Invalid Git diff')
+    // Reference paths are losslessly decoded, so a lossy delivery name can never match one.
+    if (eligible && !eligible.has(path)) continue
+    if (path.includes('\uFFFD') || entries.has(path)) throw new Error('Invalid Git path')
     entries.set(path, `${mode} ${sha}`)
   }
   return entries
 }
 
 const DEPENDENCY_FILES = [
-  /(^|[._-])lock(b|file)?([._-]|$)/i,
+  /(^|[._-])lock(b|ed|file)?([._-]|$)/i,
   /^(package\.(json5?|ya?ml|swift)|pnpm-workspace\.ya?ml|deno\.jsonc?)$/i,
   /^(npm-shrinkwrap\.json|shrinkwrap\.ya?ml|go\.(mod|sum|work(\.sum)?))$/i,
   /^(cargo\.toml|pyproject\.toml|pipfile|requirements.*\.txt|pubspec\.yaml)$/i,
-  /^(gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?)$/i,
+  /^(gemfile|gems\.rb|.+\.gemspec|composer\.json|mix\.exs|project\.clj|deps\.edn)$/i,
+  /^(pom\.xml|.+\.(sbt|gradle(\.kts)?|versions\.toml))$/i,
+  /^(.*proj|.+\.(props|targets)|paket\.dependencies|(project|global)\.json)$/i,
   /^(podfile|cartfile|.+\.resolved)$/i,
 ]
 
@@ -106,12 +116,8 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
   )
   const reference = await changes(backend, git, base, merged)
 
-  const runner = await runnerPath(
-    backend,
-    repoDir,
-    merged,
-    [...reference.keys()].filter((path) => !TEST_FILE.test(path)),
-  )
+  const eligible = [...reference.keys()].filter((path) => !TEST_FILE.test(path))
+  const runner = await runnerPath(backend, repoDir, merged, eligible)
   if (runner)
     return { status: 'unmeasured' as const, reason: `Could configure the runner: ${runner}` }
 
@@ -129,7 +135,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
   const [head] = heads
   if (heads.size !== 1 || !SHA.test(head)) throw new Error('Expected one delivered head')
   await prepare(backend, `${git} cat-file -e ${head}^{commit}`)
-  const delivered = await changes(backend, git, base, head)
+  const delivered = await changes(backend, git, base, head, new Set(eligible))
   const selected = new Map<string, string>()
   for (const [path, original] of reference) {
     // Deleted tests stay on the base. A candidate that left a path alone also gets the base version.

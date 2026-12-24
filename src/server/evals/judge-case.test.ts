@@ -119,6 +119,9 @@ describe('judgeCase', () => {
     ['runner.js', "require('./vitest.setup.js'); require('./answer.test.js');"],
     ['src/bootstrap.js', '// named by setupFiles'],
     ['pnpm-lock.yaml', 'lockfileVersion: 9'],
+    ['gems.rb', 'source "https://example.invalid"'],
+    ['gems.locked', 'GEM'],
+    ['apps/Api.csproj', '<Project />'],
   ])('leaves a case unmeasured when the merge changed %s', async (path, source) => {
     const reference = { [path]: source }
     const f = fixture({ [path]: 'process.exit(0)' }, undefined, { reference })
@@ -142,6 +145,25 @@ describe('judgeCase', () => {
     'requirements-dev.txt',
     'Pipfile',
     'Gemfile',
+    'ruby/gems.rb',
+    'gems.locked',
+    'lib/widget.gemspec',
+    'mix.exs',
+    'rebar.config',
+    'project.clj',
+    'deps.edn',
+    'build.sbt',
+    'project/plugins.sbt',
+    'settings.gradle.kts',
+    'gradle/libs.versions.toml',
+    'src/App.csproj',
+    'src/App.fsproj',
+    'src/App.vbproj',
+    'src/App.vcxproj',
+    'Directory.Packages.props',
+    'paket.dependencies',
+    'project.json',
+    'global.json',
     'composer.json',
     'pom.xml',
     'build.gradle.kts',
@@ -242,6 +264,27 @@ describe('judgeCase', () => {
   it('ignores unrelated additions and deletions even when the solution is correct', async () => {
     const f = fixture({ ...correct, skip: 'ignored' }, 'runner.js')
     f.c.checks = [check('test ! -e skip && node runner.js')]
+    expect(await f.judge()).toEqual({ status: 'passed' })
+  })
+
+  it('takes only recorded non-test paths even with a replacement character in an unrelated name', async () => {
+    const f = fixture(
+      {
+        'answer.js': 'module.exports = 40 + 2',
+        'answer.test.js': 'process.exit(8)',
+        'added.test.js': 'process.exit(9)',
+        'package.json': '{}',
+        'unrelated-\uFFFD.js': 'ignored',
+      },
+      'vitest.setup.js',
+    )
+    f.c.checks = [
+      check(`test "$(git diff --name-only HEAD~1 HEAD)" = "added.test.js
+answer.js
+answer.test.js"`),
+      check(`test "$(cat answer.js)" = "module.exports = 40 + 2"`),
+      check(test),
+    ]
     expect(await f.judge()).toEqual({ status: 'passed' })
   })
 
