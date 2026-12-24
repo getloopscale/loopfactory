@@ -130,7 +130,7 @@ export function provenAfter(
  */
 export function proofView(stored: StoredProof | null, now: Date): ChecksProof | null {
   if (!stored) return null
-  const proof: ChecksProof = { ...stored, kind: kindOf(stored) }
+  const proof: ChecksProof = stored.verification ?? { ...stored, kind: kindOf(stored) }
   if (proof.status !== 'proving') return proof
   if (now.getTime() - new Date(proof.at).getTime() <= PROOF_STALE_MS) return proof
   return {
@@ -150,7 +150,7 @@ export function proofView(stored: StoredProof | null, now: Date): ChecksProof | 
 export async function proveChecks(
   deps: ProveDeps,
   repository: { fullName: string; config: RepoConfig },
-  checks: CheckSpec[],
+  checks: CheckSpec[] | 'effective',
   options: ProveOptions = {},
 ): Promise<Proof> {
   const { fullName } = repository
@@ -189,7 +189,18 @@ export async function proveChecks(
     const run = async (list: CheckSpec[]) =>
       provenResults(list, await runChecks(sandbox.backend, repoDir, list, limitMs))
     const setup = options.setup ? await run(options.setup(config)) : undefined
-    const results = await run(checks)
+    const list = checks === 'effective' ? effectiveChecks(config) : checks
+    if (checks === 'effective' && new Set(list.map((check) => check.name)).size !== list.length) {
+      throw new Error('Verification requires distinct check names')
+    }
+    const results = await run(list)
+    if (checks === 'effective') {
+      if (!results.length || results.length !== list.length)
+        throw new Error('Incomplete check results')
+      if (!sha || (await deps.api.branchHead(fullName, token, integration)) !== sha) {
+        throw new Error('The integration head changed during verification. Run the checks again.')
+      }
+    }
     return { sha, limitMs, results, ...(setup ? { setup } : {}) }
   } finally {
     await sandbox.stop()

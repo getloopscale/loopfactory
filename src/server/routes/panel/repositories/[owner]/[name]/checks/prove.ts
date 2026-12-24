@@ -12,12 +12,15 @@ const params = z.object({ owner: z.string().max(100), name: z.string().max(100) 
 /**
  * Starts the proof of proposed checks: they run in a sandbox on the head of the integration branch, and
  * only the ones that pass are saved, as the repository's checks or, with `kind: 'integration'`, as its
- * integration checks. The answer is the proof while it runs; `GET` reads how it ended.
+ * integration checks. With `checks: 'effective'` it verifies the current checks without saving them.
+ * The answer is the proof while it runs; `GET` reads how it ended.
  */
 export const POST = route()
   .policy(ownerOnly)
   .params(params)
-  .body(z.object({ checks: checksSchema, kind: proofKindSchema }))
+  .body(
+    z.object({ checks: z.union([checksSchema, z.literal('effective')]), kind: proofKindSchema }),
+  )
   .handler(async ({ params, body, ctx }) => {
     try {
       return await startProof(

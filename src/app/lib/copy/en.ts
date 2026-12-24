@@ -889,6 +889,8 @@ export const en = {
     unprovenLine: (names: string) => `These checks have not been proven: ${names}.`,
     allProven: 'Every saved check has been proven.',
     prove: 'Prove these checks',
+    verifyChecks: 'Run all checks without saving',
+    proofReplaced: 'The proof was replaced. Run the checks again.',
     proving: 'Proving…',
     passed: 'Passed',
     failed: 'Failed',

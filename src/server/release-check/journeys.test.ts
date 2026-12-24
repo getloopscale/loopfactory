@@ -56,6 +56,26 @@ describe('the journeys of a release check round', () => {
     expect(journey.oracle).toMatch(/enabled.*no item the owner must fix.*three branches/)
   })
 
+  it('proves repository checks before creating a delivery issue', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'issue-to-pull-request')!
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['o/test', 'o/other'] },
+      journey,
+    )
+    expect(journey.steps[0]).not.toContain('Every saved check has been proven')
+    expect(journey.steps[0]).not.toContain('Prove these checks')
+    expect(prompt).toMatch(
+      /1\. .*Run all checks without saving.*wait.*\n2\. .*checks pass.*open an issue/i,
+    )
+    expect(journey.steps[0]).toMatch(/current integration head.*commit/i)
+    expect(prompt).toMatch(/3\. Add the `factory` label/)
+    expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
+    expect(prompt).toContain('Never remove or edit a proposed check')
+    expect(journey.oracle).toMatch(
+      /without a person.*delivered.*merged into the integration branch/,
+    )
+  })
+
   it('send work back on a task it can make itself, never one already delivered', () => {
     const journey = JOURNEYS.find((j) => j.key === 'send-work-back')!
     const [pick] = journey.steps

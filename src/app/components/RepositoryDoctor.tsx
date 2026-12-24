@@ -283,7 +283,7 @@ export function ProveChecks({
   const [proof, setProof] = useState<ChecksProof | null>()
   const [message, setMessage] = useState<string>()
   // Each proof asked for in this mount is a new round, so a second one is followed like the first.
-  const [round, setRound] = useState(0)
+  const [requested, setRequested] = useState<ChecksProof>()
   const [sending, setSending] = useState(false)
   const inFlight = useRef(false)
 
@@ -297,18 +297,30 @@ export function ProveChecks({
   }, [base, side.query])
 
   useEffect(() => {
-    if (round === 0) return
+    if (!requested) return
     let stop = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
       const answer = await read()
       if (stop) return
       if ('error' in answer) setMessage(answer.error)
-      else setProof(answer.proof)
+      else if (
+        requested.verifyOnly &&
+        (!answer.proof?.verifyOnly || answer.proof.at !== requested.at)
+      ) {
+        setMessage(t.doctor.proofReplaced)
+        setProof(null)
+        setRequested(undefined)
+        return
+      } else {
+        setMessage(undefined)
+        setProof(answer.proof)
+      }
       if (!('proof' in answer) || !answer.proof || answer.proof.status === 'proving') {
         timer = setTimeout(tick, 3_000)
       } else {
-        onFinished?.()
+        setRequested(undefined)
+        if (!requested.verifyOnly) onFinished?.()
       }
     }
     void tick()
@@ -316,18 +328,22 @@ export function ProveChecks({
       stop = true
       clearTimeout(timer)
     }
-  }, [round, read, onFinished])
+  }, [requested, read, onFinished, t.doctor.proofReplaced])
 
-  async function prove() {
+  async function prove(verifyOnly = false) {
     if (inFlight.current) return
     inFlight.current = true
     setSending(true)
     setMessage(undefined)
+    setProof(null)
     const wanted = side.checks.filter((c) => side.unproven.includes(c.name))
     try {
-      const started = await post<ChecksProof>(base, { checks: wanted, ...side.body })
+      const started = await post<ChecksProof>(base, {
+        checks: verifyOnly ? 'effective' : wanted,
+        ...side.body,
+      })
       setProof(started)
-      setRound((n) => n + 1)
+      setRequested(started)
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e))
     } finally {
@@ -336,7 +352,7 @@ export function ProveChecks({
     }
   }
 
-  const asked = round > 0
+  const asked = !!proof || !!requested
   if (kind === 'integration' && side.checks.length === 0 && !asked) return null
   const proving = sending || (asked && (!proof || proof.status === 'proving'))
   return (
@@ -347,10 +363,16 @@ export function ProveChecks({
         </span>
         {side.unproven.length > 0 ? (
           <Button size="sm" variant="secondary" disabled={proving} onClick={() => void prove()}>
-            {proving ? t.doctor.proving : side.prove}
+            {proving && !requested?.verifyOnly ? t.doctor.proving : side.prove}
+          </Button>
+        ) : null}
+        {kind === 'checks' ? (
+          <Button size="sm" variant="secondary" disabled={proving} onClick={() => void prove(true)}>
+            {requested?.verifyOnly ? t.doctor.proving : t.doctor.verifyChecks}
           </Button>
         ) : null}
       </div>
+      {proof?.verifyOnly && proof.sha ? <code>{proof.sha}</code> : null}
       {message ? <p className="text-destructive">{message}</p> : null}
       {proof?.status === 'failed' ? (
         <p className="text-destructive">{t.doctor.proofFailed(proof.error ?? '')}</p>
