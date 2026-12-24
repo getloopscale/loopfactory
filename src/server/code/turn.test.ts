@@ -570,6 +570,19 @@ describe('runTurn', () => {
     expect(costs()[1]).toEqual({ costUsd: 0.5, agentSessionId: 'agent-1', resumed: true })
   })
 
+  it('keeps the estimate flag on the recorded pass', async () => {
+    const t = setup('code', () => ({
+      ok: true,
+      summary: 'done',
+      costUsd: 0.2,
+      costEstimated: true,
+    }))
+    await runTurn(t.deps, 's1')
+    expect(t.record).toHaveBeenCalledWith(
+      expect.objectContaining({ costUsd: 0.2, costEstimated: true }),
+    )
+  })
+
   it('names the resumed agent session when the result names none, and none for a fresh pass', async () => {
     const t = setup('code', () => ({ ok: true, summary: 'done', costUsd: 0.2 }))
     await runTurn(t.deps, 's1')

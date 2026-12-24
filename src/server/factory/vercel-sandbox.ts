@@ -1,6 +1,7 @@
 import { SandboxBackend } from 'loopzero-agents/sandbox'
 import { APIError, Sandbox, Snapshot, type NetworkPolicy } from '@vercel/sandbox'
 
+import { providerKey, sandboxKey } from './provider-keys'
 import type { IsolatedSandbox, IsolatedSandboxProvider, SandboxSpec } from './sandbox'
 import { assertIsolated, ImageRefused } from './sandbox'
 
@@ -71,8 +72,9 @@ export function networkPolicyFor(spec: SandboxSpec): NetworkPolicy {
  * An access token with its team and project outlives the OIDC token, which `vercel env pull`
  * issues for 12 hours. Returns nothing unless all three variables are set.
  */
-export function vercelCredentials(env: NodeJS.ProcessEnv = process.env) {
-  const { VERCEL_TOKEN: token, VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId } = env
+export function vercelCredentials(env: NodeJS.ProcessEnv = process.env, read = sandboxKey) {
+  const token = read('vercel', env)
+  const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId } = env
   return token && teamId && projectId ? { token, teamId, projectId } : undefined
 }
 
@@ -124,14 +126,18 @@ export function vercelSandboxProvider(): IsolatedSandboxProvider {
       )
     },
     async listSnapshots() {
-      const all = await (await Snapshot.list({ ...vercelCredentials() })).toArray()
+      const all = await (
+        await Snapshot.list({ ...vercelCredentials(process.env, providerKey) })
+      ).toArray()
       return all
         .filter((s) => s.status !== 'deleted')
         .map((s) => ({ id: s.id, createdAt: new Date(s.createdAt), sizeBytes: s.sizeBytes }))
     },
     async deleteSnapshot(snapshotId) {
       try {
-        await (await Snapshot.get({ snapshotId, ...vercelCredentials() })).delete()
+        await (
+          await Snapshot.get({ snapshotId, ...vercelCredentials(process.env, providerKey) })
+        ).delete()
       } catch (error) {
         // A snapshot that no longer exists (it expired, or was deleted) is what the caller asked for.
         if (!snapshotGone(error)) throw error

@@ -359,6 +359,7 @@ async function recordRun(
     | {
         ok: boolean
         costUsd?: number
+        costEstimated?: boolean
         model?: string | null
         tokensIn?: number
         tokensOut?: number
@@ -379,6 +380,7 @@ async function recordRun(
     tokensOut: result?.tokensOut ?? null,
     attempt: 1,
     costUsd: result?.costUsd ?? null,
+    costEstimated: result?.costEstimated ?? false,
     durationMs,
     ok: result?.ok ?? false,
     quota: result?.quota !== undefined,

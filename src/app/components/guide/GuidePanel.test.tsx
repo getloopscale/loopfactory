@@ -143,6 +143,19 @@ describe('the guide beside the page', () => {
     expect(panel()).toBeNull()
   })
 
+  it('links to OpenRouter credit when the guide is refused', () => {
+    const view = render(tree())
+    openIt()
+    const guide = agents.get('/api/agents/guide-board')!
+    guide.status = 'error'
+    guide.error = new Error('openrouter:credit')
+    view.rerender(tree())
+    expect(screen.getByText(ptBR.assistProblems.openRouterCredit)).toBeDefined()
+    expect(
+      screen.getByRole('link', { name: ptBR.assistProblems.addCredit }).getAttribute('href'),
+    ).toBe('https://openrouter.ai/settings/credits')
+  })
+
   it('sends a question with where the owner is, and keeps what was said when the owner comes back', async () => {
     render(tree())
     openIt()

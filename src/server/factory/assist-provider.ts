@@ -2,7 +2,9 @@
 //
 // The framework drops the provider's answer on the way to the page: a refusal for credit reaches the stream as
 // `Anthropic API error: invalid_request (HTTP 400)` and the page as "An error occurred." (the SDK masks every code
-// but a missing or malformed key, getloopscale/loopzero has no hook for an agent's provider failure). The profile's
+// but a missing or malformed key by default). File-based agents cannot customize stream errors (getloopscale/loopzero#204),
+// so the stream patch passes only fixed OpenRouter refusal classes for the current turn.
+// Health also needs to see refusals from background agents without a UI stream. The profile's
 // `transform.fetch` sees the response before the SDK reads it, so the factory classifies it there, keeps only that
 // classification and hands the response on untouched. Nothing of the body, and never the key, is kept or logged.
 // A key the provider refuses (#1137) is watched the same way: the judges, the drafter and the coordinator on
@@ -13,6 +15,7 @@ import { and, eq, like, lt, sql } from 'drizzle-orm'
 import type { AssistProviderRefusal, AssistRefusalReason } from '../../shared/panel'
 import { getDb, type Database } from '../db'
 import { setting } from '../db/schema'
+import { storedKey } from './provider-keys'
 
 export const ASSIST_PROVIDER_KEY = 'assist.provider_refusal'
 
@@ -68,6 +71,14 @@ export const AUTH_REFUSALS_IN_FORCE = 3
 /** The most assistants a refusal names; more than that are still counted, not named. */
 export const ASSISTANTS_KEPT = 20
 
+// A null generation is the environment default. Only the activation UUID ever
+// reaches the store, never the SDK's resolved credential.
+function modelAccount(provider: string) {
+  return provider === 'anthropic' || provider === 'openrouter' || provider === 'openai'
+    ? storedKey(provider)
+    : undefined
+}
+
 /** Where the refusal is kept, so every process reads the same one. */
 export type RefusalStore = {
   /** The provider refused `assistant` (its name, when it has one) for `reason` at `at`. */
@@ -76,9 +87,20 @@ export type RefusalStore = {
     at: Date,
     reason: AssistRefusalReason,
     assistant?: string,
-  ) => Promise<void>
+    generation?: string | null,
+  ) => Promise<void | false>
   /** The provider answered a call that started at `startedAt`: a refusal recorded before it is over. */
-  accepted: (provider: string, startedAt: Date) => Promise<void>
+  accepted: (provider: string, startedAt: Date, generation?: string | null) => Promise<void>
+}
+
+function watchFailed(provider: string, error: unknown) {
+  console.error(
+    JSON.stringify({
+      event: 'assist_provider_watch_failed',
+      provider,
+      error: error instanceof Error ? error.name : 'unknown',
+    }),
+  )
 }
 
 /**
@@ -91,16 +113,33 @@ export function watchedFetch(
   base: typeof fetch = fetch,
   now: () => Date = () => new Date(),
   assistant?: string,
+  apiKey?: string,
 ): typeof fetch {
+  // A turn may reuse this transport or construct another with its original key.
+  // Bind once, and do not attribute an already superseded key to the new account.
+  let generation: string | null
+  try {
+    const active = modelAccount(provider)
+    if (active && apiKey !== undefined && active.key !== apiKey) return base
+    generation = active?.id ?? null
+  } catch (error) {
+    // Failure to read the account disables the watch, never the model call.
+    watchFailed(provider, error)
+    return base
+  }
   return async (input, init) => {
     const startedAt = now()
     const response = await base(input, init)
     try {
-      if (response.ok) await store.accepted(provider, startedAt)
+      if (response.ok) await store.accepted(provider, startedAt, generation)
       else {
-        const reason = refusalReason(response.status, await response.clone().text())
+        const reason =
+          provider === 'openrouter' && response.status === 402
+            ? 'credit'
+            : refusalReason(response.status, await response.clone().text())
         if (reason) {
-          await store.refused(provider, now(), reason, assistant)
+          if ((await store.refused(provider, now(), reason, assistant, generation)) === false)
+            return response
           console.log(
             JSON.stringify({
               event: 'assist_provider_refused',
@@ -113,13 +152,7 @@ export function watchedFetch(
       }
     } catch (error) {
       // The watch never fails the call: a store that is down only leaves the health page behind.
-      console.error(
-        JSON.stringify({
-          event: 'assist_provider_watch_failed',
-          provider,
-          error: error instanceof Error ? error.name : 'unknown',
-        }),
-      )
+      watchFailed(provider, error)
     }
     return response
   }
@@ -130,6 +163,7 @@ export function watchedFetch(
  * A row written before `count` existed is one refusal; before `assistants`, it names none.
  */
 export type StoredRefusal = {
+  generation?: string
   provider: string
   reason: AssistRefusalReason
   since: string
@@ -152,6 +186,7 @@ export function readStored(value: string | undefined): StoredRefusal | null {
       ? stored.assistants.filter((a): a is string => typeof a === 'string')
       : []
     return {
+      ...(typeof stored.generation === 'string' ? { generation: stored.generation } : {}),
       provider: stored.provider,
       reason: stored.reason as AssistRefusalReason,
       since: stored.since,
@@ -198,24 +233,36 @@ export const inForce = (stored: StoredRefusal): boolean =>
  */
 export function settingStore(db: () => Database = getDb): RefusalStore {
   return {
-    async refused(provider, at, reason, assistant) {
+    async refused(provider, at, reason, assistant, generation) {
       const key = refusalKey(provider)
-      await db().transaction(async (tx) => {
+      return db().transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
+        const active = modelAccount(provider)?.id
+        if (generation !== undefined && generation !== (active ?? null)) return false as const
         const [row] = await tx.select().from(setting).where(eq(setting.key, key))
-        const value = JSON.stringify(
-          nextRefusal(readStored(row?.value), provider, reason, at, assistant),
-        )
+        const prior = readStored(row?.value)
+        const value = JSON.stringify({
+          ...nextRefusal(
+            prior?.generation === active ? prior : null,
+            provider,
+            reason,
+            at,
+            assistant,
+          ),
+          generation: active,
+        })
         await tx
           .insert(setting)
           .values({ key, value, updatedAt: at })
           .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: at } })
       })
     },
-    async accepted(provider, startedAt) {
+    async accepted(provider, startedAt, generation) {
       const key = refusalKey(provider)
       const ended = await db().transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
+        if (generation !== undefined && generation !== (modelAccount(provider)?.id ?? null))
+          return []
         return tx
           .delete(setting)
           .where(and(eq(setting.key, key), lt(setting.updatedAt, startedAt)))
@@ -280,9 +327,20 @@ export function watchedProviders(
         ...plugin.profile,
         transform: {
           ...own,
-          fetch: (ctx) => watchedFetch(provider, store, own?.fetch?.(ctx), undefined, assistant),
+          fetch: (ctx) =>
+            watchedFetch(provider, store, own?.fetch?.(ctx), undefined, assistant, ctx.apiKey),
         },
       },
     }
   })
+}
+
+export async function clearProviderRefusal(db: Database, provider: string, replayId?: string) {
+  const key = refusalKey(provider)
+  await db.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
+  if (replayId) {
+    const [row] = await db.select().from(setting).where(eq(setting.key, key))
+    if (readStored(row?.value)?.generation === replayId) return
+  }
+  await db.delete(setting).where(eq(setting.key, key))
 }

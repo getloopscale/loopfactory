@@ -23,6 +23,8 @@ export const redesignDraftSchema = z
   .object({
     /** The defect class, in one line. */
     defect: text,
+    input: z.enum(['structured', 'unstructured']),
+    signal: z.enum(['label', 'declared_field', 'form_input', 'exit_code', 'none', 'parser']),
     /** The code that goes. */
     remove: z.array(text).min(1),
     /** The rule that replaces it. */
@@ -121,12 +123,7 @@ function pathRefusal(path: string): string | undefined {
   return undefined
 }
 
-/**
- * Why the factory may not write this design change, or nothing: one of the files it declares is protected. Only the
- * declared paths are compared, exactly, never the prose (#1354): matching words against identifiers cannot be
- * complete. The list is the first line, not the only one: whatever the draft declared, a run whose change touches a
- * quality gate or agent configuration is handed over by `heldForReview` and `heldForEvaluation`.
- */
+/** A review_same_defect redesign is judged only by its declarations. */
 export function redesignRefusal(draft: RedesignDraft): string | undefined {
   for (const declared of draft.files) {
     const normal = normalisedPath(declared)
@@ -134,6 +131,8 @@ export function redesignRefusal(draft: RedesignDraft): string | undefined {
     const why = pathRefusal(normal.path)
     if (why) return `the design change declares ${why}`
   }
+  if (draft.input === 'unstructured' && draft.signal === 'parser')
+    return 'the redesign keeps a parser for unstructured input. Use an explicit signal or no inference'
   return undefined
 }
 

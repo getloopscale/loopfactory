@@ -1,5 +1,5 @@
 {
-  "id": "5d68d9fd-b7cd-4879-b190-7bfe1c61ebdb",
+  "id": "f193778d-9144-4edb-adab-6fbad02c0f41",
   "prevId": "ea48b23d-6b80-4365-be83-885e9ae5229e",
   "version": "7",
   "dialect": "postgresql",
@@ -259,12 +259,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "skills": {
-          "name": "skills",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "role": {
           "name": "role",
           "type": "text",
@@ -324,6 +318,13 @@
           "type": "real",
           "primaryKey": false,
           "notNull": false
+        },
+        "cost_estimated": {
+          "name": "cost_estimated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "duration_ms": {
           "name": "duration_ms",

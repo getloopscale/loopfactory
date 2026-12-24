@@ -1,0 +1,22 @@
+diff --git a/dist/chunk-JQAG4VBM.js b/dist/chunk-JQAG4VBM.js
+--- a/dist/chunk-JQAG4VBM.js
++++ b/dist/chunk-JQAG4VBM.js
+@@ -272,7 +272,17 @@
+   "missing_api_key",
+   "malformed_api_key"
+ ]);
+-var MASK_ERROR = /* @__PURE__ */ __name((error) => error.code !== void 0 && UNMASKED_CODES.has(error.code) ? error.message : "An error occurred.", "MASK_ERROR");
++// File-based agents cannot customize stream errors (getloopscale/loopzero#204).
++// Pass only fixed refusal classes to the panel.
++var MASK_ERROR = /* @__PURE__ */ __name((error) => {
++  if (error.code !== void 0 && UNMASKED_CODES.has(error.code)) return error.message;
++  if (error.code === "AGENT_ERROR") {
++    if (/^openrouter API error: quota_exceeded \(HTTP 402\)/.test(error.message)) return "openrouter:credit";
++    if (/^openrouter API error: rate_limit \(HTTP 429\)/.test(error.message)) return "openrouter:rate_limit";
++    if (/^openrouter API error: model_unavailable \(HTTP \d+\)/.test(error.message)) return "openrouter:model_unavailable";
++  }
++  return "An error occurred.";
++}, "MASK_ERROR");
+ function recordUnmaskedError(message, code, stack) {
+   console.error(`[loopzero] agent turn failed (${code ?? "no code"}): ${message}`);
+   if (stack !== void 0) console.error(stack);

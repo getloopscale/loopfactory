@@ -21,6 +21,7 @@ import { DEFAULT_TIMEOUTS } from './run'
 import { labelsWithRepoChoice, loadRepoConfig } from './repo-config'
 import { resolveTimeouts } from './run-limit'
 import type { RunTaskDeps } from './run-types'
+import { withSandboxAccount } from './provider-keys'
 import { pauseOnRefusal } from './provider-pause-store'
 import { createIsolatedSandbox, type SandboxSpec } from './sandbox'
 import { untilSlotFree } from './sandbox-slot'
@@ -203,6 +204,7 @@ export function conversationRun(
     tokensOut: result.tokensOut ?? null,
     attempt: 0,
     costUsd: result.costUsd ?? null,
+    costEstimated: result.costEstimated ?? false,
     durationMs,
     ok,
     quota: result.quota !== undefined,
@@ -267,17 +269,19 @@ export async function deliverMessage(
   message: Message,
   signal?: AbortSignal,
 ): Promise<Ended> {
-  const ended = await attempt(deps, message, signal).catch((error): Ended => ({
-    delivery: 'failed',
-    reason: signal?.aborted
-      ? 'the job lease expired before the delivery finished'
-      : errorMessage(error),
-  }))
-  await finish(deps.db, message.id, ended)
-  if (ended.reason && SANDBOX_PROVIDER_BLOCKED.test(ended.reason)) {
-    await pauseOnRefusal(deps.db, ended.reason).catch(() => undefined)
-  }
-  return ended
+  return withSandboxAccount(async () => {
+    const ended = await attempt(deps, message, signal).catch((error): Ended => ({
+      delivery: 'failed',
+      reason: signal?.aborted
+        ? 'the job lease expired before the delivery finished'
+        : errorMessage(error),
+    }))
+    await finish(deps.db, message.id, ended)
+    if (ended.reason && SANDBOX_PROVIDER_BLOCKED.test(ended.reason)) {
+      await pauseOnRefusal(deps.db, ended.reason).catch(() => undefined)
+    }
+    return ended
+  })
 }
 
 type Repo = Awaited<ReturnType<typeof loadRepoConfig>>

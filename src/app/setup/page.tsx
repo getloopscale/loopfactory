@@ -2,6 +2,7 @@ import { Alert, Badge, Button } from '@getloopscale/ui'
 import { Link } from 'react-router'
 
 import type { SetupItem, SetupReport } from '../../shared/panel'
+import { ProviderAccountForm } from '../components/ProviderAccount'
 import { ClaudeAccount } from '../components/ClaudeAccount'
 import { CodexAccount } from '../components/CodexAccount'
 import { KnowledgeRepository } from '../components/KnowledgeRepository'
@@ -66,7 +67,14 @@ function SetupRow({ item, onChanged }: { item: SetupItem; onChanged: () => void 
           )
         ) : undefined
       }
-      below={FIXABLE.includes(item.id) ? <Fix id={item.id} onChanged={onChanged} /> : undefined}
+      below={
+        FIXABLE.includes(item.id) || item.account ? (
+          <>
+            <Fix id={item.id} onChanged={onChanged} />
+            {item.account && <ProviderAccountForm account={item.account} onChanged={onChanged} />}
+          </>
+        ) : undefined
+      }
     />
   )
 }

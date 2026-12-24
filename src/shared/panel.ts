@@ -404,6 +404,18 @@ export type PulseReport = {
   working: number
 }
 
+// An actual refusal takes precedence over the account snapshot, even above the minimum.
+export function openRouterFinding(report: HealthReport | undefined) {
+  const item = report?.openRouter
+  return item &&
+    item.status !== 'ok' &&
+    !report?.assistProviders?.some((r) => r.provider === 'openrouter')
+    ? item
+    : undefined
+}
+
+export const OPENROUTER_CREDITS = 'https://openrouter.ai/settings/credits'
+
 export type HealthReport = {
   cost: {
     last24HoursUsd: number
@@ -420,6 +432,8 @@ export type HealthReport = {
    * empty while they answer.
    */
   assistProviders: AssistProviderRefusal[]
+  /** A proactive diagnosis, independent of recorded refusals. */
+  openRouter?: DoctorItem
   /**
    * The newest decisions of the `self-deploy` cron (#1188), newest first: the deploys of production to a release,
    * and why a release was not deployed.
@@ -1006,6 +1020,7 @@ export type DoctorItemId =
   | 'sandbox'
   | 'provider_checks'
   | 'security_model'
+  | 'assistant_provider'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
@@ -1090,7 +1105,21 @@ export type PlanView = {
   items: PlanItemView[]
 }
 
+export const KEY_PROVIDERS = ['e2b', 'vercel', 'openrouter', 'anthropic', 'openai'] as const
+export type KeyProvider = (typeof KEY_PROVIDERS)[number]
+export type TemplateProgress = 'queued' | 'default' | 'browser' | 'failed'
+export type ProviderAccount = {
+  provider: KeyProvider
+  lastFour?: string
+  setAt?: string
+  progress?: TemplateProgress
+}
+export type AccountResult =
+  | { state: 'saved' | 'queued' | 'unavailable' | 'failed' | 'projectMissing' }
+  | { state: 'refused'; status: number; said?: string }
+
 export type SetupItem = {
+  account?: ProviderAccount
   id: string
   label: string
   status: 'ok' | 'warn' | 'missing'

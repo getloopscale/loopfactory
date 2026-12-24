@@ -50,6 +50,7 @@ import {
 import { E2B_SANDBOX_LIMIT, atWork } from './sandbox-reaper'
 import { readReaperFacts } from './sandbox-reaper-facts'
 import type { IsolatedSandboxProvider } from './sandbox'
+import { openRouterFacts } from './openrouter-health'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
 
 /**
@@ -62,6 +63,7 @@ import { loadRepoConfig, type RepoConfig } from './repo-config'
  * not have, so a silent CI is read from the check runs of recent commits.
  */
 export type DoctorSources = {
+  openRouter?: typeof openRouterFacts
   db: Database
   provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
@@ -301,6 +303,7 @@ type RepositoryFacts = Omit<
   | 'sandbox'
   | 'provider'
   | 'providerProofs'
+  | 'openRouter'
   | 'securityPass'
   | keyof Awaited<ReturnType<typeof readCodebase>>
 >
@@ -443,19 +446,21 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
   const { db, github, api } = sources
   const config = await loadRepoConfig(db, name)
   const integration = integrationBranch(config)
-  const [access, events, sandbox, providerProofs, securityPass, token] = await Promise.all([
-    attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
-    attempt(triedOf('events'), () => github.subscriptions()),
-    attempt(triedOf('runs', { repo: name }), () =>
-      readSandbox(db, name, sources.sandboxes, config.sandboxImage),
-    ),
-    attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
-    readSecurityPass(db, name),
-    attempt(
-      triedOf('token', { repo: name }),
-      async () => (await github.installationToken(name)).token,
-    ),
-  ])
+  const [access, events, sandbox, providerProofs, securityPass, openRouter, token] =
+    await Promise.all([
+      attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
+      attempt(triedOf('events'), () => github.subscriptions()),
+      attempt(triedOf('runs', { repo: name }), () =>
+        readSandbox(db, name, sources.sandboxes, config.sandboxImage),
+      ),
+      attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
+      readSecurityPass(db, name),
+      (sources.openRouter ?? openRouterFacts)(),
+      attempt(
+        triedOf('token', { repo: name }),
+        async () => (await github.installationToken(name)).token,
+      ),
+    ])
   const local = {
     repo: name,
     integration,
@@ -464,6 +469,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     sandbox,
     providerProofs,
     securityPass,
+    openRouter,
     provider: sources.provider,
   }
   if (!token.read) {
