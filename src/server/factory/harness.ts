@@ -211,7 +211,9 @@ export function pinnedCli(bin: string, pkg: string, version: string) {
   const modules = 'lib/node_modules'
   const parents = ['.', 'bin', 'lib', modules]
   if (pkg.startsWith('@')) parents.push(modules + '/' + pkg.split('/')[0])
-  const guard = parents.map((p) => 'test ! -L "$HOME/.local' + (p === '.' ? '' : '/' + p) + '"').join(' && ')
+  const guard = parents
+    .map((p) => 'test ! -L "$HOME/.local' + (p === '.' ? '' : '/' + p) + '"')
+    .join(' && ')
   const files = `bin/${bin} ${modules}/${pkg}`
   const measure = `${guard} && cd "$HOME/.local" && /bin/bash -o pipefail -c '/usr/bin/tar --sort=name -cf - ${files} | /usr/bin/sha256sum'`
   const fingerprint = async (backend: SandboxBackend) => {
@@ -238,11 +240,15 @@ export function pinnedCli(bin: string, pkg: string, version: string) {
       { timeoutMs: 180_000 },
     )
     if (install.exitCode !== 0) {
-      throw new Error(`${bin} did not install: ${(install.stdout || install.stderr).trim().slice(-300)}`)
+      throw new Error(
+        `${bin} did not install: ${(install.stdout || install.stderr).trim().slice(-300)}`,
+      )
     }
     const check = await backend.execute(`${systemPath} && $HOME/.local/bin/${bin} --version`)
     if (check.exitCode !== 0) {
-      throw new Error(`${bin} did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`)
+      throw new Error(
+        `${bin} did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`,
+      )
     }
     const pin = await fingerprint(backend)
     // Only a complete digest permits reuse. Without one the next managed
@@ -253,7 +259,10 @@ export function pinnedCli(bin: string, pkg: string, version: string) {
   async function verify(backend: SandboxBackend, input: HarnessInput) {
     if (!pins.has(backend) && input.skills) await prepare(backend)
     const expected = pins.get(backend)
-    if (!expected) return ''
+    if (!expected) {
+      if (input.skills) throw new Error(`${bin} installation cannot be verified`)
+      return ''
+    }
     if ((await fingerprint(backend)) !== expected) throw new Error(`${bin} installation changed`)
     // Do not rely on a previous backend call across dispatch (including inbox setup).
     return `actual=$(${measure}) && test "$actual" = '${expected}' && `

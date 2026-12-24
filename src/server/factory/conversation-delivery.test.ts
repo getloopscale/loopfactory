@@ -304,7 +304,8 @@ describe('delivering a message', () => {
     'records confirmed skills when a conversation throws (launched %s)',
     async (launched) => {
       const sandbox = new FakeSandbox((command) => {
-        if (!launched && command.startsWith('rm -rf /tmp/factory-plugin-')) return { exitCode: 1 }
+        if (!launched && command.startsWith('/bin/rm -rf /tmp/factory-plugin-'))
+          return { exitCode: 1 }
         if (command.includes('--resume')) throw new Error('sandbox stopped')
         return {}
       })

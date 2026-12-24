@@ -935,7 +935,9 @@ describe('the inbox of a watched Claude pass', () => {
 })
 
 it('installs x for the builder and clears it before a disabled resume', async () => {
-  const sandbox = new FakeSandbox(() => ({ stdout: '{}' }))
+  const sandbox = new FakeSandbox((command) =>
+    command.includes('factory-prompt.md') ? { stdout: '{}' } : undefined,
+  )
   const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
   const harness = claudeCodeHarness({ kind: 'api-key', secret: 'k' })
   const input = { prompt: 'P', cwd: '/w', timeoutMs: 5, role: 'builder' as const }
@@ -999,34 +1001,60 @@ describe.each([
         // Run the actual launch guard, replacing only the agent with a marker.
         const start = command.indexOf('$HOME/.local/bin/' + bin)
         if (start < 0) throw new Error('Missing CLI')
-        const shell = command.slice(0, start).replace("cd '/work'", 'cd "$HOME"') + 'echo dispatched'
-        const result = spawnSync('sh', ['-c', shell], { cwd: home, env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' })
+        const shell =
+          command.slice(0, start).replace("cd '/work'", 'cd "$HOME"') + 'echo dispatched'
+        const result = spawnSync('sh', ['-c', shell], {
+          cwd: home,
+          env: { HOME: home, PATH: process.env.PATH },
+          encoding: 'utf8',
+        })
         if (result.stdout.includes('dispatched')) dispatched++
         return { stdout: '{}', exitCode: result.status ?? 1 }
       }
       if (command.includes('sha256sum')) {
-        return { stdout: execFileSync('sh', ['-c', command], { cwd: home, env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' }) }
+        return {
+          stdout: execFileSync('sh', ['-c', command], {
+            cwd: home,
+            env: { HOME: home, PATH: process.env.PATH },
+            encoding: 'utf8',
+          }),
+        }
       }
       return {}
     })
-    return { home, backend, launcher, payload, install, fail: () => { failed = true }, count: () => dispatched }
+    return {
+      home,
+      backend,
+      launcher,
+      payload,
+      install,
+      fail: () => {
+        failed = true
+      },
+      count: () => dispatched,
+    }
   }
 
-  it.each(['launcher', 'payload'] as const)('refuses a changed %s before a disabled resume', async (file) => {
-    const f = fixture()
-    try {
-      await harness.prepare!(f.backend)
-      await harness.run(f.backend, input)
-      expect(f.count()).toBe(1)
-      writeFileSync(f[file], 'changed by the previous pass')
-      const onSkillsInstalled = vi.fn()
-      await expect(harness.resume!(f.backend, id, { ...input, onSkillsInstalled })).rejects.toThrow(/changed/)
-      expect(onSkillsInstalled).not.toHaveBeenCalled()
-      expect(f.count()).toBe(1)
-    } finally {
-      rmSync(f.home, { recursive: true, force: true })
-    }
-  })
+  it.each(['launcher', 'payload'] as const)(
+    'refuses a changed %s before a disabled resume',
+    async (file) => {
+      const f = fixture()
+      try {
+        await harness.prepare!(f.backend)
+        await harness.run(f.backend, input)
+        expect(f.count()).toBe(1)
+        writeFileSync(f[file], 'changed by the previous pass')
+        const onSkillsInstalled = vi.fn()
+        await expect(
+          harness.resume!(f.backend, id, { ...input, onSkillsInstalled }),
+        ).rejects.toThrow(/changed/)
+        expect(onSkillsInstalled).not.toHaveBeenCalled()
+        expect(f.count()).toBe(1)
+      } finally {
+        rmSync(f.home, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('checks again in the launch command if the executable changed after setup', async () => {
     const f = fixture()
@@ -1055,6 +1083,21 @@ describe.each([
     }
   })
 
+  it.each(['', 'truncated'])(
+    'refuses an unverifiable installation (%j) before dispatch',
+    async (stdout) => {
+      const backend = new FakeBackend((command) =>
+        command.includes('sha256sum') ? { stdout } : {},
+      )
+      const onSkillsInstalled = vi.fn()
+      await expect(harness.resume!(backend, id, { ...input, onSkillsInstalled })).rejects.toThrow(
+        /cannot be verified/,
+      )
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      expect(backend.commands.some((command) => command.includes('factory-prompt.md'))).toBe(false)
+    },
+  )
+
   it('requires a fresh install on a renewed backend without a trusted baseline', async () => {
     const f = fixture()
     try {
@@ -1082,13 +1125,17 @@ it('cleans the restored launcher and package before npm and keeps user binaries 
       // Exercise the actual cleanup and environment, stopping at a stand-in for npm.
       const probe = command.replace(/npm i -g.*/, `/bin/sh -c 'echo "$PATH"; exit 23'`)
       const result = spawnSync('sh', ['-c', probe], {
-        cwd: home, env: { HOME: home, PATH: bin + ':/usr/bin:/bin' }, encoding: 'utf8',
+        cwd: home,
+        env: { HOME: home, PATH: bin + ':/usr/bin:/bin' },
+        encoding: 'utf8',
       })
       expect(result.stdout.split(':')).not.toContain(bin)
       expect(result.status).toBe(23)
       return { exitCode: 23 }
     })
-    await expect(codexHarness({ kind: 'api-key', secret: 'k' }).prepare!(backend)).rejects.toThrow(/did not install/)
+    await expect(codexHarness({ kind: 'api-key', secret: 'k' }).prepare!(backend)).rejects.toThrow(
+      /did not install/,
+    )
     expect(existsSync(join(bin, 'codex'))).toBe(false)
     expect(existsSync(pkg)).toBe(false)
   } finally {

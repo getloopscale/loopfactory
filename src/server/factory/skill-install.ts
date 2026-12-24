@@ -20,27 +20,27 @@ async function upload(
     if (!validate(path)) throw new Error('Invalid skill file path')
     folders.add(dir + '/' + path.split('/').slice(0, -1).join('/'))
   }
-  await prepare(backend, `mkdir -p ${[...folders].map(shellEscapePosix).join(' ')}`)
+  await prepare(backend, `/bin/mkdir -p ${[...folders].map(shellEscapePosix).join(' ')}`)
   for (const [path, content] of Object.entries(files))
     await backend.uploadFile(dir + '/' + path, content)
   // Only restore Git's executable bit on files we just validated and uploaded.
   const targets = executables
     .filter((path) => Object.hasOwn(files, path))
     .map((path) => shellEscapePosix(dir + '/' + path))
-  if (targets.length) await prepare(backend, 'chmod u+x -- ' + targets.join(' '))
+  if (targets.length) await prepare(backend, '/bin/chmod u+x -- ' + targets.join(' '))
 }
 
 // An allowed hook can leave user settings, plugins or skills for either harness.
 // In the sandbox only the session folders and Codex's placeholder login need to
 // survive a pass. Never follow a replaced configuration root into the checkout.
 export const resetSkills = [
-  'rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills',
+  '/bin/rm -rf /tmp/factory-plugin-* /tmp/factory-codex-skills',
   'test -n "$HOME" && test "$HOME" != /',
   'test ! -L "$HOME/.agents" && test ! -L "$HOME/.claude" && test ! -L "$HOME/.codex"',
-  'rm -rf "$HOME/.agents/skills" "$HOME/.claude.json" "$HOME/.claude.json.backup"*',
-  'mkdir -p "$HOME/.claude" "$HOME/.codex"',
-  'find "$HOME/.claude" -mindepth 1 -maxdepth 1 ! -name projects -exec rm -rf -- {} +',
-  'find "$HOME/.codex" -mindepth 1 -maxdepth 1 ! -name sessions ! -name auth.json -exec rm -rf -- {} +',
+  '/bin/rm -rf "$HOME/.agents/skills" "$HOME/.claude.json" "$HOME/.claude.json.backup"*',
+  '/bin/mkdir -p "$HOME/.claude" "$HOME/.codex"',
+  '/usr/bin/find "$HOME/.claude" -mindepth 1 -maxdepth 1 ! -name projects -exec /bin/rm -rf -- {} +',
+  '/usr/bin/find "$HOME/.codex" -mindepth 1 -maxdepth 1 ! -name sessions ! -name auth.json -exec /bin/rm -rf -- {} +',
 ].join(' && ')
 
 async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillBundle[]) {
@@ -131,6 +131,6 @@ export async function installCodex(backend: SandboxBackend, skills: SkillBundle[
   const dir = '/tmp/factory-codex-skills'
   await prepare(backend, resetSkills)
   await uploadSkills(backend, dir, skills)
-  await prepare(backend, `mkdir -p "$HOME/.agents" && mv ${dir} "$HOME/.agents/skills"`)
+  await prepare(backend, `/bin/mkdir -p "$HOME/.agents" && /bin/mv ${dir} "$HOME/.agents/skills"`)
   return `disabled=$(node -e ${shellEscapePosix(exclusions)}) && `
 }

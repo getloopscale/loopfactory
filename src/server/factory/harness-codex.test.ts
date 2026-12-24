@@ -808,7 +808,9 @@ describe('a login the provider refused', () => {
 })
 
 it('installs x for the builder and clears it before a disabled resume', async () => {
-  const sandbox = new FakeSandbox(() => ({ stdout: '{}' }))
+  const sandbox = new FakeSandbox((command) =>
+    command.includes('factory-prompt.md') ? { stdout: '{}' } : undefined,
+  )
   const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
   const harness = codexHarness({ kind: 'api-key', secret: 'k' })
   const input = { prompt: 'P', cwd: '/w', timeoutMs: 5, role: 'builder' as const }

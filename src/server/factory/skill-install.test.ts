@@ -45,7 +45,7 @@ function localBackend(root: string, cwd = root) {
   const backend = new FakeBackend((command) => ({
     stdout: execFileSync('sh', ['-c', local(command)], {
       cwd,
-      env: { HOME: root, PATH: process.env.PATH },
+      env: { HOME: root, PATH: join(root, '.local/bin') + ':' + process.env.PATH },
       encoding: 'utf8',
     }),
   }))
@@ -102,6 +102,25 @@ it.each(['claude', 'codex', 'restore'])(
     }
   },
 )
+
+it('uses system utilities even when a previous hook left commands in the user bin directory', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'skill-cleanup-'))
+  try {
+    const backend = localBackend(home)
+    const bin = join(home, '.local/bin')
+    mkdirSync(bin, { recursive: true })
+    for (const command of ['rm', 'mkdir', 'chmod', 'find', 'mv']) {
+      writeFileSync(join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    }
+    const stale = join(home, '.claude/skills/x')
+    mkdirSync(stale, { recursive: true })
+    await installCodex(backend, [])
+    expect(existsSync(stale)).toBe(false)
+    expect(existsSync(join(home, '.agents/skills'))).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 it.each(['.agents', '.claude', '.codex'])(
   'refuses a linked user configuration root %s without cleaning its target',

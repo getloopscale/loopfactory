@@ -10903,7 +10903,8 @@ it.each(['claude', 'codex'])(
       const harness = create({ kind: 'api-key', secret: 'test' })
       const sandbox = new FakeSandbox(
         changed((command) => {
-          if (!launched && command.includes('rm -rf /tmp/factory-plugin-')) return { exitCode: 1 }
+          if (!launched && command.includes('/bin/rm -rf /tmp/factory-plugin-'))
+            return { exitCode: 1 }
           if (command.includes('--output-format') || command.includes('codex exec'))
             throw Error('sandbox stopped after launch')
           return undefined
@@ -10932,7 +10933,7 @@ it('removes surviving skills before resuming a now public untrusted issue from a
   const sandbox = new FakeSandbox(
     changed((command) => {
       if (
-        command.startsWith('rm -rf /tmp/factory-plugin-') &&
+        command.startsWith('/bin/rm -rf /tmp/factory-plugin-') &&
         command.includes('/tmp/factory-codex-skills') &&
         command.includes('$HOME/.agents/skills')
       ) {
