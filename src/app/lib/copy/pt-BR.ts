@@ -2213,6 +2213,11 @@ export const ptBR: Copy = {
     readOnly:
       'Estes arquivos definem as instruções originais. Os complementos do repositório mantêm essas instruções.',
     catalog: {
+      builderDetails: {
+        when: 'Quando uma issue com a label factory vira tarefa. Volta a ele quando os checks ou o revisor pedem mudanças, quando você responde a uma pergunta dele e quando você pede mudanças num PR.',
+        change:
+          'Aqui mesmo, na página Agentes, vale para as próximas execuções sem reiniciar. A configuração de um repositório ou a label harness:<nome> numa issue mudam para uma só.',
+      },
       agents: {
         builder: {
           name: 'Construtor',

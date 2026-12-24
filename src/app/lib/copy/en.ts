@@ -1888,6 +1888,11 @@ export const en = {
       'These files define the built-in instructions. Repository additions leave them intact.',
     /** What the page calls each agent and says of it and of its tools; the prompts stay as the code has them (#1095). */
     catalog: {
+      builderDetails: {
+        when: 'When an issue with the factory label becomes a task. The Builder runs again when checks or the reviewer request changes, when you answer a question from the Builder, or when you request changes on a pull request.',
+        change:
+          'Choose the agent or model here on the Agents page. Changes apply to future runs without a restart. You can override the default in repository settings or add the harness:<name> label to a single issue.',
+      },
       agents: {
         builder: {
           name: 'Builder',
