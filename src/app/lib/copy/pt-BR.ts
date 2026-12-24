@@ -676,7 +676,7 @@ export const ptBR: Copy = {
       factory: 'aberta pela fábrica',
       linear: 'do Linear',
     },
-    checksPassed: (passed: number, total: number) => `checks ${passed}/${total}`,
+    checksPassed: (passed: number, total: number) => `verificações ${passed}/${total}`,
     ci: {
       running: (done: number, total: number) => `CI ${done}/${total}`,
       passed: 'CI passou',
@@ -697,7 +697,7 @@ export const ptBR: Copy = {
       on_track: 'No prazo',
       at_risk: 'Em risco',
       overdue: 'Estourado',
-      running: (time: string, status: string) => `Lead time ${time} · ${status}`,
+      running: (time: string, status: string) => `Tempo de entrega ${time} · ${status}`,
       delivered: (time: string, status: string) => `Entregue em ${time} · ${status}`,
     },
     steps: {
