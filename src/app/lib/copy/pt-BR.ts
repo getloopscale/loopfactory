@@ -344,6 +344,7 @@ export const ptBR: Copy = {
     },
     form: {
       title: 'Novo pedido',
+      scrollHint: 'Role o formulário para baixo para ver os outros campos e o botão Criar pedido.',
       repository: 'Produto',
       kind: 'Tipo',
       kinds: {
