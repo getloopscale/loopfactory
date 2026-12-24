@@ -14,6 +14,7 @@ import {
   type Served,
 } from '../release-check/staging'
 
+import { recordDrainSql } from './drain-record'
 import { unitName } from './decide'
 import { planPath, resultPath, type DeployResult } from './results'
 
@@ -56,6 +57,7 @@ export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
 export type DeployDeps = {
   run: DeployCommand
+  recordDrain: (attemptId: number, signal: AbortSignal) => Promise<void>
   served: () => Promise<Served>
   /** How many migrations the production database has applied. Throws when it cannot be read. */
   migrations: () => Promise<number>
@@ -101,6 +103,7 @@ export async function drainWorkers(
   dir: string,
   env: NodeJS.ProcessEnv,
   workers: string[],
+  beforeKill?: (signal: AbortSignal) => Promise<void>,
 ) {
   const now = deps.now ?? Date.now
   const deadline = now() + DRAIN_MS
@@ -157,6 +160,7 @@ export async function drainWorkers(
       if (!draining.length) return
       if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
     }
+    if (beforeKill) await bounded(forceBy, beforeKill)
     // A worker can finish between show and kill. The final stop confirms all units are down.
     await control(forceBy, 'kill', '--signal=KILL', ...draining).catch(() => undefined)
     await control(forceBy, 'stop', ...workers)
@@ -270,7 +274,9 @@ export async function runDeploy(
   if (initial) return initial
 
   try {
-    await drainWorkers(deps, plan.dir, env, workers)
+    await drainWorkers(deps, plan.dir, env, workers, (signal) =>
+      deps.recordDrain(plan.attemptId, signal),
+    )
   } catch (error) {
     return failed('Could not drain workers: ' + message(error), plan.before)
   }
@@ -596,6 +602,26 @@ export async function launchDeploy(
 /** The deps of a real deploy. */
 export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps => ({
   run: runCommand,
+  recordDrain: async (attemptId, signal) => {
+    const c = configFromEnv(env)
+    await runCommand(
+      'docker',
+      [
+        'exec',
+        c.container,
+        'psql',
+        '-U',
+        c.user,
+        '-d',
+        c.db,
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-c',
+        recordDrainSql(attemptId),
+      ],
+      { cwd: plan.dir, env, signal },
+    )
+  },
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),
   restore: async (backup) => restoreDump(backup, configFromEnv(env).db, containerIo(env)),

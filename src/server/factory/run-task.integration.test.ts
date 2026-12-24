@@ -6754,10 +6754,14 @@ describe('runTask waiting for an answer', () => {
     )
     replies(owner())
     await poll(sandbox)
-    await resumeTask(deps(sandbox, { harness: builder }), id)
-    await expect(resumeTask(deps(sandbox, { harness: builder }), id)).rejects.toThrow(
+    const named = await newestQuestion(id)
+    const run = deps(sandbox, { harness: builder })
+    await resumeOnly(run, id, named, undefined, 'owner')
+    await expect(resumeOnly(run, id, named, undefined, 'duplicate')).rejects.toThrow(
       /no answered question/,
     )
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row).toMatchObject({ runJobId: 'owner', runJobEndedAt: expect.any(Date) })
   })
 
   it('resumes an answer a stopped worker claimed once the job delivered again gives it back (#947)', async () => {

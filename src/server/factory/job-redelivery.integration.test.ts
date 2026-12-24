@@ -1,5 +1,5 @@
 // A job delivered again after its worker stopped: the task fails with a reason of its own, where a
-// person sees it, and nothing runs again.
+// person sees it unless a deploy recorded the interruption.
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { eq } from 'drizzle-orm'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -7,9 +7,21 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentMessage, ingress, question, stageEvent, task, type TaskStage } from '../db/schema'
+import {
+  agentMessage,
+  decision,
+  ingress,
+  question,
+  stageEvent,
+  task,
+  type TaskStage,
+} from '../db/schema'
 import { claimTurn, createSession, eventsAfter, getSession, sendMessage } from '../code/store'
 
+import { FakeGithub } from '../../test/fake-github'
+import { runDueRetries } from '../panel/retry-waiting'
+import { recordDrainSql } from '../self-deploy/drain-record'
+import { inTransactionForRun } from './resume-queue'
 import { DRAIN_MS, runDeploy } from '../self-deploy/deploy'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
@@ -32,6 +44,7 @@ beforeEach(async () => {
   await getPool().query(
     'truncate table loopzero_jobs, code_event, code_session, agent_message, question, stage_event, task, ingress restart identity cascade',
   )
+  await getPool().query("delete from setting where key like 'self-deploy:drain:%'")
   vi.resetAllMocks()
   jobDeps.mockResolvedValue({})
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -435,7 +448,7 @@ describe('a conversation delivered again when a message is not its own (#948)', 
   })
 })
 
-it('deploys after a bounded drain and redelivers the interrupted build to settle its holder', async () => {
+it('deploys after a bounded drain and automatically continues the interrupted build on its branch', async () => {
   const taskId = await aTask('build')
   const jobId = await aJob('run-task', { taskId })
   const definition = (await import('../jobs/run-task')).default
@@ -461,6 +474,9 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
       resultFile: '/state/result',
     },
     {
+      recordDrain: async (id) => {
+        await getPool().query(recordDrainSql(id))
+      },
       now: () => elapsed,
       sleep: async (ms) => {
         elapsed += ms
@@ -497,4 +513,71 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
   await handler('../jobs/run-task', { taskId }, again.attempts)
   expect(await stageOf(taskId)).toBe('failed')
   expect(runTask).not.toHaveBeenCalled()
+
+  expect((await lastEvent(taskId))?.detail).toMatchObject({
+    failedAt: 'build',
+    error: WORKER_STOPPED,
+    deployAttemptId: 1,
+  })
+  const api = new FakeGithub()
+  api.repo('paulo/app').heads.set(`factory/${seeded}`, 'pushed')
+  const deps = {
+    db: getDb(),
+    api,
+    inTransaction: inTransactionForRun,
+    github: { installationToken: async () => ({ token: 't', expiresAt: new Date() }) },
+    enqueueResume: async () => {},
+    deleteSnapshot: async () => {},
+  }
+  const pass = () => runDueRetries(deps, { limit: 1, now: new Date(Date.now() + 6 * 60_000) })
+  expect(await pass()).toMatchObject({ started: 1 })
+  expect(await pass()).toMatchObject({ started: 0 })
+  expect(await stageOf(taskId)).toBe('intake')
+  expect(api.callsTo('deleteBranch')).toEqual([])
+  expect(await getDb().select().from(decision)).toEqual([])
+  const queued = await getPool().query(
+    "select input from loopzero_jobs where name = 'run-task' and attempts = 0",
+  )
+  expect(queued.rows).toEqual([{ input: { taskId, resume: true } }])
+})
+
+it.each(['verify', 'review'] as const)(
+  'attributes a stopped resume in %s to its own drain',
+  async (stage) => {
+    const taskId = await aTask(stage)
+    const questionId = await anAnswer(taskId)
+    const input = { taskId, questionId }
+    const id = await aJob('resume-task', input)
+    await delivered(id)
+    await holdRun(getDb(), taskId, id)
+    await getPool().query(recordDrainSql(83))
+    await handler('../jobs/resume-task', input, await delivered(id))
+    expect((await lastEvent(taskId))?.detail).toMatchObject({
+      failedAt: stage,
+      job: 'resume-task',
+      error: WORKER_STOPPED,
+      deployAttemptId: 83,
+    })
+    expect(await resumedAtOf(questionId)).toEqual(claimedAt)
+  },
+)
+
+it('does not transfer a drain to a later run of the same task or a stopped merge', async () => {
+  const taskId = await aTask('verify')
+  const old = await aJob('run-task', { taskId })
+  await delivered(old)
+  await holdRun(getDb(), taskId, old)
+  const merge = { taskId: await aTask('merge', 'abc1234'), sha: 'abc1234' }
+  const mergeId = await aJob('merge-task', merge)
+  await delivered(mergeId)
+  await getPool().query(recordDrainSql(83))
+  const next = await aJob('run-task', { taskId })
+  await delivered(next)
+  await holdRun(getDb(), taskId, next)
+  await handler('../jobs/run-task', { taskId }, await delivered(next))
+  await handler('../jobs/merge-task', merge, await delivered(mergeId))
+  for (const id of [taskId, merge.taskId]) {
+    expect(await stageOf(id)).toBe('failed')
+    expect((await lastEvent(id))?.detail).not.toHaveProperty('deployAttemptId')
+  }
 })

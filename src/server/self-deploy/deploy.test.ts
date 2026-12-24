@@ -49,6 +49,7 @@ type Setup = {
   tagged?: string
   afterDrain?: 'moved' | 'fetch' | 'rev-parse' | 'invalid'
   busy?: boolean
+  recordFails?: boolean
   /** Why the restore fails, when it does. */
   restoreFails?: string
 }
@@ -60,6 +61,10 @@ function deploy(setup: Setup) {
   const answers = [...setup.served]
   const counts = [...(setup.migrations ?? [80, 80])]
   const deps: DeployDeps = {
+    recordDrain: async (id) => {
+      steps.push(`record drain ${id}`)
+      if (setup.recordFails) throw new Error('drain record failed')
+    },
     run: async (command, args) => {
       const line = [command, ...args].join(' ')
       steps.push(line)
@@ -139,10 +144,20 @@ describe('runDeploy (#1188)', () => {
   it('finishes a deployment after forcing only workers still draining at the limit', async () => {
     const run = deploy({ served: [{ commit: TARGET }], busy: true })
     expect(await run.result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
-    expect(run.steps.filter((step) => step.includes(' kill '))).toEqual([
-      'systemctl --user kill --signal=KILL aifactory-worker@2.service',
-    ])
+    expect(
+      run.steps.filter((step) => step.includes(' kill ') || step.startsWith('record')),
+    ).toEqual(['record drain 4', 'systemctl --user kill --signal=KILL aifactory-worker@2.service'])
     expect(run.steps.slice(-2)).toEqual(RESTART)
+  })
+
+  it('restarts workers without killing them if the drain cannot be recorded', async () => {
+    const run = deploy({ served: [], busy: true, recordFails: true })
+    expect(await run.result).toMatchObject({
+      outcome: 'failed',
+      reason: expect.stringContaining('drain record failed'),
+    })
+    expect(run.steps.some((step) => step.includes(' kill '))).toBe(false)
+    expect(run.steps.at(-1)).toBe(RESTART[1])
   })
 
   it.each(['moved', 'fetch', 'rev-parse', 'invalid'] as const)(
@@ -519,23 +534,30 @@ describe('one deadline for every worker', () => {
       '--user kill --signal=KILL aifactory-worker@1.service aifactory-worker@2.service',
     )
   })
-  it.each(['list-units', 'stop', 'show', 'kill'])('bounds a hung %s command', async (hung) => {
-    vi.useFakeTimers()
-    try {
-      const deps = {
-        run: async (_: string, args: string[]) => {
-          if (args.includes(hung)) return new Promise<string>(() => {})
-          if (args.includes('list-units')) return WORKERS
-          return 'active\nactive'
-        },
+  it.each(['list-units', 'stop', 'show', 'record', 'kill'])(
+    'bounds a hung %s command',
+    async (hung) => {
+      vi.useFakeTimers()
+      try {
+        const deps = {
+          run: async (_: string, args: string[]) => {
+            if (args.includes(hung)) return new Promise<string>(() => {})
+            if (args.includes('list-units')) return WORKERS
+            return 'active\nactive'
+          },
+        }
+        const done = expect(
+          drainWorkers(deps, PLAN.dir, {}, [], async () => {
+            if (hung === 'record') await new Promise<void>(() => {})
+          }),
+        ).rejects.toThrow('deadline')
+        await vi.advanceTimersByTimeAsync(DRAIN_MS)
+        await done
+      } finally {
+        vi.useRealTimers()
       }
-      const done = expect(drainWorkers(deps, PLAN.dir, {}, [])).rejects.toThrow('deadline')
-      await vi.advanceTimersByTimeAsync(DRAIN_MS)
-      await done
-    } finally {
-      vi.useRealTimers()
-    }
-  })
+    },
+  )
 })
 
 it('includes hung polling and recovery commands in the drain deadline', async () => {
@@ -566,6 +588,7 @@ it('replaces a pending restart and drains an already deactivating worker before 
   const result = await runDeploy(
     PLAN,
     {
+      recordDrain: async () => {},
       now: () => time,
       sleep: async (ms) => {
         time += ms
