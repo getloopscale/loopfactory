@@ -124,6 +124,8 @@ function pathRefusal(path: string): string | undefined {
 // Only compare the proposed rule with the defect. The removal list and replacement tests
 // are expected to mention the old recogniser. A structured contract can still be decoded.
 const PROSE = /\b(?:prose|free[- ]?text|unstructured (?:text|input)|natural language)\b/i
+// A message with a declared encoding is not free text, in either the defect or the rule.
+const STRUCTURED_MESSAGE = /\b(?:JSON|structured|schema[- ]validated) (?:chat )?messages?\b/gi
 const CHAT = /\b(?:chat|messages?|conversation)\b/i
 const BODY =
   /\b(?:issue (?:body|bodies|text|description)|phrases?|phrase (?:and waiver )?rules?)\b/i
@@ -138,27 +140,58 @@ const FALLBACK = /\b(?:parsed (?:values?|defaults?|results?)|fallback parser|str
 const STRUCTURED =
   /^pars\w* (?:only )?(?:the |a )?(?:declared|structured|explicit) (?:JSON |form )?(?:fields?|array|envelope|contract|list)\b/i
 const REMOVAL =
-  /\b(?:instead of|rather than|never|not|without|stop|remove|drop|eliminate|ignore|disable|avoid|replace|don't|no longer|no)\b/i
+  /\b(?:instead of|rather than|without|stop|remove|drop|eliminate|ignore|disable|avoid|replace)\b|\b(?:no|never|not|don't|no longer)(?:\s+(?:use|allow|fall back to|fallback to)\b.*)?\s*$/i
+
+// Check each operation independently. Keep shared objects ("repository and title") together,
+// but exclude a following instruction that only mentions the old input.
+function recognitionInputs(rule: string): string[] {
+  const inputs: string[] = []
+  const clauses = rule
+    .replace(STRUCTURED_MESSAGE, '')
+    .split(
+      /[.;,\n]|\b(?:but|otherwise|then|with|and (?:ignore|disregard|leave|remove|drop))\b|(?=\b(?:instead of|rather than)\b)/i,
+    )
+  for (const clause of clauses) {
+    const actions = [...clause.matchAll(new RegExp(RECOGNITION, 'gi'))]
+    let start = 0
+    let negated = false
+    for (const [i, action] of actions.entries()) {
+      const before = clause
+        .slice(start, action.index)
+        .split(/\b(?:and|or)\b/i)
+        .at(-1)!
+      start = action.index + action[0].length
+      const object = clause.slice(start, actions[i + 1]?.index).trim()
+      // A relative clause may describe the recogniser being removed ("the parser that
+      // extracts ..."). A new independent operation gets its own polarity.
+      negated =
+        (negated && /^\s*(?:that|which|to)\b/i.test(before)) ||
+        REMOVAL.test(before) ||
+        /^(?:nothing|none|no|neither|not)\b/i.test(object)
+      if (negated) continue
+      const operation = clause.slice(action.index, actions[i + 1]?.index)
+      const from = /\bfrom\s+(.+)/i.exec(object)?.[1]
+      if (!from && STRUCTURED.test(operation)) continue
+      const noun = /^(?:parser|matcher|regex|heuristic)$/i.test(action[0])
+      inputs.push(from ?? (noun ? before + operation : operation))
+    }
+  }
+  return inputs
+}
 
 function keepsRecogniser(defect: string, rule: string): boolean {
   if (!RECOGNITION.test(defect) && !IMPLICIT_RECOGNITION.test(defect)) return false
-  const sources = [CHAT, BODY, TRACE].filter((source) => source.test(defect))
-  const prose = PROSE.test(defect)
+  const original = defect.replace(STRUCTURED_MESSAGE, '')
+  const sources = [CHAT, BODY, TRACE].filter((source) => source.test(original))
+  const prose = PROSE.test(original)
   if (!sources.length && !prose) return false
 
-  const clauses = rule.split(
-    /[.;,\n]|\b(?:but|otherwise|with)\b|(?=\b(?:instead of|rather than)\b)/i,
-  )
-  return clauses.some((clause) => {
-    const action = RECOGNITION.exec(clause)
-    if (!action || REMOVAL.test(clause.slice(0, action.index))) return false
-    if (FALLBACK.test(clause)) return true
-    if (STRUCTURED.test(clause.slice(action.index))) return false
-    if (sources.some((source) => source.test(clause))) return true
+  return recognitionInputs(rule).some((input) => {
+    if (FALLBACK.test(input)) return true
+    if (sources.some((source) => source.test(input))) return true
     // Generic prose can refer to either text source, but chat and issue bodies are distinct.
-    if (prose && !sources.length)
-      return PROSE.test(clause) || CHAT.test(clause) || BODY.test(clause)
-    return PROSE.test(clause) && !TRACE.test(defect) && !CHAT.test(clause) && !BODY.test(clause)
+    if (prose && !sources.length) return PROSE.test(input) || CHAT.test(input) || BODY.test(input)
+    return PROSE.test(input) && !TRACE.test(original) && !CHAT.test(input) && !BODY.test(input)
   })
 }
 
