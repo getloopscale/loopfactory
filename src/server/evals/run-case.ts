@@ -1,3 +1,5 @@
+import type { Instructions } from '../../shared/repository-configuration'
+import { withInstructions } from '../factory/role-instructions'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -31,6 +33,7 @@ import {
   prepareInstall,
   runChecks,
   type CheckResult,
+  type CheckSpec,
   type PreparedInstall,
 } from '../factory/evidence'
 import { FIX_COMMIT_MESSAGE, runFixes } from '../factory/fixes'
@@ -75,6 +78,7 @@ import {
 import { DEFAULT_TIMEOUTS, PLAN_MS } from '../factory/run'
 import {
   addsProofFinding,
+  checksForHead,
   alongside,
   blockedByProof,
   proveTests,
@@ -117,6 +121,7 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  instructions?: Instructions
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -335,7 +340,7 @@ class CaseRun {
     return {
       ...(role ? { role } : {}),
       cwd: this.repoDir,
-      prompt,
+      prompt: withInstructions(this.deps.instructions, role ?? 'builder', prompt),
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
     }
   }
@@ -365,7 +370,7 @@ class CaseRun {
   async build(): Promise<void> {
     const { builder, planner } = this.deps
     this.installed = await this.clock.time('install', () =>
-      prepareInstall(this.backend, this.repoDir, this.c.checks, this.limits.checkMs ?? DEFAULT_CHECK_MS),
+      prepareInstall(this.backend, this.repoDir, this.checks, this.limits.checkMs ?? DEFAULT_CHECK_MS),
     )
     const apart = planner !== undefined && planner.name !== builder.name
     const discarded =
@@ -409,7 +414,7 @@ class CaseRun {
       planner.resume!(this.backend, this.sessionId!, {
         cwd: this.repoDir,
         timeoutMs,
-        prompt: planAgainPrompt(),
+        prompt: withInstructions(this.deps.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
       }),
     )
@@ -450,7 +455,7 @@ class CaseRun {
     const prompt = reworkPrompt({
       findings,
       failedChecks: failed,
-      checks: this.c.checks,
+      checks: this.checks,
       ...(reviewedSha ? { reviewedSha, changeBase: this.c.baseSha } : {}),
     })
     const result = await this.agentCall('rework', 'builder', () =>
@@ -522,7 +527,7 @@ class CaseRun {
           repoDir: this.repoDir,
           baseSha: this.c.baseSha,
           // The integration checks too, as `Run.refuseMerged` probes them.
-          checks: [...this.c.checks, ...(this.c.integrationChecks ?? [])],
+          checks: [...this.checks, ...(this.c.integrationChecks ?? [])],
           timeoutMs: this.limits.checkMs ?? DEFAULT_CHECK_MS,
         },
         failed,
@@ -556,7 +561,7 @@ class CaseRun {
             repoDir: this.repoDir,
             baseSha: this.c.baseSha,
             headSha: sha,
-            checks: this.c.checks,
+            checks: this.checks,
             timeoutMs: this.limits.checkMs ?? DEFAULT_CHECK_MS,
           }),
         ),
@@ -578,13 +583,25 @@ class CaseRun {
     return this.clock.time('checks', () => this.checkOnce(sha))
   }
 
+  private headChecks?: CheckSpec[]
+
+  private get checks() {
+    return this.headChecks ?? this.c.checks
+  }
+
   private async checkOnce(sha: string): Promise<CheckResult[]> {
+    this.headChecks = await checksForHead(this.backend, {
+      repoDir: this.repoDir,
+      baseSha: this.c.baseSha,
+      headSha: sha,
+      checks: this.c.checks,
+    })
     await must(this.backend, `git -C ${this.repoDir} clean -fdxq`)
-    await uploadChangesetCheck(this.backend, this.c.checks)
+    await uploadChangesetCheck(this.backend, this.checks)
     const results = await runChecks(
       this.backend,
       this.repoDir,
-      this.c.checks,
+      this.checks,
       this.checkMs,
     ).finally(async () => {
       // As `Run.verify`: what a check wrote never reaches the next commit (#868).
@@ -609,7 +626,7 @@ class CaseRun {
       cwd: this.repoDir,
       timeoutMs: this.reviewMs,
       role: 'reviewer',
-      prompt: reviewPrompt({
+      prompt: withInstructions(this.deps.instructions, 'reviewer', reviewPrompt({
         securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
         issueNumber: c.issueNumber,
@@ -629,7 +646,7 @@ class CaseRun {
               acceptance: this.plan.acceptance ?? [],
             }
           : {}),
-      }),
+      })),
     }
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
@@ -677,7 +694,7 @@ class CaseRun {
         security.run(this.backend, {
           cwd: this.repoDir,
           timeoutMs: this.reviewMs,
-          prompt: securityPrompt({
+          prompt: withInstructions(this.deps.instructions, 'security', securityPrompt({
             repo: this.c.repository,
             issueNumber: this.c.issueNumber,
             title: this.c.title,
@@ -688,7 +705,7 @@ class CaseRun {
             earlier: this.securityEarlier,
             plan: this.plan ? renderChangePlan(this.plan) : undefined,
             codeHistory: this.codeHistory.prompt(),
-          }),
+          })),
         }),
       )
       this.cost += result.costUsd ?? 0
@@ -762,7 +779,7 @@ class CaseRun {
             cwd: this.repoDir,
             timeoutMs: this.reviewMs,
             role: 'reviewer',
-            prompt: lens.prompt({
+            prompt: withInstructions(this.deps.instructions, 'lens', lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,
               title: this.c.title,
@@ -772,7 +789,7 @@ class CaseRun {
               documents,
               knowledgeDir: this.knowledgeDir,
               earlier: this.lensEarlier,
-            }),
+            })),
           }),
         )
         this.cost += result.costUsd ?? 0

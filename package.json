@@ -36,7 +36,7 @@
     "push:keys": "web-push generate-vapid-keys"
   },
   "dependencies": {
-    "@getloopscale/ui": "^0.38.1",
+    "@getloopscale/ui": "^0.39.0",
     "@vercel/sandbox": "^5.3.1",
     "@xterm/xterm": "^6.0.0",
     "drizzle-orm": "0.45.4",
@@ -49,8 +49,8 @@
     "loopzero-auth-github": "^0.3.0",
     "loopzero-auth-google": "^0.3.0",
     "loopzero-sdk": "^0.6.0",
-    "loopzero-ui": "^0.3.1",
-    "lucide-react": "1.91.0",
+    "loopzero-ui": "^0.12.0",
+    "lucide-react": "^1.16.0",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-hast": "^13.2.2",

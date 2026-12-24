@@ -1,6 +1,6 @@
 import { jsonObjects } from '../factory/review'
 
-import { SEVERITIES, type Severity } from './decide'
+import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from './decide'
 
 /** Reads what a release check agent ended with. Pure: an answer that is not the JSON asked for is no answer. */
 
@@ -33,12 +33,19 @@ export type SeenFinding = {
 }
 
 export type JourneyAnswer = {
-  passed: boolean
+  prepared?: boolean
+  passed: boolean | undefined
   observed: string
   findings: SeenFinding[]
   evidence: SeenEvidence[]
 }
-export type ReproductionAnswer = { reproduced: boolean; observed: string; evidence: SeenEvidence[] }
+export type ReproductionAnswer = {
+  symptom: Symptom
+  surface: string
+  reproduced: boolean
+  observed: string
+  evidence: SeenEvidence[]
+}
 
 const text = (value: unknown, max = TEXT_MAX) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -103,8 +110,17 @@ const findings = (value: unknown): SeenFinding[] =>
 export function parseJourney(answer: string): JourneyAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
+    if (parsed.environmentUnavailable === true) {
+      return {
+        passed: undefined,
+        observed: observed || 'Staging was unavailable.',
+        findings: [],
+        evidence: evidence(parsed.evidence),
+      }
+    }
     if (typeof parsed.passed !== 'boolean' || observed === '') return undefined
     return {
+      ...(typeof parsed.prepared === 'boolean' && { prepared: parsed.prepared }),
       passed: parsed.passed,
       observed,
       findings: findings(parsed.findings),
@@ -115,16 +131,42 @@ export function parseJourney(answer: string): JourneyAnswer | undefined {
 
 /** `{"findings":[...]}`: what an agent that explored on its own saw go wrong, which may be nothing. */
 export function parseExploration(answer: string): SeenFinding[] | undefined {
-  return last(answer, (parsed) =>
-    Array.isArray(parsed.findings) ? findings(parsed.findings) : undefined,
-  )
+  // An outage is a final answer, but cannot vouch for earlier findings being gone.
+  const result = last(answer, (parsed) => {
+    if (parsed.environmentUnavailable === true) return null
+    return Array.isArray(parsed.findings) ? findings(parsed.findings) : undefined
+  })
+  return result ?? undefined
 }
 
 /** `{"reproduced":bool,"observed":"..."}`: the second agent's verdict over one finding. */
 export function parseReproduction(answer: string): ReproductionAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
+    if (parsed.environmentUnavailable === true) {
+      return {
+        reproduced: false,
+        observed: observed || 'Staging was unavailable.',
+        symptom: 'other' as const,
+        surface: 'unknown',
+        evidence: evidence(parsed.evidence),
+      }
+    }
     if (typeof parsed.reproduced !== 'boolean' || observed === '') return undefined
-    return { reproduced: parsed.reproduced, observed, evidence: evidence(parsed.evidence) }
+    const pieces = evidence(parsed.evidence)
+    const surface =
+      pageSurface(text(parsed.surface, 500)) ??
+      [...pieces]
+        .reverse()
+        .map((piece) => pageSurface(piece.url))
+        .find(Boolean) ??
+      'unknown'
+    return {
+      reproduced: parsed.reproduced,
+      observed,
+      symptom: SYMPTOMS.find((symptom) => symptom === parsed.symptom) ?? 'other',
+      surface,
+      evidence: pieces,
+    }
   })
 }

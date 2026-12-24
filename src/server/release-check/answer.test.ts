@@ -79,7 +79,37 @@ describe("reading the second agent's verdict", () => {
     expect(parseReproduction('{"reproduced":true,"observed":"Same: no tag."}')).toEqual({
       reproduced: true,
       observed: 'Same: no tag.',
+      symptom: 'other',
+      surface: 'unknown',
       evidence: [],
+    })
+  })
+
+  it('reads the symptom and the affected route from the second pass', () => {
+    const answer = JSON.stringify({
+      reproduced: true,
+      observed: 'queued',
+      symptom: 'task_never_starts',
+      surface: '/tasks/42?tab=work',
+    })
+    expect(parseReproduction(answer)).toMatchObject({
+      symptom: 'task_never_starts',
+      surface: '/tasks/[id]',
+    })
+  })
+
+  it('keeps an unknown symptom as other and falls back to the evidence page', () => {
+    const answer = JSON.stringify({
+      reproduced: true,
+      observed: 'blank',
+      symptom: 'blank_screen',
+      surface: 'a journey',
+      evidence: [{ saw: 'blank', url: 'https://staging.example/inbox/?token=x#here' }],
+    })
+    expect(parseReproduction(answer)).toMatchObject({
+      reproduced: true,
+      symptom: 'other',
+      surface: '/inbox',
     })
   })
 
@@ -140,4 +170,33 @@ describe('reading the evidence of an answer', () => {
 
     expect(parseReproduction(answer)!.evidence).toHaveLength(12)
   })
+})
+
+it('accepts only boolean preparation results', () => {
+  for (const prepared of [false, true, 'true', null]) {
+    const answer = parseJourney(JSON.stringify({ prepared, passed: false, observed: 'Last state' }))
+    expect(answer?.prepared).toBe(typeof prepared === 'boolean' ? prepared : undefined)
+  }
+})
+
+it('does not use an unavailable environment to confirm or clear product findings', () => {
+  const outage = JSON.stringify({
+    environmentUnavailable: true,
+    observed: 'Staging stopped answering.',
+    findings: [seen],
+    reproduced: true,
+  })
+  expect(parseExploration(`{"findings":[]}\n${outage}`)).toBeUndefined()
+  expect(parseReproduction(outage)).toMatchObject({
+    reproduced: false,
+    observed: 'Staging stopped answering.',
+  })
+})
+
+it('gives an outage verdict the symptom and surface every reproduction carries', () => {
+  const outage = JSON.stringify({
+    environmentUnavailable: true,
+    observed: 'Staging stopped answering.',
+  })
+  expect(parseReproduction(outage)).toMatchObject({ symptom: 'other', surface: 'unknown' })
 })

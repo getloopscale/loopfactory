@@ -4,13 +4,31 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { ACTING_TOOLS, CHAT_TOOLS } from './chat-agent'
+import { ACTING_TOOLS, CHAT_SPEC, CHAT_TOOLS } from './chat-agent'
 import { backlogProgress, summarizeFeed } from './chat-tools'
 
 describe('the tools of the assistant', () => {
+  it('explains how to label an existing issue without offering to create another one', () => {
+    expect(CHAT_SPEC.system).toContain('cannot change labels on an existing issue')
+    expect(CHAT_SPEC.system).toContain('select the factory label under Labels on GitHub')
+    expect(CHAT_SPEC.system).toContain('Do not offer start_job as a substitute')
+  })
+
   it('acts only through tools it declares, and asks the owner about every one that changes something', () => {
     for (const tool of ACTING_TOOLS) expect(CHAT_TOOLS).toContain(tool)
-    expect(ACTING_TOOLS).toEqual(['retry_task', 'request_changes', 'start_job', 'start_issue'])
+    expect(ACTING_TOOLS).toEqual([
+      'retry_task',
+      'request_changes',
+      'start_job',
+      'create_issue',
+      'start_issue',
+    ])
+  })
+
+  it('asks before opening an issue, whether or not the factory starts on it', () => {
+    expect(CHAT_SPEC.asks.start_job).toMatch(/start the factory/)
+    expect(CHAT_SPEC.asks.create_issue).toMatch(/without starting the factory/)
+    expect(CHAT_SPEC.tools.create_issue).toBeDefined()
   })
 
   it('reads the factory with tools that cannot change it', () => {

@@ -1,8 +1,10 @@
+import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
-import { fetchIssue } from '../github/issues'
+import { fetchIssue, listOpenIssues } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { actionDeps } from '../panel/deps'
 
+import { runCanary } from './canary'
 import type { RoundDeps } from './runner'
 import { agentWith } from './session'
 import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
@@ -47,6 +49,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
           setup: () => readSetup({ url: staging.url, token: staging.token }),
           repositories: () => readRepositories({ url: staging.url, token: staging.token }),
           testRepositories: staging.repositories,
+          canary: (repository) => runCanary(staging, repository, roundId),
         },
         round,
       ),
@@ -54,6 +57,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
       { url: staging.url, token: staging.token },
     ),
+    openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
     issueClosed: async (repository, number) => {
       const issue = await fetchIssue(repository, number, await token(repository))
       if (!issue.state) throw new Error(`${repository}#${number} did not say whether it is open`)
@@ -65,6 +69,27 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     },
     openIssue: async (repository, issue) =>
       issues.createIssue(repository, await token(repository), issue),
+    readIssue: async (repo, number) => fetchIssue(repo, number, await token(repo)),
+    updateIssue: async (repo, number, body) =>
+      issues.updateIssueBody(repo, await token(repo), number, body),
+    updateComment: async (repo, number, id, body) =>
+      issues.updateIssueComment(repo, await token(repo), number, id, body),
+    findComment: async (repository, number, marker, since) => {
+      const comments = await api.listIssueComments(
+        repository,
+        await token(repository),
+        number,
+        since,
+      )
+      const matches = comments.filter((c) => c.body.trimEnd().endsWith(marker))
+      if (!matches.length) return undefined
+      // Release check opened the issue itself. Only edit a comment by the same App.
+      const bot =
+        appBotUserId(env) ??
+        (await fetchIssue(repository, number, await token(repository))).authorId
+      if (bot === undefined) throw new Error('Cannot identify the release check comment author')
+      return matches.find((c) => byFactory(c.authorId, bot))
+    },
     comment: async (repository, number, body) => {
       await api.commentOnIssue(repository, await token(repository), number, body)
     },

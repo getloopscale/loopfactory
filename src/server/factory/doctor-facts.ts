@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, max, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { repository, stageEvent, task } from '../db/schema'
+import { agentRun, repository, stageEvent, task } from '../db/schema'
 import {
   ACTIONS_PERMISSION,
   APP_PERMISSIONS,
@@ -200,12 +200,28 @@ async function readSandbox(
   }
 }
 
-async function missingBranches({ api, name, token, integration }: Reader): Promise<string[]> {
-  const missing: string[] = []
-  for (const branch of [integration, PRE_RELEASE_BRANCH]) {
-    if ((await api.branchHead(name, token, branch)) === undefined) missing.push(branch)
-  }
-  return missing
+export async function readBranches(
+  {
+    api,
+    name,
+    token,
+    integration,
+    config,
+  }: Omit<Reader, 'api'> & { api: Pick<GithubApi, 'branchHead'> },
+  settings: Read<{ defaultBranch: string }>,
+): Promise<DoctorFacts['branches']> {
+  const target =
+    config.releaseBranch === undefined
+      ? mapRead(settings, (s) => s.defaultBranch)
+      : readOf(config.releaseBranch)
+  return after(target, triedOf('branches', { repo: name }), async (release) => {
+    const names = { integration, preRelease: PRE_RELEASE_BRANCH, release }
+    const missing: string[] = []
+    for (const branch of Object.values(names)) {
+      if ((await api.branchHead(name, token, branch)) === undefined) missing.push(branch)
+    }
+    return { names, missing }
+  })
 }
 
 async function readRecent({ api, name, token, integration }: Reader): Promise<RecentChecks> {
@@ -284,8 +300,22 @@ type RepositoryFacts = Omit<
   | 'sandbox'
   | 'provider'
   | 'providerProofs'
+  | 'securityPass'
   | keyof Awaited<ReturnType<typeof readCodebase>>
 >
+
+export function readSecurityPass(db: Database, name: string) {
+  return attempt(triedOf('security_pass', { repo: name }), async () => {
+    const [pass] = await db
+      .select({ model: agentRun.model })
+      .from(agentRun)
+      .innerJoin(task, eq(task.id, agentRun.taskId))
+      .where(and(eq(agentRun.role, 'security'), sql`lower(${task.repository}) = lower(${name})`))
+      .orderBy(desc(agentRun.at), desc(agentRun.id))
+      .limit(1)
+    return pass
+  })
+}
 
 /** What the proofs of the repository's checks found on each sandbox provider. */
 async function readProviderProofs(db: Database, name: string): Promise<ProviderChecksFacts> {
@@ -308,9 +338,7 @@ async function readRepository(reader: Reader): Promise<RepositoryFacts> {
     api.repositorySettings(name, token),
   )
   const [branches, label, required, recent, publish, recipe] = await Promise.all([
-    attempt(triedOf('branches', { repo: name }), async () => ({
-      missing: await missingBranches(reader),
-    })),
+    readBranches(reader, settings),
     attempt(triedOf('labels', { repo: name }), () => api.labelExists(name, token, FACTORY_LABEL)),
     attempt(triedOf('required', { repo: name, integration }), () =>
       api.requiredChecks(name, token, integration),
@@ -407,13 +435,14 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
   const { db, github, api } = sources
   const config = await loadRepoConfig(db, name)
   const integration = integrationBranch(config)
-  const [access, events, sandbox, providerProofs, token] = await Promise.all([
+  const [access, events, sandbox, providerProofs, securityPass, token] = await Promise.all([
     attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
     attempt(triedOf('events'), () => github.subscriptions()),
     attempt(triedOf('runs', { repo: name }), () =>
       readSandbox(db, name, sources.sandboxes, config.sandboxImage),
     ),
     attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
+    readSecurityPass(db, name),
     attempt(
       triedOf('token', { repo: name }),
       async () => (await github.installationToken(name)).token,
@@ -426,6 +455,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     events,
     sandbox,
     providerProofs,
+    securityPass,
     provider: sources.provider,
   }
   if (!token.read) {

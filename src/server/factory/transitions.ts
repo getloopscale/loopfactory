@@ -65,6 +65,8 @@ export type Action =
   | 'approve'
   /** A new run on the branch the agent pushed, with a note as feedback. */
   | 'continue_on_branch'
+  /** The owner's note answers the builder's question on the saved checkout. */
+  | 'resume_with_changes'
   /** A new run from the integration branch that still carries the note, as a first run does. */
   | 'start_from_integration_branch'
   /** The task's branch is deleted and it runs again from the beginning. */
@@ -137,6 +139,12 @@ export type Facts = {
   trusted?: boolean
   /** The task waits in `intake` for a run a person asked for with a note, and no run has taken it. */
   sendBackPending?: boolean
+  /** Latest question for a waiting send-back. */
+  builderQuestion?: {
+    origin: string
+    answer: string | null
+    snapshotId: string | null
+  }
   /** How the owner's message is meant: `ask` only reads, `guide` may change the work. No mode counts as `ask`. */
   conversation?: 'ask' | 'guide'
   /** A terminal of this task is open: the one writer a task has. */
@@ -374,7 +382,11 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
     handoff: approve,
   },
   request_changes: {
-    ...each(['intake', ...WORKING, 'waiting', 'released', 'cancelled'], NOT_SENT_BACK),
+    ...each(['intake', ...WORKING, 'released', 'cancelled'], NOT_SENT_BACK),
+    waiting: ({ mergedSha, resolvedSha, builderQuestion: q }) =>
+      !mergedSha && !resolvedSha && q?.origin === 'agent' && q.answer === null && q.snapshotId
+        ? act('resume_with_changes')
+        : NOT_SENT_BACK,
     merge: MERGING,
     done: sendBack,
     handoff: sendBack,

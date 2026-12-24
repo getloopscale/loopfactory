@@ -1,11 +1,12 @@
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { coordinatorAction, repository, task } from '../db/schema'
+import { changePlan, coordinatorAction, repository, task } from '../db/schema'
+import type { ChangePlan } from '../factory/change-plan'
 import { declaredBlockers } from '../factory/blockers'
 import { integrationBranch } from '../factory/branches'
 import { release, ReleaseRefused } from '../factory/deliver'
-import { recordFactoryEdit, textWritten } from '../factory/issue-trust'
+import { issueTextHash, recordFactoryEdit, textWritten } from '../factory/issue-trust'
 import { outcome as transition } from '../factory/transitions'
 import type { Issue } from '../github/issues'
 import type { PromotionApi } from '../github/promotion-api'
@@ -24,12 +25,19 @@ import { FACTORY_LABEL, FACTORY_LABEL_SPEC } from '../panel/work'
 
 import { baseFixIssue, baseSignature } from './base-fix'
 import { rerunDone, type CoordinatorOutcome, type Decision } from './decide'
-import type { ReadIssue } from './draft'
+import { latestPlan, type ReadIssue } from './draft'
 import type { RedBase, TaskException } from './exceptions'
 import { fileOnce } from './file-once'
 import type { CoordinatorMode } from './mode'
 import { HOLD_LOCK, moveAhead } from './queue-apply'
 import { readHeldTests } from './queue-facts'
+import {
+  redesignedPlan,
+  redesignNote,
+  redesignRefusal,
+  redesignSection,
+  type RedesignDraft,
+} from './redesign'
 import { COORDINATOR_ACTOR } from './release-train'
 import {
   followUpIssue,
@@ -49,7 +57,7 @@ import {
  * The only module of the coordinator with side effects. It applies a decision through the panel's own
  * actions, each of which asks `factory/transitions.ts` first, and records it in `coordinator_action`,
  * applied or not. Its only writes of its own are on GitHub: the issue body and the follow-up issue a `scope`
- * needs, and the issue a `fix_base` files on a repository whose integration branch is red, which changes no
+ * needs, the design decision a `redesign` appends to the issue body, and the issue a `fix_base` files on a repository whose integration branch is red, which changes no
  * task; an edit of a task's issue body also records the text it left as the task's (`recordFactoryEdit`). It merges nothing itself: a release goes through `release()` and every refusal of it.
  */
 
@@ -241,6 +249,78 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
 }
 
 /**
+ * Changes the design of the task's issue (#1354): asks the transition table before anything reaches GitHub, appends
+ * the factory's design decision to the issue body, records the text it left as the factory's, and sends the task back
+ * on its branch with a note pointing at the section.
+ */
+async function redesign(
+  deps: ApplyDeps,
+  taskId: number,
+  draft: RedesignDraft,
+  before: Decision['redesignIssue'],
+): Promise<Performed> {
+  if (!before) throw new ActionRefused('the redesign has no verified issue')
+  const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
+  const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const written = textWritten(before, updated)
+  let edited = false
+  // Commit the plan and hash independently of intake. A queue failure cannot undo the issue edit.
+  const save = async (tx: Database) => {
+    const [row] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+    if (!row) throw new ActionRefused(`task ${taskId} does not exist`)
+    const allowed = transition(row, 'coordinator_send_back')
+    if (allowed.kind !== 'action') throw new ActionRefused(allowed.reason)
+    refuseLinear(row, 'redesign')
+    if (row.issueTextHash !== before.hash || row.headSha !== before.headSha) {
+      throw new ActionRefused('the task changed during redesign')
+    }
+    // A failed send-back records a failed action, but the design already changed.
+    const [prior] = await tx
+      .select({ id: changePlan.id })
+      .from(changePlan)
+      .where(and(eq(changePlan.taskId, taskId), eq(changePlan.harness, 'coordinator')))
+      .limit(1)
+    if (prior) throw new ActionRefused('the coordinator already redesigned this task')
+    const latest = await latestPlan(tx, taskId)
+    if (latest?.id !== before.planId) throw new ActionRefused('the plan changed during redesign')
+    const plan = redesignedPlan(latest?.plan as ChangePlan | undefined, draft)
+    if (!plan)
+      throw new ActionRefused('the redesign does not identify valid acceptance entries to replace')
+    const baseSha = latest?.baseSha ?? before.headSha
+    const { token } = await deps.github.installationToken(row.repository)
+    const read = await deps.readIssue(row.repository, row.issueNumber, token)
+    const expected = edited ? issueTextHash(written.title, written.body) : before.hash
+    if (issueTextHash(read.title, read.body) !== expected) {
+      throw new ActionRefused('the issue changed after the redesign was drafted')
+    }
+    // Stage both writes before the external edit. A refused GitHub write rolls both back.
+    await tx.insert(changePlan).values({ taskId, baseSha, harness: 'coordinator', plan })
+    await recordFactoryEdit(tx, taskId, before, written)
+    if (!edited) {
+      try {
+        await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
+      } catch (error) {
+        // GitHub may have applied the PATCH before its response was lost. Only the
+        // exact edit we staged can confirm it. Never repeat the PATCH or adopt another edit.
+        const after = await deps.readIssue(row.repository, row.issueNumber, token)
+        if (after.title !== written.title || after.body !== written.body) throw error
+      }
+      edited = true
+    }
+  }
+  try {
+    await deps.inTransaction(save)
+  } catch (error) {
+    if (!edited) throw error
+    // GitHub confirmed the edit but the commit failed. Retry only the guarded database
+    // writes, once, while GitHub still holds exactly the text we sent.
+    await deps.inTransaction(save)
+  }
+  await sendBackByCoordinator(deps, taskId, redesignNote(draft), { fromReview: true })
+  return { done: 'wrote the design decision into the issue' }
+}
+
+/**
  * Files the fix of a red integration branch, once per repository, branch and set of checks (`fileOnce`): an
  * issue whose earlier one was closed is filed again. Answers what became of it, for the record.
  */
@@ -428,6 +508,10 @@ const APPLIERS: Partial<Record<Decision['action'], Applier>> = {
   },
   scope: async (deps, exception, decision) =>
     decision.draft ? await scope(deps, exception.taskId, decision.draft) : undefined,
+  redesign: async (deps, exception, decision) =>
+    decision.redesign
+      ? await redesign(deps, exception.taskId, decision.redesign, decision.redesignIssue)
+      : undefined,
   release: async (deps, exception, decision) => {
     if (!decision.bump) return undefined
     await release(deps, exception.taskId, {
@@ -498,6 +582,7 @@ function notCarried(
 
 /** Why a decision may not be applied at all, whatever the mode, or nothing. */
 function forbidden(decision: Decision): string | undefined {
+  if (decision.redesign) return redesignRefusal(decision.redesign)
   if (!decision.draft) return undefined
   const named = qualityConfigurationNamed(decision.draft)
   if (named)
@@ -570,6 +655,7 @@ function recordedDraft(decision: Decision, carried: Carried) {
       ...(carried.followUpIssue === undefined ? {} : { followUpIssue: carried.followUpIssue }),
     }
   }
+  if (decision.redesign) return { ...decision.redesign, ...extra }
   if (decision.answer !== undefined) return { answer: decision.answer, ...extra }
   return Object.keys(extra).length > 0 ? extra : null
 }

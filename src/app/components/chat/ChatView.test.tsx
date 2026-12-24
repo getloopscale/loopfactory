@@ -406,6 +406,8 @@ describe('the page a new conversation is taken to', () => {
   )
 
   const request = text('u', 'user', 'Create a GitHub issue')
+  const label = 'Add the factory label to issue #28 in getloopscale/factory-sandbox.'
+  const labelRequest = text('label', 'user', label)
   const chatWrites = () =>
     calls.filter((c) => c.url.startsWith('/api/panel/chats') && c.method !== 'GET')
   const begin = () => {
@@ -633,6 +635,76 @@ describe('the page a new conversation is taken to', () => {
     })
     expect(screen.getByText(detail)).toBeDefined()
     expect(chatWrites()).toHaveLength(0)
+  })
+
+  it('explains an unanswered factory label request even after a lookup', () => {
+    agent.thread = [labelRequest]
+    agent.status = 'done'
+    const view = render(pages())
+    expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+    agent.thread = [
+      labelRequest,
+      {
+        id: 'lookup',
+        role: 'assistant',
+        parts: [{ type: 'tool-factory_status', state: 'output-available' }],
+      },
+    ]
+    view.rerender(pages())
+    expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+    expect(chatWrites()).toHaveLength(0)
+  })
+
+  it.each([false, true])(
+    'explains an unanswered label request restored from the database (prior answer: %s)',
+    async (prior) => {
+      const id = 'unanswered-label'
+      routes[`GET /api/panel/chats/${id}`] = json({
+        chat: { id, model: 'openrouter' },
+        messages: prior
+          ? [request, text('a', 'assistant', 'Created #28'), labelRequest]
+          : [labelRequest],
+      })
+      const view = render(tree(id))
+      await screen.findByText(label)
+      expect(screen.getByText(ptBR.chat.noAnswer)).toBeDefined()
+      expect(chatWrites()).toHaveLength(0)
+      expect(agent.send).not.toHaveBeenCalled()
+
+      agent.status = 'streaming'
+      view.rerender(tree(id))
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+      agent.status = 'done'
+      agent.pendingApprovals = [{ approvalId: 'issue', toolName: 'start_job' }]
+      view.rerender(tree(id))
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+      agent.pendingApprovals = []
+      agent.status = 'error'
+      agent.error = new Error('offline')
+      view.rerender(tree(id))
+      expect(screen.getByText('offline')).toBeDefined()
+      expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
+    },
+  )
+
+  it('keeps the label limitation explanation when the chat is reopened', async () => {
+    const id = 'label-explained'
+    const reply = 'I cannot change labels. Select factory under Labels on GitHub.'
+    routes['POST /api/panel/chats'] = json({ id })
+    routes[`PUT /api/panel/chats/${id}/messages`] = json({ id })
+    agent.thread = [labelRequest]
+    agent.status = 'streaming'
+    const view = render(pages())
+    agent.thread = [labelRequest, text('answer', 'assistant', reply)]
+    agent.status = 'done'
+    view.rerender(pages())
+    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe(`/chat/${id}`))
+    expect(chatWrites().at(-1)?.body).toEqual({ messages: agent.thread })
+    view.unmount()
+    agent = fresh()
+    render(tree(id))
+    expect(await screen.findByText(reply)).toBeDefined()
+    expect(screen.queryByText(ptBR.chat.noAnswer)).toBeNull()
   })
 
   it('explains an empty completed turn without claiming the issue was created', () => {

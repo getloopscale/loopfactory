@@ -32,7 +32,9 @@ function Card({
         title={text.title}
         request={
           <span className="block">
-            <span className="block whitespace-pre-wrap">{text.request}</span>
+            <span className="block max-h-[40vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {text.request}
+            </span>
             <span className="mt-3 flex justify-end gap-2">
               <Button
                 size="sm"

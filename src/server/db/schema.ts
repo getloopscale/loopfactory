@@ -1217,11 +1217,13 @@ export const metricSignal = pgTable(
  * (`base_conflict`); any other is a `failure`. A handoff of integrated work after its automatic runs is its own kind
  * too: a pull request that still conflicts with its base (`pull_conflict`), a base that passes the checks blamed on
  * it again (`base_fixed`) and required checks that still fail (`ci_red`). A red security check, or anything that
- * would ignore an advisory, lower a level or skip a check, is a `security` exception (#241).
+ * would ignore an advisory, lower a level or skip a check, is a `security` exception (#241). A `review_plateau`
+ * whose last three rounds a judge found to be instances of one defect class is a `review_same_defect` (#1354).
  */
 export const EXCEPTION_KINDS = [
   'checks_unchanged',
   'review_plateau',
+  'review_same_defect',
   'review_unusable',
   'handoff',
   'stalled',
@@ -1251,13 +1253,15 @@ export const EXCEPTION_KINDS = [
 /**
  * The closed set of actions the coordinator decides between (`coordinator/decide.ts`). `fix_base` files the
  * fix of a red integration branch as an issue of its repository; `merge_base` queues the run that merges the
- * integration branch into the task's branch with no agent; `wait` reads a fact again on the next passes.
+ * integration branch into the task's branch with no agent; `redesign` writes a design change into the issue that
+ * removes a defect class the review keeps finding; `wait` reads a fact again on the next passes.
  */
 export const COORDINATOR_ACTIONS = [
   'send_back',
   'review_again',
   'retry_from_finding',
   'scope',
+  'redesign',
   'release',
   'prioritise',
   'fix_base',
@@ -1622,7 +1626,7 @@ export const releaseCheckFinding = pgTable(
     actual: text('actual').notNull(),
     evidence: jsonb('evidence').$type<Record<string, unknown>[]>().notNull().default([]),
     state: text('state', { enum: FINDING_STATES }).notNull().default('found'),
-    /** `release-check:<source>:<what broke>`, the claim its issue is filed by. */
+    /** `release-check:<symptom>:<surface>`, the claim its issue is filed by. */
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
@@ -1962,5 +1966,31 @@ export const businessReview = pgTable(
     index('business_review_task').on(t.taskId, t.id),
     uniqueIndex('business_review_submission').on(t.submissionId),
     uniqueIndex('business_review_request').on(t.requestId),
+  ],
+)
+
+/** Each revision preserves a complete snapshot of one section, even after restoring an older value. */
+export const configurationRevision = pgTable(
+  'configuration_revision',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    value: jsonb('value')
+      .$type<import('../../shared/repository-configuration').Revision['value']>()
+      .notNull(),
+    state: text('state')
+      .$type<import('../../shared/repository-configuration').Revision['state']>()
+      .notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    fingerprint: text('fingerprint'),
+  },
+  (t) => [
+    index('configuration_history').on(t.repositoryId, t.section, t.id),
+    uniqueIndex('configuration_active')
+      .on(t.repositoryId, t.section)
+      .where(sql`${t.state} = 'active'`),
   ],
 )

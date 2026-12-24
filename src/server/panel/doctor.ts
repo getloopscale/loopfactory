@@ -3,7 +3,13 @@ import { sql } from 'drizzle-orm'
 import type { DoctorItemId, DoctorReport } from '../../shared/panel'
 import { repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
-import { diagnose, publishMode, repairRefusal, type Repairable } from '../factory/doctor'
+import {
+  diagnose,
+  publishMode,
+  repairRefusal,
+  suggestedChecks,
+  type Repairable,
+} from '../factory/doctor'
 import { collectFacts, type DoctorSources } from '../factory/doctor-facts'
 import { loadRepoConfig } from '../factory/repo-config'
 import type { IssuesApi } from '../github/issues-api'
@@ -31,6 +37,7 @@ export async function repositoryDoctor(deps: DoctorDeps, fullName: string): Prom
     fullName: name,
     at: (deps.now?.() ?? new Date()).toISOString(),
     items: diagnose(facts),
+    suggestedChecks: suggestedChecks(facts),
     publishMode: facts.publish.read ? publishMode(facts.publish.value) : null,
   }
   await deps.db

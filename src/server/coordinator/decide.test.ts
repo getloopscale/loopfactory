@@ -736,3 +736,52 @@ describe('rerunning the checks that passed on the own run of the factory', () =>
     expect(decide(asked, [])).toMatchObject({ action: 'escalate' })
   })
 })
+
+describe('a review that keeps finding one defect class (#1354)', () => {
+  const sameDefect = exception({
+    kind: 'review_same_defect',
+    evidence: 'the reviewer still asked for changes after 3 attempts',
+    defect: 'the verdict parser misreads prose',
+  })
+
+  it('changes the design instead of scoping it', () => {
+    const decided = decide(sameDefect, [])
+    expect(decided.action).toBe('redesign')
+    expect(decided.reason).toContain('the verdict parser misreads prose')
+  })
+
+  it('still scopes a plateau whose rounds found different things', () => {
+    expect(decide(exception({ kind: 'review_plateau' }), []).action).toBe('scope')
+  })
+
+  it('counts in the review family: after two applied review actions it is a person’s', () => {
+    const two = [
+      recorded({ action: 'scope', exceptionKind: 'review_plateau', headSha: 'a1' }),
+      recorded({ action: 'review_again', exceptionKind: 'review_unusable', headSha: 'a2' }),
+    ]
+    expect(decide(sameDefect, two)).toMatchObject({ action: 'escalate', limit: 'family' })
+    const redesigned = [
+      recorded({ action: 'redesign', exceptionKind: 'review_same_defect', headSha: 'a1' }),
+    ]
+    expect(decide(exception({ kind: 'review_unusable' }), redesigned).action).toBe('review_again')
+    expect(
+      decide(exception({ kind: 'review_plateau' }), [...redesigned, ...redesigned]).action,
+    ).toBe('escalate')
+  })
+
+  it('gives a task at most one redesign, even with room left in the family', () => {
+    const once = [
+      recorded({ action: 'redesign', exceptionKind: 'review_same_defect', headSha: 'a1b2c3d4' }),
+    ]
+    const second = decide(sameDefect, once)
+    expect(second).toMatchObject({ action: 'escalate', limit: 'family' })
+    expect(second.reason).toContain('already changed the design on a1b2c3d')
+  })
+
+  it('does not count a redesign that was only recorded in trial or refused', () => {
+    for (const outcome of ['trial', 'refused', 'escalated'] as const) {
+      const row = recorded({ action: 'redesign', exceptionKind: 'review_same_defect', outcome })
+      expect(decide(sameDefect, [row]).action).toBe('redesign')
+    }
+  })
+})

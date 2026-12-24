@@ -1,6 +1,7 @@
 import type { CodeEventWire } from './code'
 import type { Persona } from './personas'
 
+import type { SetupSay, SETUP_ACTIONS_EN } from './setup-say'
 import type { DoctorSay } from './doctor-say'
 import type { LeadTime } from './lead-time'
 
@@ -112,6 +113,13 @@ const SANDBOX_NOT_FOUND = /sandbox was not found: the sandbox was killed or reac
  */
 const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
 
+/**
+ * A run whose job lost its lease (`the job lease expired before the run finished`, from `run-task.ts`): the worker
+ * stopped renewing it, as when a deploy rebuilds and restarts the workers on a loaded host. The work did not fail;
+ * the automatic runs bound how often it is tried again.
+ */
+const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -121,6 +129,7 @@ const ENVIRONMENT = {
     SANDBOX_ENDED.test(error) ||
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
+    JOB_LEASE_EXPIRED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
@@ -724,6 +733,8 @@ export type TaskDetail = {
   task: TaskCard
   /** A send-back of the owner waits in `intake` and can still be withdrawn. */
   sendBackPending?: boolean
+  /** A change note can answer this builder question and resume the saved run. */
+  sendBackQuestionId?: number
   timeline: TimelineEvent[]
   evidence: EvidenceView[]
   /** The outcome of the test proof of each head, oldest first; none when the step is off. */
@@ -983,6 +994,7 @@ export type DoctorItemId =
   | 'recipe'
   | 'sandbox'
   | 'provider_checks'
+  | 'security_model'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
@@ -1019,6 +1031,8 @@ export type DoctorReport = {
   fullName: string
   at: string
   items: DoctorItem[]
+  /** Unproven commands inferred from the integration branch, when available. */
+  suggestedChecks?: { name: string; command: string }[]
   publishMode: PublishMode | null
 }
 
@@ -1070,8 +1084,10 @@ export type SetupItem = {
   label: string
   status: 'ok' | 'warn' | 'missing'
   detail: string
+  say?: SetupSay
+  cliMissing?: 'configured' | 'default'
   /** Where to go to fix it, when the fix is a page on GitHub or here. */
-  link?: { label: string; href: string }
+  link?: { label: string; href: string; action?: keyof typeof SETUP_ACTIONS_EN }
 }
 
 export type SetupReport = { ready: boolean; items: SetupItem[] }
@@ -1202,7 +1218,9 @@ export type AgentSettings = {
   chosen: Record<AgentRole, string | null>
   /** What each role really uses now. */
   effective: Record<AgentRole, string>
-  /** The model and the effort the owner chose for a role, when they belong to the agent it uses; null for the agent's own default. */
+  /** The model the harness is told to use after inheritance and security fallback. */
+  effectiveModel: Record<AgentRole, string | null>
+  /** Only the overrides saved for the current engine. */
   chosenModel: Record<AgentRole, string | null>
   chosenEffort: Record<AgentRole, string | null>
   /** The models and effort levels each agent can be given. */
@@ -1231,6 +1249,8 @@ export type ModelOption = {
 }
 
 export type EngineModels = {
+  /** Named factory fallback for security, subject to availability in models. */
+  securityDefault?: string
   models: ModelOption[]
   /** The effort levels the agent takes when no model is chosen. */
   efforts: string[]
@@ -1433,11 +1453,11 @@ export type ReleaseCheckRoundView = {
   tag: string
   sha: string
   mode: 'trial' | 'auto'
-  state: 'running' | 'passed' | 'found' | 'incomplete'
+  state: 'running' | 'passed' | 'found' | 'incomplete' | 'blocked'
   skippedTags: string[]
   startedAt: string
   endedAt: string | null
-  /** Why the round ended before any agent ran (staging not deployed, or serving another commit), or null. */
+  /** Why the round stopped early, or null. */
   reason: string | null
   journeys: ReleaseCheckJourneyView[]
   findings: ReleaseCheckFindingView[]

@@ -707,10 +707,16 @@ export async function taskDetail(db: Database, id: number): Promise<TaskDetail |
   const terminalOpen = (await openTerminalOf(db, id)) !== undefined
   const mayOpen = outcome({ ...row, terminalOpen }, 'open_terminal')
   const withdrawable = row.stage === 'intake' && (await pendingSendBack(db, id)) !== undefined
+  const latest = questions.at(-1)
+  const changes = outcome({ ...row, builderQuestion: latest }, 'request_changes')
   const shown = ofLatestVerification(checks, stored)
   return {
     task: card,
     sendBackPending: withdrawable,
+    sendBackQuestionId:
+      changes.kind === 'action' && changes.action === 'resume_with_changes'
+        ? latest?.id
+        : undefined,
     timeline: events.map((e): TimelineEvent => ({
       id: e.id,
       stage: e.stage as Stage,
@@ -927,7 +933,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         coordinatorReason,
         at,
       })
-    } else if (card.stage === 'done' && !card.approved && !card.resolved) {
+    } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({
         task: card,
         kind: 'review',

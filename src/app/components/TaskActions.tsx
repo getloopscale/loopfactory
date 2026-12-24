@@ -66,7 +66,12 @@ function WithdrawSendBack({ busy, onWithdraw }: { busy: boolean; onWithdraw: () 
  * What a person can do about a task right now. Each button asks the server, which checks the task's
  * stage again, so a stale page cannot do something the task no longer allows.
  */
-export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: () => void }) {
+export function TaskActions(props: { detail: TaskDetail; onDone: () => void }) {
+  // A refresh that replaces the question must not carry a draft answer over to its successor.
+  return <ActionForms key={props.detail.sendBackQuestionId} {...props} />
+}
+
+function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => void }) {
   const { task } = detail
   const { t } = useCopy()
   const [note, setNote] = useState('')
@@ -82,7 +87,7 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
     canResolve,
     canRetry,
     canWithdraw,
-    canSendBack,
+    canSendBack: canSendNotes,
     releaseWaiting,
     releaseRefused,
     canRelease,
@@ -106,7 +111,22 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
     }
   }
 
-  if (!hasPullRequest && !canRetry && !canRelease && !releaseWaiting && !canWithdraw) return null
+  // Only this form sends the question ID. Saved review notes require an ordinary send-back.
+  const canSendBack =
+    canSendNotes ||
+    (task.stage === 'waiting' && !task.integrated && detail.sendBackQuestionId !== undefined)
+  const sendChanges = () =>
+    run('changes', { note, questionId: detail.sendBackQuestionId }, t.taskActions.sentBack)
+
+  if (
+    !hasPullRequest &&
+    !canSendBack &&
+    !canRetry &&
+    !canRelease &&
+    !releaseWaiting &&
+    !canWithdraw
+  )
+    return null
 
   return (
     <Surface label={t.taskActions.title} padded>
@@ -243,8 +263,7 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
               value={note}
               onChange={(e) => setNote(e.target.value)}
               onKeyDown={enterSends(() => {
-                if (!busy && note.trim() !== '')
-                  void run('changes', { note }, t.taskActions.sentBack)
+                if (!busy && note.trim() !== '') void sendChanges()
               })}
               rows={3}
               placeholder={t.taskActions.changesPlaceholder}
@@ -262,7 +281,7 @@ export function TaskActions({ detail, onDone }: { detail: TaskDetail; onDone: ()
             size="sm"
             className="mt-2"
             disabled={busy || note.trim() === ''}
-            onClick={() => void run('changes', { note }, t.taskActions.sentBack)}
+            onClick={() => void sendChanges()}
           >
             {t.taskActions.sendBack}
           </Button>

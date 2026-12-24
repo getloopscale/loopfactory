@@ -1,3 +1,4 @@
+import { SYMPTOMS } from '../../release-check/decide'
 import type { Journey } from '../../release-check/journeys'
 
 /**
@@ -27,6 +28,7 @@ ${staging.repositories.length ? `The test repositories are ${staging.repositorie
 Rules:
 - Use only what a user has: the panel in the browser, and GitHub through the panel or its pages. Do not read the factory's source code, its database or its logs.
 - Change nothing outside the test repositories. Merge nothing by hand and release nothing by hand unless a step says so.
+- If staging becomes unavailable and prevents a verdict, stop and return {"environmentUnavailable":true,"observed":"what prevented the check","evidence":[]} with any evidence you kept. Use this only for an observed outage. A single failed action or a slow task alone does not prove an outage. Never report missing test data as a product finding.
 - Say only what you saw. A guess is not a finding. Quote what the screen said, and keep the address of the page.
 - Keep the evidence. After each step, and whenever the screen shows something you will report, save a screenshot of the page as a PNG in /tmp/release-check/shots (a 1280 by 800 window, the visible part only), with a short name in order such as 01-repositories.png. Keep at most twelve. Each piece of evidence in your answer says what you did, what the screen said, the address of the page and the file name of its screenshot. A statement with no evidence is not believed.
 - Severity is the harm to the person using it: blocker (cannot go on), high (a main flow is wrong and the way around is ugly), medium (a real nuisance), low (cosmetic).`
@@ -41,10 +43,11 @@ ${journey.steps.map((step, at) => `${at + 1}. ${step}`).join('\n')}
 It passes only when you see this: ${journey.oracle}
 
 Wait for the factory when a step says to follow something: look again every minute, for at most twenty minutes. When what you see differs from the oracle, the journey failed and what differs is a finding. Anything else wrong you notice on the way is a finding too, even when the journey passes.
+${journey.requiresTask ? `First find or prepare the eligible task on a test repository as instructed. Set "prepared" to true only if you saw the required task state. Only then judge the oracle. If preparation fails or times out, stop with "prepared":false, "passed":false and "findings":[]. Say "no such task to work on" and record the attempted preparation and last visible state in the evidence.` : ''}
 
 Finish with one JSON object on its own, and nothing after it:
 
-{"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
+{${journey.requiresTask ? '"prepared":true or false,' : ''}"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
 
 The evidence of the journey is one piece for each step, in order. The evidence of a finding is what shows that finding.
 `
@@ -81,8 +84,11 @@ Reported: ${finding.actual}
 
 It is reproduced only when you see what was reported, or the same failure in other words. When the steps cannot be followed, or you see what was expected, it is not.
 
+Choose the symptom you observed from ${SYMPTOMS.join(', ')}. Use other if none fits. For a task that stays queued without running, use task_never_starts.
+Give the pathname of the page where the failure occurred as surface, without a query or fragment. Use the page where you saw the failure, even if the journey began elsewhere.
+
 Finish with one JSON object on its own, and nothing after it:
 
-{"reproduced":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
+{"symptom":"one of the listed symptoms","surface":"/path","reproduced":true or false,"observed":"what you saw","evidence":[${EVIDENCE_SHAPE}]}
 `
 }

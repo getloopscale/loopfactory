@@ -1,3 +1,5 @@
+import type { Rules } from '../../shared/repository-configuration'
+import { activeConfiguration } from '../factory/role-instructions'
 import { and, eq, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -5,7 +7,7 @@ import { externalReview, ingress, repository, stageEvent, task } from '../db/sch
 import { validBranch } from '../factory/repo-config'
 
 import { askedOf, staleReason, stillSays, type IssueReader } from './current-issue'
-import { decideIngress, type IngressDecision, type RoutedIntent } from './decide'
+import { repositoryOf, decideIngress, type IngressDecision, type RoutedIntent } from './decide'
 import { actOnWriting, type Reactions, type WrittenResult } from './pull-request'
 import { startOverOnLabel } from './restart'
 import { withdrawTask } from './withdraw'
@@ -98,9 +100,11 @@ export async function recordDelivery(
   /** Reads the issue as it is now. Without it, a delivery is applied from its payload alone. */
   readIssue?: IssueReader,
 ): Promise<RecordResult> {
-  const asked = decideIngress(delivery.event, delivery.payload)
-
   return db.transaction(async (tx) => {
+    const name = repositoryOf(delivery.payload)
+    const rules: Rules = name ? await activeConfiguration(tx, name, 'triggers') : {}
+    const asked = decideIngress(delivery.event, delivery.payload, rules)
+    const extra = rules.issue_labeled?.label
     const decision = await withRepositoryPermission(tx, asked)
     const [row] = await tx
       .insert(ingress)
@@ -122,8 +126,8 @@ export async function recordDelivery(
     const confirmed = async (): Promise<boolean> => {
       if (!about) return true
       const now = await readIssue(about.repository, about.issueNumber)
-      if (stillSays(about.asked, now)) return true
-      const reason = staleReason(about.asked, about.issueNumber, now)
+      if (stillSays(about.asked, now, extra)) return true
+      const reason = staleReason(about.asked, about.issueNumber, now, extra)
       await tx.update(ingress).set({ reason }).where(eq(ingress.id, row.id))
       console.log(
         JSON.stringify({ event: 'delivery_stale', deliveryId: delivery.deliveryId, reason }),

@@ -155,6 +155,32 @@ describe('what a person asks for in the panel', () => {
     ])
   })
 
+  it('resumes an unanswered builder question before or after a push', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot' }
+    const facts: Facts = { stage: 'waiting', headSha: null, builderQuestion }
+    expect(outcome(facts, 'request_changes')).toEqual(act('resume_with_changes'))
+    expect(outcome({ ...facts, headSha: 'abc' }, 'request_changes')).toEqual(
+      act('resume_with_changes'),
+    )
+  })
+
+  it('refuses changes without an open builder snapshot or when work is settled', () => {
+    const builderQuestion = { origin: 'agent', answer: null, snapshotId: 'snapshot' }
+    for (const headSha of [null, 'abc']) {
+      const facts: Facts = { stage: 'waiting', headSha, builderQuestion }
+      for (const change of [
+        { builderQuestion: undefined },
+        { mergedSha: 'merged' },
+        { resolvedSha: 'resolved' },
+        { builderQuestion: { ...builderQuestion, origin: 'readiness' } },
+        { builderQuestion: { ...builderQuestion, snapshotId: null } },
+        { builderQuestion: { ...builderQuestion, answer: 'Already answered' } },
+      ]) {
+        expect(outcome({ ...facts, ...change }, 'request_changes').kind).toBe('refused')
+      }
+    }
+  })
+
   it('withdraws only a send-back that waits in intake', () => {
     expect(acting('withdraw_send_back', { sendBackPending: true })).toEqual({
       intake: 'withdraw_send_back',

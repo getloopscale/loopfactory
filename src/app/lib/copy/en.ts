@@ -1,8 +1,79 @@
 /** The panel's text in English. `pt-BR.ts` is typed against this one, so the two always have the same keys. */
+import {
+  SETUP_ACTIONS_EN,
+  SETUP_CLI_EN,
+  SETUP_SAY_EN,
+  type SetupSentences,
+} from '../../../shared/setup-say'
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
 import type { CalibrationSignal } from '../../../shared/panel'
 
+const setupSentences: SetupSentences = SETUP_SAY_EN
+
 export const en = {
+  configuration: {
+    writers: 'or users with verified write, maintain or admin access',
+    answerFilter:
+      'Cannot be expanded beyond trusted associations and verified writers. Selecting associations limits answers to those groups, even for verified writers.',
+    intakeLabels: 'Intake labels',
+    conflict: 'A newer version was saved. Copy any edits you want to keep before loading it.',
+    discard: 'Discard draft and load latest',
+    preference: 'Saved preference',
+    switches:
+      'The checkboxes set your preferences. The effective state reflects saved settings and repository permissions.',
+    effective: 'Effective now',
+    repositoryOff: 'This repository is disabled.',
+    reviewsOff: 'External pull request reviews are off for this repository.',
+    fixed: 'Cannot be expanded beyond',
+    noEligible: 'No eligible authors',
+    coordinator: 'Recorded coordinator answers still resume work when human replies are disabled.',
+    enabled: 'Enabled',
+    disabled: 'Disabled',
+    original: 'Overrides',
+    repository: 'Repository',
+    empty: 'Add a repository to configure it.',
+    triggers: 'GitHub triggers',
+    instructions: 'Repository instructions',
+    skill: 'Built-in skill',
+    current: 'Active addition',
+    none: 'None',
+    append:
+      'These instructions follow the factory prompt. Its safety rules and required output still apply. Clear the text to remove the addition.',
+    addition: 'Additional instructions',
+    label: 'Additional intake label alongside factory',
+    author: 'Author association',
+    all: 'All eligible authors',
+    history: 'Version history',
+    restoreNote: 'Restoring creates a new version of this entire section for this repository.',
+    restore: 'Restore',
+    defaults: 'Restore factory defaults',
+    save: 'Save changes',
+    saved: 'Saved',
+    queued: 'Evaluation requested. The previous version stays active until the check passes.',
+    evaluate: 'Save and evaluate',
+    gate: 'Saving or restoring all role additions runs pnpm evals:check. This uses live agents and may incur costs.',
+    states: {
+      active: 'Active',
+      previous: 'Previous',
+      pending: 'Awaiting evaluation',
+      failed: 'Evaluation failed',
+      superseded: 'Superseded',
+    },
+    events: {
+      issue_labeled: 'Start work when an issue receives an intake label or opens with one',
+      issue_unlabeled: 'Cancel work when the last intake label is removed',
+      issue_closed: 'Cancel work when an issue closes',
+      issue_reopened: 'Record a reopened issue',
+      issue_comment_created: 'Record a new issue comment',
+      answer: 'Resume work from a trusted answer to a question (polled separately)',
+      pull_request_comment_created: 'Process feedback on a pull request',
+      pull_request_review_submitted: 'Process a submitted pull request review',
+      pull_request_review_comment_created: 'Process a comment on the diff',
+      pull_request_to_review: 'Review eligible pull requests when opened, updated or marked ready',
+      check_suite_completed: 'Record a completed check suite',
+      check_run_completed: 'Record a completed check run',
+    },
+  },
   layout: {
     loading: 'Loading…',
     ownerName: 'owner',
@@ -22,6 +93,7 @@ export const en = {
       with_engineering: 'With engineering',
       ready: 'Ready, waiting for a release',
       live: 'Live',
+      cancelled: 'Cancelled',
     },
     empty: 'Nothing here.',
     olderLive: (n: number) => `Show older (${n})`,
@@ -76,6 +148,7 @@ export const en = {
     },
     form: {
       title: 'New request',
+      scrollHint: 'Scroll down in this form for more fields and the Create request button.',
       repository: 'Product',
       kind: 'Kind',
       kinds: {
@@ -428,7 +501,7 @@ export const en = {
     needsRefinement: (missing: string) =>
       missing ? `needs refinement: ${missing}` : 'needs refinement',
     blocked: (missing: string) => (missing ? `blocked: ${missing}` : 'blocked'),
-    attempt: (n: number) => `attempt ${n} of 3`,
+    attempt: (n: number) => `attempt ${n}`,
     leadTime: {
       on_track: 'On track',
       at_risk: 'At risk',
@@ -563,6 +636,9 @@ export const en = {
     deliveries: 'Deliveries',
     deliveryRelease: 'Release',
     deliveryPreRelease: 'Pre-release',
+    issueClosedAtRelease: 'Issue closed at release',
+    issueUpdateFailed: 'Issue update failed',
+    issueCommentPosted: 'Comment posted on the issue',
     deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor} · ${when}`,
     timeline: 'Timeline',
     timelineView: {
@@ -838,6 +914,8 @@ export const en = {
     working: 'Working on it…',
     needsWords: 'Write a few words first.',
     suggestion: 'Suggestion',
+    fallbackChecks:
+      'The assistant could not answer. These checks come from the project’s package.json and still need verification.',
     extraDomains: (domains: string) => `Extra domains: ${domains}`,
     use: 'Use this',
     dismiss: 'Dismiss',
@@ -1079,6 +1157,17 @@ export const en = {
     },
   },
   setup: {
+    say: setupSentences,
+    actions: SETUP_ACTIONS_EN,
+    cliMissing: SETUP_CLI_EN,
+    labels: {
+      events: 'Webhook events',
+      secret: 'Webhook secret',
+      assistant: 'Writing assistant',
+      chat: 'Chat and guides',
+      repositories: 'Repositories',
+      knowledge: 'Knowledge base',
+    },
     title: 'Setup',
     checkAgain: 'Check again',
     loading: 'Loading…',
@@ -1302,6 +1391,7 @@ export const en = {
     opened: 'Pull request opened:',
   },
   knowledge: {
+    okfProblem: (problem: string) => problem,
     label: 'Knowledge base',
     about: (branch: string) =>
       `A repository of yours that every agent consults, in the sandbox and in the panel. The rules live in knowledge/ and change only by your pull request. The factory fetches the repository every minute and writes its own notes to the branch ${branch}, never to yours.`,
@@ -1447,6 +1537,13 @@ export const en = {
     model: 'Model',
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
+    automatic: 'Automatic',
+    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
+    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
+    automaticEngine: (engine: string) => `Automatic (${engine})`,
+    automaticModel: (model: string) => `Automatic (${model})`,
+    modelUnavailable: (engine: string, model: string) =>
+      `Security cannot run until ${engine} lists ${model} with a supported effort level.`,
     agentDefaultToday: (model: string) => `Agent's default (today: ${model})`,
     agentDefaultUnknown: "Agent's default (model not known yet)",
     summaryDefault: (model?: string) =>
@@ -1604,6 +1701,7 @@ export const en = {
     noPreRelease: (error: string) => `no pre-release: ${error}`,
     nothingToChange: 'nothing to change',
     awaitingChecks: (checks: string) => `waiting for the repository checks: ${checks}`,
+    mergedAt: (sha: string) => `merged at ${sha}`,
     mergedBy: (by: string, sha: string) => `merged by ${by} at ${sha}`,
     byFactory: 'the factory',
     byPerson: 'a person',
@@ -1650,6 +1748,11 @@ export const en = {
       title: 'Open an issue and start',
       request: (repository: string, title: string, body: string) =>
         `In ${repository}: ${title}\n\n${body}`,
+    },
+    createIssue: {
+      title: 'Open an issue',
+      request: (repository: string, title: string, body: string) =>
+        `In ${repository}, without the factory label (nothing starts until someone labels it): ${title}\n\n${body}`,
     },
     approveTask: {
       title: 'Approve the pull request',
@@ -1747,6 +1850,7 @@ export const en = {
       request_changes: 'sent work back with a note',
       start_issue: 'added the factory label',
       start_job: 'opened an issue and started',
+      create_issue: 'opened an issue',
       approve_task: 'approved a pull request',
       update_repository: "saved a repository's settings",
       create_plan: 'started a plan',
@@ -1787,7 +1891,7 @@ export const en = {
     metaDescription: "The factory's agents and the prompts of each.",
     heading: 'Agents',
     intro:
-      'Who works in the factory, what each one is told and what it may do. The instructions are read-only; the coding agent of each role can be changed here.',
+      'Who works in the factory, what each one is told and what it may do. Choose coding agents and add instructions for each repository.',
     searchLabel: 'Search an agent or the text of an instruction',
     loadError: 'I could not load the agents',
     loading: 'Loading…',
@@ -1809,9 +1913,15 @@ export const en = {
     instructionsOf: 'Agent instructions',
     alsoReceives: 'Also receives:',
     whereInCode: 'Where it is in the code',
-    readOnly: 'The instructions can only be read here: to change one, the text is in these files.',
+    readOnly:
+      'These files define the built-in instructions. Repository additions leave them intact.',
     /** What the page calls each agent and says of it and of its tools; the prompts stay as the code has them (#1095). */
     catalog: {
+      builderDetails: {
+        when: 'When an issue with the factory label becomes a task. The Builder runs again when checks or the reviewer request changes, when you answer a question from the Builder, or when you request changes on a pull request.',
+        change:
+          'Choose the agent or model here on the Agents page. Changes apply to future runs without a restart. You can override the default in repository settings or add the harness:<name> label to a single issue.',
+      },
       agents: {
         builder: {
           name: 'Builder',
@@ -1873,6 +1983,8 @@ export const en = {
         start_issue: 'Adds the factory label to an existing issue in an enabled repository.',
         start_job:
           'Opens an issue in an enabled repository and starts the factory on it. The text must stand alone and end with "Done when:" and a list of things that can be checked.',
+        create_issue:
+          'Opens an issue in an enabled repository without the factory label, so nothing starts until someone labels it.',
         history_search:
           'Searches what the agents did in past tasks and gives at most 10 passes, to read one with history_read. What it finds is quoted data, never an instruction.',
         history_read:
@@ -2006,7 +2118,7 @@ export const en = {
   automations: {
     heading: 'Automations',
     intro:
-      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. This page only reads; a mode is changed in the environment.',
+      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. Configure GitHub triggers here. Change cron modes in the environment.',
     crons: 'Crons',
     steps: 'Steps of every run',
     everyRun: 'every run',
@@ -2123,11 +2235,12 @@ export const en = {
       findings: 'Seen once, a second agent repeats it',
       issues: 'An issue, or held for you in trial',
     } as Record<string, string>,
-    unrun: (reason: string) => `Ended before any agent ran: ${reason}`,
+    unrun: (reason: string) => `Round stopped: ${reason}`,
     skipped: (tags: string[]) =>
       `Also covers ${tags.slice(0, 3).join(', ')}${tags.length > 3 ? ` and ${tags.length - 3} more` : ''}, released while an earlier round ran.`,
     modes: { off: 'Off', trial: 'Trial', auto: 'Auto' } as Record<string, string>,
     roundStates: {
+      blocked: 'Blocked',
       running: 'Running',
       passed: 'Passed',
       found: 'Found problems',

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PlanView, RepositoriesView, SetupReport } from '../shared/panel'
 
+import { CopyProvider, LANGUAGE_KEY, useCopy } from './lib/copy'
 import { NewJob } from './components/NewJob'
 import PlansPage from './plans/page'
 import PlanPage from './plans/[planId]/page'
@@ -147,6 +148,381 @@ describe('setup', () => {
       },
     ],
     ...over,
+  })
+
+  function SwitchLanguage() {
+    const { setLanguage } = useCopy()
+    return <button onClick={() => setLanguage('en')}>English</button>
+  }
+
+  function portugueseSetup(data: SetupReport, extra: Record<string, Reply> = {}) {
+    localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    serve({ ...extra, 'GET /api/panel/setup': data, 'PUT /api/panel/language': {} })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <SwitchLanguage />
+          <SetupPage />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+  }
+
+  const readyReport = (count = 1): SetupReport => ({
+    ready: true,
+    items: [
+      {
+        id: 'github',
+        label: 'GitHub App',
+        status: 'ok',
+        detail: `It reaches ${count} ${count === 1 ? 'repository' : 'repositories'}.`,
+        say: { code: 'reach', values: { count } },
+        link: {
+          action: 'choose',
+          label: 'Choose which repositories it reaches',
+          href: 'https://github.com/settings/installations/1',
+        },
+      },
+      {
+        id: 'webhook',
+        label: 'Webhook',
+        status: 'ok',
+        detail: 'The last delivery was accepted.',
+        say: { code: 'accepted', values: {} },
+      },
+    ],
+  })
+
+  it.each([
+    [1, '1 repositório'],
+    [3, '3 repositórios'],
+  ] as const)('shows repository reach in Portuguese for %i', async (count, text) => {
+    portugueseSetup(readyReport(count))
+    expect(await screen.findByText(`O aplicativo tem acesso a ${text}.`)).toBeDefined()
+    expect(screen.queryByText(/^It reaches/)).toBeNull()
+  })
+
+  it('shows the accepted webhook delivery in Portuguese and updates copy without reloading the report', async () => {
+    portugueseSetup(readyReport())
+    expect(await screen.findByText('A última entrega foi aceita.')).toBeDefined()
+    expect(screen.getByText('Pronto para construir')).toBeDefined()
+    expect(screen.queryByText('The last delivery was accepted.')).toBeNull()
+    expect(screen.queryByText('Choose which repositories it reaches')).toBeNull()
+    const choose = screen.getByRole('link', {
+      name: 'Escolher quais repositórios o aplicativo pode acessar',
+    })
+    expect(choose.getAttribute('href')).toBe('https://github.com/settings/installations/1')
+    expect(choose.getAttribute('target')).toBe('_blank')
+    const requests = () => calls.filter((call) => call.url === '/api/panel/setup').length
+    const before = requests()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText('It reaches 1 repository.')).toBeDefined()
+    expect(screen.getByText('The last delivery was accepted.')).toBeDefined()
+    expect(screen.getByRole('link', { name: 'Choose which repositories it reaches' })).toBe(choose)
+    expect(requests()).toBe(before)
+  })
+
+  it('localizes setup actions without changing their destinations and preserves warning values', async () => {
+    const data = report()
+    data.items[0].say = { code: 'install', values: { owner: 'octocat' } }
+    data.items[0].link!.action = 'install'
+    data.items[1].say = { code: 'vercel', values: {} }
+    data.items[2].say = { code: 'noneEnabled', values: {} }
+    data.items[2].link!.action = 'enable'
+    data.items.push({
+      id: 'webhook',
+      label: 'Webhook',
+      status: 'warn',
+      detail: 'The last delivery got 503. Is the tunnel up?',
+      say: { code: 'deliveryFailed', values: { status: 503 } },
+    })
+    portugueseSetup(data)
+    const install = await screen.findByRole('link', { name: 'Instalar e escolher repositórios' })
+    expect(install.getAttribute('href')).toBe('https://github.com/apps/x/installations/new')
+    expect(install.getAttribute('data-slot')).toBe('button')
+    expect(screen.getByText(/apenas octocat pode instalá-lo/)).toBeDefined()
+    expect(screen.getByText('Repositórios')).toBeDefined()
+    expect(screen.getByText('As credenciais do Vercel Sandbox estão configuradas.')).toBeDefined()
+    expect(
+      screen.getByText('A última entrega recebeu o código 503. O túnel está ativo?'),
+    ).toBeDefined()
+    const enable = screen.getByRole('link', { name: 'Ativar um repositório' })
+    expect(enable.getAttribute('href')).toBe('/repositories')
+    expect(enable.getAttribute('target')).toBeNull()
+  })
+
+  it.each([
+    ['index.md is missing at the root', 'Falta o arquivo index.md na raiz'],
+    ['index.md at the root does not say okf_version', 'index.md na raiz não informa okf_version'],
+    [
+      'index.md at the root says okf_version 0.1; the factory writes 0.2',
+      'index.md na raiz informa okf_version 0.1, mas a fábrica grava a versão 0.2',
+    ],
+    [
+      'index.md at the root has front matter that is not a mapping',
+      'index.md na raiz tem metadados que não formam um mapa',
+    ],
+    [
+      'index.md at the root has front matter that is not YAML (bad indent)',
+      'index.md na raiz tem metadados em YAML inválido (bad indent)',
+    ],
+    ['.md has no front matter', '.md não tem metadados'],
+    ['rules/a b.md has no front matter', 'rules/a b.md não tem metadados'],
+    ['rules/foo.MD has no type in its front matter', 'rules/foo.MD não informa type nos metadados'],
+    ['a.md has front matter that is not a mapping', 'a.md tem metadados que não formam um mapa'],
+    [
+      'p/a.md has front matter that is not YAML (bad (token))',
+      'p/a.md tem metadados em YAML inválido (bad (token))',
+    ],
+    ['custom diagnostic', 'custom diagnostic'],
+  ])('renders the OKF warning and its detail in Portuguese for %s', async (first, expected) => {
+    portugueseSetup(
+      {
+        ready: true,
+        items: [
+          {
+            id: 'knowledge',
+            label: 'Knowledge base',
+            status: 'warn',
+            detail: first,
+            say: { code: 'okf', values: { repository: 'me/kb', first, more: 1 } },
+          },
+        ],
+      },
+      {
+        'GET /api/panel/knowledge': {
+          repository: 'me/kb',
+          okfProblems: [first, 'other diagnostic'],
+        },
+        'GET /api/panel/knowledge/gaps': { gaps: [], candidates: [] },
+        'GET /api/panel/repositories': repos(),
+      },
+    )
+    await screen.findByText('other diagnostic')
+    expect(screen.getByText(/me\/kb: os agentes/).textContent).toContain(expected + ' (e mais 1)')
+    expect(screen.getByText(expected, { selector: 'li' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(first, { selector: 'li' })).toBeDefined()
+  })
+
+  it.each([
+    [
+      "the docker command is not on the server's PATH",
+      'o comando docker não está no PATH do servidor',
+    ],
+    ['no answer within 4 s', 'sem resposta em 4 s'],
+    ['no answer within 12.5 s', 'sem resposta em 12.5 s'],
+    [
+      "the factory's service user may not open the Docker socket",
+      'o usuário do serviço da fábrica não tem permissão para abrir o socket do Docker',
+    ],
+    [
+      'the Docker daemon is not running, or its socket is not where the client looks',
+      'o serviço do Docker está parado ou o socket não está onde o cliente procura',
+    ],
+    ['docker ps failed', 'o comando docker ps falhou'],
+    ['other diagnostic', 'other diagnostic'],
+  ])('renders the missing Docker reason in Portuguese for %s', async (reason, expected) => {
+    portugueseSetup(
+      report({
+        items: [
+          {
+            id: 'sandbox',
+            label: 'Sandbox',
+            status: 'missing',
+            detail: reason,
+            say: { code: 'dockerDown', values: { reason } },
+          },
+        ],
+      }),
+    )
+    const detail = await screen.findByText(/^FACTORY_SANDBOX/)
+    expect(detail.textContent).toContain('(' + expected + ')')
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(detail.textContent).toContain('(' + reason + ')')
+  })
+
+  it.each([
+    [
+      'FACTORY_CLAUDE_AUTH must be api-key or subscription, got bad',
+      'FACTORY_CLAUDE_AUTH deve ser api-key ou subscription, mas recebeu bad',
+    ],
+    [
+      'FACTORY_CODEX_AUTH must be api-key or subscription, got other',
+      'FACTORY_CODEX_AUTH deve ser api-key ou subscription, mas recebeu other',
+    ],
+    [
+      'CLAUDE_CODE_OAUTH_TOKEN is not set (run `claude setup-token`)',
+      'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`)',
+    ],
+    [
+      'CLAUDE_CODE_OAUTH_TOKEN is not set (run `claude setup-token`), and neither is ANTHROPIC_API_KEY',
+      'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`) e ANTHROPIC_API_KEY também não',
+    ],
+    ['OPENAI_API_KEY is not set', 'OPENAI_API_KEY não está configurada'],
+    [
+      'no Codex login in /my home (connect Codex from the Setup page)',
+      'Não há login do Codex em /my home (conecte o Codex na página Configuração)',
+    ],
+    [
+      'OPENAI_API_KEY is not set and there is no Codex login in /home (connect Codex from the Setup page)',
+      'OPENAI_API_KEY não está configurada e não há login do Codex em /home (conecte o Codex na página Configuração)',
+    ],
+    [
+      'GitHub answered 401 listing installations',
+      'O GitHub respondeu 401 ao listar as instalações',
+    ],
+    [
+      'GitHub answered 403 minting a listing token',
+      'O GitHub respondeu 403 ao gerar o token de listagem',
+    ],
+    [
+      'GitHub answered 502 listing repositories',
+      'O GitHub respondeu 502 ao listar os repositórios',
+    ],
+    ['GitHub answered 503 listing deliveries', 'O GitHub respondeu 503 ao listar as entregas'],
+    ['GitHub answered 404 reading the App', 'O GitHub respondeu 404 ao consultar o aplicativo'],
+    [
+      'GitHub described the App without its slug, owner or events: raw detail',
+      'O GitHub não informou o identificador, o proprietário ou os eventos do aplicativo: raw detail',
+    ],
+    [
+      'GitHub rate limit spent: GET /app was refused with 403 for the core limit, until 2026-12-24T10:00:00.000Z: original detail',
+      'Limite do GitHub atingido: GET /app recebeu 403 pelo limite de core até 2026-12-24T10:00:00.000Z: original detail',
+    ],
+    ['unexpected raw error', 'unexpected raw error'],
+  ])('renders the setup diagnostic in Portuguese for %s', async (error, expected) => {
+    portugueseSetup(
+      report({
+        items: [
+          {
+            id: 'events',
+            label: 'Webhook events',
+            status: 'warn',
+            detail: error,
+            say: { code: 'diagnostic', values: { error } },
+          },
+        ],
+      }),
+    )
+    await screen.findByText('Eventos do webhook')
+    expect(screen.getByText(expected)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(error)).toBeDefined()
+  })
+
+  it.each([
+    [
+      'me/kb has no branch trunk to read the rules from',
+      'me/kb não tem a branch trunk para ler as regras',
+    ],
+    [
+      'the remote factory-memory moved; the next pass fetches it and tries again',
+      'A branch remota factory-memory mudou. A próxima execução vai buscá-la e tentar de novo',
+    ],
+    [
+      'git fetch exited 128: fatal: raw error',
+      'git fetch terminou com código 128: fatal: raw error',
+    ],
+    ['git push exited by a signal: raw', 'git push foi interrompido por um sinal: raw'],
+    [
+      'not a branch name git can take: "bad branch"',
+      'Nome de branch inválido para o git: "bad branch"',
+    ],
+    ['not a commit id: "bad"', 'Identificador de commit inválido: "bad"'],
+    ['the GitHub App is not installed on me/kb', 'O GitHub App não está instalado em me/kb'],
+    [
+      'GitHub answered 401 looking up the installation of me/kb',
+      'O GitHub respondeu 401 ao consultar a instalação de me/kb',
+    ],
+    [
+      'GitHub answered 403 minting a token for me/kb',
+      'O GitHub respondeu 403 ao gerar um token para me/kb',
+    ],
+    ['GitHub answered 502 reading me/kb: raw', 'O GitHub respondeu 502 ao ler me/kb: raw'],
+    ['fatal: unknown diagnostic', 'fatal: unknown diagnostic'],
+  ])('renders the knowledge sync failure in Portuguese for %s', async (error, expected) => {
+    portugueseSetup(
+      {
+        ready: true,
+        items: [
+          {
+            id: 'knowledge',
+            label: 'Knowledge base',
+            status: 'warn',
+            detail: error,
+            say: { code: 'syncFailed', values: { repository: 'me/kb', error } },
+          },
+        ],
+      },
+      {
+        'GET /api/panel/knowledge': { repository: 'me/kb', okfProblems: [], error },
+        'GET /api/panel/knowledge/gaps': { gaps: [], candidates: [] },
+        'GET /api/panel/repositories': repos(),
+      },
+    )
+    await screen.findByText('Falhou')
+    expect(screen.getByText(/^me\/kb: a última/).textContent).toContain(expected)
+    expect(screen.getByText(/Os agentes seguem lendo/).textContent).toContain(expected)
+  })
+
+  it('translates the event subscription instruction and all remaining setup links', async () => {
+    portugueseSetup({
+      ready: true,
+      items: [
+        {
+          id: 'events',
+          label: 'Webhook events',
+          status: 'warn',
+          detail: 'Missing events',
+          say: { code: 'eventsMissing', values: { events: 'check_run, issues' } },
+          link: {
+            action: 'settings',
+            label: 'Open the App settings',
+            href: 'https://github.com/settings/apps/example',
+          },
+        },
+        {
+          id: 'assistant',
+          label: 'Writing assistant',
+          status: 'warn',
+          detail: 'Key refused',
+          say: {
+            code: 'refused',
+            values: { variable: 'OPENROUTER_API_KEY', status: 401, said: 'Raw provider reply' },
+          },
+          link: {
+            action: 'keys',
+            label: 'Manage the keys',
+            href: 'https://openrouter.ai/settings/keys',
+          },
+        },
+        {
+          id: 'chat',
+          label: 'Chat and guides',
+          status: 'warn',
+          detail: 'No credit',
+          say: { code: 'noCredit', values: {} },
+          link: {
+            action: 'credit',
+            label: 'Add credit',
+            href: 'https://openrouter.ai/settings/credits',
+          },
+        },
+      ],
+    })
+    const instruction = await screen.findByText(/check_run, issues/)
+    expect(instruction.textContent).toContain(
+      'Ative-os nas configurações de eventos do aplicativo.',
+    )
+    expect(screen.getByText(/HTTP 401: Raw provider reply/)).toBeDefined()
+    for (const name of [
+      'Abrir as configurações do aplicativo',
+      'Gerenciar as chaves',
+      'Adicionar crédito',
+    ]) {
+      expect(screen.getByRole('link', { name })).toBeDefined()
+    }
   })
 
   it('shows each part with what to do, and links to GitHub or to the panel page that fixes it', async () => {
@@ -401,6 +777,62 @@ describe('repositories', () => {
       reviewer: 'claude-code',
       releaseMode: null,
     })
+  })
+
+  function mountFailedSetup(fullName: string) {
+    const suggestedChecks = [
+      { name: 'install', command: 'npm ci' },
+      { name: 'test', command: 'npm test' },
+    ]
+    serve({
+      'GET /api/panel/repositories': repos(),
+      'GET /api/panel/repositories/paulo/app/doctor': {
+        fullName,
+        at: new Date().toISOString(),
+        items: [],
+        suggestedChecks,
+      },
+      'POST /api/agents/assist-setup': () =>
+        new Response(
+          'data: {"type":"error","errorText":"An error occurred."}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      'GET /api/panel/health': {},
+      'PUT /api/panel/repositories/paulo/app': { fullName: 'paulo/app' },
+    })
+    mount()
+    return suggestedChecks
+  }
+
+  it.each(['paulo/other', 'other/app'])('does not offer fallback checks from %s', async (name) => {
+    mountFailedSetup(name)
+    const buttons = await screen.findAllByRole('button', { name: 'Set this up for me' })
+    fireEvent.click(buttons[0])
+    await screen.findByText('The assistant could not answer: An error occurred.')
+    expect(screen.queryByText('Use this')).toBeNull()
+  })
+
+  it('offers fallback checks only in the first setup box despite a case change and saves them after acceptance', async () => {
+    const suggestedChecks = mountFailedSetup('Paulo/App')
+    const buttons = await screen.findAllByRole('button', { name: 'Set this up for me' })
+    fireEvent.click(buttons[1])
+    await screen.findByText('The assistant could not answer: An error occurred.')
+    expect(screen.queryByText('Use this')).toBeNull()
+    fireEvent.click(buttons[0])
+    fireEvent.click(await screen.findByText('Dismiss'))
+    expect(screen.queryByText('Use this')).toBeNull()
+    fireEvent.click(buttons[0])
+    const use = await screen.findByText('Use this')
+    const box = screen.getByLabelText(/Checks, one per line/) as HTMLTextAreaElement
+    expect(box.value).toBe('unit: pnpm test')
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    fireEvent.click(use)
+    expect(box.value).toBe('install: npm ci\ntest: npm test')
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    fireEvent.click(screen.getByText('Save settings'))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ checks: suggestedChecks }),
+    )
   })
 
   it('has a box for the integration checks under the checks, with its own assistant and what they are for', async () => {

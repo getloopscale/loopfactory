@@ -139,6 +139,12 @@ export function ChatView({ chatId }: { chatId?: string }) {
   )
 
   const request = messages.filter((message) => message.role === 'user').at(-1)
+  // Older chats could be saved with only the request. Reopening starts an idle agent.
+  const restoredUnanswered =
+    agent.status === 'idle' &&
+    agent.pendingApprovals.length === 0 &&
+    restored.some((message) => message.role === 'user') &&
+    !hasReply(restored)
   const wasAnswered = useRef(answered)
   const before = useRef(agent.status)
   useEffect(() => {
@@ -215,7 +221,7 @@ export function ChatView({ chatId }: { chatId?: string }) {
           />
         </div>
       ) : null}
-      {finished && !answered && !createdIssue ? (
+      {((finished && !answered) || restoredUnanswered) && !createdIssue ? (
         <p role="alert" className="mb-2 text-sm">
           {t.chat.noAnswer}
         </p>

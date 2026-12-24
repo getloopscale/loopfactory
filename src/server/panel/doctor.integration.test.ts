@@ -7,7 +7,7 @@ import type { DoctorItem, DoctorItemId } from '../../shared/panel'
 import { FakeGithub, githubAnswered } from '../../test/fake-github'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { ingress, repository, stageEvent, task } from '../db/schema'
+import { agentRun, ingress, repository, stageEvent, task } from '../db/schema'
 
 import { createIssuesApi } from '../github/issues-api'
 import { saveRepository } from './work'
@@ -88,11 +88,41 @@ async function failedTask(error: string, at: Date) {
 }
 
 describe('the doctor of a repository', () => {
+  it('checks the latest security pass of this repository only', async () => {
+    const taskId = await failedTask('error', NOW)
+    const other = await failedTask('error', NOW)
+    await getDb().update(task).set({ repository: 'other/app' }).where(eq(task.id, other))
+    const pass = {
+      taskId,
+      role: 'security' as const,
+      harness: 'codex',
+      attempt: 1,
+      durationMs: 10,
+      ok: true,
+    }
+    await getDb()
+      .insert(agentRun)
+      .values([
+        pass,
+        { ...pass, taskId: other, model: 'other' },
+        { ...pass, role: 'reviewer', model: 'review' },
+      ])
+    expect((await check('security_model')).status).toBe('blocked')
+    await getDb()
+      .insert(agentRun)
+      .values({ ...pass, model: 'gpt-6.1-terra' })
+    expect((await check('security_model')).status).toBe('ok')
+  })
+
   it('finds nothing wrong with a repository that is ready, and keeps the report with its time', async () => {
     const report = await repositoryDoctor(deps(), 'paulo/app')
 
     expect(report.fullName).toBe(NAME)
     expect(report.at).toBe(NOW.toISOString())
+    expect(found(report.items, 'branches').say).toEqual({
+      code: 'ok_branches',
+      values: { integration: 'workspace', preRelease: 'develop', release: 'main' },
+    })
     expect(report.items.map((i) => [i.id, i.status])).toEqual([
       ['issues_disabled', 'ok'],
       ['app_access', 'ok'],
@@ -106,6 +136,7 @@ describe('the doctor of a repository', () => {
       ['recipe', 'ok'],
       ['sandbox', 'ok'],
       ['provider_checks', 'unknown'],
+      ['security_model', 'ok'],
       ['agent_guide', 'ok'],
       ['lockfile', 'ok'],
       ['test_entry', 'ok'],
@@ -335,7 +366,7 @@ describe('the doctor of a repository', () => {
     const issues = found(report.items, 'issues_disabled')
     expect(issues.status).toBe('unknown')
     expect(issues.cause).toContain('reading the settings of Paulo/App failed (GitHub answered 502')
-    expect(found(report.items, 'branches').status).toBe('ok')
+    expect(found(report.items, 'branches').status).toBe('unknown')
     expect(found(report.items, 'label').status).toBe('ok')
   })
 
@@ -467,7 +498,12 @@ describe('repairing what the doctor found', () => {
     await getDb().update(repository).set({ baseBranch: 'staging', releaseBranch: 'stable' })
     repo().heads.set('stable', 'd'.repeat(40))
 
-    await repairRepository(deps(), NAME, 'branches')
+    const report = await repairRepository(deps(), NAME, 'branches')
+    expect(found(report.items, 'branches').say?.values).toEqual({
+      integration: 'staging',
+      preRelease: 'develop',
+      release: 'stable',
+    })
 
     expect(fake.answered('createBranch')).toEqual([['staging', 'd'.repeat(40)]])
   })

@@ -164,6 +164,30 @@ function renderTask(id = 5) {
 describe('the side of the task page', () => {
   const frame = () => document.querySelector('[data-layout="workbench"]')
 
+  it('keeps saved review notes disabled while only the waiting question can be sent back', async () => {
+    const waiting = detail({ task: { ...base, stage: 'waiting' }, sendBackQuestionId: 17 })
+    const calls = serve({
+      'GET /api/panel/tasks/5': waiting,
+      'GET /api/panel/tasks/5/diff': { state: 'no_pull_request' },
+    })
+    localStorage.setItem(
+      'review-notes:5',
+      JSON.stringify([{ id: '1', path: 'a.ts', line: 1, body: 'Rename' }]),
+    )
+    try {
+      renderTask()
+      expect(await screen.findByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('tab', { name: /^Changes/ }))
+      const review = await screen.findByRole('button', { name: 'Review and send' })
+      expect((review as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(review)
+      expect(screen.queryByRole('button', { name: 'Send back' })).toBeNull()
+      expect(calls.some((call) => call.method === 'POST')).toBe(false)
+    } finally {
+      localStorage.removeItem('review-notes:5')
+    }
+  })
+
   it('takes more of the width while it shows the changes, and gives it back on another tab', async () => {
     serve({ 'GET /api/panel/tasks/5': detail() })
     renderTask()
@@ -411,6 +435,54 @@ describe('task actions', () => {
     expect((screen.getByRole('button', { name: 'Approved' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
+  })
+
+  it('offers Ask for changes while the builder waits after a failed check', () => {
+    const task = { ...base, stage: 'waiting' as const, pullRequestUrl: null }
+    const { rerender } = render(<TaskActions detail={detail({ task })} onDone={noop} />)
+    expect(screen.queryByText('Ask for changes')).toBeNull()
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 17 })} onDone={noop} />)
+    expect(screen.getByRole('button', { name: 'Ask for changes' })).toBeTruthy()
+    expect(screen.queryByText('Approve')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'For the first question' } })
+    rerender(<TaskActions detail={detail({ task, sendBackQuestionId: 18 })} onDone={noop} />)
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('offers Ask for changes before the first push without check results', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const waiting = detail({
+      task: { ...base, stage: 'waiting', attempts: 1, headSha: null, pullRequestUrl: null },
+      evidence: [],
+      sendBackQuestionId: 18,
+    })
+    render(<TaskActions detail={waiting} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    const note = screen.getByRole('textbox')
+    fireEvent.change(note, { target: { value: 'Check that the assertion throws.' } })
+    fireEvent.keyDown(note, { key: 'Enter' })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Check that the assertion throws.', questionId: 18 })
+  })
+
+  it('sends the change note for the waiting question', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const waiting = detail({
+      task: { ...base, stage: 'waiting', pullRequestUrl: null },
+      sendBackQuestionId: 17,
+    })
+    render(<TaskActions detail={waiting} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    const note = screen.getByRole('textbox')
+    fireEvent.change(note, { target: { value: '   ' } })
+    expect((screen.getByRole('button', { name: 'Send back' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+    fireEvent.change(note, { target: { value: 'Make the test pass.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Make the test pass.', questionId: 17 })
   })
 
   it('sends changes back only with a note', async () => {
@@ -771,6 +843,80 @@ describe('releasing from the panel', () => {
     expect(screen.getByRole('link', { name: /Pre-release pre\/7-abcdef1/ })).toBeDefined()
     expect(screen.getByText(/by human/)).toBeDefined()
     expect(screen.getByText(/by factory/)).toBeDefined()
+    expect(screen.queryByText('Issue closed at release')).toBeNull()
+    expect(screen.queryByText('Comment posted on the issue')).toBeNull()
+  })
+
+  const posted = 'Available in `v0.1.0` (https://x/rel).'
+  async function releaseActivity(outcome: Record<string, unknown>, tags = ['v0.1.0']) {
+    const at = '2026-11-04T10:30:00Z'
+    const sha = 'merge0001'
+    const tag = tags.join(', ')
+    serve({
+      'GET /api/panel/tasks/5': detail({
+        task: { ...base, stage: 'released', release: { tag: tags[0], url: 'https://x/rel' } },
+        deliveries: tags.map((name, id) => ({
+          id,
+          kind: 'release' as const,
+          tag: name,
+          url: 'https://x/rel',
+          sha,
+          actor: 'human',
+          at,
+        })),
+        timeline: [
+          {
+            id: 2,
+            stage: 'released',
+            at,
+            detail: { tag, mergeSha: 'older', issueComment: 'Older release' },
+          },
+          {
+            id: 3,
+            stage: 'released',
+            at,
+            detail: { tag, mergeSha: sha, publishing: 'tag' },
+          },
+          { id: 4, stage: 'released', at, detail: { tag, mergeSha: sha, ...outcome } },
+        ],
+      }),
+    })
+    renderTask()
+    return within(await screen.findByRole('region', { name: 'Deliveries' }))
+  }
+
+  it('shows the closed issue and version comment after the tag workflow finishes', async () => {
+    const activity = await releaseActivity({ issueClosed: true, issueComment: posted })
+    expect(activity.getByText('Issue closed at release')).toBeDefined()
+    expect(activity.getByText('Comment posted on the issue')).toBeDefined()
+    expect(activity.getByText(posted)).toBeDefined()
+  })
+
+  it('shows the matching comment once across the tags of one release', async () => {
+    const issueComment = 'Available in `a@1.0.0` and `b@2.0.0`.'
+    const activity = await releaseActivity({ issueComment }, ['a@1.0.0', 'b@2.0.0'])
+    expect(activity.getByText(issueComment)).toBeDefined()
+    expect(activity.queryByText('Older release')).toBeNull()
+  })
+
+  it('makes no claims for a legacy release without issue evidence', async () => {
+    const activity = await releaseActivity({})
+    expect(activity.queryByText('Comment posted on the issue')).toBeNull()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
+  })
+
+  it('shows the posted comment and closure failure after the tag workflow finishes', async () => {
+    const activity = await releaseActivity({ issueError: '#7: refused', issueComment: posted })
+    expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
+    expect(activity.getByText(posted)).toBeDefined()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
+  })
+
+  it('shows a comment failure after the tag workflow without claiming success', async () => {
+    const activity = await releaseActivity({ issueError: '#7: refused' })
+    expect(activity.getByText(/Issue update failed.*#7: refused/)).toBeDefined()
+    expect(activity.queryByText('Comment posted on the issue')).toBeNull()
+    expect(activity.queryByText('Issue closed at release')).toBeNull()
   })
 })
 

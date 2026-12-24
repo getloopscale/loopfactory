@@ -366,8 +366,57 @@ function PullRequestChecks({ ci }: { ci: TaskDetail['task']['ci'] }) {
   )
 }
 
+function ReleaseIssue({
+  delivery,
+  timeline,
+}: {
+  delivery: TaskDetail['deliveries'][number]
+  timeline: TimelineEvent[]
+}) {
+  const { t } = useCopy()
+  // A release can have several delivery rows. Show its evidence only under the first tag.
+  // The earlier event waiting for the tag workflow has the same commit and tag.
+  const outcome = timeline.find(
+    ({ stage, detail }) =>
+      stage === 'released' &&
+      detail?.mergeSha === delivery.sha &&
+      typeof detail.tag === 'string' &&
+      detail.tag.split(', ')[0] === delivery.tag &&
+      (detail.issueClosed === true ||
+        typeof detail.issueComment === 'string' ||
+        typeof detail.issueError === 'string'),
+  )?.detail
+  if (!outcome) return null
+  return (
+    <>
+      {outcome.issueClosed === true && (
+        <span className="mt-1 block text-sm">{t.task.issueClosedAtRelease}</span>
+      )}
+      {typeof outcome.issueError === 'string' && (
+        <span className="mt-1 block break-words text-sm">
+          {t.task.issueUpdateFailed} {outcome.issueError}
+        </span>
+      )}
+      {typeof outcome.issueComment === 'string' && (
+        <span className="mt-1 block text-sm">
+          {t.task.issueCommentPosted}
+          <span className="block whitespace-pre-wrap break-words text-muted-foreground">
+            {outcome.issueComment}
+          </span>
+        </span>
+      )}
+    </>
+  )
+}
+
 /** The pre-releases and releases the task went out in. Nothing before the first. */
-export function Deliveries({ deliveries }: { deliveries: TaskDetail['deliveries'] }) {
+export function Deliveries({
+  deliveries,
+  timeline = [],
+}: {
+  deliveries: TaskDetail['deliveries']
+  timeline?: TimelineEvent[]
+}) {
   const { t } = useCopy()
   if (deliveries.length === 0) return null
   return (
@@ -394,6 +443,7 @@ export function Deliveries({ deliveries }: { deliveries: TaskDetail['deliveries'
             <span className="block truncate font-mono text-[11px] text-muted-foreground">
               {t.task.deliveryMeta(shortSha(d.sha), d.actor, ago(d.at, Date.now(), t.time))}
             </span>
+            {d.kind === 'release' && <ReleaseIssue delivery={d} timeline={timeline} />}
           </Row>
         ))}
       </Rows>
@@ -716,7 +766,7 @@ export function TaskDetailView({
 
           <PullRequestChecks ci={detail.task.ci} />
 
-          <Deliveries deliveries={detail.deliveries} />
+          <Deliveries deliveries={detail.deliveries} timeline={detail.timeline} />
         </TaskPane>
         <TaskPane id="changes" active={tab} split={split}>
           <Changes

@@ -36,6 +36,7 @@ import {
   type FindingAction,
   releaseTask,
   requestChanges,
+  requestWaitingChanges,
   withdrawSendBack,
   resolveElsewhere,
   retry,
@@ -58,6 +59,7 @@ import { sendBackWithdrawn } from '../factory/send-back'
 import { retryWaiting, runConflictRetries, runDueRetries } from './retry-waiting'
 import { stageStream } from './stream'
 import { eventsOf, pruneTranscripts } from '../factory/transcript-store'
+import { inTransaction } from '../factory/resume-queue'
 import { jobBackend } from '../factory/job-backend'
 
 beforeAll(async () => {
@@ -705,6 +707,27 @@ describe('the coordinator on the panel', () => {
 })
 
 describe('inbox', () => {
+  it('keeps a failed check actionable and omits integrated work from pending reviews', async () => {
+    await seed('done', { headSha: 'tested', mergedSha: 'merged' })
+    const ready = await seed('done', { headSha: 'waiting' })
+    const error = 'no pull request: "test" failed at abc123d'
+    const failed = await seed('failed', {}, [{ stage: 'failed', detail: { error } }])
+
+    const items = await inbox(getDb())
+
+    expect(items).toHaveLength(2)
+    expect(items).toContainEqual(
+      expect.objectContaining({ kind: 'review', task: expect.objectContaining({ id: ready }) }),
+    )
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        kind: 'failed',
+        task: expect.objectContaining({ id: failed }),
+        summary: error,
+      }),
+    )
+  })
+
   it('lists what waits for a person, with why, oldest first, and leaves the rest out', async () => {
     await seed('build', {}, [{ stage: 'build' }])
     const failed = await seed('failed', {}, [
@@ -1132,6 +1155,136 @@ describe('actions', () => {
 
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row).toMatchObject({ stage: 'intake', awaitingCiSha: null })
+  })
+
+  describe('changes while the builder waits', () => {
+    const answers = () => ({ db: getDb(), inTransaction, answerTtlMs: 60_000 })
+    const jobs = async () => (await getPool().query('select name, input from loopzero_jobs')).rows
+    beforeEach(async () => {
+      await getPool().query('truncate table loopzero_jobs')
+    })
+
+    async function ask(taskId: number, origin: 'agent' | 'readiness' = 'agent', attempt = 2) {
+      const [q] = await getDb()
+        .insert(question)
+        .values({
+          taskId,
+          origin,
+          body: 'Should the test pass?',
+          commentId: '1',
+          snapshotId: 'saved',
+          sessionId: 'builder',
+          harness: 'codex',
+          repoDir: '/r',
+          baseSha: 'base',
+          attempt,
+          costUsd: 0,
+        })
+        .returning({ id: question.id })
+      return q.id
+    }
+
+    async function check(taskId: number, sha = 'abc', passed = false) {
+      await getDb()
+        .insert(evidence)
+        .values({
+          taskId,
+          sha,
+          name: 'test',
+          command: 'npm test',
+          exitCode: passed ? 0 : 1,
+          timedOut: false,
+          passed,
+          output: '',
+          durationMs: 100,
+        })
+    }
+
+    async function expectResumeOnce(taskId: number, questionId: number, headSha: string | null) {
+      expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBe(questionId)
+      await expect(requestWaitingChanges(answers(), taskId, questionId, '   ')).rejects.toThrow(
+        ActionRefused,
+      )
+      const { decisionId } = await requestWaitingChanges(
+        answers(),
+        taskId,
+        questionId,
+        '  Make it pass.  ',
+      )
+      await expect(requestWaitingChanges(answers(), taskId, questionId, 'Again')).rejects.toThrow(
+        ActionRefused,
+      )
+      const detail = await taskDetail(getDb(), taskId)
+      expect(detail?.sendBackQuestionId).toBeUndefined()
+      expect(detail?.questions).toMatchObject([{ answer: 'Make it pass.', answeredBy: 'owner' }])
+      expect(detail?.decisions).toMatchObject([
+        { id: decisionId, kind: 'request_changes', note: 'Make it pass.', sha: headSha },
+      ])
+      expect(await jobs()).toEqual([{ name: 'resume-task', input: { taskId, questionId } }])
+    }
+
+    it('resumes a waiting builder with the requested changes exactly once', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      await expectResumeOnce(taskId, await ask(taskId), 'abc')
+    })
+
+    it('resumes a first attempt before any push or checks', async () => {
+      const taskId = await seed('waiting')
+      await expectResumeOnce(taskId, await ask(taskId, 'agent', 1), null)
+    })
+
+    it('resumes when only an older commit has failed checks', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId, 'old')
+      await expectResumeOnce(taskId, await ask(taskId), 'abc')
+    })
+
+    it('resumes after a passing rerun on the current head', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      await check(taskId, 'abc', true)
+      await expectResumeOnce(taskId, await ask(taskId), 'abc')
+    })
+
+    it('refuses stale and duplicate changes to a waiting question', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      const previous = await ask(taskId)
+      const latest = await ask(taskId)
+      await expect(requestWaitingChanges(answers(), taskId, previous, 'Old')).rejects.toThrow(
+        ActionRefused,
+      )
+      await getDb().update(question).set({ answer: 'From GitHub' }).where(eq(question.id, latest))
+      await expect(requestWaitingChanges(answers(), taskId, latest, 'Late')).rejects.toThrow(
+        ActionRefused,
+      )
+      // Once that answer's run stops, an ordinary send-back would start another run.
+      await getDb().update(task).set({ stage: 'failed' }).where(eq(task.id, taskId))
+      await expect(requestWaitingChanges(answers(), taskId, latest, 'Later')).rejects.toThrow(
+        ActionRefused,
+      )
+      expect((await taskDetail(getDb(), taskId))?.questions).toMatchObject([
+        { id: previous, answer: null },
+        { id: latest, answer: 'From GitHub' },
+      ])
+      expect(await jobs()).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+    })
+
+    it('does not accept a change note for a readiness question', async () => {
+      const taskId = await seed('waiting', { headSha: 'abc' })
+      await check(taskId)
+      await ask(taskId)
+      const questionId = await ask(taskId, 'readiness')
+      expect((await taskDetail(getDb(), taskId))?.sendBackQuestionId).toBeUndefined()
+      await expect(requestWaitingChanges(answers(), taskId, questionId, 'Change')).rejects.toThrow(
+        ActionRefused,
+      )
+      expect(await jobs()).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+      expect((await getDb().select().from(question)).every((q) => q.answer === null)).toBe(true)
+    })
   })
 
   it('sends a pull request back with a note, starts a run, and refuses a second click', async () => {
