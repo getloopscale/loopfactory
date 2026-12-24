@@ -1636,6 +1636,8 @@ export const releaseCheckFinding = pgTable(
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
+    /** This duplicate settled locally without publishing a comment on the closed issue. */
+    commentSuppressed: boolean('comment_suppressed').notNull().default(false),
     /** The round that last looked for a filed finding again. */
     checkedRoundId: integer('checked_round_id').references(() => releaseCheckRound.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

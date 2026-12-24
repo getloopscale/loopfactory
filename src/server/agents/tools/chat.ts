@@ -6,7 +6,7 @@ import { effectiveEnv } from '../../factory/settings'
 import { backlogProgress, describeTask, factoryStatus, findTasks } from '../../factory/chat-tools'
 import { actionDeps, businessDeps, workDeps } from '../../panel/deps'
 import { requestChanges, retry } from '../../panel/actions'
-import { readChatIssue, answerChatQuestion } from '../../panel/business-board'
+import { answerRequest, readChatIssue, answerChatQuestion } from '../../panel/business-board'
 import { createJob, enabledRepository, startIssue } from '../../panel/work'
 
 /** Reading: free. These return facts about the factory, and nothing that can change it. */
@@ -42,7 +42,7 @@ export const listTasksTool = tool('list_tasks')
 
 export const taskDetailTool = tool('task_detail')
   .describe(
-    'One task in detail: its latest events, the checks that ran and the review of the work.',
+    'One task in detail: its waitingQuestion (id and text), latest events, the checks that ran and the review of the work.',
   )
   .input(z.object({ id: z.number().int().positive() }))
   .execute(async ({ id }) => describeTask(getDb(), id))
@@ -105,6 +105,33 @@ export const requestChangesTool = tool('request_changes')
   .execute(async ({ id, note }) => {
     await requestChanges(actionDeps(), id, note)
     return `Task ${id} was sent back with the note.`
+  })
+  .build()
+
+export const answerIssueTool = tool('answer_issue')
+  .describe(
+    'Post the owner’s answer as a comment on an existing GitHub issue and continue its waiting task. Use the task and waitingQuestion from task_detail.',
+  )
+  .input(
+    z.object({
+      repository: z.string().trim().min(1).max(200),
+      issueNumber: z.number().int().positive(),
+      taskId: z.number().int().positive(),
+      questionId: z.number().int().positive(),
+      answer: z.string().trim().min(1).max(4000),
+    }),
+  )
+  .execute(async ({ taskId, questionId, answer, repository, issueNumber }) => {
+    // Both chat endpoints are owner-only. The model supplies no identity.
+    const owner = { id: 'owner', role: 'owner', actor: 'owner:chat' }
+    const { commentId } = await answerRequest(businessDeps(), owner, taskId, questionId, answer, {
+      repository,
+      issueNumber,
+    })
+    const issue = `${repository}#${issueNumber}`
+    return commentId === null
+      ? `Answer saved for task ${taskId}, but the comment on ${issue} was not confirmed. Check the business board before retrying.`
+      : `Posted the answer as a comment on ${issue}.`
   })
   .build()
 

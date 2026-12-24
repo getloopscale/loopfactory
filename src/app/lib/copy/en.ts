@@ -912,6 +912,8 @@ export const en = {
     unprovenLine: (names: string) => `These checks have not been proven: ${names}.`,
     allProven: 'Every saved check has been proven.',
     prove: 'Prove these checks',
+    verifyChecks: 'Run all checks without saving',
+    proofReplaced: 'The proof was replaced. Run the checks again.',
     proving: 'Proving…',
     passed: 'Passed',
     failed: 'Failed',
@@ -1799,6 +1801,11 @@ export const en = {
       request: (id: string, note: string) =>
         `Send task ${id} back to the agent with this note:\n${note}`,
     },
+    answerIssue: {
+      title: 'Reply to the existing issue',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Post this answer on ${repository}#${issueNumber} and continue the waiting task?\n\n${answer}`,
+    },
     answerQuestion: {
       title: 'Answer a waiting question',
       request: (repository: string, issueNumber: string, answer: string) =>
@@ -1913,6 +1920,7 @@ export const en = {
       repo_file: 'a file of the project',
     } as Record<string, string>,
     changes: {
+      answer_issue: 'saved an answer',
       retry_task: 'started a task over',
       request_changes: 'sent work back with a note',
       answer_question: 'recorded the answer',
@@ -2057,6 +2065,8 @@ export const en = {
           'Starts a failed or handed-over task again from the beginning. Its branch and pull request are deleted first.',
         request_changes:
           'Sends a pull request back to the agent with a precise note about what to change.',
+        answer_issue:
+          'Answers a waiting question and posts the answer on the existing GitHub issue.',
         start_issue: 'Adds the factory label to an existing issue in an enabled repository.',
         start_job:
           'Opens an issue in an enabled repository and starts the factory on it. The text must stand alone and end with "Done when:" and a list of things that can be checked.',

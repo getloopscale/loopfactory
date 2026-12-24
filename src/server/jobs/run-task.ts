@@ -47,7 +47,7 @@ export default defineJob('run-task', {
       return
     }
     const jobId = await deliveredJob(getDb(), 'run-task', input, attempt)
-    // The worker that ran this job stopped and its lease lapsed: the task fails for a person instead of running twice.
+    // The worker that ran this job stopped and its lease lapsed: only a recorded deploy stop is retryable.
     // Only a run this job still holds: one it queued again, or that a newer job took, is left alone.
     if (redelivered(attempt)) {
       const ended = await failStoppedTask(getDb(), input.taskId, {

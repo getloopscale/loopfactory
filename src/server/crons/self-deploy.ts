@@ -10,7 +10,7 @@ import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
 import { selfDeployPass, settleAttempts } from '../self-deploy/apply'
-import { launchDeploy, unitActive, PRODUCTION_URL } from '../self-deploy/deploy'
+import { launchDeploy, unitActive, productionHealthUrl } from '../self-deploy/deploy'
 import type { DeploySource } from '../self-deploy/facts'
 import { readResult, stateDir } from '../self-deploy/results'
 
@@ -34,9 +34,7 @@ const decide = githubPass(
       },
     }
     const dir = stateDir(process.env)
-    const health = await readServed(
-      process.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL,
-    )
+    const health = await readServed(productionHealthUrl(process.env))
     const decision = await selfDeployPass(
       getDb(),
       source,

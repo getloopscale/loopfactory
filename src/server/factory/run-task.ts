@@ -3,6 +3,7 @@ import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm'
 import { question as questionTable, task } from '../db/schema'
 import { fetchIssue as defaultFetchIssue, type Issue } from '../github/issues'
 import { appBotUserId, byFactory, changedIssueText } from './issue-trust'
+import { whileHoldingRun } from './job-holder'
 import { knowledgeAllowed } from './knowledge-allowed'
 import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
@@ -75,6 +76,7 @@ export async function resumeTask(
   /** The question the job names: only its answer is claimed, never another answered question of the task. */
   questionId: number,
   signal?: AbortSignal,
+  jobId: string | null = null,
 ): Promise<RunResult> {
   const [claimed] = await deps.db
     .update(questionTable)
@@ -90,7 +92,10 @@ export async function resumeTask(
     )
     .returning()
   if (!claimed) throw new Error(`task ${taskId} has no answered question ${questionId} to resume`)
-  return withSandboxAccount(() => execute(deps, taskId, signal, parkedOf(claimed)))
+  // Only the delivery that claimed the answer can take ownership of the run.
+  return whileHoldingRun(deps.db, taskId, jobId, () =>
+    withSandboxAccount(() => execute(deps, taskId, signal, parkedOf(claimed))),
+  )
 }
 
 async function execute(
@@ -346,7 +351,7 @@ async function recordFailure(
   error: unknown,
   message: string,
 ): Promise<void> {
-  await enterRunStage(deps.db, taskId, 'failed', {
+  const detail = {
     failedAt: state.current,
     error: message,
     ...(error instanceof QuotaStop ? quotaDetail(error, new Date()) : {}),
@@ -355,5 +360,8 @@ async function recordFailure(
     ...(error instanceof BaseConflict
       ? { baseConflict: { branch: error.branch, files: error.files } }
       : {}),
-  })
+  }
+  const patch =
+    error instanceof BaseRed && error.pullRequestUrl ? { pullRequestUrl: error.pullRequestUrl } : {}
+  await enterRunStage(deps.db, taskId, 'failed', detail, patch)
 }

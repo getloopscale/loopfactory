@@ -573,6 +573,25 @@ describe('buildPrompt', () => {
     expect(prompt).not.toContain('QUESTION:')
   })
 
+  it('gives only an owner request precedence over conflicting issue requirements', () => {
+    const input = {
+      repo: 'o/r',
+      issueNumber: 1,
+      title: 'Sentinel',
+      body: 'Use assert.equal(1, 2).',
+      branch: 'x',
+      feedback: 'Use assert.notEqual(1, 2).',
+    }
+    const prompt = buildPrompt({ ...input, ownerChange: true })
+    expect(prompt).toContain(input.feedback)
+    expect(prompt).toContain("owner's request takes precedence")
+    for (const feedbackFrom of ['checks', 'coordinator'] as const) {
+      const automatic = buildPrompt({ ...input, feedbackFrom, ownerChange: true })
+      expect(automatic).toContain(input.feedback)
+      expect(automatic).not.toContain("owner's request takes precedence")
+    }
+  })
+
   it('applies the owner correction over the original issue while keeping verification', () => {
     const input = {
       repo: 'o/r',

@@ -1,4 +1,4 @@
-import { jsonObjects } from '../factory/review'
+import { jsonObjects, verdictDocument } from '../factory/review'
 
 import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from './decide'
 import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
@@ -58,8 +58,26 @@ const proofStatements = new Set(
   ),
 )
 
-export function deliberateFailure(line: string): boolean {
-  return proofStatements.has(line.trim().replace(/[.!]$/, '').toLowerCase())
+const tapDescriptions = new Set(DELIBERATE_FAILURES.map((phrase) => phrase.toLowerCase()))
+
+export function deliberateFailure(observation: string): boolean {
+  const text = observation.trim().toLowerCase()
+  if (proofStatements.has(text.replace(/[.!]$/, ''))) return true
+
+  // One repository has one evidence entry, even when several TAP tests failed.
+  const lines = text.split(/\r?\n/)
+  const summary = /^# fail ([1-9]\d*)$/.exec(lines[lines.length - 1])
+  if (summary) lines.pop()
+  if (lines.length !== Number(summary?.[1] ?? 1)) return false
+  const seen = new Set<string>()
+  for (const line of lines) {
+    const match = /^not ok ([1-9]\d*) - (.+)$/.exec(line)
+    if (!match || seen.has(match[1]) || !tapDescriptions.has(match[2].replace(/[.!]$/, ''))) {
+      return false
+    }
+    seen.add(match[1])
+  }
+  return true
 }
 
 /** The last JSON object of the answer that `read` accepts, as in a plan. */
@@ -194,4 +212,23 @@ export function parseReproduction(answer: string): ReproductionAnswer | undefine
       evidence: pieces,
     }
   })
+}
+
+/** A negative reproduction alone also covers a blocked pass, so it cannot verify a fix. */
+export function parseVerification(answer: string):
+  | {
+      result: 'expected' | 'reproduced'
+      observed: string
+      evidence: SeenEvidence[]
+    }
+  | undefined {
+  const parsed = verdictDocument(answer)
+  if (!parsed || unavailableReason(parsed)) return undefined
+  const observed = text(parsed.observed)
+  const pieces = evidence(parsed.evidence)
+  const result = parsed.result
+  if (!observed || !pieces.some((piece) => piece.did)) return undefined
+  if (result !== 'reproduced' && !(result === 'expected' && parsed.completed === true))
+    return undefined
+  return { result, observed, evidence: pieces }
 }

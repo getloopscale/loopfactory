@@ -243,21 +243,29 @@ export type FiledBefore = {
 
 export type Verification = { id: number; event: 'gone' | 'still_there' }
 
-/**
- * An open recurrence gets evidence at filing time. A closed issue is reopened on reproduction.
- * Its finding is gone only when the round went through its source to the end and saw nothing wrong
- * (`clean`: the journeys that passed and the roles that finished exploring): a journey that failed earlier may
- * never have reached it. Anything else stays as it is.
- */
+/** Only a closed finding that can still move to verified needs a dedicated pass. */
+export function needsReplay(finding: FiledBefore, reproduced: readonly string[]) {
+  return (
+    finding.issueClosed &&
+    nextFindingState(finding.state, 'gone') !== undefined &&
+    !reproduced.includes(finding.signature)
+  )
+}
+
+/** Recurrence takes precedence. Only the finding's own replay can establish that it is gone. */
 export function decideVerifications(
   before: readonly FiledBefore[],
-  round: { reproduced: readonly string[]; clean: readonly string[] },
+  round: {
+    reproduced: readonly string[]
+    contained: ReadonlySet<number>
+    passed: ReadonlySet<number>
+  },
 ): Verification[] {
   const verdicts: Verification[] = []
   for (const finding of before) {
-    if (!finding.issueClosed) continue
+    if (!finding.issueClosed || !round.contained.has(finding.id)) continue
     const seen = round.reproduced.includes(finding.signature)
-    const event = seen ? 'still_there' : round.clean.includes(finding.source) ? 'gone' : undefined
+    const event = seen ? 'still_there' : round.passed.has(finding.id) ? 'gone' : undefined
     if (event && nextFindingState(finding.state, event)) verdicts.push({ id: finding.id, event })
   }
   return verdicts

@@ -1,5 +1,5 @@
 {
-  "id": "cdf11af9-b730-47a9-b204-06b6783b3240",
+  "id": "e9eb0121-1770-49a7-b0db-9e3d6a16d52b",
   "prevId": "f193778d-9144-4edb-adab-6fbad02c0f41",
   "version": "7",
   "dialect": "postgresql",
@@ -256,12 +256,6 @@
         "external_review_id": {
           "name": "external_review_id",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "skills": {
-          "name": "skills",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -4519,6 +4513,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false
+        },
+        "comment_suppressed": {
+          "name": "comment_suppressed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "checked_round_id": {
           "name": "checked_round_id",

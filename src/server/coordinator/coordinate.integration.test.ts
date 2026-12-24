@@ -394,7 +394,7 @@ describe('the limit of applied actions on a task', () => {
     const id = await checksUnchanged()
     await appliedBefore(id, [
       ['checks_red', 'old1111', 'send_back'],
-      ['out_of_time', 'mid2222', 'send_back'],
+      ['ci_red', 'mid2222', 'send_back'],
     ])
 
     await coordinate(deps(), 'auto')
@@ -408,7 +408,32 @@ describe('the limit of applied actions on a task', () => {
       outcome: 'escalated',
     })
     expect(third.reason).toContain('send_back for checks_red on old1111')
-    expect(third.reason).toContain('send_back for out_of_time on mid2222')
+    expect(third.reason).toContain('send_back for ci_red on mid2222')
+  })
+
+  it('continues a timed-out run on a new commit after two checks reworks', async () => {
+    const id = await seed('failed', { headSha: 'abc1234def' }, [
+      { stage: 'intake' },
+      {
+        stage: 'failed',
+        detail: { error: 'no time left for another agent pass: 36 minutes gone' },
+      },
+    ])
+    await appliedBefore(id, [
+      ['checks_red', 'old1111@12', 'send_back'],
+      ['ci_red', 'mid2222@20', 'send_back'],
+    ])
+
+    await coordinate(deps(), 'auto')
+
+    expect(await stageOf(id)).toBe('intake')
+    expect(queued).toHaveLength(1)
+    expect(queued[0].input.feedback).toContain('Continue from the branch as it is now')
+    expect((await actions()).at(-1)).toMatchObject({
+      exceptionKind: 'out_of_time',
+      action: 'send_back',
+      outcome: 'applied',
+    })
   })
 
   it('still sends failed checks back after two actions that unblocked the review', async () => {

@@ -2,6 +2,7 @@
 // records the failure of what it ran and does not run it again (#796).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { retryableFailure } from '../../shared/panel'
 import { heldByAnother } from './job-holder'
 import {
   decideGiveBack,
@@ -110,6 +111,7 @@ describe('a second delivery after a worker stopped', () => {
 
     expect(m.failStoppedTask).toHaveBeenCalledWith(m.db, 7, {
       job: 'resume-task',
+      jobId: 'job-1',
       attempt: 2,
       event: 'run_stopped',
     })
@@ -304,4 +306,15 @@ describe('decideGiveBack', () => {
     expect(decideGiveBack('waiting', { ...asked, answer: null }, 3).status).toBe('kept')
     expect(decideGiveBack('waiting', { ...asked, origin: 'readiness' }, 3).status).toBe('kept')
   })
+})
+
+it('only retries a stopped run or resume with a valid deploy attempt', () => {
+  const stopped = { error: WORKER_STOPPED, job: 'run-task', deployAttemptId: 83 }
+  expect(retryableFailure(stopped)).toBe('environment')
+  expect(retryableFailure({ ...stopped, job: 'resume-task' })).toBe('environment')
+  expect(retryableFailure({ ...stopped, job: 'merge-task' })).toBeNull()
+  expect(retryableFailure({ ...stopped, error: 'work failed' })).toBeNull()
+  for (const deployAttemptId of [undefined, 0, -1, '83']) {
+    expect(retryableFailure({ ...stopped, deployAttemptId })).toBeNull()
+  }
 })

@@ -12,6 +12,7 @@ import {
   servedReason,
   HEALTH_WAIT_MS,
   type DeployCommand,
+  type StagingDeployment,
 } from '../release-check/staging'
 import type { Version } from './tags'
 
@@ -94,7 +95,7 @@ function commands(signal: AbortSignal): DeployCommand {
 }
 
 type GateDeps = {
-  deploy: (version: Version, signal: AbortSignal, run: DeployCommand) => Promise<string>
+  deploy: (version: Version, signal: AbortSignal, run: DeployCommand) => Promise<StagingDeployment>
   fetch: typeof fetch
 }
 
@@ -107,8 +108,8 @@ async function check(
   run: DeployCommand,
 ) {
   const { tag, commit } = version
-  if ((await deps.deploy(version, signal, run)) !== commit)
-    throw new Error('Staging checked out a different commit')
+  const deployment = await deps.deploy(version, signal, run)
+  if (deployment.commit !== commit) throw new Error('Staging checked out a different commit')
   const request: typeof fetch = (input, init) => {
     signal.throwIfAborted()
     checkTime()
@@ -130,6 +131,7 @@ async function check(
     if (Date.now() >= until) throw new Error(why)
     await sleep(2000, undefined, { signal })
   }
+  await deployment.prune()
   const cookie = await stagingCookie(access, request, signal)
   let id = 0
   for (const journey of GATE_JOURNEYS) {

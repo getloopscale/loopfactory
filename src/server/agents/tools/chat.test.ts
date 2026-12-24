@@ -1,7 +1,12 @@
 import { evaluateRoutePolicy, type RoutePolicy } from 'loopzero/server/define'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const board = vi.hoisted(() => ({ readChatIssue: vi.fn(), answerChatQuestion: vi.fn() }))
+const board = vi.hoisted(() => ({
+  answerRequest: vi.fn(),
+  where: vi.fn(),
+  readChatIssue: vi.fn(),
+  answerChatQuestion: vi.fn(),
+}))
 vi.mock('../../panel/business-board', () => board)
 const work = vi.hoisted(() => ({
   createJob: vi.fn(),
@@ -18,17 +23,21 @@ vi.mock('../../github/issues', () => ({ fetchIssue: github.fetchIssue }))
 vi.mock('../../github/pulls', () => ({ createGithubApi: () => github }))
 vi.mock('../../panel/work', () => work)
 vi.mock('../../panel/deps', () => ({
-  businessDeps: () => ({ board: true }),
   workDeps: () => deps,
   refusal: (error: unknown) => {
     throw error
   },
   actionDeps: () => ({}),
+  businessDeps: () => ({
+    board: true,
+    db: { select: () => ({ from: () => ({ where: board.where }) }) },
+  }),
 }))
 vi.mock('../../db', () => ({ getDb: () => ({}) }))
 
 import { GET } from '../../routes/panel/chat/issue'
 import {
+  answerIssueTool,
   answerQuestionTool,
   createIssueTool,
   issueDetailTool,
@@ -59,13 +68,19 @@ describe('GitHub questions in owner chat', () => {
     const result = { issue: { state: 'closed' }, comments: [{ body: 'Released' }], task: null }
     board.readChatIssue.mockResolvedValue(result)
     expect(JSON.parse(await run(readIssueTool, target))).toEqual(result)
-    expect(board.readChatIssue).toHaveBeenCalledWith({ board: true }, target)
+    expect(board.readChatIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ board: true }),
+      target,
+    )
   })
 
   it('links the confirmed answer on the selected issue', async () => {
     board.answerChatQuestion.mockResolvedValue({ commentId: '123' })
     expect(await run(answerQuestionTool, reply)).toContain('/issues/88#issuecomment-123')
-    expect(board.answerChatQuestion).toHaveBeenCalledWith({ board: true }, reply)
+    expect(board.answerChatQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({ board: true }),
+      reply,
+    )
   })
 
   it('reports an unconfirmed comment separately from an accepted answer', async () => {
@@ -95,6 +110,60 @@ describe('the tools of the chat that open an issue', () => {
   it('claims nothing when the issue could not be opened', async () => {
     work.createJob.mockRejectedValue(new Error('the repository is not enabled'))
     await expect(run(createIssueTool, input)).rejects.toThrow('not enabled')
+  })
+})
+
+describe('answering an existing issue', () => {
+  const reply = {
+    repository: input.repository,
+    issueNumber: 77,
+    taskId: 114,
+    questionId: 8,
+    answer: 'Use "Welcome, curious builders!" in welcome-message.txt followed by a newline.',
+  }
+
+  it('passes the approved answer and target to the owner answer workflow without creating work', async () => {
+    board.answerRequest.mockResolvedValue({ commentId: '123' })
+    expect(await run(answerIssueTool, reply)).toContain(
+      'Posted the answer as a comment on getloopscale/factory-sandbox#77',
+    )
+    expect(board.answerRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: 'owner', role: 'owner', actor: 'owner:chat' },
+      114,
+      8,
+      reply.answer,
+      { repository: input.repository, issueNumber: 77 },
+    )
+    expect(work.createJob).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a saved answer from a confirmed GitHub comment', async () => {
+    board.answerRequest.mockResolvedValue({ commentId: null })
+    const result = await run(answerIssueTool, reply)
+    expect(result).toContain('Answer saved')
+    expect(result).toContain('was not confirmed')
+    expect(work.createJob).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another repository', { repository: 'other/repo' }, /approved issue/],
+    ['another issue', { issueNumber: 78 }, /approved issue/],
+    ['another task', { taskId: 115 }, /not waiting/],
+    ['a previously saved answer', {}, /already answered/],
+  ] as const)('refuses %s before posting', async (_, changes, reason) => {
+    const actual = await vi.importActual<typeof import('../../panel/business-board')>(
+      '../../panel/business-board',
+    )
+    board.answerRequest.mockImplementation(actual.answerRequest)
+    board.where
+      .mockResolvedValueOnce([
+        { id: 114, repository: input.repository, issueNumber: 77, source: 'github' },
+      ])
+      .mockResolvedValueOnce([{ id: 8, taskId: 114, answer: 'Earlier answer' }])
+      .mockResolvedValueOnce([{ commentId: null }])
+    await expect(run(answerIssueTool, { ...reply, ...changes })).rejects.toThrow(reason)
+    expect(work.createJob).not.toHaveBeenCalled()
   })
 })
 

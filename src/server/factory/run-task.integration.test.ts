@@ -98,6 +98,7 @@ import {
 } from '../panel/actions'
 import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
+import { taskDiff } from '../panel/task-diff'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
 import { pollAnswers, takeBoardAnswer } from './waiting'
@@ -3999,6 +4000,41 @@ describe('runTask continuing from a branch a person sent back', () => {
     return { result, commands: sandbox.backend.commands }
   }
 
+  it('keeps the owner correction through review and rework on the existing branch', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const note = 'Use assert.notEqual(1, 2), rename the test and keep it enabled.'
+    const builder = resumableBuilder()
+    const first = vi.spyOn(builder, 'run')
+    const reviewer = reviewerSaying(
+      verdictJson('changes', [{ severity: 'major', issue: 'Rename the test to match.' }]),
+      verdictJson('approve'),
+    )
+    const { result, commands } = await sendBackAndRun(id, note, {
+      harness: builder,
+      reviewer,
+      fetchIssue: async () => ({
+        number: 7,
+        title: 'Fail the sentinel',
+        body: 'Use assert.equal(1, 2).',
+        labels: [],
+      }),
+    })
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(reviewer.prompts).toHaveLength(2)
+    expect(builder.resumed).toHaveLength(1)
+    for (const prompt of [first.mock.calls[0][1].prompt, ...reviewer.prompts, ...builder.resumed]) {
+      expect(prompt).toContain(note)
+      expect(prompt).toContain("owner's request takes precedence")
+    }
+  })
+
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */
   async function resolvedWithNoBranch() {
     const id = await seedTask()
@@ -5479,7 +5515,7 @@ describe('runTask merging an integration branch that passes the checks again', (
   })
 })
 
-describe('an automatic retry of a run that failed creating its sandbox', () => {
+describe('an automatic retry of a failed run', () => {
   type Queued = { taskId: number; decisionId?: number; feedback?: string; resume?: boolean }
   const blocked = () => {
     const sandbox = new FakeSandbox(changed())
@@ -5503,6 +5539,236 @@ describe('an automatic retry of a run that failed creating its sandbox', () => {
         getDb().transaction((tx) => work(tx as never, async (input) => void queued.push(input))),
     }
   }
+  describe('answered work waiting for the base', () => {
+    const email = 'support@example.com'
+    const head = 'a'.repeat(40)
+    const base = 'b'.repeat(40)
+
+    async function answeredWork(baseFails = true, recorded?: string, askAboutTests = false) {
+      const id = await seedTask()
+      const builder = askingBuilder({
+        question: 'Which email address should the Support link use?',
+        ...(askAboutTests && {
+          askOnResume: 2,
+          followUp: 'Should I change the two intentionally failing tests?',
+        }),
+      })
+      let pushed = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.endsWith('npm test') && (baseFails || !onBase(command))) {
+            return { exitCode: 1, stdout: 'Two intentional test failures' }
+          }
+          // The builder leaves the answered change intact when asked to fix the failing test.
+          if (pushed && command.includes('status --porcelain')) return { stdout: '' }
+          if (pushed && command.includes('ls-remote')) return { stdout: head }
+          if (command.includes('push origin')) {
+            pushed = true
+            repo().heads.set('factory/7', head)
+          }
+          if (command.endsWith('rev-parse HEAD')) return { stdout: pushed ? head : base }
+          return undefined
+        }),
+      )
+      const run = deps(sandbox, {
+        harness: builder,
+        fetchIssue: async () => ({
+          number: 7,
+          title: 'Add a Support link',
+          body: 'Add a Support link to the README.',
+          labels: ['factory'],
+        }),
+      })
+      expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      if (recorded) {
+        await getDb().update(task).set({ pullRequestUrl: recorded }).where(eq(task.id, id))
+      }
+      replies(owner({ body: email }))
+      const first = await poll(sandbox)
+      let result = await resumeTask(run, id, first.answered[0])
+      expect(builder.seen[0]).toContain(email)
+      if (askAboutTests) {
+        expect(result).toMatchObject({
+          status: 'waiting',
+          question: expect.stringContaining('tests'),
+        })
+        expect(pushesOf(sandbox)).toHaveLength(1)
+        const answer = 'Leave both intentional failures intact.'
+        replies(owner({ id: '902', body: answer }))
+        const second = await poll(sandbox)
+        result = await resumeTask(run, id, second.answered[0])
+        expect(builder.seen[2]).toContain(answer)
+        expect(pushesOf(sandbox)).toHaveLength(1)
+        expect((await stagesOf(id)).filter((stage) => stage === 'verify')).toHaveLength(2)
+      }
+      expect(result).toMatchObject({
+        status: 'failed',
+        stage: 'verify',
+      })
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      const [failure] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(eq(stageEvent.stage, 'failed'))
+      return { id, row, detail: failure.detail as Record<string, unknown>, run }
+    }
+
+    it.each([
+      { recorded: false, askAboutTests: false },
+      { recorded: true, askAboutTests: false },
+      { recorded: false, askAboutTests: true },
+    ])(
+      'opens a draft and shows the answered change (closed PR: $recorded, second question during rework: $askAboutTests)',
+      async ({ recorded, askAboutTests }) => {
+        const closed = recorded
+          ? repo().pullRequest({
+              number: 11,
+              headRef: 'factory/7',
+              baseRef: 'workspace',
+              state: 'closed',
+            })
+          : undefined
+        const { id, row, detail } = await answeredWork(true, closed?.url, askAboutTests)
+        expect(repo().pull(12)).toMatchObject({
+          state: 'open',
+          draft: true,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+        })
+        expect(row).toMatchObject({ stage: 'failed', headSha: head, pullRequestUrl: PR_URL })
+        expect(detail).toMatchObject({
+          failedAt: 'verify',
+          baseRed: { sha: base, checks: ['test'] },
+        })
+        expect(retryableFailure(detail)).toBe('base')
+        expect(seen.pulls).toEqual(['factory/7'])
+        expect(seen.bases).toEqual(['workspace'])
+        expect(seen.drafts).toEqual([true])
+        expect(await queuedMerges(id)).toEqual([])
+        expect(await stagesOf(id)).not.toContain('review')
+        expect(seen.merges).toEqual([])
+        expect(seen.autoMergeAsks).toBe(0)
+
+        const file = {
+          path: 'README.md',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          patch: `+[Contact support](mailto:${email})`,
+        }
+        repo().pullFiles(12, [file])
+        const diff = await taskDiff(
+          {
+            readTask: async () => row,
+            token: async () => TOKEN,
+            files: githubApi.pullRequestFiles.bind(githubApi),
+          },
+          id,
+        )
+        expect(diff).toMatchObject({ state: 'ready', pullRequestUrl: PR_URL, files: [file] })
+      },
+    )
+
+    it('delivers the answered draft after the base recovers', async () => {
+      const { id, run } = await answeredWork()
+      const jobs: Queued[] = []
+      const deleted: string[] = []
+      await retryAutomatically(actionDeps(jobs, deleted), id)
+      expect(deleted).toEqual([])
+      expect(jobs).toEqual([{ taskId: id, resume: true }])
+      let onBranch = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes('checkout -B factory/7')) onBranch = true
+          if (command.includes('ls-remote')) return { stdout: head }
+          if (command.endsWith('rev-parse HEAD')) return { stdout: onBranch ? head : base }
+          return undefined
+        }),
+      )
+      dirty = false
+      const result = await runTask(
+        { ...run, sandbox, harness: okHarness },
+        id,
+        undefined,
+        runContinuation(undefined, jobs[0].feedback, jobs[0].resume),
+      )
+      expect(result).toMatchObject({ status: 'done', sha: head, pullRequestUrl: PR_URL })
+      expect(onBranch).toBe(true)
+      expect(pushesOf(sandbox)).toEqual([])
+      expect(await stagesOf(id)).toContain('review')
+      expect(seen.readied).toMatchObject([{ number: 12 }])
+      expect(seen.merges).toEqual([{ number: 12, sha: head }])
+    })
+
+    it.each([true, false])(
+      'holds a ready pull request without opening another (recorded: %s)',
+      async (recorded) => {
+        const earlier = repo().pullRequest({
+          number: 12,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+          draft: false,
+          autoMerge: true,
+          autoMergeSha: 'oldsha1',
+        })
+        const { row } = await answeredWork(true, recorded ? earlier.url : undefined)
+        expect(row.pullRequestUrl).toBe(earlier.url)
+        expect(earlier).toMatchObject({ draft: true, autoMerge: false, merged: false })
+        expect(repo().pulls).toHaveLength(1)
+      },
+    )
+
+    it('checks the hold even when the lookup omits the draft flag', async () => {
+      const earlier = repo().pullRequest({ number: 12, headRef: 'factory/7', baseRef: 'workspace' })
+      vi.spyOn(githubApi, 'openPullRequest').mockResolvedValueOnce({
+        number: 12,
+        url: earlier.url,
+        baseRef: 'workspace',
+        headRepo: 'paulo/app',
+      })
+      const { row } = await answeredWork(true, earlier.url)
+      expect(earlier.draft).toBe(true)
+      expect(row.pullRequestUrl).toBe(earlier.url)
+    })
+
+    it.each(['closes', 'disappears'])(
+      'resolves the branch again if the pull request %s before it can be held',
+      async (change) => {
+        const earlier = repo().pullRequest({
+          number: 11,
+          headRef: 'factory/7',
+          baseRef: 'workspace',
+        })
+        githubApi.before(
+          'readPullRequest',
+          () => {
+            if (change === 'closes') earlier.state = 'closed'
+            else repo().pulls.splice(repo().pulls.indexOf(earlier), 1)
+          },
+          { once: true },
+        )
+        const { row } = await answeredWork()
+        expect(row.pullRequestUrl).toBe(PR_URL)
+        expect(repo().pull(12)).toMatchObject({ state: 'open', draft: true })
+      },
+    )
+
+    it('opens no draft when only the answered work fails', async () => {
+      const { row, detail } = await answeredWork(false)
+      expect(row.pullRequestUrl).toBeNull()
+      expect(detail).not.toHaveProperty('baseRed')
+      expect(seen.pulls).toEqual([])
+    })
+
+    it('keeps the base failure when GitHub refuses the draft', async () => {
+      githubApi.fail('openPullRequest', githubAnswered(422, 'opening a draft'))
+      const { row, detail } = await answeredWork()
+      expect(githubApi.callsTo('openPullRequest')).toHaveLength(1)
+      expect(row.pullRequestUrl).toBeNull()
+      expect(retryableFailure(detail)).toBe('base')
+    })
+  })
+
   /** What the `run-task` job runs for the input that was queued last. */
   async function runQueued(id: number, queued: Queued[]) {
     const input = queued.at(-1)!
@@ -5762,7 +6028,7 @@ describe('mergeEgress', () => {
 
 /** A builder that asks a question on its first pass and carries on once it is answered. */
 function askingBuilder(
-  options: { sessionId?: string; askOnResume?: number; question?: string } = {},
+  options: { sessionId?: string; askOnResume?: number; question?: string; followUp?: string } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : 'sess-ask'
   const seen: string[] = []
@@ -5785,7 +6051,9 @@ function askingBuilder(
       const asking = options.askOnResume !== undefined && seen.length === options.askOnResume
       return {
         ok: true,
-        summary: asking ? 'Again.\nQUESTION: And the empty string?' : 'Done after the answer.',
+        summary: asking
+          ? `Again.\nQUESTION: ${options.followUp ?? 'And the empty string?'}`
+          : 'Done after the answer.',
         costUsd: 0.05,
         sessionId: id,
       }
@@ -6404,6 +6672,78 @@ describe('runTask waiting for an answer', () => {
     expect((done.detail as { costUsd: number }).costUsd).toBeGreaterThan(0.1)
   })
 
+  it.each(['send-back', 'waiting changes', 'a revised send-back'])(
+    'keeps the owner correction from %s through another question, review and rework',
+    async (source) => {
+      const id = await seedTask()
+      const note = 'Use assert.notEqual(1, 2) and keep the test enabled.'
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder({ askOnResume: 1 })
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(sandbox, { harness: builder, reviewer })
+      const previous = 'Keep the failing assertion.'
+      const sentBack = source !== 'waiting changes'
+      if (sentBack) branchPushed()
+      await runTask(
+        run,
+        id,
+        undefined,
+        sentBack ? { feedback: source === 'send-back' ? note : previous } : undefined,
+      )
+      if (source === 'send-back') {
+        replies(owner())
+        await poll(sandbox)
+      } else {
+        await requestWaitingChanges(
+          { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+          id,
+          await newestQuestion(id),
+          note,
+        )
+      }
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ id: '902', body: 'Include the empty string.' }))
+      await poll(sandbox)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(3)
+      expect(reviewer.prompts).toHaveLength(2)
+      expect(builder.seen[1]).toContain('Include the empty string.')
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect(prompt.split(note)).toHaveLength(2)
+        expect(prompt).not.toContain(previous)
+        expect(prompt).toContain("owner's request takes precedence")
+      }
+    },
+  )
+
+  it('does not promote an ordinary answer or an old decision to an owner correction', async () => {
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+    const builder = askingBuilder()
+    const reviewer = approving()
+    const run = deps(sandbox, { harness: builder, reviewer })
+    const text = 'Keep the test enabled.'
+    await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note: text })
+    await runTask(run, id, undefined, {
+      feedback: 'Automatic scope',
+      fromChecks: true,
+      fromReview: true,
+    })
+    await takeBoardAnswer(
+      inTx,
+      (await getDb().select().from(question).where(eq(question.taskId, id)))[0],
+      { text, by: 'owner', verifiedOwner: true },
+      new Date(),
+      60_000,
+      async () => {},
+    )
+    expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+    expect(builder.seen[0]).toContain(text)
+    expect(builder.seen[0]).not.toContain("owner's request takes precedence")
+    expect(reviewer.prompts[0]).not.toContain(text)
+    expect(reviewer.prompts[0]).not.toContain('Automatic scope')
+  })
+
   it('checks and reviews the pushed branch when a continuation resumed after an answer changes nothing', async () => {
     // The work was sent back on a branch it had already pushed; the agent asked instead of changing it,
     // and after the answer it still changed nothing. The checkout is at the pushed head, not at the base.
@@ -6465,10 +6805,14 @@ describe('runTask waiting for an answer', () => {
     )
     replies(owner())
     await poll(sandbox)
-    await resumeTask(deps(sandbox, { harness: builder }), id)
-    await expect(resumeTask(deps(sandbox, { harness: builder }), id)).rejects.toThrow(
+    const named = await newestQuestion(id)
+    const run = deps(sandbox, { harness: builder })
+    await resumeOnly(run, id, named, undefined, 'owner')
+    await expect(resumeOnly(run, id, named, undefined, 'duplicate')).rejects.toThrow(
       /no answered question/,
     )
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row).toMatchObject({ runJobId: 'owner', runJobEndedAt: expect.any(Date) })
   })
 
   it('resumes an answer a stopped worker claimed once the job delivered again gives it back (#947)', async () => {
