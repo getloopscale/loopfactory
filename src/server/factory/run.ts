@@ -17,7 +17,7 @@ import {
   task,
   testProof,
 } from '../db/schema'
-import type { Issue } from '../github/issues'
+import { fetchIssue, type Issue } from '../github/issues'
 import { NEEDS_A_PERSON, type GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { KnowledgeFeed } from '../knowledge/feed'
@@ -184,7 +184,13 @@ import {
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
 import { labelsWithRepoChoice } from './repo-config'
-import type { HandoffCause, Parked, RunResult, RunTaskDeps } from './run-types'
+import {
+  NEEDS_APPROVAL,
+  type HandoffCause,
+  type Parked,
+  type RunResult,
+  type RunTaskDeps,
+} from './run-types'
 import {
   createIsolatedSandbox,
   restoreIsolatedSandbox,
@@ -2857,6 +2863,17 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
+    // Labels can change while the builder works. Only the current issue decides this hold.
+    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
+    const { labels } = await readIssue(row.repository, row.issueNumber, this.c.token)
+    if (labels.includes(NEEDS_APPROVAL)) {
+      return this.handOver(sha, attempt, here, outcome, [], {
+        cause: 'owner_approval',
+        headline: 'The issue asks for owner approval',
+        reason:
+          'The issue has the needs-approval label. The owner must approve this change before it can be merged.',
+      })
+    }
     state.current = 'merge'
     await enterMerge(taskId, {
       branch,

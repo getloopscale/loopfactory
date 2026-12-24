@@ -606,6 +606,7 @@ export const en = {
     titleField: 'Title',
     bodyField: 'What should it do, and how will you know it works?',
     startNow: 'Start now',
+    needsApproval: 'Require owner approval before merging (needs-approval)',
     create: 'Create job',
     close: 'Close',
   },
