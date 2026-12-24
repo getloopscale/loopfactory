@@ -106,14 +106,21 @@ function finding(value: unknown): SeenFinding | undefined {
 const findings = (value: unknown): SeenFinding[] =>
   Array.isArray(value) ? value.flatMap((item) => finding(item) ?? []) : []
 
+function unavailableReason(parsed: Record<string, unknown>) {
+  if (parsed.environmentUnavailable === true) return 'Staging was unavailable.'
+  if (parsed.githubUnavailable === true) return 'GitHub required sign-in to verify the result.'
+  return undefined
+}
+
 /** `{"passed":bool,"observed":"...","evidence":[...],"findings":[...]}`: what an agent saw of a journey against its oracle. */
 export function parseJourney(answer: string): JourneyAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
-    if (parsed.environmentUnavailable === true) {
+    const unavailable = unavailableReason(parsed)
+    if (unavailable) {
       return {
         passed: undefined,
-        observed: observed || 'Staging was unavailable.',
+        observed: observed || unavailable,
         findings: [],
         evidence: evidence(parsed.evidence),
       }
@@ -143,10 +150,11 @@ export function parseExploration(answer: string): SeenFinding[] | undefined {
 export function parseReproduction(answer: string): ReproductionAnswer | undefined {
   return last(answer, (parsed) => {
     const observed = text(parsed.observed)
-    if (parsed.environmentUnavailable === true) {
+    const unavailable = unavailableReason(parsed)
+    if (unavailable) {
       return {
         reproduced: false,
-        observed: observed || 'Staging was unavailable.',
+        observed: observed || unavailable,
         symptom: 'other' as const,
         surface: 'unknown',
         evidence: evidence(parsed.evidence),

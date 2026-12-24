@@ -18,6 +18,8 @@ const EVIDENCE_SHAPE =
 
 const FINDING_SHAPE = `{"title":"short, what is wrong","severity":"blocker|high|medium|low","steps":"numbered steps a person repeats","expected":"what should happen","actual":"what happened instead","evidence":[${EVIDENCE_SHAPE}]}`
 
+const GITHUB_ACCESS = `GitHub is signed out. A “Sign in” link alone does not mean the page is inaccessible. If GitHub requires sign-in to see required evidence and missing access alone prevents a verdict, return {"githubUnavailable":true,"observed":"what you confirmed and what you could not check","evidence":[${EVIDENCE_SHAPE}]} instead of the usual answer. Seeing the same access barrier twice does not reproduce a product failure. If you see a product discrepancy, report the observed discrepancy even if another check is inaccessible.`
+
 const ground = (
   staging: Staging,
 ) => `You are a member of the quality team of a software factory: a product that turns a GitHub issue into a verified pull request. You test a release of it by using it, the way its owner does.
@@ -41,6 +43,8 @@ Your journey is "${journey.title}". Do these steps in order:
 ${journey.steps.map((step, at) => `${at + 1}. ${step}`).join('\n')}
 
 It passes only when you see this: ${journey.oracle}
+
+${GITHUB_ACCESS}
 
 Wait for the factory when a step says to follow something: look again every minute, for at most twenty minutes. When what you see differs from the oracle, the journey failed and what differs is a finding. Anything else wrong you notice on the way is a finding too, even when the journey passes.
 ${journey.requiresTask ? `First find or prepare the eligible task on a test repository as instructed. Set "prepared" to true only if you saw the required task state. Only then judge the oracle. If preparation fails or times out, stop with "prepared":false, "passed":false and "findings":[]. Say "no such task to work on" and record the attempted preparation and last visible state in the evidence.` : ''}
@@ -83,6 +87,8 @@ Expected: ${finding.expected}
 Reported: ${finding.actual}
 
 It is reproduced only when you see what was reported, or the same failure in other words. When the steps cannot be followed, or you see what was expected, it is not.
+
+${GITHUB_ACCESS}
 
 Choose the symptom you observed from ${SYMPTOMS.join(', ')}. Use other if none fits. For a task that stays queued without running, use task_never_starts.
 Give the pathname of the page where the failure occurred as surface, without a query or fragment. Use the page where you saw the failure, even if the journey began elsewhere.
