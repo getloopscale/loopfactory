@@ -13,6 +13,7 @@ export const POST = route()
       title: z.string().max(300),
       body: z.string().max(12_000),
       start: z.boolean(),
+      needsApproval: z.boolean().optional(),
       harness: z.string().max(40).optional(),
       reviewer: z.string().max(40).optional(),
     }),

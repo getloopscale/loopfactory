@@ -135,6 +135,7 @@ describe('the repository the new job dialog sends', () => {
       title: 'A job',
       body: 'Review me',
       start: false,
+      needsApproval: false,
     })
   })
 
