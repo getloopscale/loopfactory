@@ -322,6 +322,56 @@ describe('creating a request', () => {
     expect(world.issues).toHaveLength(1)
   })
 
+  it.each(['settle', 'retry'])('keeps a claim that expires during the %s read', async (action) => {
+    const { world, deps } = github()
+    const one = request()
+    const start = Date.now()
+    world.now = new Date(start)
+    world.create = 'lose_answer'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    const issue = world.issues[0]
+    issue.body = appendToIssueBody(issue.body, '## Acceptance')
+    expect(issue.body.split('\n').at(-1)).toBe(requestMarker(one.submissionId))
+    world.now = new Date(start + CLAIM_WAIT_MS - 1)
+    const stale = {
+      ...deps,
+      listIssuesSince: async () => {
+        world.now = new Date(start + CLAIM_WAIT_MS + 1)
+        return []
+      },
+    }
+    await expect(
+      action === 'settle'
+        ? settleRequest(stale, ALICE, one.submissionId)
+        : createRequest(stale, ALICE, one),
+    ).rejects.toThrow('being opened')
+    expect(await settleRequest(deps, ALICE, one.submissionId)).toMatchObject({
+      created: { number: 100 },
+    })
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('does not report a release when a retry filed the issue during settlement', async () => {
+    const { deps, world } = github()
+    const one = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('fetch failed')
+    later(world)
+    world.create = 'ok'
+    const stale = {
+      ...deps,
+      listIssuesSince: async () => {
+        await createRequest(deps, ALICE, one)
+        return []
+      },
+    }
+    expect(await settleRequest(stale, ALICE, one.submissionId)).toMatchObject({
+      created: { number: 100 },
+    })
+    expect(world.issues).toHaveLength(1)
+  })
+
   it('finds the issue when the number was not recorded after GitHub opened it', async () => {
     const { world, deps } = github()
     const one = request()
@@ -1876,6 +1926,38 @@ describe('plans inside Requests', () => {
       }
     },
   )
+  it('keeps a step claim that expires during the recovery read', async () => {
+    const { work, draft, world } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: true })
+    world.create = 'ok'
+    const [step] = await getDb().select().from(planItem).where(eq(planItem.id, draft.items[0].id))
+    const start = step.filingAt!.getTime()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(start + CLAIM_WAIT_MS - 1)
+      const stale = {
+        ...work,
+        recovery: {
+          botUserId: APP,
+          listIssuesSince: async () => {
+            vi.setSystemTime(start + CLAIM_WAIT_MS + 1)
+            return []
+          },
+        },
+      }
+      const retry = await createPlanIssues(stale, draft.id, { start: true })
+      expect(retry.failure).toMatch(/still unconfirmed/)
+      expect(world.issues).toHaveLength(1)
+      expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([
+        100, 101, 102,
+      ])
+      expect(world.issues).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not post twice when a delivery commits during retry reconciliation', async () => {
     const { work, draft, world } = await drafted()
     world.create = 'lose_answer'

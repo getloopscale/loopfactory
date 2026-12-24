@@ -790,6 +790,7 @@ async function fileStep(
   if (row.filingAt) {
     const recovery = deps.recovery
     if (!recovery?.botUserId) throw new ActionRefused('Cannot verify which issue the App opened')
+    const expiredBeforeRead = Date.now() - row.filingAt.getTime() >= CLAIM_WAIT_MS
     const seen = await recoverIssue(deps.db, recovery, repo, token, markerId, row.filingAt)
     if ('found' in seen)
       return {
@@ -798,7 +799,7 @@ async function fileStep(
         url: `https://github.com/${repo}/issues/${seen.found.number}`,
       }
     if ('unsure' in seen) throw new ActionRefused(seen.unsure)
-    if (Date.now() - row.filingAt.getTime() < CLAIM_WAIT_MS)
+    if (!expiredBeforeRead)
       throw new ActionRefused('The previous issue creation is still unconfirmed')
   }
   // A delivery may have linked this step during the GitHub read.

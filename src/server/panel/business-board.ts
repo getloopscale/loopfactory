@@ -690,12 +690,13 @@ export async function settleRequest(
   const r = await ownClaim(deps, subject, submissionId)
   if (r.planId !== null) throw new ActionRefused('This request has a plan')
   if (r.issueNumber !== null) return { created: createdOf(r) }
+  const expiredBeforeRead = nowOf(deps).getTime() - r.claimedAt.getTime() >= CLAIM_WAIT_MS
   const seen = await reconcile(deps, r)
   if ('found' in seen) return { created: seen.found }
   if ('unsure' in seen) throw new ActionRefused(seen.unsure)
-  if (nowOf(deps).getTime() - r.claimedAt.getTime() < CLAIM_WAIT_MS)
+  if (!expiredBeforeRead)
     throw new ActionRefused('this request is still being opened: check again in a few minutes')
-  await deps.db
+  const [released] = await deps.db
     .delete(businessRequest)
     .where(
       and(
@@ -704,6 +705,12 @@ export async function settleRequest(
         eq(businessRequest.claimedAt, r.claimedAt),
       ),
     )
+    .returning({ id: businessRequest.id })
+  if (!released) {
+    const current = await ownClaim(deps, subject, submissionId)
+    if (current.issueNumber !== null) return { created: createdOf(current) }
+    throw new ActionRefused('this request is still being opened: check again in a few minutes')
+  }
   return { released: true }
 }
 
