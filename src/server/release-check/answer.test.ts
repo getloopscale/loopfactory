@@ -4,6 +4,30 @@ import { deliberateFailure, parseExploration, parseJourney, parseReproduction } 
 import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
 
 describe('deliberate failure evidence', () => {
+  const tap = 'not ok 20 - release check intentionally fails'
+
+  it('accepts complete numbered TAP failures with listed descriptions', () => {
+    expect(deliberateFailure(tap)).toBe(true)
+    expect(deliberateFailure(`${tap}\n# fail 1`)).toBe(true)
+    expect(deliberateFailure(`${tap}\nnot ok 31 - This test deliberately fails.\n# fail 2`)).toBe(
+      true,
+    )
+  })
+
+  it.each([
+    '# Subtest: release check intentionally fails',
+    'ok 20 - release check intentionally fails',
+    'not ok - release check intentionally fails',
+    'not ok 20 - Error: release check intentionally fails',
+    'not ok 20 - release check intentionally fails if setup broke',
+    'not ok 20 - release check intentionally fails # TODO',
+    `${tap}\n# fail 2`,
+    `${tap}\n${tap}\n# fail 2`,
+    `${tap}\nnot ok 31 - unexpected timeout\n# fail 2`,
+  ])('rejects ambiguous or incomplete TAP evidence “%s”', (line) => {
+    expect(deliberateFailure(line)).toBe(false)
+  })
+
   it.each(DELIBERATE_FAILURES)('accepts only the complete statement “%s”', (phrase) => {
     expect(deliberateFailure(phrase)).toBe(true)
     for (const prefix of PROOF_PREFIXES) {

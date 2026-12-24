@@ -84,6 +84,7 @@ describe('preparing a repository for setup or delivery', () => {
     runJourney(setup, answer, repositories)
 
   const fixture = { did: 'Proof for o/first', saw: 'FAILED: release check intentionally fails' }
+  const tap = { ...fixture, saw: 'not ok 20 - release check intentionally fails' }
   const second = { did: 'Proof for o/second', saw: 'This test deliberately fails.' }
   const unavailable = {
     prepared: false,
@@ -96,6 +97,20 @@ describe('preparing a repository for setup or delivery', () => {
     saw: 'App has no access',
     url: 'https://staging.example/repositories',
   }
+
+  it('keeps setup unknown when TAP proves deliberate failure and the alternative is inaccessible', async () => {
+    const evidence = [tap, inaccessible]
+    const result = await runSetup({ ...unavailable, evidence })
+    expect(result).toMatchObject({ passed: undefined, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('reports setup when only one of two TAP failures is explained', async () => {
+    const evidence = [{ ...tap, saw: `${tap.saw}\n# fail 2` }, inaccessible]
+    const result = await runSetup({ ...unavailable, evidence })
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledOnce()
+  })
 
   it('leaves delivery unknown when every permitted repository is demonstrably unsuitable', async () => {
     const evidence = [fixture, second]
