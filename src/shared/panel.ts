@@ -1104,7 +1104,21 @@ export type PlanView = {
   items: PlanItemView[]
 }
 
+export const KEY_PROVIDERS = ['e2b', 'vercel', 'openrouter', 'anthropic', 'openai'] as const
+export type KeyProvider = (typeof KEY_PROVIDERS)[number]
+export type TemplateProgress = 'queued' | 'default' | 'browser' | 'failed'
+export type ProviderAccount = {
+  provider: KeyProvider
+  lastFour?: string
+  setAt?: string
+  progress?: TemplateProgress
+}
+export type AccountResult =
+  | { state: 'saved' | 'queued' | 'unavailable' | 'failed' | 'projectMissing' }
+  | { state: 'refused'; status: number; said?: string }
+
 export type SetupItem = {
+  account?: ProviderAccount
   id: string
   label: string
   status: 'ok' | 'warn' | 'missing'

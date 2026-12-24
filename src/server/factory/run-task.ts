@@ -20,6 +20,7 @@ import {
   type Continuation,
 } from './run-support'
 import { SANDBOX_PROVIDER_BLOCKED } from '../../shared/panel'
+import { withSandboxAccount } from './provider-keys'
 import { endPause, pauseOnRefusal } from './provider-pause-store'
 import { loadRepoConfig } from './repo-config'
 import { untilSlotFree } from './sandbox-slot'
@@ -59,7 +60,7 @@ export function runTask(
    */
   continuation?: Continuation,
 ): Promise<RunResult> {
-  return execute(deps, taskId, signal, undefined, continuation)
+  return withSandboxAccount(() => execute(deps, taskId, signal, undefined, continuation))
 }
 
 /**
@@ -89,7 +90,7 @@ export async function resumeTask(
     )
     .returning()
   if (!claimed) throw new Error(`task ${taskId} has no answered question ${questionId} to resume`)
-  return execute(deps, taskId, signal, parkedOf(claimed))
+  return withSandboxAccount(() => execute(deps, taskId, signal, parkedOf(claimed)))
 }
 
 async function execute(

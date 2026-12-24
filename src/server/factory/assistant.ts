@@ -12,6 +12,7 @@ import { onlyTools } from '../agents/hooks/only-tools'
 import { KNOWLEDGE_TOOLS } from '../agents/tools/knowledge'
 import { ASSISTANT_KNOWLEDGE_NOTE } from '../knowledge/prompt'
 
+import { refreshModelKeys } from './provider-keys'
 import { watchedProviders } from './assist-provider'
 
 /** What makes one assistant different from another: how it talks, what it can use, what it must ask about. */
@@ -99,6 +100,7 @@ export function oneShotAssistant(
   const compiled = compileAgentDefinition(buildAssistant(model, spec, name))
   const runner = AgentRunner.fromSpec({ name, compiled, maxIterations: 1 }).build()
   return async (message) => {
+    refreshModelKeys()
     const { apiKey } = resolveProvider(compiled.model, { plugins: compiled.plugins })
     const result = await runner.run(message, { apiKey, budget: budgetUsd })
     return { response: result.response, cost: result.cost }

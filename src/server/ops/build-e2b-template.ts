@@ -5,29 +5,11 @@
 //   pnpm e2b:template              the default template
 //   pnpm e2b:template --browser    the variant with a headless browser (ops/sandbox/Dockerfile.browser)
 //
-// Reads E2B_API_KEY from .env.local and prints the template's name and id.
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+// Uses the active E2B account and prints the template's name and id.
+import { buildTemplate } from '../factory/e2b-template-build'
+import { providerKey } from '../factory/provider-keys'
 
-import { Template } from 'e2b'
-
-import { E2B_BROWSER_TEMPLATE, E2B_TEMPLATE, E2B_TEMPLATE_RESOURCES } from '../factory/e2b-template'
-
-const browser = process.argv.includes('--browser')
-const dockerfile = fileURLToPath(new URL('../../../ops/sandbox/Dockerfile', import.meta.url))
-const extra = fileURLToPath(new URL('../../../ops/sandbox/Dockerfile.browser', import.meta.url))
-// E2B has no image to build on, so the browser variant is the default Dockerfile followed by the lines of the
-// browser one after its ARG and FROM.
-const content = browser
-  ? `${readFileSync(dockerfile, 'utf8')}\n${readFileSync(extra, 'utf8')
-      .split('\n')
-      .filter((line) => !/^(ARG|FROM) /.test(line))
-      .join('\n')}`
-  : readFileSync(dockerfile, 'utf8')
-const template = Template().fromDockerfile(content)
-
-const built = await Template.build(template, browser ? E2B_BROWSER_TEMPLATE : E2B_TEMPLATE, {
-  ...E2B_TEMPLATE_RESOURCES,
-  onBuildLogs: (entry) => console.log(String(entry)),
-})
+const built = await buildTemplate(process.argv.includes('--browser'), providerKey('e2b'), (entry) =>
+  console.log(String(entry)),
+)
 console.log(JSON.stringify({ name: built.name, templateId: built.templateId, tags: built.tags }))
