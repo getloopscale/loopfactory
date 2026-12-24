@@ -452,14 +452,14 @@ describe('a conversation delivered again when a message is not its own (#948)', 
 async function recordDrain(id: number, _signal: AbortSignal, invocations: string[]) {
   const { record, confirm } = recordDrainSql(id, invocations)
   await getPool().query(record)
-  return async () => {
-    await getPool().query(confirm)
+  return async (_signal: AbortSignal, invocation: string) => {
+    await getPool().query(confirm(invocation))
   }
 }
 
 async function confirmedDrain() {
   const confirm = await recordDrain(83, new AbortController().signal, [busyInvocation])
-  await confirm()
+  await confirm(new AbortController().signal, busyInvocation)
 }
 
 const busyInvocation = 'b'.repeat(32)
@@ -515,7 +515,7 @@ it.each(['ended', 'superseded', 'cancelled'])(
   },
 )
 
-it.each(['kill refused', 'deadline before kill', 'stop refused'] as const)(
+it.each(['kill refused', 'deadline before kill'] as const)(
   'keeps an independent stop manual after a drain fails (%s)',
   async (failure) => {
     const taskId = await aTask('verify')
@@ -540,8 +540,6 @@ it.each(['kill refused', 'deadline before kill', 'stop refused'] as const)(
             calls.push('kill')
             if (failure === 'kill refused') throw new Error(failure)
           }
-          if (args.includes('stop') && !args.includes('--no-block') && failure === 'stop refused')
-            throw new Error(failure)
           if (args.includes('restart')) calls.push('restart')
           return ''
         },
@@ -569,6 +567,88 @@ it.each(['kill refused', 'deadline before kill', 'stop refused'] as const)(
     expect(calls).toEqual(
       failure === 'deadline before kill' ? ['record', 'restart'] : ['record', 'kill', 'restart'],
     )
+  },
+)
+
+it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed out'] as const)(
+  'confirms each interrupted delivery independently when the drain fails (%s)',
+  async (failure) => {
+    const run = { taskId: await aTask('verify') }
+    const resumed = await aTask('review')
+    const resume = { taskId: resumed, questionId: await anAnswer(resumed) }
+    const jobs = [
+      {
+        name: 'run-task',
+        input: run,
+        unit: 'aifactory-worker@1.service',
+        invocation: '1'.repeat(32),
+      },
+      {
+        name: 'resume-task',
+        input: resume,
+        unit: 'aifactory-worker@2.service',
+        invocation: '2'.repeat(32),
+      },
+    ]
+    const held = []
+    for (const job of jobs) {
+      const id = await aJob(job.name, job.input)
+      await delivered(id)
+      await holdRun(getDb(), job.input.taskId, id, job.invocation)
+      held.push({ ...job, id })
+    }
+    let elapsed = 0
+    const killed: string[] = []
+    let restarted = false
+    await expect(
+      drainWorkers(
+        {
+          now: () => elapsed,
+          sleep: async (ms) => {
+            elapsed += ms
+          },
+          run: async (_, args) => {
+            if (args.includes('list-units')) return jobs.map((j) => j.unit).join('\n')
+            if (args.some((arg) => arg.includes('InvocationID')))
+              return jobs
+                .map(
+                  (j, i) =>
+                    `Id=${j.unit}\nActiveState=deactivating\nMainPID=${123 + i}\nInvocationID=${j.invocation}`,
+                )
+                .join('\n\n')
+            if (args.includes('show')) return 'deactivating\ndeactivating'
+            if (args.includes('kill')) {
+              for (const job of jobs.filter((j) => args.includes(j.unit))) {
+                if (failure === job.name + ' refused') throw new Error(failure)
+                killed.push(job.name)
+              }
+            }
+            if (args.includes('stop') && !args.includes('--no-block')) {
+              if (failure === 'stop refused') throw new Error(failure)
+              if (failure === 'stop timed out') elapsed = DRAIN_MS - 2000
+            }
+            if (args.includes('restart')) restarted = true
+            return ''
+          },
+        },
+        '/production',
+        {},
+        [],
+        (signal, invocations) => recordDrain(83, signal, invocations),
+      ),
+    ).rejects.toThrow(failure === 'stop timed out' ? 'deadline' : failure)
+    expect(restarted).toBe(true)
+    for (const { name, input, id } of held) {
+      const interrupted = failure !== name + ' refused'
+      expect(killed.includes(name)).toBe(interrupted)
+      await handler('../jobs/' + name, input, await delivered(id))
+      const event = await lastEvent(input.taskId)
+      expect(event?.stage).toBe('failed')
+      const detail = event?.detail as Record<string, unknown>
+      expect(detail.deployAttemptId).toBe(interrupted ? 83 : undefined)
+      expect(retryableFailure(detail)).toBe(interrupted ? 'environment' : null)
+    }
+    expect(await resumedAtOf(resume.questionId)).toEqual(claimedAt)
   },
 )
 
@@ -663,6 +743,23 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
     "select input from loopzero_jobs where name = 'run-task' and attempts = 0",
   )
   expect(queued.rows).toEqual([{ input: { taskId, resume: true } }])
+})
+
+it('gives back a claimed answer still waiting even when the deploy confirmed its worker kill', async () => {
+  const taskId = await aTask('waiting')
+  const questionId = await anAnswer(taskId)
+  const input = { taskId, questionId }
+  const id = await aJob('resume-task', input)
+  await delivered(id)
+  await holdRun(getDb(), taskId, id, busyInvocation)
+  await confirmedDrain()
+  await handler('../jobs/resume-task', input, await delivered(id))
+  expect(await stageOf(taskId)).toBe('waiting')
+  expect(await resumedAtOf(questionId)).toBeNull()
+  expect(
+    (await resumeJobs()).filter((job) => job.key === replacementKey(questionId, claimedAt)),
+  ).toEqual([{ key: replacementKey(questionId, claimedAt), input }])
+  expect(await lastEvent(taskId)).toBeUndefined()
 })
 
 it.each(['verify', 'review'] as const)(

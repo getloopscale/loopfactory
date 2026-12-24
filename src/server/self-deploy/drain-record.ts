@@ -13,7 +13,7 @@ export const isInvocation = (id: string) => /^[0-9a-f]{32}$/.test(id) && !/^0+$/
 /**
  * The transient unit uses psql before checkout. Capture only live first deliveries still holding
  * their task. Each snapshot has its own key, even if a deploy plan is run twice. Only the
- * confirmation after kill and stop moves these rows to keys redelivery can consume.
+ * confirmation of a worker's kill moves its rows to keys redelivery can consume.
  */
 export function recordDrainSql(attemptId: number, invocations: string[]) {
   if (!Number.isSafeInteger(attemptId) || attemptId <= 0) throw new Error('Invalid deploy attempt')
@@ -24,7 +24,7 @@ export function recordDrainSql(attemptId: number, invocations: string[]) {
     delete from setting where key like '${PREFIX}%' and updated_at < now() - interval '1 day'
   )
   insert into setting (key, value)
-  select '${pending}' || j.name || ':' || t.id || ':' || t.run_job_id, '${attemptId}'
+  select '${pending}' || w.value || ':' || j.name || ':' || t.id || ':' || t.run_job_id, '${attemptId}'
   from loopzero_jobs j join task t on t.run_job_id = j.id::text
   join setting w on w.key = '${workerKey('')}' || t.run_job_id
   where w.value in (${invocations.map((id) => `'${id}'`).join(',')})
@@ -32,12 +32,17 @@ export function recordDrainSql(attemptId: number, invocations: string[]) {
     and j.failed_at is null and j.locked_until > now() and t.run_job_ended_at is null
     and j.input->>'taskId' = t.id::text
   on conflict (key) do nothing`
-  const confirm = `with stopped as (
-    delete from setting where key like '${pending}%' returning key, value
+  const confirm = (invocation: string) => {
+    if (!isInvocation(invocation) || !invocations.includes(invocation))
+      throw new Error('Unknown worker invocation')
+    const worker = `${pending}${invocation}:`
+    return `with stopped as (
+    delete from setting where key like '${worker}%' returning key, value
   )
   insert into setting (key, value)
-  select '${PREFIX}' || substr(key, ${pending.length + 1}), value from stopped
+  select '${PREFIX}' || substr(key, ${worker.length + 1}), value from stopped
   on conflict (key) do nothing`
+  }
   return { record, confirm }
 }
 

@@ -163,6 +163,9 @@ describe('runDeploy (#1188)', () => {
       run.steps.filter((step) => step.includes(' kill ') || step.startsWith('record')),
     ).toEqual(['record drain 4', 'systemctl --user kill --signal=KILL aifactory-worker@2.service'])
     expect(run.steps.indexOf('confirm drain 4')).toBeGreaterThan(
+      run.steps.indexOf('systemctl --user kill --signal=KILL aifactory-worker@2.service'),
+    )
+    expect(run.steps.indexOf('confirm drain 4')).toBeLessThan(
       run.steps.indexOf(
         'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
       ),
@@ -579,6 +582,68 @@ describe('one deadline for every worker', () => {
     ])
   })
 
+  it('refuses a worker identity shared by two units before either kill', async () => {
+    let now = 0
+    const calls: string[][] = []
+    const record = vi.fn(async () => async () => {})
+    await expect(
+      drainWorkers(
+        {
+          now: () => now,
+          sleep: async (ms) => {
+            now += ms
+          },
+          run: async (_, args) => {
+            calls.push(args)
+            if (args.includes('list-units')) return WORKERS
+            if (args.some((arg) => arg.includes('InvocationID')))
+              return liveWorkers(args).replace('2'.repeat(32), '1'.repeat(32))
+            return 'deactivating\ndeactivating'
+          },
+        },
+        PLAN.dir,
+        {},
+        [],
+        record,
+      ),
+    ).rejects.toThrow('Duplicate worker invocation')
+    expect(record).not.toHaveBeenCalled()
+    expect(calls.some((args) => args.includes('kill'))).toBe(false)
+  })
+
+  it('confirms a successful kill while another worker hangs and before restarting', async () => {
+    vi.useFakeTimers()
+    try {
+      const events: string[] = []
+      const done = expect(
+        drainWorkers(
+          {
+            run: async (_, args) => {
+              if (args.includes('list-units')) return WORKERS
+              if (args.some((arg) => arg.includes('InvocationID'))) return liveWorkers(args)
+              if (args.includes('show')) return 'deactivating\ndeactivating'
+              if (args.includes('kill') && args.includes('aifactory-worker@1.service'))
+                return new Promise<string>(() => {})
+              if (args.includes('restart')) events.push('restart')
+              return ''
+            },
+          },
+          PLAN.dir,
+          {},
+          [],
+          async () => async (_, id) => {
+            events.push(id)
+          },
+        ),
+      ).rejects.toThrow('deadline')
+      await vi.advanceTimersByTimeAsync(DRAIN_MS)
+      await done
+      expect(events).toEqual(['2'.repeat(32), 'restart'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('counts discovery and stop time against the grace period and kills both remaining workers together', async () => {
     let now = 0
     const calls: string[] = []
@@ -600,9 +665,10 @@ describe('one deadline for every worker', () => {
     }
     await drainWorkers(deps, PLAN.dir, {}, [])
     expect(now).toBeLessThanOrEqual(DRAIN_MS)
-    expect(calls.at(-2)).toBe(
-      '--user kill --signal=KILL aifactory-worker@1.service aifactory-worker@2.service',
-    )
+    expect(calls.filter((call) => call.includes(' kill '))).toEqual([
+      '--user kill --signal=KILL aifactory-worker@1.service',
+      '--user kill --signal=KILL aifactory-worker@2.service',
+    ])
   })
   it.each(['list-units', 'stop', 'show', 'record', 'kill', 'confirm'])(
     'bounds a hung %s command',

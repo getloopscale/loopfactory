@@ -55,7 +55,7 @@ export const DEPLOY_PLAN = z.object({
 })
 export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
-type ConfirmDrain = (signal: AbortSignal) => Promise<void>
+type ConfirmDrain = (signal: AbortSignal, invocation: string) => Promise<void>
 
 export type DeployDeps = {
   run: DeployCommand
@@ -197,7 +197,7 @@ export async function drainWorkers(
       if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
     }
     // A worker may have crashed during the last wait while its job still has a live lease.
-    let confirm: ConfirmDrain | undefined
+    let targets: { unit: string; invocation?: string }[] = draining.map((unit) => ({ unit }))
     if (beforeKill) {
       const states = await control(
         forceBy,
@@ -205,16 +205,29 @@ export async function drainWorkers(
         '--property=Id,ActiveState,MainPID,InvocationID',
         ...draining,
       )
-      const targets = drainTargets(states, draining)
-      draining = targets.map((target) => target.unit)
-      if (!draining.length) return
-      const ids = targets.flatMap((target) => (target.invocation ? [target.invocation] : []))
-      if (ids.length) confirm = await bounded(forceBy, (signal) => beforeKill(signal, ids))
+      targets = drainTargets(states, draining)
+      if (!targets.length) return
     }
-    // A failed or timed-out kill must leave only an inert snapshot, even if recovery fails.
-    await control(forceBy, 'kill', '--signal=KILL', ...draining)
+    const ids = targets.flatMap((target) => (target.invocation ? [target.invocation] : []))
+    if (new Set(ids).size !== ids.length) throw new Error('Duplicate worker invocation')
+    const confirm =
+      beforeKill && ids.length
+        ? await bounded(forceBy, (signal) => beforeKill(signal, ids))
+        : undefined
+    // Each kill has its own outcome. Confirm it immediately, leaving time for confirmation
+    // even if another unit hangs. Recovery must wait for all confirmations to settle.
+    const killBy = confirm ? forceBy - 2000 : forceBy
+    const results = await Promise.allSettled(
+      targets.map(async ({ unit, invocation }) => {
+        await control(killBy, 'kill', '--signal=KILL', unit)
+        if (confirm && invocation) await bounded(forceBy, (signal) => confirm(signal, invocation))
+      }),
+    )
+    const errors = results.flatMap((result) =>
+      result.status === 'rejected' ? [message(result.reason)] : [],
+    )
+    if (errors.length) throw new Error(errors.join('; '))
     await control(forceBy, 'stop', ...workers)
-    if (confirm) await bounded(forceBy, confirm)
   } catch (error) {
     if (workers.length) {
       try {
@@ -676,7 +689,7 @@ export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps =
       )
     }
     await execute(record, signal)
-    return (confirmationSignal) => execute(confirm, confirmationSignal)
+    return (confirmationSignal, invocation) => execute(confirm(invocation), confirmationSignal)
   },
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),
