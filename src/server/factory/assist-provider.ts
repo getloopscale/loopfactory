@@ -13,6 +13,7 @@ import { and, eq, like, lt, lte, sql } from 'drizzle-orm'
 import type { AssistProviderRefusal, AssistRefusalReason } from '../../shared/panel'
 import { getDb, type Database } from '../db'
 import { setting } from '../db/schema'
+import { storedKey } from './provider-keys'
 
 export const ASSIST_PROVIDER_KEY = 'assist.provider_refusal'
 
@@ -76,6 +77,7 @@ export type RefusalStore = {
     at: Date,
     reason: AssistRefusalReason,
     assistant?: string,
+    startedAt?: Date,
   ) => Promise<void>
   /** The provider answered a call that started at `startedAt`: a refusal recorded before it is over. */
   accepted: (provider: string, startedAt: Date) => Promise<void>
@@ -100,7 +102,7 @@ export function watchedFetch(
       else {
         const reason = refusalReason(response.status, await response.clone().text())
         if (reason) {
-          await store.refused(provider, now(), reason, assistant)
+          await store.refused(provider, now(), reason, assistant, startedAt)
           console.log(
             JSON.stringify({
               event: 'assist_provider_refused',
@@ -198,10 +200,19 @@ export const inForce = (stored: StoredRefusal): boolean =>
  */
 export function settingStore(db: () => Database = getDb): RefusalStore {
   return {
-    async refused(provider, at, reason, assistant) {
+    async refused(provider, at, reason, assistant, startedAt) {
       const key = refusalKey(provider)
       await db().transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`)
+        // Activation holds this same lock. A late answer from the old account must not
+        // put its refusal back after the owner changed keys.
+        if (
+          startedAt &&
+          (provider === 'anthropic' || provider === 'openrouter' || provider === 'openai')
+        ) {
+          const active = storedKey(provider)
+          if (active && Date.parse(active.setAt) > startedAt.getTime()) return
+        }
         const [row] = await tx.select().from(setting).where(eq(setting.key, key))
         const value = JSON.stringify(
           nextRefusal(readStored(row?.value), provider, reason, at, assistant),

@@ -5,7 +5,6 @@ import { changeAccount } from '../panel/provider-account'
 import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
 import { jobBackend } from './job-backend'
 import { pauseOnRefusal, readPause, PROVIDER_PAUSE_KEY } from './provider-pause-store'
-import { refusalKey } from './assist-provider'
 import { providerKey, storedKey } from './provider-keys'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -16,7 +15,13 @@ import { storageFromUrl } from '../db/config'
 import { setting } from '../db/schema'
 import { inboxAlerts } from '../panel/queries'
 
-import { AUTH_REFUSALS_IN_FORCE, readRefusals, settingStore } from './assist-provider'
+import {
+  AUTH_REFUSALS_IN_FORCE,
+  readRefusals,
+  refusalKey,
+  settingStore,
+  watchedFetch,
+} from './assist-provider'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 12, 8, minute))
 
@@ -29,7 +34,10 @@ beforeEach(async () => {
   await getPool().query('truncate table setting, loopzero_jobs')
   vi.spyOn(console, 'log').mockImplementation(() => {})
 })
-afterAll(() => getStorageManager().dispose())
+afterAll(async () => {
+  await getPool().query('truncate table setting, loopzero_jobs')
+  await getStorageManager().dispose()
+})
 
 describe('the refusals every process reads (#1137)', () => {
   it('keeps one per provider, and an answer clears only its own provider', async () => {
@@ -123,7 +131,19 @@ it('activates a verified model key and clears only its own refusal', async () =>
     })
     expect(providerKey('openrouter')).toBe('new-private-key')
     expect(process.env.OPENROUTER_API_KEY).toBe('new-private-key')
+    const activated = Date.parse(storedKey('openrouter')!.setAt)
+    let started = activated - 1
+    const call = watchedFetch(
+      'openrouter',
+      store,
+      async () => Response.json({ error: { type: 'billing_error' } }, { status: 402 }),
+      () => new Date(started),
+    )
+    await call('https://openrouter.ai/api/v1/chat/completions')
     expect((await readRefusals(getDb())).map((r) => r.provider)).toEqual(['anthropic'])
+    started = activated + 1
+    await call('https://openrouter.ai/api/v1/chat/completions')
+    expect((await readRefusals(getDb())).map((r) => r.provider)).toContain('openrouter')
   } finally {
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()

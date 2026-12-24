@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { changeAccount, prepareAccount, buildProgress } from '../panel/provider-account'
-import { providerKey } from './provider-keys'
+import { providerKey, saveKey, storedKey } from './provider-keys'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { createQueueClient, createOutbox } from 'loopzero/server/jobs'
@@ -352,6 +352,18 @@ describe('an E2B account change', () => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     rmSync(dir, { recursive: true })
+  })
+
+  it('finishes recovery after the worker published the key but lost its transaction', async () => {
+    saveKey('e2b', candidate, process.env, id)
+    const published = storedKey('e2b')
+    const prepare = vi.fn(async () => {})
+    await prepareAccount(id, true, prepare)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(storedKey('e2b')).toEqual(published)
+    expect(await readPause(getDb())).toBeNull()
+    expect(await buildProgress(getDb())).toBeUndefined()
+    expect(readdirSync(dir)).toEqual(['e2b'])
   })
 
   it('recovers an expired template lease through the real queue without rebuilding', async () => {
