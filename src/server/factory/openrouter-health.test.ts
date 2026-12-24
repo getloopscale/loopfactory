@@ -79,8 +79,12 @@ it('identifies a missing guide model and ignores other providers', async () => {
 it('skips unused OpenRouter and reports a missing key when needed', async () => {
   const request = vi.fn()
   expect(
-    assistantProviderItem(await readOpenRouter({ FACTORY_CHAT_MODEL: 'anthropic/claude' }, request))
-      .status,
+    assistantProviderItem(
+      await readOpenRouter(
+        { FACTORY_ASSIST_MODEL: 'anthropic/claude', FACTORY_CHAT_MODEL: 'anthropic/claude' },
+        request,
+      ),
+    ).status,
   ).toBe('ok')
   expect(assistantProviderItem(await readOpenRouter({}, request)).status).toBe('unknown')
   expect(request).not.toHaveBeenCalled()

@@ -83,6 +83,22 @@ describe('the assistant under a text box', () => {
     expect(used[0].path).toBe('/api/agents/assist-setup')
   })
 
+  it('preserves the original failure when no repository commands can be suggested', async () => {
+    agent.status = 'error'
+    agent.error = new Error('An error occurred.')
+    const onUse = mount({
+      kind: 'setup',
+      repository: 'o/r',
+      setupField: 'checks',
+      text: 'test: npm test',
+    })
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      en.assistProblems.couldNot('An error occurred.'),
+    )
+    expect(screen.queryByRole('button', { name: en.assist.use })).toBeNull()
+    expect(onUse).not.toHaveBeenCalled()
+  })
+
   it('offers setup checks when the repository report arrives after a generic failure', async () => {
     agent.error = new Error('An error occurred.')
     agent.status = 'error'
@@ -110,6 +126,26 @@ describe('the assistant under a text box', () => {
     mount({ kind: 'setup', fallbackChecks: 'test: npm test' })
     expect(screen.getByText('test: npm test')).toBeDefined()
     expect((await screen.findByRole('alert')).textContent).toBe(expected)
+  })
+
+  it('uses the Portuguese verification notice for integration suggestions from setup', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    agent.error = new Error('An error occurred.')
+    agent.status = 'error'
+    vi.stubGlobal('fetch', async (path: string) =>
+      Response.json(
+        path === '/api/panel/repositories/o/r/setup'
+          ? { checks: null, integration: 'integration: npm run e2e' }
+          : { assistProviders: [] },
+      ),
+    )
+    render(
+      <CopyProvider>
+        <Assist kind="setup" text="" repository="o/r" setupField="integration" onUse={vi.fn()} />
+      </CopyProvider>,
+    )
+    await screen.findByText('integration: npm run e2e')
+    expect(screen.getByText(ptBR.assist.fallbackChecks)).toBeDefined()
   })
 
   it('keeps the provider warning alongside fallback checks in Portuguese', async () => {

@@ -239,9 +239,8 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
         : 'The factory can create what is missing from the head of the release branch.',
   },
   label_missing: {
-    cause: (v) =>
-      `${v.repo} has no "factory" label, which is what asks the factory to take an issue.`,
-    repair: () => 'The factory can create the label.',
+    cause: (v) => `Missing labels in ${v.repo}: ${v.missing ?? 'factory'}.`,
+    repair: () => 'The factory can create the missing labels.',
   },
   auto_merge_off: {
     cause: (v) =>
@@ -372,7 +371,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `Verified on GitHub: ${v.integration} (integration), ${v.preRelease} (pre-release), ${v.release} (release).`,
     repair: () => '',
   },
-  ok_label: { cause: () => 'The "factory" label exists.', repair: () => '' },
+  ok_label: { cause: () => 'The "factory" and "needs-approval" labels exist.', repair: () => '' },
   ok_auto_merge_free: {
     cause: (v) =>
       `${v.integration} requires no status check, so the factory merges its pull requests itself.`,

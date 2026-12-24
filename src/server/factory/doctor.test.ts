@@ -223,15 +223,33 @@ describe('branches', () => {
 })
 
 describe('label', () => {
+  it('names factory on saved reports from before the approval label existed', () => {
+    const values = { repo: REPO }
+    expect(DOCTOR_SAY_EN.label_missing.cause(values)).toContain('factory')
+    expect(ptBR.doctor.say.label_missing.cause(values)).toContain('factory')
+  })
+
+  it('names only the missing approval label in both languages', () => {
+    const item = labelItem(
+      REPO,
+      readOf([
+        { name: 'factory', exists: true },
+        { name: 'needs-approval', exists: false },
+      ]),
+    )
+    expect(item.say!.values.missing).toBe('needs-approval')
+    expect(ptBR.doctor.say.label_missing.cause(item.say!.values)).toContain('needs-approval')
+  })
+
   it('warns when the factory label does not exist, and can create it', () => {
-    expect(labelItem(REPO, readOf(false))).toEqual({
+    expect(labelItem(REPO, readOf([{ name: 'factory', exists: false }]))).toEqual({
       id: 'label',
       status: 'warn',
-      cause: 'o/r has no "factory" label, which is what asks the factory to take an issue.',
-      repair: 'The factory can create the label.',
+      cause: 'Missing labels in o/r: factory.',
+      repair: 'The factory can create the missing labels.',
       link: 'https://github.com/o/r/labels',
       canRepair: true,
-      say: { code: 'label_missing', values: { repo: 'o/r' } },
+      say: { code: 'label_missing', values: { repo: 'o/r', missing: 'factory' } },
     })
   })
 })
@@ -804,7 +822,10 @@ describe('the report', () => {
       settingsUrl: 'https://github.com/settings/apps/x/permissions',
     }),
     branches: readOf({ names: branchNames, missing: [] }),
-    label: readOf(true),
+    label: readOf([
+      { name: 'factory', exists: true },
+      { name: 'needs-approval', exists: true },
+    ]),
     required: readOf([]),
     recent: readOf({ commits: [], pullRequests: 0 }),
     factoryChecks: readOf(['test']),
@@ -874,7 +895,7 @@ describe('the report', () => {
       integration: 'staging',
       settings: settings({ hasIssues: false, allowAutoMerge: false }),
       branches: readOf({ names: { ...branchNames, integration: 'staging' }, missing: ['staging'] }),
-      label: readOf(false),
+      label: readOf([{ name: 'needs-approval', exists: false }]),
       required: readOf(['lint']),
       recent: readOf({ commits: [{ sha: 's', checks: [] }], pullRequests: 1 }),
     })
@@ -1218,7 +1239,15 @@ describe('the sentences of an item that is not fine', () => {
   })
 
   it('sends a code, and no repair, with an item that is fine', () => {
-    expect(labelItem(REPO, readOf(true))).toMatchObject({
+    expect(
+      labelItem(
+        REPO,
+        readOf([
+          { name: 'factory', exists: true },
+          { name: 'needs-approval', exists: true },
+        ]),
+      ),
+    ).toMatchObject({
       repair: '',
       say: { code: 'ok_label', values: {} },
     })

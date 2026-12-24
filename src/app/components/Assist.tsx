@@ -73,6 +73,7 @@ export function Assist({
   text,
   repository,
   context,
+  setupField,
   fallbackChecks,
   onUse,
 }: {
@@ -82,6 +83,7 @@ export function Assist({
   repository?: string
   /** What the assistant should know about where the text goes (for example the pull request). */
   context?: string
+  setupField?: 'checks' | 'integration'
   /** Only the primary repository checks box offers a local suggestion on failure. */
   fallbackChecks?: string
   onUse: (proposal: Proposal) => void
@@ -91,20 +93,46 @@ export function Assist({
     headers: { 'x-loopzero-action': '1' },
   })
   const [instruction, setInstruction] = useState('')
-  const answer = proposalOf(agent.thread)
-  const fallback: Proposal | undefined =
-    agent.error && fallbackChecks && !answer
-      ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
+  const suggested = proposalOf(agent.thread)
+  // Only recover the masked stream failure. A failure in the closing sentence can
+  // arrive after propose succeeded, so check this turn before looking up commands.
+  const maskedSetupError =
+    kind === 'setup' && repository && setupField && agent.error?.message === 'An error occurred.'
+      ? agent.error
       : undefined
-  const proposal = answer ?? fallback
-  const working = agent.status === 'streaming'
+  const answered = maskedSetupError && suggested && proposalOf(agent.messages)
+  const fallbackError = !suggested ? maskedSetupError : undefined
+  // A null field rejects the doctor's suggestion. An unavailable lookup leaves it usable.
+  const [fallback, setFallback] = useState<{ error: Error; text: string | null | undefined }>()
+  useEffect(() => {
+    if (!fallbackError || !setupField) return
+    let live = true
+    get<Record<'checks' | 'integration', string | null> | null>(
+      `/api/panel/repositories/${repository}/setup`,
+    ).then(
+      (result) => live && setFallback({ error: fallbackError, text: result?.[setupField] }),
+      () => live && setFallback({ error: fallbackError, text: undefined }),
+    )
+    return () => {
+      live = false
+    }
+  }, [fallbackError, repository, setupField])
+  const recovered = fallbackError && fallback?.error === fallbackError ? fallback : undefined
+  const localText =
+    recovered?.text === undefined && agent.error && !suggested ? fallbackChecks : recovered?.text
+  const localProposal: Proposal | undefined = localText
+    ? { text: localText, notes: t.assist.fallbackChecks }
+    : undefined
+  const proposal = suggested ?? localProposal
+  const working = agent.status === 'streaming' || Boolean(fallbackError && !recovered)
   const refusal = useProviderRefusal(
     agent.error,
     !BUSINESS_KINDS.includes(kind) && agent.error?.message === 'An error occurred.',
   )
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
-    refusal === undefined || (fallback && !refusal && agent.error?.message === 'An error occurred.')
+    refusal === undefined ||
+    ((localProposal || answered) && !refusal && agent.error?.message === 'An error occurred.')
       ? undefined
       : assistProblem(agent.error, t.assistProblems, refusal)
   const ready = !NEEDS_WORDS[kind] || text.trim().length >= 3
@@ -192,7 +220,7 @@ export function Assist({
               {t.assist.dismiss}
             </Button>
           </div>
-          {!fallback ? (
+          {!localProposal ? (
             <div className="flex items-center gap-2">
               <Input
                 aria-label={t.assist.askChange}

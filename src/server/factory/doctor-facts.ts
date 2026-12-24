@@ -14,6 +14,7 @@ import {
 import type { GithubApi } from '../github/pulls'
 import { FACTORY_LABEL } from '../ingest/decide'
 
+import { NEEDS_APPROVAL } from './run-types'
 import { integrationBranch, PRE_RELEASE_BRANCH } from './branches'
 import { usesChangesets, withChangesetCheck } from './changesets'
 import type { SandboxProviderName } from '../../shared/panel'
@@ -342,7 +343,14 @@ async function readRepository(reader: Reader): Promise<RepositoryFacts> {
   )
   const [branches, label, required, recent, publish, recipe] = await Promise.all([
     readBranches(reader, settings),
-    attempt(triedOf('labels', { repo: name }), () => api.labelExists(name, token, FACTORY_LABEL)),
+    attempt(triedOf('labels', { repo: name }), () =>
+      Promise.all(
+        [FACTORY_LABEL, NEEDS_APPROVAL].map(async (label) => ({
+          name: label,
+          exists: await api.labelExists(name, token, label),
+        })),
+      ),
+    ),
     attempt(triedOf('required', { repo: name, integration }), () =>
       api.requiredChecks(name, token, integration),
     ),
