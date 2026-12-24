@@ -37,7 +37,14 @@ import {
   type Symptom,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
-import { filedBefore, roundFacts, roundProgress, type ReleaseSource, type RoundRead } from './facts'
+import {
+  FILED_STATES,
+  filedBefore,
+  roundFacts,
+  roundProgress,
+  type ReleaseSource,
+  type RoundRead,
+} from './facts'
 import { JOURNEYS, type Journey } from './journeys'
 
 /** The only module of release check with side effects. It merges nothing and opens no pull request. */
@@ -340,9 +347,14 @@ async function moveFinding(
     .where(
       and(
         eq(releaseCheckFinding.id, finding.id),
-        eq(releaseCheckFinding.state, finding.state),
+        // All creator states accept the same reopen. An earlier verification can
+        // change the state during the GitHub read without invalidating this verdict.
         event === 'still_there'
-          ? sql`${releaseCheckFinding.checkedRoundId} is distinct from ${set.checkedRoundId}`
+          ? inArray(releaseCheckFinding.state, FILED_STATES)
+          : eq(releaseCheckFinding.state, finding.state),
+        // An interrupted round may resume after a newer round checked this same issue.
+        set.checkedRoundId !== undefined
+          ? sql`coalesce(${releaseCheckFinding.checkedRoundId}, 0) < ${set.checkedRoundId}`
           : undefined,
       ),
     )
@@ -502,7 +514,7 @@ async function recoverFilings(
           releaseCheckFinding.signature,
           pending.map((f) => f.signature),
         ),
-        inArray(releaseCheckFinding.state, ['reproduced', 'filed', 'verified', 'reopened']),
+        inArray(releaseCheckFinding.state, ['reproduced', ...FILED_STATES]),
       ),
     )
   const markers = new Map<string, { id: number; signature: string }>()
@@ -637,7 +649,7 @@ async function filingHistory(db: Database, round: RoundRead, owners: FilingOwner
     const number = row.issueNumber ?? row.claim ?? linked?.number ?? null
     if (number !== null) issues.set(row.signature, number)
     const owner = linked && linked.number === number ? linked.roundId : row.claimedIn
-    if (row.state === 'filed' || (row.state === 'reproduced' && owner === round.id))
+    if (FILED_STATES.includes(row.state) || (row.state === 'reproduced' && owner === round.id))
       filed.add(row.signature)
   }
   return { filed, issues }
@@ -652,7 +664,7 @@ async function signatureFindings(db: Database, roundId: number, signature: strin
       and(
         eq(releaseCheckFinding.roundId, roundId),
         eq(releaseCheckFinding.signature, signature),
-        inArray(releaseCheckFinding.state, ['reproduced', 'filed', 'duplicate']),
+        inArray(releaseCheckFinding.state, ['reproduced', ...FILED_STATES, 'duplicate']),
       ),
     )
     .orderBy(releaseCheckFinding.id)
@@ -761,7 +773,7 @@ async function applyFiling(
     }
     if (members.length === previous.length || issueNumber === undefined || round.mode !== 'auto')
       return
-    if (filed || filedThisRound || previous.some((f) => f.state === 'filed')) {
+    if (filed || filedThisRound || previous.some((f) => FILED_STATES.includes(f.state))) {
       if (filed && members.every((member) => group.some((original) => original.id === member.id)))
         return
       await refreshIssue(tx, deps, round, issueNumber, members)
@@ -818,9 +830,9 @@ export async function settleRound(
   const reproduced = read.findings.filter((f) => f.state === 'reproduced')
   const owners: FilingOwners =
     round.mode === 'auto' ? await recoverFilings(deps, round, reproduced, now) : new Map()
-  // A late delivery settles only outstanding filings. It cannot verify findings of a newer round.
-  const before =
-    round.mode === 'auto' && round.state === 'running' ? await filedBefore(deps, round) : []
+  // A terminal delivery may owe a reopen, but has no fresh evidence of clean journeys.
+  const pendingOnly = round.state === 'running' ? undefined : reproduced.map((f) => f.signature)
+  const before = round.mode === 'auto' ? await filedBefore(deps, round, pendingOnly) : []
   const known = new Map(before.filter((b) => b.issueNumber !== null).map((b) => [b.signature, b]))
   const { filed, issues } =
     round.mode === 'auto'
@@ -838,7 +850,10 @@ export async function settleRound(
   )
   const verdicts = decideVerifications(before, {
     reproduced: read.findings
-      .filter((f) => f.state === 'reproduced' || f.state === 'duplicate' || f.state === 'filed')
+      .filter(
+        (f) =>
+          f.state === 'reproduced' || f.state === 'duplicate' || FILED_STATES.includes(f.state),
+      )
       .map((f) => f.signature),
     clean: [
       ...read.journeys.filter((j) => j.state === 'passed').map((j) => j.journey),
@@ -870,7 +885,11 @@ export async function settleRound(
   }
   const after = await roundProgress(db, roundId)
   const count = (s: FindingState) => after.findings.filter((f) => f.state === s).length
-  const totals = { filed: count('filed'), held: count('held'), duplicate: count('duplicate') }
+  const totals = {
+    filed: after.findings.filter((f) => FILED_STATES.includes(f.state)).length,
+    held: count('held'),
+    duplicate: count('duplicate'),
+  }
   // Keep the terminal state and retry only outstanding issue claims.
   if (after.round.state !== 'running')
     return { state: count('reproduced') ? 'running' : after.round.state, ...totals }

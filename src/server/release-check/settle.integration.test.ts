@@ -440,6 +440,137 @@ describe('a later round and the findings filed before it', () => {
     })
   }
 
+  it.each(['verified', 'reopened'] as const)(
+    'keeps the creator’s quota and evidence after a later round marked its issue %s',
+    async (state) => {
+      const { deps, closed, opened } = github()
+      const old = await round('v1.0.0')
+      await passAll(old)
+      await reproduced(old, 'Original')
+      for (let i = 1; i < MAX_ISSUES_PER_ROUND; i++)
+        await reproduced(old, 'Other', 'medium', '/other-' + i)
+      await settleRound(deps, old, { explored: false })
+      await reproduced(old, 'Over quota', 'blocker', '/extra')
+      await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+      closed.add(100)
+      const next = await round('v1.1.0')
+      await passAll(next)
+      if (state === 'reopened') await reproduced(next, 'Still missing')
+      await settleRound(deps, next, { explored: true })
+      expect((await states())[0]).toEqual([state, 100])
+
+      const resumed = await settleRound(deps, old, { explored: false })
+      expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+      expect(resumed).toMatchObject({ state: 'incomplete', filed: MAX_ISSUES_PER_ROUND, held: 1 })
+      await secondJourney(old, '/repositories')
+      expect(await settleRound(deps, old, { explored: false })).toMatchObject({
+        filed: MAX_ISSUES_PER_ROUND,
+        duplicate: 1,
+        held: 1,
+      })
+      expect((await states()).at(-1)).toEqual(['duplicate', 100])
+      expect(opened[0].body).toContain('Second journey evidence')
+      expect(opened[0].body).toContain('No tag appears.')
+    },
+  )
+
+  it.each(['blocked', 'incomplete'] as const)(
+    'retries only the outstanding recurrence when a round ends %s',
+    async (state) => {
+      const { deps, closed, writes, opened } = await filedOnce()
+      const id = await round('v1.1.0')
+      await passAll(id)
+      await reproduced(id, 'Still missing')
+      closed.add(100)
+      const refusing = {
+        ...deps,
+        reopenIssue: async () => {
+          throw new Error('reopen unavailable')
+        },
+      }
+      if (state === 'incomplete')
+        await expect(settleRound(refusing, id, { explored: true })).rejects.toThrow(
+          'reopen unavailable',
+        )
+      await getDb()
+        .update(releaseCheckRound)
+        .set({ state, endedAt: new Date() })
+        .where(eq(releaseCheckRound.id, id))
+      await expect(settleRound(refusing, id, { explored: false })).rejects.toThrow(
+        'reopen unavailable',
+      )
+      expect((await states()).at(-1)).toEqual(['reproduced', null])
+      expect(await settleRound(deps, id, { explored: false })).toMatchObject({
+        state,
+        duplicate: 1,
+      })
+      expect(closed.has(100)).toBe(false)
+      expect(opened).toHaveLength(1)
+      expect(writes).toEqual(['reopen #100', expect.stringContaining('comment #100:')])
+      expect(await states()).toEqual([
+        ['reopened', 100],
+        ['duplicate', 100],
+      ])
+    },
+  )
+
+  it('reopens the issue when an earlier verification commits during the recovery read', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    const clean = await round('v1.1.0')
+    await passAll(clean)
+    await getDb()
+      .update(releaseCheckRound)
+      .set({ state: 'incomplete' })
+      .where(eq(releaseCheckRound.id, clean))
+    const recovery = await round('v1.2.0')
+    await reproduced(recovery, 'Still missing')
+    await getDb()
+      .update(releaseCheckRound)
+      .set({ state: 'blocked' })
+      .where(eq(releaseCheckRound.id, recovery))
+    closed.add(100)
+    await settleRound(
+      {
+        ...deps,
+        issueClosed: async () => {
+          // A verification which read the creator before expiry commits while GitHub answers.
+          await getDb()
+            .update(releaseCheckFinding)
+            .set({ state: 'verified', checkedRoundId: clean })
+            .where(eq(releaseCheckFinding.issueNumber, 100))
+          return true
+        },
+      },
+      recovery,
+      { explored: false },
+    )
+    expect(writes).toEqual(['reopen #100', expect.stringContaining('comment #100:')])
+    expect(await states()).toEqual([
+      ['reopened', 100],
+      ['duplicate', 100],
+    ])
+  })
+
+  it('never reopens a recurrence superseded by a newer clean verification', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    const old = await round('v1.1.0')
+    await reproduced(old, 'Earlier recurrence')
+    await getDb()
+      .update(releaseCheckRound)
+      .set({ state: 'incomplete', endedAt: new Date() })
+      .where(eq(releaseCheckRound.id, old))
+    closed.add(100)
+    const next = await round('v1.2.0')
+    await passAll(next)
+    await settleRound(deps, next, { explored: true })
+    await settleRound(deps, old, { explored: false })
+    expect(await states()).toEqual([
+      ['verified', 100],
+      ['duplicate', 100],
+    ])
+    expect(writes).not.toContain('reopen #100')
+  })
+
   it('adds a journey reproduced while the issue was opening to the same report', async () => {
     const { deps, opened, comments } = github()
     const id = await round('v1.0.0')
