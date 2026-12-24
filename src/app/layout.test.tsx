@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RootLayout from './layout'
@@ -284,6 +284,42 @@ describe('the layout', () => {
 
     fireEvent.click(screen.getByRole('button', { name: t.layout.signOut }))
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
+  })
+
+  it.each([
+    ['/plans', '/requests'],
+    ['/plans/3', '/requests?plan=3'],
+  ])('redirects requester navigation from %s inside the signed-in shell', async (from, to) => {
+    serve({
+      'GET /api/panel/me': { owner: false, role: 'requester' },
+      'GET /api/requests': { role: 'requester', cards: [], repositories: [] },
+      'GET /api/requests/plans/3': {
+        id: 3,
+        status: 'planning',
+        goal: 'Export',
+        repository: 'paulo/app',
+        items: [],
+      },
+    })
+    function Location() {
+      const { pathname, search } = useLocation()
+      return <p>{pathname + search}</p>
+    }
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Link to={from}>Old bookmark</Link>
+        <Location />
+        <Routes>
+          <Route path="*" element={<RootLayout />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('person-shell')
+    fireEvent.click(screen.getByText('Old bookmark'))
+    expect(await screen.findByText(to)).toBeDefined()
+    expect(
+      await screen.findByText(from === '/plans' ? t.requests.noRequests : t.plans.reading),
+    ).toBeDefined()
   })
 
   it('keeps the focused request inside the bounded requester shell', async () => {

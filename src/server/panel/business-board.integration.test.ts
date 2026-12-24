@@ -1917,6 +1917,18 @@ describe('plans inside Requests', () => {
       expect(world.issues).toHaveLength(3)
     },
   )
+  it('starts a recovered unlabelled issue on a Requests retry without filing it twice', async () => {
+    const { work, draft, world } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: false })
+    world.create = 'ok'
+    const add = vi.spyOn(work.issues, 'addLabels')
+    await createPlanIssues(work, draft.id, { start: true, approved: draft.items })
+    expect(add).toHaveBeenCalledWith(draft.repository, expect.any(String), 100, ['factory'])
+    expect(world.issues.map((i) => i.number)).toEqual([100, 101, 102])
+    expect(world.issues.slice(1).every((i) => i.labels.includes('factory'))).toBe(true)
+    expect((await requestPlan(getDb(), ALICE, draft.id)).items.every((i) => i.started)).toBe(true)
+  })
   it('resumes a partially filed request without duplicating steps', async () => {
     const { world, work, draft } = await drafted()
     const create = work.issues.createIssue

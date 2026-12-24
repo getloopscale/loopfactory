@@ -12,7 +12,7 @@ export const POST = route()
   .params(z.object({ id: z.coerce.number().int().positive() }))
   .body(
     z.object({
-      start: z.boolean(),
+      start: z.literal(true),
       approved: z
         .array(
           z.object({

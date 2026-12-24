@@ -1176,17 +1176,20 @@ describe('a plan', () => {
     ).toBeLessThan(calls.map((c) => c.url).indexOf('/api/requests/plans/3/issues'))
   })
 
-  it('creates the issues without starting them when asked to wait', async () => {
+  it('only offers to file and start the approved issues', async () => {
     serve({
       'GET /api/requests/plans/3': plan(),
       'POST /api/requests/plans/3/issues': { created: [101, 102], failure: null },
     })
     mount()
     await screen.findByLabelText('Title of issue 1')
-    fireEvent.click(screen.getByRole('button', { name: 'Create issues' }))
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Created 2 issues.'))
+    expect(screen.queryByRole('button', { name: 'Create issues' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm steps and start' }))
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toBe('Created 2 issues and started them.'),
+    )
     expect(calls.find((c) => c.url.endsWith('/issues'))?.body).toMatchObject({
-      start: false,
+      start: true,
       approved: [{ id: 11 }, { id: 12 }],
     })
     expect(calls.some((c) => c.method === 'PUT')).toBe(false)
@@ -1310,6 +1313,7 @@ describe('a plan', () => {
       mount()
       expect(await screen.findByText('1 of 2 issues filed')).toBeDefined()
       expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Create issues' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Retry remaining steps' }))
       await waitFor(() =>
         expect(calls.find((c) => c.method === 'POST')?.body).toEqual({

@@ -179,10 +179,16 @@ it('admits creators to request plan routes and refuses viewers and anonymous cal
   expect(() => body.parse({ ...input, large: 'yes' })).toThrow()
 })
 
-it('allows confirmed steps to be filed without starting them', async () => {
+it('requires Requests to start approved steps and preserves deferred owner filing', async () => {
   const { POST } = await import('./requests/plans/[id]/issues')
   const body = (POST as unknown as { body: { parse: (input: unknown) => unknown } }).body
   const deferred = { start: false, approved: [{ id: 11, title: 'Export', body: 'Help' }] }
-  expect(body.parse(deferred)).toEqual(deferred)
+  expect(() => body.parse(deferred)).toThrow()
+  const started = { ...deferred, start: true }
+  expect(body.parse(started)).toEqual(started)
+  const owner = await import('./panel/plans/[id]/issues')
+  expect(await allowed(owner.POST, ALICE)).toBe(false)
+  const ownerBody = (owner.POST as unknown as { body: typeof body }).body
+  expect(ownerBody.parse({ start: false })).toEqual({ start: false })
   expect(() => body.parse({ ...deferred, start: 'false' })).toThrow()
 })

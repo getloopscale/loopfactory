@@ -628,7 +628,9 @@ export async function savePlanItems(db: Database, planId: number, edits: PlanIte
   })
 }
 
-type FilingOptions = { start: boolean; approved?: Pick<PlanItemView, 'id' | 'title' | 'body'>[] }
+type FilingOptions =
+  | { start: boolean; approved?: never }
+  | { start: true; approved: Pick<PlanItemView, 'id' | 'title' | 'body'>[] }
 
 /**
  * Turns the selected items into issues, gathered under one milestone. With `start` the `factory` label
@@ -718,6 +720,11 @@ async function createPlanIssuesLocked(deps: WorkDeps, planId: number, options: F
         }),
       )
       if (!issue) continue
+      // A Requests retry may recover a lost response from an earlier deferred filing.
+      if (approved && issue.started === false) {
+        await deps.issues.addLabels(current.repository, token, issue.number, [FACTORY_LABEL])
+        issue.started = true
+      }
       const [linked] = await deps.db
         .update(planItem)
         .set({
