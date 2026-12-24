@@ -5517,21 +5517,28 @@ describe('an automatic retry of a failed run', () => {
     }
   }
   describe('answered work waiting for the base', () => {
-    const destination = 'https://example.org/support'
+    const email = 'support@example.com'
     const head = 'a'.repeat(40)
     const base = 'b'.repeat(40)
 
-    async function answeredWork(baseFails = true, recorded?: string) {
+    async function answeredWork(baseFails = true, recorded?: string, askAboutTests = false) {
       const id = await seedTask()
-      const builder = askingBuilder({ question: 'Where should the Support link point?' })
+      const builder = askingBuilder({
+        question: 'Which email address should the Support link use?',
+        ...(askAboutTests && {
+          askOnResume: 2,
+          followUp: 'Should I change the two intentionally failing tests?',
+        }),
+      })
       let pushed = false
       const sandbox = new FakeSandbox(
         changed((command) => {
           if (command.endsWith('npm test') && (baseFails || !onBase(command))) {
-            return { exitCode: 1, stdout: 'test failed' }
+            return { exitCode: 1, stdout: 'Two intentional test failures' }
           }
           // The builder leaves the answered change intact when asked to fix the failing test.
           if (pushed && command.includes('status --porcelain')) return { stdout: '' }
+          if (pushed && command.includes('ls-remote')) return { stdout: head }
           if (command.includes('push origin')) {
             pushed = true
             repo().heads.set('factory/7', head)
@@ -5553,13 +5560,28 @@ describe('an automatic retry of a failed run', () => {
       if (recorded) {
         await getDb().update(task).set({ pullRequestUrl: recorded }).where(eq(task.id, id))
       }
-      replies(owner({ body: destination }))
-      const { answered } = await poll(sandbox)
-      expect(await resumeTask(run, id, answered[0])).toMatchObject({
+      replies(owner({ body: email }))
+      const first = await poll(sandbox)
+      let result = await resumeTask(run, id, first.answered[0])
+      expect(builder.seen[0]).toContain(email)
+      if (askAboutTests) {
+        expect(result).toMatchObject({
+          status: 'waiting',
+          question: expect.stringContaining('tests'),
+        })
+        expect(pushesOf(sandbox)).toHaveLength(1)
+        const answer = 'Leave both intentional failures intact.'
+        replies(owner({ id: '902', body: answer }))
+        const second = await poll(sandbox)
+        result = await resumeTask(run, id, second.answered[0])
+        expect(builder.seen[2]).toContain(answer)
+        expect(pushesOf(sandbox)).toHaveLength(1)
+        expect((await stagesOf(id)).filter((stage) => stage === 'verify')).toHaveLength(2)
+      }
+      expect(result).toMatchObject({
         status: 'failed',
         stage: 'verify',
       })
-      expect(builder.seen[0]).toContain(destination)
       const [row] = await getDb().select().from(task).where(eq(task.id, id))
       const [failure] = await getDb()
         .select()
@@ -5568,9 +5590,13 @@ describe('an automatic retry of a failed run', () => {
       return { id, row, detail: failure.detail as Record<string, unknown>, run }
     }
 
-    it.each([false, true])(
-      'opens a draft and shows the answered change (recorded closed pull request: %s)',
-      async (recorded) => {
+    it.each([
+      { recorded: false, askAboutTests: false },
+      { recorded: true, askAboutTests: false },
+      { recorded: false, askAboutTests: true },
+    ])(
+      'opens a draft and shows the answered change (closed PR: $recorded, second question during rework: $askAboutTests)',
+      async ({ recorded, askAboutTests }) => {
         const closed = recorded
           ? repo().pullRequest({
               number: 11,
@@ -5579,7 +5605,7 @@ describe('an automatic retry of a failed run', () => {
               state: 'closed',
             })
           : undefined
-        const { id, row, detail } = await answeredWork(true, closed?.url)
+        const { id, row, detail } = await answeredWork(true, closed?.url, askAboutTests)
         expect(repo().pull(12)).toMatchObject({
           state: 'open',
           draft: true,
@@ -5605,7 +5631,7 @@ describe('an automatic retry of a failed run', () => {
           status: 'modified',
           additions: 1,
           deletions: 0,
-          patch: `+[Support](${destination})`,
+          patch: `+[Contact support](mailto:${email})`,
         }
         repo().pullFiles(12, [file])
         const diff = await taskDiff(
@@ -5979,7 +6005,7 @@ describe('mergeEgress', () => {
 
 /** A builder that asks a question on its first pass and carries on once it is answered. */
 function askingBuilder(
-  options: { sessionId?: string; askOnResume?: number; question?: string } = {},
+  options: { sessionId?: string; askOnResume?: number; question?: string; followUp?: string } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : 'sess-ask'
   const seen: string[] = []
@@ -6002,7 +6028,9 @@ function askingBuilder(
       const asking = options.askOnResume !== undefined && seen.length === options.askOnResume
       return {
         ok: true,
-        summary: asking ? 'Again.\nQUESTION: And the empty string?' : 'Done after the answer.',
+        summary: asking
+          ? `Again.\nQUESTION: ${options.followUp ?? 'And the empty string?'}`
+          : 'Done after the answer.',
         costUsd: 0.05,
         sessionId: id,
       }

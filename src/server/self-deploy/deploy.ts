@@ -30,7 +30,14 @@ import { planPath, resultPath, type DeployResult } from './results'
 export const HEALTH_WAIT_MS = 180_000
 
 /** Production's own health endpoint. */
-export const PRODUCTION_URL = 'http://127.0.0.1:3000'
+export function productionHealthUrl(env: NodeJS.ProcessEnv) {
+  const explicit = env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim()
+  if (explicit) return explicit
+  const port = env.PORT?.trim() || '3000'
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)
+    throw new Error('Invalid production PORT')
+  return `http://127.0.0.1:${port}`
+}
 
 /** How many times the count of applied migrations is read after `db:migrate` before it is taken as unknown. */
 export const MIGRATION_READS = 3
@@ -260,6 +267,12 @@ export async function runDeploy(
   const restart = async () => {
     await step(['systemctl', '--user', 'restart', SERVER_UNIT], `could not restart ${SERVER_UNIT}`)
   }
+  // An older rollback checkout may have no pruning script. Cleanup must never trigger rollback.
+  const pruneAssets = async () => {
+    await step(['pnpm', 'run', '--if-present', 'assets:prune'], 'asset cleanup failed').catch(
+      (error) => console.warn(message(error)),
+    )
+  }
   const resumeWorkers = async () => {
     if (workers.length > 0)
       await step(
@@ -392,6 +405,7 @@ export async function runDeploy(
     await restart()
     const health = await serves(plan.commit, plan.tag)
     if (!health.reason) {
+      await pruneAssets()
       await resumeWorkers()
       return {
         outcome: 'deployed',
@@ -436,6 +450,7 @@ export async function runDeploy(
     await restart()
     stopped = false
     const health = await serves(plan.before, 'the commit served before')
+    if (!health.reason) await pruneAssets()
     await resumeWorkers()
     if (health.reason)
       return failed(
@@ -638,7 +653,7 @@ export async function launchDeploy(
     ...input,
     dir,
     remote: options.env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin',
-    healthUrl: options.env.FACTORY_SELF_DEPLOY_HEALTH_URL?.trim() || PRODUCTION_URL,
+    healthUrl: productionHealthUrl(options.env),
     waitMs: HEALTH_WAIT_MS,
     resultFile: resultPath(options.stateDir, input.attemptId),
   }

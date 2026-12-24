@@ -127,6 +127,8 @@ const VERIFY_TAG = [
   'git fetch --force origin refs/tags/v0.31.0:refs/tags/v0.31.0',
   'git rev-parse refs/tags/v0.31.0^{commit}',
 ]
+const PRUNE = 'pnpm run --if-present assets:prune'
+const HEALTHY_RESTART = [RESTART[0], PRUNE, RESTART[1]]
 const DEPLOY_STEPS = [
   ...VERIFY_TAG,
   'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating aifactory-worker@*.service',
@@ -140,7 +142,7 @@ const DEPLOY_STEPS = [
   'count migrations: 80',
   'pnpm db:migrate',
   'count migrations: 80',
-  ...RESTART,
+  ...HEALTHY_RESTART,
 ]
 
 describe('runDeploy (#1188)', () => {
@@ -153,6 +155,18 @@ describe('runDeploy (#1188)', () => {
       migrated: false,
       backup: DUMP,
     })
+    expect(run.steps).toEqual(DEPLOY_STEPS)
+  })
+
+  it('retains assets when the server cannot restart on either build', async () => {
+    const run = deploy({ served: [], fails: RESTART[0] })
+    expect(await run.result).toMatchObject({ outcome: 'failed' })
+    expect(run.steps).not.toContain(PRUNE)
+  })
+
+  it('keeps the healthy release and resumes workers if cleanup fails', async () => {
+    const run = deploy({ served: [{ commit: TARGET }], fails: PRUNE })
+    expect(await run.result).toMatchObject({ outcome: 'deployed' })
     expect(run.steps).toEqual(DEPLOY_STEPS)
   })
 
@@ -170,7 +184,7 @@ describe('runDeploy (#1188)', () => {
         'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
       ),
     )
-    expect(run.steps.slice(-2)).toEqual(RESTART)
+    expect(run.steps.slice(-3)).toEqual(HEALTHY_RESTART)
   })
 
   it.each(['unknown', 'deactivating\nInvocationID=' + 'a'.repeat(32)])(
@@ -236,11 +250,11 @@ describe('runDeploy (#1188)', () => {
     expect(result).toMatchObject({ outcome: 'rolled_back', commitAfter: BEFORE, migrated: false })
     expect(result.reason).toMatch(/production serves commit aaaaaaaaaaaa, not v0\.31\.0/)
     expect(result.reason).toMatch(/production is back at aaaaaaaaaaaa$/)
-    expect(run.steps.slice(DEPLOY_STEPS.length - 1)).toEqual([
+    expect(run.steps.slice(DEPLOY_STEPS.length - 2)).toEqual([
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
       'pnpm build',
-      ...RESTART,
+      ...HEALTHY_RESTART,
     ])
     expect(run.restore).not.toHaveBeenCalled()
   })
@@ -260,7 +274,7 @@ describe('runDeploy (#1188)', () => {
       /the backup was restored \(the migrated database is kept as factory_before_restore_1\)$/,
     )
     expect(run.steps).toEqual([
-      ...DEPLOY_STEPS.slice(0, -3),
+      ...DEPLOY_STEPS.slice(0, -4),
       'count migrations: 81',
       RESTART[0],
       `git checkout --detach ${BEFORE}`,
@@ -268,7 +282,7 @@ describe('runDeploy (#1188)', () => {
       'pnpm build',
       'systemctl --user stop aifactory.service',
       `restore ${DUMP}`,
-      ...RESTART,
+      ...HEALTHY_RESTART,
     ])
   })
 
@@ -500,6 +514,18 @@ describe('parseCount', () => {
 })
 
 describe('launchDeploy', () => {
+  it('uses the service port when no explicit health URL is set', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
+    await launchDeploy(
+      { attemptId: 9, tag: 'v0.31.0', commit: TARGET, before: BEFORE },
+      { stateDir: state, env: { PORT: '3100' } },
+      async () => '',
+    )
+    expect(JSON.parse(readFileSync(join(state, 'attempt-9.json'), 'utf8')).healthUrl).toBe(
+      'http://127.0.0.1:3100',
+    )
+  })
+
   it('writes the plan and starts the runner in a transient unit named after the tag', async () => {
     const state = mkdtempSync(join(tmpdir(), 'self-deploy-state-'))
     const commands: { command: string; args: string[]; cwd: string }[] = []
