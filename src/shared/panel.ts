@@ -113,6 +113,13 @@ const SANDBOX_NOT_FOUND = /sandbox was not found: the sandbox was killed or reac
  */
 const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
 
+/**
+ * A run whose job lost its lease (`the job lease expired before the run finished`, from `run-task.ts`): the worker
+ * stopped renewing it, as when a deploy rebuilds and restarts the workers on a loaded host. The work did not fail;
+ * the automatic runs bound how often it is tried again.
+ */
+const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -122,6 +129,7 @@ const ENVIRONMENT = {
     SANDBOX_ENDED.test(error) ||
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
+    JOB_LEASE_EXPIRED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
