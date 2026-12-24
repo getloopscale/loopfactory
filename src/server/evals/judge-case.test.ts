@@ -85,6 +85,45 @@ function fixture(
 }
 
 describe('judgeCase', () => {
+  it('accepts a bundle delivering the recorded reference commit itself', async () => {
+    const f = fixture()
+    try {
+      const file = join(f.dir, '.git', 'reference.bundle')
+      execFileSync('git', ['-C', f.dir, 'bundle', 'create', file, 'HEAD', '^' + f.baseSha])
+      const c = {
+        ...example(
+          `test "$(git rev-parse HEAD)" = ${f.baseSha}`,
+          'grep -qx reference answer && test ! -e previous-run && touch previous-run',
+        ),
+        baseSha: f.baseSha,
+        original: f.original,
+      }
+      for (let run = 1; run <= 2; run++) {
+        expect(await judgeCase(f, c, readFileSync(file))).toEqual({ status: 'passed' })
+        expect(f.stop).toHaveBeenCalledTimes(run)
+      }
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps HEAD~1 available to recorded checks against the overlaid checkout', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example(
+          'git rev-parse --verify HEAD~1 && git diff --name-only HEAD~1 -- answer | grep -qx answer',
+        ),
+        baseSha: f.baseSha,
+        original: f.original,
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+      expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('applies the delivered branch to the recorded base in a fresh sandbox', async () => {
     const f = fixture()
     try {

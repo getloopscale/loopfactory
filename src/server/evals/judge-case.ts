@@ -75,7 +75,7 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
   const commits = reference === c.baseSha ? c.baseSha : `${c.baseSha} ${reference}`
   await setup(
     backend,
-    `git init -q ${REPO} && ${git} fetch --depth=1 ${origin} ${commits} && ${git} checkout --detach ${c.baseSha}`,
+    `git init -q ${REPO} && ${git} fetch ${origin} ${commits} && ${git} checkout --detach ${c.baseSha}`,
   )
   // Recorded checks compare against origin/<branch> as it was when the case started.
   const baseRef = quote(`refs/remotes/origin/${c.integrationBranch}`)
