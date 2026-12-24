@@ -17,6 +17,54 @@ export type Journey = {
   oracle: string
 }
 
+/** The complete statements and optional log labels accepted as proof during repository setup. */
+export const DELIBERATE_FAILURES = [
+  'release check intentionally fails',
+  'this test deliberately fails',
+  'This test intentionally fails',
+  'This test fails by design',
+  'This test fails on purpose',
+  'This test fails intentionally',
+  'This test fails deliberately',
+  'This is a deliberate failure',
+  'Deliberate failure',
+  'This failure is intentional',
+  'This test is meant to fail',
+  'This is an intentional failure',
+  'This test was designed to fail',
+  'It was a deliberate failure',
+  'This check was an intentional failure',
+  'The failure was intentional',
+  'The test has been deliberately failing',
+  'This fixture was configured to fail',
+  'This is a deliberately failing test',
+  'This test failed intentionally',
+  'This test is intended to fail',
+  'Test fails on purpose',
+  'Intentional failure',
+  'This check is intentionally failing',
+  'This test is designed to fail',
+  'This failure is deliberate',
+] as const
+
+export const PROOF_PREFIXES = [
+  'Error:',
+  'AssertionError:',
+  'RuntimeError:',
+  'TypeError:',
+  'ValueError:',
+  'FAIL:',
+  'FAILED:',
+  'Failure:',
+  'FAILED: AssertionError:',
+  'npm ERR!',
+  'npm ERR!:',
+  'npm error',
+  'npm error:',
+  'npm ERR! Error:',
+  'npm error Error:',
+] as const
+
 export const JOURNEYS: readonly Journey[] = [
   {
     key: 'enable-a-repository',

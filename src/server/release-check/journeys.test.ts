@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { journeyPrompt } from '../agents/prompts/release-check'
 
-import { JOURNEYS } from './journeys'
+import { DELIBERATE_FAILURES, JOURNEYS, PROOF_PREFIXES } from './journeys'
 
 describe('the journeys of a release check round', () => {
   it('have keys a signature can be made from, each used once', () => {
@@ -30,6 +30,9 @@ describe('the journeys of a release check round', () => {
     )
     expect(prompt).toMatch(/Set this up for me.*Use this.*save.*Prove these checks.*wait/i)
     expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
+    expect(prompt).toContain('Only these exact standalone statements')
+    for (const phrase of DELIBERATE_FAILURES) expect(prompt).toContain(`- ${phrase}\n`)
+    for (const prefix of PROOF_PREFIXES) expect(prompt).toContain(`“${prefix}”`)
     expect(prompt).toContain('Proof for owner/name')
     expect(prompt).toContain('one evidence entry per permitted repository')
     expect(prompt).toContain('this test deliberately fails')

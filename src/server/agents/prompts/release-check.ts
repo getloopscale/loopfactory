@@ -1,5 +1,5 @@
 import { SYMPTOMS } from '../../release-check/decide'
-import type { Journey } from '../../release-check/journeys'
+import { DELIBERATE_FAILURES, PROOF_PREFIXES, type Journey } from '../../release-check/journeys'
 
 /**
  * What the release check agents are told. They use the factory the way its owner does, through the
@@ -47,8 +47,10 @@ Wait for the factory when a step says to follow something: look again every minu
 ${journey.requiresTask ? `First find or prepare the eligible task on a test repository as instructed. Set "prepared" to true only if you saw the required task state. Only then judge the oracle. If preparation fails or times out, stop with "prepared":false, "passed":false and "findings":[]. Say "no such task to work on" and record the attempted preparation and last visible state in the evidence.` : ''}
 ${
   setup
-    ? `If the failed check's own output explicitly states that failure is deliberate (for example “Error: release check intentionally fails”, “this test deliberately fails”, “This test is meant to fail.”, “Error: This is an intentional failure.” or “This test was designed to fail.”), record the proof and repeat setup on another permitted test repository. Require a direct statement about the failed check itself. Reject negations, conditional statements and incidental mentions of an expected message. Try each at most once. Never remove or edit a proposed check. Stop on the first eligible repository and judge it with "prepared":true. Report any unexpected proof failure or unresolved health item, even if an earlier repository failed deliberately.
-Only when every permitted repository failed deliberately, return "prepared":false, "passed":false and "findings":[]. For this outcome alone, return exactly one evidence entry per permitted repository instead of one per step. Set "did" to "Proof for owner/name" using its full repository name, and "saw" to the exact standalone statement of deliberate failure. You may omit log prefixes such as timestamps, but keep the full statement including any negation. Include the proof URL and keep recording text evidence for every repository even after the screenshot limit. Use an empty "shot" when no screenshot was kept.`
+    ? `If the failed check's own output explicitly states that failure is deliberate, record the proof and repeat setup on another permitted test repository. Only these exact standalone statements qualify (ignore case and an optional final period or exclamation mark):
+${DELIBERATE_FAILURES.map((phrase) => `- ${phrase}`).join('\n')}
+A statement may start with one of these exact prefixes followed by one space: ${PROOF_PREFIXES.map((prefix) => `“${prefix}”`).join(', ')}. Examples include “Error: release check intentionally fails”, “Error: This is an intentional failure.” and “This test was designed to fail.” Require a direct statement about the failed check itself. Reject negations, conditional statements and incidental mentions of an expected message. Try each permitted repository at most once. Never remove or edit a proposed check. Stop on the first eligible repository and judge it with "prepared":true. Report any unexpected proof failure or unresolved health item, even if an earlier repository failed deliberately.
+Only when every permitted repository failed deliberately, return "prepared":false, "passed":false and "findings":[]. For this outcome alone, return exactly one evidence entry per permitted repository instead of one per step. Set "did" to "Proof for owner/name" using its full repository name, and "saw" to the exact standalone statement of deliberate failure. Omit timestamps only. Keep the entire statement including any negation. Never paraphrase it to match the list. Include the proof URL and keep recording text evidence for every repository even after the screenshot limit. Use an empty "shot" when no screenshot was kept.`
     : ''
 }
 

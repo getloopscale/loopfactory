@@ -6,6 +6,7 @@ import {
 } from '../agents/prompts/release-check'
 
 import {
+  deliberateFailure,
   parseExploration,
   parseJourney,
   parseReproduction,
@@ -82,27 +83,6 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
   actual: observed,
   evidence: [],
 })
-
-// Strip only log labels and the grammatical subject. The whole predicate must affirm intent,
-// so a negation, quotation or condition cannot turn an ordinary failure into a skipped check.
-function deliberateFailure(line: string) {
-  const statement = line
-    .replace(/\s+/g, ' ')
-    .replace(/^npm (?:err!|error):? /i, '')
-    .replace(/^(?:(?:fail(?:ed|ure)?|(?:assertion|runtime|type|value)?error): ?)+/i, '')
-    .replace(/[.!]$/, '')
-    .replace(/^(?:this|the|it) /i, '')
-    .replace(/^(?:release )?(?:check|test|fixture|script) /i, '')
-  const predicate = statement.replace(/^(?:is|was|has been|had been) /i, '')
-  return (
-    /^(?:intentionally|deliberately) fail(?:s|ed|ing)?$/i.test(predicate) ||
-    /^fail(?:s|ed|ing)? (?:intentionally|deliberately|on purpose|by design)$/i.test(predicate) ||
-    /^(?:an? )?(?:intentional|deliberate) failure$/i.test(predicate) ||
-    /^(?:a )?(?:intentionally|deliberately) failing (?:test|check|fixture)$/i.test(predicate) ||
-    /^failure (?:is|was|has been|had been) (?:intentional|deliberate)$/i.test(statement) ||
-    /^(?:designed|meant|intended|configured|written|built|created) to fail$/i.test(predicate)
-  )
-}
 
 function allFailedDeliberately(repositories: string[], evidence: SeenEvidence[]) {
   const pending = new Set(repositories.map((name) => 'proof for ' + name.toLowerCase()))

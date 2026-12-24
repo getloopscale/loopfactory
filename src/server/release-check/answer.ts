@@ -1,6 +1,7 @@
 import { jsonObjects } from '../factory/review'
 
 import { SEVERITIES, SYMPTOMS, pageSurface, type Severity, type Symptom } from './decide'
+import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
 
 /** Reads what a release check agent ended with. Pure: an answer that is not the JSON asked for is no answer. */
 
@@ -49,6 +50,17 @@ export type ReproductionAnswer = {
 
 const text = (value: unknown, max = TEXT_MAX) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
+
+// Match the whole observation against the same closed list the journey gives the agent.
+const proofStatements = new Set(
+  ['', ...PROOF_PREFIXES].flatMap((prefix) =>
+    DELIBERATE_FAILURES.map((phrase) => [prefix, phrase].filter(Boolean).join(' ').toLowerCase()),
+  ),
+)
+
+export function deliberateFailure(line: string): boolean {
+  return proofStatements.has(line.trim().replace(/[.!]$/, '').toLowerCase())
+}
 
 /** The last JSON object of the answer that `read` accepts, as in a plan. */
 function last<T>(answer: string, read: (parsed: Record<string, unknown>) => T | undefined) {

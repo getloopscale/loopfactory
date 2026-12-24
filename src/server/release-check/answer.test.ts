@@ -1,6 +1,32 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseExploration, parseJourney, parseReproduction } from './answer'
+import { deliberateFailure, parseExploration, parseJourney, parseReproduction } from './answer'
+import { DELIBERATE_FAILURES, PROOF_PREFIXES } from './journeys'
+
+describe('deliberate failure evidence', () => {
+  it.each(DELIBERATE_FAILURES)('accepts only the complete statement “%s”', (phrase) => {
+    expect(deliberateFailure(phrase)).toBe(true)
+    for (const prefix of PROOF_PREFIXES) {
+      expect(deliberateFailure(`${prefix} ${phrase}.`)).toBe(true)
+    }
+    expect(deliberateFailure(`Not true: ${phrase}`)).toBe(false)
+    expect(deliberateFailure(`Expected “${phrase}”`)).toBe(false)
+    expect(deliberateFailure(`${phrase} if setup failed`)).toBe(false)
+    expect(deliberateFailure(`${phrase}.\nActual error: timeout`)).toBe(false)
+  })
+
+  it.each([
+    'This test is not intended to fail.',
+    'This test is meant to fail?',
+    'Error: Error: This test is meant to fail.',
+    'This test is meant\nto fail.',
+    'This is intentionally fail',
+    'The script was built to fail.',
+    'Intentionally failing',
+  ])('rejects an unlisted observation “%s”', (line) => {
+    expect(deliberateFailure(line)).toBe(false)
+  })
+})
 
 const seen = {
   title: 'The tag is missing',

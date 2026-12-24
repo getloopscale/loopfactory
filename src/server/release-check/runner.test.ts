@@ -25,7 +25,7 @@ vi.mock('./apply', () => ({
 }))
 
 import { endJourney, reportFinding } from './apply'
-import { JOURNEYS } from './journeys'
+import { DELIBERATE_FAILURES, JOURNEYS } from './journeys'
 import { runRound, type RoundDeps } from './runner'
 
 const JOURNEY = { key: 'release', title: 'Release', steps: ['Ask.'], oracle: 'A tag.' }
@@ -82,6 +82,15 @@ describe('enabling a repository', () => {
 
   it.each([
     'Error: This is an intentional failure.',
+    'RELEASE CHECK INTENTIONALLY FAILS!',
+    'This test intentionally fails.',
+    'This test fails by design.',
+    'This test fails on purpose.',
+    'This test fails intentionally.',
+    'This test fails deliberately.',
+    'This is a deliberate failure.',
+    'Deliberate failure',
+    'This failure is intentional.',
     'This test was designed to fail.',
     'It was a deliberate failure.',
     'This check was an intentional failure.',
@@ -114,6 +123,9 @@ describe('enabling a repository', () => {
       [fixture, fixture],
       [fixture, { ...fixture, did: 'Proof for o/other' }],
       [fixture, { ...second, saw: 'FAILED: unexpected error' }],
+      [fixture, { ...second, saw: 'FAILED: Error: Error: Intentional failure' }],
+      [fixture, { ...second, saw: 'This test deliberately\nfails.' }],
+      [fixture, { ...second, saw: 'This test is intentionally fail' }],
       [fixture, { ...second, saw: 'Checks passed, health still requires proof' }],
       [fixture, { ...second, saw: 'This test does not deliberately fail' }],
       [fixture, { ...second, saw: 'Error: This is not an intentional failure.' }],
@@ -148,6 +160,17 @@ describe('enabling a repository', () => {
       { ...second, saw: 'This test was designed to fail.' },
     ]
     const result = await runSetup({ ...unavailable, evidence })
+    expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('keeps every listed failure as evidence without filing a product finding', async () => {
+    const names = DELIBERATE_FAILURES.map((_, i) => `o/fixture-${i}`)
+    const evidence = DELIBERATE_FAILURES.map((saw, i) => ({
+      did: `Proof for ${names[i]}`,
+      saw,
+    }))
+    const result = await runSetup({ ...unavailable, evidence, findings: [] }, names)
     expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
     expect(reportFinding).not.toHaveBeenCalled()
   })
