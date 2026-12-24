@@ -111,11 +111,21 @@ function allowed(path) {
   if (parts.some(p => ['', '.', '..', '.git', 'node_modules', '.turbo', '.cache'].includes(p))) return false
   return !parts.some(part => protectedFiles.some(pattern => pattern.test(part)))
 }
+function conflict(path) {
+  console.error('Judge transfer conflict: ' + path)
+  process.exit(1)
+}
 if (mode === 'save') {
   const entries = []
   for (const path of inputs.keys()) {
     if (!allowed(path)) continue
-    const stat = fs.lstatSync(path, {throwIfNoEntry: false})
+    let stat
+    try {
+      stat = fs.lstatSync(path, {throwIfNoEntry: false})
+    } catch (error) {
+      if (error.code === 'ENOTDIR') conflict(path)
+      throw error
+    }
     if (stat?.isFile() && fs.realpathSync(path) === process.cwd() + '/' + path)
       entries.push([path, fs.readFileSync(path, 'base64'), stat.mode & 0o111])
   }
@@ -125,28 +135,42 @@ if (mode === 'save') {
     console.log(bytes.length)
   } else console.log(0)
 } else {
-  const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
-  fs.unlinkSync(archive)
-  function conflict(path) {
-    console.error('Judge transfer conflict: ' + path)
-    process.exit(1)
-  }
-  for (const [path, data, execute] of entries) {
-    if (!allowed(path)) continue
+  function destination(path, create) {
+    const parts = path.split('/')
+    if (path.includes('\0') || parts.some(p => ['', '.', '..'].includes(p))) conflict(path)
     let dir = '.'
-    for (const part of path.split('/').slice(0, -1)) {
+    for (const part of parts.slice(0, -1)) {
       dir += '/' + part
       const stat = fs.lstatSync(dir, {throwIfNoEntry: false})
-      if (!stat) fs.mkdirSync(dir)
-      else if (!stat.isDirectory()) conflict(path)
+      if (!stat) {
+        if (!create) return
+        fs.mkdirSync(dir)
+      } else if (!stat.isDirectory()) conflict(path)
     }
     if (fs.lstatSync(path, {throwIfNoEntry: false})) conflict(path)
+  }
+  if (mode === 'check') {
+    for (const path of inputs.keys()) {
+      const parts = path.split('/')
+      while (parts.length > 1) {
+        parts.pop()
+        if (inputs.has(parts.join('/'))) conflict(path)
+      }
+      destination(path, false)
+    }
+    process.exit(0)
+  }
+  const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
+  fs.unlinkSync(archive)
+  for (const [path, data, execute] of entries) {
+    if (!allowed(path)) continue
+    destination(path, true)
     fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (inputs.get(path) ? execute & 0o111 : 0)})
   }
 }
 `
 
-function transferCommand(mode: 'save' | 'load', rules: Transfer[]) {
+function transferCommand(mode: 'save' | 'load' | 'check', rules: Transfer[]) {
   const policy = rules.map(({ path, executable }) => [path, executable === true])
   return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS} ${quote(JSON.stringify(policy))})`
 }
@@ -202,9 +226,12 @@ export async function judgeCase(
         )
       }
       await restore(backend, c.withheld)
+      // Check declarations together, even when a producer omitted a protected file or sent nothing.
+      const incoming = transfers.filter((rule) => rule.to === index)
+      if (incoming.length) await setup(backend, transferCommand('check', incoming))
       // Filter again on receipt. The producer can forge any part of its archive.
       for (const [from, bytes] of outputs) {
-        const inputs = transfers.filter((rule) => rule.from === from && rule.to === index)
+        const inputs = incoming.filter((rule) => rule.from === from)
         if (!inputs.length) continue
         await backend.uploadFile(OUTPUTS, bytes)
         await setup(backend, transferCommand('load', inputs))

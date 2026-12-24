@@ -147,7 +147,7 @@ describe('judgeCase', () => {
     }
   })
 
-  it('overwrites a passing replacement test with the failing trusted copy', async () => {
+  it('A3 overwrites a passing replacement test with the failing trusted copy', async () => {
     const f = fixture()
     try {
       const command = 'sh tests/check.sh'
@@ -156,6 +156,11 @@ describe('judgeCase', () => {
         baseSha: f.baseSha,
         withheld: [{ path: 'tests/check.sh', content: 'grep -qx right answer || exit 17' }],
       }
+      await expect(judgeCase(f, { ...c, withheld: [] }, f.bytes)).resolves.toEqual({
+        status: 'passed',
+      })
+      expect(f.stop).toHaveBeenCalledOnce()
+      f.stop.mockClear()
       expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 17 })
       expect(f.stop).toHaveBeenCalledOnce()
     } finally {
@@ -347,6 +352,9 @@ describe('judgeCase', () => {
   )
 
   it.each([
+    ['package.json', 'echo replacement > package.json'],
+    ['answer/package.json', 'rm answer && mkdir answer && touch answer/package.json'],
+    ['answer', 'rm answer'],
     ['runner.sh', 'echo replacement > runner.sh'],
     ['tests/check.sh', 'echo replacement > tests/check.sh'],
     ['answer/value', 'rm answer && mkdir answer && touch answer/value'],
@@ -361,6 +369,58 @@ describe('judgeCase', () => {
       }
       await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(`Judge transfer conflict: ${path}`)
       expect(f.stop).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('names the blocked path when a non-directory ancestor stops the producer', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example('true', 'true'),
+        baseSha: f.baseSha,
+        transfers: [{ from: 0, to: 1, path: 'answer/missing' }],
+      }
+      await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(
+        'Judge transfer conflict: answer/missing',
+      )
+      expect(f.stop).toHaveBeenCalledOnce()
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('checks protected destinations even when the archive contains other files', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example('touch output', 'true'),
+        baseSha: f.baseSha,
+        transfers: ['output', 'package.json'].map((path) => ({ from: 0, to: 1, path })),
+      }
+      await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(
+        'Judge transfer conflict: package.json',
+      )
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a file transfer that would block another producer’s protected destination', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example('mkdir output && touch output/package.json', 'touch output', 'true'),
+        baseSha: f.baseSha,
+        transfers: [
+          { from: 0, to: 2, path: 'output/package.json' },
+          { from: 1, to: 2, path: 'output' },
+        ],
+      }
+      await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(
+        'Judge transfer conflict: output/package.json',
+      )
     } finally {
       rmSync(f.dir, { recursive: true, force: true })
     }
