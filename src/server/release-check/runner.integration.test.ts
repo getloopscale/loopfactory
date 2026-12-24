@@ -403,8 +403,11 @@ describe('running a release check round', () => {
     expect(passes.at(-1)).toBe('reproduce:1')
     expect(opened).toEqual(['release: The tag is missing'])
     const [row] = await getDb().select().from(releaseCheckFinding)
-    expect(row.signature).toBe('release-check:wrong_state_shown:/repositories')
-    expect(row.evidence).toEqual([{ kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' }])
+    expect(row.signature).toBe('release-check:release:wrong_state_shown')
+    expect(row.evidence).toEqual([
+      { surface: '/repositories' },
+      { kind: 'second_pass', by: 'reproduce:1', saw: 'Same: no tag.' },
+    ])
   })
 
   it('files a prepared journey failure only after a second agent reproduced it', async () => {
@@ -586,6 +589,7 @@ describe('running a release check round', () => {
     ])
     const [finding] = await getDb().select().from(releaseCheckFinding)
     expect(finding.evidence).toEqual([
+      { surface: '/work' },
       { kind: 'step', by: 'journey:release', ...step, shotId: shots[1].id },
       { kind: 'second_pass', by: 'reproduce:1', saw: 'The same.' },
       { kind: 'second_pass', by: 'reproduce:1', ...step, shotId: shots[3].id },
