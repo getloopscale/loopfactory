@@ -250,3 +250,92 @@ it('excludes an integration alias for an ordinary test', async () => {
   )
   expect(await readSetup()).toMatchObject({ integration: null })
 })
+
+it.each(
+  ['test', 'typecheck', 'lint', 'build'].flatMap((ordinary) =>
+    ['test:integration', 'test:e2e', 'e2e'].map((integration) => ({ ordinary, integration })),
+  ),
+)('skips $integration when $ordinary already runs it', async ({ ordinary, integration }) => {
+  vi.stubGlobal('fetch', (url: string) => github(url))
+  vi.mocked(repoFile).mockResolvedValueOnce(
+    JSON.stringify({
+      scripts: { [ordinary]: 'npm run ' + integration, [integration]: 'node --test' },
+    }),
+  )
+  expect(await readSetup()).toEqual({
+    checks:
+      'install: npm install\n' +
+      ordinary +
+      ': npm ' +
+      (ordinary === 'test' ? 'test' : 'run ' + ordinary),
+    integration: null,
+  })
+})
+
+it.each(['npm', 'pnpm', 'yarn'])(
+  'resolves %s aliases on both sides before choosing the next distinct suite',
+  async (manager) => {
+    vi.stubGlobal('fetch', (url: string) => github(url))
+    vi.mocked(repoFile).mockResolvedValueOnce(
+      JSON.stringify({
+        packageManager: manager,
+        scripts: {
+          test: manager + (manager === 'npm' ? ' run-script suite' : ' suite'),
+          suite: 'node --test',
+          'test:integration': manager + ' run suite',
+          'test:e2e': manager + ' test',
+          e2e: 'playwright test',
+        },
+      }),
+    )
+    expect(await readSetup()).toMatchObject({ integration: 'integration: ' + manager + ' run e2e' })
+  },
+)
+
+it('skips cyclic aliases and aliases to failing placeholders', async () => {
+  vi.stubGlobal('fetch', (url: string) => github(url))
+  vi.mocked(repoFile).mockResolvedValueOnce(
+    JSON.stringify({
+      scripts: {
+        test: 'npm run e2e',
+        e2e: 'npm test',
+        'test:integration': 'npm run stub',
+        stub: 'exit 1',
+      },
+    }),
+  )
+  expect(await readSetup()).toEqual({ checks: null, integration: null })
+})
+
+it('keeps package manager commands that do not name a script', async () => {
+  vi.stubGlobal('fetch', (url: string) => github(url))
+  vi.mocked(repoFile).mockResolvedValueOnce(
+    JSON.stringify({
+      scripts: {
+        test: 'yarn vitest',
+        lint: 'npm audit',
+        build: 'npm run missing',
+        e2e: 'yarn playwright',
+      },
+    }),
+  )
+  expect(await readSetup()).toEqual({
+    checks: 'install: npm install\ntest: npm test\nlint: npm run lint',
+    integration: 'integration: npm run e2e',
+  })
+})
+
+it('follows quoted aliases and npm test shorthand without dropping a distinct command with arguments', async () => {
+  vi.stubGlobal('fetch', (url: string) => github(url))
+  vi.mocked(repoFile).mockResolvedValueOnce(
+    JSON.stringify({
+      scripts: {
+        test: 'npm run "test:integration"',
+        'test:integration': 'node --test',
+        'test:e2e': 'npm t',
+        e2e: 'npm test -- --browser',
+      },
+    }),
+  )
+  expect(await readSetup()).toMatchObject({ integration: 'integration: npm run e2e' })
+})

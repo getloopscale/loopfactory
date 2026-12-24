@@ -25,6 +25,22 @@ function installFor(manager: string | undefined, files: string[]) {
   return { manager: 'npm', install: locked ? 'npm ci' : 'npm install' }
 }
 
+// Compare the commands behind direct aliases while keeping the proposed script names intact.
+function scriptCommand(scripts: Record<string, string>, name: string): string | undefined {
+  const seen = new Set<string>()
+  while (Object.hasOwn(scripts, name) && !seen.has(name)) {
+    seen.add(name)
+    const command = scripts[name].trim()
+    if (!command || /^(?:echo\s[^;&]*(?:&&|;)\s*)?exit\s+1\s*;?$/i.test(command)) return
+    const alias = /^(npm|pnpm|yarn)\s+(?:(run|run-script)\s+)?(['"]?)([\w:.-]+)\3$/.exec(command)
+    if (!alias) return command
+    const [, manager, run, , target] = alias
+    name = manager === 'npm' && !run && (target === 't' || target === 'tst') ? 'test' : target
+    // A bare command can also be a built-in or a binary, e.g. yarn vitest.
+    if (!run && !Object.hasOwn(scripts, name)) return command
+  }
+}
+
 /** If the model failed, offer only known commands supported by the project's own manifest.
  * Never interpolate script bodies or arbitrary package manager names into a command. */
 export const GET = route()
@@ -42,25 +58,19 @@ export const GET = route()
       const setup = installFor(packageManager, files)
       if (!setup) return null
       const { manager, install } = setup
-      const has = (name: string) => {
-        const command = scripts[name]?.trim()
-        return Boolean(command && !/^(?:echo\s[^;&]*(?:&&|;)\s*)?exit\s+1\s*;?$/i.test(command))
-      }
-      const ordinary = ['test', 'typecheck', 'lint', 'build'].filter(has)
-      const checks = ordinary.map(
-        (name) => `${name}: ${manager} ${name === 'test' ? 'test' : 'run ' + name}`,
-      )
       // The factory already runs the ordinary checks on the merged commit.
-      const alreadyRun = new Set(
-        ordinary.flatMap((name) => [
-          scripts[name].trim(),
-          `${manager} run ${name}`,
-          `${manager} ${name}`,
-        ]),
-      )
-      const integration = ['test:integration', 'test:e2e', 'e2e'].find(
-        (name) => has(name) && !alreadyRun.has(scripts[name].trim()),
-      )
+      const alreadyRun = new Set<string>()
+      const checks: string[] = []
+      for (const name of ['test', 'typecheck', 'lint', 'build']) {
+        const command = scriptCommand(scripts, name)
+        if (!command || alreadyRun.has(command)) continue
+        alreadyRun.add(command)
+        checks.push(`${name}: ${manager} ${name === 'test' ? 'test' : 'run ' + name}`)
+      }
+      const integration = ['test:integration', 'test:e2e', 'e2e'].find((name) => {
+        const command = scriptCommand(scripts, name)
+        return command && !alreadyRun.has(command)
+      })
       return {
         checks: checks.length ? [`install: ${install}`, ...checks].join('\n') : null,
         integration: integration ? `integration: ${manager} run ${integration}` : null,
