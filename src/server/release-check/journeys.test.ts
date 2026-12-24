@@ -22,6 +22,19 @@ describe('the journeys of a release check round', () => {
     ).toEqual([])
   })
 
+  it('proves the saved proposal before judging repository health', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'enable-a-repository')!
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['o/test', 'o/other'] },
+      journey,
+    )
+    expect(prompt).toMatch(/Set this up for me.*Use this.*save.*Prove these checks.*wait/i)
+    expect(prompt).toMatch(/release check intentionally fails.*another permitted test repository/i)
+    expect(prompt).toContain('"prepared":false')
+    expect(prompt).toContain('unexpected proof failure')
+    expect(journey.oracle).toMatch(/enabled.*no item the owner must fix.*three branches/)
+  })
+
   it('send work back on a task it can make itself, never one already delivered', () => {
     const journey = JOURNEYS.find((j) => j.key === 'send-work-back')!
     const [pick] = journey.steps

@@ -9,6 +9,8 @@ export type Journey = {
   title: string
   /** The oracle applies only once the agent found or prepared eligible work. */
   requiresTask?: boolean
+  /** Proof output that identifies a deliberately failing test repository. */
+  intentionalFailure?: string
   /** What the user does, in order, through the panel or GitHub. */
   steps: string[]
   /** What the user must see for the journey to pass. */
@@ -19,10 +21,12 @@ export const JOURNEYS: readonly Journey[] = [
   {
     key: 'enable-a-repository',
     title: 'Enable a repository',
+    intentionalFailure: 'release check intentionally fails',
     steps: [
       'Sign in to the panel as the owner.',
       'Open Repositories and pick a test repository the App is installed on.',
-      'Enable it and save its settings with the checks it proposes.',
+      'Enable it, select “Set this up for me” for checks, choose “Use this”, save settings, then select “Prove these checks” and wait for the proof to finish.',
+      'Record the proof result and inspect repository health. Confirm the repository is enabled and verify all three branches on GitHub.',
     ],
     oracle:
       'The repository is listed as enabled, its health page shows no item the owner must fix, and its three branches exist on GitHub.',

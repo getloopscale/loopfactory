@@ -92,7 +92,15 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     })
     return
   }
-  const missing = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  const missingTask = answer.passed !== undefined && journey.requiresTask && !answer.prepared
+  const marker = journey.intentionalFailure
+  const missingRepository =
+    marker &&
+    answer.prepared === false &&
+    answer.passed === false &&
+    answer.findings.length === 0 &&
+    answer.evidence.some(({ saw }) => saw.includes(marker))
+  const missing = missingTask || missingRepository
   if (!missing && answer.passed !== undefined) {
     const seen =
       !answer.passed && answer.findings.length === 0
@@ -103,7 +111,7 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   const named = [...answer.evidence, ...answer.findings.flatMap((finding) => finding.evidence)]
   await endJourney(deps.db, roundId, journey.key, {
     passed: missing ? undefined : answer.passed,
-    observed: missing ? 'no such task to work on' : answer.observed,
+    observed: missingTask ? 'no such task to work on' : answer.observed,
     evidence: [
       ...evidenceOf(by, 'step', missing ? named : answer.evidence, kept),
       ...unnamedShots(by, 'step', kept, named),

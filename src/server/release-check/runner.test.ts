@@ -4,7 +4,7 @@ const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
     round: { id: 7, state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
-    journeys: [{ journey: 'release', state: 'planned' }],
+    journeys: ['release', 'enable-a-repository'].map((journey) => ({ journey, state: 'planned' })),
     findings: [],
   }),
 }))
@@ -14,9 +14,9 @@ vi.mock('./apply', () => ({
     return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
   },
   startJourney: async () => calls.push('start journey'),
-  endJourney: async () => calls.push('end journey'),
+  endJourney: vi.fn(async () => calls.push('end journey')),
   keepShots: async () => new Map(),
-  reportFinding: async () => {},
+  reportFinding: vi.fn(),
   recordReproduction: async () => {},
   settleRound: async () => {
     calls.push('settle')
@@ -24,6 +24,8 @@ vi.mock('./apply', () => ({
   },
 }))
 
+import { endJourney, reportFinding } from './apply'
+import { JOURNEYS } from './journeys'
 import { runRound, type RoundDeps } from './runner'
 
 const JOURNEY = { key: 'release', title: 'Release', steps: ['Ask.'], oracle: 'A tag.' }
@@ -51,7 +53,82 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
   }
 }
 
-beforeEach(() => void calls.splice(0))
+beforeEach(() => {
+  calls.splice(0)
+  vi.clearAllMocks()
+})
+
+describe('enabling a repository', () => {
+  const setup = JOURNEYS.find((journey) => journey.key === 'enable-a-repository')!
+  async function runSetup(answer: object) {
+    const d = deps(async () => undefined)
+    d.journeys = [setup]
+    d.agent = async (_, label) => ({
+      ok: true,
+      answer: JSON.stringify(label === 'explorer' ? { findings: [] } : answer),
+    })
+    await runRound(d, 7)
+    return vi.mocked(endJourney).mock.calls[0][3]
+  }
+
+  const fixture = { saw: 'FAILED: release check intentionally fails' }
+
+  it('keeps the evidence and leaves setup unknown when only a deliberately red fixture exists', async () => {
+    const observed = 'No suitable test repository remained.'
+    const result = await runSetup({
+      prepared: false,
+      passed: false,
+      observed,
+      evidence: [fixture],
+      findings: [],
+    })
+    expect(result).toMatchObject({ passed: undefined, observed, evidence: [fixture] })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('still reports an unexplained failure even if the agent says preparation failed', async () => {
+    const observed = 'Test failed and health still requires proof.'
+    const result = await runSetup({
+      prepared: false,
+      passed: false,
+      observed,
+      evidence: [{ saw: 'FAILED' }],
+    })
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledWith(
+      expect.anything(),
+      7,
+      expect.objectContaining({ actual: observed, expected: setup.oracle }),
+    )
+  })
+
+  it('judges the next repository even when the first deliberately failed', async () => {
+    const result = await runSetup({
+      prepared: true,
+      passed: true,
+      observed: 'All checks passed and health is clear.',
+      evidence: [fixture, { saw: 'Repository health 0' }],
+    })
+    expect(result.passed).toBe(true)
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
+  it('reports unresolved health after a successful proof', async () => {
+    const finding = { title: 'Health still requires proof', expected: setup.oracle, actual: 'Red' }
+    await runSetup({
+      prepared: true,
+      passed: false,
+      observed: 'The second repository passed both checks but health still requires proof.',
+      evidence: [fixture],
+      findings: [finding],
+    })
+    expect(reportFinding).toHaveBeenCalledWith(
+      expect.anything(),
+      7,
+      expect.objectContaining(finding),
+    )
+  })
+})
 
 describe('runRound and staging', () => {
   it('checks staging against the round’s tag before the first agent', async () => {
