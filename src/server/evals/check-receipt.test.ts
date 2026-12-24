@@ -121,3 +121,13 @@ it('binds the pass to the proposed instruction digest', () => {
     base(root, { setup: { revision: 'second' } }),
   )
 })
+
+it('invalidates a pass when the case judge changes', () => {
+  const root = tree()
+  mkdirSync(join(root, 'src/server/evals'))
+  const judge = join(root, 'src/server/evals/judge-case.ts')
+  writeFileSync(judge, 'one')
+  const before = base(root)
+  writeFileSync(judge, 'two')
+  expect(base(root)).not.toBe(before)
+})

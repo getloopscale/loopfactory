@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto'
+import type { SandboxBackend } from 'loopzero-agents/sandbox'
+
+import { DEFAULT_CHECK_MS } from '../factory/agent-time'
+import { uploadChangesetCheck } from '../factory/changeset-check'
+import { cloneRepository } from '../factory/clone'
+import { INSTANCE, must } from '../factory/run-support'
+import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
+import { TEST_FILE } from '../factory/test-weakening'
+import type { EvalCase } from './cases'
+
+export type JudgeVerdict =
+  | { status: 'unmeasured'; reason: string }
+  | { status: 'unjudged' }
+  | { status: 'passed' }
+  | { status: 'too_slow'; command: string }
+  | { status: 'failed'; command: string; exitCode: number }
+  | { status: 'failed'; reason: string; command?: string }
+
+const SHA = /^[0-9a-f]{40}$/
+const ZERO = '0'.repeat(40)
+
+/** The backend can cut a command even when its reported exit code is zero. */
+async function prepare(backend: SandboxBackend, command: string) {
+  const result = await must(backend, command)
+  if (result.timedOut) throw new Error('Checkout preparation timed out')
+  return result.stdout
+}
+
+/** Exact blob entries, including removals. No path is ever interpreted as a shell word or a pathspec. */
+async function changes(backend: SandboxBackend, git: string, base: string, head: string) {
+  const stdout = await prepare(
+    backend,
+    `${git} diff --raw --no-abbrev --no-renames -z ${base} ${head} -- && printf END`,
+  )
+  const fields = stdout.split('\0')
+  if (fields.pop() !== 'END' || fields.length % 2 || stdout.includes('\uFFFD'))
+    throw new Error('Incomplete Git diff')
+  const entries = new Map<string, string>()
+  for (let i = 0; i < fields.length; i += 2) {
+    const [, mode, , sha] = fields[i].split(' ')
+    const path = fields[i + 1]
+    if (!path || !SHA.test(sha) || entries.has(path)) throw new Error('Invalid Git diff')
+    entries.set(path, `${mode} ${sha}`)
+  }
+  return entries
+}
+
+async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
+  const base = c.baseSha
+  const merged = c.original.mergedSha
+  if (!SHA.test(base) || !SHA.test(merged)) throw new Error('Invalid reference commit')
+  const { repoDir } = await cloneRepository(backend, {
+    repoUrl: `https://github.com/${c.repository}.git`,
+    ref: c.integrationBranch,
+    instanceId: INSTANCE,
+  })
+  const git = `git -C ${repoDir}`
+  await prepare(
+    backend,
+    `${git} fetch origin ${base} ${merged} && ${git} checkout --detach ${base}`,
+  )
+  const reference = await changes(backend, git, base, merged)
+
+  // Unbundle objects without installing any of the delivered refs in the trusted clone.
+  const file = `${repoDir}/.git/delivery.bundle`
+  await backend.uploadFile(file, bundle)
+  const refs = await prepare(backend, `${git} bundle unbundle ${file} && printf END`)
+  if (!refs.endsWith('\nEND')) throw new Error('Incomplete bundle listing')
+  const heads = new Set(
+    refs
+      .slice(0, -4)
+      .split('\n')
+      .map((line) => line.split(' ')[0]),
+  )
+  const [head] = heads
+  if (heads.size !== 1 || !SHA.test(head)) throw new Error('Expected one delivered head')
+  await prepare(backend, `${git} cat-file -e ${head}^{commit}`)
+  const delivered = await changes(backend, git, base, head)
+  const selected = new Map<string, string>()
+  for (const [path, original] of reference) {
+    // Deleted tests stay on the base. A candidate that left a path alone also gets the base version.
+    const withheld = TEST_FILE.test(path)
+    if (withheld && original.startsWith('000000 ')) continue
+    const entry = withheld ? original : delivered.get(path)
+    if (!entry) continue
+    if (!/^(100644|100755|000000) /.test(entry)) throw new Error('Unsupported Git entry')
+    selected.set(path, entry)
+  }
+
+  if (selected.size) await applyEntries(backend, repoDir, base, selected)
+  return repoDir
+}
+
+async function applyEntries(
+  backend: SandboxBackend,
+  repoDir: string,
+  base: string,
+  selected: Map<string, string>,
+) {
+  const git = `git -C ${repoDir}`
+  // Construct the tree in a separate index. Reject file/directory collisions that would silently
+  // remove another base file before materialising any of the selected blobs.
+  const list = `${repoDir}/.git/judge-entries`
+  await backend.uploadFile(
+    list,
+    [...selected].map(([path, entry]) => `${entry}\t${path}\0`).join(''),
+  )
+  const tree = (
+    await prepare(
+      backend,
+      `export GIT_INDEX_FILE=${repoDir}/.git/judge-index && ${git} read-tree ${base} && ` +
+        `${git} update-index -z --index-info < ${list} && ${git} write-tree`,
+    )
+  ).trim()
+  if (!SHA.test(tree)) throw new Error('Invalid judgment tree')
+  const actual = await changes(backend, git, base, tree)
+  if (
+    actual.size !== selected.size ||
+    [...selected].some(([path, entry]) => actual.get(path) !== entry)
+  )
+    throw new Error('Unexpected paths in judgment tree')
+  await prepare(backend, `${git} read-tree -m -u ${base} ${tree}`)
+}
+
+/** Judge one delivery independently. Only the recorded commands run, each at most once. */
+export async function judgeCase(
+  deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
+  c: EvalCase,
+  bundle: Buffer,
+): Promise<JudgeVerdict> {
+  if (c.original.mergedSha === ZERO) return { status: 'unmeasured', reason: 'No reference merge' }
+  if (!c.checks.length) return { status: 'unjudged' }
+
+  let command: string | undefined
+  try {
+    const sandbox = await createIsolatedSandbox(deps.sandbox, {
+      owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
+      timeoutMs: Math.min(deps.sandbox.maxSessionMs ?? Infinity, 90 * 60_000),
+      egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
+    })
+    try {
+      const repoDir = await checkout(sandbox.backend, c, bundle)
+      await uploadChangesetCheck(sandbox.backend, c.checks)
+      for (const check of c.checks) {
+        command = check.command
+        const result = await sandbox.backend.execute(`cd ${repoDir} && ${command}`, {
+          timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
+        })
+        if (result.timedOut) return { status: 'too_slow', command }
+        if (result.exitCode !== 0) return { status: 'failed', command, exitCode: result.exitCode }
+      }
+      return { status: 'passed' }
+    } finally {
+      await sandbox.stop()
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return { status: 'failed', reason, ...(command && { command }) }
+  }
+}
