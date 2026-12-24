@@ -204,7 +204,7 @@ describe('settling a round', () => {
     expect(writes).toEqual([])
   })
 
-  it('files a reproduced finding with the factory label and leaves the deployed release unchanged', async () => {
+  it('files a reproduced finding in auto with the factory label and release tag, leaving production unchanged', async () => {
     const [deployment] = await getDb()
       .insert(selfDeployAttempt)
       .values({
@@ -1005,3 +1005,158 @@ it.each(['', "## Factory's design decision (2026-12-24)", 'Blocked by #123'])(
     expect(await states()).toEqual([['filed', 100]])
   },
 )
+
+it.each([true, false])(
+  'charges the shared issue only to its creating round after expiry (lost create: %s)',
+  async (lost) => {
+    const old = await round('v1.0.0')
+    await passAll(old)
+    await reproduced(old, 'Earlier')
+    const { deps, opened, comments } = github()
+    const first = await roundRow(old)
+    if (lost) {
+      await expect(
+        settleRound(
+          {
+            ...deps,
+            openIssue: async (...args) => {
+              await deps.openIssue(...args)
+              throw new Error('response lost')
+            },
+          },
+          old,
+          { explored: true },
+        ),
+      ).rejects.toThrow('response lost')
+      deps.issuesSince = async (_, since) =>
+        opened
+          .filter((issue) => issue.number !== 100 || since <= first.startedAt)
+          .map((issue) => ({ ...issue, authorId: 42 }))
+    }
+    await getDb()
+      .update(releaseCheckRound)
+      .set({ state: 'incomplete', endedAt: new Date() })
+      .where(eq(releaseCheckRound.id, old))
+    const next = await round('v1.1.0')
+    await passAll(next)
+    await reproduced(next, 'Later')
+    for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++) {
+      await reproduced(old, 'Old only', 'low', '/old-' + i)
+      await reproduced(next, 'New only', 'low', '/new-' + i)
+    }
+    const newer = await settleRound(deps, next, { explored: true })
+    const older = await settleRound(deps, old, { explored: false })
+    expect(newer).toMatchObject({
+      filed: MAX_ISSUES_PER_ROUND,
+      duplicate: Number(lost),
+      held: Number(!lost),
+    })
+    expect(older).toMatchObject({
+      filed: MAX_ISSUES_PER_ROUND,
+      duplicate: Number(!lost),
+      held: Number(lost),
+    })
+    expect(opened).toHaveLength(2 * MAX_ISSUES_PER_ROUND)
+    expect(comments).toHaveLength(1)
+    expect((await states()).slice(0, 2)).toEqual(
+      lost
+        ? [
+            ['filed', 100],
+            ['duplicate', 100],
+          ]
+        : [
+            ['duplicate', 100],
+            ['filed', 100],
+          ],
+    )
+  },
+)
+
+it('does not charge an expired round for a newer unfinished filing whose marker is unavailable', async () => {
+  const old = await round('v1.0.0')
+  await reproduced(old, 'Earlier')
+  await getDb()
+    .update(releaseCheckRound)
+    .set({ state: 'incomplete', endedAt: new Date() })
+    .where(eq(releaseCheckRound.id, old))
+  const next = await round('v1.1.0')
+  await reproduced(next, 'Later')
+  const { deps, opened } = github()
+  opened.push({ number: 100, title: 'Later', body: 'Original report' })
+  await getDb().insert(failureSignature).values({
+    repository: REPO,
+    signature: 'release-check:wrong_state_shown:/repositories',
+    issueNumber: 100,
+  })
+  expect(await settleRound(deps, old, { explored: false })).toMatchObject({
+    filed: 0,
+    duplicate: 1,
+  })
+  expect(opened[0].body).toBe('Original report')
+})
+
+it('remembers the recovered creator if the issue marker disappears before its delivery resumes', async () => {
+  const old = await round('v1.0.0')
+  await reproduced(old, 'Original')
+  const { deps, opened } = github()
+  await expect(
+    settleRound(
+      {
+        ...deps,
+        openIssue: async (...args) => {
+          await deps.openIssue(...args)
+          throw new Error('lost')
+        },
+      },
+      old,
+      { explored: false },
+    ),
+  ).rejects.toThrow('lost')
+  await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+  const next = await round('v1.1.0')
+  await reproduced(next, 'Duplicate')
+  expect(await settleRound(deps, next, { explored: false })).toMatchObject({ duplicate: 1 })
+  opened[0].body = 'Owner edit'
+  expect(await settleRound(deps, old, { explored: false })).toMatchObject({
+    filed: 1,
+    duplicate: 0,
+  })
+  expect(opened).toHaveLength(1)
+})
+
+it('retains a recovered issue when the original creator gives back its claim after recovery', async () => {
+  const old = await round('v1.0.0')
+  await reproduced(old, 'Original')
+  const { deps, opened } = github()
+  await getDb().update(releaseCheckRound).set({ state: 'incomplete', endedAt: new Date() })
+  const next = await round('v1.1.0')
+  await reproduced(next, 'Duplicate')
+  await expect(
+    settleRound(
+      {
+        ...deps,
+        openIssue: async (...args) => {
+          await deps.openIssue(...args)
+          await expect(
+            settleRound(
+              {
+                ...deps,
+                comment: async () => {
+                  throw new Error('comment interrupted')
+                },
+              },
+              next,
+              { explored: false },
+            ),
+          ).rejects.toThrow('comment interrupted')
+          throw new Error('response lost')
+        },
+      },
+      old,
+      { explored: false },
+    ),
+  ).rejects.toThrow('response lost')
+  expect(await settleRound(deps, next, { explored: false })).toMatchObject({ duplicate: 1 })
+  expect(await settleRound(deps, old, { explored: false })).toMatchObject({ filed: 1 })
+  expect(opened).toHaveLength(1)
+})

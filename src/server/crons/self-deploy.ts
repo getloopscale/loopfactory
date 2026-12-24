@@ -6,7 +6,6 @@ import { readTags } from '../self-deploy/tags'
 import { getDb } from '../db'
 import { FACTORY_REPOSITORY } from '../evals/cases'
 import { readServed } from '../release-check/staging'
-import { releaseBranchOf } from '../factory/branches'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { actionDeps } from '../panel/deps'
@@ -29,12 +28,6 @@ const decide = githubPass(
     let client: ReturnType<typeof compare> | undefined
     const source: DeploySource = {
       tags: () => readTags(process.env.FACTORY_SELF_DEPLOY_REMOTE?.trim() || 'origin'),
-      releaseHead: async (repository, releaseBranch) => {
-        const { api, token } = await (client ??= compare(repository))
-        const branch = await releaseBranchOf(api, repository, token, { releaseBranch })
-        if (!branch?.trim()) throw new Error('Missing release branch for ' + repository)
-        return api.branchHead(repository, token, branch)
-      },
       contains: async (repository, descendant, ancestor) => {
         const { api, token } = await (client ??= compare(repository))
         return api.contains(repository, token, descendant, ancestor)

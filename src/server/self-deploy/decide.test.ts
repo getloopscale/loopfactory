@@ -5,7 +5,6 @@ const version = (n: number, over: Partial<Candidate> = {}): Candidate => ({
   commit: String(n),
   gate: 'gate_passed',
   holdsServed: true,
-  onReleaseBranch: true,
   attempted: false,
   ...over,
 })
@@ -149,10 +148,8 @@ it('preserves semver window order when selecting a gate or a deployment', () => 
   expect(releases).toEqual(passed)
 })
 
-it('requires release branch membership for gates, trial decisions and deployment', () => {
-  const side = version(3, { onReleaseBranch: false })
-  expect(decide(side).action).toBe('blocked')
-  expect(trial(side).action).toBe('blocked')
-  expect(decide({ ...side, gate: undefined }).action).toBe('blocked')
-  expect(decide(side, version(2))).toMatchObject({ action: 'deploy', commit: '2' })
+it('selects the same passing descendant in trial and auto when newer tags failed or diverged', () => {
+  const candidates = [failed(4), version(3, { holdsServed: false }), version(2), version(1)]
+  expect(decide(...candidates)).toMatchObject({ action: 'deploy', commit: '2' })
+  expect(trial(...candidates)).toMatchObject({ action: 'trial', commit: '2' })
 })

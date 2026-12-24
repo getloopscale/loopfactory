@@ -11,19 +11,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import {
-  ingress,
-  repository,
-  releaseCheckRound,
-  selfDeployAttempt,
-  task,
-  type TaskStage,
-} from '../db/schema'
+import { ingress, releaseCheckRound, selfDeployAttempt, task, type TaskStage } from '../db/schema'
 import { DeployHeld, enterRunStage } from '../factory/stages'
 
 import { selfDeployPass, type PassDeps } from './apply'
 import { StagingReadError } from '../release-check/staging'
 import { RateLimited } from '../github/rate-limit'
+import { versionWindow } from './tags'
 import type { DeploySource } from './facts'
 import { PENDING_LIMIT_MS, resultPath, type ResultRead } from './results'
 
@@ -43,26 +37,21 @@ const REPO = 'o/self-deploy-provenance'
 const SERVED = 'a'.repeat(40)
 const TARGET = 'b'.repeat(40)
 const OLDER = 'c'.repeat(40)
-const HEAD = 'd'.repeat(40)
 const STATE = '/state'
 const NOW = new Date('2026-12-22T12:00:00Z')
 
 let published: { tag: string; commit: string }[]
-let unapproved: Set<string>
 let history: Record<string, boolean>
 beforeEach(async () => {
   await getPool().query(
     'truncate table self_deploy_attempt, release_check_finding, release_check_journey, release_check_round, stage_event, task, ingress restart identity cascade',
   )
   published = [{ tag: 'v0.31.0', commit: TARGET }]
-  unapproved = new Set()
   history = { [TARGET]: true }
 })
 const source: DeploySource = {
   tags: async () => published,
-  releaseHead: async () => HEAD,
-  contains: async (_, commit, ancestor) =>
-    commit === HEAD ? !unapproved.has(ancestor) : (history[commit] ?? false),
+  contains: async (_, commit, ancestor) => ancestor === SERVED && (history[commit] ?? false),
 }
 const passed = (tag = 'v0.31.0', commitTarget = TARGET) =>
   getDb()
@@ -451,7 +440,6 @@ it('abandons the whole pass when a later comparison fails after a deployable tag
   const compare = vi
     .spyOn(source, 'contains')
     .mockResolvedValueOnce(true)
-    .mockResolvedValueOnce(true)
     .mockRejectedValueOnce(new Error('comparison unavailable'))
   const d = deps()
   try {
@@ -467,64 +455,47 @@ it('abandons the whole pass when a later comparison fails after a deployable tag
   }
 })
 
-it.each(['auto', 'trial'] as const)(
-  'blocks a tagged side branch before staging in %s',
-  async (mode) => {
-    unapproved.add(TARGET)
-    const d = deps()
-    expect(await pass(mode, d)).toMatchObject({
-      action: 'blocked',
-      reason: expect.stringContaining('release branch'),
-    })
-    expect(d.gate).not.toHaveBeenCalled()
-    expect(d.launch).not.toHaveBeenCalled()
-    unapproved.clear()
-    expect((await pass(mode, d)).action).toBe('gate')
-  },
-)
-
-it('rechecks release ancestry after a passed gate and selects only a reachable commit', async () => {
-  await pass('auto')
-  unapproved.add(TARGET)
-  published.push({ tag: 'v0.30.0', commit: OLDER })
-  history[OLDER] = true
-  await passed('v0.30.0', OLDER)
+it('gates only the ten newest tags, one per pass oldest first, and never deploys the eleventh', async () => {
+  const versions = Array.from({ length: 11 }, (_, i) => ({
+    tag: 'v1.0.' + i,
+    commit: String(i).padStart(40, '0'),
+  }))
+  published = versionWindow(versions.map((v) => v.commit + '\trefs/tags/' + v.tag).join('\n'))
+  for (const v of versions) history[v.commit] = true
   const d = deps()
-  await pass('auto', d)
-  expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: OLDER }))
+  for (const v of versions.slice(1)) {
+    expect(await pass('trial', d)).toMatchObject({ action: 'gate', ...v })
+  }
+  expect(d.gate).toHaveBeenCalledTimes(10)
+  expect(d.gate).not.toHaveBeenCalledWith(versions[0])
+  await passed(versions[0].tag, versions[0].commit)
+  for (const v of versions.slice(1)) history[v.commit] = false
+  expect((await pass('auto', d)).action).toBe('blocked')
+  expect(d.launch).not.toHaveBeenCalled()
+})
+
+it('uses only production ancestry to select the newest passing tag below pending, failed and divergent tags', async () => {
+  published = [5, 4, 3, 2, 1].map((n) => ({ tag: 'v1.0.' + n, commit: String(n).repeat(40) }))
+  for (const [index, v] of published.entries()) {
+    history[v.commit] = index !== 2
+    if (index > 1) await passed(v.tag, v.commit)
+  }
+  await getDb().insert(selfDeployAttempt).values({
+    mode: 'auto',
+    tag: published[1].tag,
+    commitTarget: published[1].commit,
+    outcome: 'gate_failed',
+    reason: 'board failed',
+  })
+  const d = deps()
+  expect(await pass('auto', d)).toMatchObject({ action: 'deploy', ...published[3] })
+  expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(published[3]))
   expect(d.gate).not.toHaveBeenCalled()
 })
 
-it('uses the configured release branch and reads its head once for the whole window', async () => {
-  await getDb().insert(repository).values({ fullName: REPO.toUpperCase(), releaseBranch: 'stable' })
-  const head = vi.spyOn(source, 'releaseHead').mockResolvedValue(TARGET)
-  try {
-    published.push({ tag: 'v0.30.0', commit: OLDER })
-    history[OLDER] = true
-    expect(await pass('auto')).toMatchObject({ action: 'gate', commit: OLDER })
-    expect(head).toHaveBeenCalledExactlyOnceWith(REPO, 'stable')
-  } finally {
-    head.mockRestore()
-    await getDb().delete(repository).where(eq(repository.fullName, REPO.toUpperCase()))
-  }
-})
-
-it.each([undefined, 'main'])('fails closed on an unreadable release head %s', async (value) => {
+it('records a rate limit on a later ancestry comparison even when the first tag passed', async () => {
   await passed()
-  const head = vi.spyOn(source, 'releaseHead').mockResolvedValue(value)
-  const d = deps()
-  try {
-    expect((await pass('auto', d)).action).toBe('read_failed')
-    expect((await rows()).at(-1)?.reason).toContain('release branch')
-    expect(d.launch).not.toHaveBeenCalled()
-    expect(d.gate).not.toHaveBeenCalled()
-  } finally {
-    head.mockRestore()
-  }
-})
-
-it('records a rate limit checking the release branch and aborts the whole pass', async () => {
-  await passed()
+  published.push({ tag: 'v0.30.0', commit: OLDER })
   const d = deps()
   const error = new RateLimited(403, 'core', NOW, 'refused')
   const compare = vi
@@ -533,7 +504,7 @@ it('records a rate limit checking the release branch and aborts the whole pass',
     .mockRejectedValueOnce(error)
   try {
     await expect(pass('auto', d)).rejects.toBe(error)
-    expect(compare).toHaveBeenLastCalledWith(REPO, HEAD, TARGET)
+    expect(compare).toHaveBeenLastCalledWith(REPO, OLDER, SERVED)
     expect((await rows()).at(-1)).toMatchObject({ outcome: 'read_failed', reason: error.message })
     expect(d.launch).not.toHaveBeenCalled()
     expect(d.gate).not.toHaveBeenCalled()

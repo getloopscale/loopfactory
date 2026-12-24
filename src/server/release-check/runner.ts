@@ -152,10 +152,10 @@ async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolea
 export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
   const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
-  // Expiry ends browser work. A redelivered filing still owns its reproduced findings.
-  if (round.state === 'incomplete' && findings.some((f) => f.state === 'reproduced'))
-    return settleRound(deps, roundId, { explored: false })
+  // A stopped browser round may still have outstanding issue writes.
+  const pending = findings.some((f) => f.state === 'reproduced')
   if (round.state !== 'running') {
+    if (pending) return settleRound(deps, roundId, { explored: false })
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
   const now = () => deps.now?.() ?? new Date()
@@ -180,7 +180,21 @@ export async function runRound(deps: RoundDeps, roundId: number): Promise<Settle
     failure = { step: 'preflight', reason: error instanceof Error ? error.message : String(error) }
   }
   if (expired()) return finishExpired()
-  if (failure) return blockRound(deps, round, failure)
+  if (failure) {
+    const blocked = await blockRound(deps, round, failure)
+    // A previous delivery may have finished a reproduction during preflight.
+    if (
+      !pending &&
+      !(await roundProgress(deps.db, roundId)).findings.some((f) => f.state === 'reproduced')
+    )
+      return blocked
+    const settled = await settleRound(deps, roundId, { explored: false })
+    return {
+      ...settled,
+      filed: settled.filed + blocked.filed,
+      duplicate: settled.duplicate + blocked.duplicate,
+    }
+  }
   const open = new Set(
     rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
   )

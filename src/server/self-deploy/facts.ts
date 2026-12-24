@@ -1,12 +1,11 @@
-import { desc, inArray, sql } from 'drizzle-orm'
+import { desc, inArray } from 'drizzle-orm'
 import type { Database } from '../db'
-import { repository as repositories, selfDeployAttempt } from '../db/schema'
+import { selfDeployAttempt } from '../db/schema'
 import { ENDED_OUTCOMES, type DeployFacts, type SelfDeployMode } from './decide'
 import type { Version } from './tags'
 
 export type DeploySource = {
   tags(): Promise<Version[]>
-  releaseHead(repository: string, configured: string | null): Promise<string | undefined>
   contains(repository: string, descendant: string, ancestor: string): Promise<boolean>
 }
 
@@ -20,18 +19,6 @@ export async function deployFacts(
   if (!served || !/^[0-9a-f]{40}$/.test(served))
     throw new Error(env.servedError ?? 'Production did not report its served commit')
   const versions = await source.tags()
-  const [saved] = await db
-    .select({ releaseBranch: repositories.releaseBranch })
-    .from(repositories)
-    .where(sql`lower(${repositories.fullName}) = lower(${repository})`)
-  // Pin one branch snapshot for this pass. An earlier gate cannot authorize a later deployment.
-  let head: string | undefined
-  const onBranch = async (commit: string) => {
-    head ??= await source.releaseHead(repository, saved?.releaseBranch ?? null)
-    if (!head || !/^[0-9a-f]{40}$/.test(head))
-      throw new Error('Cannot read the release branch head of ' + repository)
-    return head === commit || source.contains(repository, head, commit)
-  }
   const rows = await db
     .select()
     .from(selfDeployAttempt)
@@ -57,8 +44,7 @@ export async function deployFacts(
       !attempted &&
       gate !== 'gate_failed' &&
       (await source.contains(repository, version.commit, served))
-    const onReleaseBranch = holdsServed && (await onBranch(version.commit))
-    releases.push({ ...version, gate, attempted, holdsServed, onReleaseBranch })
+    releases.push({ ...version, gate, attempted, holdsServed })
   }
   return { mode, served, releases }
 }
