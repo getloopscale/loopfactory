@@ -62,8 +62,12 @@ describe('the journeys of a release check round', () => {
       { url: 'https://staging.example', repositories: ['o/test', 'o/other'] },
       journey,
     )
-    expect(journey.steps[0]).toContain('Every saved check has been proven')
-    expect(prompt).toMatch(/1\. .*Prove these checks.*wait.*\n2\. .*checks pass.*open an issue/i)
+    expect(journey.steps[0]).not.toContain('Every saved check has been proven')
+    expect(journey.steps[0]).not.toContain('Prove these checks')
+    expect(prompt).toMatch(
+      /1\. .*Run all checks without saving.*wait.*\n2\. .*checks pass.*open an issue/i,
+    )
+    expect(journey.steps[0]).toMatch(/current integration head.*commit/i)
     expect(prompt).toMatch(/3\. Add the `factory` label/)
     expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
     expect(prompt).toContain('Never remove or edit a proposed check')

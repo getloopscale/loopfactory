@@ -1088,6 +1088,8 @@ export const ptBR: Copy = {
     unprovenLine: (names: string) => `Estas verificações ainda não foram provadas: ${names}.`,
     allProven: 'Todas as verificações salvas já foram provadas.',
     prove: 'Provar estas verificações',
+    verifyChecks: 'Rodar todas as verificações sem salvar',
+    proofReplaced: 'A prova foi substituída. Rode as verificações novamente.',
     proving: 'Provando…',
     passed: 'Passou',
     failed: 'Falhou',

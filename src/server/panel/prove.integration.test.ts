@@ -79,6 +79,98 @@ async function prove(checks: (typeof TEST)[], sandbox = sandboxWith()) {
   return (await saved()).checksProof!
 }
 
+describe('checking the current integration head without saving', () => {
+  async function verify(sandbox = sandboxWith(), over: Partial<RunProofDeps> = {}) {
+    await startProof(starting(new Date(NOW.getTime() + 1000)), NAME, 'effective')
+    await runProof(running(sandbox, over), queued.at(-1)!)
+    return (await saved()).checksProof!
+  }
+
+  it('leaves an active proposal and its job alone', async () => {
+    const proposal = await startProof(starting(), NAME, [LINT])
+    await expect(startProof(starting(), NAME, 'effective')).rejects.toThrow(/in progress/)
+    expect((await saved()).checksProof).toEqual(proposal)
+    expect(queued).toHaveLength(1)
+  })
+
+  it('rejects a proof if the saved checks change during verification', async () => {
+    fake.repo(NAME).log('workspace', [SHA])
+    const sandbox = sandboxWith()
+    const create = sandbox.create.bind(sandbox)
+    sandbox.create = async (spec) => {
+      await getDb()
+        .update(repository)
+        .set({ checks: [LINT] })
+      return create(spec)
+    }
+    expect(await verify(sandbox)).toMatchObject({ status: 'failed', saved: [] })
+    expect((await saved()).checks).toEqual([LINT])
+  })
+
+  it('refuses ambiguous recipe results when two checks have the same name', async () => {
+    fake.repo(NAME).log('workspace', [SHA])
+    const proof = await verify(sandboxWith(), {
+      fetchRecipe: async () => ({ checks: [TEST, { ...TEST, command: 'other' }], egress: [] }),
+    })
+    expect(proof.status).toBe('failed')
+  })
+
+  it('reruns previously proven checks and preserves the entire configuration on partial success', async () => {
+    await prove([LINT])
+    await getDb()
+      .update(repository)
+      .set({ checks: [LINT, TEST] })
+    const before = await saved()
+    fake.repo(NAME).log('workspace', [SHA])
+    const proof = await verify(
+      sandboxWith(failing(TEST.command, { exitCode: 1, stderr: 'This test deliberately fails.' })),
+      { provider: 'docker' },
+    )
+    expect(proof).toMatchObject({
+      status: 'done',
+      sha: SHA,
+      saved: [],
+      checks: [LINT, TEST],
+      results: [
+        { ...LINT, status: 'passed' },
+        { ...TEST, status: 'failed', output: 'This test deliberately fails.' },
+      ],
+    })
+    expect(await saved()).toEqual({ ...before, checksProof: proof })
+  })
+
+  it('runs the default when no checks are saved and leaves them unset', async () => {
+    fake.repo(NAME).log('workspace', [SHA])
+    const proof = await verify()
+    expect(proof).toMatchObject({
+      status: 'done',
+      sha: SHA,
+      results: [{ ...TEST, status: 'passed' }],
+    })
+    expect(await saved()).toMatchObject({ checks: null, checksProven: [], checksProvenSha: null })
+  })
+
+  it('runs the recipe before falling back to defaults', async () => {
+    fake.repo(NAME).log('workspace', [SHA])
+    const proof = await verify(sandboxWith(), {
+      fetchRecipe: async () => ({ checks: [LINT], egress: [] }),
+    })
+    expect(proof).toMatchObject({ status: 'done', results: [{ ...LINT, status: 'passed' }] })
+  })
+
+  it('rejects successful results when the integration head moved during the checks', async () => {
+    fake.repo(NAME).log('workspace', [SHA])
+    const proof = await verify(
+      sandboxWith((command) => {
+        if (command.endsWith(TEST.command)) fake.repo(NAME).log('workspace', ['d'.repeat(40)])
+        return undefined
+      }),
+    )
+    expect(proof.status).toBe('failed')
+    expect(proof.error).toMatch(/integration head/i)
+  })
+})
+
 describe('asking for a proof', () => {
   it('records what was proposed and queues its job, with nothing saved yet', async () => {
     const proof = await startProof(starting(), 'paulo/app', [

@@ -943,6 +943,8 @@ export type ProvenCheck = {
 export type ChecksProof = {
   fullName: string
   kind: ProofKind
+  /** Run all effective checks on the integration head without adopting any results. */
+  verifyOnly?: boolean
   status: 'proving' | 'done' | 'failed'
   /** When it was asked for. */
   at: string
