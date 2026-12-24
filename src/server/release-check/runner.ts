@@ -201,8 +201,16 @@ async function verify(deps: RoundDeps, roundId: number, finding: FiledFinding) {
  */
 export async function runRound(deps: RoundDeps, roundId: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
-  const { round, journeys: rows } = await roundProgress(deps.db, roundId)
+  const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
   if (round.state !== 'running') {
+    // An overlapping delivery can end the round before a late replay records a recurrence.
+    // Only finish its pending GitHub writes. Never start another browser on an ended round.
+    if (
+      round.mode === 'auto' &&
+      round.state !== 'blocked' &&
+      findings.some((finding) => finding.state === 'reproduced' && finding.issueNumber !== null)
+    )
+      return settleRound(deps, roundId, { explored: true })
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
   // Every delivery checks again: a redelivered job may find staging moved since the first.
