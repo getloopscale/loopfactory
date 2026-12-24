@@ -289,6 +289,8 @@ describe('applying a redesign (#1354)', () => {
     redesignIssue: { title: 't', body: 'Do it.', hash: before, headSha: 'abc' },
     redesign: {
       defect: 'the parser misreads prose',
+      input: 'unstructured',
+      signal: 'declared_field',
       remove: ['the heuristic parser'],
       rule: 'a fenced verdict block parsed with JSON.parse',
       acceptance: ['The verdict is a fenced `verdict` block.'],
@@ -368,6 +370,26 @@ describe('applying a redesign (#1354)', () => {
     expect(inserted[0]).toMatchObject({ draft: { files, rule } })
     expect(sendBack).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['auto', 'trial'] as const)(
+    'refuses a repeated recogniser before applying the redesign in %s',
+    async (mode) => {
+      const { deps, bodies, hashes, plans, inserted } = setup()
+      const decision = redesigned({ signal: 'parser' })
+      expect(await applyDecision(deps, sameDefect, decision, mode)).toBe('refused')
+      expect(inserted).toMatchObject([
+        {
+          outcome: 'refused',
+          draft: decision.redesign,
+          reason: expect.stringContaining('explicit signal'),
+        },
+      ])
+      expect(bodies).toEqual([])
+      expect(hashes).toEqual([])
+      expect(plans).toEqual([])
+      expect(sendBack).not.toHaveBeenCalled()
+    },
+  )
 
   it('refuses a draft declaring a file in QUALITY_GATES, and changes nothing', async () => {
     const { deps, bodies, hashes, inserted } = setup()
