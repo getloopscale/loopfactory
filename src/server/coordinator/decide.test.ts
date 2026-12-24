@@ -469,15 +469,63 @@ describe('a failure the coordinator acts on', () => {
     }
   })
 
-  it('escalates any of them once two reworks of the checks were applied on the task', () => {
-    const two = [
-      recorded({ exceptionKind: 'out_of_time', action: 'send_back' }),
-      recorded({ exceptionKind: 'base_conflict', action: 'send_back', headSha: 'o2' }),
-    ]
-    for (const kind of ['checks_red', 'checks_red_on_merge', 'out_of_time', 'no_change'] as const) {
-      expect(decide(exception({ kind, head: 'abc1234def@40', checkOutput: 'x' }), two).action).toBe(
-        'escalate',
-      )
+  const twoReworks = [
+    recorded({ exceptionKind: 'checks_red', action: 'send_back', headSha: 'old1111@12' }),
+    recorded({ exceptionKind: 'base_conflict', action: 'send_back', headSha: 'mid2222@20' }),
+  ]
+  const timeout = (head: string) => exception({ kind: 'out_of_time', head })
+  const continued = (headSha: string) =>
+    recorded({ exceptionKind: 'out_of_time', action: 'send_back', headSha })
+
+  it('sends a timeout on a new commit back after two checks reworks', () => {
+    expect(decide(timeout('abc1234def@40'), twoReworks).action).toBe('send_back')
+  })
+
+  it('escalates a timeout on an already tried commit across failure events', () => {
+    for (const history of [[continued('old1111@12')], [twoReworks[0]], twoReworks]) {
+      expect(decide(timeout('old1111@40'), history)).toMatchObject({
+        action: 'escalate',
+        limit: 'family',
+      })
+    }
+  })
+
+  it('limits timeout continuations to four per task', () => {
+    const history: RecordedAction[] = []
+    for (let i = 1; i <= 4; i++) {
+      const head = `abc1234${i}@${i}`
+      expect(decide(timeout(head), history).action).toBe('send_back')
+      history.push(continued(head))
+    }
+    expect(decide(timeout('abc12345@5'), history)).toMatchObject({
+      action: 'escalate',
+      limit: 'family',
+    })
+  })
+
+  it('leaves both checks reworks available after progressing timeouts', () => {
+    const red = exception({ kind: 'checks_red', checkOutput: 'lint failed' })
+    const history = [continued('a@1'), continued('b@2')]
+    expect(decide(red, history).action).toBe('send_back')
+    expect(decide(red, [...history, twoReworks[0]]).action).toBe('send_back')
+    expect(decide(red, [...history, ...twoReworks]).action).toBe('escalate')
+  })
+
+  it('still charges a historical timeout on an unchanged commit to the checks family', () => {
+    const history = [twoReworks[0], continued('old1111@13')]
+    expect(decide(exception(), history).action).toBe('escalate')
+  })
+
+  it('ignores unapplied timeout decisions when measuring progress and limits', () => {
+    const history = (['trial', 'refused', 'failed', 'escalated', 'deferred'] as const).map(
+      (outcome) => ({ ...continued('abc1234def@39'), outcome }),
+    )
+    expect(decide(timeout('abc1234def@40'), history).action).toBe('send_back')
+  })
+
+  it('escalates checks failures after two checks reworks', () => {
+    for (const kind of ['checks_red', 'checks_red_on_merge', 'no_change'] as const) {
+      expect(decide(exception({ kind, checkOutput: 'x' }), twoReworks).action).toBe('escalate')
     }
   })
 })
