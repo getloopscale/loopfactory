@@ -16,6 +16,7 @@ import {
 } from '../db/schema'
 
 import {
+  blockRound,
   endExpiredRounds,
   endJourney,
   startRound,
@@ -25,6 +26,7 @@ import {
 } from './apply'
 import { runCanary } from './canary'
 import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
+import { roundProgress } from './facts'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 import { PREREQUISITES, stagingPreflight } from './staging'
@@ -878,6 +880,56 @@ describe('checking a closed finding against a release', () => {
     })
     expect(result.state).toBe('incomplete')
   })
+
+  it('retries interrupted verification after reproducing an unrelated finding', async () => {
+    const { d, answers, passes } = await filed('merge')
+    const id = await round('auto', 'v1.1.0')
+    answers.explorer = JSON.stringify({ findings: [SEEN] })
+    answers.reproduce = JSON.stringify({
+      reproduced: true,
+      observed: SEEN.actual,
+      symptom: 'wrong_state_shown',
+      surface: '/release',
+    })
+    const agent = d.agent
+    d.agent = async (prompt, label) => {
+      if (label.startsWith('verify:')) throw new Error('interrupted')
+      return agent(prompt, label)
+    }
+    await expect(runRound(d, id)).rejects.toThrow('interrupted')
+    expect((await findings()).map((f) => f[2])).toEqual(['filed', 'reproduced'])
+    passes.length = 0
+    const preflight = vi.fn(d.preflight)
+    await runRound({ ...d, agent, preflight }, id, 2)
+    expect(preflight).toHaveBeenCalledOnce()
+    expect(passes).toEqual([`verify:1:round:${id}`])
+    expect((await findings()).map((f) => f[2])).toEqual(['verified', 'filed'])
+  })
+
+  it.each(['blocked', 'incomplete'] as const)(
+    'settles only ordinary reproductions alongside a pending replay when %s',
+    async (state) => {
+      const { d, answers, reopen, comment } = await filed('merge')
+      const id = await round('auto', 'v1.1.0')
+      answers.verify = answer('reproduced', actual)
+      reopen.mockRejectedValueOnce(new Error('reopen failed'))
+      await expect(runRound(d, id)).rejects.toThrow('reopen failed')
+      await reproducedAtExpiry(id, '/release')
+      if (state === 'blocked') {
+        await blockRound(d, (await roundProgress(d.db, id)).round, {
+          step: 'health',
+          reason: 'offline',
+        })
+      } else {
+        d.now = () => new Date(Date.now() + ROUND_LIMIT_MS + 1000)
+      }
+      expect((await runRound(d, id, 2)).state).toBe(state)
+      expect((await runRound(d, id, 3)).state).toBe(state)
+      expect(reopen).toHaveBeenCalledTimes(1)
+      expect(comment).not.toHaveBeenCalled()
+      expect((await findings()).map((f) => f[2])).toEqual(['filed', 'reproduced', 'filed'])
+    },
+  )
 
   it('refuses recovery of a pending recurrence after expiry', async () => {
     const { d, answers, reopen, comment } = await filed('merge')

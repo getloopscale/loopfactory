@@ -16,12 +16,13 @@ import {
   type SeenFinding,
 } from './answer'
 import {
+  allowsReplay,
   blockRound,
   endExpiredRounds,
   endJourney,
   filingTotals,
-  fromReplay,
   keepShots,
+  pendingFiling,
   recordReproduction,
   reportFinding,
   settleRound,
@@ -210,11 +211,8 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
   const pending = findings.some((f) => f.state === 'reproduced')
   if (round.state !== 'running') {
     // A late replay can supersede ordinary settlement, but never a timeout or block.
-    if (pending) {
-      const ordinary = round.reason === null && round.state !== 'blocked'
-      if (ordinary || findings.some((f) => f.state === 'reproduced' && !fromReplay(f)))
-        return settleRound(deps, roundId, { explored: ordinary })
-    }
+    if (findings.some((f) => pendingFiling(round, f)))
+      return settleRound(deps, roundId, { explored: allowsReplay(round) })
     if (attempt > 1) return { state: round.state, ...filingTotals(findings) }
     throw new Error(`release check round ${roundId} already ended as ${round.state}`)
   }
@@ -225,48 +223,64 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
     return settleRound(deps, roundId, { explored: false })
   }
   if (expired()) return finishExpired()
-  // Reproduction follows exploration. Once only filing remains, no browser or redeploy is needed.
-  if (
+  // Reproduction proves exploration finished, but verification may have been interrupted.
+  const resuming =
     rows.every((j) => j.state !== 'planned' && j.state !== 'running') &&
     findings.some((f) => ['reproduced', 'filed', 'duplicate', 'held'].includes(f.state)) &&
     !findings.some((f) => f.state === 'found')
-  )
-    return settleRound(deps, roundId, { explored: true })
-  // Every browser delivery checks again: a redelivered job may find staging moved since the first.
-  let failure: PreflightFailure | undefined
-  try {
-    failure = await deps.preflight({ tag: round.tag, sha: round.sha })
-  } catch (error) {
-    failure = { step: 'preflight', reason: error instanceof Error ? error.message : String(error) }
+  // On a filing retry, defer preflight until a closed finding actually needs a browser.
+  const prepare = async (): Promise<Settled | undefined> => {
+    let failure: PreflightFailure | undefined
+    try {
+      failure = await deps.preflight({ tag: round.tag, sha: round.sha })
+    } catch (error) {
+      failure = {
+        step: 'preflight',
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (failure && !expired()) return blockRound(deps, round, failure)
   }
+  let prepared = !resuming
+  let blocked = prepared ? await prepare() : undefined
   if (expired()) return finishExpired()
-  if (failure) {
-    const blocked = await blockRound(deps, round, failure)
+  if (blocked) {
     // A previous delivery may have finished a reproduction during preflight.
     if (
       !pending &&
       !(await roundProgress(deps.db, roundId)).findings.some((f) => f.state === 'reproduced')
     )
       return blocked
-    const settled = await settleRound(deps, roundId, { explored: false })
-    return {
-      ...settled,
-      filed: settled.filed + blocked.filed,
-      duplicate: settled.duplicate + blocked.duplicate,
+  } else if (!resuming) {
+    const open = new Set(
+      rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
+    )
+    for (const journey of journeys.filter((j) => open.has(j.key))) {
+      await runJourney(deps, roundId, journey)
+      if (expired()) return finishExpired()
     }
-  }
-  const open = new Set(
-    rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
-  )
-  for (const journey of journeys.filter((j) => open.has(j.key))) {
-    await runJourney(deps, roundId, journey)
+    await explore(deps, roundId, journeys)
+    await reproduce(deps, roundId, expired)
     if (expired()) return finishExpired()
   }
-  await explore(deps, roundId, journeys)
-  await reproduce(deps, roundId, expired)
-  if (expired()) return finishExpired()
-  return settleRound(deps, roundId, {
-    explored: true,
-    verify: (finding) => (expired() ? Promise.resolve(undefined) : verify(deps, roundId, finding)),
+  const settled = await settleRound(deps, roundId, {
+    explored: !blocked,
+    verify: async (finding) => {
+      if (!prepared && !expired()) {
+        blocked = await prepare()
+        prepared = true
+      }
+      if (blocked) return undefined
+      const replay = expired() ? undefined : await verify(deps, roundId, finding)
+      if (!expired()) return replay
+      await endExpiredRounds(deps.db, round.repository, now())
+      return undefined
+    },
   })
+  if (!blocked) return settled
+  return {
+    ...settled,
+    filed: settled.filed + blocked.filed,
+    duplicate: settled.duplicate + blocked.duplicate,
+  }
 }
