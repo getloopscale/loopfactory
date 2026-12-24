@@ -2325,6 +2325,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    answerIssue: {
+      title: 'Responder à issue existente',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Publicar esta resposta em ${repository}#${issueNumber} e continuar a tarefa em espera?\n\n${answer}`,
+    },
     answerQuestion: {
       title: 'Responder a uma pergunta pendente',
       request: (repository: string, issueNumber: string, answer: string) =>
@@ -2439,6 +2444,7 @@ export const ptBR: Copy = {
       repo_file: 'um arquivo do projeto',
     } as Record<string, string>,
     changes: {
+      answer_issue: 'salvou uma resposta',
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
       answer_question: 'registrou a resposta',
@@ -2581,6 +2587,8 @@ export const ptBR: Copy = {
           'Começa de novo, do início, uma tarefa que falhou ou foi entregue a uma pessoa. A branch e o pull request dela são apagados antes.',
         request_changes:
           'Devolve um pull request ao agente com uma nota precisa sobre o que mudar.',
+        answer_issue:
+          'Responde a uma pergunta pendente e publica a resposta na issue existente do GitHub.',
         start_issue:
           'Adiciona a etiqueta factory a uma issue existente em um repositório habilitado.',
         start_job:
