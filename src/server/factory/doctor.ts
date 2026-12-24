@@ -160,8 +160,11 @@ export type DoctorFacts = {
   settings: Read<RepositorySettings>
   access: Read<AccessFacts>
   events: Read<EventsFacts>
-  /** The integration and pre-release branches that do not exist. */
-  branches: Read<{ missing: string[] }>
+  /** The three branch heads checked on GitHub and any that were absent. */
+  branches: Read<{
+    names: { integration: string; preRelease: string; release: string }
+    missing: string[]
+  }>
   /** Whether the `factory` label exists. */
   label: Read<boolean>
   /** The status checks the integration branch requires. */
@@ -227,7 +230,7 @@ const unknownItem = (id: DoctorItemId, { tried, error, what }: Unread): DoctorIt
     ...(what ? { what: what.code, ...what.values } : {}),
   })
 
-/** An item that is fine: its sentence has a code too, though the panel shows nothing for it. */
+/** An item that is fine: its sentence has a code too, so the panel can show verified branches. */
 const fine = (id: DoctorItemId, code: DoctorSayCode, values: DoctorSayValues = {}): DoctorItem => ({
   id,
   status: 'ok',
@@ -293,18 +296,19 @@ export function appEventsItem(events: Read<EventsFacts>): DoctorItem {
   )
 }
 
-export function branchesItem(repo: string, branches: Read<{ missing: string[] }>): DoctorItem {
+export function branchesItem(repo: string, branches: DoctorFacts['branches']): DoctorItem {
   if (!branches.read) return unknownItem('branches', branches)
-  const { missing } = branches.value
+  const { names, missing } = branches.value
   if (missing.length === 0) {
-    return fine('branches', 'ok_branches')
+    return fine('branches', 'ok_branches', names)
   }
+  const releaseMissing = missing.includes(names.release)
   return problem(
     'branches',
     'blocked',
     'branches_missing',
-    { repo, missing: missing.join(', ') },
-    { link: `https://github.com/${repo}/branches`, canRepair: true },
+    { repo, missing: missing.join(', '), ...(releaseMissing ? { release: names.release } : {}) },
+    { link: `https://github.com/${repo}/branches`, canRepair: !releaseMissing },
   )
 }
 
@@ -710,14 +714,59 @@ export function lockfileItem(
   return problem('lockfile', 'warn', 'lockfile_missing', { repo, ref })
 }
 
-/** Whether a package.json text has a `test` script; undefined when it is not JSON. */
-export function hasTestScript(text: string): boolean | undefined {
+function testSetup(text: string) {
   try {
-    const scripts = (JSON.parse(text) as { scripts?: Record<string, unknown> } | null)?.scripts
-    return typeof scripts?.test === 'string' && scripts.test.trim() !== ''
+    const pkg = JSON.parse(text) as {
+      scripts?: { test?: unknown }
+      packageManager?: unknown
+    } | null
+    const test = pkg?.scripts?.test
+    return {
+      hasTest: typeof test === 'string' && test.trim() !== '',
+      packageManager: pkg?.packageManager,
+    }
   } catch {
     return undefined
   }
+}
+
+/** Whether a package.json text has a `test` script; undefined when it is not JSON. */
+export function hasTestScript(text: string): boolean | undefined {
+  return testSetup(text)?.hasTest
+}
+
+const MANAGER_BY_LOCKFILE = new Map([
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['package-lock.json', 'npm'],
+  ['yarn.lock', 'yarn'],
+])
+
+/** Fixed commands only. The manifest tells us which manager to use and whether a test exists. */
+export function suggestedChecks({
+  manifest,
+  lockfile,
+}: Pick<DoctorFacts, 'manifest' | 'lockfile'>) {
+  if (!manifest.read || !manifest.value || !lockfile.read) return undefined
+  const setup = testSetup(manifest.value)
+  if (!setup?.hasTest) return undefined
+  const { packageManager } = setup
+  if (packageManager !== undefined && typeof packageManager !== 'string') return undefined
+  const declared = packageManager?.split('@')[0]
+  const file = lockfile.value
+  const manager = file ? MANAGER_BY_LOCKFILE.get(file) : declared
+  if (declared !== undefined && declared !== manager) return undefined
+  if (manager !== 'npm' && manager !== 'pnpm' && manager !== 'yarn') return undefined
+
+  const install =
+    manager === 'npm'
+      ? file
+        ? 'npm ci'
+        : 'npm install'
+      : `corepack enable && ${manager} install${file ? ' --frozen-lockfile' : ''}`
+  return [
+    { name: 'install', command: install },
+    { name: 'test', command: `${manager} test` },
+  ]
 }
 
 export function testEntryItem(

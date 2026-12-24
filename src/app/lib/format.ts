@@ -164,13 +164,14 @@ const parts = (...values: string[]) => values.filter(Boolean).join(', ')
 /** What a task's work came to when it finished: its pull request, its delivery, its integration. */
 function describeDone(d: Detail, t: Events): string {
   if (d.resolved) return t.resolved(text(d.sha).slice(0, 7))
+  const merge = typeof d.mergedSha === 'string' ? shortSha(d.mergedSha) : ''
   return [
     text(d.pullRequestUrl),
+    merge && (d.integratedBy ? t.mergedBy(text(d.integratedBy), merge) : t.mergedAt(merge)),
     d.preRelease ? t.preRelease(text(d.preRelease)) : '',
     d.preReleaseError ? t.noPreRelease(text(d.preReleaseError)) : '',
     d.unchanged ? t.nothingToChange : '',
     Array.isArray(d.awaitingChecks) ? t.awaitingChecks(d.awaitingChecks.join(', ')) : '',
-    d.integratedBy ? t.mergedBy(text(d.integratedBy), text(d.mergedSha).slice(0, 7)) : '',
   ]
     .filter(Boolean)
     .join('\n')

@@ -2,11 +2,14 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Stage, TimelineEvent } from '../../shared/panel'
-import { CopyProvider } from '../lib/copy'
+import { CopyProvider, DICTIONARIES, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
 import { TaskTimeline } from './TaskTimeline'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  localStorage.removeItem(LANGUAGE_KEY)
+})
 
 const at = (day: number, hour: number, minute: number) =>
   new Date(2026, 10, day, hour, minute).toISOString()
@@ -25,6 +28,74 @@ const show = (events: TimelineEvent[], now: string) =>
 const c = en.task.timelineView
 
 describe('the timeline of a task', () => {
+  const pullRequestUrl = 'https://github.com/getloopscale/factory-sandbox/pull/68'
+  const done = (id: number, detail: Record<string, unknown>) => ({
+    ...ev(id, 'done', at(27, 10, id)),
+    detail: { pullRequestUrl, ...detail },
+  })
+
+  it.each(['en', 'pt-BR'] as const)('shows a recorded merge and its pull request in %s', (lang) => {
+    localStorage.setItem(LANGUAGE_KEY, lang)
+    show([done(1, { mergedSha: 'abc123456', preRelease: 'pre/7-def1234' })], at(27, 10, 2))
+
+    const { stages, events } = DICTIONARIES[lang]
+    expect(screen.getByText(stages.integrated)).toBeDefined()
+    expect(screen.queryByText(stages.done)).toBeNull()
+    expect(screen.getByRole('link', { name: pullRequestUrl }).getAttribute('href')).toBe(
+      pullRequestUrl,
+    )
+    expect(screen.getByText(events.mergedAt('abc1234'), { exact: false })).toBeDefined()
+  })
+
+  it('does not show an integrated pull request as still running', () => {
+    show([done(1, { mergedSha: 'abc1234' })], at(27, 10, 5))
+
+    const row = screen.getByRole('list', { name: en.task.timeline })
+    expect(row.textContent).not.toContain('4m')
+    expect(row.querySelector('.animate-pulse')).toBeNull()
+    expect(screen.getByRole('img').getAttribute('aria-label')).toContain('4m')
+  })
+
+  it('keeps an unexpected pull request URL as plain text', () => {
+    const url = 'https://github.com.example.org/o/r/pull/68'
+    show([done(1, { mergedSha: 'abc1234', pullRequestUrl: url })], at(27, 10, 2))
+
+    expect(screen.getByText(url, { exact: false })).toBeDefined()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('distinguishes waiting for CI from a later integration', () => {
+    show(
+      [
+        done(1, { awaitingChecks: ['CI'] }),
+        done(2, { integratedBy: 'auto-merge', mergedSha: 'abc1234' }),
+      ],
+      at(27, 10, 3),
+    )
+
+    const timeline = within(screen.getByRole('list', { name: en.task.timeline }))
+    const steps = timeline.getAllByRole('listitem')
+    expect(steps[0]?.textContent).toContain(en.stages.waitingForChecks)
+    expect(steps[1]?.textContent).toContain(en.stages.integrated)
+    expect(steps[1]?.textContent).toContain(en.events.mergedBy('auto-merge', 'abc1234'))
+    expect(steps[1]?.textContent).not.toContain(c.sofar('1m'))
+  })
+
+  it('keeps a pull request open when only the work commit is recorded', () => {
+    show([done(1, { sha: 'abc1234' })], at(27, 10, 2))
+
+    expect(screen.getByText(en.stages.done)).toBeDefined()
+    expect(screen.getByText(c.sofar('1m'))).toBeDefined()
+    expect(screen.queryByText(en.stages.integrated)).toBeNull()
+  })
+
+  it('identifies work already resolved without a pull request', () => {
+    const detail = { resolved: true, sha: 'abc1234' }
+    show([{ ...ev(1, 'done', at(27, 10, 1)), detail }], at(27, 10, 2))
+
+    expect(screen.getByText(en.stages.alreadyResolved)).toBeDefined()
+  })
+
   it('lists the stages oldest first, each with its name and how long the task stayed', () => {
     show(
       [

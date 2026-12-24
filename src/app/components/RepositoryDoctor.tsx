@@ -132,6 +132,8 @@ export function RepositoryDoctor({
     void resource.reload().finally(() => setLoading(false))
   }
 
+  // Older reports marked branches OK without verifying the release head.
+  const branches = report?.items.find((i) => i.id === 'branches' && i.status === 'ok')?.say
   const rows = report?.items.filter((i) => i.status !== 'ok') ?? []
   // A report stored before families existed has none: its items are the operation ones.
   const groups = (['operation', 'codebase'] as const).flatMap((family) => {
@@ -162,6 +164,11 @@ export function RepositoryDoctor({
               ? new Date(report.at).toLocaleString('pt-BR')
               : ago(report.at, Date.now(), t.time),
           )}
+        </p>
+      ) : null}
+      {branches?.code === 'ok_branches' && branches.values.release ? (
+        <p className="px-4 py-3 text-sm text-foreground break-words">
+          {t.doctor.say.ok_branches.cause(branches.values)}
         </p>
       ) : null}
       {rows.length > 0 ? (

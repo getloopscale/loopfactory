@@ -1,6 +1,7 @@
 import type { CodeEventWire } from './code'
 import type { Persona } from './personas'
 
+import type { SetupSay, SETUP_ACTIONS_EN } from './setup-say'
 import type { DoctorSay } from './doctor-say'
 import type { LeadTime } from './lead-time'
 
@@ -112,6 +113,13 @@ const SANDBOX_NOT_FOUND = /sandbox was not found: the sandbox was killed or reac
  */
 const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
 
+/**
+ * A run whose job lost its lease (`the job lease expired before the run finished`, from `run-task.ts`): the worker
+ * stopped renewing it, as when a deploy rebuilds and restarts the workers on a loaded host. The work did not fail;
+ * the automatic runs bound how often it is tried again.
+ */
+const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -121,6 +129,7 @@ const ENVIRONMENT = {
     SANDBOX_ENDED.test(error) ||
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
+    JOB_LEASE_EXPIRED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
@@ -1022,6 +1031,8 @@ export type DoctorReport = {
   fullName: string
   at: string
   items: DoctorItem[]
+  /** Unproven commands inferred from the integration branch, when available. */
+  suggestedChecks?: { name: string; command: string }[]
   publishMode: PublishMode | null
 }
 
@@ -1073,8 +1084,10 @@ export type SetupItem = {
   label: string
   status: 'ok' | 'warn' | 'missing'
   detail: string
+  say?: SetupSay
+  cliMissing?: 'configured' | 'default'
   /** Where to go to fix it, when the fix is a page on GitHub or here. */
-  link?: { label: string; href: string }
+  link?: { label: string; href: string; action?: keyof typeof SETUP_ACTIONS_EN }
 }
 
 export type SetupReport = { ready: boolean; items: SetupItem[] }

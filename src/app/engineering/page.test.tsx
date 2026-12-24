@@ -300,13 +300,53 @@ describe('board', () => {
   })
 
   it('shows the attempt a task is on once it is past the first', async () => {
-    serve({ tasks: [card({ attempts: 2 })] })
+    serve({ tasks: [0, 1, 2].map((attempts) => card({ id: attempts + 1, attempts })) })
     render(
       <MemoryRouter>
         <Page />
       </MemoryRouter>,
     )
-    await waitFor(() => expect(screen.getByText(en.board.attempt(2))).toBeDefined())
+    await screen.findByText('attempt 2')
+    expect(screen.queryByText(/^attempt [01]\b/)).toBeNull()
+  })
+
+  it.each([
+    ['en', 'attempt 4'],
+    ['pt-BR', 'tentativa 4'],
+  ])('shows the actual attempt count beyond three in %s', async (language, label) => {
+    window.localStorage.setItem('aifactory.language', language)
+    serve({ tasks: [card({ issueNumber: 121, attempts: 4 })] })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <Page />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText(label)
+  })
+
+  it.each([
+    ['en', 'Lead time 5m · On track', 'checks'],
+    ['pt-BR', 'Tempo de entrega 5m · No prazo', 'verificações'],
+  ])('localizes lead time and check counts in %s', async (language, leadTime, checks) => {
+    window.localStorage.setItem('aifactory.language', language)
+    serve({
+      tasks: [
+        card({ checks: { passed: 1, total: 2 } }),
+        card({ id: 2, issueNumber: 8, leadTime: null, checks: { passed: 2, total: 2 } }),
+      ],
+    })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <Page />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText(leadTime)
+    expect(screen.getByText(`${checks} 1/2`)).toBeDefined()
+    expect(screen.getByText(`${checks} 2/2`)).toBeDefined()
   })
 
   it('shows the queue in the order the worker serves it, the first ten ranked and the rest after them', async () => {

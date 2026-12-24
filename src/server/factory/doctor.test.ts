@@ -8,6 +8,7 @@ import {
   agentGuideItem,
   fileTried,
   lockfileItem,
+  suggestedChecks,
   testEntryItem,
   appAccessItem,
   appEventsItem,
@@ -184,9 +185,31 @@ describe('app_events', () => {
   })
 })
 
+const branchNames = { integration: 'workspace', preRelease: 'develop', release: 'main' }
+
 describe('branches', () => {
+  it('names the three verified branches', () => {
+    expect(branchesItem(REPO, readOf({ names: branchNames, missing: [] }))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_branches', values: branchNames },
+    })
+  })
+
+  it('requires the owner to restore a missing release head before any repair', () => {
+    const item = branchesItem(REPO, readOf({ names: branchNames, missing: ['develop', 'main'] }))
+    expect(item).toMatchObject({ status: 'blocked', canRepair: false })
+    expect(item.cause).toContain('develop, main')
+    expect(item.repair).toContain('Restore the release branch main')
+  })
+
+  it('keeps an unread branch check unknown', () => {
+    expectUnknown(branchesItem(REPO, down))
+  })
+
   it('blocks, names the missing branches and says the factory can create them', () => {
-    expect(branchesItem(REPO, readOf({ missing: ['workspace', 'develop'] }))).toEqual({
+    expect(
+      branchesItem(REPO, readOf({ names: branchNames, missing: ['workspace', 'develop'] })),
+    ).toEqual({
       id: 'branches',
       status: 'blocked',
       cause: 'o/r has no branch workspace, develop.',
@@ -779,7 +802,7 @@ describe('the report', () => {
       ],
       settingsUrl: 'https://github.com/settings/apps/x/permissions',
     }),
-    branches: readOf({ missing: [] }),
+    branches: readOf({ names: branchNames, missing: [] }),
     label: readOf(true),
     required: readOf([]),
     recent: readOf({ commits: [], pullRequests: 0 }),
@@ -847,7 +870,7 @@ describe('the report', () => {
       ...healthy,
       integration: 'staging',
       settings: settings({ hasIssues: false, allowAutoMerge: false }),
-      branches: readOf({ missing: ['staging'] }),
+      branches: readOf({ names: { ...branchNames, integration: 'staging' }, missing: ['staging'] }),
       label: readOf(false),
       required: readOf(['lint']),
       recent: readOf({ commits: [{ sha: 's', checks: [] }], pullRequests: 1 }),
@@ -991,6 +1014,50 @@ describe('providerChecksItem', () => {
     expect(
       providerChecksItem({ read: false, tried: 'reading the proofs', error: 'boom' }, 'e2b').status,
     ).toBe('unknown')
+  })
+})
+
+describe('suggested setup checks', () => {
+  const manifest = readOf('{"scripts":{"test":"node --test"}}')
+
+  it.each([
+    ['package-lock.json', 'npm ci', 'npm test'],
+    ['pnpm-lock.yaml', 'corepack enable && pnpm install --frozen-lockfile', 'pnpm test'],
+    ['yarn.lock', 'corepack enable && yarn install --frozen-lockfile', 'yarn test'],
+  ] as const)('derives install and test commands with %s', (file, install, test) => {
+    expect(suggestedChecks({ manifest, lockfile: readOf(file) })).toEqual([
+      { name: 'install', command: install },
+      { name: 'test', command: test },
+    ])
+  })
+
+  it('requires manager evidence even when the test script exists', () => {
+    expect(suggestedChecks({ manifest, lockfile: readOf(undefined) })).toBeUndefined()
+    const npm = readOf('{"packageManager":"npm@11.0.0","scripts":{"test":"node --test"}}')
+    expect(suggestedChecks({ manifest: npm, lockfile: readOf(undefined) })).toEqual([
+      { name: 'install', command: 'npm install' },
+      { name: 'test', command: 'npm test' },
+    ])
+  })
+
+  it('uses the declared manager without copying manifest commands into the suggestion', () => {
+    const declared = readOf('{"packageManager":"pnpm@10.0.0","scripts":{"test":"custom"}}')
+    expect(suggestedChecks({ manifest: declared, lockfile: readOf(undefined) })).toEqual([
+      { name: 'install', command: 'corepack enable && pnpm install' },
+      { name: 'test', command: 'pnpm test' },
+    ])
+    expect(suggestedChecks({ manifest: declared, lockfile: readOf('yarn.lock') })).toBeUndefined()
+  })
+
+  it('does not guess when reads fail, the manager is unsupported or the test script is missing', () => {
+    for (const value of [undefined, '{', '{}', '{"scripts":{"test":" "}}']) {
+      expect(
+        suggestedChecks({ manifest: readOf(value), lockfile: readOf('yarn.lock') }),
+      ).toBeUndefined()
+    }
+    expect(suggestedChecks({ manifest: down, lockfile: readOf(undefined) })).toBeUndefined()
+    expect(suggestedChecks({ manifest, lockfile: down })).toBeUndefined()
+    expect(suggestedChecks({ manifest, lockfile: readOf('bun.lockb') })).toBeUndefined()
   })
 })
 

@@ -172,6 +172,53 @@ const releases = async (id: number) =>
   (await getDb().select().from(deliveryTable).where(eq(deliveryTable.taskId, id))).filter(
     (d) => d.kind === 'release',
   )
+
+describe('release activity for an integrated task', () => {
+  it('records the posted version comment and successful issue closure on the released event', async () => {
+    const id = await seed(REPO, 7, { stage: 'done', mergedSha: 'aaa111' })
+    const gh = setup({ 7: 'open' })
+
+    await shipContained(gh.deps, { ...shipment(), askedTaskId: id })
+
+    const issue = gh.repo.issue(7)
+    expect(issue.state).toBe('closed')
+    expect(issue.comments).toHaveLength(1)
+    expect(issue.comments[0].body).toContain('Available in `v1.0.0`')
+    expect((await events(id))[0].detail).toMatchObject({
+      issueClosed: true,
+      issueComment: issue.comments[0].body,
+    })
+  })
+
+  it.each(['commentOnIssue', 'closeIssue'] as const)(
+    'keeps the release and only confirmed actions when %s fails',
+    async (operation) => {
+      const id = await seed(REPO, 7, { stage: 'done', mergedSha: 'aaa111' })
+      const gh = setup({ 7: 'open' })
+      gh.api[operation] = async () => {
+        throw new Error('refused')
+      }
+
+      const shipped = await shipContained(gh.deps, { ...shipment(), askedTaskId: id })
+
+      expect(shipped.issueErrors).toEqual(['#7: refused'])
+      expect(await stageOf(id)).toBe('released')
+      expect(await releases(id)).toHaveLength(1)
+      const issue = gh.repo.issue(7)
+      expect(issue.state).toBe('open')
+      const detail = (await events(id))[0].detail
+      expect(detail).toMatchObject({ issueError: '#7: refused' })
+      expect(detail).not.toHaveProperty('issueClosed')
+      if (operation === 'closeIssue') {
+        expect(detail).toMatchObject({ issueComment: issue.comments[0].body })
+      } else {
+        expect(issue.comments).toHaveLength(0)
+        expect(detail).not.toHaveProperty('issueComment')
+      }
+    },
+  )
+})
+
 const later = (): Shipment => ({
   ...shipment(),
   askedTaskId: 999,

@@ -3,7 +3,7 @@ import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } 
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import type { RepositoriesView, RepositoryView } from '../../shared/panel'
+import type { DoctorReport, RepositoriesView, RepositoryView } from '../../shared/panel'
 import { Assist } from '../components/Assist'
 import { AgentIcon } from '../components/cockpit/AgentIcon'
 import { RecipeCard } from '../components/RecipeCard'
@@ -56,6 +56,7 @@ function CommandsBox({
   placeholder,
   context,
   hint,
+  fallbackChecks,
   onUse,
 }: {
   repository: string
@@ -68,6 +69,7 @@ function CommandsBox({
   context?: string
   /** A line under the box saying what its commands are for. */
   hint?: string
+  fallbackChecks?: string
   /** What taking the assistant's proposal does; filling the box when absent. */
   onUse?: (proposal: Proposal) => void
 }) {
@@ -78,6 +80,7 @@ function CommandsBox({
         text={value}
         repository={repository}
         context={context}
+        fallbackChecks={fallbackChecks}
         onUse={onUse ?? ((p) => onChange(p.text))}
       />
       <label className="block">
@@ -178,10 +181,12 @@ function bodyOf(edits: Partial<Form>): Record<string, unknown> {
 
 function Settings({
   repo,
+  fallbackChecks,
   agents,
   onSaved,
 }: {
   repo: RepositoryView
+  fallbackChecks?: string
   agents: string[]
   onSaved: (checksChanged: boolean) => void
 }) {
@@ -283,6 +288,7 @@ function Settings({
         repository={repo.fullName}
         label={s.checks}
         value={checks}
+        fallbackChecks={fallbackChecks}
         onChange={setChecks}
         rows={3}
         placeholder={s.checksPlaceholder}
@@ -617,6 +623,7 @@ function RepoSettings({
   onChanged: () => void
 }) {
   const { t } = useCopy()
+  const [report, setReport] = useState<DoctorReport>()
   const [healthRound, setHealthRound] = useState(0)
   const refresh = useCallback(
     (checksChanged = true) => {
@@ -627,9 +634,18 @@ function RepoSettings({
   )
   return (
     <>
-      <RepositoryDoctor key={healthRound} repo={repo} />
+      <RepositoryDoctor key={healthRound} repo={repo} onReport={setReport} />
       <Surface title={`${t.places.setup} · ${repo.fullName}`} icon={Settings2} padded>
-        <Settings repo={repo} agents={agents} onSaved={refresh} />
+        <Settings
+          repo={repo}
+          agents={agents}
+          onSaved={refresh}
+          fallbackChecks={
+            report?.suggestedChecks && report.fullName.toLowerCase() === repo.fullName.toLowerCase()
+              ? formatChecks(report.suggestedChecks)
+              : undefined
+          }
+        />
         <ProveChecks repo={repo} onFinished={refresh} />
         <ProveChecks repo={repo} kind="integration" />
         <ReviewPatterns repository={repo.fullName} />

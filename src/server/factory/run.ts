@@ -37,6 +37,7 @@ import { evidenceOfNote } from './ci-wait'
 import { BaseProbe, sameChecks } from './base-checks'
 import {
   addsProofFinding,
+  checksForHead,
   alongside,
   proveTests,
   provedOnce,
@@ -72,6 +73,7 @@ import {
   installDetail,
   prepareInstall,
   type CheckResult,
+  type CheckSpec,
   type PreparedInstall,
   type Verdict,
 } from './evidence'
@@ -644,7 +646,13 @@ export class Run {
   private pushedFix: string | undefined
   /** The last commit the fixes ran on or made, so they never run twice on the same commit. */
   private fixedHead: string | undefined
+  private headChecks?: CheckSpec[]
+
   private get checks() {
+    return this.headChecks ?? this.configuredChecks
+  }
+
+  private get configuredChecks() {
     return withChangesetCheck(
       this.c.repo.checks ?? this.c.deps.checks ?? DEFAULT_CHECKS,
       this.usesChangesets,
@@ -2472,6 +2480,12 @@ export class Run {
     const { db } = deps
     state.current = 'verify'
     await this.roomFor('the checks', this.checkMs)
+    this.headChecks = await checksForHead(this.backend, {
+      repoDir: this.repoDir,
+      baseSha: this.baseSha,
+      headSha: sha,
+      checks: this.configuredChecks,
+    })
     await enterRunStage(
       db,
       taskId,

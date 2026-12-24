@@ -708,10 +708,7 @@ export async function taskDetail(db: Database, id: number): Promise<TaskDetail |
   const mayOpen = outcome({ ...row, terminalOpen }, 'open_terminal')
   const withdrawable = row.stage === 'intake' && (await pendingSendBack(db, id)) !== undefined
   const latest = questions.at(-1)
-  const changes = outcome(
-    { ...row, builderQuestion: latest, headChecks: card.checks },
-    'request_changes',
-  )
+  const changes = outcome({ ...row, builderQuestion: latest }, 'request_changes')
   const shown = ofLatestVerification(checks, stored)
   return {
     task: card,
@@ -936,7 +933,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         coordinatorReason,
         at,
       })
-    } else if (card.stage === 'done' && !card.approved && !card.resolved) {
+    } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({
         task: card,
         kind: 'review',
