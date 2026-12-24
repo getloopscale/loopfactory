@@ -122,6 +122,7 @@ import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './
 import type { ScriptChange } from './guards'
 import {
   buildPrompt,
+  OWNER_CHANGE_RULE,
   type Clarification,
   type CodingHarness,
   type HarnessResult,
@@ -150,6 +151,7 @@ import {
   INSTANCE,
   checkSummary,
   feedbackSource,
+  ownerRequest,
   gitConfig,
   githubUrl,
   mergeEgress,
@@ -226,7 +228,7 @@ export type RunContext = {
   continuation?: Continuation
   /**
    * What was asked of a run that could not continue: the task's branch is not on GitHub, so the run starts
-   * from the integration branch as a first run does, and only the builder's prompt knows it was sent back.
+   * from the integration branch as a first run does, keeping the request for the builder and reviewer.
    */
   startingOver?: Continuation
   /** The builder starts with readiness answers. Security also needs answers given during the build. */
@@ -411,6 +413,7 @@ export class Run {
   /** The plan another agent wrote, which the builder's first pass is given as text. */
   private plannedBy: string | undefined
 
+  private requestedChange?: string
   private instructions: Instructions = {}
   private constructor(
     private readonly c: RunContext,
@@ -426,6 +429,7 @@ export class Run {
     this.sessionStartedAt = startedAt
     this.cost = c.resuming?.costUsd ?? 0
     this.sessionId = c.resuming?.sessionId
+    this.requestedChange = ownerRequest(c.continuation ?? c.startingOver)
   }
 
   /** The plan as markdown, for the pull request; nothing when the task has none. */
@@ -1110,6 +1114,7 @@ export class Run {
       attempt,
       costUsd: this.cost,
       budgets: this.budgets(),
+      ...(this.requestedChange ? { ownerRequest: this.requestedChange } : {}),
     })
     throw new Asked({ status: 'waiting', question: text })
   }
@@ -1125,10 +1130,10 @@ export class Run {
   }
 
   /**
-   * Puts back the budgets the run spent before it asked the question it resumes from, read from the `waiting`
-   * event of that question. A question asked before the budgets were kept leaves them at zero.
+   * Restore the budgets and owner request from this question's waiting event. Only an explicit
+   * change request on the claimed answer replaces the request the run already had.
    */
-  private async restoreBudgets(resuming: Parked): Promise<void> {
+  private async restoreWaitingState(resuming: Parked): Promise<void> {
     const rows = await this.c.deps.db
       .select()
       .from(stageEvent)
@@ -1137,6 +1142,11 @@ export class Run {
     const asked = rows.find(
       (r) => (r.detail as { commentId?: unknown } | null)?.commentId === resuming.commentId,
     )
+    const prior = (asked?.detail as { ownerRequest?: unknown } | null)?.ownerRequest
+    const change = resuming.answerReplies?.find(
+      (reply) => reply.source === 'board' && reply.verifiedOwner && reply.requestChanges === true,
+    )
+    this.requestedChange = change?.text ?? (typeof prior === 'string' ? prior : undefined)
     const kept = budgetsOf(asked?.detail)
     this.checkReworks = kept.checkReworks
     this.securityReworks = kept.securityReworks
@@ -1408,17 +1418,23 @@ export class Run {
     if (guided !== undefined) return this.guidedPass(guided, timeoutMs)
     if (resuming) {
       if (!builder.resume) throw new StageFailure(`${builder.name} cannot resume a session`)
-      await this.restoreBudgets(resuming)
+      await this.restoreWaitingState(resuming)
       await enterRunStage(deps.db, taskId, 'build', {
         ...agentFacts(builder),
         attempt: resuming.attempt,
         resumed: true,
       })
-      const prompt = answerPrompt(
+      let prompt = answerPrompt(
         resuming.body,
         resuming.answer ?? '',
         resuming.answeredBy ?? 'a person',
       )
+      if (this.requestedChange) {
+        prompt +=
+          this.requestedChange === resuming.answer
+            ? `\n\nThe answer above is the owner's change request. ${OWNER_CHANGE_RULE}`
+            : `\n\nOwner's change request:\n\n${this.requestedChange}\n\n${OWNER_CHANGE_RULE}`
+      }
       return this.settle(builder, 'builder', resuming.attempt, (onEvent, live) =>
         builder.resume!(backend, resuming.sessionId, {
           onEvent,
@@ -1539,6 +1555,7 @@ export class Run {
       branch,
       feedback: sentBack?.feedback,
       feedbackFrom: feedbackSource(sentBack),
+      ownerChange: !!this.requestedChange,
       startsOver: startingOver !== undefined,
       askQuestions: this.c.repo.askQuestions,
       knowledgeDir: this.feed?.dir,
@@ -2428,6 +2445,7 @@ export class Run {
           this.instructions,
           'builder',
           reworkPrompt({
+            ownerRequest: this.requestedChange,
             findings,
             failedChecks: failed,
             checks: this.checks,
@@ -2610,6 +2628,7 @@ export class Run {
                   risk: this.risk,
                 })
               : reviewPrompt({
+                  ownerRequest: this.requestedChange,
                   securityHistory: this.securityHistory.prompt(),
                   repo: row.repository,
                   issueNumber: row.issueNumber,

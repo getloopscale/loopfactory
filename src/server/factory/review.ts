@@ -3,7 +3,13 @@ import { personaPreamble } from '../agents/prompts/personas'
 import { knowledgeRules } from '../knowledge/prompt'
 import type { RiskAssessment } from '../../shared/panel'
 import type { CheckSpec } from './evidence'
-import { checksRule, forbiddenPathsRule, FORBIDDEN_PATHS, isForbiddenPath } from './harness'
+import {
+  checksRule,
+  forbiddenPathsRule,
+  FORBIDDEN_PATHS,
+  isForbiddenPath,
+  OWNER_CHANGE_RULE,
+} from './harness'
 import type { RequiredByCheck } from './required-files'
 import { afterPublish, type Acceptance } from './change-plan'
 
@@ -115,7 +121,12 @@ function riskSection(risk: RiskAssessment): string {
   return `\nThe factory rated this change ${risk.level} risk, without a model, because:\n${risk.reasons.map((r) => `- ${r}`).join('\n')}\nRead the parts it names with that in mind. The rating does not change what you must find.\n`
 }
 
+function ownerChange(request: string): string {
+  return `# Owner's change request\n\n${request}\n\n${OWNER_CHANGE_RULE}`
+}
+
 export function reviewPrompt(input: {
+  ownerRequest?: string
   repo: string
   issueNumber: number
   title: string
@@ -148,7 +159,7 @@ You are an independent code reviewer for the repository ${input.repo}. Another a
 
 ${input.body || '(the issue has no description)'}
 ${input.plan === undefined ? saidSection(input.builderSummary) : planSection(input.plan, input.unplanned ?? [], input.builderSummary, required, input.acceptance ?? [])}${requiredSection(required)}${input.risk ? riskSection(input.risk) : ''}
-Review the work:
+${input.ownerRequest ? ownerChange(input.ownerRequest) + '\nJudge the diff against the updated issue. For each affected acceptance ID, assess the revised requirement and cite its evidence.\n\n' : ''}Review the work:
 - Read the change with \`git diff ${input.baseSha}...HEAD\` and the files it touches.
 - Decide whether it does what the issue asks, no more and no less.
 - Check that the tests test the behavior: not weakened, skipped, deleted or made to pass by changing the test command.
@@ -669,6 +680,7 @@ function findingsMethod(reviewedSha: string | undefined, changeBase: string | un
 
 /** What the builder is told when it has to go back to its work. */
 export function reworkPrompt(input: {
+  ownerRequest?: string
   findings: Finding[]
   failedChecks: { command: string; output: string }[]
   checks?: CheckSpec[]
@@ -695,6 +707,7 @@ export function reworkPrompt(input: {
       findingsMethod(input.reviewedSha, input.changeBase),
     )
   }
+  if (input.ownerRequest) parts.push(ownerChange(input.ownerRequest))
   if (input.checks?.length) parts.push(checksRule(input.checks).trimEnd())
   parts.push(
     'Keep the change limited to what the issue asks. Do not run git commit or git push: the factory commits and pushes.',
