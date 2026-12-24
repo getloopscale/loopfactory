@@ -1,9 +1,10 @@
 import { AgentStreaming, ChatMessage, ChatThread } from 'loopzero-ui'
 import { Check, Search, X } from 'lucide-react'
-import { Fragment, type ComponentType } from 'react'
+import { Fragment, useEffect, useState, type ComponentType } from 'react'
 
 import type { ChatMessageView } from '../../../shared/panel'
-import { openedIssue, textOf } from '../../lib/chat'
+import { get } from '../../lib/api'
+import { openedIssue, panelIssue, textOf } from '../../lib/chat'
 import { useCopy } from '../../lib/copy'
 import { activityOf, withoutTools } from '../../lib/activity'
 import { toRenderable } from '../../lib/renderable'
@@ -37,6 +38,67 @@ function Line({
   )
 }
 
+type IssueDetails = {
+  title: string
+  body: string
+  labels: string[]
+  comments: { author: string; body: string }[]
+}
+
+/** Keep GitHub text local to this view, outside the transcript and Markdown renderer. */
+function Issue({ repository, issueNumber }: { repository: string; issueNumber: string }) {
+  const { t } = useCopy()
+  const copy = t.chat.issueDetail
+  const [issue, setIssue] = useState<IssueDetails | null>()
+  useEffect(() => {
+    let current = true
+    const query = new URLSearchParams({ repository, issueNumber })
+    void get<IssueDetails>(`/api/panel/chat/issue?${query}`).then(
+      (data) => {
+        if (current) setIssue(data)
+      },
+      () => {
+        if (current) setIssue(null)
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [repository, issueNumber])
+
+  return (
+    <section className="space-y-2 whitespace-pre-wrap break-words rounded-lg border p-4 text-sm">
+      <strong>
+        {repository}#{issueNumber}
+      </strong>
+      {issue ? (
+        <>
+          <p className="font-medium">{issue.title}</p>
+          <dl>
+            <dt className="font-medium">{copy.description}</dt>
+            <dd>{issue.body || copy.empty}</dd>
+            <dt className="mt-2 font-medium">{copy.labels}</dt>
+            <dd>{issue.labels.join(', ') || copy.empty}</dd>
+            <dt className="mt-2 font-medium">{copy.comments}</dt>
+            {issue.comments.length ? (
+              issue.comments.map((comment, index) => (
+                <dd className="mt-1" key={index}>
+                  <strong>{comment.author}</strong>
+                  <p>{comment.body}</p>
+                </dd>
+              ))
+            ) : (
+              <dd>{copy.empty}</dd>
+            )}
+          </dl>
+        </>
+      ) : (
+        <p>{issue === null ? copy.failed : t.chat.loading}</p>
+      )}
+    </section>
+  )
+}
+
 /**
  * A conversation as the owner reads it. A call to a tool is not drawn as a card with its name and its raw
  * data: it becomes a quiet line saying what was looked at or done, and the answer comes after it.
@@ -62,6 +124,13 @@ export function Messages({
             <Line icon={Search} label={t.chat.looked} items={looked} />
             <Line icon={Check} label={t.chat.did} items={did} />
             <Line icon={X} label={t.chat.refused} items={refused} />
+            {m.role === 'assistant' &&
+              m.parts.map((part, index) => {
+                const ref = panelIssue(part)
+                return ref ? (
+                  <Issue key={`${index}-${ref.repository}#${ref.issueNumber}`} {...ref} />
+                ) : null
+              })}
             {issues.map((url) =>
               url && !mentionsIssue(textOf(said), url) ? (
                 <a key={url} href={url} className="text-sm underline">
