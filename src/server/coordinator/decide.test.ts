@@ -785,3 +785,10 @@ describe('a review that keeps finding one defect class (#1354)', () => {
     }
   })
 })
+
+it('escalates an agent configuration handoff even with a failing comparison', () => {
+  expect(
+    decide(exception({ kind: 'handoff', evidence: 'Agent configuration evaluation refused' }), [])
+      .action,
+  ).toBe('escalate')
+})

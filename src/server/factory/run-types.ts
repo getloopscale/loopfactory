@@ -94,10 +94,11 @@ export type RunTaskDeps = {
   /** What must pass on the pushed commit before a pull request opens. */
   checks?: CheckSpec[]
   /**
-   * The factory's own repository, whose agent configuration it never integrates on its own
+   * The factory's own repository, whose agent configuration requires evaluation
    * (`heldForEvaluation`). `FACTORY_REPOSITORY` unless a fork names its own.
    */
   ownRepository?: string
+  evaluationMode?: 'trial' | 'off' | 'auto'
   /**
    * Whether the builder writes a plan before it changes anything (on unless false). A builder that cannot
    * resume a session never does, since the plan would not reach the turn that does the work.
@@ -144,6 +145,8 @@ export type RunResult =
    * request and integrates it (`factory/merge-task.ts`). The run's part succeeded.
    */
   | { status: 'merging'; branch: string; sha: string; summary: string }
+  /** The approved commit is waiting for its isolated evaluation. */
+  | { status: 'evaluating'; branch: string; sha: string; summary: string }
   /** The code already did what the issue asks: the checks passed there, the reviewer agreed, the issue is closed. */
   | { status: 'resolved'; sha: string; summary: string }
   | { status: 'waiting'; question: string }

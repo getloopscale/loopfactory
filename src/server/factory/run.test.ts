@@ -26,10 +26,12 @@ import { Asked, MAX_CHECK_REWORKS, StageFailure } from './run-support'
 import { Preparation } from './sandbox-prepared'
 import type { EgressRule } from './sandbox'
 
+const queueApproval = vi.hoisted(() => vi.fn(async () => {}))
 const enterMerge = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('./merge-task', async (original) => ({
   ...(await original<typeof import('./merge-task')>()),
   enterMerge,
+  queueApproval,
 }))
 
 const stages = vi.hoisted(() => ({ entered: [] as { stage: string; detail?: object }[] }))
@@ -1010,6 +1012,7 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     repository = FACTORY_REPOSITORY,
   ) {
     enterMerge.mockClear()
+    queueApproval.mockClear()
     const run = Object.create(Run.prototype) as Record<string, unknown>
     run.c = {
       deps: {},
@@ -1077,14 +1080,28 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     expect(enterMerge).not.toHaveBeenCalled()
   })
 
+  it('hands a resolution touching a manifest hold list directly to a person', async () => {
+    const { approved, handed } = approving(
+      resolved(['src/server/factory/guards.ts', 'src/server/factory/review.ts']),
+    )
+    expect(await approved()).toMatchObject({ status: 'handoff' })
+    expect(handed[0]).toMatchObject({ sha: MERGE, cause: 'agent_configuration' })
+    expect(queueApproval).not.toHaveBeenCalled()
+    expect(enterMerge).not.toHaveBeenCalled()
+  })
+
   it('holds a conflicted file the resolution set to the integration branch version, absent from the diff', async () => {
     // The diff from the integration branch no longer lists it; the conflict does.
     const { approved, handed } = approving(
-      resolved(['src/server/factory/guards.ts'], ['src/server/factory/deliver.ts']),
+      resolved(['src/server/factory/review.ts'], ['src/server/factory/deliver.ts']),
     )
-    await approved()
-    expect(handed[0]).toMatchObject({ sha: MERGE, cause: 'agent_configuration' })
-    expect(handed[0]!.reason).toContain('src/server/factory/guards.ts')
+    expect(await approved()).toMatchObject({ status: 'evaluating', sha: MERGE })
+    expect(handed).toEqual([])
+    expect(queueApproval).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sha: MERGE }),
+      expect.objectContaining({ paths: ['src/server/factory/review.ts'], mode: 'trial' }),
+    )
   })
 
   it('holds a protected package script the resolution changed, read by the review of the resolution', async () => {

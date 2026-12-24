@@ -45,7 +45,7 @@ const JOBS = `create table if not exists loopzero_jobs (
   id text primary key, name text not null, input jsonb not null, attempts integer not null default 0,
   max_attempts integer not null default 1, available_at timestamptz not null default now(),
   locked_until timestamptz, traceparent text, idempotency_key text, created_at timestamptz not null default now(),
-  lease_token text, last_error text, failed_at timestamptz)`
+  lease_token text, last_error text, failed_at timestamptz,completed_at timestamptz)`
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -106,6 +106,14 @@ const keys = async (over: Parameters<typeof detect>[0] extends infer D ? Partial
   (await detect({ db: getDb(), now, ...over })).found.map((f) => f.key).sort()
 
 describe('stalled work', () => {
+  it('does not report an approved task waiting its turn for evaluation', async () => {
+    const id = await seed('review', 360)
+    await getPool().query(
+      "insert into loopzero_jobs (id,name,input) values ('queued-eval','evaluate-change',$1)",
+      [JSON.stringify({ taskId: id })],
+    )
+    expect(await keys()).toEqual([])
+  })
   it('flags a run that has been silent longer than any run should take', async () => {
     const stuck = await seed('build', 50)
     await seed('build', 10)

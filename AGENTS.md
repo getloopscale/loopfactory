@@ -55,7 +55,7 @@ src/server/         backend — never leaves the machine
   factory/          one task end to end: sandbox, agent, push, stage history; the repository doctor
   github/           GitHub App auth (repository-scoped tokens) and issue reads
   jobs/             defineJob files; `run-task` runs a task, `resume-task` continues one whose question was answered,
-                    `merge-task` opens and integrates the pull request of approved work, `conversation` delivers the
+                    `merge-task` opens and integrates the pull request of approved work, `evaluate-change` checks held agent configuration, `conversation` delivers the
                     owner's messages to a stopped task's agent, `plan-run` splits a goal into issues,
                     `review-pull-request` reviews a pull request the factory did not open, `prove-checks` proves
                     proposed checks, `release-check-round` runs a release check round on staging
@@ -366,7 +366,7 @@ reads that file, not a convention.
   a signature is never reclaimed, so one whose issue closed without a merged pull request is never proposed again
   (`failure_signature` is unique per repository and signature, and Evolve never reads an `improve:` one). Every
   repository of every pass is one `improver_decision` row. No file under `improver/` merges or opens a pull request.
-  The prompts are under `agents/prompts/`, so the work on them is handed over for `pnpm evals:check`.
+  The prompts are under `agents/prompts/`, so the evaluation hold applies.
 - **Judges score a sample of finished passes, and failures that repeat become one issue, never an edit.** The
   `self-improve` cron (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes.
   `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `verbosity`, each with
@@ -394,7 +394,7 @@ reads that file, not a convention.
   verdicts are then marked covered (`proposal_id`); `trial` files nothing and records one row a week for a group.
   `proposal.ts` writes the issue: what a judge wrote about a task of another repository is left out, and the rest goes
   through `plain()` and `redactSecrets`. The issue asks for a change to an agent's instructions, which is agent
-  configuration, so the work is handed over for `pnpm evals:check`. No file under `scoring/` merges or opens a pull
+  configuration, so the evaluation hold applies. No file under `scoring/` merges or opens a pull
   request. The prompts are under `agents/prompts/scorers.ts`. The panel's Self-improvement
   page reads `panel/self-improvement-board.ts`. What the owner sets there never changes what a judge is told (#1101):
   the mode, and for each scorer whether it judges, its sample and its judge's model, are one row of `setting`
@@ -584,12 +584,16 @@ reads that file, not a convention.
   reads. A panel action or a cron that checks a stage calls `outcome()` instead of comparing stages itself,
   and a new stage or event gets a row for every pair, which the types and a test require. Events nothing
   acts on yet are listed in `NOT_WIRED`.
-- **The factory never integrates a change to its own agents or its gates.** When a task of the factory's own
-  repository (`FACTORY_REPOSITORY` in `evals/cases.ts`, `ownRepository` for a fork) touches a file in
-  `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
-  `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
-  request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator escalates that handoff unless the pull request conflicts with
+- **Changes to the judge always need a person.** In the factory repository and its former names
+  (`ownRepository` for a fork), `heldForReview` takes precedence over `heldForEvaluation`. Quality gates,
+  the check implementation, hold lists, cases and baseline go straight to a draft pull request.
+  `FACTORY_EVALUATION_MODE` controls agent configuration alone. In `off` the owner runs `pnpm evals:check`.
+  In `trial` (the default) and `auto`, approved work waits in `review` for a serialized `evaluate-change`
+  job pinned to the approval event and verified SHA. The candidate runs in one isolated checkout with
+  evaluation-only credentials. Only the host judges its bundles in fresh sandboxes with the original
+  tests, reads provider costs, compares with the baseline and records a complete pass. Only `auto`
+  can take that pass to `merge-task`. Every other result goes to a person with the comparison.
+  The coordinator escalates agent_configuration handovers unless the pull request conflicts with
   the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
   base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
   override an evaluation hold or a pull request targeting another branch. A retargeted checks handoff keeps its

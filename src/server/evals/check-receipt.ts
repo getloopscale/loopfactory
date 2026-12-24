@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { AGENT_CONFIGURATION } from './cases'
+import { AGENT_CONFIGURATION, CHECK_IMPLEMENTATION } from './cases'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -16,19 +16,7 @@ import { AGENT_CONFIGURATION } from './cases'
 /** Bump it when the way a fingerprint is made changes: every older record then stops matching. */
 export const RECEIPT_VERSION = 1
 
-/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
-export const CHECK_IMPLEMENTATION = [
-  'src/server/evals/cases.ts',
-  'src/server/evals/configuration-check.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/suite.evals.test.ts',
-  'src/server/scheduler/judge.ts',
-  'src/server/scheduler/readiness.ts',
-  'src/server/agents/prompts/readiness.ts',
-]
+export { CHECK_IMPLEMENTATION } from './cases'
 
 const AGENTS_FOLDER = 'src/server/agents'
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
@@ -63,8 +51,12 @@ function walk(root: string, folder: string): string[] {
 
 /** The agent configuration files of the working tree, tests left out, sorted. */
 export function configurationFiles(root: string): string[] {
-  const all = [...AGENT_CONFIGURATION, ...walk(root, AGENTS_FOLDER)].filter((p) => !isTest(p))
-  return [...new Set([...all, ...CHECK_IMPLEMENTATION])].sort()
+  return configuredPaths(walk(root, AGENTS_FOLDER))
+}
+
+function configuredPaths(paths: string[]): string[] {
+  const agents = paths.filter((p) => p.startsWith(AGENTS_FOLDER + '/') && !isTest(p))
+  return [...new Set([...AGENT_CONFIGURATION, ...agents, ...CHECK_IMPLEMENTATION])].sort()
 }
 
 /** What a pass measured: file contents and paths, the baseline, the quick cases and the effective agent setup. */
@@ -77,6 +69,25 @@ export type FingerprintInput = {
 
 export function fingerprint(input: FingerprintInput): string {
   const files = configurationFiles(input.root).map((p) => `${p}=${digestOf(input.root, p)}`)
+  return digestInputs(input, files)
+}
+
+/** The host hashes raw git blobs read before the candidate starts. No candidate checkout on the host. */
+export function fingerprintBlobs(
+  input: Omit<FingerprintInput, 'root'>,
+  blobs: Map<string, Buffer>,
+): string {
+  const paths = configuredPaths([...blobs.keys()])
+  return digestInputs(
+    input,
+    paths.map((p) => {
+      const data = blobs.get(p)
+      return p + '=' + (data ? sha(data.toString('latin1')) : 'absent')
+    }),
+  )
+}
+
+function digestInputs(input: Omit<FingerprintInput, 'root'>, files: string[]) {
   const setup = Object.keys(input.setup)
     .sort()
     .map((k) => `${k}=${input.setup[k]}`)

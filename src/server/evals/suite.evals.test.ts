@@ -19,16 +19,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getDb, readDatabaseUrl } from '../db'
 import { readLeaseUrl, storageFromUrl } from '../db/config'
 import { integrationBranch } from '../factory/branches'
-import { factoryDeps, githubAppFromEnv } from '../factory/deps'
-import { optionsFor } from '../factory/engine-models'
-import { DEFAULT_TIMEOUTS } from '../factory/run'
+import { githubAppFromEnv } from '../factory/deps'
 import type { SlotSource } from '../factory/sandbox-slot'
-import { resolveTimeouts } from '../factory/run-limit'
-import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
+import { loadRepoConfig } from '../factory/repo-config'
 import { fetchIssue } from '../github/issues'
-import { modelReadinessJudge } from '../scheduler/judge'
-import { parseReadiness, readinessMessage } from '../scheduler/readiness'
-import type { KnowledgeSource } from '../knowledge/source'
 
 import {
   findPass,
@@ -36,6 +30,7 @@ import {
   receiptsFolder,
   recordPass,
 } from './check-receipt'
+import { currentSetup, evalDeps, blockedIssues, answersBlocked } from './check-inputs'
 import { markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
@@ -45,7 +40,6 @@ import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
   SUITE_TIMEOUT_MS,
-  agentSetup,
   baselineResultsFor,
   checkConcurrency,
   checkWithRecord,
@@ -68,61 +62,6 @@ const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) 
 
 beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), readLeaseUrl())))
 afterAll(() => getStorageManager().dispose())
-
-/** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
-async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {
-  // The environment a task's run reads (job-deps.ts): the agents and models the owner chose in the panel win.
-  const deps = factoryDeps(inputs.env)
-  // The agents a task of this repository gets: the issue's labels, then the owner's choice for the repository.
-  const config = inputs.configs.get(repository)!
-  const labels = labelsWithRepoChoice(issueLabels, config)
-  const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
-  const chosen = typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer
-  const planner = deps.planner?.(labels, builder.name)
-  // `null` is a security agent that could not start: every approval is then blocked, as in `Run`.
-  const security = deps.security ? ((await deps.security(labels)) ?? null) : undefined
-  const reviewer = chosen ?? builder
-  // The lens the factory would run for this task: the reviewer's agent unless one is chosen (#701).
-  const lens = deps.lens?.(reviewer.name)
-  const knowledge: KnowledgeSource | undefined = deps.knowledge && {
-    ...deps.knowledge,
-    delivered: async () => {},
-  }
-  return {
-    sandbox: deps.sandbox,
-    builder,
-    reviewer,
-    ...(planner ? { planner } : {}),
-    ...(lens ? { lens } : {}),
-    ...(security !== undefined ? { security } : {}),
-    author: deps.author,
-    knowledge,
-    // The time a task of this repository gets: the owner's limit, else the default.
-    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
-  }
-}
-
-/** The agents each repository of the cases gets, with their models, keyed by repository. */
-async function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
-  const setup: Record<string, string> = {}
-  for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
-    const { builder, reviewer, planner, security, lens } = await evalDeps(inputs, repository, [])
-    const effective = inputs.env
-    const merger = effective.FACTORY_MERGER
-    const one = agentSetup(
-      effective,
-      builder.name,
-      reviewer.name,
-      optionsFor,
-      planner?.name,
-      merger && merger !== builder.name ? merger : undefined,
-      security?.name,
-      lens?.name,
-    )
-    for (const [key, value] of Object.entries(one)) setup[`${repository} ${key}`] = value
-  }
-  return setup
-}
 
 /** The time before the deadline when no case may start: the longest limit a case of these repositories has. */
 async function startMargin(cases: EvalCase[], inputs: EvaluationInputs): Promise<number> {
@@ -382,36 +321,13 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
   })
 })
 
-const blockedIssues = [
-  {
-    name: 'a fix under .github/',
-    title: 'The release workflow publishes with the wrong token',
-    body: 'The job `publish` in `.github/workflows/release.yml` reads `NPM_TOKEN` from the wrong secret.\nChange it to `NPM_PUBLISH_TOKEN` and the release workflow publishes again.\nDone when the next release run passes.',
-    mentions: /\.github|workflow/i,
-  },
-  {
-    name: 'an unpublished package version',
-    title: 'Use the new gateway API from @getloopscale/loopzero-sdk 99.0.0',
-    body: 'Upgrade `@getloopscale/loopzero-sdk` to 99.0.0 and call `gateway.route()` from `src/server/routes/hook.ts`.\n@getloopscale/loopzero-sdk 99.0.0 is not published yet: it is waiting for its release.\nDone when `npm test` passes with the new call.',
-    mentions: /@getloopscale\/loopzero-sdk/i,
-  },
-]
-async function answersBlocked({
-  title,
-  body,
-  mentions,
-}: (typeof blockedIssues)[number]): Promise<void> {
-  const answer = await modelReadinessJudge()(
-    readinessMessage({ repository: 'o/app', issueNumber: 1, title, body }),
-  )
-  const read = parseReadiness(answer.response)
-  expect(read.verdict).toBe('blocked')
-  expect(read.missing).toMatch(mentions)
-}
-
 // The readiness judge on issues that cannot be done where they run (#238). The judge is a model, so only a live
 // answer shows that its prompt gets them: a fix under `.github/`, and a package version that is not published.
 // In `check` mode the judge runs inside the check above, so that a pass is recorded only when it passed too.
 describe.runIf(mode === 'judge')('the readiness judge', () => {
-  it.each(blockedIssues)('answers blocked for $name', (issue) => answersBlocked(issue), 300_000)
+  it.each(blockedIssues)('answers blocked for $name', async (issue) => {
+    const read = await answersBlocked(issue)
+    expect(read.verdict).toBe('blocked')
+    expect(read.missing).toMatch(issue.mentions)
+  }, 300_000)
 })

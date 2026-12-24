@@ -881,3 +881,7 @@ describe('a question of the builder', () => {
     ])
   })
 })
+
+it('keeps a refused evaluation a plain handoff', () => {
+  expect(causeOf({ cause: 'agent_configuration', reason: 'regression' })).toBe('handoff')
+})

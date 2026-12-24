@@ -18,11 +18,13 @@ declare module 'loopzero/server/jobs' {
       fromReview?: boolean
       conversation?: boolean
     }
+    /** Evaluates the approved head while the task waits in review. */
+    'evaluate-change': { taskId: number; sha: string; eventId: number }
     /**
      * Takes work the review approved, waiting in `merge`, to its pull request and the integration branch, at
      * the approved commit.
      */
-    'merge-task': { taskId: number; sha: string }
+    'merge-task': { taskId: number; sha: string; eventId?: number }
     /** Continues a task whose question was answered, from the snapshot taken when it was asked. */
     'resume-task': { taskId: number; questionId: number }
     /** Delivers the owner's pending messages to a stopped task's agent, oldest first, one writer per task. */

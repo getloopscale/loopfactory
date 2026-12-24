@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AGENT_CONFIGURATION,
+  CHECK_IMPLEMENTATION,
   agentConfigurationChanged,
   kindOf,
   markQuick,
@@ -468,4 +469,40 @@ describe('the check that gates a deploy', () => {
 it('holds changes to the instruction composer for evaluation', () => {
   const path = 'src/server/factory/role-instructions.ts'
   expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
+})
+
+it('protects the judge including the readiness prompt even in a mixed change', () => {
+  const paths = [
+    'src/server/evals/compare.ts',
+    'src/server/evals/cases.ts',
+    'src/server/scheduler/readiness.ts',
+    'src/server/agents/prompts/readiness.ts',
+    'src/server/evals/judge-case.ts',
+    'src/server/factory/guards.ts',
+    'src/server/factory/deps.ts',
+    'src/server/factory/harness-registry.ts',
+    'src/server/factory/engine-models.ts',
+    'src/server/jobs/evaluate-change.ts',
+    'src/server/evals/evaluation.ts',
+    'src/server/evals/evaluation-sandbox.ts',
+    'src/server/evals/evaluation-usage.ts',
+    'src/server/factory/evaluate-change.ts',
+    'src/server/factory/merge-task.ts',
+    'src/server/factory/integration.ts',
+    'evals/baseline.json',
+  ]
+  expect(heldForReview(FACTORY_REPOSITORY, [...paths, 'src/server/factory/review.ts'])).toEqual(
+    paths,
+  )
+})
+
+it.each(['ops/sandbox/Dockerfile', 'src/server/factory/e2b-template.ts'])(
+  'requires a person for an image the running template cannot exercise (%s)',
+  (path) => {
+    expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
+  },
+)
+
+it('holds every check implementation path for a person', () => {
+  expect(heldForReview(FACTORY_REPOSITORY, CHECK_IMPLEMENTATION)).toEqual(CHECK_IMPLEMENTATION)
 })

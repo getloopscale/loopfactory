@@ -23,7 +23,7 @@ import {
 import { AHEAD_OF_RUNS, jobBackend } from './job-backend'
 import { loadRepoConfig } from './repo-config'
 import type { RunResult, RunTaskDeps } from './run-types'
-import { enterStageFrom, refuseUnlessRunMayRecord } from './stages'
+import { enterStageFrom, refuseUnlessRunMayRecord, TaskCancelled, type TaskPatch } from './stages'
 import { outcome } from './transitions'
 
 /**
@@ -44,6 +44,10 @@ export type MergeDetail = {
   /** The issue's title as the run read it, which names the pre-release. */
   issueTitle: string
   pullRequestBody: string
+  evaluationReport?: string
+  evaluated?: PendingEvaluation
+  /** Already published before a hold deferred this evaluated approval. */
+  publishedPull?: number
   /** The review to record on the pull request in GitHub (#1180); a task from before it was kept has none. */
   reviewRecord?: string
   /** The size of the change at the reviewed commit; a task from before it was measured has none. */
@@ -58,31 +62,125 @@ const changeOf = (detail: MergeDetail) => ({
   ...(detail.risk ? { risk: detail.risk } : {}),
 })
 
+type MergeDeps = Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'releaseMode'>
+
 /** What the job did: the run's own result once it got that far, or why the task was not its to merge. */
 export type MergeResult = RunResult | { status: 'skipped'; reason: string }
 
-/**
- * Moves the task to `merge` and queues its `merge-task` job, in one transaction: a task never waits in
- * `merge` with no job to take it, and a job never exists for a stage that rolled back. The job's key is the
- * stage event, so approving the same commit again after a send-back queues a new job.
- */
-export async function enterMerge(taskId: number, detail: MergeDetail): Promise<void> {
+export type PendingEvaluation = {
+  integration: string
+  paths: string[]
+  mode: 'auto' | 'trial'
+  base: string
+}
+type EvaluatedApproval = {
+  eventId: number
+  record: () => void
+  owner: { id: string; lease_token: string }
+  signal?: AbortSignal
+}
+export async function enterMerge(
+  taskId: number,
+  detail: MergeDetail,
+  approval?: EvaluatedApproval,
+): Promise<void> {
+  return queueApproval(taskId, detail, undefined, approval)
+}
+
+/** Write the waiting stage and its job together. A new approval of the same
+ * commit gets a new event so an old delivery cannot take its place. */
+export async function queueApproval(
+  taskId: number,
+  detail: MergeDetail,
+  evaluation?: PendingEvaluation,
+  approval?:
+    | EvaluatedApproval
+    | {
+        mergeEventId: number
+        stage: MergeState['current']
+        heldUntil?: Date
+        pullRequestUrl?: string
+      },
+) {
+  const stage = evaluation ? 'review' : 'merge'
+  const deferred = approval && 'mergeEventId' in approval ? approval : undefined
   const client = await getPool().connect()
   try {
     await drizzle(client, { schema }).transaction(async (tx) => {
       // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
       await refuseUnlessRunMayRecord(tx as never, taskId)
+      if (approval && 'mergeEventId' in approval) {
+        await requireApproval(tx, taskId, detail.sha, approval.mergeEventId, approval.stage)
+      } else if (approval) {
+        const [row] = await tx.select().from(task).where(eq(task.id, taskId))
+        const [last] = await tx
+          .select()
+          .from(stageEvent)
+          .where(eq(stageEvent.taskId, taskId))
+          .orderBy(desc(stageEvent.id))
+          .limit(1)
+        if (
+          outcome(row, 'evaluation_due').kind !== 'action' ||
+          row.headSha !== detail.sha ||
+          last?.id !== approval.eventId ||
+          (last.detail as { refused?: unknown })?.refused ||
+          approval.signal?.aborted
+        )
+          return
+      }
       const [event] = await tx
         .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
+        .values({ taskId, stage, detail: evaluation ? { evaluation, work: detail } : detail })
         .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await tx
+        .update(task)
+        .set({
+          stage,
+          ...(evaluation ? { headSha: detail.sha } : {}),
+          ...(deferred?.pullRequestUrl ? { pullRequestUrl: deferred.pullRequestUrl } : {}),
+        })
+        .where(eq(task.id, taskId))
+      await jobBackend().enqueueInTransaction(
+        client,
+        evaluation
+          ? {
+              name: 'evaluate-change',
+              input: { taskId, sha: detail.sha, eventId: event.id },
+              concurrencyKey: 'factory-evaluation',
+              idempotencyKey: 'evaluate-' + event.id,
+              maxAttempts: 2,
+            }
+          : {
+              name: 'merge-task',
+              input: {
+                taskId,
+                sha: detail.sha,
+                ...(detail.evaluated ? { eventId: event.id } : {}),
+              },
+              idempotencyKey: `merge-${event.id}`,
+              ...(deferred?.heldUntil
+                ? {
+                    delaySeconds: Math.max(
+                      1,
+                      Math.ceil((deferred.heldUntil.getTime() - Date.now()) / 1000),
+                    ),
+                  }
+                : AHEAD_OF_RUNS),
+            },
+      )
+      // A receipt failure rolls back both the stage and its job.
+      if (approval && 'owner' in approval) {
+        // Hold the same delivery through commit. A replacement lease, even on
+        // the same job and approval, cannot authorize this worker's receipt.
+        const held = await client.query(
+          `select id from loopzero_jobs where id=$1 and lease_token=$2
+          and name='evaluate-change' and attempts=1 and locked_until>clock_timestamp()
+          and completed_at is null and failed_at is null for update`,
+          [approval.owner.id, approval.owner.lease_token],
+        )
+        if (!held.rowCount || approval.signal?.aborted) throw new Error('Evaluation lease lost')
+        if (!evaluation) approval.record()
+      }
     })
   } finally {
     client.release()
@@ -94,13 +192,58 @@ export async function mergeDetailOf(
   db: Pick<RunTaskDeps['db'], 'select'>,
   taskId: number,
 ): Promise<MergeDetail | undefined> {
+  return (await mergeEventOf(db, taskId))?.detail
+}
+
+/** A delayed merge and its predecessor can name the same SHA. Only the job
+ * queued with this approval may take it or fail it on redelivery. */
+export async function mergeForDelivery(
+  db: Pick<MergeDeps['db'], 'select'>,
+  taskId: number,
+  expectedEventId?: number,
+) {
+  const event = await mergeEventOf(db, taskId)
+  if (expectedEventId !== undefined) return event?.id === expectedEventId ? event : undefined
+  return event?.detail.evaluated || event?.detail.evaluationReport ? undefined : event
+}
+
+async function mergeEventOf(db: Pick<RunTaskDeps['db'], 'select'>, taskId: number) {
   const [event] = await db
-    .select({ detail: stageEvent.detail })
+    .select({ id: stageEvent.id, detail: stageEvent.detail })
     .from(stageEvent)
     .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'merge')))
     .orderBy(desc(stageEvent.id))
     .limit(1)
-  return (event?.detail ?? undefined) as MergeDetail | undefined
+  return event?.detail ? { id: event.id, detail: event.detail as MergeDetail } : undefined
+}
+
+class ReplacedApproval extends Error {}
+class MovedBase extends Error {
+  constructor(readonly head: string) {
+    super('The integration head moved')
+  }
+}
+
+async function requireApproval(
+  db: Pick<MergeDeps['db'], 'select'>,
+  taskId: number,
+  sha: string,
+  eventId: number,
+  stage: MergeState['current'],
+) {
+  const [row] = await db.select().from(task).where(eq(task.id, taskId))
+  if (
+    row?.stage !== stage ||
+    row.headSha !== sha ||
+    (await mergeEventOf(db, taskId))?.id !== eventId
+  )
+    throw new ReplacedApproval()
+}
+
+class StaleEvaluation extends Error {
+  constructor(reason = 'The evaluated work or integration branch changed') {
+    super(reason)
+  }
 }
 
 /** Where a merge is, so a failure is recorded at the stage it happened in. */
@@ -127,16 +270,19 @@ async function stageNow(db: RunTaskDeps['db'], taskId: number): Promise<string |
  * commit, is not touched. A failure is recorded as `failed`, at the stage it happened in, like a run's.
  */
 export async function mergeTask(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   taskId: number,
   sha: string,
+  expectedEventId?: number,
+  signal?: AbortSignal,
 ): Promise<MergeResult> {
   const [row] = await deps.db.select().from(task).where(eq(task.id, taskId))
   if (!row) throw new Error(`task ${taskId} does not exist`)
   const allowed = outcome(row, 'merge_due')
   if (allowed.kind !== 'action') return { status: 'skipped', reason: allowed.reason }
-  const detail = await mergeDetailOf(deps.db, taskId)
-  if (detail?.sha !== sha) {
+  const event = await mergeForDelivery(deps.db, taskId, expectedEventId)
+  const detail = event?.detail
+  if (!event || detail?.sha !== sha) {
     return {
       status: 'skipped',
       reason: `the merge task ${taskId} waits for is of ${detail?.sha ?? 'no commit'}, not ${sha}`,
@@ -144,15 +290,76 @@ export async function mergeTask(
   }
   const state: MergeState = { current: 'merge' }
   try {
-    return await openAndIntegrate(deps, row, detail, state)
+    return await openAndIntegrate(deps, row, detail, state, event.id, signal)
   } catch (error) {
-    const message = errorMessage(error)
+    let failure = error
+    const recordFailure = async (
+      stage: 'handoff' | 'failed',
+      facts: Record<string, unknown>,
+      patch: TaskPatch = {},
+    ) => {
+      if (!detail.evaluated && !detail.evaluationReport)
+        return enterStageFrom(deps.db, taskId, MERGING, stage, facts, patch)
+      return deps.db.transaction(async (tx) => {
+        const [current] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+        if (
+          current?.stage !== state.current ||
+          current.headSha !== sha ||
+          (await mergeEventOf(tx, taskId))?.id !== event.id
+        )
+          return false
+        return enterStageFrom(tx, taskId, [state.current], stage, facts, patch)
+      })
+    }
+    if (error instanceof ReplacedApproval || error instanceof TaskCancelled)
+      return leftWhileMerging(taskId, state.current)
+    if (error instanceof MovedBase && detail.evaluated) {
+      const { evaluated, ...approved } = detail
+      delete approved.evaluationReport
+      delete approved.publishedPull
+      try {
+        await queueApproval(
+          taskId,
+          approved,
+          { ...evaluated, base: error.head },
+          {
+            mergeEventId: event.id,
+            stage: state.current,
+          },
+        )
+        return { status: 'evaluating', branch: detail.branch, sha, summary: detail.agentSummary }
+      } catch (retryError) {
+        if (retryError instanceof ReplacedApproval || retryError instanceof TaskCancelled)
+          return leftWhileMerging(taskId, state.current)
+        failure = new StaleEvaluation(
+          'The integration head moved and the evaluation could not be queued again',
+        )
+      }
+    }
+    const message = errorMessage(failure)
+    if (failure instanceof StaleEvaluation) {
+      const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
+      const reason = [message, detail.evaluationReport].filter(Boolean).join('\n\n')
+      const recorded = await recordFailure(
+        'handoff',
+        {
+          branch: detail.branch,
+          sha,
+          reason,
+          cause: 'agent_configuration',
+          pullRequestUrl,
+        },
+        pullRequestUrl ? { pullRequestUrl } : {},
+      )
+      if (!recorded) return leftWhileMerging(taskId, state.current)
+      return { status: 'handoff', branch: detail.branch, sha, reason, pullRequestUrl }
+    }
     const mergedSha = await mergedBeforeError(deps.db, taskId, row.mergedSha)
     if (mergedSha) {
       const pullRequestUrl = state.pullRequestUrl ?? ''
       return mergedDespite(deps.db, taskId, detail, { mergedSha, pullRequestUrl }, message)
     }
-    const recorded = await enterStageFrom(deps.db, taskId, MERGING, 'failed', {
+    const recorded = await recordFailure('failed', {
       failedAt: state.current,
       error: message,
     })
@@ -209,12 +416,46 @@ async function mergedDespite(
   return { status: 'done', branch, sha, pullRequestUrl, summary: detail.agentSummary }
 }
 
+// Guard only the two writes authorizing this pull. The ordinary integration
+// path also handles clean PRs, draft retries and promotion of the merged work.
+async function integrateEvaluated(
+  work: ApprovedWork,
+  sha: string,
+  pull: Parameters<typeof integrate>[2],
+  validate: () => Promise<void>,
+) {
+  const api: GithubApi = Object.create(work.api)
+  let refused: { error: unknown } | undefined
+  api.enableAutoMerge = async (...args) => {
+    if (args[2] === pull.number) await validate()
+    return work.api.enableAutoMerge(...args)
+  }
+  api.mergePullRequest = async (...args) => {
+    if (args[2] === pull.number) {
+      try {
+        await validate()
+      } catch (error) {
+        // integrate returns GitHub merge refusals as ordinary results. Preserve
+        // the host's own failure so the job can requeue or hand over instead.
+        refused = { error }
+        throw error
+      }
+    }
+    return work.api.mergePullRequest(...args)
+  }
+  const result = await integrate({ ...work, api }, sha, pull)
+  if (refused) throw refused.error
+  return result
+}
+
 /** Opens the pull request of the approved commit, integrates it, and delivers it or leaves it waiting. */
 async function openAndIntegrate(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   row: typeof task.$inferSelect,
   detail: MergeDetail,
   state: MergeState,
+  eventId: number,
+  signal?: AbortSignal,
 ): Promise<MergeResult> {
   const { token } = await deps.github.installationToken(row.repository)
   const repo = await loadRepoConfig(deps.db, row.repository)
@@ -229,21 +470,59 @@ async function openAndIntegrate(
     integration: integrationBranch(repo),
     title: detail.title,
   }
-  // The claim: a task cancelled since the `merge_due` check is not in `merge` any more, and is left as it is.
-  const claimed = await enterStageFrom(deps.db, row.id, ['merge'], 'pr', {
-    branch: detail.branch,
-    sha: detail.sha,
-  })
+  const { evaluated, evaluationReport } = detail
+  let validateApproval: (() => Promise<void>) | undefined
+  if (evaluated || evaluationReport) {
+    validateApproval = async () => {
+      const db = deps.db
+      let branch: string | undefined
+      let head: string | undefined
+      let current: string
+      try {
+        branch = await api.branchHead(row.repository, token, work.branch)
+        head = await api.branchHead(row.repository, token, work.integration)
+        current = integrationBranch(await loadRepoConfig(db, row.repository))
+      } catch {
+        throw new StaleEvaluation('Could not confirm the evaluated work and integration heads')
+      }
+      await requireApproval(db, row.id, detail.sha, eventId, state.current)
+      if (signal?.aborted) throw new ReplacedApproval()
+      if (
+        !evaluated ||
+        !evaluationReport ||
+        !head ||
+        branch !== detail.sha ||
+        evaluated.integration !== work.integration ||
+        current !== work.integration
+      )
+        throw new StaleEvaluation()
+      if (head !== evaluated.base) throw new MovedBase(head)
+    }
+    await validateApproval()
+  }
+  const pr = { branch: detail.branch, sha: detail.sha }
+  const claimed = validateApproval
+    ? await deps.db.transaction(async (tx) => {
+        // The conditional stage update holds the task until the event check commits.
+        if (!(await enterStageFrom(tx, row.id, ['merge'], 'pr', pr))) return false
+        await requireApproval(tx, row.id, detail.sha, eventId, 'pr')
+        return true
+      })
+    : await enterStageFrom(deps.db, row.id, ['merge'], 'pr', pr)
   if (!claimed) return leftWhileMerging(row.id, 'merge')
   state.current = 'pr'
   const pull = await api.openPullRequest(row.repository, token, {
     head: detail.branch,
     base: work.integration,
     title: detail.title,
-    body: detail.pullRequestBody,
+    body: evaluationReport
+      ? detail.pullRequestBody + '\n\n' + evaluationReport
+      : detail.pullRequestBody,
   })
   state.pullRequestUrl = pull.url
-  if (detail.reviewRecord) {
+  if (detail.publishedPull !== pull.number && detail.evaluationReport && pull.draft !== undefined)
+    await api.commentOnIssue(row.repository, token, pull.number, detail.evaluationReport)
+  if (detail.publishedPull !== pull.number && detail.reviewRecord) {
     await recordReview(api, {
       ...work,
       number: pull.number,
@@ -254,7 +533,26 @@ async function openAndIntegrate(
   // Opening the pull request took a call to GitHub; a cancel that came in meanwhile keeps it from being merged,
   // and the pull request it just opened is closed, so none is left open that no task owns.
   if ((await stageNow(deps.db, row.id)) !== 'pr') return abandoned(work, pull.number)
-  const integrated = await integrate(work, detail.sha, pull)
+  await validateApproval?.()
+  const integrated = validateApproval
+    ? await integrateEvaluated(work, detail.sha, pull, validateApproval)
+    : await integrate(work, detail.sha, pull)
+  if (validateApproval && integrated.heldUntil) {
+    // No authorization yet. The CI cron must never take over this decision.
+    await validateApproval()
+    await queueApproval(row.id, { ...detail, publishedPull: pull.number }, undefined, {
+      mergeEventId: eventId,
+      stage: 'pr',
+      heldUntil: integrated.heldUntil,
+      pullRequestUrl: pull.url,
+    })
+    return {
+      status: 'merging',
+      branch: detail.branch,
+      sha: detail.sha,
+      summary: detail.agentSummary,
+    }
+  }
   if (integrated.awaitingChecks || integrated.heldUntil) {
     const waiting = await awaitChecks(work, detail, pull.url, integrated)
     // A task cancelled while auto-merge was turned on would be merged by GitHub with nobody to integrate it.
@@ -379,7 +677,7 @@ async function awaitChecks(
 
 /** The integrated work gets its pre-release, the task is done, and the release mode says what follows. */
 async function delivered(
-  deps: RunTaskDeps,
+  deps: MergeDeps,
   input: {
     work: ApprovedWork
     row: typeof task.$inferSelect

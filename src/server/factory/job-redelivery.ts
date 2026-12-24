@@ -4,7 +4,7 @@ import type { Database } from '../db'
 import { question, task, type TaskStage } from '../db/schema'
 
 import { heldByAnother, type Holder } from './job-holder'
-import { mergeDetailOf } from './merge-task'
+import { mergeForDelivery } from './merge-task'
 import { enterStage } from './stages'
 import { outcome, type Facts } from './transitions'
 
@@ -29,6 +29,8 @@ export type StoppedJob = {
   event: 'run_stopped' | 'merge_stopped'
   /** The commit a `merge-task` was queued to merge: a merge of another commit is not this job's. */
   sha?: string
+  /** Evaluated merges may wait again at the same commit under a new approval. */
+  eventId?: number
   /** The job this delivery is of (`deliveredJob`): a run another job holds, or that this one ended, is not failed. */
   jobId?: string | null
 }
@@ -74,7 +76,9 @@ export async function failStoppedTask(
   return db.transaction(async (tx) => {
     const [row] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
     if (!row) return { status: 'skipped', reason: `task ${taskId} does not exist` }
-    const waiting = job.sha ? (await mergeDetailOf(tx, taskId))?.sha : undefined
+    const waiting = job.sha
+      ? (await mergeForDelivery(tx, taskId, job.eventId))?.detail.sha
+      : undefined
     const decided = decideStopped(row, job, waiting, {
       jobId: row.runJobId,
       ended: row.runJobEndedAt !== null,

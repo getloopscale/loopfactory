@@ -363,6 +363,16 @@ describe('runCase', () => {
       return provider
     }
 
+    it('uses the pinned proof mode inside an isolated checkout', async () => {
+      vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'off')
+      const provider = withTests(sandbox())
+      const builder = agent('builder', planned(built()))
+      const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+      const result = await runCase({ ...deps(provider, builder, reviewer), testProofMode: 'auto' }, evalCase)
+      expect(result.passed).toBe(false)
+      expect(provider.backend.commands.some((c) => c.includes('/tmp/aifactory-proof'))).toBe(true)
+    })
+
     it('does not approve in auto when the tests the case adds pass on its base', async () => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
       const provider = withTests(sandbox())
@@ -1852,6 +1862,20 @@ describe('the lens in a case', () => {
   }
   afterEach(() => vi.unstubAllEnvs())
 
+  it('uses the pinned lens mode inside an isolated checkout', async () => {
+    vi.stubEnv('FACTORY_LENS_MODE', 'off')
+    const builder = agent('builder', planned(built(), built()))
+    const reviewer = agent('reviewer', [
+      { ok: true, summary: APPROVE },
+      { ok: true, summary: MAJOR },
+      { ok: true, summary: APPROVE },
+      { ok: true, summary: MAJOR },
+    ])
+    const result = await runCase({ ...deps(sandbox({ tracked }), builder, reviewer), lensMode: 'auto' }, evalCase)
+    expect(result.passed).toBe(true)
+    expect(reviewer.prompts).toHaveLength(4)
+  })
+
   it('asks nothing when the mode is off', async () => {
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
     const result = await run('off', reviewer)
@@ -2239,4 +2263,21 @@ it('applies candidate instructions to quick fixtures by role even for a shared p
   expect(builder.prompts[0]).toMatch(/Plan addition$/)
   expect(builder.prompts[1]).toMatch(/Build addition$/)
   expect(reviewer.prompts[0]).toMatch(/Review addition$/)
+})
+
+it('uses a pre-staged case base without fetching any other revision and captures the agent turns', async () => {
+  const provider = sandbox()
+  const transcript = vi.fn()
+  const builder = agent('builder', planned(built('built')))
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  await runCase(
+    { ...deps(provider, builder, reviewer), preparedBase: '/tmp/base-0', transcript },
+    evalCase,
+  )
+  expect(
+    provider.backend.commands.some(
+      (cmd) => cmd.includes('git clone') || cmd.includes('fetch origin'),
+    ),
+  ).toBe(false)
+  expect(transcript).toHaveBeenCalledWith('builder', 'built')
 })

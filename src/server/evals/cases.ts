@@ -134,6 +134,7 @@ export const kindOf = (labels: string[]): EvalCase['kind'] =>
  */
 export const AGENT_CONFIGURATION = [
   'src/server/factory/role-instructions.ts',
+  'src/server/factory/deps.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
@@ -164,12 +165,49 @@ const AGENTS_FOLDER = 'src/server/agents/'
 
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
 
+/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
+export const CHECK_IMPLEMENTATION = [
+  'src/server/evals/configuration-check.ts',
+  'src/server/factory/guards.ts',
+  'src/server/factory/deps.ts',
+  'src/server/factory/harness-registry.ts',
+  'src/server/factory/engine-models.ts',
+  'src/server/factory/security-role.ts',
+  'src/server/factory/repo-config.ts',
+  'src/server/factory/settings.ts',
+  'src/server/evals/candidate.ts',
+  'src/server/evals/check-inputs.ts',
+  'src/server/evals/evaluation.ts',
+  'src/server/evals/evaluation-sandbox.ts',
+  'src/server/evals/evaluation-usage.ts',
+  'src/server/evals/judge-case.ts',
+  'src/server/factory/evaluate-change.ts',
+  'src/server/factory/transitions.ts',
+  'src/server/jobs/evaluate-change.ts',
+  'src/server/jobs/merge-task.ts',
+  'src/server/factory/merge-task.ts',
+  'src/server/factory/integration.ts',
+  'src/server/factory/approval-handoff.ts',
+  'src/server/evals/cases.ts',
+  'src/server/evals/compare.ts',
+  'src/server/evals/suite.ts',
+  'src/server/evals/run-case.ts',
+  'src/server/evals/check-receipt.ts',
+  'src/server/evals/suite.evals.test.ts',
+  'src/server/scheduler/judge.ts',
+  'src/server/scheduler/readiness.ts',
+  'src/server/agents/prompts/readiness.ts',
+]
+
 /**
  * The quality gates and the guard against weakened tests: what decides whether work is good enough. A change
  * to one is never integrated by the factory on its own, since no evaluation measures it: the owner reads it.
  * A path that ends in `/` names a folder.
  */
+// An already-built sandbox cannot prove a change to its own image.
+export const IMAGE_INPUTS = ['ops/sandbox/Dockerfile', 'src/server/factory/e2b-template.ts']
 export const QUALITY_GATES = [
+  ...IMAGE_INPUTS,
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).
@@ -179,15 +217,9 @@ export const QUALITY_GATES = [
   'src/server/factory/test-proof.ts',
   'src/server/factory/merge-base.ts',
   'src/server/factory/base-checks.ts',
-  'src/server/evals/cases.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/configuration-check.ts',
+  ...CHECK_IMPLEMENTATION,
   'src/server/jobs/evaluate-configuration.ts',
   'src/server/panel/repository-configuration.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/suite.evals.test.ts',
   'evals/baseline.json',
   'evals/cases.json',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
@@ -277,21 +309,16 @@ export function isFactoryRepository(repository: string, own?: string): boolean {
 }
 
 /**
- * The agent configuration a change of `repository` touches. The factory never integrates such a change on
- * its own: it waits for `pnpm evals:check` and the owner. Another repository's files of the same name are
+ * The agent configuration a change of `repository` touches. Automatic integration requires a trusted
+ * evaluation pass. Another repository's files of the same name are
  * its own code, so nothing there is held. `own` is the factory's repository, another name for a fork.
  */
-export function heldForEvaluation(
-  repository: string,
-  changed: string[],
-  own?: string,
-): string[] {
+export function heldForEvaluation(repository: string, changed: string[], own?: string): string[] {
   return isFactoryRepository(repository, own) ? agentConfigurationChanged(changed) : []
 }
 
 /**
- * The quality gates a change of `repository` touches. Like the agent configuration, the factory never
- * integrates such a change on its own; unlike it, no evaluation measures it, so the owner reviews it.
+ * The quality gates a change of `repository` touches. Only a person can approve a change to a gate.
  * `scripts` are the `package.json` scripts a gate or the install before it can run that the change edits, and the
  * other keys a gate or pnpm reads (`GATE_KEYS`), by manifest (`diffFacts`): a manifest is held for them only,
  * never for a dependency version, and always when it was not read.

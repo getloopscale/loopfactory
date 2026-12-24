@@ -120,7 +120,12 @@ import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
   instructions?: Instructions
+  testProofMode?: ReturnType<typeof testProofModeFromEnv>
+  lensMode?: ReturnType<typeof lensModeFromEnv>
   sandbox: IsolatedSandboxProvider
+  /** Only inside the isolated candidate process. The host staged this base before removing GitHub access. */
+  preparedBase?: string
+  transcript?: (role: string, summary: string) => void
   builder: CodingHarness
   reviewer: CodingHarness
   /** The agent that writes the plan when it is not the builder, as `Run.planChange` uses it. */
@@ -292,6 +297,7 @@ class CaseRun {
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
     const result = await this.clock.time(step, start, role)
+    this.deps.transcript?.(role, result.summary)
     ensureLive(this.signal)
     return result
   }
@@ -550,7 +556,7 @@ class CaseRun {
     unplanned: string[],
     required: Parameters<CaseRun['review']>[2],
   ): Promise<ReviewVerdict> {
-    const mode = testProofModeFromEnv(process.env)
+    const mode = this.deps.testProofMode ?? testProofModeFromEnv(process.env)
     const proving = provedOnce(
       { mode, sha, known: this.proofs, store: { load: async () => undefined, save: async () => {} } },
       () =>
@@ -750,7 +756,7 @@ class CaseRun {
    * recorded as such and the case goes on. A lens never ends a case.
    */
   private async lens(sha: string): Promise<'pass' | 'rework'> {
-    const mode = lensModeFromEnv(process.env)
+    const mode = this.deps.lensMode ?? lensModeFromEnv(process.env)
     if (mode === 'off') return 'pass'
     for (const lens of LENSES) {
       let verdict: ReviewVerdict
@@ -1114,7 +1120,8 @@ export async function runCase(
     live()
     const created = sandbox
     const { repoDir, feed } = await clock.time('clone', async () => {
-      const repoDir = await checkout(created.backend, c)
+      const repoDir = deps.preparedBase ?? (await checkout(created.backend, c))
+      if (deps.preparedBase) await prepareDeclaredPackageManager(created.backend, repoDir)
       live()
       for (const agent of caseAgents(deps)) {
         await agent.prepare?.(created.backend)
