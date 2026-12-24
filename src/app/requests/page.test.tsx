@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -229,6 +236,28 @@ describe('the business board', () => {
       expect(screen.getByRole('region', { name: column })).toBeDefined()
   })
 
+  it('keeps cancelled requests visible and separate from engineering handoffs', async () => {
+    const cancelled = card({ column: 'cancelled', mayTakeMoreRounds: true })
+    serve({
+      cards: [
+        cancelled,
+        card({ title: 'Handed over', issueNumber: 8, column: 'with_engineering' }),
+      ],
+    })
+    render(<Page />)
+    const stopped = within(await screen.findByRole('region', { name: 'Cancelled' }))
+    expect(stopped.getByText(cancelled.title)).toBeDefined()
+    expect(stopped.getByText('paulo/app#7')).toBeDefined()
+    expect(stopped.queryByText(en.requests.withEngineering)).toBeNull()
+    expect(stopped.queryByText(en.requests.stalled)).toBeNull()
+    expect(stopped.queryByText(en.requests.mayTakeMoreRounds)).toBeNull()
+    const engineering = within(
+      screen.getByRole('region', { name: en.requests.columns.with_engineering }),
+    )
+    expect(engineering.queryByText(cancelled.title)).toBeNull()
+    expect(engineering.getByText(en.requests.withEngineering)).toBeDefined()
+  })
+
   it('puts the columns side by side, each scrolling by itself, in a board that keeps the height of the window (#1237)', async () => {
     serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'live' })] })
     render(<Page />)
@@ -237,9 +266,9 @@ describe('the business board', () => {
     const regions = Object.values(en.requests.columns).map((name) =>
       screen.getByRole('region', { name }),
     )
-    expect(regions).toHaveLength(6)
+    expect(regions).toHaveLength(7)
     for (const region of regions) expect(region.parentElement).toBe(row)
-    expect(row.style.gridTemplateColumns).toContain('repeat(6,')
+    expect(row.style.gridTemplateColumns).toContain('repeat(7,')
     expect(row.parentElement!.className).toContain('overflow-x-auto')
     for (const region of regions)
       expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
@@ -581,6 +610,7 @@ describe('the business board', () => {
       await screen.findByRole('region', { name: ptBR.requests.columns.needs_answer }),
     ).toBeDefined()
     expect(screen.getByText(ptBR.requests.stalled)).toBeDefined()
+    expect(screen.getByRole('region', { name: 'Cancelada' })).toBeDefined()
     expect(screen.getByRole('button', { name: ptBR.requests.newRequest })).toBeDefined()
   })
 
