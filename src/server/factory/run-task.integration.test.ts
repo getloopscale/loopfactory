@@ -43,6 +43,7 @@ import {
 import type { GithubApp } from '../github/app'
 import type { ChangedFile, IssueComment } from '../github/pulls'
 
+import { parseChecks } from '../../app/lib/repo-form'
 import { retryableFailure, type Stage } from '../../shared/panel'
 import { retryAt } from './auto-retry'
 import {
@@ -90,6 +91,7 @@ import {
   mergeBaseByOwner,
   mergeFixedBase,
   requestChanges,
+  requestWaitingChanges,
   retryAutomatically,
   type ActionDeps,
 } from '../panel/actions'
@@ -97,7 +99,7 @@ import { runDueRetries } from '../panel/retry-waiting'
 import { inbox, listTasks } from '../panel/queries'
 import { release } from './deliver'
 import { releaseByMode } from './integration'
-import { pollAnswers } from './waiting'
+import { pollAnswers, takeBoardAnswer } from './waiting'
 import { startOverOnLabel } from '../ingest/restart'
 import { recordAndQueue } from '../ingest/queue'
 import runJob from '../jobs/run-task'
@@ -755,6 +757,113 @@ describe('runTask', () => {
       )
     })
   })
+
+  it.each([
+    { problem: 'missing', fields: {} },
+    { problem: 'null', fields: { labels: null } },
+    { problem: 'not an array', fields: { labels: 'factory' } },
+    { problem: 'missing name', fields: { labels: [{ name: 'factory' }, {}] } },
+    { problem: 'invalid name', fields: { labels: [{ name: 42 }] } },
+    { problem: 'blank name', fields: { labels: [{ name: '  ' }] } },
+  ])(
+    'queues no merge when GitHub returns unreadable labels at review ($problem)',
+    async ({ fields }) => {
+      const id = await seedTask()
+      const issue = { number: 7, title: 'Add truncate', body: 'Write truncate.' }
+      let pushed = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' push ')) pushed = true
+          return undefined
+        }),
+      )
+      const result = await runOnly(
+        deps(sandbox, {
+          fetchIssue: (repo, number, token) =>
+            githubIssues.fetchIssue(repo, number, token, async () =>
+              Response.json({ ...issue, ...(pushed ? fields : { labels: [{ name: 'factory' }] }) }),
+            ),
+        }),
+        id,
+      )
+      expect(await stagesOf(id)).toContain('review')
+      expect(await queuedMerges(id)).toEqual([])
+      expect(result).toMatchObject({ status: 'failed' })
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+    },
+  )
+
+  function approvalRun(
+    initial: boolean,
+    atMerge: boolean,
+    title = 'Add truncate',
+    body = 'Write truncate.',
+  ) {
+    let labelled = initial
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes(' push ')) labelled = atMerge
+        return undefined
+      }),
+    )
+    return deps(sandbox, {
+      fetchIssue: async () => ({
+        number: 7,
+        title,
+        body,
+        labels: labelled ? ['needs-approval'] : [],
+      }),
+    })
+  }
+
+  it.each([true, false])(
+    'holds a checked draft for owner approval (label at intake: %s)',
+    async (initial) => {
+      const id = await seedTask()
+      const result = await runOnly(approvalRun(initial, true), id)
+      expect(result).toMatchObject({ status: 'handoff', sha: 'abc123def', pullRequestUrl: PR_URL })
+      expect(await stagesOf(id)).toEqual([
+        'sandbox',
+        'build',
+        'push',
+        'verify',
+        'review',
+        'handoff',
+      ])
+      expect(await queuedMerges(id)).toEqual([])
+      expect(seen.drafts).toEqual([true])
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+      const [handoff] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(eq(stageEvent.stage, 'handoff'))
+      expect(handoff.detail).toMatchObject({ cause: 'owner_approval' })
+      expect(await inbox(getDb())).toMatchObject([
+        {
+          kind: 'handoff',
+          summary: expect.stringMatching(/issue.*needs-approval.*owner must approve/i),
+          task: { id, approved: false },
+        },
+      ])
+    },
+  )
+
+  it.each([
+    { title: 'Add truncate', body: 'Write truncate.', initial: false },
+    { title: 'Add truncate', body: 'Do not merge until the owner approves.', initial: false },
+    { title: 'Wait for owner approval before merging', body: 'Write truncate.', initial: false },
+    { title: 'Add truncate', body: 'Write truncate.', initial: true },
+  ])(
+    'integrates without a current label ($title, $body, label at intake: $initial)',
+    async ({ title, body, initial }) => {
+      const id = await seedTask()
+      const result = await runTask(approvalRun(initial, false, title, body), id)
+      expect(result.status).toBe('done')
+      expect(seen.merges).toEqual([{ number: 12, sha: 'abc123def' }])
+    },
+  )
 
   it('ends an approved run in merge, with a merge-task job for the approved commit and no pull request yet', async () => {
     const id = await seedTask()
@@ -3027,6 +3136,56 @@ describe('runTask review loop', () => {
     expect(seen.pulls).toEqual([])
   })
 
+  it.each(['install: npm ci', 'npm ci', 'setup: npm ci', 'test: npm ci'])(
+    'blocks integration when npm test fails after %s',
+    async (line) => {
+      const checks = parseChecks(line)
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' diff -z ')) return { stdout: 'example.test.js\0' }
+          if (command.endsWith('npm test') && !onBase(command))
+            return { exitCode: 1, stderr: 'expected 2, got 3' }
+          return undefined
+        }),
+      )
+      const result = await runTask(
+        deps(sandbox, {
+          checks,
+          harness: resumableBuilder(),
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+      const rows = await getDb()
+        .select()
+        .from(evidence)
+        .where(eq(evidence.taskId, id))
+        .orderBy(evidence.id)
+      expect(rows[0]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name,
+        command: 'npm ci',
+        passed: true,
+      })
+      expect(rows[1]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name === 'test' ? 'npm-test' : 'test',
+        command: 'npm test',
+        passed: false,
+        output: expect.stringContaining('expected 2, got 3'),
+      })
+      expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+      const stages = await stagesOf(id)
+      expect(stages).not.toContain('review')
+      expect(stages).not.toContain('merge')
+      expect(seen.pulls).toEqual([])
+      expect(seen.merges).toEqual([])
+      expect(seen.branchMerges).toEqual([])
+    },
+  )
+
   it('runs the checks again on the same commit when a rework after failing checks changes nothing', async () => {
     const id = await seedTask()
     const lazy: CodingHarness = {
@@ -3683,9 +3842,13 @@ describe('runTask continuing from a branch a person sent back', () => {
   }
 
   /** Asks for changes as the panel does, and runs what that queued as the `run-task` job does. */
-  async function sendBackAndRun(id: number, note: string, overrides: Partial<RunTaskDeps>) {
+  async function sendBackAndRun(
+    id: number,
+    note: string,
+    overrides: Partial<RunTaskDeps>,
+    sandbox = new FakeSandbox(changed()),
+  ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
-    const sandbox = new FakeSandbox(changed())
     await requestChanges(
       {
         db: getDb(),
@@ -3765,6 +3928,61 @@ describe('runTask continuing from a branch a person sent back', () => {
     expect(prompts[0]).toContain('The branch already holds your earlier work')
     expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
     expect(commands.some((c) => c.includes('checkout -b factory/7'))).toBe(false)
+  })
+
+  it('carries the owner correction from a handoff through push and review', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const body = 'Intentionally fail test/release-sentinel.test.js with assert.equal(1, 2).'
+    const note = 'Use assert.notEqual(1, 2) and keep the test enabled so verification passes.'
+    const file = '/vercel/work/test/release-sentinel.test.js'
+    const passing = "test('sentinel', () => assert.notEqual(1, 2))"
+    const pushed: (string | undefined)[] = []
+    const sandbox: FakeSandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes('push origin HEAD:refs/heads/factory/7 '))
+          pushed.push(sandbox.backend.files.get(file))
+        if (dirty && command.includes('status --porcelain'))
+          return { stdout: ' M test/release-sentinel.test.js\n' }
+        return undefined
+      }),
+    )
+    const prompts: string[] = []
+    const reviewer = approving()
+    const { result, commands } = await sendBackAndRun(
+      id,
+      note,
+      {
+        fetchIssue: async () => ({ number: 7, title: 'Release sentinel', body, labels: [] }),
+        harness: {
+          ...okHarness,
+          run: async (backend, input) => {
+            prompts.push(input.prompt)
+            await backend.uploadFile(file, passing)
+            dirty = true
+            return { ok: true, summary: 'Updated the sentinel.' }
+          },
+        },
+        reviewer,
+      },
+      sandbox,
+    )
+
+    expect(prompts).toHaveLength(1)
+    expect(reviewer.prompts).toHaveLength(1)
+    for (const prompt of [prompts[0], reviewer.prompts[0]]) {
+      expect(prompt).toContain(body)
+      expect(prompt).toContain(note)
+      expect(prompt).toContain('supersedes conflicting requirements')
+    }
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(pushed).toEqual([passing])
+    expect(result).toMatchObject({ status: 'done' })
+    expect(await newestQuestion(id)).toBe(0)
   })
 
   describe("the owner's guidance to a done task", () => {
@@ -5896,6 +6114,133 @@ describe('runTask waiting for an answer', () => {
     expect(queued).toHaveLength(1)
   })
 
+  describe('owner changes across a parked run', () => {
+    const note = 'Keep the test enabled and use assert.notEqual(1, 2).'
+    const rule = 'supersedes conflicting requirements'
+
+    async function sendBackWaiting(id: number, text = note) {
+      await requestWaitingChanges(
+        { db: getDb(), inTransaction: inTx, answerTtlMs: 60_000 },
+        id,
+        await newestQuestion(id),
+        text,
+      )
+    }
+
+    it('gives a waiting send-back to the resumed builder, rework and every review', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+      const run = deps(new FakeSandbox(changed()), {
+        harness: builder,
+        reviewer,
+        fetchIssue: async () => ({
+          number: 7,
+          title: 'Sentinel',
+          body: 'Keep assert.equal(1, 2).',
+          labels: [],
+        }),
+      })
+      expect(await runTask(run, id)).toMatchObject({ status: 'waiting' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen).toHaveLength(2)
+      expect(reviewer.prompts).toHaveLength(2)
+      for (const prompt of [...builder.seen, ...reviewer.prompts]) {
+        expect.soft(prompt).toContain(note)
+        expect.soft(prompt).toContain(rule)
+      }
+    })
+
+    it('keeps the updated request through a failed check after resume', async () => {
+      const id = await seedTask()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      let checks = 0
+      const sandbox = new FakeSandbox(
+        changed((command) =>
+          command.endsWith('npm test') && ++checks <= 2
+            ? { exitCode: 1, stdout: 'sentinel failed' }
+            : undefined,
+        ),
+      )
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await runTask(run, id)
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[1]).toContain('sentinel failed')
+      expect(builder.seen[1]).toContain(note)
+      expect(reviewer.prompts[0]).toContain(note)
+    })
+
+    it('uses a new explicit correction in place of an earlier send-back', async () => {
+      const id = await seedTask()
+      branchPushed()
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(new FakeSandbox(changed()), { harness: builder, reviewer })
+      await runTask(run, id, undefined, { feedback: 'Make the sentinel fail.' })
+      await sendBackWaiting(id)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(reviewer.prompts[0]).toContain(note)
+      expect(reviewer.prompts[0]).not.toContain('Make the sentinel fail.')
+    })
+
+    it.each(['handoff', 'waiting'])(
+      'retains a %s send-back through another question',
+      async (from) => {
+        const id = await seedTask()
+        const sandbox = new FakeSandbox(changed())
+        const builder = askingBuilder({ askOnResume: from === 'waiting' ? 1 : undefined })
+        const reviewer = approving()
+        const run = deps(sandbox, { harness: builder, reviewer })
+        if (from === 'handoff') {
+          branchPushed()
+          expect(await runTask(run, id, undefined, { feedback: note })).toMatchObject({
+            status: 'waiting',
+          })
+        } else {
+          await runTask(run, id)
+          await sendBackWaiting(id)
+          expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+        }
+        replies(owner({ body: 'Keep the existing filename.' }))
+        await poll(sandbox)
+        expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+        expect(builder.seen.at(-1)).toContain('Keep the existing filename.')
+        for (const prompt of [builder.seen.at(-1), reviewer.prompts[0]]) {
+          expect.soft(prompt).toContain(note)
+          expect.soft(prompt).toContain(rule)
+        }
+      },
+    )
+
+    it('does not turn an ordinary answer matching an old decision into a change request', async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder()
+      const reviewer = approving()
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await getDb().insert(decision).values({ taskId: id, kind: 'request_changes', note })
+      await runTask(run, id)
+      const [asked] = await getDb().select().from(question).where(eq(question.taskId, id))
+      expect(
+        await takeBoardAnswer(
+          inTx,
+          asked,
+          { text: note, by: 'owner', verifiedOwner: true },
+          new Date(),
+          60_000,
+          async () => {},
+        ),
+      ).toBe(true)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(builder.seen[0]).toContain(note)
+      expect(builder.seen[0]).not.toContain(rule)
+      expect(reviewer.prompts[0]).not.toContain(note)
+    })
+  })
+
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(changed())
@@ -6447,7 +6792,13 @@ describe('the factory always makes a pre-release', () => {
       ),
     )
 
-    const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+    const result = await runTask(
+      deps(sandbox, {
+        ownRepository: 'paulo/app',
+        fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
+      }),
+      id,
+    )
 
     expect(result).toMatchObject({ status: 'handoff' })
     expect(seen.merges).toEqual([])
@@ -9567,7 +9918,13 @@ describe('the security review of approved work', () => {
       ]),
     )
 
-    const result = await runTask(deps(touchingSurface(), { security: () => security }), id)
+    const result = await runTask(
+      deps(touchingSurface(), {
+        security: () => security,
+        fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
+      }),
+      id,
+    )
 
     expect(result.status).toBe('handoff')
     expect(await queuedMerges(id)).toEqual([])

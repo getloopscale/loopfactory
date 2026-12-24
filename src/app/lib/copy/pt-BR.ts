@@ -300,6 +300,14 @@ export const ptBR: Copy = {
     signOut: 'Sair',
   },
   requests: {
+    large: 'Pedido grande — propor etapas antes de começar',
+    steps: 'Ver etapas',
+    proposed: 'Proposta',
+    pending: 'Aguardando criação',
+    confirmSteps: 'Confirmar etapas e iniciar',
+    retrySteps: 'Tentar novamente as etapas restantes',
+    progress: (n: number, total: number) => `${n} de ${total} no ar`,
+    filed: (n: number, total: number) => `${n} de ${total} issues criadas`,
     title: 'Pedidos',
     lede: 'Cada pedido, de quando você pede até estar no ar.',
     newRequest: 'Novo pedido',
@@ -810,6 +818,7 @@ export const ptBR: Copy = {
     runsInDays: (n: number) => `roda de novo em ${n}d`,
   },
   newJob: {
+    chooseRepository: 'Escolha um repositório',
     open: 'Novo trabalho',
     title: 'Novo trabalho',
     description:
@@ -820,6 +829,7 @@ export const ptBR: Copy = {
     titleField: 'Título',
     bodyField: 'O que ele deve fazer, e como você vai saber que funcionou?',
     startNow: 'Começar agora',
+    needsApproval: 'Exigir aprovação do proprietário antes do merge (needs-approval)',
     create: 'Criar trabalho',
     close: 'Fechar',
   },
@@ -1152,9 +1162,8 @@ export const ptBR: Copy = {
             : 'A fábrica consegue criar o que falta a partir da branch de release.',
       },
       label_missing: {
-        cause: (v) =>
-          `${v.repo} não tem o label "factory", que é o que pede à fábrica para pegar uma issue.`,
-        repair: () => 'A fábrica consegue criar o label.',
+        cause: (v) => `Labels ausentes em ${v.repo}: ${v.missing ?? 'factory'}.`,
+        repair: () => 'A fábrica consegue criar os labels ausentes.',
       },
       auto_merge_off: {
         cause: (v) =>
@@ -1295,7 +1304,10 @@ export const ptBR: Copy = {
           `Branches verificadas no GitHub: ${v.integration} (integração), ${v.preRelease} (pré-release), ${v.release} (release).`,
         repair: () => '',
       },
-      ok_label: { cause: () => 'O label "factory" existe.', repair: () => '' },
+      ok_label: {
+        cause: () => 'Os labels "factory" e "needs-approval" existem.',
+        repair: () => '',
+      },
       ok_auto_merge_free: {
         cause: (v) =>
           `${v.integration} não exige checks, então a fábrica faz o merge dos próprios pull requests.`,
@@ -1699,7 +1711,7 @@ export const ptBR: Copy = {
     loading: 'Carregando…',
     status: { ok: 'pronto', warn: 'conferir', missing: 'necessário' },
     readyTitle: 'Pronto para construir',
-    readyDescription: 'Planeje o trabalho ou abra uma tarefa, e a fábrica cuida do resto.',
+    readyDescription: 'Abra Pedidos para descrever o trabalho e acompanhar até entrar no ar.',
     planTheWork: 'Planejar o trabalho',
     notReadyTitle: 'Ainda não está pronto',
     notReadyDescription: 'Resolva as linhas marcadas como necessário e confira de novo.',
@@ -1858,7 +1870,11 @@ export const ptBR: Copy = {
     selfDeploy: {
       title: 'Deploys em produção',
       none: 'Nenhuma release foi avaliada ainda.',
+      serving: (commit: string) => `Produção em execução ${commit}`,
       outcome: {
+        gate_passed: 'validação em staging aprovada',
+        gate_failed: 'validação em staging falhou',
+        read_failed: 'falha de leitura',
         blocked: 'não implantada',
         waiting: 'esperando tarefas em andamento',
         trial: 'teste, não implantada',
@@ -2019,6 +2035,9 @@ export const ptBR: Copy = {
     failedTitle: 'Não consegui responder',
     noAnswer:
       'O assistente não respondeu. Não posso confirmar se a ação foi realizada. Confira antes de tentar de novo.',
+    useLastMessage: 'Usar a última mensagem como issue',
+    createManually: 'Criar issue manualmente',
+    checkIssue: 'Confira o GitHub primeiro para evitar uma issue duplicada.',
     issueCreated: 'Issue criada',
     failedHint:
       'O modelo não respondeu. O mais comum é a chave do OpenRouter estar sem crédito ou sem permissão para este modelo. A página "Configuração" mostra o que está pronto. Tente de novo em instantes.',
@@ -2269,6 +2288,11 @@ export const ptBR: Copy = {
       request: (id: string, note: string) =>
         `Devolver a tarefa ${id} ao agente com esta nota:\n${note}`,
     },
+    answerQuestion: {
+      title: 'Responder a uma pergunta pendente',
+      request: (repository: string, issueNumber: string, answer: string) =>
+        `Registrar esta resposta, continuar a tarefa e publicar a resposta em ${repository}#${issueNumber}?\n\n${answer}`,
+    },
     startIssue: {
       title: 'Iniciar uma issue existente',
       request: (repository: string, issueNumber: string) =>
@@ -2363,6 +2387,7 @@ export const ptBR: Copy = {
   activity: {
     reads: {
       factory_status: 'o estado da fábrica',
+      read_issue: 'a issue e os comentários no GitHub',
       list_tasks: 'as tarefas',
       task_detail: 'os detalhes de uma tarefa',
       backlog_progress: 'o andamento do backlog',
@@ -2378,6 +2403,7 @@ export const ptBR: Copy = {
     changes: {
       retry_task: 'começou uma tarefa de novo',
       request_changes: 'devolveu um trabalho com uma nota',
+      answer_question: 'registrou a resposta',
       start_issue: 'adicionou a etiqueta factory',
       start_job: 'abriu uma issue e começou',
       create_issue: 'abriu uma issue',
@@ -2499,6 +2525,8 @@ export const ptBR: Copy = {
           'Lê a base de conhecimento em /tmp/knowledge: as suas regras (knowledge/) e as notas da fábrica (memory/), só as globais e as deste projeto. A fábrica copia a base antes do agente começar e de novo a cada minuto em que ela muda; o sandbox nunca busca nada nem guarda credencial da base.',
         factory_status:
           'O estado da fábrica agora: tarefas por etapa, os repositórios em que ela trabalha e como cada um está configurado, a configuração dela e o andamento do alimentador do backlog.',
+        read_issue: 'Lê uma issue do GitHub, os comentários e a pergunta pendente, se houver.',
+        answer_question: 'Registra a resposta, continua a tarefa e publica a resposta no GitHub.',
         list_tasks:
           'Lista tarefas, as de atividade mais recente primeiro, filtradas por etapa, por raia ou coluna do quadro, ou por parte do nome do repositório.',
         task_detail:
@@ -2678,7 +2706,7 @@ export const ptBR: Copy = {
       'release-check':
         'Depois de cada release da fábrica, faz agentes a usarem em staging e registra o que eles reproduzem.',
       'self-deploy':
-        'Leva a produção para a release mais nova da fábrica quando a rodada de verificação dela em staging passou, e volta atrás quando ela não sobe.',
+        'Implanta a versão mais recente que passou na verificação rápida em staging e inclui a versão em execução. Restaura a anterior se a verificação de saúde falhar.',
       'self-improve':
         'Faz juízes avaliarem uma amostra das passadas de agentes concluídas, e transforma falhas que se repetem em uma issue.',
       'watch-promotions':

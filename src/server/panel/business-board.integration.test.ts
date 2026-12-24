@@ -1,7 +1,15 @@
+import { recordDelivery } from '../ingest/record'
+import { readFileSync } from 'node:fs'
+import { appendToIssueBody } from '../factory/request-marker'
+import { runPlan } from '../factory/plan'
+import { FakeGithub } from '../../test/fake-github'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import { requestPlan } from './request-plans'
+import { createPlanIssues, savePlanItems, type WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl, type Database } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -10,6 +18,8 @@ import {
   businessRequest,
   businessReview,
   ingress,
+  plan,
+  planItem,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -21,11 +31,13 @@ import {
 } from '../db/schema'
 import { plain } from '../factory/public-text'
 import { jobBackend } from '../factory/job-backend'
-import { inTransaction } from '../factory/resume-queue'
+import { inTransaction, inTransactionForPlan } from '../factory/resume-queue'
 import type { Issue } from '../github/issues'
 import type { IssueComment } from '../github/pulls'
 
 import {
+  answerChatQuestion,
+  readChatIssue,
   answerRequest,
   boardAnswerMarker,
   businessBoard,
@@ -56,7 +68,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
+    'truncate table plan, loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
   )
   await getDb().insert(repository).values({ fullName: 'Paulo/App', enabled: true })
   await getDb().insert(repository).values({ fullName: 'paulo/off', enabled: false })
@@ -288,6 +300,7 @@ describe('creating a request', () => {
     world.create = 'lose_answer'
     await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
     world.create = 'ok'
+    world.issues[0].body = appendToIssueBody(world.issues[0].body, 'Blocked by #10')
     // The retry finds the App's issue with the submission's marker: no second one.
     expect(await createRequest(deps, ALICE, one)).toMatchObject({ number: 100 })
     expect(world.issues).toHaveLength(1)
@@ -308,6 +321,56 @@ describe('creating a request', () => {
       claim: one.submissionId,
     })
     expect(await createRequest(deps, ALICE, one)).toMatchObject({ number: 100 })
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it.each(['settle', 'retry'])('keeps a claim that expires during the %s read', async (action) => {
+    const { world, deps } = github()
+    const one = request()
+    const start = Date.now()
+    world.now = new Date(start)
+    world.create = 'lose_answer'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
+    world.create = 'ok'
+    const issue = world.issues[0]
+    issue.body = appendToIssueBody(issue.body, '## Acceptance')
+    expect(issue.body.split('\n').at(-1)).toBe(requestMarker(one.submissionId))
+    world.now = new Date(start + CLAIM_WAIT_MS - 1)
+    const stale = {
+      ...deps,
+      listIssuesSince: async () => {
+        world.now = new Date(start + CLAIM_WAIT_MS + 1)
+        return []
+      },
+    }
+    await expect(
+      action === 'settle'
+        ? settleRequest(stale, ALICE, one.submissionId)
+        : createRequest(stale, ALICE, one),
+    ).rejects.toThrow('being opened')
+    expect(await settleRequest(deps, ALICE, one.submissionId)).toMatchObject({
+      created: { number: 100 },
+    })
+    expect(world.issues).toHaveLength(1)
+  })
+
+  it('does not report a release when a retry filed the issue during settlement', async () => {
+    const { deps, world } = github()
+    const one = request()
+    world.create = 'drop'
+    await expect(createRequest(deps, ALICE, one)).rejects.toThrow('fetch failed')
+    later(world)
+    world.create = 'ok'
+    const stale = {
+      ...deps,
+      listIssuesSince: async () => {
+        await createRequest(deps, ALICE, one)
+        return []
+      },
+    }
+    expect(await settleRequest(stale, ALICE, one.submissionId)).toMatchObject({
+      created: { number: 100 },
+    })
     expect(world.issues).toHaveLength(1)
   })
 
@@ -636,6 +699,96 @@ const jobs = async () =>
   (await getPool().query<{ name: string }>('select name from loopzero_jobs order by id')).rows.map(
     (r) => r.name,
   )
+
+describe('answering GitHub issues from owner chat', () => {
+  const target = { repository: 'paulo/app', issueNumber: 88 }
+  const reply = (questionId: number) => ({ ...target, questionId, answer: 'Hello!\n' })
+
+  it('reads the GitHub state and comments with or without a released task', async () => {
+    const { world, deps } = github()
+    world.issues.push({
+      repo: 'Paulo/App',
+      number: 88,
+      title: 'Greeting',
+      body: 'Choose one',
+      labels: [],
+      state: 'closed',
+    })
+    await deps.api.commentOnIssue('Paulo/App', 't', 88, 'First')
+    await deps.api.commentOnIssue('Paulo/App', 't', 89, 'Unrelated')
+    await deps.api.commentOnIssue('Paulo/App', 't', 88, 'Last')
+    expect(await readChatIssue(deps, target)).toMatchObject({
+      repository: 'Paulo/App',
+      issue: { state: 'closed', body: 'Choose one' },
+      comments: [{ body: 'First' }, { body: 'Last' }],
+      task: null,
+      question: null,
+    })
+    const id = await aTask(88, ['released'])
+    expect((await readChatIssue(deps, target)).task).toEqual({ id, stage: 'released' })
+  })
+
+  it('resolves the exact waiting issue and records one verified owner reply and resume', async () => {
+    const { world, deps } = github()
+    const other = await aTask(88, ['waiting'])
+    await getDb().update(task).set({ repository: 'other/app' }).where(eq(task.id, other))
+    const unrelated = await aQuestion(other)
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id, { origin: 'agent', body: 'Greeting?' })
+    expect(id).not.toBe(88)
+    expect(await readChatIssue(deps, target)).toMatchObject({
+      task: { id, stage: 'waiting' },
+      question: { id: q.id, body: 'Greeting?' },
+    })
+    await expect(answerChatQuestion(deps, reply(unrelated.id))).rejects.toThrow('not waiting')
+    expect(await answerChatQuestion(deps, reply(q.id))).toMatchObject({
+      taskId: id,
+      commentId: '500',
+    })
+    await expect(answerChatQuestion(deps, reply(q.id))).rejects.toThrow('already answered')
+    const [stored] = await getDb().select().from(question).where(eq(question.id, q.id))
+    expect(stored.answerReplies).toMatchObject([
+      { verifiedOwner: true, text: 'Hello!\n', by: 'owner, in panel chat' },
+    ])
+    expect(world.comments).toMatchObject([{ issue: 88, body: expect.stringContaining('Hello!\n') }])
+    expect(world.comments[0].body).toContain('panel chat')
+    expect(await jobs()).toEqual(['resume-task'])
+    expect((await readChatIssue(deps, target)).question).toBeNull()
+  })
+
+  it('refuses disabled repositories, missing tasks and superseded questions without side effects', async () => {
+    const { world, deps } = github()
+    await expect(answerChatQuestion(deps, reply(1))).rejects.toThrow('no GitHub task')
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id)
+    await aQuestion(id)
+    const disabled = { ...reply(q.id), repository: 'paulo/off' }
+    await expect(readChatIssue(deps, disabled)).rejects.toThrow('not enabled')
+    await expect(answerChatQuestion(deps, disabled)).rejects.toThrow('not enabled')
+    await expect(answerChatQuestion(deps, reply(q.id))).rejects.toThrow('not waiting')
+    expect(world.comments).toEqual([])
+    expect(await jobs()).toEqual([])
+  })
+
+  it('reconciles a lost comment confirmation without replacing the answer or queuing a second run', async () => {
+    const { world, deps } = github()
+    const id = await aTask(88, ['waiting'])
+    const q = await aQuestion(id)
+    world.comment = 'lose_answer'
+    expect((await answerChatQuestion(deps, reply(q.id))).commentId).toBeNull()
+    expect((await readChatIssue(deps, target)).unconfirmedAnswer).toEqual({
+      questionId: q.id,
+      answer: 'Hello!\n',
+    })
+    later(world)
+    await expect(answerChatQuestion(deps, { ...reply(q.id), answer: 'Welcome!' })).rejects.toThrow(
+      'original chat answer',
+    )
+    expect((await answerChatQuestion(deps, reply(q.id))).commentId).toBe('500')
+    expect(world.comments).toHaveLength(1)
+    expect(await jobs()).toEqual(['run-task'])
+  })
+})
 
 describe('answering from the board', () => {
   it.each([
@@ -1010,6 +1163,7 @@ describe('reviewing a live request', () => {
   async function live() {
     const { world, deps } = github()
     const original = await createRequest(deps, ALICE, request())
+    if (!('number' in original)) throw new Error('Expected an ordinary issue')
     const id = await aTask(original.number, [{ stage: 'released', detail: { tag: 'v1.2.0' } }])
     return { world, deps, id }
   }
@@ -1487,4 +1641,489 @@ describe('reviewing a live request', () => {
       expect(await getDb().select().from(businessRequest)).toHaveLength(1)
     },
   )
+})
+
+describe('plans inside Requests', () => {
+  it('has a review-to-plan foreign key after upgrading a database that recorded 0091', async () => {
+    const { rows } = await getPool().query(
+      `select conname from pg_constraint where conrelid='business_review'::regclass and confrelid='plan'::regclass and contype='f'`,
+    )
+    expect(rows).toEqual([{ conname: 'business_review_plan_id_plan_id_fk' }])
+  })
+  it('backfills historical plans without losing their dates, selections or issued steps', async () => {
+    const db = getDb()
+    const createdAt = new Date(Date.now() - 3 * 86_400_000)
+    const rows = await db
+      .insert(plan)
+      .values(
+        (['planning', 'ready', 'failed', 'ready', 'created'] as const).map((status, i) => ({
+          repository: 'Paulo/App',
+          status,
+          createdAt,
+          goal: 'Goal ' + i + '\nPrivate details',
+        })),
+      )
+      .returning()
+    await db.insert(planItem).values([
+      { planId: rows[1].id, title: 'Draft', body: 'A', position: 0 },
+      { planId: rows[3].id, title: 'Filed', body: 'B', position: 0, issueNumber: 71 },
+      { planId: rows[3].id, title: 'Next', body: 'C', position: 1 },
+      { planId: rows[4].id, title: 'Done', body: 'D', position: 0, issueNumber: 72 },
+      { planId: rows[4].id, title: 'Skipped', body: 'E', position: 1, selected: false },
+    ])
+    const migration = readFileSync('drizzle/0091_request_plans.sql', 'utf8')
+    for (const statement of migration.split('--> statement-breakpoint').slice(-2))
+      await getPool().query(statement)
+    await aTask(72, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const cards = await cardsOf(OWNER)
+    expect(cards).toHaveLength(5)
+    const byTitle = (n: number) => cards.find((c) => c.title === 'Goal ' + n)
+    expect(byTitle(0)?.column).toBe('queued')
+    expect(byTitle(1)?.column).toBe('needs_answer')
+    expect(byTitle(2)?.column).toBe('with_engineering')
+    expect(byTitle(3)?.plan).toMatchObject({ confirmed: true, filed: 1, total: 2 })
+    expect(byTitle(4)).toMatchObject({ column: 'live', plan: { total: 1, live: 1 } })
+    expect((await requestPlan(db, OWNER, rows[4].id)).goal).toContain('Private details')
+    expect((await cardsOf(VIEWER)).map((c) => c.title)).not.toContain('Goal 1')
+    expect(
+      (await db.select().from(businessRequest)).every(
+        (r) => r.createdAt.getTime() === createdAt.getTime(),
+      ),
+    ).toBe(true)
+    expect(await cardsOf(ALICE)).toEqual([])
+  })
+  it('migrates a created plan with pending steps and preserves a previous individual acceptance separately', async () => {
+    const db = getDb()
+    const [legacy] = await db
+      .insert(plan)
+      .values({ repository: 'Paulo/App', goal: 'Legacy', status: 'created' })
+      .returning()
+    await db.insert(planItem).values([
+      { planId: legacy.id, position: 0, title: 'First', body: 'one', issueNumber: 70 },
+      { planId: legacy.id, position: 1, title: 'Remaining', body: 'two' },
+    ])
+    const first = await aTask(70, [{ stage: 'released', detail: { tag: 'v1' } }])
+    await db.insert(businessReview).values({ taskId: first, actor: 'previous', at: new Date() })
+    for (const sql of readFileSync('drizzle/0091_request_plans.sql', 'utf8')
+      .split('--> statement-breakpoint')
+      .slice(-2))
+      await getPool().query(sql)
+    expect((await cardsOf(OWNER))[0]).toMatchObject({
+      column: 'needs_answer',
+      plan: { confirmed: true, filed: 1, total: 2 },
+    })
+    const { deps } = github()
+    const work = {
+      ...deps,
+      issues: { ...deps.issues, createMilestone: async () => 42 },
+    } as unknown as WorkDeps
+    expect((await createPlanIssues(work, legacy.id, { start: true })).created).toEqual([100])
+    await aTask(100, [{ stage: 'released', detail: { tag: 'v2' } }])
+    const [card] = await cardsOf(OWNER)
+    expect(card.column).toBe('live')
+    expect(card.review).toBeUndefined()
+    expect((await businessBoard(db, OWNER)).metrics.reviews.accepted).toBe(0)
+    expect(await reviewLive(deps, OWNER, first, { kind: 'accept' })).toMatchObject({
+      actor: OWNER.actor,
+    })
+    expect(await db.select().from(businessReview)).toHaveLength(2)
+    expect((await businessBoard(db, OWNER)).metrics.reviews.accepted).toBe(1)
+  })
+  async function drafted() {
+    const { deps, world } = github()
+    deps.planTransaction = inTransactionForPlan
+    const input = { ...request(), large: true }
+    const result = await createRequest(deps, ALICE, input)
+    if (!('planId' in result)) throw new Error('Missing plan')
+    expect(await createRequest(deps, ALICE, input)).toEqual(result)
+    expect(
+      (await getPool().query("select * from loopzero_jobs where name='plan-run'")).rows,
+    ).toHaveLength(1)
+    const api = new FakeGithub()
+    api.repo('Paulo/App').prepare()
+    await runPlan(
+      {
+        db: getDb(),
+        api,
+        sandbox: new FakeSandbox(),
+        github: {
+          installationToken: async () => ({
+            token: 't',
+            expiresAt: new Date(Date.now() + 3600000),
+          }),
+        },
+        harness: () => ({
+          name: 'planner',
+          egress: async () => [],
+          run: async () => ({
+            ok: true,
+            costUsd: 0.5,
+            summary: JSON.stringify({
+              summary: 'Three steps',
+              issues: ['Export', 'Import', 'Optional'].map((title) => ({
+                title,
+                body: title + ' data',
+              })),
+            }),
+          }),
+        }),
+      },
+      result.planId,
+    )
+    const draft = await requestPlan(getDb(), ALICE, result.planId)
+    expect(draft.status, draft.error ?? '').toBe('ready')
+    const work = {
+      db: getDb(),
+      github: deps.github,
+      issues: { ...deps.issues, createMilestone: async () => 42 },
+      recovery: deps,
+    } as unknown as WorkDeps
+    return { deps, world, work, draft }
+  }
+  it('drafts a large request before filing any issue', async () => {
+    const { world, draft } = await drafted()
+    expect(world.issues).toEqual([])
+    expect(draft).not.toHaveProperty('costUsd')
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'needs_answer', plan: { total: 3, confirmed: false, filed: 0 } },
+    ])
+    expect(await cardsOf(BOB)).toEqual([])
+    for (const subject of [BOB, VIEWER, PM])
+      await expect(requestPlan(getDb(), subject, draft.id)).rejects.toThrow('no such request')
+    expect((await cardsOf(VIEWER))[0].plan?.steps).toEqual([])
+    expect((await requestPlan(getDb(), OWNER, draft.id)).items).toHaveLength(3)
+  })
+  it.each(['several_changes', 'no_acceptance', 'ready', 'unreadable'])(
+    'judges an unmarked request with %s',
+    async (reason) => {
+      const { deps, world } = github()
+      deps.planTransaction = inTransactionForPlan
+      deps.judge = async () => ({
+        cost: 0,
+        response:
+          reason === 'unreadable'
+            ? '?'
+            : JSON.stringify({
+                verdict: reason === 'ready' ? 'ready' : 'needs_refinement',
+                reason,
+                missing: 'details',
+                question: 'How?',
+              }),
+      })
+      const result = await createRequest(deps, ALICE, request())
+      expect('planId' in result).toBe(reason === 'several_changes')
+      expect(world.issues.length).toBe(reason === 'several_changes' ? 0 : 1)
+    },
+  )
+  it('files retained steps once and accepts the whole request after the last shipment', async () => {
+    const { deps, world, work, draft } = await drafted()
+    await savePlanItems(getDb(), draft.id, [{ ...draft.items[0], title: 'Edited' }, draft.items[1]])
+    await expect(
+      createPlanIssues(work, draft.id, { start: true, approved: draft.items }),
+    ).rejects.toThrow('steps have changed')
+    expect(world.issues).toEqual([])
+    expect(await createPlanIssues(work, draft.id, { start: true })).toEqual({
+      created: [100, 101],
+      failure: null,
+    })
+    expect(world.issues.map((i) => i.title)).toEqual(['Edited', 'Import'])
+    expect(world.issues.every((i) => i.labels.includes('factory'))).toBe(true)
+    const day = 86_400_000
+    const now = Date.now()
+    await getDb()
+      .update(businessRequest)
+      .set({ createdAt: new Date(now - 4 * day) })
+      .where(eq(businessRequest.planId, draft.id))
+    const first = await aTask(100, [
+      { stage: 'released', at: new Date(now - 2 * day), detail: { tag: 'v1.0.0' } },
+    ])
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'queued', plan: { total: 2, filed: 2, live: 1 } },
+    ])
+    await expect(reviewLive(deps, ALICE, first, { kind: 'accept' })).rejects.toThrow('whole live')
+    const second = await aTask(101, [
+      { stage: 'released', at: new Date(now - day), detail: { tag: 'v1.0.1' } },
+    ])
+    await getDb()
+      .insert(agentRun)
+      .values(
+        [first, second].map((taskId, i) => ({
+          taskId,
+          role: 'builder' as const,
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: i + 1,
+        })),
+      )
+    const board = await businessBoard(getDb(), ALICE)
+    expect(board.cards).toMatchObject([
+      { column: 'live', taskId: first, plan: { total: 2, live: 2 } },
+    ])
+    expect(board.metrics).toMatchObject({ live: 1, open: 0, requestToLive: { medianMs: 3 * day } })
+    expect(board.metrics).not.toHaveProperty('costPerRequest')
+    expect((await businessBoard(getDb(), VIEWER)).metrics).not.toHaveProperty('costPerRequest')
+    expect((await businessBoard(getDb(), PM)).metrics.costPerRequest?.meanUsd).toBeCloseTo(3.5)
+    await expect(reviewLive(deps, ALICE, second, { kind: 'accept' })).rejects.toThrow('whole live')
+    await reviewLive(deps, ALICE, first, { kind: 'accept' })
+    expect((await cardsOf(ALICE))[0].review?.kind).toBe('accepted')
+    expect((await businessBoard(getDb(), OWNER)).metrics.costPerRequest?.meanUsd).toBeCloseTo(3.5)
+  })
+  async function shippedPlan() {
+    const { deps, world, work, draft } = await drafted()
+    await createPlanIssues(work, draft.id, { start: true })
+    const ship = (n: number) => aTask(n, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const first = await ship(100)
+    await ship(101)
+    await ship(102)
+    return { deps, world, first }
+  }
+  it('keeps a retry on its own step while another needs an answer and after all steps ship', async () => {
+    const { first } = await shippedPlan()
+    const db = getDb()
+    const [second] = await db.select().from(task).where(eq(task.issueNumber, 101))
+    const pending = await aQuestion(second.id, { answer: 'Earlier', answeredAt: new Date() })
+    await db.insert(requestAnswer).values({ questionId: pending.id, actor: ALICE.actor })
+    const retry = { taskId: second.id, questionId: pending.id }
+    expect((await cardsOf(ALICE))[0]).toMatchObject({
+      column: 'live',
+      taskId: first,
+      unpostedAnswer: retry,
+    })
+    await db.update(task).set({ stage: 'waiting' }).where(eq(task.issueNumber, 102))
+    const [third] = await db.select().from(task).where(eq(task.issueNumber, 102))
+    const q = await aQuestion(third.id)
+    expect((await cardsOf(ALICE))[0]).toMatchObject({
+      column: 'needs_answer',
+      taskId: third.id,
+      question: { id: q.id },
+      unpostedAnswer: retry,
+    })
+  })
+  const change = { kind: 'changes', note: 'Add navigation' } as const
+  it('preserves the requester and request kind on a plan follow-up', async () => {
+    const { deps, first } = await shippedPlan()
+    await reviewLive(deps, PM, first, change)
+    expect(await cardsOf(ALICE)).toHaveLength(2)
+    expect(
+      (await getDb().select().from(businessRequest).where(eq(businessRequest.issueNumber, 103)))[0],
+    ).toMatchObject({ personId: 1, kind: 'bug' })
+  })
+  it('excludes known step issues when reconciling an unanswered follow-up', async () => {
+    const { deps, world, first } = await shippedPlan()
+    world.create = 'drop'
+    await expect(reviewLive(deps, ALICE, first, change)).rejects.toThrow('fetch failed')
+    later(world)
+    world.create = 'ok'
+    expect(await reviewLive(deps, ALICE, first, change)).toMatchObject({ number: 103 })
+  })
+  it('refuses to adopt a filed sibling as a follow-up', async () => {
+    const { deps, world, first } = await shippedPlan()
+    world.create = 'lose_answer'
+    await expect(reviewLive(deps, ALICE, first, change)).rejects.toThrow('socket')
+    world.issues[3].number = 101
+    later(world)
+    await expect(reviewLive(deps, ALICE, first, change)).rejects.toThrow('Cannot tell')
+  })
+  it('groups an identified delivery before a lost filing response is retried', async () => {
+    const { work, draft, world, deps } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: true })
+    const issue = world.issues[0]
+    vi.stubEnv('GITHUB_APP_BOT_USER_ID', String(APP))
+    try {
+      const result = await recordDelivery(getDb(), {
+        deliveryId: 'step',
+        event: 'issues',
+        payload: {
+          repository: { full_name: issue.repo },
+          action: 'opened',
+          issue: { ...issue, user: { id: APP }, labels: [{ name: 'factory' }] },
+        },
+      })
+      if (result.status !== 'task_created') throw Error(result.status)
+      const taskId = result.taskId
+      await getDb().update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+      await getDb()
+        .insert(stageEvent)
+        .values({ taskId, stage: 'released', detail: { tag: 'v1' } })
+      for (const subject of [OWNER, PM, VIEWER, ALICE]) {
+        const board = await businessBoard(getDb(), subject)
+        expect(board.cards).toHaveLength(1)
+        expect(board.cards[0].plan).toMatchObject({ filed: 1, live: 1, total: 3 })
+        expect(board.metrics).toMatchObject({ open: 1, live: 0 })
+      }
+      await expect(reviewLive(deps, PM, taskId, { kind: 'accept' })).rejects.toThrow('whole live')
+      world.create = 'ok'
+      expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([101, 102])
+      expect(world.issues).toHaveLength(3)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+  it('refuses a recovered marker on a different filed step', async () => {
+    const { work, draft, world } = await drafted()
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      if (world.issues.length === 1) world.create = 'lose_answer'
+      return create(...args)
+    }
+    await createPlanIssues(work, draft.id, { start: true })
+    world.issues[1].number = 100
+    const retry = await createPlanIssues(work, draft.id, { start: true })
+    expect(retry.created).toEqual([])
+    expect(retry.failure).toMatch(/already linked/)
+    expect((await requestPlan(getDb(), OWNER, draft.id)).items.map((i) => i.issueNumber)).toEqual([
+      100,
+      null,
+      null,
+    ])
+  })
+  it.each(['wrong author', 'quoted marker', 'already linked'])(
+    'does not adopt a step delivery with %s',
+    async (reason) => {
+      const { work, draft, world } = await drafted()
+      world.create = 'lose_answer'
+      await createPlanIssues(work, draft.id, { start: true })
+      const issue = world.issues[0]
+      if (reason === 'already linked')
+        await getDb().insert(businessRequest).values({
+          submissionId: nextSubmission(),
+          repository: issue.repo,
+          issueNumber: issue.number,
+          kind: 'bug',
+          title: 'Other',
+          digest: 'other',
+        })
+      vi.stubEnv('GITHUB_APP_BOT_USER_ID', String(APP))
+      try {
+        await recordDelivery(getDb(), {
+          deliveryId: 'other',
+          event: 'issues',
+          payload: {
+            repository: { full_name: issue.repo },
+            action: 'opened',
+            issue: {
+              ...issue,
+              body: issue.body + (reason === 'quoted marker' ? '\nMore' : ''),
+              user: { id: reason === 'wrong author' ? OTHER_BOT : APP },
+              labels: [{ name: 'factory' }],
+            },
+          },
+        })
+        expect((await requestPlan(getDb(), OWNER, draft.id)).items[0].issueNumber).toBeNull()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    },
+  )
+  it('keeps a step claim that expires during the recovery read', async () => {
+    const { work, draft, world } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: true })
+    world.create = 'ok'
+    const [step] = await getDb().select().from(planItem).where(eq(planItem.id, draft.items[0].id))
+    const start = step.filingAt!.getTime()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(start + CLAIM_WAIT_MS - 1)
+      const stale = {
+        ...work,
+        recovery: {
+          botUserId: APP,
+          listIssuesSince: async () => {
+            vi.setSystemTime(start + CLAIM_WAIT_MS + 1)
+            return []
+          },
+        },
+      }
+      const retry = await createPlanIssues(stale, draft.id, { start: true })
+      expect(retry.failure).toMatch(/still unconfirmed/)
+      expect(world.issues).toHaveLength(1)
+      expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([
+        100, 101, 102,
+      ])
+      expect(world.issues).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not post twice when a delivery commits during retry reconciliation', async () => {
+    const { work, draft, world } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: true })
+    await getDb()
+      .update(planItem)
+      .set({ filingAt: new Date(Date.now() - CLAIM_WAIT_MS - 1000) })
+      .where(eq(planItem.id, draft.items[0].id))
+    world.create = 'ok'
+    work.recovery = {
+      botUserId: APP,
+      listIssuesSince: async () => {
+        await getDb()
+          .update(planItem)
+          .set({ issueNumber: 100, started: true, filingAt: null })
+          .where(eq(planItem.id, draft.items[0].id))
+        return []
+      },
+    }
+    await createPlanIssues(work, draft.id, { start: true })
+    expect(world.issues).toHaveLength(3)
+    expect((await requestPlan(getDb(), OWNER, draft.id)).items.map((i) => i.issueNumber)).toEqual([
+      100, 101, 102,
+    ])
+  })
+  it.each([true, false])(
+    'recovers the original start choice (%s) when retrying with another choice',
+    async (start) => {
+      const { work, draft, world } = await drafted()
+      world.create = 'lose_answer'
+      await createPlanIssues(work, draft.id, { start })
+      world.create = 'ok'
+      await createPlanIssues(work, draft.id, { start: !start })
+      expect((await requestPlan(getDb(), OWNER, draft.id)).items.map((i) => i.started)).toEqual([
+        start,
+        !start,
+        !start,
+      ])
+      expect(world.issues).toHaveLength(3)
+    },
+  )
+  it('starts a recovered unlabelled issue on a Requests retry without filing it twice', async () => {
+    const { work, draft, world } = await drafted()
+    world.create = 'lose_answer'
+    await createPlanIssues(work, draft.id, { start: false })
+    world.create = 'ok'
+    const add = vi.spyOn(work.issues, 'addLabels')
+    await createPlanIssues(work, draft.id, { start: true, approved: draft.items })
+    expect(add).toHaveBeenCalledWith(draft.repository, expect.any(String), 100, ['factory'])
+    expect(world.issues.map((i) => i.number)).toEqual([100, 101, 102])
+    expect(world.issues.slice(1).every((i) => i.labels.includes('factory'))).toBe(true)
+    expect((await requestPlan(getDb(), ALICE, draft.id)).items.every((i) => i.started)).toBe(true)
+  })
+  it('resumes a partially filed request without duplicating steps', async () => {
+    const { world, work, draft } = await drafted()
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      if (world.issues.length === 1) world.create = 'lose_answer'
+      return create(...args)
+    }
+    expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([100])
+    expect((await cardsOf(VIEWER))[0].plan).toMatchObject({
+      total: 3,
+      filed: 1,
+      confirmed: true,
+      canOpen: false,
+      steps: [{ title: 'Export' }],
+    })
+    await expect(savePlanItems(getDb(), draft.id, [])).rejects.toThrow('already been confirmed')
+    world.create = 'ok'
+    world.issues[1].body = appendToIssueBody(world.issues[1].body, '## Scope decision')
+    work.issues.createIssue = create
+    expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([101, 102])
+    expect(world.issues).toHaveLength(3)
+    expect((await cardsOf(ALICE))[0].plan).toMatchObject({ total: 3, filed: 3, live: 0 })
+  })
 })

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { getDb } from '../db'
 import { jobDeps } from '../factory/job-deps'
 import {
+  GUARDED_ATTEMPTS,
   failStoppedTask,
   giveBackStoppedResume,
   logStopped,
@@ -21,7 +22,7 @@ export default defineJob('resume-task', {
     questionId: z.number().int().positive(),
   }),
   // A resume spends the agent's budget again, so like `run-task` it does not retry on its own.
-  maxAttempts: 1,
+  maxAttempts: GUARDED_ATTEMPTS,
   async handler({ input, signal, extendLease, attempt }) {
     // The worker that ran this job stopped and its lease lapsed. Stopped before the run left `waiting`, it gives the
     // answer back to a new resume (#947); stopped later, the task fails for a person instead of resuming twice.

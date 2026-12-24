@@ -48,7 +48,7 @@ beforeEach(async () => {
     'check_suite',
     'check_run',
   )
-  repo().prepare().labels.add('factory')
+  repo().prepare().labels.add('factory').add('needs-approval')
   repo().files('workspace', { 'AGENTS.md': '# guide' })
 })
 afterAll(() => getStorageManager().dispose())
@@ -516,13 +516,13 @@ describe('repairing what the doctor found', () => {
     )
   })
 
-  it('creates the factory label', async () => {
-    repo().labels.delete('factory')
+  it.each(['factory', 'needs-approval'])('creates the missing %s label', async (label) => {
+    repo().labels.delete(label)
     expect(await check('label')).toMatchObject({ status: 'warn', canRepair: true })
 
     const report = await repairRepository(deps(), NAME, 'label')
 
-    expect(repo().labels.has('factory')).toBe(true)
+    expect(repo().labels.has(label)).toBe(true)
     expect(found(report.items, 'label').status).toBe('ok')
   })
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { journeyPrompt } from '../agents/prompts/release-check'
+import { journeyPrompt, reproducePrompt } from '../agents/prompts/release-check'
 
-import { JOURNEYS } from './journeys'
+import { DELIBERATE_FAILURES, JOURNEYS, PROOF_PREFIXES } from './journeys'
 
 describe('the journeys of a release check round', () => {
   it('have keys a signature can be made from, each used once', () => {
@@ -20,6 +20,40 @@ describe('the journeys of a release check round', () => {
     expect(
       JOURNEYS.filter((j) => inside.test([...j.steps, j.oracle].join(' '))).map((j) => j.key),
     ).toEqual([])
+  })
+
+  it('proves the saved proposal before judging repository health', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'enable-a-repository')!
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['o/test', 'o/other'] },
+      journey,
+    )
+    expect(prompt).toMatch(/Set this up for me.*Use this.*save.*Prove these checks.*wait/i)
+    expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
+    expect(prompt).toContain('Only these exact standalone statements')
+    for (const phrase of DELIBERATE_FAILURES) expect(prompt).toContain(`- ${phrase}\n`)
+    for (const prefix of PROOF_PREFIXES) expect(prompt).toContain(`“${prefix}”`)
+    expect(prompt).toContain('Proof for owner/name')
+    expect(prompt).toContain('Checked access for owner/name')
+    expect(prompt).toContain('App has no access')
+    expect(prompt).toContain('O App não tem acesso')
+    expect(prompt).toContain('Not listed in Repositories')
+    expect(prompt).toContain('fully loaded')
+    expect(prompt).toContain('continue to the next permitted repository')
+    expect(prompt).toContain('at least one deliberate failure')
+    expect(prompt).not.toContain('every permitted repository failed deliberately')
+    expect(prompt).toContain('one evidence entry per permitted repository')
+    expect(prompt).toContain('this test deliberately fails')
+    expect(prompt).toContain('This test is meant to fail')
+    expect(prompt).toContain('Error: release check intentionally fails')
+    expect(prompt).toContain('Error: This is an intentional failure.')
+    expect(prompt).toContain('This test was designed to fail.')
+    expect(prompt).toContain('conditional')
+    expect(prompt).toContain('even after the screenshot limit')
+    expect(prompt).toContain('"prepared":false')
+    expect(prompt).toContain('unexpected proof failure')
+    expect(prompt).toContain('unproven health item caused by that deliberate failure')
+    expect(journey.oracle).toMatch(/enabled.*no item the owner must fix.*three branches/)
   })
 
   it('send work back on a task it can make itself, never one already delivered', () => {
@@ -40,10 +74,12 @@ describe('the journeys of a release check round', () => {
       expect(prepare).toMatch(/^Only if you found no such task/)
     })
 
-    it('prepares work through panel chat before attempting approval in an empty inbox', () => {
+    it('prepares labelled work through Engineering before attempting approval in an empty inbox', () => {
       expect(pick).toContain('An empty inbox is normal')
-      expect(prepare).toMatch(/panel chat.*open an issue.*enabled test repository.*start/)
-      expect(prepare).toContain('owner decision')
+      expect(prepare).toMatch(
+        /Require owner approval before merging.*needs-approval label.*Start now.*Create job/,
+      )
+      expect(prepare).not.toMatch(/request that the wording|panel chat/i)
       expect(follow).toMatch(/follow.*return to the inbox.*handed over.*pushed commit/)
       const prompt = journeyPrompt(
         { url: 'https://staging.example', repositories: ['owner/test'] },
@@ -63,10 +99,8 @@ describe('the journeys of a release check round', () => {
       expect(follow).toMatch(/handed over.*missing from the inbox.*both views/)
     })
 
-    it('offers New job as an alternative only when there is no eligible handoff', () => {
-      expect(prepare).toMatch(
-        /Only if you found no such task.*Alternatively, open Engineering.*New job/,
-      )
+    it('uses New job only when there is no eligible handoff', () => {
+      expect(prepare).toMatch(/Only if you found no such task.*open Engineering.*New job/)
       expect(prepare).toMatch(/New job.*test repository.*Start now.*Create job/)
     })
 
@@ -125,5 +159,23 @@ it('gives every journey a way to report a staging outage after preflight', () =>
     expect(
       journeyPrompt({ url: 'https://staging.example', repositories: ['o/test'] }, journey),
     ).toContain('"environmentUnavailable":true')
+  }
+})
+
+it('distinguishes inaccessible GitHub evidence from an observed release failure on both passes', () => {
+  const staging = { url: 'https://staging.example', repositories: ['o/test'] }
+  const release = JOURNEYS.find((j) => j.key === 'release')!
+  const first = journeyPrompt(staging, release)
+  expect(first).toContain(release.oracle)
+  const second = reproducePrompt(staging, {
+    title: release.title,
+    steps: release.steps.join('\n'),
+    expected: release.oracle,
+    actual: 'GitHub required sign-in.',
+  })
+  for (const prompt of [first, second]) {
+    expect(prompt).toContain('"githubUnavailable":true')
+    expect(prompt).toContain('access alone prevents a verdict')
+    expect(prompt).toContain('report the observed discrepancy')
   }
 })

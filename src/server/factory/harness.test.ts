@@ -565,6 +565,25 @@ describe('buildPrompt', () => {
     expect(prompt).not.toContain('QUESTION:')
   })
 
+  it('applies the owner correction over the original issue while keeping verification', () => {
+    const input = {
+      repo: 'o/r',
+      issueNumber: 121,
+      title: 'Release sentinel',
+      body: 'Intentionally fail with assert.equal(1, 2).',
+      branch: 'factory/121',
+      feedback: 'Use assert.notEqual(1, 2) and keep the test enabled.',
+    }
+    const prompt = buildPrompt({ ...input, ownerChange: true })
+    expect(prompt).toContain(input.feedback)
+    expect(prompt).toContain('supersedes conflicting requirements')
+    expect(prompt).toContain('verification checks in force')
+    expect(buildPrompt(input)).not.toContain('supersedes conflicting requirements')
+    expect(buildPrompt({ ...input, feedbackFrom: 'checks' })).not.toContain(
+      'supersedes conflicting requirements',
+    )
+  })
+
   it('says the repository checks, not a person, sent the work back when they did', () => {
     const base = { repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' }
     const fromChecks = buildPrompt({ ...base, feedback: 'CI failed', feedbackFrom: 'checks' })

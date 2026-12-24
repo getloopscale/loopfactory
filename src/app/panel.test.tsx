@@ -301,6 +301,29 @@ describe('task page', () => {
     )
   })
 
+  it('shows earlier failures and the summary when failed evidence is expanded', async () => {
+    const output = [
+      'not ok 1 - missing greeting',
+      'not ok 5 - incorrect title',
+      'ok 6 - passing test\n'.repeat(250),
+      'not ok 21 - release check intentionally fails',
+      '# tests 41\n# pass 38\n# fail 3',
+    ].join('\n')
+    const task = detail()
+    serve({
+      'GET /api/panel/tasks/5': detail({
+        evidence: [{ ...task.evidence[0], passed: false, exitCode: 1, output }],
+      }),
+    })
+    renderTask()
+
+    const summary = await screen.findByText(en.task.output, { selector: 'summary' })
+    fireEvent.click(summary)
+    const disclosure = summary.closest('details')
+    expect(disclosure?.open).toBe(true)
+    expect(disclosure?.querySelector('pre')?.textContent).toBe(output)
+  })
+
   it('shows the outcome of the test proof beside the checks', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
@@ -1117,6 +1140,7 @@ const report = (over: Partial<HealthReport> = {}): HealthReport => ({
   },
   findings: [],
   assistProviders: [],
+  servedCommit: null,
   selfDeploys: [],
   ...over,
 })
@@ -1561,6 +1585,7 @@ describe('health', () => {
     const target = 'b'.repeat(40)
     serve({
       'GET /api/panel/health': report({
+        servedCommit: 'c'.repeat(40),
         selfDeploys: [
           {
             id: 2,
@@ -1596,6 +1621,7 @@ describe('health', () => {
     )
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
+    expect(screen.getByText(d.serving('cccccccccccc'))).toBeDefined()
     expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
     expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()
