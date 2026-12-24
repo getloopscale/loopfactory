@@ -28,12 +28,16 @@ const explicit = /(?:you do not need to|(?:document|explain) how to)/
 const independent = /(?=you must |(?:do not|don't|never) merge )/
 const lead = `(?:${task}|${milestone})${connector.source}`
 const renewed = `${explicit.source}${objects.source}${connector.source}${independent.source}`
-const command = `${start.source}(?:please )?(?:${lead}|${renewed})?(?:please )?(?:you must (?!not )|you (?=must not ))?`
+const prefix = /(?:please )?(?:you must (?!not )|you (?=must not ))?/
+const instruction = `${prefix.source}(?:(?:${lead}|${renewed})${prefix.source})?`
+const command = `${start.source}${instruction}`
 const merge =
   /(?:(?:do not|don't|never|must not|mustn't|should not|shouldn't) merge (?:until|without|unless|before)|(?:only merge|merge only) (?:after|once|when|with|if))/
 const approval =
   /(?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b)/
-const subject = `(?! (?:[\\w-]+ )*waiver\\b)${objects.source}`
+// A waiver can itself need approval. "Waiver wording" still names work.
+const waiverObject = /waiver(?=$|[,.!?;]| (?:of|for|is|has|before|after|and|to)\b)/
+const subject = `(?! (?:[\\w-]+ )*${waiverObject.source})${objects.source}`
 const passive = /(?:explicitly )?approved by (?:the )?owner\b/
 const gate = `${merge.source}(?: ${prerequisite} and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
 const request =
@@ -48,7 +52,7 @@ const beforeMerge = /\bbefore (?:merging|merge|integration)\b/
 const required = [
   gate,
   `${request.source}${qualifier.source}${timing} ${beforeMerge.source}`,
-  `${beforeMerge.source},? (?:${task}${connector.source})?(?:please )?${request.source}(?! (?:for|on) (?:the )?(?:publishing|publication|release|deployment) only\\b)`,
+  `${beforeMerge.source},? ${instruction}${request.source}(?! (?:for|on) (?:the )?(?:publishing|publication|release|deployment) only\\b)`,
 ].map((form) => new RegExp(`${command}${form}(?![^.!?;]*\\?)`))
 
 // Waivers describe a list of subjects, never actions. A comma before "and"
@@ -56,10 +60,17 @@ const required = [
 const item =
   /(?: (?!and\b|but\b|then\b|before\b|after\b|owner approval\b|make sure\b|ensure\b)[\w'/-]+)+/
 const scope = `(?:for|of|on)${item.source}(?:(?:,${item.source})+(?:,? and${item.source})?|(?: and${item.source})*)`
-const waived =
-  /(?:made )?(?:waived|bypassed|optional|unnecessary|(?:not|no longer) (?:required|needed|necessary|mandatory|compulsory))/
+// Modifiers can appear on either side of an auxiliary ("has formally
+// been waived", "has been formally waived"). Keep them local to the waiver.
+const modifiers = /(?:[a-z-]+ly )*/
+const auxiliary = `(?:is|has ${modifiers.source}been|(?:to|will) ${modifiers.source}be)`
+const waived = `(?:(?:made ${modifiers.source})?(?:waived|bypassed|optional|unnecessary)|(?:not|no longer) ${modifiers.source}(?:required|needed|necessary|mandatory|compulsory))`
 const waiver = new RegExp(
-  `\\bowner approval(?:(?: ${scope})? (?:is|has been|to be|will be))? ${waived.source}\\b`,
+  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${modifiers.source}${waived}\\b`,
+  'g',
+)
+const approveWaiver = new RegExp(
+  `\\bapprove(?:s|d)? (?:an? |the )?(?:approval )?${waiverObject.source}`,
   'g',
 )
 
@@ -73,7 +84,7 @@ function mandatory(line: string): boolean {
     .replace(/\b(?:explicit )?approval (?:from|by) (?:the )?owner\b/g, 'owner approval')
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
     .replace(/\b(merge|merging) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, '$1')
-    .replace(/\b(?:the )?owner has approved a waiver of owner approval\b/g, '…')
+    .replace(approveWaiver, '…')
     .replace(waiver, '…')
 
   return required.some((form) => form.test(text))
