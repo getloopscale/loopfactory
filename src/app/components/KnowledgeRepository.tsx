@@ -182,7 +182,7 @@ export function KnowledgeRepository({ onChanged }: { onChanged: () => void }) {
             <p>{k.notOkf}</p>
             <ul className="mt-1 list-disc pl-5 text-muted-foreground">
               {status.okfProblems.slice(0, 5).map((problem) => (
-                <li key={problem}>{problem}</li>
+                <li key={problem}>{k.okfProblem(problem)}</li>
               ))}
             </ul>
           </div>

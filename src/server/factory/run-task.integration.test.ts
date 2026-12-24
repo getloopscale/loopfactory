@@ -41,6 +41,7 @@ import {
 import type { GithubApp } from '../github/app'
 import type { ChangedFile, IssueComment } from '../github/pulls'
 
+import { parseChecks } from '../../app/lib/repo-form'
 import { retryableFailure, type Stage } from '../../shared/panel'
 import { retryAt } from './auto-retry'
 import {
@@ -3025,6 +3026,56 @@ describe('runTask review loop', () => {
     expect(result.status === 'failed' && result.error).toContain('abc123d restored')
     expect(seen.pulls).toEqual([])
   })
+
+  it.each(['install: npm ci', 'npm ci', 'setup: npm ci', 'test: npm ci'])(
+    'blocks integration when npm test fails after %s',
+    async (line) => {
+      const checks = parseChecks(line)
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' diff -z ')) return { stdout: 'example.test.js\0' }
+          if (command.endsWith('npm test') && !onBase(command))
+            return { exitCode: 1, stderr: 'expected 2, got 3' }
+          return undefined
+        }),
+      )
+      const result = await runTask(
+        deps(sandbox, {
+          checks,
+          harness: resumableBuilder(),
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+      const rows = await getDb()
+        .select()
+        .from(evidence)
+        .where(eq(evidence.taskId, id))
+        .orderBy(evidence.id)
+      expect(rows[0]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name,
+        command: 'npm ci',
+        passed: true,
+      })
+      expect(rows[1]).toMatchObject({
+        sha: 'abc123def',
+        name: checks[0].name === 'test' ? 'npm-test' : 'test',
+        command: 'npm test',
+        passed: false,
+        output: expect.stringContaining('expected 2, got 3'),
+      })
+      expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+      const stages = await stagesOf(id)
+      expect(stages).not.toContain('review')
+      expect(stages).not.toContain('merge')
+      expect(seen.pulls).toEqual([])
+      expect(seen.merges).toEqual([])
+      expect(seen.branchMerges).toEqual([])
+    },
+  )
 
   it('runs the checks again on the same commit when a rework after failing checks changes nothing', async () => {
     const id = await seedTask()

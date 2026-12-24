@@ -78,6 +78,127 @@ const RECIPE_WHY: Record<string, (v: Record<string, string>) => string> = {
   status: (v) => `o GitHub respondeu ${v.detail} ao lê-lo`,
 }
 
+// The knowledge mirror stores OKF findings as text. Match only complete factory
+// messages, keeping the original path, versions and any YAML parser output.
+function okfProblem(problem: string): string {
+  if (problem === 'index.md is missing at the root') return 'Falta o arquivo index.md na raiz'
+  if (problem === 'index.md at the root does not say okf_version')
+    return 'index.md na raiz não informa okf_version'
+  const version = /^index\.md at the root says okf_version (.*); the factory writes (\S+)$/s.exec(
+    problem,
+  )
+  if (version)
+    return `index.md na raiz informa okf_version ${version[1]}, mas a fábrica grava a versão ${version[2]}`
+  const match =
+    /^(index\.md at the root|.*\.[mM][dD]) (has no front matter|has no type in its front matter|has front matter that is not a mapping|has front matter that is not YAML \((.*)\))$/s.exec(
+      problem,
+    )
+  if (!match) return problem
+  const path = match[1] === 'index.md at the root' ? 'index.md na raiz' : match[1]
+  switch (match[2]) {
+    case 'has no front matter':
+      return `${path} não tem metadados`
+    case 'has no type in its front matter':
+      return `${path} não informa type nos metadados`
+    case 'has front matter that is not a mapping':
+      return `${path} tem metadados que não formam um mapa`
+    default:
+      return `${path} tem metadados em YAML inválido (${match[3]})`
+  }
+}
+
+function dockerReason(reason: string): string {
+  switch (reason) {
+    case "the docker command is not on the server's PATH":
+      return 'o comando docker não está no PATH do servidor'
+    case "the factory's service user may not open the Docker socket":
+      return 'o usuário do serviço da fábrica não tem permissão para abrir o socket do Docker'
+    case 'the Docker daemon is not running, or its socket is not where the client looks':
+      return 'o serviço do Docker está parado ou o socket não está onde o cliente procura'
+    case 'docker ps failed':
+      return 'o comando docker ps falhou'
+    default:
+      return reason.replace(/^no answer within (\d+(?:\.\d+)?) s$/, 'sem resposta em $1 s')
+  }
+}
+
+// Errors from the credential checks, GitHub client and stored sync state arrive
+// as strings. Translate only the factory's wrapper, never the provider's reply.
+const setupErrors: [RegExp, string][] = [
+  [
+    /^(FACTORY_(?:CLAUDE|CODEX)_AUTH) must be api-key or subscription, got (.*)$/s,
+    '$1 deve ser api-key ou subscription, mas recebeu $2',
+  ],
+  [
+    /^CLAUDE_CODE_OAUTH_TOKEN is not set \(run `claude setup-token`\)$/,
+    'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`)',
+  ],
+  [
+    /^CLAUDE_CODE_OAUTH_TOKEN is not set \(run `claude setup-token`\), and neither is ANTHROPIC_API_KEY$/,
+    'CLAUDE_CODE_OAUTH_TOKEN não está configurado (execute `claude setup-token`) e ANTHROPIC_API_KEY também não',
+  ],
+  [/^OPENAI_API_KEY is not set$/, 'OPENAI_API_KEY não está configurada'],
+  [
+    /^no Codex login in (.*) \(connect Codex from the Setup page\)$/s,
+    'Não há login do Codex em $1 (conecte o Codex na página Configuração)',
+  ],
+  [
+    /^OPENAI_API_KEY is not set and there is no Codex login in (.*) \(connect Codex from the Setup page\)$/s,
+    'OPENAI_API_KEY não está configurada e não há login do Codex em $1 (conecte o Codex na página Configuração)',
+  ],
+  [
+    /^GitHub answered (\d+) listing installations$/,
+    'O GitHub respondeu $1 ao listar as instalações',
+  ],
+  [
+    /^GitHub answered (\d+) minting a listing token$/,
+    'O GitHub respondeu $1 ao gerar o token de listagem',
+  ],
+  [
+    /^GitHub answered (\d+) listing repositories$/,
+    'O GitHub respondeu $1 ao listar os repositórios',
+  ],
+  [/^GitHub answered (\d+) listing deliveries$/, 'O GitHub respondeu $1 ao listar as entregas'],
+  [/^GitHub answered (\d+) reading the App$/, 'O GitHub respondeu $1 ao consultar o aplicativo'],
+  [
+    /^GitHub described the App without its slug, owner or events: /,
+    'O GitHub não informou o identificador, o proprietário ou os eventos do aplicativo: ',
+  ],
+  [
+    /^GitHub rate limit spent: (\S+ \S+) was refused with (\d+) for the (\S+) limit, until (\d{4}-\S+)/,
+    'Limite do GitHub atingido: $1 recebeu $2 pelo limite de $3 até $4',
+  ],
+  [/^the GitHub App is not installed on (\S+)$/, 'O GitHub App não está instalado em $1'],
+  [
+    /^GitHub answered (\d+) looking up the installation of (\S+)$/,
+    'O GitHub respondeu $1 ao consultar a instalação de $2',
+  ],
+  [
+    /^GitHub answered (\d+) minting a token for (\S+)$/,
+    'O GitHub respondeu $1 ao gerar um token para $2',
+  ],
+  [/^GitHub answered (\d+) reading (\S+\/\S+): /, 'O GitHub respondeu $1 ao ler $2: '],
+  [
+    /^(\S+) has no branch (\S+) to read the rules from$/,
+    '$1 não tem a branch $2 para ler as regras',
+  ],
+  [
+    /^the remote (\S+) moved; the next pass fetches it and tries again$/,
+    'A branch remota $1 mudou. A próxima execução vai buscá-la e tentar de novo',
+  ],
+  [/^git (\S+) exited (\d+): /, 'git $1 terminou com código $2: '],
+  [/^git (\S+) exited by a signal: /, 'git $1 foi interrompido por um sinal: '],
+  [/^not a branch name git can take: /, 'Nome de branch inválido para o git: '],
+  [/^not a commit id: /, 'Identificador de commit inválido: '],
+]
+
+function setupError(error: string): string {
+  for (const [pattern, translated] of setupErrors) {
+    if (pattern.test(error)) return error.replace(pattern, translated)
+  }
+  return error
+}
+
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
   configuration: {
@@ -223,6 +344,7 @@ export const ptBR: Copy = {
     },
     form: {
       title: 'Novo pedido',
+      scrollHint: 'Role o formulário para baixo para ver os outros campos e o botão Criar pedido.',
       repository: 'Produto',
       kind: 'Tipo',
       kinds: {
@@ -554,7 +676,7 @@ export const ptBR: Copy = {
       factory: 'aberta pela fábrica',
       linear: 'do Linear',
     },
-    checksPassed: (passed: number, total: number) => `checks ${passed}/${total}`,
+    checksPassed: (passed: number, total: number) => `verificações ${passed}/${total}`,
     ci: {
       running: (done: number, total: number) => `CI ${done}/${total}`,
       passed: 'CI passou',
@@ -570,12 +692,12 @@ export const ptBR: Copy = {
     needsRefinement: (missing: string) =>
       missing ? `precisa de refinamento: ${missing}` : 'precisa de refinamento',
     blocked: (missing: string) => (missing ? `bloqueada: ${missing}` : 'bloqueada'),
-    attempt: (n: number) => `tentativa ${n} de 3`,
+    attempt: (n: number) => `tentativa ${n}`,
     leadTime: {
       on_track: 'No prazo',
       at_risk: 'Em risco',
       overdue: 'Estourado',
-      running: (time: string, status: string) => `Lead time ${time} · ${status}`,
+      running: (time: string, status: string) => `Tempo de entrega ${time} · ${status}`,
       delivered: (time: string, status: string) => `Entregue em ${time} · ${status}`,
     },
     steps: {
@@ -1223,6 +1345,8 @@ export const ptBR: Copy = {
     working: 'Trabalhando nisso…',
     needsWords: 'Escreva algumas palavras primeiro.',
     suggestion: 'Sugestão',
+    fallbackChecks:
+      'O assistente não conseguiu responder. Estas verificações vêm do package.json do projeto e ainda precisam ser testadas.',
     extraDomains: (domains) => `Domínios extras: ${domains}`,
     use: 'Usar isto',
     dismiss: 'Descartar',
@@ -1467,6 +1591,86 @@ export const ptBR: Copy = {
     },
   },
   setup: {
+    labels: {
+      events: 'Eventos do webhook',
+      secret: 'Segredo do webhook',
+      assistant: 'Assistente de escrita',
+      chat: 'Conversa e guias',
+      repositories: 'Repositórios',
+      knowledge: 'Base de conhecimento',
+    },
+    actions: {
+      choose: 'Escolher quais repositórios o aplicativo pode acessar',
+      install: 'Instalar e escolher repositórios',
+      settings: 'Abrir as configurações do aplicativo',
+      keys: 'Gerenciar as chaves',
+      credit: 'Adicionar crédito',
+      enable: 'Ativar um repositório',
+    },
+    cliMissing: (mode) =>
+      ' A CLI do Claude Code necessária para trocar de conta está ausente ou não pode ser executada. Execute pnpm claude:install no servidor com o usuário do serviço.' +
+      (mode === 'configured' ? ' Corrija ou remova FACTORY_CLAUDE_BIN.' : ''),
+    say: {
+      diagnostic: (v) => setupError(v.error ?? ''),
+      knowledgeNone: () =>
+        'Opcional. Nenhum repositório de conhecimento foi escolhido. Os agentes usam apenas o código e a issue.',
+      syncFailed: (v) =>
+        `${v.repository}: a última sincronização falhou: ${setupError(v.error ?? '')}`,
+      syncWaiting: (v) => `${v.repository}: aguardando a primeira sincronização.`,
+      okf: (v) =>
+        `${v.repository}: os agentes conseguem ler o conteúdo, mas ele não segue totalmente o formato OKF: ${okfProblem(v.first ?? '')}${v.more ? ` (e mais ${v.more})` : ''}.`,
+      synced: (v) =>
+        `${v.repository} em ${v.sha} (${v.branch}), sincronizado em ${v.syncedAt}. ${v.written === 1 ? '1 nota escrita' : `${v.written} notas escritas`}, ${v.pending} em espera.`,
+      providerUnknown: (v) =>
+        `Esta página não reconhece o provedor indicado em FACTORY_ASSIST_MODEL (“${v.provider}”) e não pode confirmar se a chave está configurada.`,
+      assistantOn: () => 'O assistente abaixo de cada campo de texto está ativo.',
+      assistantMissing: (v) =>
+        `O assistente abaixo de cada campo de texto precisa de ${v.variable} no servidor. Sem essa chave, o restante funciona, mas você precisa escrever os pedidos por conta própria.`,
+      dockerDown: (v) =>
+        `FACTORY_SANDBOX está definido como docker, mas o serviço do Docker não responde${v.reason ? ` (${dockerReason(v.reason)})` : ''}. Nenhum agente funciona sem um sandbox. Inicie o Docker e permita o acesso do usuário do serviço da fábrica.`,
+      e2b: (v) =>
+        `Sandboxes da E2B com duração máxima de ${v.minutes} ${v.minutes === 1 ? 'minuto' : 'minutos'} cada.`,
+      e2bMissing: () =>
+        'FACTORY_SANDBOX está definido como e2b, mas E2B_API_KEY não está configurada. Nenhum agente funciona sem um sandbox.',
+      vercel: () => 'As credenciais do Vercel Sandbox estão configuradas.',
+      vercelMissing: () =>
+        'Falta configurar uma ou mais variáveis entre VERCEL_TOKEN, VERCEL_TEAM_ID e VERCEL_PROJECT_ID. Nenhum agente funciona sem um sandbox.',
+      events: () => 'O aplicativo recebe todos os eventos que a fábrica lê.',
+      eventsMissing: (v) =>
+        `O aplicativo não está inscrito nos eventos ${v.events}, por isso o GitHub não avisa a fábrica quando eles ocorrem. Ative-os nas configurações de eventos do aplicativo.`,
+      chatMissing: () =>
+        'OPENROUTER_API_KEY não está configurada. Para usar sua assinatura do ChatGPT na conversa e nos guias, escolha o ChatGPT no seletor de modelos.',
+      noCredit: () =>
+        'A chave do OpenRouter está sem crédito, por isso a conversa e os guias não conseguem responder. Adicione crédito ou escolha o ChatGPT no seletor de modelos.',
+      githubMissing: () =>
+        'GITHUB_APP_ID e GITHUB_APP_PRIVATE_KEY_PATH não estão configurados. Registre um GitHub App para esta conta e configure ambos em .env.local.',
+      reach: (v) =>
+        `O aplicativo tem acesso a ${v.count} ${v.count === 1 ? 'repositório' : 'repositórios'}.`,
+      install: (v) =>
+        `O aplicativo ainda não está instalado em nenhum repositório. Como é privado, apenas ${v.owner ?? 'o proprietário'} pode instalá-lo. Primeiro, entre no GitHub com essa conta.`,
+      noDelivery: () => 'O GitHub ainda não fez nenhuma entrega.',
+      accepted: () => 'A última entrega foi aceita.',
+      deliveryFailed: (v) => `A última entrega recebeu o código ${v.status}. O túnel está ativo?`,
+      secret: () => 'Configurado.',
+      secretMissing: () =>
+        'GITHUB_WEBHOOK_SECRET não está configurado, por isso todas as entregas são recusadas.',
+      enabled: (v) =>
+        v.count === 1 ? '1 repositório ativado.' : `${v.count} repositórios ativados.`,
+      noneEnabled: () =>
+        'Nenhum repositório está ativado, por isso adicionar uma etiqueta a uma issue não inicia o trabalho.',
+      subscription: () => 'Pago pela sua assinatura.',
+      apiKey: () => 'Pago com uma chave de API.',
+      refused: (v) =>
+        `O OpenRouter recusou ${v.variable} (HTTP ${v.status}${v.said ? `: ${v.said}` : ''}). Todos os assistentes que usam essa chave falham até que ela seja substituída.`,
+      docker: (v) =>
+        v.count === undefined
+          ? 'Sandboxes do Docker nesta máquina.'
+          : `Sandboxes do Docker nesta máquina (${v.count} em execução agora).`,
+      credit: (v) =>
+        v.balance === undefined
+          ? 'A chave do OpenRouter está configurada.'
+          : `A chave do OpenRouter tem US$ ${v.balance.replace('.', ',')} de saldo.`,
+    },
     title: 'Configuração',
     checkAgain: 'Conferir de novo',
     loading: 'Carregando…',
@@ -1691,6 +1895,7 @@ export const ptBR: Copy = {
     opened: 'Pull request aberto:',
   },
   knowledge: {
+    okfProblem,
     label: 'Base de conhecimento',
     about: (branch: string) =>
       `Um repositório seu que todos os agentes consultam, no sandbox e no painel. As regras ficam em knowledge/ e só mudam por pull request seu. A fábrica busca o repositório a cada minuto e grava as próprias notas na branch ${branch}, nunca na sua.`,
@@ -1709,7 +1914,7 @@ export const ptBR: Copy = {
     never: 'ainda não',
     failed: 'Falhou',
     failure: (error: string, when: string) =>
-      `${error} (${when}). Os agentes seguem lendo o último commit bom.`,
+      `${setupError(error)} (${when}). Os agentes seguem lendo o último commit bom.`,
     notOkf:
       'Os agentes já leem este repositório, mas ele não segue o Open Knowledge Format em tudo. A fábrica pode abrir um pull request que acrescenta o que falta, sem mudar nenhum texto que já existe.',
     propose: 'Propor a estrutura',

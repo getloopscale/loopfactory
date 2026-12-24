@@ -325,12 +325,39 @@ describe('the business board', () => {
     const top = screen.getByRole('heading', { name: en.requests.title }).closest('[data-top]')!
     expect(top).not.toBeNull()
     expect(top.contains(form)).toBe(true)
+    const fields = within(form)
+    expect(fields.getByText(en.requests.form.scrollHint)).toBeDefined()
+    expect(fields.getByRole('textbox', { name: en.requests.form.titleField })).toBeDefined()
+    expect(fields.getByLabelText(en.requests.form.description)).toBeDefined()
+    expect(fields.getByRole('button', { name: en.requests.form.create })).toBeDefined()
     expect(top.className.split(' ')).toEqual(
       expect.arrayContaining(['max-h-[40%]', 'shrink-0', 'overflow-y-auto']),
     )
     const columns = screen.getByTestId('request-columns').parentElement!
     expect(columns.className.split(' ')).toEqual(expect.arrayContaining(['min-h-0', 'flex-1']))
     expect(columns.parentElement).toBe(top.parentElement)
+  })
+
+  it('shows where to scroll for the remaining request fields and submit button (#1449)', async () => {
+    serve({})
+    render(<Page />)
+    const toggle = await screen.findByRole('button', { name: en.requests.newRequest })
+    const f = en.requests.form
+    expect(screen.queryByText(f.scrollHint)).toBeNull()
+    fireEvent.click(toggle)
+    const hint = screen.getByText(f.scrollHint)
+    const product = screen.getByLabelText(f.repository)
+    expect(hint.compareDocumentPosition(product) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(toggle)
+    expect(screen.queryByText(f.scrollHint)).toBeNull()
+  })
+
+  it('omits the scroll hint when no product accepts requests', async () => {
+    serve({ repositories: [] })
+    render(<Page />)
+    fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+    expect(screen.getByText(en.requests.form.noRepositories)).toBeDefined()
+    expect(screen.queryByText(en.requests.form.scrollHint)).toBeNull()
   })
 
   it('offers no older live requests when there are none', async () => {
@@ -532,6 +559,7 @@ describe('the business board', () => {
     serve({})
     render(<Page />, 'pt-BR')
     fireEvent.click(await screen.findByRole('button', { name: ptBR.requests.newRequest }))
+    expect(screen.getByText(ptBR.requests.form.scrollHint)).toBeDefined()
     expect(screen.getByText(ptBR.requests.form.hintBug)).toBeDefined()
     fireEvent.change(screen.getByRole('textbox', { name: ptBR.requests.form.titleField }), {
       target: { value: 'A exportação não funciona' },
