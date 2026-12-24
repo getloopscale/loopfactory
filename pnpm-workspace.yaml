@@ -40,3 +40,7 @@ minimumReleaseAgeExclude:
 
 packages:
   - desktop
+
+# LoopZero 0.8 dispatches middleware only for API routes. Run it for legacy plan links before the SPA fallback (#1308).
+patchedDependencies:
+  loopzero@0.8.0: patches/loopzero@0.8.0.patch

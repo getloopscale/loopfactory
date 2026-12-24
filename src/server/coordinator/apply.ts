@@ -1,3 +1,4 @@
+import { appendToIssueBody } from '../factory/request-marker'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -241,7 +242,7 @@ async function scope(deps: ApplyDeps, taskId: number, draft: ScopeDraft): Promis
   const { body } = read
   const followUp = await fileFollowUp(deps, row, token, draft, body)
   const section = scopeSection(draft, new Date().toISOString().slice(0, 10), followUp ?? undefined)
-  const updated = [body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = appendToIssueBody(body, section)
   await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, updated)
   await recordFactoryEdit(deps.db, taskId, read, textWritten(read, updated))
   await sendBackByCoordinator(deps, taskId, draft.note, { fromReview: true })
@@ -261,7 +262,7 @@ async function redesign(
 ): Promise<Performed> {
   if (!before) throw new ActionRefused('the redesign has no verified issue')
   const section = redesignSection(draft, new Date().toISOString().slice(0, 10))
-  const updated = [before.body.trimEnd(), section].filter((part) => part !== '').join('\n\n')
+  const updated = appendToIssueBody(before.body, section)
   const written = textWritten(before, updated)
   let edited = false
   // Commit the plan and hash independently of intake. A queue failure cannot undo the issue edit.
@@ -411,7 +412,7 @@ async function blockedBy(deps: ApplyDeps, taskId: number, blocker: number): Prom
   const declared = declaredBlockers(issue.body, row.repository)
   const named_ = declared.some((ref) => ref.repository === row.repository && ref.number === blocker)
   if (!named_) {
-    const body = `${issue.body.trimEnd()}\n\nBlocked by #${blocker}`
+    const body = appendToIssueBody(issue.body, `Blocked by #${blocker}`)
     await deps.issues.updateIssueBody(row.repository, token, row.issueNumber, body)
     await recordFactoryEdit(deps.db, taskId, issue, textWritten(issue, body))
   }

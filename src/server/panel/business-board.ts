@@ -1,4 +1,14 @@
 import { createHash } from 'node:crypto'
+import {
+  recoverIssue,
+  requestMarker,
+  refusedByGithub,
+  CLAIM_WAIT_MS,
+  CLOCK_SKEW_MS,
+} from '../factory/request-marker'
+import type { ReadinessJudge } from '../scheduler/judge'
+import { parseReadiness, readinessMessage } from '../scheduler/readiness'
+import { answerWithin, JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
 
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
@@ -9,6 +19,8 @@ import {
   businessRequest,
   businessReview,
   panelPerson,
+  plan,
+  planItem,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -25,7 +37,6 @@ import type { GithubApp } from '../github/app'
 import type { Issue, ListedIssue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
-import { RateLimited } from '../github/rate-limit'
 import { JOURNEYS } from '../release-check/journeys'
 import { priorityOf } from '../scheduler/order'
 import {
@@ -47,13 +58,16 @@ import {
 } from '../../shared/business-board'
 import type { TaskCard } from '../../shared/panel'
 import { ActionRefused } from './actions'
-import { businessMetrics, type MetricTask } from './business-metrics'
+import { requestPlans, planCard } from './request-plans'
+import { businessMetrics, planMetric, type MetricTask } from './business-metrics'
 import { creatorScope, roleOf } from './policy'
 import { listCancelled, listTasks } from './queries'
-import { enabledRepository, FACTORY_LABEL, readyFactoryLabel } from './work'
+import { enabledRepository, FACTORY_LABEL, readyFactoryLabel, type WorkDeps } from './work'
 
 /** What the business board reads and writes on GitHub, always as the factory's App with a token of the repository. */
 export type BusinessDeps = {
+  judge?: ReadinessJudge
+  planTransaction?: WorkDeps['inTransaction']
   db: Database
   github: Pick<GithubApp, 'installationToken'>
   issues: Pick<IssuesApi, 'createIssue' | 'ensureLabel' | 'addLabels' | 'removeLabel'>
@@ -72,17 +86,9 @@ export type BusinessDeps = {
   now?: () => Date
 }
 
-/**
- * How long a claimed submission may wait for GitHub's answer before it counts as unconfirmed: longer than any call to
- * GitHub lasts, so a claim is never taken again while its call may still open the issue.
- */
-export const CLAIM_WAIT_MS = 10 * 60_000
-/** How far the clocks of the factory and GitHub may disagree, when an issue's opening is compared with a claim. */
-const CLOCK_SKEW_MS = 5 * 60_000
-
 /** What a submission asks, so a retry of the same submission that asks something else is refused. */
 export const requestDigest = (
-  input: Pick<NewRequest, 'repository' | 'kind' | 'title' | 'description'>,
+  input: Pick<NewRequest, 'repository' | 'kind' | 'title' | 'description' | 'large'>,
 ) =>
   createHash('sha256')
     .update(
@@ -91,6 +97,7 @@ export const requestDigest = (
         input.kind,
         input.title.trim(),
         input.description.trim(),
+        ...(input.large ? [true] : []),
       ]),
     )
     .digest('hex')
@@ -100,19 +107,10 @@ const keyOf = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`
 const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date()))()
 
 /** Hidden in the body of a request's issue: the submission it was opened for. */
-export const requestMarker = (submissionId: string) => `<!-- aifactory:request:${submissionId} -->`
+export { requestMarker, refusedByGithub, CLAIM_WAIT_MS }
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
   `<!-- aifactory:board-answer:${questionId} -->`
-
-/**
- * Whether GitHub refused a write, so nothing was made: it answered 4xx, or the call was refused for the rate limit.
- * Anything else (a 5xx, a dropped connection, an answer that could not be read) may have made it.
- */
-export function refusedByGithub(error: unknown): boolean {
-  if (error instanceof RateLimited) return true
-  return error instanceof Error && /^GitHub answered 4\d\d\b/.test(error.message)
-}
 
 /**
  * The person a subject is, whatever their role now: a PM who created a request is its creator, and stays it after
@@ -223,6 +221,15 @@ export async function businessBoard(
     ),
   )
 
+  const groups = await requestPlans(db, requests)
+  const grouped = new Set<string>()
+  for (const { items, r } of groups)
+    for (const item of items)
+      if (item.issueNumber !== null) {
+        const key = keyOf(r.repository, item.issueNumber)
+        byIssue.set(key, r)
+        grouped.add(key)
+      }
   const every = [...(await listTasks(db)), ...(await listCancelled(db))]
   const tasks = every.filter(
     (card) => 'all' in scope || byIssue.has(keyOf(card.repository, card.issueNumber)),
@@ -329,11 +336,13 @@ export async function businessBoard(
   // Live is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
   const recent = (s: (typeof placed)[number]) =>
     s.shippedAt === null || now - s.shippedAt <= LIVE_RECENT_MS
-  const older = placed.filter((s) => s.column === 'live' && !recent(s)).length
+  const child = (s: (typeof placed)[number]) =>
+    grouped.has(keyOf(s.card.repository, s.card.issueNumber))
+  let older = placed.filter((s) => !child(s) && s.column === 'live' && !recent(s)).length
   const shaped = [
     ...placed.filter((s) => s.column !== 'live'),
     ...placed
-      .filter((s) => s.column === 'live' && (olderLive || recent(s)))
+      .filter((s) => s.column === 'live' && (child(s) || olderLive || recent(s)))
       .sort((a, b) => (b.shippedAt ?? 0) - (a.shippedAt ?? 0)),
   ]
   const places = await positions(
@@ -349,51 +358,82 @@ export async function businessBoard(
     ),
   )
 
-  const cards: BusinessCard[] = shaped.map(({ card, list, shipment, q, answered, column }) => {
-    const request = byIssue.get(keyOf(card.repository, card.issueNumber))
-    const since = columnSince(
-      list,
-      column,
-      card.createdAt,
-      answered ? q?.answeredAt?.toISOString() : undefined,
-      request?.createdAt.toISOString(),
-    )
-    const versions = column === 'live' ? shipment.versions : []
-    const round = versions
-      .map((tag) => rounds.get(`${card.repository.toLowerCase()}@${tag}`))
-      .find((found) => found !== undefined)
-    const labels = [...(card.labels ?? []), ...(request ? [request.kind] : [])]
-    const unpostedQuestion = unpostedOf.get(card.id)
-    return {
-      taskId: card.id,
-      review: reviews.get(card.id),
-      canAskForChanges:
-        column === 'live' &&
-        githubTasks.has(card.id) &&
-        enabledNames.has(card.repository.toLowerCase()),
-      repository: card.repository,
-      issueNumber: card.issueNumber,
-      opening: null,
-      claim: null,
-      url: card.displayIdentifier ? '' : issueUrl(card.repository, card.issueNumber),
-      title: card.title,
-      column,
-      since,
-      stalled: stalled(column, since, now),
-      queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
-      question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
-      unpostedAnswer: unpostedQuestion === undefined ? null : { questionId: unpostedQuestion },
-      versions,
-      releaseCheck: round ?? null,
-      mayTakeMoreRounds: mayTakeMoreRounds(labels),
-      priority: currentPriority(card, observed),
-      mine: me !== null && request?.personId === me,
-    }
-  })
+  const individual: BusinessCard[] = shaped.map(
+    ({ card, list, shipment, q, answered, column, shippedAt }) => {
+      const request = byIssue.get(keyOf(card.repository, card.issueNumber))
+      const since =
+        request?.planId && shippedAt !== null
+          ? new Date(shippedAt).toISOString()
+          : columnSince(
+              list,
+              column,
+              card.createdAt,
+              answered ? q?.answeredAt?.toISOString() : undefined,
+              request?.createdAt.toISOString(),
+            )
+      const versions = column === 'live' ? shipment.versions : []
+      const round = versions
+        .map((tag) => rounds.get(`${card.repository.toLowerCase()}@${tag}`))
+        .find((found) => found !== undefined)
+      const labels = [...(card.labels ?? []), ...(request ? [request.kind] : [])]
+      const unpostedQuestion = unpostedOf.get(card.id)
+      return {
+        taskId: card.id,
+        review: reviews.get(card.id),
+        canAskForChanges:
+          column === 'live' &&
+          githubTasks.has(card.id) &&
+          enabledNames.has(card.repository.toLowerCase()),
+        repository: card.repository,
+        issueNumber: card.issueNumber,
+        opening: null,
+        claim: null,
+        url: card.displayIdentifier ? '' : issueUrl(card.repository, card.issueNumber),
+        title: card.title,
+        column,
+        since,
+        stalled: stalled(column, since, now),
+        queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
+        question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
+        unpostedAnswer: unpostedQuestion === undefined ? null : { questionId: unpostedQuestion },
+        versions,
+        releaseCheck: round ?? null,
+        mayTakeMoreRounds: mayTakeMoreRounds(labels),
+        priority: currentPriority(card, observed),
+        mine: me !== null && request?.personId === me,
+      }
+    },
+  )
 
+  const cards = individual.filter((c) => !grouped.has(keyOf(c.repository, c.issueNumber!)))
+  const byKey = new Map(individual.map((c) => [keyOf(c.repository, c.issueNumber!), c]))
+  const withCost = role === 'owner' || role === 'pm'
+  const measured = await metricTasks(db, tasks, history, reviews, withCost)
+  const metricById = new Map(tasks.map((t, i) => [t.id, measured[i]]))
+  const measures = measured.filter(
+    (_, i) => !grouped.has(keyOf(tasks[i].repository, tasks[i].issueNumber)),
+  )
+  for (const group of groups) {
+    const children = group.items.map((i) =>
+      i.issueNumber === null ? undefined : byKey.get(keyOf(group.r.repository, i.issueNumber)),
+    )
+    const card = planCard(group, children, subject, now)
+    measures.push(
+      planMetric(
+        group.r.createdAt.toISOString(),
+        children.flatMap((c) => (c?.taskId ? [metricById.get(c.taskId)!] : [])),
+        card,
+        withCost ? group.p.costUsd : undefined,
+      ),
+    )
+    const old = card.column === 'live' && now - Date.parse(card.since) > LIVE_RECENT_MS
+    if (old) older++
+    if (!old || olderLive) cards.push(card)
+  }
   // A request the factory has not taken yet (its issue is being opened, or its delivery is on its way) is queued.
   const taken = new Set(tasks.map((card) => keyOf(card.repository, card.issueNumber)))
   for (const r of requests) {
+    if (r.planId !== null) continue
     if (r.issueNumber !== null && taken.has(keyOf(r.repository, r.issueNumber))) continue
     const since = r.createdAt.toISOString()
     const mine = r.personId === me
@@ -429,13 +469,17 @@ export async function businessBoard(
   // the factory has not taken yet, shown above as queued, as open from its submission. Once its task exists it is that
   // task, never both.
   const waitingForDelivery: MetricTask[] = requests
-    .filter((r) => r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber)))
+    .filter(
+      (r) =>
+        r.planId === null &&
+        (r.issueNumber === null || !taken.has(keyOf(r.repository, r.issueNumber))),
+    )
     .map((r) => ({ createdAt: r.createdAt.toISOString(), events: [], questions: [], costs: [] }))
-  const withCost = role === 'owner' || role === 'pm'
-  const metrics = businessMetrics(
-    [...(await metricTasks(db, tasks, history, reviews, withCost)), ...waitingForDelivery],
-    { now, periodDays: period, withCost },
-  )
+  const metrics = businessMetrics([...measures, ...waitingForDelivery], {
+    now,
+    periodDays: period,
+    withCost,
+  })
   return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
 }
 
@@ -549,6 +593,7 @@ export type NewRequest = {
   kind: RequestKind
   title: string
   description: string
+  large?: boolean
 }
 
 /** Why a request cannot be created, or nothing when it can. */
@@ -595,36 +640,23 @@ async function reconcile(deps: BusinessDeps, r: RequestRow): Promise<Reconciled>
         'the factory cannot tell the issues its App opened (GITHUB_APP_BOT_USER_ID is not set), so it cannot tell whether GitHub opened this request: ask the owner',
     }
   const { token } = await deps.github.installationToken(r.repository)
-  const from = new Date(r.createdAt.getTime() - CLOCK_SKEW_MS)
-  const ours = (await deps.listIssuesSince(r.repository, from, token)).filter(
-    (issue) => byFactory(issue.authorId, deps.botUserId) && issue.createdAt >= from,
+  const result = await recoverIssue(
+    deps.db,
+    deps,
+    r.repository,
+    token,
+    r.submissionId,
+    r.claimedAt,
+    r.createdAt,
   )
-  const marked = ours.find((issue) => issue.body.includes(requestMarker(r.submissionId)))
-  if (marked) {
-    const url = issueUrl(r.repository, marked.number)
-    await deps.db
-      .update(businessRequest)
-      .set({ issueNumber: marked.number, url })
-      .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
-    return { found: { repository: r.repository, number: marked.number, url } }
-  }
-  const until = r.claimedAt.getTime() + CLAIM_WAIT_MS + CLOCK_SKEW_MS
-  const known = new Set(
-    (
-      await deps.db
-        .select({ n: businessRequest.issueNumber })
-        .from(businessRequest)
-        .where(sql`lower(${businessRequest.repository}) = lower(${r.repository})`)
-    ).map((row) => row.n),
-  )
-  // Its title and body may both have been edited since: any issue the App opened while the claim was out that no
-  // request records may be this one.
-  const maybe = ours.find((issue) => issue.createdAt.getTime() <= until && !known.has(issue.number))
-  if (maybe)
-    return {
-      unsure: `GitHub has #${maybe.number}, which may be this request without its mark: ask the owner`,
-    }
-  return { none: true }
+  if (!('found' in result)) return result
+  const marked = result.found
+  const url = issueUrl(r.repository, marked.number)
+  await deps.db
+    .update(businessRequest)
+    .set({ issueNumber: marked.number, url })
+    .where(and(eq(businessRequest.id, r.id), isNull(businessRequest.issueNumber)))
+  return { found: { repository: r.repository, number: marked.number, url } }
 }
 
 /** The claim of a submission, when the subject made it. */
@@ -649,6 +681,7 @@ export async function settleRequest(
   submissionId: string,
 ): Promise<{ created: Created } | { released: true }> {
   const r = await ownClaim(deps, subject, submissionId)
+  if (r.planId !== null) throw new ActionRefused('This request has a plan')
   if (r.issueNumber !== null) return { created: createdOf(r) }
   const seen = await reconcile(deps, r)
   if ('found' in seen) return { created: seen.found }
@@ -680,9 +713,9 @@ export async function createRequest(
   deps: BusinessDeps,
   subject: RouteSubject | null | undefined,
   input: NewRequest,
-): Promise<Created> {
+): Promise<Created | { planId: number }> {
   const role = roleOf(subject)
-  if (!role) throw new ActionRefused('sign in to the panel')
+  if (!role || role === 'viewer') throw new ActionRefused('sign in to the panel')
   const problem = requestProblem(input)
   if (problem) throw new ActionRefused(problem)
   const me = personOf(subject)
@@ -690,19 +723,59 @@ export async function createRequest(
   const title = input.title.trim()
   const digest = requestDigest({ ...input, repository: row.fullName })
   const at = nowOf(deps)
-  let [claim] = await deps.db
-    .insert(businessRequest)
-    .values({
-      submissionId: input.submissionId,
-      repository: row.fullName,
-      personId: me,
-      kind: input.kind,
-      title,
-      digest,
-      claimedAt: at,
+  const values = {
+    submissionId: input.submissionId,
+    repository: row.fullName,
+    personId: me,
+    kind: input.kind,
+    title,
+    digest,
+    claimedAt: at,
+  }
+  const [prior] = await deps.db
+    .select()
+    .from(businessRequest)
+    .where(eq(businessRequest.submissionId, input.submissionId))
+  let large = input.large
+  if (!prior && !large && deps.judge) {
+    const answer = await answerWithin(
+      deps.judge,
+      readinessMessage({
+        repository: row.fullName,
+        issueNumber: 0,
+        title,
+        body: input.description,
+      }),
+      JUDGE_TIMEOUT_MS,
+    )
+    if ('response' in answer) large = parseReadiness(answer.response).reason === 'several_changes'
+  }
+  if (!prior && large) {
+    if (!deps.planTransaction) throw new ActionRefused('Planning is unavailable')
+    const planId = await deps.planTransaction(async (tx, enqueue) => {
+      const [request] = await tx
+        .insert(businessRequest)
+        .values(values)
+        .onConflictDoNothing()
+        .returning()
+      if (!request) return
+      const [draft] = await tx
+        .insert(plan)
+        .values({ repository: row.fullName, goal: title + '\n\n' + input.description.trim() })
+        .returning()
+      await tx
+        .update(businessRequest)
+        .set({ planId: draft.id })
+        .where(eq(businessRequest.id, request.id))
+      await enqueue(draft.id)
+      return draft.id
     })
-    .onConflictDoNothing()
-    .returning()
+    if (planId) return { planId }
+  }
+  let [claim] =
+    prior || large
+      ? []
+      : await deps.db.insert(businessRequest).values(values).onConflictDoNothing().returning()
   if (!claim) {
     const existing = await ownClaim(deps, subject, input.submissionId)
     // A submission is one request: a retry that asks something else (another repository, kind, title or text) would
@@ -711,6 +784,7 @@ export async function createRequest(
       throw new ActionRefused(
         'this form was already sent with other words or another repository: send it as a new request',
       )
+    if (existing.planId !== null) return { planId: existing.planId }
     if (existing.issueNumber !== null) return createdOf(existing)
     const seen = await reconcile(deps, existing)
     if ('found' in seen) return seen.found
@@ -786,7 +860,7 @@ export async function taskFor(
       .where(
         and(
           sql`lower(${businessRequest.repository}) = lower(${row.repository})`,
-          eq(businessRequest.issueNumber, row.issueNumber),
+          sql`(${businessRequest.issueNumber} = ${row.issueNumber} or exists (select 1 from ${planItem} where ${planItem.planId} = ${businessRequest.planId} and ${planItem.issueNumber} = ${row.issueNumber}))`,
           eq(businessRequest.personId, scope.creator),
         ),
       )

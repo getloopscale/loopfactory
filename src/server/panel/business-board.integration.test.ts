@@ -1,3 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { appendToIssueBody } from '../factory/request-marker'
+import { runPlan } from '../factory/plan'
+import { FakeGithub } from '../../test/fake-github'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import { requestPlan } from './request-plans'
+import { createPlanIssues, savePlanItems, type WorkDeps } from './work'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -10,6 +17,8 @@ import {
   businessRequest,
   businessReview,
   ingress,
+  plan,
+  planItem,
   question,
   releaseCheckJourney,
   releaseCheckRound,
@@ -21,7 +30,7 @@ import {
 } from '../db/schema'
 import { plain } from '../factory/public-text'
 import { jobBackend } from '../factory/job-backend'
-import { inTransaction } from '../factory/resume-queue'
+import { inTransaction, inTransactionForPlan } from '../factory/resume-queue'
 import type { Issue } from '../github/issues'
 import type { IssueComment } from '../github/pulls'
 
@@ -56,7 +65,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    'truncate table loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
+    'truncate table plan, loopzero_jobs, request_answer, request_priority, business_request, scheduler_decision, question, release_check_journey, release_check_round, stage_event, task, ingress, repository restart identity cascade',
   )
   await getDb().insert(repository).values({ fullName: 'Paulo/App', enabled: true })
   await getDb().insert(repository).values({ fullName: 'paulo/off', enabled: false })
@@ -288,6 +297,7 @@ describe('creating a request', () => {
     world.create = 'lose_answer'
     await expect(createRequest(deps, ALICE, one)).rejects.toThrow('socket hang up')
     world.create = 'ok'
+    world.issues[0].body = appendToIssueBody(world.issues[0].body, 'Blocked by #10')
     // The retry finds the App's issue with the submission's marker: no second one.
     expect(await createRequest(deps, ALICE, one)).toMatchObject({ number: 100 })
     expect(world.issues).toHaveLength(1)
@@ -1010,6 +1020,7 @@ describe('reviewing a live request', () => {
   async function live() {
     const { world, deps } = github()
     const original = await createRequest(deps, ALICE, request())
+    if (!('number' in original)) throw new Error('Expected an ordinary issue')
     const id = await aTask(original.number, [{ stage: 'released', detail: { tag: 'v1.2.0' } }])
     return { world, deps, id }
   }
@@ -1487,4 +1498,201 @@ describe('reviewing a live request', () => {
       expect(await getDb().select().from(businessRequest)).toHaveLength(1)
     },
   )
+})
+
+describe('plans inside Requests', () => {
+  it('backfills historical plans without losing their dates, selections or issued steps', async () => {
+    const db = getDb()
+    const createdAt = new Date(Date.now() - 3 * 86_400_000)
+    const rows = await db
+      .insert(plan)
+      .values(
+        (['planning', 'ready', 'failed', 'ready', 'created'] as const).map((status, i) => ({
+          repository: 'Paulo/App',
+          status,
+          createdAt,
+          goal: 'Goal ' + i + '\nPrivate details',
+        })),
+      )
+      .returning()
+    await db.insert(planItem).values([
+      { planId: rows[1].id, title: 'Draft', body: 'A', position: 0 },
+      { planId: rows[3].id, title: 'Filed', body: 'B', position: 0, issueNumber: 71 },
+      { planId: rows[3].id, title: 'Next', body: 'C', position: 1 },
+      { planId: rows[4].id, title: 'Done', body: 'D', position: 0, issueNumber: 72 },
+      { planId: rows[4].id, title: 'Skipped', body: 'E', position: 1, selected: false },
+    ])
+    const migration = readFileSync('drizzle/0091_request_plans.sql', 'utf8')
+    for (const statement of migration.split('--> statement-breakpoint').slice(-2))
+      await getPool().query(statement)
+    await aTask(72, [{ stage: 'released', detail: { tag: 'v1' } }])
+    const cards = await cardsOf(OWNER)
+    expect(cards).toHaveLength(5)
+    const byTitle = (n: number) => cards.find((c) => c.title === 'Goal ' + n)
+    expect(byTitle(0)?.column).toBe('queued')
+    expect(byTitle(1)?.column).toBe('needs_answer')
+    expect(byTitle(2)?.column).toBe('with_engineering')
+    expect(byTitle(3)?.plan).toMatchObject({ confirmed: true, filed: 1, total: 2 })
+    expect(byTitle(4)).toMatchObject({ column: 'live', plan: { total: 1, live: 1 } })
+    expect((await requestPlan(db, OWNER, rows[4].id)).goal).toContain('Private details')
+    expect((await cardsOf(VIEWER)).map((c) => c.title)).not.toContain('Goal 1')
+    expect(
+      (await db.select().from(businessRequest)).every(
+        (r) => r.createdAt.getTime() === createdAt.getTime(),
+      ),
+    ).toBe(true)
+    expect(await cardsOf(ALICE)).toEqual([])
+  })
+  async function drafted() {
+    const { deps, world } = github()
+    deps.planTransaction = inTransactionForPlan
+    const input = { ...request(), large: true }
+    const result = await createRequest(deps, ALICE, input)
+    if (!('planId' in result)) throw new Error('Missing plan')
+    expect(await createRequest(deps, ALICE, input)).toEqual(result)
+    expect(
+      (await getPool().query("select * from loopzero_jobs where name='plan-run'")).rows,
+    ).toHaveLength(1)
+    const api = new FakeGithub()
+    api.repo('Paulo/App').prepare()
+    await runPlan(
+      {
+        db: getDb(),
+        api,
+        sandbox: new FakeSandbox(),
+        github: {
+          installationToken: async () => ({
+            token: 't',
+            expiresAt: new Date(Date.now() + 3600000),
+          }),
+        },
+        harness: () => ({
+          name: 'planner',
+          egress: async () => [],
+          run: async () => ({
+            ok: true,
+            costUsd: 0.5,
+            summary: JSON.stringify({
+              summary: 'Three steps',
+              issues: ['Export', 'Import', 'Optional'].map((title) => ({
+                title,
+                body: title + ' data',
+              })),
+            }),
+          }),
+        }),
+      },
+      result.planId,
+    )
+    const draft = await requestPlan(getDb(), ALICE, result.planId)
+    expect(draft.status, draft.error ?? '').toBe('ready')
+    const work = {
+      db: getDb(),
+      github: deps.github,
+      issues: { ...deps.issues, createMilestone: async () => 42 },
+      recovery: deps,
+    } as unknown as WorkDeps
+    return { deps, world, work, draft }
+  }
+  it('drafts a large request before filing any issue', async () => {
+    const { world, draft } = await drafted()
+    expect(world.issues).toEqual([])
+    expect(draft).not.toHaveProperty('costUsd')
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'needs_answer', plan: { total: 3, confirmed: false, filed: 0 } },
+    ])
+    expect(await cardsOf(BOB)).toEqual([])
+    for (const subject of [BOB, VIEWER, PM])
+      await expect(requestPlan(getDb(), subject, draft.id)).rejects.toThrow('no such request')
+    expect((await cardsOf(VIEWER))[0].plan?.steps).toEqual([])
+    expect((await requestPlan(getDb(), OWNER, draft.id)).items).toHaveLength(3)
+  })
+  it.each(['several_changes', 'no_acceptance', 'ready', 'unreadable'])(
+    'judges an unmarked request with %s',
+    async (reason) => {
+      const { deps, world } = github()
+      deps.planTransaction = inTransactionForPlan
+      deps.judge = async () => ({
+        cost: 0,
+        response:
+          reason === 'unreadable'
+            ? '?'
+            : JSON.stringify({
+                verdict: reason === 'ready' ? 'ready' : 'needs_refinement',
+                reason,
+                missing: 'details',
+                question: 'How?',
+              }),
+      })
+      const result = await createRequest(deps, ALICE, request())
+      expect('planId' in result).toBe(reason === 'several_changes')
+      expect(world.issues.length).toBe(reason === 'several_changes' ? 0 : 1)
+    },
+  )
+  it('files retained steps once and accepts the whole request after the last shipment', async () => {
+    const { deps, world, work, draft } = await drafted()
+    await savePlanItems(getDb(), draft.id, [{ ...draft.items[0], title: 'Edited' }, draft.items[1]])
+    await expect(
+      createPlanIssues(work, draft.id, { start: true, approved: draft.items }),
+    ).rejects.toThrow('steps have changed')
+    expect(world.issues).toEqual([])
+    expect(await createPlanIssues(work, draft.id, { start: true })).toEqual({
+      created: [100, 101],
+      failure: null,
+    })
+    expect(world.issues.map((i) => i.title)).toEqual(['Edited', 'Import'])
+    expect(world.issues.every((i) => i.labels.includes('factory'))).toBe(true)
+    const first = await aTask(100, [{ stage: 'released', detail: { tag: 'v1.0.0' } }])
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { column: 'queued', plan: { total: 2, filed: 2, live: 1 } },
+    ])
+    await expect(reviewLive(deps, ALICE, first, { kind: 'accept' })).rejects.toThrow('whole live')
+    const second = await aTask(101, [{ stage: 'released', detail: { tag: 'v1.0.1' } }])
+    await getDb()
+      .insert(agentRun)
+      .values(
+        [first, second].map((taskId, i) => ({
+          taskId,
+          role: 'builder' as const,
+          harness: 'h',
+          attempt: 1,
+          durationMs: 1,
+          ok: true,
+          costUsd: i + 1,
+        })),
+      )
+    const board = await businessBoard(getDb(), ALICE)
+    expect(board.cards).toMatchObject([
+      { column: 'live', taskId: first, plan: { total: 2, live: 2 } },
+    ])
+    expect(board.metrics).toMatchObject({ live: 1, open: 0 })
+    expect(board.metrics).not.toHaveProperty('costPerRequest')
+    await expect(reviewLive(deps, ALICE, second, { kind: 'accept' })).rejects.toThrow('whole live')
+    await reviewLive(deps, ALICE, first, { kind: 'accept' })
+    expect((await cardsOf(ALICE))[0].review?.kind).toBe('accepted')
+    expect((await businessBoard(getDb(), OWNER)).metrics.costPerRequest?.meanUsd).toBeCloseTo(3.5)
+  })
+  it('resumes a partially filed request without duplicating steps', async () => {
+    const { world, work, draft } = await drafted()
+    const create = work.issues.createIssue
+    work.issues.createIssue = async (...args) => {
+      if (world.issues.length === 1) world.create = 'lose_answer'
+      return create(...args)
+    }
+    expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([100])
+    expect((await cardsOf(VIEWER))[0].plan).toMatchObject({
+      total: 3,
+      filed: 1,
+      confirmed: true,
+      canOpen: false,
+      steps: [{ title: 'Export' }],
+    })
+    await expect(savePlanItems(getDb(), draft.id, [])).rejects.toThrow('already been confirmed')
+    world.create = 'ok'
+    world.issues[1].body = appendToIssueBody(world.issues[1].body, '## Scope decision')
+    work.issues.createIssue = create
+    expect((await createPlanIssues(work, draft.id, { start: true })).created).toEqual([101, 102])
+    expect(world.issues).toHaveLength(3)
+    expect((await cardsOf(ALICE))[0].plan).toMatchObject({ total: 3, filed: 3, live: 0 })
+  })
 })

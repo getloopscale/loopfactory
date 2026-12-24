@@ -1,3 +1,5 @@
+import { Link, useSearchParams, useNavigate } from 'react-router'
+import RequestPlan from './RequestPlan'
 import { Button, Input, Textarea } from '@getloopscale/ui'
 import { useEffect, useRef, useState } from 'react'
 
@@ -54,6 +56,18 @@ const ASSIST_KIND: Record<RequestKind, AssistKind> = {
  * `/api/requests`, never the owner's panel API.
  */
 export default function Page() {
+  const [params] = useSearchParams()
+  const id = Number(params.get('plan'))
+  if (Number.isSafeInteger(id) && id > 0)
+    return (
+      <div data-request-plan="" className="h-full min-h-0 flex-1 overflow-y-auto">
+        <RequestPlan id={id} key={id} />
+      </div>
+    )
+  return <Board />
+}
+function Board() {
+  const navigate = useNavigate()
   const { t } = useCopy()
   const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
   // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
@@ -99,6 +113,7 @@ export default function Page() {
         {creating && view && view.role !== 'viewer' ? (
           <NewRequest
             repositories={view.repositories}
+            onPlanned={(id) => navigate('/requests?plan=' + id)}
             onCreated={(n) => {
               setCreating(false)
               setNotice(t.requests.form.created(n))
@@ -144,7 +159,11 @@ export default function Page() {
                         <Rows label={t.requests.columns[column]}>
                           {cards.map((card) => (
                             <RequestCard
-                              key={`${card.repository}#${card.issueNumber ?? card.title}`}
+                              key={
+                                card.plan
+                                  ? 'plan:' + card.plan.id
+                                  : `${card.repository}#${card.issueNumber ?? card.title}`
+                              }
                               card={card}
                               role={view.role}
                               onChange={() => void board.reload()}
@@ -307,11 +326,44 @@ export function RequestCard({
           <span className="font-medium">{card.title}</span>
         )}
         <span className="font-mono text-xs text-muted-foreground">
-          {card.issueNumber === null
-            ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
-            : `${card.repository}#${card.issueNumber}`}
+          {card.plan
+            ? card.repository
+            : card.issueNumber === null
+              ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
+              : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
+      {card.plan ? (
+        <div className="space-y-1">
+          <p>
+            {!card.plan.confirmed
+              ? t.plans.status[card.plan.status]
+              : card.plan.filed < card.plan.total
+                ? t.requests.filed(card.plan.filed, card.plan.total)
+                : t.requests.progress(card.plan.live, card.plan.total)}
+          </p>
+          {card.plan.confirmed && card.plan.filed < card.plan.total && card.plan.live > 0 ? (
+            <p>{t.requests.progress(card.plan.live, card.plan.total)}</p>
+          ) : null}
+          <ol className="list-decimal space-y-1 pl-5 text-xs">
+            {card.plan.steps.map((step, i) => (
+              <li key={i}>
+                {step.title} ·{' '}
+                {step.issueNumber === null
+                  ? card.plan!.confirmed
+                    ? t.requests.pending
+                    : t.requests.proposed
+                  : t.requests.columns[step.column]}
+              </li>
+            ))}
+          </ol>
+          {card.plan.canOpen ? (
+            <Link className="underline" to={'/requests?plan=' + card.plan.id}>
+              {t.requests.steps}
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
         <Retry
           label={t.requests.checkAgain}
@@ -368,7 +420,7 @@ export function RequestCard({
           <Answer taskId={card.taskId} question={card.question} onAnswered={onChange} />
         )
       ) : null}
-      {(role === 'pm' || role === 'owner') && card.taskId !== null ? (
+      {!card.plan && (role === 'pm' || role === 'owner') && card.taskId !== null ? (
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
       ) : null}
     </li>
@@ -705,12 +757,15 @@ function Priority({
 export function NewRequest({
   repositories,
   onCreated,
+  onPlanned,
 }: {
+  onPlanned: (id: number) => void
   repositories: string[]
   onCreated: (issueNumber: number) => void
 }) {
   const { t } = useCopy()
   const [repository, setRepository] = useState(repositories[0] ?? '')
+  const [large, setLarge] = useState(false)
   const [kind, setKind] = useState<RequestKind>('bug')
   // One id for what this form asks, sent with every try: a retry or a second click never opens a second issue. Once it
   // was sent, a change to what it asks is a new request with an id of its own; the server refuses the old id for it.
@@ -738,6 +793,10 @@ export function NewRequest({
   return (
     <Surface title={f.title} padded>
       <p className="text-sm text-foreground">{f.scrollHint}</p>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={large} onChange={(e) => edit(setLarge)(e.target.checked)} />
+        {t.requests.large}
+      </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.repository}</span>
         <select
@@ -810,7 +869,8 @@ export function NewRequest({
           setBusy(true)
           setMessage(undefined)
           setSubmission({ ...submission, sent: true })
-          post<{ number: number }>('/api/requests', {
+          post<{ number: number } | { planId: number }>('/api/requests', {
+            ...(large ? { large } : {}),
             submissionId: submission.id,
             repository,
             kind,
@@ -818,7 +878,8 @@ export function NewRequest({
             description,
           })
             .then(
-              (created) => onCreated(created.number),
+              (created) =>
+                'planId' in created ? onPlanned(created.planId) : onCreated(created.number),
               (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
             )
             .finally(() => setBusy(false))

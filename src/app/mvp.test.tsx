@@ -7,8 +7,7 @@ import type { PlanView, RepositoriesView, SetupReport } from '../shared/panel'
 
 import { CopyProvider, LANGUAGE_KEY, useCopy } from './lib/copy'
 import { NewJob } from './components/NewJob'
-import PlansPage from './plans/page'
-import PlanPage from './plans/[planId]/page'
+import RequestsPage from './requests/page'
 import RepositoriesPage from './repositories/page'
 import SetupPage from './setup/page'
 
@@ -1011,111 +1010,28 @@ function Where() {
   return <output aria-label="where">{location.pathname}</output>
 }
 
-describe('plans', () => {
-  const mountList = () =>
-    render(
-      <MemoryRouter>
-        <Routes>
-          <Route
-            path="/"
-            element={
-              <>
-                <PlansPage />
-                <Where />
-              </>
-            }
-          />
-          <Route path="/plans/:id" element={<Where />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-
-  it('sends the owner to enable a repository when none is enabled', async () => {
-    serve({
-      'GET /api/panel/repositories': repos({ repositories: [] }),
-      'GET /api/panel/plans': { plans: [] },
-    })
-    mountList()
-    await waitFor(() => expect(screen.getByText('Enable a repository first')).toBeDefined())
-    expect(screen.getByText('No plan yet.')).toBeDefined()
-    expect(screen.queryByText('Make a plan')).toBeNull()
-  })
-
-  it('makes a plan from a goal for an enabled repository and opens it', async () => {
-    serve({
-      'GET /api/panel/repositories': repos(),
-      'GET /api/panel/plans': {
-        plans: [plan({ id: 2, status: 'created', goal: 'An older goal' })],
-      },
-      'POST /api/panel/plans': { planId: 9 },
-    })
-    mountList()
-    await waitFor(() => expect(screen.getByLabelText('Repository')).toBeDefined())
-    expect(
-      within(screen.getByLabelText('Repository'))
-        .getAllByRole('option')
-        .map((o) => o.textContent),
-    ).toEqual(['paulo/app'])
-    expect(screen.getByText('An older goal')).toBeDefined()
-    expect(screen.getByText('issues created')).toBeDefined()
-
-    const button = screen.getByRole('button', { name: 'Make a plan' }) as HTMLButtonElement
-    expect(button.disabled).toBe(true)
-    fireEvent.change(screen.getByLabelText('Goal'), {
-      target: { value: 'Add a command line with a help screen' },
-    })
-    expect(button.disabled).toBe(false)
-    fireEvent.click(button)
-
-    await waitFor(() => expect(screen.getByLabelText('where').textContent).toBe('/plans/9'))
-    expect(calls.find((c) => c.method === 'POST')).toMatchObject({
-      url: '/api/panel/plans',
-      body: { repository: 'paulo/app', goal: 'Add a command line with a help screen' },
-      csrf: '1',
-    })
-  })
-
-  it('shows why a plan was refused, and stays on the page', async () => {
-    serve({
-      'GET /api/panel/repositories': repos(),
-      'GET /api/panel/plans': { plans: [] },
-      'POST /api/panel/plans': refusal(
-        'paulo/app is not enabled: enable it under Repositories first',
-      ),
-    })
-    mountList()
-    await waitFor(() => expect(screen.getByLabelText('Goal')).toBeDefined())
-    fireEvent.change(screen.getByLabelText('Goal'), {
-      target: { value: 'Add a command line with a help screen' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Make a plan' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('is not enabled'))
-    expect(screen.getByLabelText('where').textContent).toBe('/')
-  })
-})
-
 describe('a plan', () => {
   const mount = (id = 3) =>
     render(
-      <MemoryRouter initialEntries={[`/plans/${id}`]}>
+      <MemoryRouter initialEntries={[`/requests?plan=${id}`]}>
         <Routes>
-          <Route path="/plans/:planId" element={<PlanPage />} />
+          <Route path="/requests" element={<RequestsPage />} />
         </Routes>
       </MemoryRouter>,
     )
 
   it('says an agent is reading the repository while it plans, with no buttons yet', async () => {
-    serve({ 'GET /api/panel/plans/3': plan({ status: 'planning', summary: '', items: [] }) })
+    serve({ 'GET /api/requests/plans/3': plan({ status: 'planning', summary: '', items: [] }) })
     mount()
     await waitFor(() =>
       expect(screen.getByText('An agent is reading the repository')).toBeDefined(),
     )
-    expect(screen.queryByRole('button', { name: 'Create issues' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Confirm steps and start' })).toBeNull()
   })
 
   it('shows why a plan failed', async () => {
     serve({
-      'GET /api/panel/plans/3': plan({
+      'GET /api/requests/plans/3': plan({
         status: 'failed',
         error: 'the agent did not end with a usable plan',
         items: [],
@@ -1128,13 +1044,16 @@ describe('a plan', () => {
 
   it('shows the draft to edit, and creates the issues after saving the edits', async () => {
     serve({
-      'GET /api/panel/plans/3': plan(),
-      'PUT /api/panel/plans/3/items': { ok: true },
-      'POST /api/panel/plans/3/issues': { created: [101, 102], failure: null },
+      'GET /api/requests/plans/3': plan(),
+      'PUT /api/requests/plans/3/items': { ok: true },
+      'POST /api/requests/plans/3/issues': { created: [101, 102], failure: null },
     })
     mount()
     await waitFor(() => expect(screen.getByLabelText('Title of issue 1')).toBeDefined())
     expect(screen.getByText('Two steps.')).toBeDefined()
+    const focused = screen.getByText('Two steps.').closest('[data-request-plan]')!
+    expect(focused.className).toContain('h-full')
+    expect(focused.className).toContain('overflow-y-auto')
     expect(screen.getByText('2 issues to create')).toBeDefined()
 
     fireEvent.change(screen.getByLabelText('Title of issue 2'), {
@@ -1142,7 +1061,7 @@ describe('a plan', () => {
     })
     fireEvent.click(screen.getByLabelText('Include issue 1'))
     expect(screen.getByText('1 issue to create')).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: 'Create issues and start' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm steps and start' }))
 
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('Created 2 issues and started them.'),
@@ -1154,36 +1073,26 @@ describe('a plan', () => {
         { id: 12, title: 'Print usage', body: 'Usage', selected: true },
       ],
     })
-    expect(calls.find((c) => c.url.endsWith('/issues'))?.body).toEqual({ start: true })
-    expect(
-      calls.map((c) => c.method + ' ' + c.url).indexOf('PUT /api/panel/plans/3/items'),
-    ).toBeLessThan(calls.map((c) => c.url).indexOf('/api/panel/plans/3/issues'))
-  })
-
-  it('creates the issues without starting them when asked to wait', async () => {
-    serve({
-      'GET /api/panel/plans/3': plan(),
-      'POST /api/panel/plans/3/issues': { created: [101], failure: null },
+    expect(calls.find((c) => c.url.endsWith('/issues'))?.body).toEqual({
+      start: true,
+      approved: [{ id: 12, title: 'Print usage', body: 'Usage' }],
     })
-    mount()
-    await waitFor(() => expect(screen.getByLabelText('Title of issue 1')).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: 'Create issues' }))
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Created 1 issue.'))
-    expect(calls.find((c) => c.url.endsWith('/issues'))?.body).toEqual({ start: false })
-    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    expect(
+      calls.map((c) => c.method + ' ' + c.url).indexOf('PUT /api/requests/plans/3/items'),
+    ).toBeLessThan(calls.map((c) => c.url).indexOf('/api/requests/plans/3/issues'))
   })
 
   it('says how far it got when GitHub refuses part of the way', async () => {
     serve({
-      'GET /api/panel/plans/3': plan(),
-      'POST /api/panel/plans/3/issues': {
+      'GET /api/requests/plans/3': plan(),
+      'POST /api/requests/plans/3/issues': {
         created: [101],
         failure: 'GitHub answered 502 creating an issue',
       },
     })
     mount()
     await waitFor(() => expect(screen.getByLabelText('Title of issue 1')).toBeDefined())
-    fireEvent.click(screen.getByRole('button', { name: 'Create issues' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm steps and start' }))
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe(
         'Created 1, then GitHub refused: GitHub answered 502 creating an issue',
@@ -1195,11 +1104,11 @@ describe('a plan', () => {
     let saved = false
     let answerRead: ((r: Response) => void) | undefined
     serve({
-      'GET /api/panel/plans/3': () => {
+      'GET /api/requests/plans/3': () => {
         if (!saved) return new Response(JSON.stringify(plan()))
         return new Promise<Response>((resolve) => (answerRead = resolve))
       },
-      'PUT /api/panel/plans/3/items': () => {
+      'PUT /api/requests/plans/3/items': () => {
         saved = true
         return new Response(JSON.stringify({ ok: true }))
       },
@@ -1233,11 +1142,11 @@ describe('a plan', () => {
     let saved = false
     let answerRead: ((r: Response) => void) | undefined
     serve({
-      'GET /api/panel/plans/3': () => {
+      'GET /api/requests/plans/3': () => {
         if (!saved || answerRead) return new Response(JSON.stringify(plan()))
         return new Promise<Response>((resolve) => (answerRead = resolve))
       },
-      'PUT /api/panel/plans/3/items': () => {
+      'PUT /api/requests/plans/3/items': () => {
         saved = true
         return new Response(JSON.stringify({ ok: true }))
       },
@@ -1262,7 +1171,7 @@ describe('a plan', () => {
   })
 
   it('reorders and removes items before they are sent', async () => {
-    serve({ 'GET /api/panel/plans/3': plan(), 'PUT /api/panel/plans/3/items': { ok: true } })
+    serve({ 'GET /api/requests/plans/3': plan(), 'PUT /api/requests/plans/3/items': { ok: true } })
     mount()
     await waitFor(() => expect(screen.getByLabelText('Title of issue 1')).toBeDefined())
     fireEvent.click(screen.getByLabelText('Move issue 1 down'))
@@ -1277,6 +1186,25 @@ describe('a plan', () => {
         (i) => i.id,
       ),
     ).toEqual([12])
+  })
+
+  it('retries only steps still unfiled after confirmation', async () => {
+    const partial = plan()
+    partial.items[0].issueNumber = 101
+    serve({
+      'GET /api/requests/plans/3': { ...partial, confirmed: true },
+      'POST /api/requests/plans/3/issues': { created: [102], failure: null },
+    })
+    mount()
+    expect(await screen.findByText('1 of 2 issues filed')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry remaining steps' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+        start: true,
+        approved: [{ id: 12, title: 'Print help', body: 'Usage' }],
+      }),
+    )
   })
 
   it('locks an item that is already an issue, links it, and starts it on request', async () => {
@@ -1306,29 +1234,27 @@ describe('a plan', () => {
       ],
     })
     serve({
-      'GET /api/panel/plans/3': created,
-      'POST /api/panel/plans/3/items/11/start': { ok: true },
+      'GET /api/requests/plans/3': created,
+      'POST /api/requests/plans/3/items/11/start': { ok: true },
     })
     mount()
     await waitFor(() => expect(screen.getByRole('link', { name: 'Issue #101' })).toBeDefined())
     expect((screen.getByLabelText('Title of issue 1') as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByLabelText('Remove issue 1')).toBeNull()
     expect(screen.getByText('started')).toBeDefined()
-    expect(
-      (screen.getByRole('button', { name: 'Create issues' }) as HTMLButtonElement).disabled,
-    ).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Confirm steps and start' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start this one' }))
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Started issue #101.'))
     expect(calls.find((c) => c.method === 'POST')).toMatchObject({
-      url: '/api/panel/plans/3/items/11/start',
+      url: '/api/requests/plans/3/items/11/start',
       csrf: '1',
     })
   })
 
   it('shows an error when the plan cannot be loaded', async () => {
     serve({
-      'GET /api/panel/plans/3': () =>
+      'GET /api/requests/plans/3': () =>
         new Response(JSON.stringify({ message: 'boom' }), { status: 500 }),
     })
     mount()

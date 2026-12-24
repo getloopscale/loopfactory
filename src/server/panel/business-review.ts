@@ -1,3 +1,4 @@
+import { requireWholePlan } from './request-plans'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { and, desc, eq, sql } from 'drizzle-orm'
@@ -189,6 +190,7 @@ export async function reviewLive(
       const [current] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
       if (!current || outcome(current, 'review_live').kind !== 'action')
         throw new ActionRefused('Only live requests can be reviewed')
+      await requireWholePlan(tx, current)
       return work(tx, await latest(tx, taskId))
     })
   if (input.kind === 'accept')

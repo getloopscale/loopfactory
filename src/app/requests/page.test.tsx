@@ -791,3 +791,93 @@ it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
     else expect(screen.queryByRole('region', { name: en.setup.push.label })).toBeNull()
   },
 )
+
+it('shows confirmed filing progress even when the remaining steps are private', async () => {
+  serve({
+    role: 'viewer',
+    cards: [
+      card({
+        issueNumber: null,
+        url: '',
+        taskId: null,
+        column: 'needs_answer',
+        plan: {
+          id: 3,
+          confirmed: true,
+          status: 'ready',
+          total: 5,
+          filed: 2,
+          live: 1,
+          canOpen: false,
+          steps: [{ title: 'Export', issueNumber: 100, column: 'live' }],
+        },
+      }),
+    ],
+  })
+  render(<Page />)
+  expect(await screen.findByText('2 of 5 issues filed')).toBeDefined()
+  expect(screen.getByText('1 of 5 live')).toBeDefined()
+  expect(screen.queryByText(en.requests.steps)).toBeNull()
+  expect(screen.queryByText(en.requests.beingOpened)).toBeNull()
+})
+
+it('opens a large request in its focused view', async () => {
+  const calls = serve(
+    {},
+    {
+      'POST /api/requests': { planId: 3 },
+      'GET /api/requests/plans/3': {
+        id: 3,
+        status: 'planning',
+        goal: 'Export',
+        repository: 'paulo/app',
+        items: [],
+      },
+    },
+  )
+  render(<Page />)
+  fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+  fireEvent.click(screen.getByLabelText(en.requests.large))
+  fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+    target: { value: 'Export' },
+  })
+  fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+    target: { value: 'All reports' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+  expect(await screen.findByText(en.plans.reading)).toBeDefined()
+  expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ large: true })
+})
+
+it('offers a single acceptance for a fully live plan', async () => {
+  const calls = serve({
+    cards: [
+      card({
+        issueNumber: null,
+        url: '',
+        column: 'live',
+        plan: {
+          id: 3,
+          confirmed: true,
+          status: 'created',
+          total: 2,
+          filed: 2,
+          live: 2,
+          canOpen: true,
+          steps: [
+            { title: 'Export', issueNumber: 101, column: 'live' },
+            { title: 'Print', issueNumber: 102, column: 'live' },
+          ],
+        },
+      }),
+    ],
+  })
+  render(<Page />)
+  expect(await screen.findByText('2 of 2 live')).toBeDefined()
+  fireEvent.click(screen.getByText(en.requests.acceptLive))
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([
+      { method: 'POST', url: '/api/requests/1/review', body: { kind: 'accept' } },
+    ]),
+  )
+})

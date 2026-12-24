@@ -205,6 +205,16 @@ export type LiveReviewResult = LiveReview &
 
 /** One request on the business board. */
 export type BusinessCard = {
+  plan?: {
+    id: number
+    status: 'planning' | 'ready' | 'failed' | 'created'
+    confirmed: boolean
+    total: number
+    filed: number
+    live: number
+    canOpen: boolean
+    steps: { title: string; column: BusinessColumn; issueNumber: number | null }[]
+  }
   review?: LiveReview
   canAskForChanges?: boolean
   /** The task, or null for a request whose issue the factory has not taken yet. */

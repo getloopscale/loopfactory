@@ -885,6 +885,7 @@ export const repository = pgTable('repository', {
  * items and decides which become real issues on GitHub, and whether they start at once.
  */
 export const plan = pgTable('plan', {
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
   id: serial('id').primaryKey(),
   repository: text('repository').notNull(),
   goal: text('goal').notNull(),
@@ -901,6 +902,7 @@ export const plan = pgTable('plan', {
 })
 
 export const planItem = pgTable('plan_item', {
+  filingAt: timestamp('filing_at', { withTimezone: true }),
   id: serial('id').primaryKey(),
   planId: integer('plan_id')
     .notNull()
@@ -1845,6 +1847,7 @@ export const panelPersonChange = pgTable(
 export const businessRequest = pgTable(
   'business_request',
   {
+    planId: integer('plan_id').references(() => plan.id),
     id: serial('id').primaryKey(),
     submissionId: text('submission_id').notNull(),
     repository: text('repository').notNull(),
@@ -1862,6 +1865,7 @@ export const businessRequest = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    uniqueIndex('business_request_plan').on(t.planId),
     uniqueIndex('business_request_submission').on(t.submissionId),
     uniqueIndex('business_request_issue').on(t.repository, t.issueNumber),
     index('business_request_person').on(t.personId, t.id),

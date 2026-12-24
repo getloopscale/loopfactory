@@ -960,6 +960,7 @@ describe('plans', () => {
       ['Item 2', ['factory'], 7],
     ])
     expect(world.created[0].issue.body).toContain(`Planned (plan ${id})`)
+    expect(world.created[0].issue.body).toMatch(/<!-- aifactory:request:plan:\d+:\d+ -->$/)
     const after = (await getPlan(getDb(), id))!
     expect(after.status).toBe('created')
     expect(after.milestoneNumber).toBe(7)
@@ -1025,7 +1026,14 @@ describe('plans', () => {
     expect((await getPlan(getDb(), id))!.status).toBe('ready')
     world.failOn = undefined
 
-    const second = await createPlanIssues(deps(), id, { start: true })
+    // A 502 may have opened the issue. First wait for the write to settle, then check GitHub.
+    const retry = { ...deps(), recovery: { botUserId: 42, listIssuesSince: async () => [] } }
+    expect((await createPlanIssues(retry, id, { start: true })).failure).toMatch(/unconfirmed/)
+    await getDb()
+      .update(planItem)
+      .set({ filingAt: new Date(Date.now() - 11 * 60_000) })
+      .where(eq(planItem.position, 1))
+    const second = await createPlanIssues(retry, id, { start: true })
 
     expect(second.created).toEqual([102, 103])
     expect((await getPlan(getDb(), id))!.status).toBe('created')

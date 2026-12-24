@@ -1,0 +1,28 @@
+diff --git a/dist/start-55OHIC3B.js b/dist/start-55OHIC3B.js
+--- a/dist/start-55OHIC3B.js
++++ b/dist/start-55OHIC3B.js
+@@ -1190,6 +1190,10 @@
+         if (await tryServeAgent(handlerCtx)) return;
+         if (await tryServeApiRoute(handlerCtx)) return;
+         if (tryServeStatic(handlerCtx)) return;
++        if (/^\/plans(?:\/|\?|$)/.test(url)) {
++          const { runMiddlewareAndContext } = await import("./server/http/index.js");
++          if ((await runMiddlewareAndContext(req, res, handlerCtx.loadModule, handlerCtx.serverDir)).aborted) return;
++        }
+         if (tryServeCustom404(handlerCtx)) return;
+         if (await handleSsrStreaming(ctx, req, res, url, nonce)) return;
+         if (await handleSsrSync(ctx, res, url, nonce)) return;
+diff --git a/dist/chunk-CX6S4FZD.js b/dist/chunk-CX6S4FZD.js
+--- a/dist/chunk-CX6S4FZD.js
++++ b/dist/chunk-CX6S4FZD.js
+@@ -884,6 +884,10 @@
+       if (csrfReadinessStore && await handleCsrfReadiness(req, res, csrfReadinessStore)) {
+         return;
+       }
++      if (/^\/plans(?:\/|\?|$)/.test(url)) {
++        const { runMiddlewareAndContext } = await import("./server/http/index.js");
++        if ((await runMiddlewareAndContext(req, res, loadModule, serverDir)).aborted) return;
++      }
+       if (shouldBypassApiMiddleware(url, servicesProxyPrefixes)) {
+         next();
+         return;
