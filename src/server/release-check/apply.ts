@@ -481,7 +481,13 @@ async function recoverFilings(
 ) {
   const markers = new Map(pending.map((f) => [filingMarker(round, f.signature), f.signature]))
   for (const issue of await deps.issuesSince(round.repository, round.startedAt)) {
-    const signature = markers.get(issue.body.trimEnd().split('\n').at(-1) ?? '')
+    // The scheduler and coordinator can append sections before a lost create is reconciled.
+    const marker = issue.body
+      .trimEnd()
+      .split(/\r?\n/)
+      .find((line) => markers.has(line))
+    if (!marker) continue
+    const signature = markers.get(marker)
     if (!signature) continue
     const bot = deps.botUserId ?? appBotUserId()
     if (bot === undefined || issue.authorId === undefined)

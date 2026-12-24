@@ -331,6 +331,11 @@ describe('settling a round', () => {
           .values({ repository: REPO, signature: 'release-check:wrong_state_shown:/repositories' })
       for (let i = 0; i < MAX_ISSUES_PER_ROUND; i++)
         await reproduced(id, 'New blocker', 'blocker', '/new-' + i)
+      const addition =
+        state === 'open'
+          ? '## Acceptance (drafted by the factory)\n- Keep the task'
+          : '## Scope decision (2026-12-24)\nKeep the task'
+      opened[0].body += '\n\n' + addition
       const wire = {
         ...opened[0],
         labels: [],
@@ -342,7 +347,15 @@ describe('settling a round', () => {
         expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-installation')
         const url = new URL(input)
         if (state === 'closed' && url.searchParams.get('state') === 'open') return Response.json([])
-        return Response.json([{ ...wire, number: 99, user: { id: 7 } }, wire])
+        return Response.json([
+          {
+            ...wire,
+            number: 98,
+            body: wire.body.replace('<!-- release-check-filing:', '> <!-- release-check-filing:'),
+          },
+          { ...wire, number: 99, user: { id: 7 } },
+          wire,
+        ])
       })
       vi.stubGlobal('fetch', fetcher)
       try {
@@ -362,6 +375,7 @@ describe('settling a round', () => {
         expect(result).toMatchObject({ state: 'found', filed: MAX_ISSUES_PER_ROUND, held: 1 })
         expect((await states())[0]).toEqual(['filed', 100])
         expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+        expect(opened[0].body).toContain(addition)
         expect(fetcher.mock.calls[0][0]).toContain('state=all')
       } finally {
         vi.unstubAllGlobals()
@@ -958,32 +972,36 @@ describe('a later round and the findings filed before it', () => {
   })
 })
 
-it('rechecks for a lost issue after a competing delivery won the round lock', async () => {
-  const id = await round('v1.0.0')
-  await passAll(id)
-  await reproduced(id, 'Lost acknowledgement')
-  const { deps, opened } = github()
-  const db = getDb()
-  const transact = db.transaction.bind(db)
-  db.transaction = async (work, config) => {
-    db.transaction = transact
-    await expect(
-      settleRound(
-        {
-          ...deps,
-          openIssue: async (...args) => {
-            await deps.openIssue(...args)
-            throw new Error('response lost')
+it.each(['', "## Factory's design decision (2026-12-24)", 'Blocked by #123'])(
+  'recovers a competing delivery’s lost issue after the round lock with appended text "%s"',
+  async (addition) => {
+    const id = await round('v1.0.0')
+    await passAll(id)
+    await reproduced(id, 'Lost acknowledgement')
+    const { deps, opened } = github()
+    const db = getDb()
+    const transact = db.transaction.bind(db)
+    db.transaction = async (work, config) => {
+      db.transaction = transact
+      await expect(
+        settleRound(
+          {
+            ...deps,
+            openIssue: async (...args) => {
+              await deps.openIssue(...args)
+              throw new Error('response lost')
+            },
           },
-        },
-        id,
-        { explored: true },
-      ),
-    ).rejects.toThrow('response lost')
-    return transact(work, config)
-  }
-  const result = await settleRound({ ...deps, db }, id, { explored: true })
-  expect(result).toMatchObject({ state: 'found', filed: 1 })
-  expect(opened).toHaveLength(1)
-  expect(await states()).toEqual([['filed', 100]])
-})
+          id,
+          { explored: true },
+        ),
+      ).rejects.toThrow('response lost')
+      if (addition) opened[0].body = (opened[0].body + '\n\n' + addition).replaceAll('\n', '\r\n')
+      return transact(work, config)
+    }
+    const result = await settleRound({ ...deps, db }, id, { explored: true })
+    expect(result).toMatchObject({ state: 'found', filed: 1 })
+    expect(opened).toHaveLength(1)
+    expect(await states()).toEqual([['filed', 100]])
+  },
+)

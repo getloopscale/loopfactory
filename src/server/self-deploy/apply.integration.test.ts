@@ -214,8 +214,9 @@ describe('selfDeployPass (#1188)', () => {
   })
   it('serializes gates and selects the newest passing descendant after three arrivals during a gate', async () => {
     const d = deps()
+    let concurrent: Awaited<ReturnType<typeof pass>> | undefined
     d.gate = async () => {
-      expect((await pass('auto')).action).toBe('none')
+      concurrent = await pass('auto')
       published = [
         { tag: 'v0.34.0', commit: 'pending' },
         { tag: 'v0.33.0', commit: 'divergent' },
@@ -226,6 +227,7 @@ describe('selfDeployPass (#1188)', () => {
       history.pending = true
     }
     await pass('auto', d)
+    expect(concurrent).toMatchObject({ action: 'none', reason: 'pass running' })
     await passed('v0.32.0', 'new')
     await passed('v0.33.0', 'divergent')
     await pass('auto', d)

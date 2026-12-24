@@ -30,7 +30,7 @@ it('gates the oldest pending descendant without repeating failed gates or attemp
     ),
   ).toMatchObject({ action: 'gate', commit: '3' })
 })
-it('never deploys the served commit, a divergent release or a rollback', () => {
+it('skips the served commit and blocks divergent or previously attempted releases', () => {
   expect(decide(version(0)).action).toBe('none')
   expect(decide(version(1, { holdsServed: false })).action).toBe('blocked')
   expect(decide(version(2, { attempted: true })).action).toBe('blocked')
@@ -69,7 +69,7 @@ it('starts neither gates nor deployments when off', () => {
   expect(off(failed(3))).toEqual({ action: 'none', reason: 'off' })
 })
 
-it('records the newest eligible passed version in trial without deploying it', () => {
+it('selects the newest eligible passed version for a trial decision', () => {
   const choice = trial(attempted(4), failed(3), version(2), version(1))
   expect(choice).toMatchObject({ action: 'trial', tag: 'v1.0.2', commit: '2' })
   expect(choice.reason).toContain('Trial mode')
@@ -140,5 +140,10 @@ it('preserves semver window order when selecting a gate or a deployment', () => 
   })
   expect(releases).toEqual(before)
   releases[1] = version(2)
-  expect(decide(...releases)).toMatchObject({ action: 'deploy', commit: '2' })
+  const passed = structuredClone(releases)
+  expect(decideDeploy({ mode: 'auto', served: '0', releases })).toMatchObject({
+    action: 'deploy',
+    commit: '2',
+  })
+  expect(releases).toEqual(passed)
 })

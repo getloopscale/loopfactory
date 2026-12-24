@@ -128,7 +128,9 @@ describe('runDeploy (#1188)', () => {
   it('finishes a deployment after forcing only workers still draining at the limit', async () => {
     const run = deploy({ served: [{ commit: TARGET }], busy: true })
     expect(await run.result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
-    expect(run.steps).toContain('systemctl --user kill --signal=KILL aifactory-worker@2.service')
+    expect(run.steps.filter((step) => step.includes(' kill '))).toEqual([
+      'systemctl --user kill --signal=KILL aifactory-worker@2.service',
+    ])
     expect(run.steps.slice(-2)).toEqual(RESTART)
   })
 
@@ -157,7 +159,7 @@ describe('runDeploy (#1188)', () => {
     expect(run.restore).not.toHaveBeenCalled()
   })
 
-  it('keeps workers stopped until the server recovers, restores the backup and starts them again when a migration ran', async () => {
+  it('restores the backup after a migration and restarts the server before resuming workers', async () => {
     const run = deploy({
       served: [
         { error: 'connection refused' },
@@ -171,7 +173,10 @@ describe('runDeploy (#1188)', () => {
     expect(result.reason).toMatch(
       /the backup was restored \(the migrated database is kept as factory_before_restore_1\)$/,
     )
-    expect(run.steps.slice(DEPLOY_STEPS.length - 1)).toEqual([
+    expect(run.steps).toEqual([
+      ...DEPLOY_STEPS.slice(0, -3),
+      'count migrations: 81',
+      RESTART[0],
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
       'pnpm build',
