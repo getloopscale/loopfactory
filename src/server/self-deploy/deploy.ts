@@ -55,9 +55,15 @@ export const DEPLOY_PLAN = z.object({
 })
 export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
+type ConfirmDrain = (signal: AbortSignal) => Promise<void>
+
 export type DeployDeps = {
   run: DeployCommand
-  recordDrain: (attemptId: number, signal: AbortSignal, invocations: string[]) => Promise<void>
+  recordDrain: (
+    attemptId: number,
+    signal: AbortSignal,
+    invocations: string[],
+  ) => Promise<ConfirmDrain>
   served: () => Promise<Served>
   /** How many migrations the production database has applied. Throws when it cannot be read. */
   migrations: () => Promise<number>
@@ -133,7 +139,7 @@ export async function drainWorkers(
   dir: string,
   env: NodeJS.ProcessEnv,
   workers: string[],
-  beforeKill?: (signal: AbortSignal, invocations: string[]) => Promise<void>,
+  beforeKill?: (signal: AbortSignal, invocations: string[]) => Promise<ConfirmDrain>,
 ) {
   const now = deps.now ?? Date.now
   const deadline = now() + DRAIN_MS
@@ -191,6 +197,7 @@ export async function drainWorkers(
       if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
     }
     // A worker may have crashed during the last wait while its job still has a live lease.
+    let confirm: ConfirmDrain | undefined
     if (beforeKill) {
       const states = await control(
         forceBy,
@@ -202,11 +209,12 @@ export async function drainWorkers(
       draining = targets.map((target) => target.unit)
       if (!draining.length) return
       const ids = targets.flatMap((target) => (target.invocation ? [target.invocation] : []))
-      if (ids.length) await bounded(forceBy, (signal) => beforeKill(signal, ids))
+      if (ids.length) confirm = await bounded(forceBy, (signal) => beforeKill(signal, ids))
     }
-    // A worker can finish between show and kill. The final stop confirms all units are down.
-    await control(forceBy, 'kill', '--signal=KILL', ...draining).catch(() => undefined)
+    // A failed or timed-out kill must leave only an inert snapshot, even if recovery fails.
+    await control(forceBy, 'kill', '--signal=KILL', ...draining)
     await control(forceBy, 'stop', ...workers)
+    if (confirm) await bounded(forceBy, confirm)
   } catch (error) {
     if (workers.length) {
       try {
@@ -647,23 +655,28 @@ export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps =
   run: runCommand,
   recordDrain: async (attemptId, signal, invocations) => {
     const c = configFromEnv(env)
-    await runCommand(
-      'docker',
-      [
-        'exec',
-        c.container,
-        'psql',
-        '-U',
-        c.user,
-        '-d',
-        c.db,
-        '-v',
-        'ON_ERROR_STOP=1',
-        '-c',
-        recordDrainSql(attemptId, invocations),
-      ],
-      { cwd: plan.dir, env, signal },
-    )
+    const { record, confirm } = recordDrainSql(attemptId, invocations)
+    const execute = async (query: string, signal: AbortSignal) => {
+      await runCommand(
+        'docker',
+        [
+          'exec',
+          c.container,
+          'psql',
+          '-U',
+          c.user,
+          '-d',
+          c.db,
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-c',
+          query,
+        ],
+        { cwd: plan.dir, env, signal },
+      )
+    }
+    await execute(record, signal)
+    return (confirmationSignal) => execute(confirm, confirmationSignal)
   },
   served: () => readServed(plan.healthUrl),
   migrations: () => migrationsApplied(env),

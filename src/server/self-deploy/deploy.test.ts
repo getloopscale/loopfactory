@@ -75,6 +75,9 @@ function deploy(setup: Setup) {
     recordDrain: async (id) => {
       steps.push(`record drain ${id}`)
       if (setup.recordFails) throw new Error('drain record failed')
+      return async () => {
+        steps.push(`confirm drain ${id}`)
+      }
     },
     run: async (command, args) => {
       const line = [command, ...args].join(' ')
@@ -159,6 +162,11 @@ describe('runDeploy (#1188)', () => {
     expect(
       run.steps.filter((step) => step.includes(' kill ') || step.startsWith('record')),
     ).toEqual(['record drain 4', 'systemctl --user kill --signal=KILL aifactory-worker@2.service'])
+    expect(run.steps.indexOf('confirm drain 4')).toBeGreaterThan(
+      run.steps.indexOf(
+        'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
+      ),
+    )
     expect(run.steps.slice(-2)).toEqual(RESTART)
   })
 
@@ -537,7 +545,7 @@ describe('one deadline for every worker', () => {
   it('rechecks worker identity after the last wait and excludes an independent crash', async () => {
     let now = 0
     const calls: string[][] = []
-    const record = vi.fn(async () => {})
+    const record = vi.fn(async () => async () => {})
     await drainWorkers(
       {
         now: () => now,
@@ -596,7 +604,7 @@ describe('one deadline for every worker', () => {
       '--user kill --signal=KILL aifactory-worker@1.service aifactory-worker@2.service',
     )
   })
-  it.each(['list-units', 'stop', 'show', 'record', 'kill'])(
+  it.each(['list-units', 'stop', 'show', 'record', 'kill', 'confirm'])(
     'bounds a hung %s command',
     async (hung) => {
       vi.useFakeTimers()
@@ -612,6 +620,9 @@ describe('one deadline for every worker', () => {
         const done = expect(
           drainWorkers(deps, PLAN.dir, {}, [], async () => {
             if (hung === 'record') await new Promise<void>(() => {})
+            return async () => {
+              if (hung === 'confirm') await new Promise<void>(() => {})
+            }
           }),
         ).rejects.toThrow('deadline')
         await vi.advanceTimersByTimeAsync(DRAIN_MS)
@@ -651,7 +662,7 @@ it('replaces a pending restart and drains an already deactivating worker before 
   const result = await runDeploy(
     PLAN,
     {
-      recordDrain: async () => {},
+      recordDrain: async () => async () => {},
       now: () => time,
       sleep: async (ms) => {
         time += ms
