@@ -1,5 +1,11 @@
 import { SYMPTOMS } from '../../release-check/decide'
-import type { Journey } from '../../release-check/journeys'
+import {
+  DELIBERATE_FAILURES,
+  NOT_LISTED,
+  NO_ACCESS_BADGES,
+  PROOF_PREFIXES,
+  type Journey,
+} from '../../release-check/journeys'
 
 /**
  * What the release check agents are told. They use the factory the way its owner does, through the
@@ -35,6 +41,7 @@ Rules:
 
 /** One fixed journey: the steps, the oracle written before it ran, and the answer asked for. */
 export function journeyPrompt(staging: Staging, journey: Journey): string {
+  const setup = journey.requiresUsableRepository
   return `${ground(staging)}
 
 Your journey is "${journey.title}". Do these steps in order:
@@ -44,12 +51,24 @@ It passes only when you see this: ${journey.oracle}
 
 Wait for the factory when a step says to follow something: look again every minute, for at most twenty minutes. When what you see differs from the oracle, the journey failed and what differs is a finding. Anything else wrong you notice on the way is a finding too, even when the journey passes.
 ${journey.requiresTask ? `First find or prepare the eligible task on a test repository as instructed. Set "prepared" to true only if you saw the required task state. Only then judge the oracle. If preparation fails or times out, stop with "prepared":false, "passed":false and "findings":[]. Say "no such task to work on" and record the attempted preparation and last visible state in the evidence.` : ''}
+${
+  setup
+    ? `If the failed check's own output explicitly states that failure is deliberate, record the proof and repeat setup on another permitted test repository. Only these exact standalone statements qualify (ignore case and an optional final period or exclamation mark):
+${DELIBERATE_FAILURES.map((phrase) => `- ${phrase}`).join('\n')}
+A statement may start with one of these exact prefixes followed by one space: ${PROOF_PREFIXES.map((prefix) => `“${prefix}”`).join(', ')}. Examples include “Error: release check intentionally fails”, “Error: This is an intentional failure.” and “This test was designed to fail.” Require a direct statement about the failed check itself. Reject negations, conditional statements and incidental mentions of an expected message. Try each permitted repository at most once. Never remove or edit a proposed check. Stop on the first eligible repository and judge it with "prepared":true. Treat the unproven health item caused by that deliberate failure as part of its evidence. Report any unexpected proof failure or other unresolved health item, even if an earlier repository failed deliberately.
+Check each alternative on the fully loaded Repositories page. If the App has no access or the repository is absent from the complete list, record that evidence and continue to the next permitted repository. A disabled repository can still be enabled. Never count an untried repository, a loading error or an unexpected proof failure as inaccessible.
+Only if there is at least one deliberate failure and every other permitted repository either failed deliberately or was demonstrably inaccessible, return "prepared":false, "passed":false and "findings":[]. For this outcome alone, return exactly one evidence entry per permitted repository instead of one per step. Use the full repository name in each entry.
+- Set "did" to "Proof for owner/name" and "saw" to the exact standalone statement of deliberate failure. Omit timestamps only. Keep the entire statement including any negation. Never paraphrase it to match the list. Include the proof URL.
+- For an inaccessible repository set "did" to "Checked access for owner/name" and "url" to the staging Repositories page URL. Set "saw" to the exact badge ignoring case (${NO_ACCESS_BADGES.map((badge) => `“${badge}”`).join(' or ')}) or “${NOT_LISTED}” only if absent from the complete, error-free list.
+Keep recording text evidence for every repository even after the screenshot limit. Use an empty "shot" when no screenshot was kept.`
+    : ''
+}
 
 Finish with one JSON object on its own, and nothing after it:
 
-{${journey.requiresTask ? '"prepared":true or false,' : ''}"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
+{${journey.requiresTask || setup ? '"prepared":true or false,' : ''}"passed":true or false,"observed":"what you saw, against the oracle","evidence":[${EVIDENCE_SHAPE}],"findings":[${FINDING_SHAPE}]}
 
-The evidence of the journey is one piece for each step, in order. The evidence of a finding is what shows that finding.
+The evidence of the journey is one piece for each step, in order${setup ? ' unless reporting that no suitable repository remained' : ''}. The evidence of a finding is what shows that finding.
 `
 }
 

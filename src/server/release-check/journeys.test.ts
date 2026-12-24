@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { journeyPrompt } from '../agents/prompts/release-check'
 
-import { JOURNEYS } from './journeys'
+import { DELIBERATE_FAILURES, JOURNEYS, PROOF_PREFIXES } from './journeys'
 
 describe('the journeys of a release check round', () => {
   it('have keys a signature can be made from, each used once', () => {
@@ -20,6 +20,40 @@ describe('the journeys of a release check round', () => {
     expect(
       JOURNEYS.filter((j) => inside.test([...j.steps, j.oracle].join(' '))).map((j) => j.key),
     ).toEqual([])
+  })
+
+  it('proves the saved proposal before judging repository health', () => {
+    const journey = JOURNEYS.find((j) => j.key === 'enable-a-repository')!
+    const prompt = journeyPrompt(
+      { url: 'https://staging.example', repositories: ['o/test', 'o/other'] },
+      journey,
+    )
+    expect(prompt).toMatch(/Set this up for me.*Use this.*save.*Prove these checks.*wait/i)
+    expect(prompt).toMatch(/explicitly.*deliberate.*another permitted test repository/i)
+    expect(prompt).toContain('Only these exact standalone statements')
+    for (const phrase of DELIBERATE_FAILURES) expect(prompt).toContain(`- ${phrase}\n`)
+    for (const prefix of PROOF_PREFIXES) expect(prompt).toContain(`“${prefix}”`)
+    expect(prompt).toContain('Proof for owner/name')
+    expect(prompt).toContain('Checked access for owner/name')
+    expect(prompt).toContain('App has no access')
+    expect(prompt).toContain('O App não tem acesso')
+    expect(prompt).toContain('Not listed in Repositories')
+    expect(prompt).toContain('fully loaded')
+    expect(prompt).toContain('continue to the next permitted repository')
+    expect(prompt).toContain('at least one deliberate failure')
+    expect(prompt).not.toContain('every permitted repository failed deliberately')
+    expect(prompt).toContain('one evidence entry per permitted repository')
+    expect(prompt).toContain('this test deliberately fails')
+    expect(prompt).toContain('This test is meant to fail')
+    expect(prompt).toContain('Error: release check intentionally fails')
+    expect(prompt).toContain('Error: This is an intentional failure.')
+    expect(prompt).toContain('This test was designed to fail.')
+    expect(prompt).toContain('conditional')
+    expect(prompt).toContain('even after the screenshot limit')
+    expect(prompt).toContain('"prepared":false')
+    expect(prompt).toContain('unexpected proof failure')
+    expect(prompt).toContain('unproven health item caused by that deliberate failure')
+    expect(journey.oracle).toMatch(/enabled.*no item the owner must fix.*three branches/)
   })
 
   it('send work back on a task it can make itself, never one already delivered', () => {
