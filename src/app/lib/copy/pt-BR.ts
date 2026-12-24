@@ -1344,8 +1344,6 @@ export const ptBR: Copy = {
     working: 'Trabalhando nisso…',
     needsWords: 'Escreva algumas palavras primeiro.',
     suggestion: 'Sugestão',
-    manifestSuggestion:
-      'O assistente estava indisponível. Estes comandos vêm do package.json e ainda não foram testados.',
     fallbackChecks:
       'O assistente não conseguiu responder. Estas verificações vêm do package.json do projeto e ainda precisam ser testadas.',
     extraDomains: (domains) => `Domínios extras: ${domains}`,

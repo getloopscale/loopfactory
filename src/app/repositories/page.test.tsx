@@ -293,7 +293,7 @@ describe('the settings form of a repository', () => {
     const buttons = await screen.findAllByRole('button', { name: en.assist.label.setup })
     const checks = screen.getByPlaceholderText(s.checksPlaceholder) as HTMLTextAreaElement
     fireEvent.click(buttons[0])
-    await screen.findByText(en.assist.manifestSuggestion)
+    await screen.findByText(en.assist.fallbackChecks)
     expect(screen.queryByText(en.assistProblems.couldNot('An error occurred.'))).toBeNull()
     expect(checks.value).toBe('test: npm test')
     fireEvent.click(screen.getByRole('button', { name: en.assist.dismiss }))

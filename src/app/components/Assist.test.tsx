@@ -128,6 +128,26 @@ describe('the assistant under a text box', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(expected)
   })
 
+  it('uses the Portuguese verification notice for integration suggestions from setup', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    agent.error = new Error('An error occurred.')
+    agent.status = 'error'
+    vi.stubGlobal('fetch', async (path: string) =>
+      Response.json(
+        path === '/api/panel/repositories/o/r/setup'
+          ? { checks: null, integration: 'integration: npm run e2e' }
+          : { assistProviders: [] },
+      ),
+    )
+    render(
+      <CopyProvider>
+        <Assist kind="setup" text="" repository="o/r" setupField="integration" onUse={vi.fn()} />
+      </CopyProvider>,
+    )
+    await screen.findByText('integration: npm run e2e')
+    expect(screen.getByText(ptBR.assist.fallbackChecks)).toBeDefined()
+  })
+
   it('keeps the provider warning alongside fallback checks in Portuguese', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
     assistProviders = [creditRefusal]

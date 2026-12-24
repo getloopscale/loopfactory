@@ -912,8 +912,6 @@ export const en = {
     working: 'Working on it…',
     needsWords: 'Write a few words first.',
     suggestion: 'Suggestion',
-    manifestSuggestion:
-      'The assistant was unavailable. These commands come from package.json and have not been tested.',
     fallbackChecks:
       'The assistant could not answer. These checks come from the project’s package.json and still need verification.',
     extraDomains: (domains: string) => `Extra domains: ${domains}`,

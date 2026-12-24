@@ -116,11 +116,11 @@ export function Assist({
     }
   }, [fallbackError, repository, setupField])
   const recovered = fallbackError && fallback?.error === fallbackError ? fallback : undefined
-  const localProposal: Proposal | undefined = recovered?.text
-    ? { text: recovered.text, notes: t.assist.manifestSuggestion }
-    : agent.error && fallbackChecks && !suggested && recovered?.text !== null
-      ? { text: fallbackChecks, notes: t.assist.fallbackChecks }
-      : undefined
+  const localText =
+    recovered?.text === undefined && agent.error && !suggested ? fallbackChecks : recovered?.text
+  const localProposal: Proposal | undefined = localText
+    ? { text: localText, notes: t.assist.fallbackChecks }
+    : undefined
   const proposal = suggested ?? localProposal
   const working = agent.status === 'streaming' || Boolean(fallbackError && !recovered)
   const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
