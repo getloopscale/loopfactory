@@ -590,7 +590,7 @@ describe('judgeCase', () => {
     c.checks[0].name = 'install'
     expect(await judgeCase({ sandbox }, c, bundle)).toEqual({
       status: 'failed',
-      command: 'pnpm test',
+      command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
       exitCode: 8,
       reason: expect.stringContaining('Missing locked dependency'),
     })
@@ -599,13 +599,18 @@ describe('judgeCase', () => {
   })
 
   it('reports a timeout during dependency preparation as too slow', async () => {
-    const sandbox = scripted((cmd) => ({ timedOut: cmd.includes('--ignore-scripts') }))
+    const sandbox = scripted((cmd) => ({ timedOut: cmd.includes('--ignore-scripts'), exitCode: 0 }))
+    const execute = vi.spyOn(sandbox.backend, 'execute')
     const c = example('pnpm install --frozen-lockfile', 'pnpm test')
     c.checks[0].name = 'install'
-    expect(await judgeCase({ sandbox }, c, bundle)).toEqual({
+    expect(await judgeCase({ sandbox, checkMs: 123 }, c, bundle)).toEqual({
       status: 'too_slow',
-      command: 'pnpm test',
+      command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
     })
+    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('--ignore-pnpmfile'), {
+      timeoutMs: 123,
+    })
+    expect(sandbox.backend.commands.some((cmd) => cmd.endsWith('&& pnpm test'))).toBe(false)
     expect(sandbox.stopped).toBe(2)
   })
 

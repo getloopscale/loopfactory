@@ -270,11 +270,11 @@ export async function judgeCase(
       await checkout(backend, c, bundle)
       // Recreate the recorded pnpm dependencies without re-running the earlier build or its hooks.
       if (preparePnpm) {
-        const prepared = await backend.execute(
-          `cd ${REPO} && pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`,
-          { timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS },
-        )
-        const failed = failure(command, prepared, true)
+        const install = 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'
+        const prepared = await backend.execute(`cd ${REPO} && ${install}`, {
+          timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
+        })
+        const failed = failure(install, prepared, true)
         if (failed) return failed
       }
       await restore(backend, c.withheld)
