@@ -174,3 +174,21 @@ describe('readRecipe on a dropped connection', () => {
     expect(calls).toBe(2)
   })
 })
+
+it('appends overlay checks after recipe or default checks without changing network access', () => {
+  const extra = { name: 'extra', command: 'make extra' }
+  const config = { egress: [], extraChecks: [extra] }
+  expect(withRecipe(config, undefined).checks).toEqual([
+    { name: 'test', command: 'npm test' },
+    extra,
+  ])
+  const recipe = {
+    install: 'make',
+    checks: [{ name: 'lint', command: 'lint' }],
+    egress: ['unapproved.org'],
+  }
+  expect(withRecipe(config, recipe)).toMatchObject({
+    egress: [],
+    checks: [{ name: 'install', command: 'make' }, ...recipe.checks, extra],
+  })
+})

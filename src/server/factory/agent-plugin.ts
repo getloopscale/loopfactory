@@ -81,7 +81,7 @@ export const SKILLS: Record<CodingRole, string> = {
 export const ROLE_SKILLS: Partial<Record<AgentRole, string>> = { ...SKILLS, lens: SKILLS.reviewer }
 
 /** The files of a role's plugin, by path relative to its folder. */
-export function pluginFiles(role: CodingRole): Record<string, string> {
+export function pluginFiles(role: CodingRole, skillEnabled = true): Record<string, string> {
   const persona = PERSONAS[role]
   const command = `node "\${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs" ${role}`
   return {
@@ -94,7 +94,9 @@ export function pluginFiles(role: CodingRole): Record<string, string> {
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command }] }] },
     }),
     'hooks/guard.mjs': GUARD_SCRIPT,
-    [`skills/${role}/SKILL.md`]: `---
+    ...(skillEnabled
+      ? {
+          [`skills/${role}/SKILL.md`]: `---
 name: ${role}
 description: How the ${role} of the aifactory works. Use it at the start of the pass.
 ---
@@ -103,5 +105,7 @@ You are ${persona.name}. Your one job: ${persona.job}.
 
 ${SKILLS[role]}
 `,
+        }
+      : {}),
   }
 }

@@ -154,6 +154,7 @@ async function runCases(
   testStartedAt: number,
   pinned?: EvaluationInputs,
   instructions?: Instructions,
+  skills?: import('../factory/overlay').SkillSelection,
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
   const prepared = new Map(
@@ -194,7 +195,7 @@ async function runCases(
     async (id, signal) => {
       const c = byId.get(id)!
       const result = await runCase(
-        { ...prepared.get(id)!, instructions },
+        { ...prepared.get(id)!, instructions, skills },
         c,
         signal,
       )
@@ -344,6 +345,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             startedAt,
             pinned,
             proposal?.instructions,
+            proposal?.skills,
           )
           return { results, skipped }
         },

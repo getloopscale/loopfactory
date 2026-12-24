@@ -1986,7 +1986,7 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'overlay'>().notNull(),
     value: jsonb('value')
       .$type<import('../../shared/repository-configuration').Revision['value']>()
       .notNull(),
@@ -2001,5 +2001,37 @@ export const configurationRevision = pgTable(
     uniqueIndex('configuration_active')
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
+  ],
+)
+
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    proposal: jsonb('proposal')
+      .$type<import('../../shared/repository-overlay').Proposal>()
+      .notNull(),
+    state: text('state')
+      .$type<import('../../shared/repository-overlay').AdjustmentState>()
+      .notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decision: text('decision'),
+    before: jsonb('before').$type<import('../../shared/repository-overlay').Measures>(),
+    after: jsonb('after').$type<import('../../shared/repository-overlay').Measures>(),
+    revisionId: integer('revision_id')
+      .unique()
+      .references(() => configurationRevision.id),
+    receipt: text('receipt'),
+  },
+  (t) => [
+    index('overlay_history').on(t.repositoryId, t.id),
+    uniqueIndex('overlay_measuring')
+      .on(t.repositoryId)
+      .where(sql`${t.state} = 'applied'`),
   ],
 )

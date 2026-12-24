@@ -1,0 +1,152 @@
+import { and, eq, sql } from 'drizzle-orm'
+import type { Proposal } from '../../shared/repository-overlay'
+import type { Database } from '../db'
+import { overlayAdjustment as adjustments, repository, configurationRevision } from '../db/schema'
+import { isFactoryRepository } from '../evals/cases'
+import { candidate } from '../evals/configuration-check'
+import { sample } from '../metrics/overlay-measure'
+import { ActionRefused } from '../panel/actions'
+import { proposalSchema, refusalReason } from './overlay'
+import { loadRepoConfig } from './repo-config'
+import { SETTINGS_LOCK } from './settings'
+
+type Repo = typeof repository.$inferSelect
+async function lock(db: Database, name: string) {
+  const [repo] = await db
+    .select()
+    .from(repository)
+    .where(sql`lower(${repository.fullName})=lower(${name})`)
+    .for('update')
+  if (!repo) throw new ActionRefused('Unknown repository')
+  return repo
+}
+
+async function measuring(db: Database, repo: Repo) {
+  const [current] = await db
+    .select({ id: adjustments.id })
+    .from(adjustments)
+    .where(and(eq(adjustments.repositoryId, repo.id), eq(adjustments.state, 'applied')))
+  return !!current
+}
+
+async function activate(db: Database, repo: Repo, id: number) {
+  const appliedAt = new Date()
+  const before = await sample(db, repo.fullName, appliedAt, 'before')
+  const [row] = await db
+    .update(adjustments)
+    .set({
+      state: 'applied',
+      appliedAt,
+      before,
+      decision:
+        before.tasks.length < 5 ? 'Insufficient baseline: fewer than five settled tasks.' : null,
+    })
+    .where(eq(adjustments.id, id))
+    .returning()
+  return row
+}
+
+/** The caller supplies the identity. Only the owner route can explicitly apply or undo. */
+export async function proposeAdjustment(
+  db: Database,
+  name: string,
+  input: Proposal,
+  enqueue: (id: number) => Promise<unknown>,
+  own?: string,
+) {
+  const { proposer, specialist, ...fields } = input
+  const proposal: Proposal = {
+    ...proposalSchema.parse(fields),
+    proposer,
+    ...(proposer === 'specialist' ? { specialist } : {}),
+  }
+  return db.transaction(async (tx) => {
+    const repo = await lock(tx, name)
+    const decision = refusalReason(await loadRepoConfig(tx, repo.fullName), proposal.change)
+    const gated =
+      isFactoryRepository(repo.fullName, own) &&
+      ['instruction', 'skill'].includes(proposal.change.kind)
+    const [row] = await tx
+      .insert(adjustments)
+      .values({
+        repositoryId: repo.id,
+        proposal,
+        state: decision ? 'refused' : 'proposed',
+        decision,
+        decidedAt: decision ? new Date() : null,
+      })
+      .returning()
+    if (decision) return row
+    if (gated) {
+      // A distinct section keeps evaluation candidates out of manual revision history and restores.
+      const [revision] = await tx
+        .insert(configurationRevision)
+        .values({ repositoryId: repo.id, section: 'overlay', state: 'pending', value: {} })
+        .returning()
+      await tx
+        .update(adjustments)
+        .set({ revisionId: revision.id })
+        .where(eq(adjustments.id, row.id))
+      await enqueue(revision.id)
+      return { ...row, revisionId: revision.id }
+    }
+    if (proposal.mode === 'trial' || (await measuring(tx, repo))) return row
+    return activate(tx, repo, row.id)
+  })
+}
+
+export async function decideAdjustment(
+  db: Database,
+  name: string,
+  id: number,
+  action: 'apply' | 'undo',
+) {
+  return db.transaction(async (tx) => {
+    if (action === 'apply') {
+      // Take the same locks, in the same order, as finishCheck before verifying a receipt.
+      await tx.execute(sql`select pg_advisory_xact_lock(${SETTINGS_LOCK})`)
+      await tx.execute(sql`lock table repository in share mode`)
+    }
+    const repo = await lock(tx, name)
+    const [row] = await tx
+      .select()
+      .from(adjustments)
+      .where(and(eq(adjustments.id, id), eq(adjustments.repositoryId, repo.id)))
+    if (!row) throw new ActionRefused('Unknown adjustment')
+    if (action === 'undo') {
+      if (row.state === 'undone') return row
+      if (row.state !== 'applied' && row.state !== 'kept')
+        throw new ActionRefused('Adjustment is not active')
+      const [updated] = await tx
+        .update(adjustments)
+        .set({
+          state: 'undone',
+          decision: [row.decision, 'Undone by owner.'].filter(Boolean).join(' '),
+          decidedAt: new Date(),
+        })
+        .where(eq(adjustments.id, id))
+        .returning()
+      return updated
+    }
+    if (row.state !== 'proposed') throw new ActionRefused('Adjustment is no longer proposed')
+    if (await measuring(tx, repo)) throw new ActionRefused('Another adjustment is being measured')
+    const reason = refusalReason(await loadRepoConfig(tx, name), row.proposal.change)
+    if (reason) {
+      const [updated] = await tx
+        .update(adjustments)
+        .set({ state: 'refused', decision: reason, decidedAt: new Date() })
+        .where(eq(adjustments.id, id))
+        .returning()
+      return updated
+    }
+    if (row.revisionId) {
+      if (!row.receipt || row.receipt !== (await candidate(tx, row.revisionId)).digest)
+        throw new ActionRefused('A current successful pnpm evals:check is required')
+      await tx
+        .update(configurationRevision)
+        .set({ state: 'previous' })
+        .where(eq(configurationRevision.id, row.revisionId))
+    }
+    return activate(tx, repo, id)
+  })
+}

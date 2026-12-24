@@ -1,3 +1,4 @@
+import { appendInstructions } from './overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions, activeConfiguration } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
@@ -187,7 +188,7 @@ import {
   NoTimeForAgent,
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
-import { labelsWithRepoChoice } from './repo-config'
+import { checkCostLimit, labelsWithRepoChoice } from './repo-config'
 import {
   NEEDS_APPROVAL,
   type HandoffCause,
@@ -774,7 +775,10 @@ export class Run {
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
       const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
+      run.instructions = appendInstructions(
+        await activeConfiguration(deps.db, c.row.repository, 'instructions'),
+        c.repo.instructions,
+      )
       run.planner = planner
       run.security = security
       run.securityRequired = deps.security !== undefined
@@ -910,6 +914,7 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    await checkCostLimit(db, taskId, this.c.repo.costLimitUsd)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1
@@ -1444,6 +1449,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skillEnabled: this.c.repo.skills?.builder,
         }),
       )
     }
@@ -1464,6 +1470,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skillEnabled: this.c.repo.skills?.builder,
         }),
       )
     }
@@ -1478,6 +1485,7 @@ export class Run {
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
           role: 'builder',
+          skillEnabled: this.c.repo.skills?.builder,
         }),
       )
     }
@@ -1489,6 +1497,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'builder', buildPrompt(this.buildInput())),
         role: 'builder',
+        skillEnabled: this.c.repo.skills?.builder,
       }),
     )
   }
@@ -1518,6 +1527,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'builder', prompt),
         role: 'builder',
+        skillEnabled: this.c.repo.skills?.builder,
       }),
     )
   }
@@ -1598,6 +1608,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', prompt),
         role: 'planner',
+        skillEnabled: this.c.repo.skills?.planner,
       }),
     )
     if (!first.ok) throw new StageFailure(`the agent did not finish the plan: ${first.summary}`)
@@ -1633,6 +1644,7 @@ export class Run {
         timeoutMs,
         prompt: withInstructions(this.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
+        skillEnabled: this.c.repo.skills?.planner,
       }),
     )
     if (planner.name === this.builder.name) this.sessionId = again.sessionId ?? this.sessionId
@@ -2001,6 +2013,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
+        skillEnabled: this.c.repo.skills?.builder,
         prompt: withInstructions(
           this.instructions,
           'builder',
@@ -2038,6 +2051,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
+        skillEnabled: this.c.repo.skills?.reviewer,
         prompt: withInstructions(
           this.instructions,
           'reviewer',
@@ -2478,6 +2492,7 @@ export class Run {
         cwd: this.repoDir,
         timeoutMs,
         role: 'builder',
+        skillEnabled: this.c.repo.skills?.builder,
         prompt: withInstructions(
           this.instructions,
           'builder',
@@ -2650,6 +2665,7 @@ export class Run {
           cwd: this.repoDir,
           timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
           role: 'reviewer',
+          skillEnabled: this.c.repo.skills?.reviewer,
           prompt: withInstructions(
             this.instructions,
             'reviewer',
@@ -3198,6 +3214,7 @@ export class Run {
             cwd: this.repoDir,
             timeoutMs: this.timeouts.reviewMs ?? DEFAULT_REVIEW_MS,
             role: 'reviewer',
+            skillEnabled: this.c.repo.skills?.lens,
             prompt: withInstructions(
               this.instructions,
               'lens',

@@ -1,3 +1,4 @@
+import { proposeAdjustment } from './overlay-store'
 import { parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -11044,4 +11045,50 @@ it('appends the active reviewer text even when a later revision is pending', asy
   expect(reviewer.prompts[0]).toContain('git diff')
   expect(reviewer.prompts[0]).toMatch(/active addition$/)
   expect(reviewer.prompts[0]).not.toMatch(/pending addition|builder only/)
+})
+
+it('appends an adjusted builder instruction only on its repository', async () => {
+  const db = getDb()
+  await addInstructions({ builder: 'Owner text' })
+  await proposeAdjustment(
+    db,
+    'paulo/app',
+    {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'Coverage',
+      evidence: { tasks: [], findings: [] },
+      change: { kind: 'instruction', role: 'builder', text: 'Check the manifest.' },
+    },
+    async () => {},
+  )
+  const builder = reviewerSaying('built')
+  const first = await seedTask()
+  await runOnly(deps(new FakeSandbox(changed()), { harness: builder }), first)
+  const second = await seedTask(8)
+  await db.update(task).set({ repository: 'other/app' }).where(eq(task.id, second))
+  await runOnly(deps(new FakeSandbox(changed()), { harness: builder }), second)
+  expect(builder.prompts[0]).toContain('Owner text\n\nCheck the manifest.')
+  expect(builder.prompts[1]).toContain('Add truncate')
+  expect(builder.prompts[1]).not.toContain('Check the manifest.')
+})
+
+it('stops before another paid pass when the task cost limit is reached', async () => {
+  await getDb().insert(repository).values({ fullName: 'paulo/app', enabled: true })
+  await proposeAdjustment(
+    getDb(),
+    'paulo/app',
+    {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'Budget',
+      evidence: { tasks: [], findings: [] },
+      change: { kind: 'costLimit', usd: 0.05 },
+    },
+    async () => {},
+  )
+  const reviewer = approving()
+  const result = await runOnly(deps(new FakeSandbox(changed()), { reviewer }), await seedTask())
+  expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('cost limit') })
+  expect(reviewer.prompts).toHaveLength(0)
 })

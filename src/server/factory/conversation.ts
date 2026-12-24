@@ -1,3 +1,4 @@
+import { appendInstructions } from './overlay'
 import { withInstructions, activeConfiguration } from './role-instructions'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
@@ -16,7 +17,7 @@ import { errorMessage } from './error-message'
 import type { CodingHarness, HarnessResult } from './harness'
 import { INSTANCE, mergeEgress } from './run-support'
 import { DEFAULT_TIMEOUTS } from './run'
-import { labelsWithRepoChoice, loadRepoConfig } from './repo-config'
+import { checkCostLimit, labelsWithRepoChoice, loadRepoConfig } from './repo-config'
 import { resolveTimeouts } from './run-limit'
 import type { RunTaskDeps } from './run-types'
 import { withSandboxAccount } from './provider-keys'
@@ -278,6 +279,7 @@ export async function readyToDeliver(deps: RunTaskDeps, message: Message): Promi
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await (deps.fetchIssue ?? defaultFetchIssue)(row.repository, row.issueNumber, token)
   const repo = await loadRepoConfig(db, row.repository)
+  if (repo.costLimitUsd !== undefined) await checkCostLimit(db, row.id, repo.costLimitUsd)
   const labels = labelsWithRepoChoice(issue.labels ?? [], repo)
   const harness = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   if (stored && stored.harness !== harness.name) {
@@ -404,7 +406,10 @@ async function attempt(
       repoDir,
       sessionId,
       prompt: withInstructions(
-        await activeConfiguration(db, row.repository, 'instructions'),
+        appendInstructions(
+          await activeConfiguration(db, row.repository, 'instructions'),
+          repo.instructions,
+        ),
         'builder',
         prompt,
       ),

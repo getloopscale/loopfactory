@@ -12,6 +12,7 @@ import {
 import type { Database } from '../db'
 import { configurationRevision as revisions, repository } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
+import { loadRepoConfig } from '../factory/repo-config'
 import { ROLE_SKILLS } from '../factory/agent-plugin'
 import { ActionRefused } from './actions'
 
@@ -87,13 +88,19 @@ export async function configurationView(
         .where(scope(selected.id, section))
         .orderBy(desc(revisions.id))
     : []
+  const skills: ConfigurationView['skills'] = section === 'instructions' ? { ...ROLE_SKILLS } : {}
+  if (selected && section === 'instructions') {
+    const config = await loadRepoConfig(db, selected.name)
+    for (const role of ['builder', 'planner', 'reviewer', 'lens'] as const)
+      if (config.skills?.[role] === false) delete skills[role]
+  }
   return {
     repositories: repos.map((r) => r.name),
     repository: selected?.name ?? '',
     repositoryEnabled: selected?.enabled ?? false,
     reviewExternalPulls: selected?.reviewExternalPulls ?? false,
     gated: section === 'instructions' && !!selected && isFactoryRepository(selected.name, own),
-    skills: section === 'instructions' ? ROLE_SKILLS : {},
+    skills,
     history: rows.map(({ id, at, state, value }) => ({ id, at: at.toISOString(), state, value })),
   }
 }

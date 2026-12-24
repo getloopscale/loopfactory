@@ -1,3 +1,4 @@
+import { RepositoryOverlay } from '../../../components/RepositoryOverlay'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 
@@ -137,6 +138,7 @@ export default function RepositoryPage() {
             </Section>
           </Pane>
           <Pane label={c.indicators}>
+            <RepositoryOverlay repository={d.repository} />
             <Section title={c.indicators}>
               {d.indicators.length === 0 ? (
                 <Empty text={c.noIndicators} />

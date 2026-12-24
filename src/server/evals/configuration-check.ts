@@ -1,11 +1,18 @@
+import { appendInstructions, composeOverlay } from '../factory/overlay'
+import { activeConfiguration } from '../factory/role-instructions'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { and, eq, max, sql } from 'drizzle-orm'
+import { and, eq, inArray, max, sql } from 'drizzle-orm'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
-import { agentSettingChange, configurationRevision as revisions, repository } from '../db/schema'
+import {
+  agentSettingChange,
+  overlayAdjustment,
+  configurationRevision as revisions,
+  repository,
+} from '../db/schema'
 
 import { EFFORT_ENV, MODEL_ENV, engineModels } from '../factory/engine-models'
 import { loadRepoConfig, type RepoConfig } from '../factory/repo-config'
@@ -25,12 +32,16 @@ export async function evaluationInputs(db: Database, cases: EvalCase[], target?:
 export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
 
 const pending = (id: number) =>
-  and(eq(revisions.id, id), eq(revisions.section, 'instructions'), eq(revisions.state, 'pending'))
+  and(
+    eq(revisions.id, id),
+    inArray(revisions.section, ['instructions', 'overlay']),
+    eq(revisions.state, 'pending'),
+  )
 
 export async function candidate(db: Database, id: number) {
   const [row] = await db.select().from(revisions).where(pending(id))
   if (!row) throw new Error('Instruction revision is no longer pending')
-  const instructions = row.value as Instructions
+
   const [target] = await db
     .select({ name: repository.fullName })
     .from(repository)
@@ -39,6 +50,19 @@ export async function candidate(db: Database, id: number) {
   const baseline = readFileSync('evals/baseline.json', 'utf8')
   const quick = (JSON.parse(cases) as EvalCase[]).filter((c) => c.quick)
   const inputs = await evaluationInputs(db, quick, target.name)
+  let config = inputs.configs.get(target.name)!
+  let base = row.value as Instructions
+  if (row.section === 'overlay') {
+    const [change] = await db
+      .select()
+      .from(overlayAdjustment)
+      .where(and(eq(overlayAdjustment.revisionId, id), eq(overlayAdjustment.state, 'proposed')))
+    if (!change) throw new Error('Adjustment is no longer proposed')
+    config = composeOverlay(config, [change.proposal.change])
+    base = await activeConfiguration(db, target.name, 'instructions')
+  }
+  const instructions = appendInstructions(base, config.instructions)
+  const skills = config.skills
   const [{ generation }] = await db
     .select({ generation: max(agentSettingChange.id) })
     .from(agentSettingChange)
@@ -50,6 +74,7 @@ export async function candidate(db: Database, id: number) {
         id,
         repositoryId: row.repositoryId,
         instructions,
+        skills,
         generation,
         roles: effectiveOf(inputs.env),
         options: keys.map((k) => [k, inputs.env[k]]),
@@ -64,7 +89,7 @@ export async function candidate(db: Database, id: number) {
     )
     .digest('hex')
   const digest = fingerprint({ root: process.cwd(), setup: { revision }, cases, baseline })
-  return { instructions, digest, inputs, quick, baseline }
+  return { instructions, skills, digest, inputs, quick, baseline }
 }
 
 /** Written only by the check after a complete measured pass. The job also requires a successful exit. */
@@ -93,14 +118,39 @@ export async function finishCheck(
       .for('update')
     const [row] = await tx.select().from(revisions).where(pending(id)).for('update')
     if (!row) return false
+    if (row.section === 'overlay') {
+      // A redelivery after the job committed must leave the verified proposal for its owner.
+      const [linked] = await tx
+        .select({ receipt: overlayAdjustment.receipt })
+        .from(overlayAdjustment)
+        .where(eq(overlayAdjustment.revisionId, id))
+      if (linked?.receipt) return false
+    }
     if (
       !expected ||
       row.fingerprint !== expected ||
       row.fingerprint !== (await candidate(tx, id)).digest ||
       signal?.aborted
     ) {
+      if (row.section === 'overlay')
+        await tx
+          .update(overlayAdjustment)
+          .set({
+            state: 'refused',
+            decidedAt: new Date(),
+            decision: 'Evaluation failed or the candidate changed.',
+          })
+          .where(eq(overlayAdjustment.revisionId, id))
       await tx.update(revisions).set({ state: 'failed' }).where(pending(id))
       return false
+    }
+    if (row.section === 'overlay') {
+      await tx
+        .update(overlayAdjustment)
+        .set({ receipt: expected })
+        .where(eq(overlayAdjustment.revisionId, id))
+      signal?.throwIfAborted()
+      return true
     }
     await tx
       .update(revisions)

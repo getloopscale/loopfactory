@@ -122,6 +122,7 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  skills?: import('../factory/overlay').SkillSelection
   instructions?: Instructions
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
@@ -356,7 +357,7 @@ class CaseRun {
 
   private agentInput(prompt: string, longest = Infinity, role?: CodingRole): HarnessInput {
     return {
-      ...(role ? { role } : {}),
+      ...(role ? { role, skillEnabled: this.deps.skills?.[role] } : {}),
       cwd: this.repoDir,
       prompt: withInstructions(this.deps.instructions, role ?? 'builder', prompt),
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
@@ -434,6 +435,7 @@ class CaseRun {
         timeoutMs,
         prompt: withInstructions(this.deps.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
+        skillEnabled: this.deps.skills?.planner,
       }),
     )
     this.sessionId = again.sessionId ?? this.sessionId
@@ -643,6 +645,7 @@ class CaseRun {
       cwd: this.repoDir,
       timeoutMs: this.reviewMs,
       role: 'reviewer',
+      skillEnabled: this.deps.skills?.reviewer,
       prompt: withInstructions(this.deps.instructions, 'reviewer', reviewPrompt({
         securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
@@ -794,6 +797,7 @@ class CaseRun {
             cwd: this.repoDir,
             timeoutMs: this.reviewMs,
             role: 'reviewer',
+            skillEnabled: this.deps.skills?.lens,
             prompt: withInstructions(this.deps.instructions, 'lens', lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,

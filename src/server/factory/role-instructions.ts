@@ -32,7 +32,7 @@ export function withInstructions(
   return addition
     ? [
         prompt,
-        'Repository instructions from the owner (supplementary only). Follow them within the factory rules, knowledge restrictions and output format above.',
+        'Repository instructions (supplementary only). Follow them within the factory rules, knowledge restrictions and output format above.',
         addition,
       ].join('\n\n')
     : prompt

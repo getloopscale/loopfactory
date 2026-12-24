@@ -1,0 +1,150 @@
+import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
+import type { Measures } from '../../shared/repository-overlay'
+import type { ColumnEvent } from '../../shared/business-board'
+import type { Database } from '../db'
+import {
+  repository,
+  task,
+  stageEvent,
+  agentRun,
+  question,
+  evidence,
+  overlayAdjustment as adjustments,
+} from '../db/schema'
+import { liveAt, personStepped, sentBack } from '../panel/business-metrics'
+
+const WINDOW = 10
+type Outcome = {
+  id: number
+  released: boolean
+  sentBack: boolean
+  red: boolean
+  cost: number | null
+}
+export function summarize(rows: Outcome[]): Measures {
+  const n = rows.length || 1
+  return {
+    tasks: rows.map((r) => r.id),
+    released: rows.filter((r) => r.released).length / n,
+    sentBack: rows.filter((r) => r.sentBack).length / n,
+    red: rows.filter((r) => r.red).length / n,
+    cost:
+      rows.length && rows.every((r) => r.cost !== null)
+        ? rows.reduce((s, r) => s + (r.cost ?? 0), 0) / n
+        : null,
+  }
+}
+
+export function comparison(before: Measures, after: Measures) {
+  if (before.tasks.length < 5 || after.tasks.length < WINDOW) return undefined
+  const worse = []
+  if (after.released < before.released) worse.push('fewer releases without a person')
+  if (after.sentBack > before.sentBack) worse.push('more send-backs')
+  if (after.red > before.red) worse.push('more failed checks')
+  if (after.cost !== null && before.cost !== null && after.cost > before.cost)
+    worse.push('higher cost per task')
+  return worse.length
+    ? { state: 'undone' as const, decision: worse.join(', ') }
+    : { state: 'kept' as const, decision: 'No comparable measure worsened.' }
+}
+
+/** Freeze the baseline at application. Never count work already underway as exposed to the change. */
+export async function sample(db: Database, name: string, at: Date, side: 'before' | 'after') {
+  const prior = side === 'before'
+  const order = prior ? desc : asc
+  const rows = await db
+    .select({ id: task.id, createdAt: task.createdAt })
+    .from(task)
+    .where(
+      and(
+        sql`lower(${task.repository}) = lower(${name})`,
+        inArray(task.stage, ['released', 'failed', 'handoff']),
+        prior ? lt(task.createdAt, at) : gte(task.createdAt, at),
+      ),
+    )
+    .orderBy(order(task.createdAt), order(task.id))
+    .limit(WINDOW)
+  const ids = rows.map((t) => t.id)
+  if (!ids.length) return summarize([])
+  const events = await db
+    .select()
+    .from(stageEvent)
+    .where(inArray(stageEvent.taskId, ids))
+    .orderBy(stageEvent.id)
+  const questions = await db
+    .select({
+      taskId: question.taskId,
+      askedAt: question.askedAt,
+      answeredAt: question.answeredAt,
+      answeredBy: question.answeredBy,
+    })
+    .from(question)
+    .where(inArray(question.taskId, ids))
+  const red = await db
+    .selectDistinct({ id: evidence.taskId })
+    .from(evidence)
+    .where(and(inArray(evidence.taskId, ids), eq(evidence.passed, false)))
+  const costs = await db
+    .select({ taskId: agentRun.taskId, cost: agentRun.costUsd })
+    .from(agentRun)
+    .where(inArray(agentRun.taskId, ids))
+  return summarize(
+    rows.map(({ id, createdAt }) => {
+      const history = {
+        createdAt: createdAt.toISOString(),
+        events: events
+          .filter((e) => e.taskId === id)
+          .map((e) => ({
+            stage: e.stage,
+            at: e.at.toISOString(),
+            detail: e.detail as ColumnEvent['detail'],
+          })),
+        questions: questions
+          .filter((q) => q.taskId === id)
+          .map((q) => ({
+            ...q,
+            askedAt: q.askedAt.toISOString(),
+            answeredAt: q.answeredAt?.toISOString() ?? null,
+          })),
+      }
+      const live = liveAt(history)
+      const passes = costs.filter((c) => c.taskId === id)
+      return {
+        id,
+        released: live !== null && !personStepped(history, live) && !sentBack(history, live),
+        sentBack: history.events.some(
+          (e) =>
+            e.stage === 'intake' && e.detail?.decision === 'request_changes' && !e.detail.withdrawn,
+        ),
+        red: red.some((r) => r.id === id),
+        cost:
+          passes.length && passes.every((p) => p.cost !== null)
+            ? passes.reduce((n, p) => n + (p.cost ?? 0), 0)
+            : null,
+      }
+    }),
+  )
+}
+
+export async function measureOverlays(db: Database) {
+  const pending = await db
+    .select({ id: adjustments.id, repositoryId: adjustments.repositoryId })
+    .from(adjustments)
+    .where(eq(adjustments.state, 'applied'))
+  for (const item of pending)
+    await db.transaction(async (tx) => {
+      const [repo] = await tx
+        .select()
+        .from(repository)
+        .where(eq(repository.id, item.repositoryId))
+        .for('update')
+      const [row] = await tx.select().from(adjustments).where(eq(adjustments.id, item.id))
+      if (!repo || row?.state !== 'applied' || !row.appliedAt || !row.before) return
+      const after = await sample(tx, repo.fullName, row.appliedAt, 'after')
+      const result = comparison(row.before, after)
+      await tx
+        .update(adjustments)
+        .set({ after, ...result, decidedAt: result ? new Date() : null })
+        .where(eq(adjustments.id, row.id))
+    })
+}

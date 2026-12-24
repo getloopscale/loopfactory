@@ -1,3 +1,4 @@
+import { proposeAdjustment } from '../factory/overlay-store'
 import { jobBackend } from '../factory/job-backend'
 import { SKILLS } from '../factory/agent-plugin'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -277,4 +278,48 @@ it('returns the selected repository permissions independently of trigger overrid
     repositoryEnabled: true,
     reviewExternalPulls: true,
   })
+})
+
+it('shows only enabled role skills and keeps adjustments out of manual restores', async () => {
+  const db = getDb()
+  await proposeAdjustment(
+    db,
+    'o/r',
+    {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'Use project guidance',
+      evidence: { tasks: [], findings: [] },
+      change: { kind: 'skill', role: 'builder', enabled: false },
+    },
+    enqueue,
+  )
+  const view = await configurationView(db, 'instructions', 'o/r')
+  expect(view.skills.builder).toBeUndefined()
+  expect(view.skills.planner).toBe(SKILLS.planner)
+  expect(view.history).toEqual([])
+  const pending = await proposeAdjustment(
+    db,
+    FACTORY_REPOSITORY,
+    {
+      proposer: 'person',
+      mode: 'auto',
+      reason: 'More tests',
+      evidence: { tasks: [], findings: [] },
+      change: { kind: 'instruction', role: 'builder', text: 'Add tests.' },
+    },
+    enqueue,
+  )
+  await expect(
+    saveConfiguration(
+      db,
+      {
+        repository: FACTORY_REPOSITORY,
+        section: 'instructions',
+        expected: 0,
+        restore: pending.revisionId!,
+      },
+      enqueue,
+    ),
+  ).rejects.toThrow('Unknown revision')
 })

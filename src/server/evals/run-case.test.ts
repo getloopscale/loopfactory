@@ -2299,9 +2299,11 @@ describe('a security case the ordinary review blocks (#714)', () => {
 it('applies candidate instructions to quick fixtures by role even for a shared planner and builder', async () => {
   const builder = agent('builder', planned(built()))
   const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const review = vi.spyOn(reviewer, 'run')
   await runCase(
     {
       ...deps(sandbox(), builder, reviewer),
+      skills: {reviewer:false},
       instructions: {
         builder: 'Build addition',
         planner: 'Plan addition',
@@ -2312,5 +2314,6 @@ it('applies candidate instructions to quick fixtures by role even for a shared p
   )
   expect(builder.prompts[0]).toMatch(/Plan addition$/)
   expect(builder.prompts[1]).toMatch(/Build addition$/)
+  expect(review.mock.calls[0][1].skillEnabled).toBe(false)
   expect(reviewer.prompts[0]).toMatch(/Review addition$/)
 })

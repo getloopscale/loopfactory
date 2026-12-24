@@ -5,7 +5,7 @@ import type { FetchLike } from '../github/app'
 import { retryRead } from '../github/retry-read'
 import { gated } from '../github/rate-limit'
 
-import type { CheckSpec } from './evidence'
+import { DEFAULT_CHECKS, type CheckSpec } from './evidence'
 import { DOMAIN, type RepoConfig } from './repo-config'
 
 /**
@@ -144,7 +144,21 @@ export function pendingEgress(config: RepoConfig, recipe: Recipe | undefined): s
  * The settings a run uses: what the owner set in the panel wins, then the recipe, then the factory's
  * default (which is what an absent field means). The install command runs as the first check.
  */
-export function withRecipe(config: RepoConfig, recipe: Recipe | undefined): RepoConfig {
+export function withRecipe(
+  config: RepoConfig,
+  recipe: Recipe | undefined,
+  defaults = DEFAULT_CHECKS,
+): RepoConfig {
+  const resolved = resolveRecipe(config, recipe)
+  if (!config.extraChecks?.length) return resolved
+  const checks = [...(resolved.checks ?? defaults)]
+  for (const check of config.extraChecks) {
+    if (!checks.some((c) => c.name === check.name)) checks.push(check)
+  }
+  return { ...resolved, checks }
+}
+
+function resolveRecipe(config: RepoConfig, recipe: Recipe | undefined): RepoConfig {
   if (!recipe) return config
   const install = recipe.install ? [{ name: 'install', command: recipe.install }] : []
   const recipeChecks =

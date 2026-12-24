@@ -24,7 +24,26 @@ function show(body: RepositoryDetail) {
   window.localStorage.setItem(LANGUAGE_KEY, 'en')
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })),
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(
+            url.endsWith('/overlay')
+              ? {
+                  checks: [],
+                  skills: [],
+                  instructions: {},
+                  fixes: [],
+                  history: [],
+                  inheritedChecks: true,
+                  runLimitMinutes: null,
+                  costLimitUsd: null,
+                }
+              : body,
+          ),
+          { status: 200 },
+        ),
+    ),
   )
   return render(
     <MemoryRouter initialEntries={['/repositories/paulo/app']}>
@@ -48,6 +67,7 @@ describe('the page of one repository', () => {
     show(empty)
     const c = en.repositoryDetail
     for (const text of [
+      en.overlay.empty,
       c.noTasks,
       c.noPasses,
       c.noFindings,

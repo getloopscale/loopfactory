@@ -22,7 +22,7 @@ import {
 import { SANDBOX_PROVIDER_BLOCKED } from '../../shared/panel'
 import { withSandboxAccount } from './provider-keys'
 import { endPause, pauseOnRefusal } from './provider-pause-store'
-import { loadRepoConfig } from './repo-config'
+import { checkCostLimit, loadRepoConfig } from './repo-config'
 import { untilSlotFree } from './sandbox-slot'
 import { DEFAULT_TIMEOUTS, Run, type RunState } from './run'
 import { resolveTimeouts } from './run-limit'
@@ -128,6 +128,7 @@ async function execute(
       if (changed) throw new IssueChanged(changed)
       await refuseWhileBlocked(deps, row.repository, issue, readIssue)
       const saved = await loadRepoConfig(db, row.repository)
+      await checkCostLimit(db, taskId, saved.costLimitUsd)
       return {
         token,
         issue,
@@ -145,7 +146,7 @@ async function execute(
       taskId,
       row,
       issue,
-      repo: withRecipe(saved, read.recipe),
+      repo: withRecipe(saved, read.recipe, deps.checks),
       token,
       api: deps.githubApi ?? createGithubApi(),
       branch: `factory/${row.issueNumber}`,

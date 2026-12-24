@@ -81,3 +81,10 @@ it('shows the same built-in instructions that the plugin installs', () => {
     expect(pluginFiles(role)['skills/' + role + '/SKILL.md']).toContain(SKILLS[role])
   }
 })
+
+it('keeps mandatory guards when a repository disables a role skill', () => {
+  const files = pluginFiles('builder', false)
+  expect(files['hooks/guard.mjs']).toBe(GUARD_SCRIPT)
+  expect(files['hooks/hooks.json']).toBeTruthy()
+  expect(files['skills/builder/SKILL.md']).toBeUndefined()
+})
