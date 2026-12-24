@@ -165,6 +165,19 @@ describe('groupChats', () => {
 })
 
 describe('describeApproval', () => {
+  it('shows the existing issue and the complete reply in both languages', () => {
+    const answer = 'Welcome, curious builders!\n' + 'x'.repeat(1000)
+    const input = { repository: 'owner/repo', issueNumber: 77, answer }
+    const english = describe_('answer_issue', input)
+    const portuguese = describeApproval('answer_issue', input)
+    expect(english.title).toBe('Reply to the existing issue')
+    expect(portuguese.title).toBe('Responder à issue existente')
+    for (const card of [english, portuguese]) {
+      expect(card.request).toContain('owner/repo#77')
+      expect(card.request).toContain(answer)
+    }
+  })
+
   it('names the existing issue and the factory label in both languages', () => {
     const input = { repository: 'owner/repo', issueNumber: 14 }
     for (const card of [describe_('start_issue', input), describeApproval('start_issue', input)]) {

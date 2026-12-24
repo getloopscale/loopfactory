@@ -197,6 +197,34 @@ describe('a conversation that was kept', () => {
 })
 
 describe('a new conversation', () => {
+  it.each([true, false])('asks before replying to the waiting issue (%s)', (approved) => {
+    const answer = 'Use "Welcome, curious builders!" in welcome-message.txt followed by a newline.'
+    agent.thread = [text('u', 'user', `Reply to issue #77: ${answer}`)]
+    agent.status = 'streaming'
+    agent.pendingApprovals = [
+      {
+        approvalId: 'reply',
+        toolName: 'answer_issue',
+        input: {
+          repository: 'getloopscale/factory-sandbox',
+          issueNumber: 77,
+          taskId: 114,
+          questionId: 8,
+          answer,
+        },
+      },
+    ]
+    render(tree())
+    expect(screen.getByText(ptBR.approvals.answerIssue.title)).toBeDefined()
+    expect(screen.getByText(/factory-sandbox#77/).textContent).toContain(answer)
+    expect(screen.queryByText(ptBR.approvals.startJob.title)).toBeNull()
+    expect(agent.approve).not.toHaveBeenCalled()
+    fireEvent.click(
+      screen.getByRole('button', { name: approved ? ptBR.chat.approve : ptBR.chat.reject }),
+    )
+    expect(agent.approve).toHaveBeenCalledWith('reply', { approved })
+  })
+
   it.each([true, false])(
     'keeps the first approval live until the decision (%s)',
     async (approved) => {

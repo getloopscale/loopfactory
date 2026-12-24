@@ -927,9 +927,16 @@ export async function answerRequest(
   taskId: number,
   questionId: number,
   text: string,
+  approvedIssue?: { repository: string; issueNumber: number },
 ): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
+  if (
+    approvedIssue &&
+    (row.repository.toLowerCase() !== approvedIssue.repository.toLowerCase() ||
+      row.issueNumber !== approvedIssue.issueNumber)
+  )
+    throw new ActionRefused('this task does not match the approved issue')
   const [q] = await deps.db.select().from(question).where(eq(question.id, questionId))
   if (!q || q.taskId !== taskId)
     throw new ActionRefused('this question is not waiting for an answer')
@@ -938,7 +945,8 @@ export async function answerRequest(
     .from(requestAnswer)
     .where(eq(requestAnswer.questionId, questionId))
   if (recorded) {
-    if (recorded.commentId !== null || q.answer === null)
+    // A chat approval covers only a new answer, never a retry of a previously saved comment.
+    if (approvedIssue || recorded.commentId !== null || q.answer === null)
       throw new ActionRefused('this question was already answered from the board')
     // The answer counts already: only the comment is missing.
     return { taskId, questionId, commentId: await postAnswer(deps, row, q, q.answer) }

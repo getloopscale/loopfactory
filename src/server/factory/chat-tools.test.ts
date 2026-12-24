@@ -2,12 +2,50 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { Database } from '../db'
 
 import { ACTING_TOOLS, CHAT_SPEC, CHAT_TOOLS } from './chat-agent'
-import { backlogProgress, summarizeFeed } from './chat-tools'
+import { backlogProgress, describeTask, summarizeFeed } from './chat-tools'
+
+const taskDetail = vi.hoisted(() => vi.fn())
+vi.mock('../panel/queries', () => ({ taskDetail }))
 
 describe('the tools of the assistant', () => {
+  it('directs existing issue replies to the approved answer action even for file changes', () => {
+    expect(CHAT_SPEC.tools.answer_issue).toBeDefined()
+    expect(CHAT_SPEC.asks.answer_issue).toContain('existing issue')
+    expect(CHAT_SPEC.system).toContain(
+      'use answer_issue, even if the answer describes a file change',
+    )
+    expect(CHAT_SPEC.system).toContain(
+      'Never substitute start_job, create_issue or start_issue for a reply',
+    )
+    expect(CHAT_SPEC.system).toContain('Ask for any missing or ambiguous target or answer')
+  })
+
+  it('exposes only the latest unanswered question of a waiting task', async () => {
+    const detail = {
+      task: { id: 114, stage: 'waiting', title: 'Greeting' },
+      questions: [
+        { id: 7, body: 'Earlier?', answer: null },
+        { id: 8, body: 'Which greeting?', answer: null as string | null },
+      ],
+      timeline: [],
+      evidence: [],
+      reviews: [],
+    }
+    taskDetail.mockResolvedValue(detail)
+    const read = () => describeTask({} as Database, 114)
+    expect(await read()).toMatchObject({ waitingQuestion: { id: 8, body: 'Which greeting?' } })
+    detail.questions[1].answer = 'Welcome!'
+    expect(await read()).toMatchObject({ waitingQuestion: null })
+    detail.questions[1].answer = null
+    detail.task.stage = 'build'
+    expect(await read()).toMatchObject({ waitingQuestion: null })
+  })
+
   it('explains how to label an existing issue without offering to create another one', () => {
     expect(CHAT_SPEC.system).toContain('cannot change labels on an existing issue')
     expect(CHAT_SPEC.system).toContain('select the factory label under Labels on GitHub')
@@ -22,6 +60,7 @@ describe('the tools of the assistant', () => {
       'start_job',
       'create_issue',
       'start_issue',
+      'answer_issue',
     ])
   })
 

@@ -2,10 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const work = vi.hoisted(() => ({ createJob: vi.fn() }))
 vi.mock('../../panel/work', () => work)
-vi.mock('../../panel/deps', () => ({ workDeps: () => ({ deps: true }), actionDeps: () => ({}) }))
+const board = vi.hoisted(() => ({ answerRequest: vi.fn(), where: vi.fn() }))
+vi.mock('../../panel/business-board', () => ({ answerRequest: board.answerRequest }))
+vi.mock('../../panel/deps', () => ({
+  workDeps: () => ({ deps: true }),
+  actionDeps: () => ({}),
+  businessDeps: () => ({ db: { select: () => ({ from: () => ({ where: board.where }) }) } }),
+}))
 vi.mock('../../db', () => ({ getDb: () => ({}) }))
 
-import { createIssueTool, startJobTool } from './chat'
+import { answerIssueTool, createIssueTool, startJobTool } from './chat'
 
 const run = async (t: unknown, input: unknown) =>
   String(await (t as { handler: (i: unknown) => Promise<unknown> }).handler(input))
@@ -38,5 +44,59 @@ describe('the tools of the chat that open an issue', () => {
   it('claims nothing when the issue could not be opened', async () => {
     work.createJob.mockRejectedValue(new Error('the repository is not enabled'))
     await expect(run(createIssueTool, input)).rejects.toThrow('not enabled')
+  })
+})
+
+describe('answering an existing issue', () => {
+  const reply = {
+    repository: input.repository,
+    issueNumber: 77,
+    taskId: 114,
+    questionId: 8,
+    answer: 'Use "Welcome, curious builders!" in welcome-message.txt followed by a newline.',
+  }
+
+  it('passes the approved answer and target to the owner answer workflow without creating work', async () => {
+    board.answerRequest.mockResolvedValue({ commentId: '123' })
+    expect(await run(answerIssueTool, reply)).toContain(
+      'Posted the answer as a comment on getloopscale/factory-sandbox#77',
+    )
+    expect(board.answerRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: 'owner', role: 'owner', actor: 'owner:chat' },
+      114,
+      8,
+      reply.answer,
+      { repository: input.repository, issueNumber: 77 },
+    )
+    expect(work.createJob).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a saved answer from a confirmed GitHub comment', async () => {
+    board.answerRequest.mockResolvedValue({ commentId: null })
+    const result = await run(answerIssueTool, reply)
+    expect(result).toContain('Answer saved')
+    expect(result).toContain('was not confirmed')
+    expect(work.createJob).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another repository', { repository: 'other/repo' }, /approved issue/],
+    ['another issue', { issueNumber: 78 }, /approved issue/],
+    ['another task', { taskId: 115 }, /not waiting/],
+    ['a previously saved answer', {}, /already answered/],
+  ] as const)('refuses %s before posting', async (_, changes, reason) => {
+    const actual = await vi.importActual<typeof import('../../panel/business-board')>(
+      '../../panel/business-board',
+    )
+    board.answerRequest.mockImplementation(actual.answerRequest)
+    board.where
+      .mockResolvedValueOnce([
+        { id: 114, repository: input.repository, issueNumber: 77, source: 'github' },
+      ])
+      .mockResolvedValueOnce([{ id: 8, taskId: 114, answer: 'Earlier answer' }])
+      .mockResolvedValueOnce([{ commentId: null }])
+    await expect(run(answerIssueTool, { ...reply, ...changes })).rejects.toThrow(reason)
+    expect(work.createJob).not.toHaveBeenCalled()
   })
 })

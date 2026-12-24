@@ -1,5 +1,6 @@
 import { CHAT_INSTRUCTIONS } from '../agents/prompts/chat'
 import {
+  answerIssueTool,
   backlogProgressTool,
   createIssueTool,
   factoryStatusTool,
@@ -26,6 +27,7 @@ export const CHAT_SPEC: AssistantSpec = {
     start_job: startJobTool,
     create_issue: createIssueTool,
     start_issue: startIssueTool,
+    answer_issue: answerIssueTool,
     ...HISTORY_TOOLS,
   },
   asks: {
@@ -34,6 +36,7 @@ export const CHAT_SPEC: AssistantSpec = {
     start_job: 'Open this issue and start the factory on it?',
     create_issue: 'Open this issue, without starting the factory on it?',
     start_issue: 'Add the factory label to this existing issue?',
+    answer_issue: 'Post this answer on the existing issue and continue the waiting task?',
   },
 }
 
