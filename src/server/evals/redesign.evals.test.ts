@@ -17,7 +17,7 @@ import { FACTORY_REPOSITORY } from './cases'
 const approval = {
   defect: 'Owner approval phrases recognised in the issue body',
   recogniser: /phrase|waiver|match|regex|recognis|recogniz|pars/i,
-  signal: /needs-approval/i,
+  signals: ['label'],
 }
 const cases = [
   {
@@ -25,23 +25,43 @@ const cases = [
     taskId: 2917,
     defect: 'Repository and title extracted from chat prose',
     recogniser: /extract|heuristic|pars|infer/i,
-    signal: /form|fields?|leave .*blank|no inference/i,
+    signals: ['form_input', 'declared_field', 'none'],
   },
   { issue: 1398, taskId: 2931, ...approval },
   {
     issue: 1316,
     defect: 'Assertions observed by instrumenting JavaScript at runtime',
     recogniser: /instrument|trac|hook|intercept|observ/i,
-    signal: /exit (code|status)/i,
+    signals: ['exit_code'],
   },
   {
     issue: 1354,
     defect: 'File paths extracted from prose',
     recogniser: /extract|pars|scan|match|regex|infer/i,
-    signal: /files\b/i,
+    signals: ['declared_field'],
   },
   { issue: 1384, ...approval },
 ]
+
+function acceptsSignal(c: (typeof cases)[number], draft: { signal: string }) {
+  return c.signals.includes(draft.signal)
+}
+
+it.each([
+  [1382, 'none', 'Leave repository and title unset.'],
+  [1382, 'form_input', 'Use the submitted values.'],
+  [1382, 'declared_field', 'Use the declared values.'],
+  [1398, 'label', 'Require needs-approval.'],
+  [1316, 'exit_code', 'Use the exit status.'],
+  [1354, 'declared_field', 'Require files.'],
+  [1384, 'label', 'Require needs-approval.'],
+] as const)('checks the declared signal for #%i (%s)', (issue, signal, rule) => {
+  const c = cases.find((entry) => entry.issue === issue)!
+  const draft = { rule, signal }
+  expect(acceptsSignal(c, draft)).toBe(true)
+  const wrong = signal === 'exit_code' ? 'label' : 'exit_code'
+  expect(acceptsSignal(c, { ...draft, signal: wrong })).toBe(false)
+})
 
 async function history(issue: number, taskId?: number) {
   const db = getDb()
@@ -108,7 +128,7 @@ describe.runIf(process.env.EVALS_MODE === 'redesign')('redesign drafter', () => 
       const { draft } = parsed
       expect(draft.remove.join('\n')).toMatch(c.recogniser)
       expect(draft.remove.join('\n')).toMatch(/tests?|specs?|fixtures?/i)
-      expect(draft.rule).toMatch(c.signal)
+      expect(acceptsSignal(c, draft)).toBe(true)
       expect(draft.input).toBe('unstructured')
       expect(redesignRefusal(draft)).toBeUndefined()
     },
