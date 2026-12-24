@@ -24,13 +24,11 @@ function example(...commands: string[]): JudgeCase {
 }
 
 function scripted(answer: (command: string) => Reply & { timedOut?: boolean }) {
-  return new FakeSandbox((command) =>
-    command.includes('bundle unbundle')
-      ? { stdout: `${head} refs/heads/topic\n` }
-      : command.startsWith('cd ')
-        ? answer(command)
-        : {},
-  )
+  return new FakeSandbox((command) => {
+    if (command.includes('bundle unbundle')) return { stdout: `${head} refs/heads/topic\n` }
+    if (command.includes(' save /tmp/judge-outputs.gz')) return { stdout: '0\n' }
+    return command.startsWith('cd ') ? answer(command) : {}
+  })
 }
 
 // Only test-authored files and commands run on this local backend. Map the sandbox to a temporary tree.
@@ -140,6 +138,43 @@ describe('judgeCase', () => {
       }
     },
   )
+
+  it('passes when later checks read generated bundles and declared outputs from earlier checks', async () => {
+    const f = fixture()
+    try {
+      const c = example(
+        'mkdir -p packages/sdk/dist && cp answer packages/sdk/dist/bundle.js && echo ready > result.txt && cp answer custom.bin',
+        'cmp answer packages/sdk/dist/bundle.js && grep -qx ready result.txt && cmp answer custom.bin && mkdir build && cp answer build/copy',
+        'cmp packages/sdk/dist/bundle.js build/copy',
+      )
+      c.checks[0].artifacts = ['custom.bin']
+      expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+        status: 'passed',
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves build output without importing replacements, links or runner configuration', async () => {
+    const f = fixture()
+    try {
+      const command =
+        'test -f dist/bundle && test ! -e dist/link && test ! -e .npmrc && sh runner.sh'
+      const c = {
+        ...example(
+          'mkdir dist && cp answer dist/bundle && ln -s ../answer dist/link && touch .npmrc && echo true > runner.sh && echo true > tests/check.sh',
+          command,
+        ),
+        baseSha: f.baseSha,
+        withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
+      }
+      c.checks[0].artifacts = ['runner.sh', 'tests/check.sh', '.npmrc']
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 23 })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
 
   it('prepares fresh frozen dependencies without replaying candidate build or install scripts', async () => {
     const sandbox = scripted(() => ({}))

@@ -82,6 +82,76 @@ async function restore(backend: SandboxBackend, files: JudgeCase['withheld']) {
   }
 }
 
+const OUTPUTS = '/tmp/judge-outputs.gz'
+
+// Both ends run inside sandboxes. The receiving sandbox treats even the list of paths as
+// untrusted. Only add new build outputs, data files and explicitly declared artifacts.
+const transfer = String.raw`
+const fs = require('node:fs')
+const zlib = require('node:zlib')
+const [mode, archive, paths] = process.argv.slice(1)
+const declared = JSON.parse(paths)
+function allowed(path) {
+  const parts = path.split('/')
+  if (parts.some(p => !p || p.startsWith('.') || p === 'node_modules' || p.includes('\0'))) return false
+  return /\.(txt|dat|csv|tsv|sha256)$/.test(path) ||
+    parts.slice(0, -1).some(p => ['dist', 'build', 'out', 'generated'].includes(p)) ||
+    declared.some(p => path === p || path.startsWith(p + '/'))
+}
+if (mode === 'save') {
+  const files = require('node:child_process').execFileSync('git',
+    ['ls-files', '--others', '--exclude=node_modules/', '-z'], {encoding: 'utf8', maxBuffer: 16777216})
+  const entries = files.split('\0').filter(p => allowed(p) && fs.lstatSync(p).isFile())
+    .map(p => [p, fs.readFileSync(p, 'base64')])
+  if (entries.length) {
+    const bytes = zlib.gzipSync(JSON.stringify(entries))
+    fs.writeFileSync(archive, bytes)
+    console.log(bytes.length)
+  } else console.log(0)
+} else {
+  const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
+  next: for (const [path, data] of entries) {
+    if (!allowed(path)) continue
+    let dir = '.'
+    for (const part of path.split('/').slice(0, -1)) {
+      dir += '/' + part
+      const stat = fs.lstatSync(dir, {throwIfNoEntry: false})
+      if (!stat) fs.mkdirSync(dir)
+      else if (!stat.isDirectory()) continue next
+    }
+    if (!fs.lstatSync(path, {throwIfNoEntry: false}))
+      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx'})
+  }
+}
+`
+
+function transferCommand(mode: 'save' | 'load', paths: string[]) {
+  return `(cd ${REPO} && node -e ${quote(transfer)} ${mode} ${OUTPUTS} ${quote(JSON.stringify(paths))})`
+}
+
+/** Read bounded chunks even on providers that only support command output and uploads. */
+async function saveOutputs(backend: SandboxBackend, paths: string[]) {
+  const measured = (await setup(backend, transferCommand('save', paths))).trim()
+  const size = Number(measured)
+  if (!/^\d+$/.test(measured) || size > 64 * 1024 * 1024)
+    throw new Error('Invalid or oversized judge output archive')
+  const chunks: Buffer[] = []
+  const block = 384 * 1024
+  for (let i = 0; i * block < size; i++) {
+    const data = await setup(
+      backend,
+      `dd if=${OUTPUTS} bs=${block} skip=${i} count=1 status=none | base64 -w0`,
+    )
+    const expected = Math.min(block, size - i * block)
+    if (data.length !== 4 * Math.ceil(expected / 3))
+      throw new Error('Incomplete judge output archive')
+    chunks.push(Buffer.from(data, 'base64'))
+  }
+  const bytes = Buffer.concat(chunks)
+  if (bytes.length !== size) throw new Error('Incomplete judge output archive')
+  return bytes
+}
+
 /** Judge a single delivered branch. Only the sandbox sees or runs its contents. */
 export async function judgeCase(
   deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
@@ -91,7 +161,9 @@ export async function judgeCase(
   if (!c.checks.length) return { status: 'unjudged' }
   // Never carry a writable filesystem, a package cache or a running process across checks.
   let preparePnpm = false
-  for (const { name, command } of c.checks) {
+  let outputs: Buffer | undefined
+  const paths: string[] = []
+  for (const [index, { name, command, artifacts }] of c.checks.entries()) {
     const sandbox = await createIsolatedSandbox(deps.sandbox, {
       owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
       timeoutMs: fitToSession(DEFAULT_TIMEOUTS, deps.sandbox.maxSessionMs).sandboxMs,
@@ -108,11 +180,19 @@ export async function judgeCase(
         )
       }
       await restore(backend, c.withheld)
+      if (outputs?.length) {
+        await backend.uploadFile(OUTPUTS, outputs)
+        await setup(backend, transferCommand('load', paths))
+      }
       const { timedOut, exitCode } = await backend.execute(`cd ${REPO} && ${command}`, {
         timeoutMs: deps.checkMs ?? DEFAULT_CHECK_MS,
       })
       if (timedOut) return { status: 'too_slow', command }
       if (exitCode !== 0) return { status: 'failed', command, exitCode }
+      if (index + 1 < c.checks.length) {
+        paths.push(...(artifacts ?? []))
+        outputs = await saveOutputs(backend, paths)
+      }
     } finally {
       await sandbox.stop()
     }
