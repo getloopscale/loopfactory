@@ -86,6 +86,9 @@ describe('the setup report', () => {
       ['chat', 'warn'],
       ['repositories', 'ok'],
     ])
+    expect(item(report, 'github').say).toEqual({ code: 'reach', values: { count: 1 } })
+    expect(item(report, 'webhook').say).toEqual({ code: 'accepted', values: {} })
+    expect(item(report, 'repositories').say).toEqual({ code: 'enabled', values: { count: 2 } })
     expect(item(report, 'github').detail).toBe('It reaches 1 repository.')
     expect(item(report, 'github').link?.href).toBe('https://github.com/settings/installations/1')
     expect(item(report, 'claude').detail).toBe('Paid by your subscription.')
@@ -160,10 +163,12 @@ describe('the setup report', () => {
     expect(item(report, 'github')).toMatchObject({
       status: 'missing',
       detail: 'GitHub answered 401 listing installations',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 listing installations' } },
     })
     expect(item(report, 'webhook')).toMatchObject({
       status: 'warn',
       detail: 'GitHub answered 401 listing deliveries',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 listing deliveries' } },
     })
     expect(item(report, 'sandbox').status).toBe('ok')
   })
@@ -262,6 +267,7 @@ describe('the link to choose repositories', () => {
   it('opens the installation page of the account the App is on, not the install page a private App refuses', async () => {
     const report = await setupReport({ env: full, github: app(), enabledRepositories: 1 })
     expect(item(report, 'github').link).toEqual({
+      action: 'choose',
       label: 'Choose which repositories it reaches',
       href: 'https://github.com/settings/installations/1',
     })
@@ -691,6 +697,17 @@ describe('the knowledge base line', () => {
 
   it('says where the base is when the agents read it', () => {
     expect(knowledgeItem(status())).toEqual({
+      say: {
+        code: 'synced',
+        values: {
+          repository: 'me/kb',
+          sha: 'aaaaaaa',
+          branch: 'main',
+          syncedAt: '2026-11-06T12:00:00.000Z',
+          written: 3,
+          pending: 1,
+        },
+      },
       id: 'knowledge',
       label: 'Knowledge base',
       status: 'ok',
@@ -730,6 +747,7 @@ describe('the knowledge base line', () => {
 describe('the events the App subscribes to', () => {
   it('says so when the App subscribes to every event the factory reads', async () => {
     expect(await eventsItem(app())).toEqual({
+      say: { code: 'events', values: {} },
       id: 'events',
       label: 'Webhook events',
       status: 'ok',
@@ -740,12 +758,19 @@ describe('the events the App subscribes to', () => {
   it('warns and names the missing events when the App subscribes only to issues', async () => {
     const only = app({ subscriptions: async () => ({ events: ['issues'], settingsUrl: SETTINGS }) })
     expect(await eventsItem(only)).toEqual({
+      say: {
+        code: 'eventsMissing',
+        values: {
+          events:
+            'issue_comment, pull_request_review, pull_request_review_comment, check_suite, check_run, pull_request',
+        },
+      },
       id: 'events',
       label: 'Webhook events',
       status: 'warn',
       detail:
         'The App does not subscribe to issue_comment, pull_request_review, pull_request_review_comment, check_suite, check_run, pull_request, so GitHub never tells the factory about them. Turn them on under "Subscribe to events".',
-      link: { label: 'Open the App settings', href: SETTINGS },
+      link: { action: 'settings', label: 'Open the App settings', href: SETTINGS },
     })
   })
 
@@ -772,6 +797,7 @@ describe('the events the App subscribes to', () => {
       label: 'Webhook events',
       status: 'warn',
       detail: 'GitHub answered 401 reading the App',
+      say: { code: 'diagnostic', values: { error: 'GitHub answered 401 reading the App' } },
     })
   })
 
