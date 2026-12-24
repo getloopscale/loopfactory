@@ -754,6 +754,42 @@ describe('runTask', () => {
     })
   })
 
+  it.each([
+    { problem: 'missing', fields: {} },
+    { problem: 'null', fields: { labels: null } },
+    { problem: 'not an array', fields: { labels: 'factory' } },
+    { problem: 'missing name', fields: { labels: [{ name: 'factory' }, {}] } },
+    { problem: 'invalid name', fields: { labels: [{ name: 42 }] } },
+    { problem: 'blank name', fields: { labels: [{ name: '  ' }] } },
+  ])(
+    'queues no merge when GitHub returns unreadable labels at review ($problem)',
+    async ({ fields }) => {
+      const id = await seedTask()
+      const issue = { number: 7, title: 'Add truncate', body: 'Write truncate.' }
+      let pushed = false
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes(' push ')) pushed = true
+          return undefined
+        }),
+      )
+      const result = await runOnly(
+        deps(sandbox, {
+          fetchIssue: (repo, number, token) =>
+            githubIssues.fetchIssue(repo, number, token, async () =>
+              Response.json({ ...issue, ...(pushed ? fields : { labels: [{ name: 'factory' }] }) }),
+            ),
+        }),
+        id,
+      )
+      expect(await stagesOf(id)).toContain('review')
+      expect(await queuedMerges(id)).toEqual([])
+      expect(result).toMatchObject({ status: 'failed' })
+      expect(seen.merges).toEqual([])
+      expect(seen.autoMerges).toEqual([])
+    },
+  )
+
   function approvalRun(
     initial: boolean,
     atMerge: boolean,

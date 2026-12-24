@@ -1109,6 +1109,16 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     expect(enterMerge).not.toHaveBeenCalled()
   })
 
+  it.each([{ labels: 'factory' }, { labels: [undefined] }, { labels: [' '] }])(
+    'rejects malformed labels from an issue reader: $labels',
+    async ({ labels }) => {
+      const { approved, fetchIssue } = approving(() => MERGE)
+      fetchIssue.mockResolvedValue({ labels: labels as unknown as string[] })
+      await expect(approved()).rejects.toThrow(/labels/)
+      expect(enterMerge).not.toHaveBeenCalled()
+    },
+  )
+
   it('does not queue a merge when the current labels cannot be read', async () => {
     const { approved, fetchIssue } = approving(() => MERGE)
     fetchIssue.mockRejectedValue(new Error('issue unavailable'))

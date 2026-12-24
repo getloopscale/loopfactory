@@ -17,7 +17,7 @@ import {
   task,
   testProof,
 } from '../db/schema'
-import { fetchIssue, type Issue } from '../github/issues'
+import { fetchIssue, issueLabels, type Issue } from '../github/issues'
 import { NEEDS_A_PERSON, type GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
 import { KnowledgeFeed } from '../knowledge/feed'
@@ -2865,8 +2865,10 @@ export class Run {
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
     // Labels can change while the builder works. Only the current issue decides this hold.
     const readIssue = this.c.deps.fetchIssue ?? fetchIssue
-    const { labels } = await readIssue(row.repository, row.issueNumber, this.c.token)
-    if (labels.includes(NEEDS_APPROVAL)) {
+    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
+    const labels = issueLabels.safeParse(issue.labels)
+    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
+    if (labels.data.includes(NEEDS_APPROVAL)) {
       return this.handOver(sha, attempt, here, outcome, [], {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
