@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path/posix'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { DEFAULT_CHECK_MS } from '../factory/agent-time'
@@ -46,6 +47,40 @@ async function changes(backend: SandboxBackend, git: string, base: string, head:
   return entries
 }
 
+/** Screen the whole permitted overlay, even paths the delivery leaves alone. */
+async function runnerPath(
+  backend: SandboxBackend,
+  repoDir: string,
+  merged: string,
+  paths: string[],
+) {
+  if (!paths.length) return
+  for (const path of paths) {
+    const name = basename(path)
+    if (
+      /^(package\.json|npm-shrinkwrap\.json|go\.sum)$|config|setup/i.test(name) ||
+      /(^|[._-])lock(b|file)?([._-]|$)/i.test(name) ||
+      /(^|\/)(__tests?__|tests?|specs?|e2e)\//i.test(path) ||
+      path.includes('\n')
+    )
+      return path
+  }
+
+  // Match basenames so relative references in nested packages count too. Keep paths out of the shell.
+  const patterns = `${repoDir}/.git/judge-names`
+  await backend.uploadFile(patterns, paths.map((path) => basename(path)).join('\n') + '\n')
+  const matches = await prepare(
+    backend,
+    `git -C ${repoDir} grep -ahoF -f ${patterns} ${merged} -- ` +
+      `':(glob,icase)**/package.json' ':(glob,icase)**/*config*' || { test "$?" = 1 && printf NO_MATCH; }`,
+  )
+  if (matches === 'NO_MATCH') return
+  const names = new Set(matches.split('\n'))
+  const path = paths.find((path) => names.has(basename(path)))
+  if (!path) throw new Error('Incomplete reference search')
+  return path
+}
+
 async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
   const base = c.baseSha
   const merged = c.original.mergedSha
@@ -61,6 +96,15 @@ async function checkout(backend: SandboxBackend, c: EvalCase, bundle: Buffer) {
     `${git} fetch origin ${base} ${merged} && ${git} checkout --detach ${base}`,
   )
   const reference = await changes(backend, git, base, merged)
+
+  const runner = await runnerPath(
+    backend,
+    repoDir,
+    merged,
+    [...reference.keys()].filter((path) => !TEST_FILE.test(path)),
+  )
+  if (runner)
+    return { status: 'unmeasured' as const, reason: `Could configure the runner: ${runner}` }
 
   // Unbundle objects without installing any of the delivered refs in the trusted clone.
   const file = `${repoDir}/.git/delivery.bundle`
@@ -152,6 +196,7 @@ export async function judgeCase(
     let passed = false
     try {
       const repoDir = await checkout(sandbox.backend, c, bundle)
+      if (typeof repoDir !== 'string') return repoDir
       await uploadChangesetCheck(sandbox.backend, c.checks)
       for (const check of c.checks) {
         command = check.command

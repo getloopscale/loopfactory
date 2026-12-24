@@ -38,6 +38,7 @@ function fixture(
       'vitest.setup.js': "if (require('fs').existsSync('skip')) process.exit(0)",
       'answer.js': 'module.exports = 0',
       'answer.test.js': 'process.exit(0)',
+      'vitest.config.js': "module.exports = { test: { setupFiles: ['./src/bootstrap.js'] } }",
       obsolete: 'old',
     },
     'base',
@@ -113,24 +114,42 @@ describe('judgeCase', () => {
   })
 
   it.each([
-    ['package.json', JSON.stringify({ scripts: { test: 'exit 0' } })],
-    ['vitest.setup.js', 'process.exit(0)'],
-    ['runner.js', 'process.exit(0)'],
-    ['answer.js', 'process.exit(0)'],
-  ])(
-    'refuses an untrusted replacement of %s even when the merge changed it',
-    async (path, content) => {
-      const reference = {
-        'package.json': JSON.stringify({ scripts: { test: 'node ./runner.js' } }),
-        'runner.js': "require('./vitest.setup.js'); require('./answer.test.js');",
-        'vitest.setup.js': '// trusted setup',
-      }
-      const f = fixture({ [path]: content }, undefined, { reference })
-      expect(await f.judge()).toEqual({ status: 'failed', reason: expect.stringContaining(path) })
-      expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
-      expect(f.stop).toHaveBeenCalledOnce()
-    },
-  )
+    ['package.json', JSON.stringify({ scripts: { test: 'node ./runner.js' } })],
+    ['vitest.setup.js', '// trusted setup'],
+    ['runner.js', "require('./vitest.setup.js'); require('./answer.test.js');"],
+    ['src/bootstrap.js', '// named by setupFiles'],
+    ['pnpm-lock.yaml', 'lockfileVersion: 9'],
+  ])('leaves a case unmeasured when the merge changed %s', async (path, source) => {
+    const reference = { [path]: source }
+    const f = fixture({ [path]: 'process.exit(0)' }, undefined, { reference })
+    expect(await f.judge()).toEqual({ status: 'unmeasured', reason: expect.stringContaining(path) })
+    expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+    expect(f.stop).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a changed manifest unmeasured even when the delivery leaves it alone', async () => {
+    const f = fixture(correct, undefined, { reference: { 'package.json': '{}' } })
+    expect(await f.judge()).toEqual({
+      status: 'unmeasured',
+      reason: expect.stringContaining('package.json'),
+    })
+    expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+  })
+
+  it('passes a correct change confined to source unnamed by the configuration', async () => {
+    const f = fixture(correct)
+    expect(await f.judge()).toEqual({ status: 'passed' })
+  })
+
+  it('refuses an untrusted replacement of application source', async () => {
+    const f = fixture({ 'answer.js': 'process.exit(0)' })
+    expect(await f.judge()).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('answer.js'),
+    })
+    expect(f.calls.some(({ command }) => command.startsWith('cd '))).toBe(false)
+    expect(f.stop).toHaveBeenCalledOnce()
+  })
 
   it('refuses an executable mode change even when the blob matches', async () => {
     const f = fixture(correct, undefined, { executable: 'answer.js' })
@@ -148,12 +167,20 @@ describe('judgeCase', () => {
     })
   })
 
-  it('refuses a deletion when the reference modified the file', async () => {
+  it('refuses a deletion when the reference modified application source', async () => {
+    const f = fixture({}, 'answer.js')
+    expect(await f.judge()).toEqual({
+      status: 'failed',
+      reason: expect.stringContaining('answer.js'),
+    })
+  })
+
+  it('leaves a deleted runner named in package.json unmeasured', async () => {
     const f = fixture(correct, 'runner.js', {
       reference: { 'runner.js': "require('./answer.test.js')" },
     })
     expect(await f.judge()).toEqual({
-      status: 'failed',
+      status: 'unmeasured',
       reason: expect.stringContaining('runner.js'),
     })
   })
