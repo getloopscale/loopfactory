@@ -148,6 +148,7 @@ export const en = {
     },
     form: {
       title: 'New request',
+      scrollHint: 'Scroll down in this form for more fields and the Create request button.',
       repository: 'Product',
       kind: 'Kind',
       kinds: {
