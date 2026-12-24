@@ -11,11 +11,45 @@ import { blockingCount, jsonObjects, renderFindings, type Finding } from '../fac
 
 const text = z.string().trim().min(1)
 
+/**
+ * Work a scope decision may not put in scope, since the factory cannot do it from its sandbox: `diffGuards` refuses a
+ * change under `.github/`, nothing there publishes a package, and its token cannot edit an issue or a pull request.
+ * Each is named as the refusal says it.
+ */
+const INFEASIBLE = [
+  ['a change under .github/', [/\.github\//]],
+  [
+    'publishing a package',
+    [/\b(npm|pnpm|yarn) publish\b/, /\bpublish(es|ing)?\b[^.]*\b(package|npm|registry)\b/],
+  ],
+  [
+    'editing an issue or a pull request on GitHub',
+    [
+      /\bon github\b/,
+      /\b(issue|pull request|pr)('s)? (body|title|description)\b/,
+      /\b(body|title|description) of (the )?(issue|pull request|pr)\b/,
+      /#\d+('s)? (body|title|description)\b/,
+    ],
+  ],
+] as const
+
+const reason = z.enum(INFEASIBLE.map(([name]) => name))
+const issue = z.object({ title: text, body: text })
+const followUpSchema = z
+  .discriminatedUnion('forPerson', [
+    issue.extend({ forPerson: z.literal(true), reason }),
+    issue.extend({ forPerson: z.literal(false), reason: z.null().optional() }),
+  ])
+  .transform((followUp) => {
+    const detected = infeasibleWork([followUp.title, followUp.body])
+    return detected ? { ...followUp, forPerson: true as const, reason: detected } : followUp
+  })
+
 /** What the drafter answers: the requests that belong to the issue, the rest, a follow-up and the note. */
 export const scopeDraftSchema = z.object({
   inScope: z.array(text),
   outOfScope: z.array(text),
-  followUp: z.object({ title: text, body: text }).nullable(),
+  followUp: followUpSchema.nullable(),
   note: text,
   /**
    * Set only when every blocking finding asks for an issue the builder cannot file: the framework gap the
@@ -82,31 +116,13 @@ export function qualityConfigurationNamed(draft: ScopeDraft): string | undefined
   return QUALITY_CONFIGURATION.find((name) => told.includes(name))
 }
 
-/**
- * Work a scope decision may not put in scope, since the factory cannot do it from its sandbox: `diffGuards` refuses a
- * change under `.github/`, nothing there publishes a package, and its token cannot edit an issue or a pull request.
- * Each is named as the refusal says it.
- */
-const INFEASIBLE: [string, RegExp[]][] = [
-  ['a change under .github/', [/\.github\//]],
-  [
-    'publishing a package',
-    [/\b(npm|pnpm|yarn) publish\b/, /\bpublish(es|ing)?\b[^.]*\b(package|npm|registry)\b/],
-  ],
-  [
-    'editing an issue or a pull request on GitHub',
-    [
-      /\bon github\b/,
-      /\b(issue|pull request|pr)('s)? (body|title|description)\b/,
-      /\b(body|title|description) of (the )?(issue|pull request|pr)\b/,
-      /#\d+('s)? (body|title|description)\b/,
-    ],
-  ],
-]
-
 /** The first work in scope the factory cannot do, or nothing. */
 export function infeasibleNamed(draft: ScopeDraft): string | undefined {
-  const told = draft.inScope.map((item) => item.toLowerCase().replace(/\s+/g, ' '))
+  return infeasibleWork(draft.inScope)
+}
+
+function infeasibleWork(items: string[]) {
+  const told = items.map((item) => item.toLowerCase().replace(/\s+/g, ' '))
   return INFEASIBLE.find(([, patterns]) =>
     told.some((item) => patterns.some((pattern) => pattern.test(item))),
   )?.[0]
@@ -141,9 +157,12 @@ const referenceTo = (repo: string, issueNumber: number) =>
 /** The follow-up issue the draft files, its body ending with a line linking the original issue. */
 export function followUpIssue(draft: ScopeDraft, repo: string, issueNumber: number) {
   if (!draft.followUp) return undefined
+  const explanation = draft.followUp.forPerson
+    ? `\n\nThis follow-up requires a person because the sandbox does not support ${draft.followUp.reason}.`
+    : ''
   return {
     title: draft.followUp.title,
-    body: `${draft.followUp.body}\n\n${FOLLOW_UP_OF} ${referenceTo(repo, issueNumber)}.`,
+    body: `${draft.followUp.body}${explanation}\n\n${FOLLOW_UP_OF} ${referenceTo(repo, issueNumber)}.`,
   }
 }
 
