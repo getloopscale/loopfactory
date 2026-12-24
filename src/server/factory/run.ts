@@ -148,6 +148,7 @@ import {
   INSTANCE,
   checkSummary,
   feedbackSource,
+  ownerRequest,
   gitConfig,
   githubUrl,
   mergeEgress,
@@ -218,7 +219,7 @@ export type RunContext = {
   continuation?: Continuation
   /**
    * What was asked of a run that could not continue: the task's branch is not on GitHub, so the run starts
-   * from the integration branch as a first run does, and only the builder's prompt knows it was sent back.
+   * from the integration branch as a first run does, keeping the request for the builder and reviewer.
    */
   startingOver?: Continuation
   /** The builder starts with readiness answers. Security also needs answers given during the build. */
@@ -1513,6 +1514,10 @@ export class Run {
     )
   }
 
+  private get requestedChange(): string | undefined {
+    return ownerRequest(this.c.continuation ?? this.c.startingOver)
+  }
+
   /** What the builder is told about the issue and its rules, the same for the plan and the work. */
   private buildInput(): Parameters<typeof buildPrompt>[0] {
     const { row, issue, branch, startingOver } = this.c
@@ -1525,6 +1530,7 @@ export class Run {
       branch,
       feedback: sentBack?.feedback,
       feedbackFrom: feedbackSource(sentBack),
+      ownerChange: !!this.requestedChange,
       startsOver: startingOver !== undefined,
       askQuestions: this.c.repo.askQuestions,
       knowledgeDir: this.feed?.dir,
@@ -2412,6 +2418,7 @@ export class Run {
           this.instructions,
           'builder',
           reworkPrompt({
+            ownerRequest: this.requestedChange,
             findings,
             failedChecks: failed,
             checks: this.checks,
@@ -2588,6 +2595,7 @@ export class Run {
                   risk: this.risk,
                 })
               : reviewPrompt({
+                  ownerRequest: this.requestedChange,
                   securityHistory: this.securityHistory.prompt(),
                   repo: row.repository,
                   issueNumber: row.issueNumber,

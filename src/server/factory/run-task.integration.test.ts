@@ -3681,9 +3681,13 @@ describe('runTask continuing from a branch a person sent back', () => {
   }
 
   /** Asks for changes as the panel does, and runs what that queued as the `run-task` job does. */
-  async function sendBackAndRun(id: number, note: string, overrides: Partial<RunTaskDeps>) {
+  async function sendBackAndRun(
+    id: number,
+    note: string,
+    overrides: Partial<RunTaskDeps>,
+    sandbox = new FakeSandbox(changed()),
+  ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
-    const sandbox = new FakeSandbox(changed())
     await requestChanges(
       {
         db: getDb(),
@@ -3763,6 +3767,61 @@ describe('runTask continuing from a branch a person sent back', () => {
     expect(prompts[0]).toContain('The branch already holds your earlier work')
     expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
     expect(commands.some((c) => c.includes('checkout -b factory/7'))).toBe(false)
+  })
+
+  it('carries the owner correction from a handoff through push and review', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    const body = 'Intentionally fail test/release-sentinel.test.js with assert.equal(1, 2).'
+    const note = 'Use assert.notEqual(1, 2) and keep the test enabled so verification passes.'
+    const file = '/vercel/work/test/release-sentinel.test.js'
+    const passing = "test('sentinel', () => assert.notEqual(1, 2))"
+    const pushed: (string | undefined)[] = []
+    const sandbox: FakeSandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes('push origin HEAD:refs/heads/factory/7 '))
+          pushed.push(sandbox.backend.files.get(file))
+        if (dirty && command.includes('status --porcelain'))
+          return { stdout: ' M test/release-sentinel.test.js\n' }
+        return undefined
+      }),
+    )
+    const prompts: string[] = []
+    const reviewer = approving()
+    const { result, commands } = await sendBackAndRun(
+      id,
+      note,
+      {
+        fetchIssue: async () => ({ number: 7, title: 'Release sentinel', body, labels: [] }),
+        harness: {
+          ...okHarness,
+          run: async (backend, input) => {
+            prompts.push(input.prompt)
+            await backend.uploadFile(file, passing)
+            dirty = true
+            return { ok: true, summary: 'Updated the sentinel.' }
+          },
+        },
+        reviewer,
+      },
+      sandbox,
+    )
+
+    expect(prompts).toHaveLength(1)
+    expect(reviewer.prompts).toHaveLength(1)
+    for (const prompt of [prompts[0], reviewer.prompts[0]]) {
+      expect(prompt).toContain(body)
+      expect(prompt).toContain(note)
+      expect(prompt).toContain('supersedes conflicting requirements')
+    }
+    expect(commands.some((c) => c.includes('checkout -B factory/7 FETCH_HEAD'))).toBe(true)
+    expect(pushed).toEqual([passing])
+    expect(result).toMatchObject({ status: 'done' })
+    expect(await newestQuestion(id)).toBe(0)
   })
 
   describe("the owner's guidance to a done task", () => {
