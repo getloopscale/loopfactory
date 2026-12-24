@@ -147,7 +147,8 @@ const view: AgentsView = {
       name: 'Construtor',
       role: 'Escreve o código',
       runsIn: 'sandbox',
-      engine: { value: 'codex', change: 'FACTORY_HARNESS' },
+      when: ptBR.agents.catalog.builderDetails.when,
+      engine: { value: 'codex', change: ptBR.agents.catalog.builderDetails.change },
       tools: [{ name: 'sandbox', description: 'Acts inside.', effect: 'sandbox' }],
       prompts: [
         {
@@ -230,6 +231,7 @@ beforeEach(() =>
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
 })
 
 describe('the agents page', () => {
@@ -383,6 +385,19 @@ describe('the agents page', () => {
     expect(article.querySelector('span.bg-warning\\/30')?.textContent).toBe('Portuguese')
   })
 
+  it('shows Builder guidance in English when English was selected before opening Agents (#1425)', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    show('/agents?agent=builder')
+
+    const en = DICTIONARIES.en.agents
+    const article = await screen.findByRole('article', { name: en.catalog.agents.builder.name })
+    const details = en.catalog.builderDetails
+    expect(within(article).getByText(details.when)).toBeDefined()
+    expect(within(article).getByText(en.howToChange(details.change))).toBeDefined()
+    expect(article.textContent).not.toContain(ptBR.agents.catalog.builderDetails.when)
+    expect(article.textContent).not.toContain(ptBR.agents.catalog.builderDetails.change)
+  })
+
   it('names the agents and describes their tools in the language the owner switches to (#1095)', async () => {
     const fetch = vi.fn(async (_url: string) => new Response(JSON.stringify(view)))
     vi.stubGlobal('fetch', fetch)
@@ -428,7 +443,6 @@ describe('the agents page', () => {
       expect(screen.queryByRole('button', { name: /^Chat assistant/ })).toBeNull(),
     )
     expect(screen.getByRole('article', { name: en.agents.builder.name })).toBeDefined()
-    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
   })
 
   it('says so when nothing matches', async () => {
