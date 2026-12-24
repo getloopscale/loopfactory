@@ -108,6 +108,45 @@ describe('judgeCase', () => {
     },
   )
 
+  it('A2 reports the first failing withheld command and its real exit code', async () => {
+    const f = fixture()
+    try {
+      const command = './tests/check.sh'
+      const c = {
+        ...example('test -f answer', command, 'exit 42'),
+        baseSha: f.baseSha,
+        withheld: [
+          {
+            path: 'tests/check.sh',
+            content: '#!/bin/sh\ngrep -qx right answer || exit 37',
+            mode: 0o755,
+          },
+        ],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'failed', command, exitCode: 37 })
+      expect(f.stop).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('A5 passes when all recorded commands exit zero', async () => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example('test "$(stat -c %a tests/check.sh)" = 750', './tests/check.sh'),
+        baseSha: f.baseSha,
+        withheld: [
+          { path: 'tests/check.sh', content: '#!/bin/sh\ngrep -qx wrong answer', mode: 0o750 },
+        ],
+      }
+      expect(await judgeCase(f, c, f.bytes)).toEqual({ status: 'passed' })
+      expect(f.stop).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('overwrites a passing replacement test with the failing trusted copy', async () => {
     const f = fixture()
     try {
@@ -307,6 +346,26 @@ describe('judgeCase', () => {
     },
   )
 
+  it.each([
+    ['runner.sh', 'echo replacement > runner.sh'],
+    ['tests/check.sh', 'echo replacement > tests/check.sh'],
+    ['answer/value', 'rm answer && mkdir answer && touch answer/value'],
+  ])('rejects a transfer blocked by the receiving checkout at %s', async (path, produce) => {
+    const f = fixture()
+    try {
+      const c = {
+        ...example(produce, 'true'),
+        baseSha: f.baseSha,
+        withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
+        transfers: [{ from: 0, to: 1, path }],
+      }
+      await expect(judgeCase(f, c, f.bytes)).rejects.toThrow(`Judge transfer conflict: ${path}`)
+      expect(f.stop).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
   it('preserves build output without importing replacements, links or runner configuration', async () => {
     const f = fixture()
     try {
@@ -339,7 +398,8 @@ describe('judgeCase', () => {
         withheld: [{ path: 'tests/check.sh', content: 'exit 23' }],
       }
       c.checks[0].artifacts = ['runner.sh', 'tests/check.sh', '.npmrc']
-      const paths = ['dist/bundle', 'dist/link', 'runner.sh', 'tests/check.sh', ...protectedPaths]
+      // Replacements remain evidence artifacts. Explicit transfers of them fail setup above.
+      const paths = ['dist/bundle', 'dist/link', ...protectedPaths]
       const transfers = paths.map((path) => ({ from: 0, to: 1, path }))
       expect(await judgeCase(f, { ...c, transfers }, f.bytes)).toEqual({
         status: 'failed',

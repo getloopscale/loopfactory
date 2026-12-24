@@ -13,8 +13,8 @@ export type JudgeCase = Pick<
   EvalCase,
   'id' | 'repository' | 'integrationBranch' | 'baseSha' | 'checks' | 'egress'
 > & {
-  /** Repository-relative paths and bytes supplied by trusted case storage. */
-  withheld: ReadonlyArray<{ path: string; content: string | Buffer }>
+  /** Repository-relative paths, bytes and optional Unix permission bits from trusted storage. */
+  withheld: ReadonlyArray<{ path: string; content: string | Buffer; mode?: number }>
   /** Independent of evidence artifacts. A missing list shares nothing between checks. */
   transfers?: readonly Transfer[]
 }
@@ -32,6 +32,7 @@ const BUNDLE = '/tmp/delivered.bundle'
 async function setup(backend: SandboxBackend, command: string) {
   const result = await backend.execute(command)
   if (result.timedOut || result.exitCode !== 0) {
+    if (result.stderr.startsWith('Judge transfer conflict: ')) throw new Error(result.stderr.trim())
     throw new Error(
       `Judge setup failed: ${command} (${result.timedOut ? 'timeout' : result.exitCode})`,
     )
@@ -69,7 +70,7 @@ async function checkout(backend: SandboxBackend, c: JudgeCase, bundle: Buffer) {
 }
 
 async function restore(backend: SandboxBackend, files: JudgeCase['withheld']) {
-  for (const { path, content } of files) {
+  for (const { path, content, mode = 0o644 } of files) {
     const parts = path.split('/')
     if (parts.some((part) => !part || part === '.' || part === '..' || part === '.git')) {
       throw new Error('Invalid withheld file path')
@@ -84,6 +85,7 @@ async function restore(backend: SandboxBackend, files: JudgeCase['withheld']) {
     const target = `${REPO}/${path}`
     await setup(backend, [...steps, `rm -rf -- ${quote(target)}`].join(' && '))
     await backend.uploadFile(target, content)
+    await setup(backend, `chmod ${(mode & 0o777).toString(8)} -- ${quote(target)}`)
   }
 }
 
@@ -125,17 +127,21 @@ if (mode === 'save') {
 } else {
   const entries = JSON.parse(zlib.gunzipSync(fs.readFileSync(archive), {maxOutputLength: 268435456}))
   fs.unlinkSync(archive)
-  next: for (const [path, data, execute] of entries) {
+  function conflict(path) {
+    console.error('Judge transfer conflict: ' + path)
+    process.exit(1)
+  }
+  for (const [path, data, execute] of entries) {
     if (!allowed(path)) continue
     let dir = '.'
     for (const part of path.split('/').slice(0, -1)) {
       dir += '/' + part
       const stat = fs.lstatSync(dir, {throwIfNoEntry: false})
       if (!stat) fs.mkdirSync(dir)
-      else if (!stat.isDirectory()) continue next
+      else if (!stat.isDirectory()) conflict(path)
     }
-    if (!fs.lstatSync(path, {throwIfNoEntry: false}))
-      fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (inputs.get(path) ? execute & 0o111 : 0)})
+    if (fs.lstatSync(path, {throwIfNoEntry: false})) conflict(path)
+    fs.writeFileSync(path, Buffer.from(data, 'base64'), {flag: 'wx', mode: 0o644 | (inputs.get(path) ? execute & 0o111 : 0)})
   }
 }
 `
