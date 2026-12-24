@@ -1,3 +1,4 @@
+import { withProviderKeys } from './provider-keys'
 import { claudeCodeHarness, claudeCredentialFromEnv } from './harness-claude'
 import { codexCredentialFromEnv, codexHarness } from './harness-codex'
 import { loopcodeCredentialFromEnv, loopcodeHarness } from './harness-loopcode'
@@ -53,9 +54,11 @@ export function defaultReviewerName(builder: string, ready: (name: string) => bo
 
 export function harnessRegistry(env: NodeJS.ProcessEnv = process.env): HarnessRegistry {
   return {
-    'claude-code': (options) => claudeCodeHarness(claudeCredentialFromEnv(env), options),
-    codex: (options) => codexHarness(codexCredentialFromEnv(env), {}, options),
-    loopcode: (options) => loopcodeHarness(loopcodeCredentialFromEnv(env), options),
+    'claude-code': (options) =>
+      claudeCodeHarness(claudeCredentialFromEnv(withProviderKeys(env)), options),
+    codex: (options) => codexHarness(codexCredentialFromEnv(withProviderKeys(env)), {}, options),
+    loopcode: (options) =>
+      loopcodeHarness(loopcodeCredentialFromEnv(withProviderKeys(env)), options),
   }
 }
 

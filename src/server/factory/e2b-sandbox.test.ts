@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { saveKey } from './provider-keys'
 import {
   ALL_TRAFFIC,
   CommandExitError,
@@ -624,4 +628,24 @@ describe('the snapshots E2B lists', () => {
       'unauthorized',
     )
   })
+})
+
+it('uses the current team on each call from an existing E2B provider', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'e2b-keys-'))
+  const env = { FACTORY_PROVIDER_KEYS_DIR: dir, E2B_API_KEY: 'original' }
+  const provider = e2bSandboxProvider(env)
+  const create = vi.spyOn(Sandbox, 'create').mockResolvedValue({ sandboxId: 'sandbox' } as never)
+  try {
+    await provider.create(spec([]))
+    saveKey('e2b', 'replacement', env)
+    await provider.create(spec([]))
+    expect(create.mock.calls.map((args) => (args[1] as { apiKey: string }).apiKey)).toEqual([
+      'original',
+      'replacement',
+    ])
+    expect(sandboxOptions(spec([]), env).envs).not.toHaveProperty('E2B_API_KEY')
+  } finally {
+    create.mockRestore()
+    rmSync(dir, { recursive: true })
+  }
 })

@@ -1,3 +1,4 @@
+import { parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -19,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import {
+  agentMessage,
   agentRun,
   agentSession,
   changePlan,
@@ -109,6 +111,11 @@ import { JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
 import type { OneShot } from './assistant'
 import { jobBackend } from './job-backend'
 import { inTransactionForRun } from './resume-queue'
+import { deliverMessage } from './conversation'
+import { runTurn, type TurnDeps } from '../code/turn'
+import { sandboxOptions } from './e2b-sandbox'
+import { vercelCredentials } from './vercel-sandbox'
+import { saveKey, withSandboxAccount } from './provider-keys'
 import { pauseOnRefusal, readPause } from './provider-pause-store'
 import { PROOF_DIR, UNPROVEN_TESTS } from './test-proof'
 
@@ -1946,6 +1953,102 @@ describe('runTask', () => {
         // Queued again, not running: a task left in `sandbox` would read as stalled while its job waits.
         const [row] = await getDb().select().from(task).where(eq(task.id, id))
         expect(row.stage).toBe('intake')
+      }
+    },
+  )
+
+  it.each(['start', 'resume', 'running', 'conversation', 'code', 'success'] as const)(
+    'ignores a superseded sandbox account response during %s',
+    async (path) => {
+      const id = await seedTask()
+      const dir = await mkdtemp(join(tmpdir(), 'sandbox-rotation-'))
+      const provider = path === 'code' ? 'vercel' : 'e2b'
+      const refusal = '403: team is blocked: credit_exhausted'
+      vi.stubEnv('FACTORY_PROVIDER_KEYS_DIR', dir)
+      vi.stubEnv('FACTORY_SANDBOX', provider)
+      vi.stubEnv('VERCEL_TEAM_ID', 'team')
+      vi.stubEnv('VERCEL_PROJECT_ID', 'project')
+      const sandbox = new FakeSandbox(changed())
+      const create = sandbox.create.bind(sandbox)
+      sandbox.create = async (spec) => {
+        const key = provider === 'e2b' ? sandboxOptions(spec).apiKey : vercelCredentials()?.token
+        expect(key).toBe('old-account')
+        saveKey(provider, 'next-account')
+        if (path === 'success') {
+          await withSandboxAccount(() => {
+            expect(sandboxOptions(spec).apiKey).toBe('next-account')
+            return pauseOnRefusal(getDb(), refusal)
+          })
+          return create(spec)
+        }
+        if (path === 'running') return create(spec)
+        throw new Error(refusal)
+      }
+      try {
+        if (path === 'start') vi.stubEnv('E2B_API_KEY', 'old-account')
+        else saveKey(provider, 'old-account')
+        if (path === 'resume') {
+          const original = new FakeSandbox(changed())
+          const harness = askingBuilder()
+          await runTask(deps(original, { harness }), id)
+          replies(owner())
+          await poll(original)
+          expect(await resumeTask(deps(sandbox, { harness }), id)).toMatchObject({
+            status: 'deferred',
+            reason: refusal,
+          })
+        } else if (path === 'conversation') {
+          await getDb().update(task).set({ stage: 'done' }).where(eq(task.id, id))
+          const [message] = await getDb()
+            .insert(agentMessage)
+            .values({ taskId: id, author: 'owner', text: 'why?', mode: 'ask' })
+            .returning()
+          expect(await deliverMessage(deps(sandbox), message)).toMatchObject({ reason: refusal })
+        } else if (path === 'code') {
+          const turn = {
+            store: {
+              claim: async () => ({
+                kind: 'claimed',
+                session: {
+                  id: 's',
+                  repository: 'paulo/app',
+                  baseBranch: 'workspace',
+                  workBranch: 'code/s',
+                },
+                message: { seq: 1 },
+              }),
+              move: async () => {},
+            },
+            workspace: {
+              sandbox,
+              github: { installationToken: async () => ({ token: TOKEN }) },
+              store: { enabled: async () => true, knowledgeRepository: async () => undefined },
+            },
+            harnessFor: () => okHarness,
+            onRefusal: (error: string) => pauseOnRefusal(getDb(), error),
+          } as unknown as TurnDeps
+          expect(await runTurn(turn, 's')).toEqual({ status: 'deferred' })
+        } else {
+          const harness =
+            path === 'running'
+              ? {
+                  ...okHarness,
+                  run: async () => {
+                    throw new Error(refusal)
+                  },
+                }
+              : okHarness
+          const result = await runTask(deps(sandbox, { harness }), id)
+          if (path === 'success') expect(result.status).toBe('done')
+          else if (path === 'running')
+            expect(result).toMatchObject({ status: 'failed', error: refusal })
+          else expect(result).toMatchObject({ status: 'deferred', reason: refusal })
+        }
+        if (path === 'success') expect(await readPause(getDb())).not.toBeNull()
+        else expect(await readPause(getDb())).toBeNull()
+      } finally {
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true })
       }
     },
   )
@@ -8334,6 +8437,58 @@ const runsOf = async (taskId: number) =>
   getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId)).orderBy(agentRun.id)
 
 describe('the cost of each execution', () => {
+  it('books an estimated Codex pass and a reported Claude cost on the task', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 100000, cached_input_tokens: 20000, output_tokens: 1000 },
+          }),
+          '',
+          'gpt-6.1-terra',
+        ),
+    }
+    const reviewer = { ...reviewerSaying(verdictJson('approve')), name: 'claude-code' }
+    await runTask(deps(new FakeSandbox(changed()), { harness, reviewer }), id)
+    const [build, review] = await runsOf(id)
+    expect(build.costUsd).toBeCloseTo(0.086, 6)
+    expect(build.costEstimated).toBe(true)
+    expect(review.costUsd).toBeCloseTo(0.01)
+    expect(review.costEstimated).toBe(false)
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.costUsd).toBeCloseTo(0.096, 6)
+  })
+
+  it('stores null for an unpriced Codex pass', async () => {
+    const id = await seedTask()
+    const harness = {
+      ...okHarness,
+      name: 'codex',
+      model: 'unpriced-model',
+      run: async () =>
+        parseCodexResult(
+          0,
+          JSON.stringify({
+            type: 'turn.completed',
+            usage: { input_tokens: 1000, output_tokens: 10 },
+          }),
+          '',
+          'unpriced-model',
+        ),
+    }
+    await runTask(deps(new FakeSandbox(changed()), { harness }), id)
+    expect((await runsOf(id))[0]).toMatchObject({
+      model: 'unpriced-model',
+      costUsd: null,
+      costEstimated: false,
+    })
+  })
+
   it('records the builder and the reviewer as two executions, with their cost, time and outcome', async () => {
     const id = await seedTask()
 

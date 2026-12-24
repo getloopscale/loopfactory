@@ -15,6 +15,7 @@ import {
   tagged,
   untag,
 } from './engine-models'
+import { withProviderKeys } from './provider-keys'
 import { withClaudeToken } from './claude-token'
 import {
   canStart,
@@ -100,7 +101,7 @@ function withStored(stored: Stored, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (stored.model[role]) overlay[MODEL_ENV[role]] = stored.model[role]
     if (stored.effort[role]) overlay[EFFORT_ENV[role]] = stored.effort[role]
   }
-  return { ...withClaudeToken(env), ...overlay }
+  return { ...withProviderKeys(withClaudeToken(env)), ...overlay }
 }
 
 /**
@@ -352,7 +353,7 @@ export async function agentSettingsSnapshot(
     effectiveModel,
     chosenModel: fit(stored.model),
     chosenEffort: fit(stored.effort),
-    engines: engineModels(env, read),
+    engines: engineModels(resolved, read),
     repositoriesWithOwn: own
       .filter((r) => r.harness || r.reviewer)
       .map((r) => ({ repository: r.fullName, builder: r.harness, reviewer: r.reviewer })),

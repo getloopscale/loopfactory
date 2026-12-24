@@ -1,3 +1,4 @@
+import { CODEX_PRICING } from '../factory/codex-cost'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions } from '../factory/role-instructions'
 import { randomUUID } from 'node:crypto'
@@ -232,6 +233,8 @@ class CaseRun {
   /** What the builder said to the last review's findings, kept across a check rework. */
   private reviewAnswer: string | undefined
   cost = 0
+  private costComplete = true
+  private estimated = false
   private reviewerCost = 0
   private securityCost = 0
   private lensCost = 0
@@ -293,7 +296,23 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
-    const result = await this.clock.time(step, start, role)
+    let result: HarnessResult
+    try {
+      result = await this.clock.time(step, start, role)
+    } catch (error) {
+      // A lens may let the case continue after a failed call, but its cost is still unknown.
+      this.costComplete = false
+      throw error
+    }
+    const cost = result.costUsd
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      this.cost += cost
+      if (result.costEstimated) this.estimated = true
+    } else {
+      this.costComplete = false
+      // Per-role totals also consume this result. Keep an invalid provider value out of both.
+      result = { ...result, costUsd: undefined }
+    }
     ensureLive(this.signal)
     return result
   }
@@ -308,9 +327,8 @@ class CaseRun {
     return fitToSession(this.deps.timeouts ?? DEFAULT_TIMEOUTS, this.deps.sandbox.maxSessionMs)
   }
 
-  /** Books what an agent pass cost and turns one that did not finish into the end of the case. */
+  /** Keep the session and stop the case if the pass did not finish. */
   private settle(result: HarnessResult, what: string): HarnessResult {
-    this.cost += result.costUsd ?? 0
     this.sessionId = result.sessionId ?? this.sessionId
     if (!result.ok) {
       // The summary can hold the agent's own last words, so it is the reason only, never the cause (#954).
@@ -418,7 +436,6 @@ class CaseRun {
         role: 'planner',
       }),
     )
-    this.cost += again.costUsd ?? 0
     this.sessionId = again.sessionId ?? this.sessionId
     const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
     if (!plan) throw new Stopped(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 300)}`)
@@ -651,7 +668,6 @@ class CaseRun {
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
     )
-    this.cost += result.costUsd ?? 0
     this.reviewerCost += result.costUsd ?? 0
     // The reviewer reads and does not write; whatever it wrote anyway is thrown away.
     await must(this.backend, `${this.git} reset --hard ${sha}`)
@@ -708,7 +724,6 @@ class CaseRun {
           })),
         }),
       )
-      this.cost += result.costUsd ?? 0
       this.securityCost += result.costUsd ?? 0
       // The security agent reads and does not write; whatever it wrote anyway is thrown away.
       await must(this.backend, `${this.git} reset --hard ${sha}`)
@@ -792,7 +807,6 @@ class CaseRun {
             })),
           }),
         )
-        this.cost += result.costUsd ?? 0
         this.lensCost += result.costUsd ?? 0
         await must(this.backend, `${this.git} reset --hard ${sha}`)
         await must(this.backend, `${this.git} clean -fdx -e node_modules`)
@@ -984,6 +998,8 @@ class CaseRun {
       ...outcome,
       reason: this.disagreement ? `${outcome.reason}. ${this.disagreement}` : outcome.reason,
       costUsd: this.cost,
+      costComplete: this.costComplete,
+      ...(this.estimated ? { codexPricing: CODEX_PRICING } : {}),
       costByRole: {
         builder: Math.max(0, this.cost - this.reviewerCost - this.securityCost - this.lensCost),
         reviewer: this.reviewerCost,
@@ -1085,7 +1101,8 @@ export async function runCase(
   const stoppedAs = (reason: string, cause?: FailureCause): CaseResult => ({
     id: c.id,
     ...caseOutcome({ stopped: reason, ...(cause ? { cause } : {}) }),
-    costUsd: 0,
+    costUsd: held.run?.cost ?? 0,
+    costComplete: false,
     ...clock.read(),
     attempts: 0,
     reviewRounds: 0,

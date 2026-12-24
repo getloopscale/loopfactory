@@ -1,3 +1,4 @@
+import { withSandboxAccount } from '../factory/provider-keys'
 import { SANDBOX_PROVIDER_BLOCKED } from '../../shared/panel'
 import {
   WAITING_FOR_WORKSPACE,
@@ -292,7 +293,11 @@ async function endWell(
  * One turn of a code session: takes the oldest unanswered message, runs the session's harness on it in the
  * workspace and writes each step to the session's events. The session ends `idle`, or `failed` with an `error`.
  */
-export async function runTurn(deps: TurnDeps, sessionId: string): Promise<TurnResult> {
+export function runTurn(deps: TurnDeps, sessionId: string): Promise<TurnResult> {
+  return withSandboxAccount(() => executeTurn(deps, sessionId))
+}
+
+async function executeTurn(deps: TurnDeps, sessionId: string): Promise<TurnResult> {
   const { store } = deps
   const claim = await store.claim(sessionId)
   if (claim.kind !== 'claimed') return { status: claim.kind }
@@ -416,6 +421,7 @@ async function recordResult(
     tokensOut: result.tokensOut ?? null,
     attempt: 1,
     costUsd: result.costUsd ?? null,
+    costEstimated: result.costEstimated ?? false,
     durationMs,
     ok: result.ok,
     quota: result.quota !== undefined,

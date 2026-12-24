@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
 
+import { z } from 'zod'
+import type { KeyProvider } from '../../shared/panel'
 import type { KeyCheck, Probes } from './setup'
 
 const ASK_MS = 4_000
@@ -49,6 +51,7 @@ export async function openrouterCredit(
   try {
     const res = await ask('https://openrouter.ai/api/v1/credits', {
       headers: { authorization: `Bearer ${key}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(ASK_MS),
     })
     if (!res.ok) return undefined
@@ -73,7 +76,8 @@ const SAID_MAX = 200
 export function providerSaid(body: string, key: string): string | undefined {
   let said: unknown
   try {
-    said = (JSON.parse(body) as { error?: { message?: unknown } } | null)?.error?.message
+    const data = JSON.parse(body) as { error?: { message?: unknown }; message?: unknown } | null
+    said = data?.error?.message ?? data?.message
   } catch {
     return undefined
   }
@@ -91,22 +95,72 @@ export async function openrouterKey(
   key: string,
   ask: typeof fetch = fetch,
 ): Promise<KeyCheck | undefined> {
-  try {
-    const res = await ask('https://openrouter.ai/api/v1/key', {
-      headers: { authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(ASK_MS),
-    })
-    if (res.ok) return { state: 'accepted' }
-    if (res.status !== 401) return undefined
-    const said = providerSaid(await res.text().catch(() => ''), key)
-    return { state: 'refused', status: res.status, ...(said ? { said } : {}) }
-  } catch {
-    return undefined
-  }
+  const result = await checkProviderKey('openrouter', key, process.env, ask)
+  return result?.state === 'refused' && result.status !== 401 ? undefined : result
 }
 
 export const realProbes: Probes = {
   docker: dockerRunning,
   openrouterCredit: (key) => openrouterCredit(key),
   openrouterKey: (key) => openrouterKey(key),
+}
+
+const identifier = z.string().trim().min(1)
+const confirmation = {
+  e2b: z.array(z.object({ sandboxID: identifier })),
+  openrouter: z.object({ data: z.object({ label: identifier, usage: z.number() }) }),
+  anthropic: z.object({
+    data: z.array(z.object({ type: z.literal('model'), id: identifier })),
+    has_more: z.boolean(),
+  }),
+  openai: z.object({
+    object: z.literal('list'),
+    data: z.array(z.object({ object: z.literal('model'), id: identifier })),
+  }),
+  vercel: z.object({ id: identifier, accountId: identifier }),
+}
+
+/** A candidate must get a positive answer. Never follow a redirect with a provider header. */
+export async function checkProviderKey(
+  provider: KeyProvider,
+  key: string,
+  env = process.env,
+  ask: typeof fetch = fetch,
+): Promise<KeyCheck | undefined> {
+  const bearer = { authorization: `Bearer ${key}` }
+  const requests: Record<KeyProvider, [string, Record<string, string>]> = {
+    openrouter: ['https://openrouter.ai/api/v1/key', bearer],
+    anthropic: [
+      'https://api.anthropic.com/v1/models?limit=1',
+      { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    ],
+    openai: ['https://api.openai.com/v1/models', bearer],
+    e2b: ['https://api.e2b.dev/v2/sandboxes?limit=1', { 'x-api-key': key }],
+    vercel: [
+      `https://api.vercel.com/v9/projects/${encodeURIComponent(env.VERCEL_PROJECT_ID ?? '')}?teamId=${encodeURIComponent(env.VERCEL_TEAM_ID ?? '')}`,
+      bearer,
+    ],
+  }
+  const [url, headers] = requests[provider]
+  try {
+    const res = await ask(url, { headers, redirect: 'error', signal: AbortSignal.timeout(ASK_MS) })
+    if (res.ok) {
+      if (res.status !== 200) return undefined
+      const body: unknown = await res.json()
+      if (provider === 'vercel') {
+        const project = confirmation.vercel.safeParse(body)
+        if (
+          !project.success ||
+          project.data.id !== env.VERCEL_PROJECT_ID ||
+          project.data.accountId !== env.VERCEL_TEAM_ID
+        )
+          return undefined
+      } else if (!confirmation[provider].safeParse(body).success) return undefined
+      return { state: 'accepted' }
+    }
+    const said = providerSaid(await res.text(), key)
+    return { state: 'refused', status: res.status, said }
+  } catch {
+    return undefined
+  }
 }
