@@ -336,7 +336,13 @@ async function moveFinding(
   db: Database,
   finding: { id: number; state: FindingState },
   event: FindingEvent,
-  set: { issueNumber?: number; checkedRoundId?: number; signature?: string; evidence?: SQL } = {},
+  set: {
+    issueNumber?: number
+    commentSuppressed?: boolean
+    checkedRoundId?: number
+    signature?: string
+    evidence?: SQL
+  } = {},
 ) {
   const next = nextFindingState(finding.state, event)
   if (!next) {
@@ -726,6 +732,51 @@ async function originalFinding(db: Database, id: number) {
   return original
 }
 
+async function containsFix(deps: SettleDeps, round: RoundRead, mergedSha: string) {
+  try {
+    return await deps.contains(round.repository, round.sha, mergedSha)
+  } catch (error) {
+    if (error instanceof RateLimited) throw error
+    // An unreadable comparison proves nothing. Try this finding on a later release.
+    return false
+  }
+}
+
+// A recovered claim can come from a newer round, outside filedBefore.
+async function duplicateComment(
+  db: Database,
+  deps: SettleDeps,
+  round: RoundRead,
+  signature: string,
+  issueNumber: number,
+  previous: FiledFinding | undefined,
+  reopen: boolean,
+) {
+  const known = previous?.issueNumber === issueNumber
+  if (known && previous.issueClosed && !reopen) return undefined
+
+  // GitHub may have accepted the comment even when the transaction never committed.
+  const key = createHash('sha256')
+    .update(JSON.stringify([round.repository, round.id, signature]))
+    .digest('hex')
+  const marker = `<!-- release-check:${key} -->`
+  const posted = await deps.findComment(
+    round.repository,
+    issueNumber,
+    marker,
+    new Date(round.startedAt.getTime() - 60_000),
+  )
+  // Check the resolved issue after lookup in case it closed while we were reading.
+  if (!(known && reopen) && (await deps.issueClosed(round.repository, issueNumber))) {
+    const [fix] = await db
+      .select({ mergedSha: task.mergedSha })
+      .from(task)
+      .where(and(eq(task.repository, round.repository), eq(task.issueNumber, issueNumber)))
+    if (!fix?.mergedSha || !(await containsFix(deps, round, fix.mergedSha))) return undefined
+  }
+  return { marker, posted }
+}
+
 class ReplayExpired extends Error {}
 
 /** Settle a signature together so a retry cannot leave some findings behind. */
@@ -807,7 +858,11 @@ async function applyFiling(
   }
 
   // Commit a successful reopen independently. If its comment fails, only the comment needs a retry.
-  if (previousFinding && reopen && filing.action === 'duplicate') {
+  if (
+    filing.action === 'duplicate' &&
+    previousFinding?.issueNumber === filing.issueNumber &&
+    reopen
+  ) {
     await deps.db.transaction(async (tx) => {
       const current = await filingMembers(tx, round.id, finding.signature, deps)
       if (!current.length || current.some((member) => member.state !== 'reproduced')) return
@@ -843,6 +898,24 @@ async function applyFiling(
       issueNumber = history.issues.get(finding.signature)
       filedThisRound = history.filed.has(finding.signature)
     }
+    const ownIssue = filed || filedThisRound || previous.some((f) => FILED_STATES.includes(f.state))
+    const duplicateIssue = round.mode === 'auto' && !ownIssue ? issueNumber : undefined
+    const comment =
+      duplicateIssue !== undefined
+        ? await duplicateComment(
+            tx,
+            deps,
+            round,
+            finding.signature,
+            duplicateIssue,
+            previousFinding,
+            reopen,
+          )
+        : undefined
+    // The GitHub reads can outlast the round. Leave an expired replay pending.
+    if (duplicateIssue !== undefined && pending.some(fromReplay) && !allowsReplay(round, deps))
+      throw new ReplayExpired()
+    const commentSuppressed = duplicateIssue !== undefined && !comment
     const members = [...previous]
     // Keep the decision's most severe finding first when it still needs to be filed.
     pending.sort((a, b) => Number(b.id === finding.id) - Number(a.id === finding.id))
@@ -853,31 +926,19 @@ async function applyFiling(
           : !members.length && (filed || filedThisRound)
             ? 'filed'
             : 'duplicate'
-      if (await moveFinding(tx, member, event, { issueNumber })) members.push(member)
+      if (await moveFinding(tx, member, event, { issueNumber, commentSuppressed }))
+        members.push(member)
     }
     if (members.length === previous.length || issueNumber === undefined || round.mode !== 'auto')
       return
-    if (filed || filedThisRound || previous.some((f) => FILED_STATES.includes(f.state))) {
+    if (ownIssue) {
       if (filed && members.every((member) => group.some((original) => original.id === member.id)))
         return
       await refreshIssue(tx, deps, round, issueNumber, members)
       return
     }
-    // Keep the duplicate evidence locally when the release cannot confirm a recurrence.
-    if (previousFinding?.issueClosed && !reopen) return
-    // GitHub may have accepted the comment even when the transaction never committed.
-    const key = createHash('sha256')
-      .update(JSON.stringify([round.repository, round.id, finding.signature]))
-      .digest('hex')
-    const marker = `<!-- release-check:${key} -->`
-    const posted = await deps.findComment(
-      round.repository,
-      issueNumber,
-      marker,
-      new Date(round.startedAt.getTime() - 60_000),
-    )
-    // The comment read can outlast the round. Roll back the pending replay's duplicate move.
-    if (pending.some(fromReplay) && !allowsReplay(round, deps)) throw new ReplayExpired()
+    if (!comment) return
+    const { marker, posted } = comment
     const heading = `Release check round ${round.id} reproduced this again on ${round.tag} (\`${round.sha}\`).`
     if (posted) {
       const body = posted.body.includes(REPORT_START)
@@ -887,7 +948,7 @@ async function applyFiling(
         await deps.updateComment(round.repository, issueNumber, posted.id, body)
       return
     }
-    if (previous.length)
+    if (previous.some((member) => !member.commentSuppressed))
       throw new Error(
         `Cannot find the release check comment for round ${round.id} on #${issueNumber}`,
       )
@@ -971,13 +1032,7 @@ async function checkFixes(
     const reproduced = signatures.includes(finding.signature)
     if (!reproduced && (!verify || !needsReplay(finding, signatures) || !finding.steps.trim()))
       continue
-    try {
-      if (!(await deps.contains(round.repository, round.sha, finding.mergedSha))) continue
-    } catch (error) {
-      if (error instanceof RateLimited) throw error
-      // An unreadable comparison proves nothing. Try this finding on a later release.
-      continue
-    }
+    if (!(await containsFix(deps, round, finding.mergedSha))) continue
     contained.add(finding.id)
     if (reproduced || !verify) continue
     if (

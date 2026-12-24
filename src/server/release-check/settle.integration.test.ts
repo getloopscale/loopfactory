@@ -739,7 +739,7 @@ describe('a later round and the findings filed before it', () => {
     await reproduced(id, 'First finding')
     const older = {
       ...deps,
-      issueClosed: async () => {
+      issueClosed: vi.fn(deps.issueClosed).mockImplementationOnce(async () => {
         await secondFinding(id, '/tasks/[id]')
         const lost = {
           ...deps,
@@ -752,7 +752,7 @@ describe('a later round and the findings filed before it', () => {
           'lost acknowledgement',
         )
         return false
-      },
+      }),
     }
     await settleRound(older, id, { explored: true })
     expect(comments).toHaveLength(1)
@@ -851,6 +851,35 @@ describe('a later round and the findings filed before it', () => {
     expect(comments[0].body).toContain('Confirmed v0')
     expect(comments[0].body).toContain('No tag appears.')
     expect(opened).toHaveLength(2)
+  })
+
+  it('publishes locally retained evidence once when the issue opens and more evidence arrives', async () => {
+    const { deps, closed, comments } = await filedOnce()
+    await recordFix(deps)
+    deps.contains = async () => false
+    const id = await round('v1.1.0')
+    await passAll(id)
+    closed.add(100)
+    await reproduced(id, 'Missing')
+    await settleRound(deps, id, { explored: false })
+    expect(comments).toEqual([])
+
+    closed.delete(100)
+    await secondFinding(id, '/tasks/[id]')
+    await settleRound(deps, id, { explored: false })
+    expect(comments).toHaveLength(1)
+    expect(comments[0].body).toContain('/repositories')
+    expect(comments[0].body).toContain('Second finding evidence')
+
+    // A published comment must still be recovered, even with an earlier local duplicate.
+    await reproduced(id, 'Still missing')
+    await expect(
+      settleRound({ ...deps, findComment: async () => undefined }, id, { explored: true }),
+    ).rejects.toThrow('comment')
+    expect((await states()).at(-1)).toEqual(['reproduced', null])
+    await settleRound(deps, id, { explored: true })
+    expect(comments).toHaveLength(1)
+    expect((await states()).at(-1)).toEqual(['duplicate', 100])
   })
 
   it('leaves new evidence pending when the existing comment cannot be found', async () => {
@@ -1151,6 +1180,49 @@ describe('a later round and the findings filed before it', () => {
     expect(opened).toHaveLength(1)
   })
 
+  it.each([false, true])(
+    'leaves the issue alone if it closes during comment lookup (existing comment: %s)',
+    async (existing) => {
+      const { deps, closed, comments } = await filedOnce()
+      await recordFix(deps)
+      deps.contains = async () => false
+      const id = await round('v1.1.0')
+      await passAll(id)
+      if (existing) {
+        await reproduced(id, 'Missing')
+        await settleRound(deps, id, { explored: false })
+      }
+      const before = structuredClone(comments)
+      await secondFinding(id, '/tasks/[id]')
+      const lookup = deps.findComment
+      deps.findComment = async (...args) => {
+        closed.add(100)
+        return lookup(...args)
+      }
+      await settleRound(deps, id, { explored: true })
+      expect(comments).toEqual(before)
+      expect((await states()).at(-1)).toEqual(['duplicate', 100])
+    },
+  )
+
+  it('checks the resolved issue again if it closed during filing recovery', async () => {
+    const { deps, closed, writes } = await filedOnce()
+    await recordFix(deps)
+    deps.contains = async () => false
+    const id = await round('v1.1.0')
+    await passAll(id)
+    await reproduced(id, 'Missing')
+    const issueClosed = deps.issueClosed
+    deps.issueClosed = async (...args) => {
+      const result = await issueClosed(...args)
+      closed.add(100)
+      return result
+    }
+    await settleRound(deps, id, { explored: true })
+    expect(writes).toEqual([])
+    expect((await states()).at(-1)).toEqual(['duplicate', 100])
+  })
+
   it('keeps a reproduced issue closed without comment when the release lacks its fix', async () => {
     const { deps, closed, writes } = await filedOnce()
     await recordFix(deps)
@@ -1234,13 +1306,17 @@ it.each(['', "## Factory's design decision (2026-12-24)", 'Blocked by #123'])(
   },
 )
 
-it.each([true, false])(
-  'charges the shared issue only to its creating round after expiry (lost create: %s)',
-  async (lost) => {
+it.each([
+  { lost: true, closeNewer: false },
+  { lost: false, closeNewer: false },
+  { lost: false, closeNewer: true },
+])(
+  'charges the shared issue only to its creating round after expiry (lost create: $lost, closed: $closeNewer)',
+  async ({ lost, closeNewer }) => {
     const old = await round('v1.0.0')
     await passAll(old)
     await reproduced(old, 'Earlier')
-    const { deps, opened, comments } = github()
+    const { deps, opened, comments, closed } = github()
     const first = await roundRow(old)
     if (lost) {
       await expect(
@@ -1273,6 +1349,7 @@ it.each([true, false])(
       await reproduced(next, 'New only', 'low', '/new-' + i, 'explorer')
     }
     const newer = await settleRound(deps, next, { explored: true })
+    if (closeNewer) closed.add(100)
     const older = await settleRound(deps, old, { explored: false })
     expect(newer).toMatchObject({
       filed: MAX_ISSUES_PER_ROUND,
@@ -1285,7 +1362,8 @@ it.each([true, false])(
       held: Number(lost),
     })
     expect(opened).toHaveLength(2 * MAX_ISSUES_PER_ROUND)
-    expect(comments).toHaveLength(1)
+    expect(closed.has(100)).toBe(closeNewer)
+    expect(comments).toHaveLength(closeNewer ? 0 : 1)
     expect((await states()).slice(0, 2)).toEqual(
       lost
         ? [
@@ -1309,7 +1387,8 @@ it('links an expired round as a duplicate without rewriting an unmarked issue sh
     .where(eq(releaseCheckRound.id, old))
   const next = await round('v1.1.0')
   await reproduced(next, 'Later')
-  const { deps, opened } = github()
+  const { deps, opened, closed, writes } = github()
+  closed.add(100)
   opened.push({ number: 100, title: 'Later', body: 'Original report' })
   await getDb().insert(failureSignature).values({
     repository: REPO,
@@ -1321,6 +1400,7 @@ it('links an expired round as a duplicate without rewriting an unmarked issue sh
     duplicate: 1,
   })
   expect(opened[0].body).toBe('Original report')
+  expect(writes).toEqual([])
 })
 
 it.each([false, true])(
