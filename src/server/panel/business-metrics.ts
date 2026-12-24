@@ -1,6 +1,7 @@
 import {
   shipmentOf,
   type BusinessMetrics,
+  type BusinessCard,
   type ColumnEvent,
   type MetricPeriod,
   type LiveReview,
@@ -12,7 +13,28 @@ const DAY_MS = 86_400_000
  * What the measures of the business board (#1195) read of one request: its stage events in order, its questions,
  * and the cost each of its agent passes reported (null for a pass that reported none). It reads nothing itself.
  */
+export function planMetric(
+  createdAt: string,
+  steps: MetricTask[],
+  card: Pick<BusinessCard, 'column' | 'since' | 'review'>,
+  plannerCost?: number,
+): MetricTask {
+  return {
+    createdAt,
+    steps,
+    wholeLiveAt: card.column === 'live' ? time(card.since) : null,
+    review: card.review?.kind,
+    events: steps.flatMap((s) => s.events),
+    questions: steps.flatMap((s) => s.questions),
+    ...(plannerCost === undefined
+      ? {}
+      : { costs: [plannerCost, ...steps.flatMap((s) => s.costs ?? [])] }),
+  }
+}
+
 export type MetricTask = {
+  steps?: MetricTask[]
+  wholeLiveAt?: number | null
   review?: LiveReview['kind']
   /** When the task was created, or the request made on the board for one the factory has not taken yet. */
   createdAt: string
@@ -35,6 +57,7 @@ const time = (iso: string) => Date.parse(iso)
  * `createdAt`, its submission.
  */
 export function labelledAt(t: MetricTask): number {
+  if (t.steps) return time(t.createdAt)
   return time(t.events.find((e) => e.stage === 'intake')?.at ?? t.createdAt)
 }
 
@@ -57,6 +80,7 @@ export function answeredByPerson(answeredBy: string | null): boolean {
 
 /** When the request went live: its first `released` event that shipped in a named version (`shipmentOf`), or null. */
 export function liveAt(t: MetricTask): number | null {
+  if (t.wholeLiveAt !== undefined) return t.wholeLiveAt
   const shipped = t.events.find((e) => e.stage === 'released' && shipmentOf(e.detail).shipped)
   return shipped ? time(shipped.at) : null
 }
@@ -66,21 +90,29 @@ export function liveAt(t: MetricTask): number | null {
  * answer recorded meanwhile, since from then on it waits for a worker, not for the business.
  */
 export function waitingMs(t: MetricTask, until: number): number {
-  let total = 0
-  t.events.forEach((e, i) => {
-    if (e.stage !== 'waiting') return
-    const start = time(e.at)
-    if (start >= until) return
-    const next = t.events[i + 1]
-    let end = Math.min(next ? time(next.at) : until, until)
-    for (const q of t.questions) {
-      if (q.answeredAt === null) continue
-      const answered = time(q.answeredAt)
-      if (answered >= start && answered < end) end = answered
-    }
-    total += Math.max(0, end - start)
-  })
-  return total
+  // Simultaneous waits count only once for the parent.
+  const intervals = (t.steps ?? [t])
+    .flatMap((step) =>
+      step.events.flatMap((event, i) => {
+        if (event.stage !== 'waiting') return []
+        const start = time(event.at)
+        const next = step.events[i + 1]
+        let end = Math.min(next ? time(next.at) : until, until)
+        for (const q of step.questions) {
+          if (q.answeredAt === null) continue
+          const answered = time(q.answeredAt)
+          if (answered >= start && answered < end) end = answered
+        }
+        return [{ start, end }]
+      }),
+    )
+    .sort((a, b) => a.start - b.start)
+  let last = t.steps ? time(t.createdAt) : -Infinity
+  return intervals.reduce((sum, { start, end }) => {
+    const duration = Math.max(0, end - Math.max(last, start))
+    last = Math.max(last, end)
+    return sum + duration
+  }, 0)
 }
 
 /** Whether a person stepped in before `until`: a handoff, or an answer from a person after intake. */

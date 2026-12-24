@@ -2,7 +2,12 @@ import { defineJob } from 'loopzero/server/jobs'
 import { z } from 'zod'
 
 import { getDb } from '../db'
-import { logStopped, redelivered, WORKER_STOPPED } from '../factory/job-redelivery'
+import {
+  GUARDED_ATTEMPTS,
+  logStopped,
+  redelivered,
+  WORKER_STOPPED,
+} from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
 import { effectiveEnv } from '../factory/settings'
 import { proofDeps } from '../panel/deps'
@@ -17,7 +22,7 @@ export default defineJob('prove-checks', {
   }),
   // A proof that could not run says so on the repository, and the owner asks for it again. Running it a
   // second time on its own would start another sandbox for a proposal that may have been replaced.
-  maxAttempts: 1,
+  maxAttempts: GUARDED_ATTEMPTS,
   async handler({ input, extendLease, attempt }) {
     // The worker that ran this job stopped: the proof fails with that reason instead of a second sandbox running it.
     if (redelivered(attempt)) {

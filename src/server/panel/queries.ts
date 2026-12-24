@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 
+import { buildCommit } from '../factory/build-identity'
 import type { Database } from '../db'
 import {
   agentMessage,
@@ -1046,6 +1047,7 @@ export async function health(db: Database, now = new Date()): Promise<HealthRepo
     })),
     assistProviders: await readRefusals(db),
     openRouter: assistantProviderItem(await openRouterFacts()),
+    servedCommit: buildCommit(),
     selfDeploys: await selfDeploys(db),
   }
 }

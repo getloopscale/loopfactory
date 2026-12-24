@@ -1,6 +1,6 @@
 import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
-import { fetchIssue, listOpenIssues } from '../github/issues'
+import { fetchIssue, listOpenIssues, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { actionDeps } from '../panel/deps'
 
@@ -57,6 +57,9 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
       { url: staging.url, token: staging.token },
     ),
+    botUserId: appBotUserId(env),
+    issuesSince: async (repository, since) =>
+      listIssuesSince(repository, since, await token(repository)),
     openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
     issueClosed: async (repository, number) => {
       const issue = await fetchIssue(repository, number, await token(repository))

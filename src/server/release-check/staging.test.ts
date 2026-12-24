@@ -635,7 +635,7 @@ describe('deployStaging', () => {
       expect(cwd).toBe(realpathSync(staging))
       expect(env.DATABASE_URL).toBe(STAGING_DB)
       if (call === fails) throw new Error('it failed')
-      return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
+      return call.startsWith('git rev-parse ') ? `${SHA}\n` : ''
     }
     const env = {
       DATABASE_URL: CALLER_DB,
@@ -644,6 +644,50 @@ describe('deployStaging', () => {
     }
     return { staging, here, calls, run, env }
   }
+
+  it('refuses a moved gate tag before installing or migrating', async () => {
+    const { here, run, calls, env } = setup()
+    await expect(deployStaging('v0.24.0', env, here, run, OLD)).rejects.toThrow('tag moved')
+    expect(calls.at(-1)).toBe('git rev-parse refs/tags/v0.24.0^{commit}')
+    expect(calls.some((call) => call.startsWith('git checkout'))).toBe(false)
+  })
+
+  it('checks HEAD again before running any gate build commands', async () => {
+    const { here, run, calls, env } = setup()
+    const changed: DeployCommand = async (command, args, options) => {
+      const output = await run(command, args, options)
+      return args[0] === 'rev-parse' && args[1] === 'HEAD' ? OLD : output
+    }
+    await expect(deployStaging('v0.24.0', env, here, changed, SHA)).rejects.toThrow('tag moved')
+    expect(calls.at(-1)).toBe('git rev-parse HEAD')
+    expect(calls.some((call) => call.startsWith('pnpm '))).toBe(false)
+  })
+
+  it('pins the gate checkout to the authorized commit and isolates staging commands from caller secrets', async () => {
+    const { here, run, calls, env } = setup()
+    const caller = {
+      ...env,
+      PATH: '/bin',
+      GITHUB_APP_PRIVATE_KEY: 'caller',
+      FACTORY_SELF_DEPLOY_STAGING_TOKEN: 'owner',
+      UNRELATED_SECRET: 'private',
+    }
+    await deployStaging(
+      'v0.24.0',
+      caller,
+      here,
+      async (command, args, options) => {
+        expect(options.env.PATH).toBe('/bin')
+        expect(options.env.GITHUB_APP_PRIVATE_KEY).toBeUndefined()
+        expect(options.env.FACTORY_SELF_DEPLOY_STAGING_TOKEN).toBeUndefined()
+        expect(options.env.UNRELATED_SECRET).toBeUndefined()
+        return run(command, args, options)
+      },
+      SHA,
+    )
+    expect(calls).toContain('git checkout --detach ' + SHA)
+    expect(calls).toContain('pnpm build')
+  })
 
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
     const { here, calls, run, env } = setup()

@@ -219,6 +219,9 @@ function SetupMissingRow() {
 }
 
 const DEPLOY_TONE: Record<SelfDeployOutcome, Tone> = {
+  gate_passed: 'success',
+  gate_failed: 'destructive',
+  read_failed: 'warning',
   blocked: 'neutral',
   waiting: 'info',
   trial: 'info',
@@ -237,7 +240,7 @@ function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
   return (
     <Row
       lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
-      title={`${attempt.tag} · ${s.outcome[attempt.outcome]}`}
+      title={`${attempt.tag || s.unknown} · ${s.outcome[attempt.outcome]}`}
       meta={
         <>
           {s.commits(
@@ -412,6 +415,9 @@ export default function HealthPage() {
 
           <Pane>
             <Surface title={h.selfDeploy.title} icon={Rocket} count={data.selfDeploys.length}>
+              <Quiet>
+                {h.selfDeploy.serving(shortSha(data.servedCommit, h.selfDeploy.unknown))}
+              </Quiet>
               {data.selfDeploys.length === 0 ? (
                 <Quiet>{h.selfDeploy.none}</Quiet>
               ) : (

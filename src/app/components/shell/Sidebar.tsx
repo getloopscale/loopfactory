@@ -13,7 +13,6 @@ import {
   Inbox,
   LayoutDashboard,
   Factory,
-  ListChecks,
   MoreHorizontal,
   PanelLeft,
   Pencil,
@@ -306,7 +305,6 @@ export function Sidebar({
             </Link>
             <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
             <Place id="requests" to="/requests" icon={Briefcase} label={t.places.requests} />
-            <Place id="plans" to="/plans" icon={ListChecks} label={t.places.plans} />
             <Place
               id="releaseCheck"
               to="/release-check"

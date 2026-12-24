@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RootLayout from './layout'
@@ -94,7 +94,7 @@ describe('the layout', () => {
       '/engineering',
     )
     for (const [name, href] of [
-      [t.places.plans, '/plans'],
+      [t.places.requests, '/requests'],
       [t.places.code, '/code'],
       [t.places.repositories, '/repositories'],
       [t.places.agents, '/agents'],
@@ -286,6 +286,69 @@ describe('the layout', () => {
     await waitFor(() => expect(calls.some((c) => c.url === '/api/panel/logout')).toBe(true))
   })
 
+  it.each([
+    ['/plans', '/requests'],
+    ['/plans/3', '/requests?plan=3'],
+  ])('redirects requester navigation from %s inside the signed-in shell', async (from, to) => {
+    serve({
+      'GET /api/panel/me': { owner: false, role: 'requester' },
+      'GET /api/requests': { role: 'requester', cards: [], repositories: [] },
+      'GET /api/requests/plans/3': {
+        id: 3,
+        status: 'planning',
+        goal: 'Export',
+        repository: 'paulo/app',
+        items: [],
+      },
+    })
+    function Location() {
+      const { pathname, search } = useLocation()
+      return <p>{pathname + search}</p>
+    }
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Link to={from}>Old bookmark</Link>
+        <Location />
+        <Routes>
+          <Route path="*" element={<RootLayout />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('person-shell')
+    fireEvent.click(screen.getByText('Old bookmark'))
+    expect(await screen.findByText(to)).toBeDefined()
+    expect(
+      await screen.findByText(from === '/plans' ? t.requests.noRequests : t.plans.reading),
+    ).toBeDefined()
+  })
+
+  it('keeps the focused request inside the bounded requester shell', async () => {
+    serve({
+      'GET /api/panel/me': { owner: false, role: 'requester' },
+      'GET /api/requests/plans/3': {
+        id: 3,
+        status: 'ready',
+        repository: 'paulo/app',
+        goal: 'Export',
+        items: Array.from({ length: 10 }, (_, id) => ({
+          id,
+          title: 'Step ' + id,
+          body: 'Details',
+          selected: true,
+          issueNumber: null,
+        })),
+      },
+    })
+    renderAt('/requests?plan=3')
+    const button = await screen.findByRole('button', { name: t.requests.confirmSteps })
+    const focus = button.closest('[data-request-plan]')!
+    expect(focus.className.split(' ')).toEqual(
+      expect.arrayContaining(['h-full', 'min-h-0', 'overflow-y-auto']),
+    )
+    expect(focus.parentElement!.parentElement).toBe(screen.getByTestId('person-shell'))
+    expect(await screen.findByLabelText(t.plans.titleOf(10))).toBeDefined()
+  })
+
   it("gives the owner's business board the height the frame leaves, so only its columns scroll (#1237)", async () => {
     serve(signedIn)
     renderAt('/requests', <div data-testid="requests-board">the requests</div>)
@@ -359,7 +422,8 @@ describe('the layout', () => {
       serve(signedIn)
       renderAt('/')
       await waitFor(() => expect(screen.getByText('the chat')).toBeDefined())
-      for (const name of Object.values(copy.places))
+      expect(screen.queryByRole('link', { name: copy.places.plans })).toBeNull()
+      for (const name of Object.values(copy.places).filter((name) => name !== copy.places.plans))
         expect(screen.getByRole('link', { name: new RegExp(name) })).toBeDefined()
       expect(screen.getByRole('link', { name: copy.menu.newChat })).toBeDefined()
       cleanup()
@@ -564,7 +628,7 @@ describe('the language of the panel', () => {
     fireEvent.click(screen.getByRole('button', { name: en.topBar.switchLanguage }))
 
     await waitFor(() => expect(screen.getByRole('region', { name: ptBR.lanes.todo })).toBeDefined())
-    expect(screen.getByRole('link', { name: ptBR.places.plans })).toBeDefined()
+    expect(screen.getByRole('link', { name: ptBR.places.requests })).toBeDefined()
     expect(screen.queryByRole('region', { name: en.lanes.todo })).toBeNull()
     await waitFor(() =>
       expect(calls).toContainEqual(

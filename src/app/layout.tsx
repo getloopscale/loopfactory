@@ -7,7 +7,7 @@ import './globals.css'
 import { Button } from '@getloopscale/ui'
 import { ThemeProvider, loopscale } from 'loopzero-ui'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, Outlet, useLocation, useNavigate } from 'react-router'
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 
 import { openRouterFinding } from '../shared/panel'
 import type {
@@ -357,6 +357,10 @@ function Shell() {
     })
 
   if (person) {
+    // The requester shell mounts the board directly, bypassing the legacy route outlets.
+    const legacy = /^\/plans(?:\/([1-9]\d*))?\/?$/.exec(location.pathname)
+    if (legacy)
+      return <Navigate replace to={legacy[1] ? '/requests?plan=' + legacy[1] : '/requests'} />
     return (
       <ThemeProvider themes={[loopscale]} defaultTheme={loopscale.name} defaultMode="dark">
         <PersonSignedIn role={person} onSignOut={signOut} />
