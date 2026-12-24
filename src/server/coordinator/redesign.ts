@@ -113,10 +113,11 @@ const listed = (list: readonly string[], path: string) =>
 function pathRefusal(path: string): string | undefined {
   if (path.startsWith('.github/'))
     return `${path} is under .github/, which the sandbox cannot change`
-  if (listed(QUALITY_GATES, path)) return `${path} is a quality gate`
-  if (listed(CHECK_IMPLEMENTATION, path)) return `${path} implements the evaluation check`
-  if (path.startsWith('src/server/evals/')) return `${path} is part of the evaluation suite`
+  // The lists overlap. Report the most specific reason for the hold.
   if (SECURITY_REVIEW.includes(path)) return `${path} is the security review`
+  if (listed(CHECK_IMPLEMENTATION, path)) return `${path} implements the evaluation check`
+  if (listed(QUALITY_GATES, path)) return `${path} is a quality gate`
+  if (path.startsWith('src/server/evals/')) return `${path} is part of the evaluation suite`
   if (listed(AGENT_CONFIGURATION, path)) return `${path} is agent configuration`
   return undefined
 }

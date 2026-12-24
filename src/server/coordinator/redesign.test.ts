@@ -94,6 +94,7 @@ describe('what a design change may never touch', () => {
     for (const [file, why] of [
       ['src/server/factory/test-weakening.ts', 'quality gate'],
       ['src/server/scheduler/judge.ts', 'evaluation check'],
+      ['src/server/evals/judge-case.ts', 'evaluation check'],
       ['src/server/factory/review.ts', 'agent configuration'],
       ['.github/dependabot.yml', '.github/'],
       ['evals/baseline.json', 'quality gate'],
