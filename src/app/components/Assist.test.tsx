@@ -99,6 +99,19 @@ describe('the assistant under a text box', () => {
     })
   })
 
+  it.each([
+    ['HTTP 401', en.assistProblems.signIn],
+    ['billing failed', en.assistProblems.creditRefused('Anthropic')],
+    ['invalid API key', en.assistProblems.noCredit],
+    ['socket hang up', en.assistProblems.couldNot('socket hang up')],
+  ])('keeps the direct diagnostic for %s alongside fallback checks', async (message, expected) => {
+    agent.error = new Error(message)
+    agent.status = 'error'
+    mount({ kind: 'setup', fallbackChecks: 'test: npm test' })
+    expect(screen.getByText('test: npm test')).toBeDefined()
+    expect((await screen.findByRole('alert')).textContent).toBe(expected)
+  })
+
   it('keeps the provider warning alongside fallback checks in Portuguese', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
     assistProviders = [creditRefusal]

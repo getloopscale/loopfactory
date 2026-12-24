@@ -99,7 +99,7 @@ export function Assist({
   const refusal = useProviderRefusal(agent.error, !BUSINESS_KINDS.includes(kind))
   // The cause is told once it is known, so the owner never reads the framework's "An error occurred." first.
   const problem =
-    refusal === undefined || (fallback && !refusal)
+    refusal === undefined || (fallback && !refusal && agent.error?.message === 'An error occurred.')
       ? undefined
       : assistProblem(agent.error, t.assistProblems, refusal)
   const ready = !NEEDS_WORDS[kind] || text.trim().length >= 3

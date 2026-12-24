@@ -641,7 +641,7 @@ function RepoSettings({
           agents={agents}
           onSaved={refresh}
           fallbackChecks={
-            report?.fullName === repo.fullName && report.suggestedChecks
+            report?.suggestedChecks && report.fullName.toLowerCase() === repo.fullName.toLowerCase()
               ? formatChecks(report.suggestedChecks)
               : undefined
           }

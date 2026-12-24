@@ -1024,11 +1024,19 @@ describe('suggested setup checks', () => {
     ['package-lock.json', 'npm ci', 'npm test'],
     ['pnpm-lock.yaml', 'corepack enable && pnpm install --frozen-lockfile', 'pnpm test'],
     ['yarn.lock', 'corepack enable && yarn install --frozen-lockfile', 'yarn test'],
-    [undefined, 'npm install', 'npm test'],
   ] as const)('derives install and test commands with %s', (file, install, test) => {
     expect(suggestedChecks({ manifest, lockfile: readOf(file) })).toEqual([
       { name: 'install', command: install },
       { name: 'test', command: test },
+    ])
+  })
+
+  it('requires manager evidence even when the test script exists', () => {
+    expect(suggestedChecks({ manifest, lockfile: readOf(undefined) })).toBeUndefined()
+    const npm = readOf('{"packageManager":"npm@11.0.0","scripts":{"test":"node --test"}}')
+    expect(suggestedChecks({ manifest: npm, lockfile: readOf(undefined) })).toEqual([
+      { name: 'install', command: 'npm install' },
+      { name: 'test', command: 'npm test' },
     ])
   })
 

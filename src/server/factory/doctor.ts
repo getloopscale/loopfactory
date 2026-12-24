@@ -753,7 +753,7 @@ export function suggestedChecks({
   if (packageManager !== undefined && typeof packageManager !== 'string') return undefined
   const declared = packageManager?.split('@')[0]
   const file = lockfile.value
-  const manager = file ? MANAGER_BY_LOCKFILE.get(file) : (declared ?? 'npm')
+  const manager = file ? MANAGER_BY_LOCKFILE.get(file) : declared
   if (declared !== undefined && declared !== manager) return undefined
   if (manager !== 'npm' && manager !== 'pnpm' && manager !== 'yarn') return undefined
 

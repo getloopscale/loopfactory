@@ -779,7 +779,7 @@ describe('repositories', () => {
     })
   })
 
-  it('offers fallback checks only in the first setup box and saves them after acceptance', async () => {
+  function mountFailedSetup(fullName: string) {
     const suggestedChecks = [
       { name: 'install', command: 'npm ci' },
       { name: 'test', command: 'npm test' },
@@ -787,7 +787,7 @@ describe('repositories', () => {
     serve({
       'GET /api/panel/repositories': repos(),
       'GET /api/panel/repositories/paulo/app/doctor': {
-        fullName: 'paulo/app',
+        fullName,
         at: new Date().toISOString(),
         items: [],
         suggestedChecks,
@@ -801,6 +801,19 @@ describe('repositories', () => {
       'PUT /api/panel/repositories/paulo/app': { fullName: 'paulo/app' },
     })
     mount()
+    return suggestedChecks
+  }
+
+  it.each(['paulo/other', 'other/app'])('does not offer fallback checks from %s', async (name) => {
+    mountFailedSetup(name)
+    const buttons = await screen.findAllByRole('button', { name: 'Set this up for me' })
+    fireEvent.click(buttons[0])
+    await screen.findByText('The assistant could not answer: An error occurred.')
+    expect(screen.queryByText('Use this')).toBeNull()
+  })
+
+  it('offers fallback checks only in the first setup box despite a case change and saves them after acceptance', async () => {
+    const suggestedChecks = mountFailedSetup('Paulo/App')
     const buttons = await screen.findAllByRole('button', { name: 'Set this up for me' })
     fireEvent.click(buttons[1])
     await screen.findByText('The assistant could not answer: An error occurred.')
