@@ -22,7 +22,8 @@ vi.mock('./agent-session', () => ({
   restoreSession: async () => '7db0be59-83ce-4961-a568-391f7b5c0327',
   saveSession: async (...args: unknown[]) => void mocks.saved.push(args),
 }))
-vi.mock('./repo-config', () => ({
+vi.mock('./repo-config', async (orig) => ({
+  ...(await orig<object>()),
   loadRepoConfig: async () => mocks.repo,
   labelsWithRepoChoice: (labels: string[]) => labels,
 }))
