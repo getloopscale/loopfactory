@@ -86,13 +86,17 @@ it.each([
   [42, false],
   [41, true],
   [42, true],
+  ['timeout', false],
 ] as const)(
-  'overwrites a candidate’s passing test before checking answer %i (setup rewrites test: %s)',
+  'overwrites a candidate’s passing test before checking answer %s (setup rewrites test: %s)',
   async (answer, rewrite) => {
     const source = divergedRepository({
       behind: false,
       branch: {
-        'value.cjs': 'module.exports=' + answer,
+        'value.cjs':
+          answer === 'timeout'
+            ? 'setTimeout(() => {}, 1000); module.exports=42'
+            : 'module.exports=' + answer,
         'check.test.cjs': 'process.exit(0)',
       },
     })
@@ -114,8 +118,8 @@ it.each([
           .replaceAll('/tmp/', root + '/')
           .replaceAll('https://github.com/' + c.repository + '.git', source.dir)
       class FixtureSandbox extends LocalSandbox {
-        override execute(cmd: string) {
-          return super.execute(map(cmd))
+        override execute(cmd: string, options?: Parameters<LocalSandbox['execute']>[1]) {
+          return super.execute(map(cmd), options)
         }
         override uploadFile(path: string, data: string | Buffer) {
           return super.uploadFile(map(path), data)
@@ -145,7 +149,18 @@ it.each([
           original: { ...c.original, mergedSha: original },
         },
         { ...delivery, bundle: readFileSync(bundle) },
+        false,
+        answer === 'timeout' ? 100 : undefined,
       )
+      if (answer === 'timeout') {
+        expect(result).toMatchObject({
+          passed: false,
+          reachedVerdict: false,
+          cause: 'environment',
+          reason: expect.stringContaining('too_slow: test'),
+        })
+        return
+      }
       expect(result.passed).toBe(answer === 42)
       expect(result.cause).toBeUndefined()
     } finally {
