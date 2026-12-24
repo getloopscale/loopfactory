@@ -326,6 +326,29 @@ describe('board', () => {
     await screen.findByText(label)
   })
 
+  it.each([
+    ['en', 'Lead time 5m · On track', 'checks'],
+    ['pt-BR', 'Tempo de entrega 5m · No prazo', 'verificações'],
+  ])('localizes lead time and check counts in %s', async (language, leadTime, checks) => {
+    window.localStorage.setItem('aifactory.language', language)
+    serve({
+      tasks: [
+        card({ checks: { passed: 1, total: 2 } }),
+        card({ id: 2, issueNumber: 8, leadTime: null, checks: { passed: 2, total: 2 } }),
+      ],
+    })
+    render(
+      <MemoryRouter>
+        <CopyProvider>
+          <Page />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText(leadTime)
+    expect(screen.getByText(`${checks} 1/2`)).toBeDefined()
+    expect(screen.getByText(`${checks} 2/2`)).toBeDefined()
+  })
+
   it('shows the queue in the order the worker serves it, the first ten ranked and the rest after them', async () => {
     const queued = (id: number, position: number | null) =>
       card({
