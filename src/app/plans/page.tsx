@@ -39,8 +39,11 @@ const ROW_TONE: Record<PlanView['status'], Tone> = {
 }
 
 const GOAL_KEY = 'aifactory.plans.goal'
+// A failed write can leave an older objective in storage. Prefer the latest edit until a write succeeds.
+let unsavedGoal: string | undefined
 
 function savedGoal() {
+  if (unsavedGoal !== undefined) return unsavedGoal
   try {
     return window.sessionStorage.getItem(GOAL_KEY) ?? ''
   } catch {
@@ -52,8 +55,9 @@ function saveGoal(goal: string) {
   try {
     if (goal === '') window.sessionStorage.removeItem(GOAL_KEY)
     else window.sessionStorage.setItem(GOAL_KEY, goal)
+    unsavedGoal = undefined
   } catch {
-    // Keep the form usable when the browser blocks storage.
+    unsavedGoal = goal
   }
 }
 

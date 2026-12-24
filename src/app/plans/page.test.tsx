@@ -98,6 +98,24 @@ describe('the unfinished plan objective', () => {
     expect(field().value).toBe(objective)
   })
 
+  it('keeps the latest objective across navigation when storage is full', async () => {
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    })
+    try {
+      fireEvent.change(field(), { target: { value: 'Updated usage guide' } })
+      fireEvent.click(screen.getByText('Cockpit'))
+      await goBack()
+      expect(field().value).toBe('Updated usage guide')
+      fireEvent.change(field(), { target: { value: '' } })
+      fireEvent.click(screen.getByText('Cockpit'))
+      await goBack()
+      expect(field().value).toBe('')
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   it('does not restore an explicitly cleared objective', async () => {
     fireEvent.change(field(), { target: { value: '' } })
     fireEvent.click(screen.getByText('Cockpit'))
