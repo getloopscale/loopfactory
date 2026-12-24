@@ -1,4 +1,5 @@
-import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
+import { evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
+import { pullRequestNumber } from './pull-request-hold'
 import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -64,7 +65,7 @@ const changeOf = (detail: MergeDetail) => ({
   ...(detail.risk ? { risk: detail.risk } : {}),
 })
 
-type MergeDeps = Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'releaseMode'>
+type MergeDeps = Pick<RunTaskDeps, 'db' | 'github' | 'githubApi' | 'releaseMode' | 'evaluationMode'>
 
 /** What the job did: the run's own result once it got that far, or why the task was not its to merge. */
 export type MergeResult = RunResult | { status: 'skipped'; reason: string }
@@ -94,7 +95,7 @@ export async function enterMerge(
 export async function queueApproval(
   taskId: number,
   detail: MergeDetail,
-  evaluation?: PendingEvaluation,
+  evaluation?: PendingEvaluation & { pullRequestUrl?: string },
   approval?:
     | EvaluatedApproval
     | {
@@ -106,6 +107,7 @@ export async function queueApproval(
 ) {
   const stage = evaluation ? 'review' : 'merge'
   const deferred = approval && 'mergeEventId' in approval ? approval : undefined
+  const pullRequestUrl = deferred?.pullRequestUrl ?? evaluation?.pullRequestUrl
   const client = await getPool().connect()
   try {
     await drizzle(client, { schema }).transaction(async (tx) => {
@@ -139,7 +141,7 @@ export async function queueApproval(
         .set({
           stage,
           ...(evaluation ? { headSha: detail.sha } : {}),
-          ...(deferred?.pullRequestUrl ? { pullRequestUrl: deferred.pullRequestUrl } : {}),
+          ...(pullRequestUrl ? { pullRequestUrl } : {}),
         })
         .where(eq(task.id, taskId))
       await jobBackend().enqueueInTransaction(
@@ -320,7 +322,6 @@ export async function mergeTask(
     }
     if (error instanceof ReplacedApproval || error instanceof TaskCancelled)
       return leftWhileMerging(taskId, state.current)
-    const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
     if (
       error instanceof MovedBase ||
       error instanceof StaleEvaluation ||
@@ -335,6 +336,7 @@ export async function mergeTask(
         )
       }
     }
+    const pullRequestUrl = state.pullRequestUrl ?? row.pullRequestUrl
     if (failure instanceof MovedBase && detail.evaluated) {
       const { evaluated, ...approved } = detail
       delete approved.evaluationReport
@@ -502,12 +504,16 @@ async function openAndIntegrate(
   let validateApproval: (() => Promise<void>) | undefined
   if (evaluated || evaluationReport) {
     state.restoreHold = async () => {
-      const url = state.pullRequestUrl ?? row.pullRequestUrl
+      const url =
+        state.pullRequestUrl ??
+        (await evaluationPull(api, row.repository, token, work.branch, work.integration))?.url ??
+        row.pullRequestUrl
       if (!url) return
+      state.pullRequestUrl = url
       const number = pullRequestNumber(url)
       if (!number) throw new Error('Invalid evaluated pull request URL')
       await requireApproval(deps.db, row.id, detail.sha, eventId, state.current)
-      await holdPullRequest(api, row.repository, token, number, { draft: true })
+      await holdEvaluation(api, row.repository, token, number)
     }
     validateApproval = async () => {
       const db = deps.db
@@ -526,7 +532,11 @@ async function openAndIntegrate(
       // returning, unless the event or task changed while the worker was away.
       if (signal?.aborted) throw new StaleEvaluation('The evaluated merge lost its job lease')
       if (
-        !evaluated ||
+        evaluated?.mode !== 'auto' ||
+        (deps.evaluationMode ?? evaluationMode(process.env)) !== 'auto'
+      )
+        throw new StaleEvaluation('Automatic integration requires evaluation mode auto')
+      if (
         !evaluationReport ||
         !head ||
         branch !== detail.sha ||

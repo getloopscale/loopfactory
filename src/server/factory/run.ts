@@ -60,7 +60,7 @@ import {
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge, queueApproval, type MergeDetail } from './merge-task'
-import { evaluationMode } from './evaluate-change'
+import { evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
@@ -1294,8 +1294,7 @@ export class Run {
    * A token with `workflows` for a push whose commits touch `.github/workflows`, which GitHub refuses from any
    * other; undefined for every other push, which goes with the run's own token, without it.
    */
-  private async pushToken(): Promise<string | undefined> {
-    const paths = await this.outgoingPaths()
+  private async pushToken(paths: string[]): Promise<string | undefined> {
     if (!paths.some((path) => path.startsWith('.github/workflows/'))) return undefined
     const { deps, row } = this.c
     return (await deps.github.installationToken(row.repository, { workflows: true })).token
@@ -1338,7 +1337,9 @@ export class Run {
       const lease = `--force-with-lease=refs/heads/${branch}:${this.remoteHead}`
       // HEAD, not the local branch: an agent that ran `git checkout <sha> --` left HEAD detached, and pushing
       // the branch name then sent nothing, exited 0 and let the run verify a commit GitHub never had.
-      const token = await this.pushToken()
+      const outgoing = await this.outgoingPaths()
+      if (this.heldOver([...outgoing, ...this.touched])) await this.holdForEvaluation()
+      const token = await this.pushToken(outgoing)
       const network = await this.network()
       await pushWithRetry(
         backend,
@@ -1792,6 +1793,15 @@ export class Run {
       pullRequestUrl: row.pullRequestUrl,
       summary: first.summary,
     }
+  }
+
+  private async holdForEvaluation() {
+    const { api, row, token, branch, repo } = this.c
+    const open = await evaluationPull(api, row.repository, token, branch, integrationBranch(repo))
+    if (open) await holdEvaluation(api, row.repository, token, open.number)
+    if (row.pullRequestUrl && row.pullRequestUrl !== open?.url)
+      await this.holdForPerson(row.pullRequestUrl)
+    return open?.url
   }
 
   /**
@@ -2852,7 +2862,7 @@ export class Run {
       return this.handOver(sha, attempt, here, outcome, [], held)
     const empty = await this.reopenedOrEmpty(sha)
     if (empty) return empty
-    if (held) await this.holdForPerson(row.pullRequestUrl)
+    if (held) await this.holdForEvaluation()
     const merged = await this.mergedBeforeIntegration(sha, attempt)
     if (typeof merged !== 'string') return merged
     if (merged !== sha) {
@@ -2900,9 +2910,10 @@ export class Run {
     }
     const evaluated = heldForEvaluation(row.repository, paths, this.c.deps.ownRepository)
     if (mode !== 'off' && evaluated.length) {
-      if (!held) await this.holdForPerson(row.pullRequestUrl)
+      const pullRequestUrl = await this.holdForEvaluation()
       state.current = 'review'
       await queueApproval(taskId, detail, {
+        pullRequestUrl,
         paths: evaluated,
         integration: integrationBranch(this.c.repo),
         mode,

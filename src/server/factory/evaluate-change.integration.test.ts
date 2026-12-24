@@ -700,6 +700,7 @@ it.each(['readPullRequest', 'disableAutoMerge', 'convertToDraft'] as const)(
       costNotes: ['provider note'],
     }))
     await expect(evaluateChange(deps, input, run)).rejects.toThrow()
+    expect(pull.autoMerge && !pull.draft).toBe(false)
     expect((await deps.db.select().from(task).where(eq(task.id, input.taskId)))[0]).toMatchObject({
       stage: 'review',
       pullRequestUrl: pull.url,
@@ -878,6 +879,7 @@ it.each(['readPullRequest', 'disableAutoMerge', 'convertToDraft'] as const)(
         costNotes: refusal.costNotes,
       },
     })
+    expect(pull).toMatchObject({ draft: true, autoMerge: false, merged: false })
     expect(run).toHaveBeenCalledOnce()
   },
 )
@@ -1029,5 +1031,189 @@ it.each(['openPullRequest', 'convertToDraft'] as const)(
     })
     expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
     expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+  },
+)
+
+it.each(['off', 'trial', undefined] as const)(
+  'revokes a queued automatic pass when the mode becomes %s',
+  async (mode) => {
+    const { deps, input } = await queue()
+    await jobBackend().dequeue({})
+    await evaluateChange(deps, input, async () => ({
+      record: vi.fn(),
+      reasons: [],
+      costNotes: ['provider cost'],
+    }))
+    vi.stubEnv('FACTORY_EVALUATION_MODE', mode)
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'merge'))
+    await mergeTask({ ...deps, evaluationMode: undefined }, input.taskId, input.sha, event.id)
+    expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+    expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+    const [handoff] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(handoff.detail).toMatchObject({
+      cause: 'agent_configuration',
+      reason: expect.stringContaining('mode'),
+      comparison: { ok: false, costNotes: ['provider cost'] },
+    })
+  },
+)
+
+it.each([true, false])(
+  'checks mode at authorization after a deferral (CI: %s)',
+  async (required) => {
+    const { deps, input, repo, retry } = await heldMerge(required)
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+    deps.githubApi.before('requiredChecks', async () => {
+      vi.stubEnv('FACTORY_EVALUATION_MODE', 'trial')
+    })
+    const result = await mergeTask(
+      { ...deps, evaluationMode: undefined },
+      input.taskId,
+      input.sha,
+      retry.eventId,
+    )
+    expect(result.status).toBe('handoff')
+    expect(repo.pulls[0]).toMatchObject({ draft: true, autoMerge: false, merged: false })
+    expect(deps.githubApi.callsTo('mergePullRequest')).toEqual([])
+    expect(deps.githubApi.callsTo('enableAutoMerge')).toEqual([])
+  },
+)
+
+it('does not record an automatic pass if the mode changes during evaluation', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+  const record = vi.fn()
+  await evaluateChange({ ...deps, evaluationMode: undefined }, input, async () => {
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'off')
+    return { reasons: [], costNotes: ['provider cost'], record }
+  })
+  expect(record).not.toHaveBeenCalled()
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { costNotes: ['provider cost'] },
+  })
+})
+
+it('keeps a refused evaluation pending while GitHub cannot disable auto-merge', async () => {
+  const { deps, runner, run, refusal } = await evaluationWorker()
+  const pull = deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('disableAutoMerge', new Error('offline'), { times: 3 })
+  await runner.tick()
+  await getPool().query('update loopzero_jobs set available_at=now()')
+  await runner.tick()
+  expect(pull.draft).toBe(true)
+  expect((await deps.db.select().from(task))[0].stage).toBe('review')
+  await getPool().query('update loopzero_jobs set available_at=now()')
+  expect(await runner.tick()).toBe(1)
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  const [handoff] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(handoff.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { costNotes: refusal.costNotes },
+  })
+  expect(run).toHaveBeenCalledOnce()
+})
+
+it('does not record a pass when the mode changes during the final head check', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+  deps.githubApi.before('branchHead', async () => {
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'trial')
+  })
+  const record = vi.fn()
+  await evaluateChange({ ...deps, evaluationMode: undefined }, input, async () => ({
+    record,
+    reasons: [],
+    costNotes: ['cost'],
+  }))
+  expect(record).not.toHaveBeenCalled()
+  const [handoff] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(handoff.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { costNotes: ['cost'] },
+  })
+})
+
+it('secures a pull discovered on an unrecorded branch when the evaluated base moves', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  const repo = deps.githubApi.repo('o/repo')
+  const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  repo.heads.set('workspace', 'd'.repeat(40))
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  expect((await deps.db.select().from(task))[0]).toMatchObject({
+    stage: 'review',
+    pullRequestUrl: pull.url,
+  })
+})
+
+it('retains an incomplete automatic evaluation and the reason it cannot pass', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ reasons: [], costNotes: ['cost'] }))
+  const [handoff] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(handoff.detail).toMatchObject({
+    cause: 'agent_configuration',
+    comparison: { ok: false, reasons: ['No complete pass was available'], costNotes: ['cost'] },
+  })
+  expect(await mergeDetailOf(deps.db, input.taskId)).toBeUndefined()
+})
+
+it('holds an existing pull even if opening the evaluation draft fails', async () => {
+  const { deps, input } = await queue()
+  const pull = deps.githubApi
+    .repo('o/repo')
+    .pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  deps.githubApi.fail('openPullRequest', new Error('offline'))
+  await evaluateChange(deps, input, async () => ({ reasons: ['regression'], costNotes: [] }))
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+  expect(event.detail).toMatchObject({
+    cause: 'agent_configuration',
+    pullRequestUrl: pull.url,
+    comparison: { reasons: ['regression'] },
+  })
+})
+
+it('restores a replacement draft when a revoked approval still names a closed pull', async () => {
+  const { deps, input } = await queue()
+  await jobBackend().dequeue({})
+  await evaluateChange(deps, input, async () => ({ record: vi.fn(), reasons: [], costNotes: [] }))
+  const repo = deps.githubApi.repo('o/repo')
+  const old = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', state: 'closed' })
+  await deps.db.update(task).set({ pullRequestUrl: old.url })
+  const pull = repo.pullRequest({ headRef: 'factory/1', baseRef: 'workspace', autoMerge: true })
+  const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'merge'))
+  await mergeTask({ ...deps, evaluationMode: 'off' }, input.taskId, input.sha, event.id)
+  expect(pull).toMatchObject({ draft: true, autoMerge: false })
+  expect((await deps.db.select().from(task))[0]).toMatchObject({
+    stage: 'handoff',
+    pullRequestUrl: pull.url,
+  })
+})
+
+it.each(['off', 'trial', undefined] as const)(
+  'the worker honors current mode %s for an automatic approval',
+  async (mode) => {
+    const { deps, runner, run } = await evaluationWorker()
+    vi.stubEnv('FACTORY_EVALUATION_MODE', mode)
+    const record = vi.fn()
+    run.mockResolvedValue({ reasons: [], costNotes: ['reported'], record })
+    await runner.tick()
+    expect(run).toHaveBeenCalledTimes(mode === 'off' ? 0 : 1)
+    if (mode !== 'off') expect(run.mock.calls[0][5]).toBe(true)
+    expect(record).not.toHaveBeenCalled()
+    const [event] = await deps.db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      comparison: mode === 'off' ? { reasons: ['Evaluation is off'] } : { costNotes: ['reported'] },
+    })
+    expect(await mergeDetailOf(deps.db, event.taskId)).toBeUndefined()
   },
 )

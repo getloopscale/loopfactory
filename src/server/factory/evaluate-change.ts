@@ -2,8 +2,8 @@ import { desc, eq, sql } from 'drizzle-orm'
 import { stageEvent, task } from '../db/schema'
 import type { Evaluation } from '../evals/evaluation'
 import { createGithubApi } from '../github/pulls'
-import { evaluationDraft } from './approval-handoff'
-import { holdPullRequest, pullRequestNumber } from './pull-request-hold'
+import { evaluationDraft, evaluationMode, evaluationPull, holdEvaluation } from './approval-handoff'
+import { pullRequestNumber } from './pull-request-hold'
 import { itemRef } from './item-ref'
 import { deliverPreRelease, describeDelivery } from './integration'
 import { integrationBranch } from './branches'
@@ -11,12 +11,10 @@ import { HELD_FOR_A_PERSON } from './failure-reasons'
 import { enterMerge, queueApproval, type MergeDetail, type PendingEvaluation } from './merge-task'
 import { loadRepoConfig } from './repo-config'
 import type { RunTaskDeps } from './run-types'
+import { jobBackend } from './job-backend'
 import { outcome } from './transitions'
 
-export function evaluationMode(env: NodeJS.ProcessEnv): 'auto' | 'trial' | 'off' {
-  const mode = env.FACTORY_EVALUATION_MODE
-  return mode === 'auto' || mode === 'off' ? mode : 'trial'
-}
+export { evaluationMode }
 
 type Input = { taskId: number; sha: string; eventId: number }
 type Approval = {
@@ -51,11 +49,12 @@ export async function evaluateChange(
   if (!found) return
   const { row, pending } = found
   const { evaluation, work } = pending
-  const mode = deps.evaluationMode ?? evaluationMode(process.env)
+  const currentMode = () => deps.evaluationMode ?? evaluationMode(process.env)
+  const mode = currentMode()
   // Only the original attempt may pass. Recovery can only finish a handover.
   const lease = await db.execute<{ id: string; lease_token: string }>(sql`
     select id, lease_token from loopzero_jobs where name='evaluate-change'
-    and idempotency_key=${'evaluate-' + eventId} and input=${JSON.stringify(input)}::jsonb
+    and (idempotency_key=${'evaluate-' + eventId} or (idempotency_key is null and ${Boolean(pending.refused)})) and input=${JSON.stringify(input)}::jsonb
     and attempts=${attempt} and locked_until>clock_timestamp() and failed_at is null and completed_at is null`)
   const owner = lease.rows[0]
   const recovery = attempt > 1
@@ -83,7 +82,7 @@ export async function evaluateChange(
     if (!result.comparison.ok && !result.reasons.length)
       result.reasons.push('The baseline comparison refused the evaluation')
   }
-  const automatic = mode === 'auto' && evaluation.mode === 'auto'
+  const automatic = mode === 'auto' && evaluation.mode === 'auto' && currentMode() === 'auto'
   if (automatic && !pending.refused && !result.record && !result.reasons.length)
     result.reasons.push('No complete pass was available')
   if (automatic && result.record && !result.reasons.length) {
@@ -96,17 +95,33 @@ export async function evaluateChange(
       const currentBase = integrationBranch(await loadRepoConfig(db, row.repository))
       if (currentBase === base && head === sha && integrated) {
         signal?.throwIfAborted()
-        const approval = { eventId, record: result.record, owner, signal }
+        const record = result.record
+        const approval = {
+          eventId,
+          record: () => {
+            if (currentMode() !== 'auto') throw new Error('Evaluation mode changed')
+            record()
+          },
+          owner,
+          signal,
+        }
         if (integrated !== evaluation.base) {
-          const url = latest.row.pullRequestUrl
+          const url =
+            (await evaluationPull(api, row.repository, token, work.branch, base))?.url ??
+            latest.row.pullRequestUrl
           if (url) {
             const number = pullRequestNumber(url)
             if (!number) throw new Error('Invalid evaluated pull request URL')
             if (!(await current(db))) return
             signal?.throwIfAborted()
-            await holdPullRequest(api, row.repository, token, number, { draft: true })
+            await holdEvaluation(api, row.repository, token, number)
           }
-          await queueApproval(taskId, work, { ...evaluation, base: integrated }, approval)
+          await queueApproval(
+            taskId,
+            work,
+            { ...evaluation, base: integrated, pullRequestUrl: url ?? undefined },
+            approval,
+          )
           return
         }
         await enterMerge(
@@ -130,7 +145,9 @@ export async function evaluateChange(
       result.reasons.push(
         signal?.aborted
           ? 'Evaluation lease lost'
-          : 'Could not verify or record the evaluation pass',
+          : currentMode() !== 'auto'
+            ? 'Evaluation mode changed'
+            : 'Could not verify or record the evaluation pass',
       )
     }
   }
@@ -203,6 +220,33 @@ export async function evaluateChange(
     delivery = { preReleaseError: publicationError }
   }
   if (!recovery) signal?.throwIfAborted()
+  if (recovery && !held) {
+    const active = await current(db)
+    if (!active) return
+    url ??= active.row.pullRequestUrl
+    if (url) {
+      const number = pullRequestNumber(url)
+      if (!number) throw new Error('Invalid evaluated pull request URL')
+      try {
+        const { token } = await deps.github.installationToken(row.repository)
+        if (!(await current(db))) return
+        await holdEvaluation(api, row.repository, token, number)
+        held = true
+        publicationError =
+          'The pull request could not be secured during publication. The draft hold was restored separately.'
+      } catch {
+        // Only retry publication. The refusal on the event forbids another evaluation.
+        await jobBackend().enqueue({
+          name: 'evaluate-change',
+          input,
+          concurrencyKey: 'factory-evaluation',
+          delaySeconds: 30,
+          maxAttempts: 2,
+        })
+        return
+      }
+    }
+  }
   await db.transaction(async (tx) => {
     await tx.select({ id: task.id }).from(task).where(eq(task.id, taskId)).for('update')
     const active = await current(tx)
@@ -211,9 +255,7 @@ export async function evaluateChange(
     url ??= active.row.pullRequestUrl
     if (url && !held) {
       // The queue must retry the handover even if GitHub's error is non-retryable.
-      if (!recovery) throw new Error('Could not secure the evaluation pull request')
-      publicationError =
-        'The pull request could not be secured. Check auto-merge and draft status immediately.'
+      throw new Error('Could not secure the evaluation pull request')
     }
     const detail = {
       branch: work.branch,

@@ -801,6 +801,8 @@ describe('the push of a run', () => {
     run.spec = { egress: rules }
     run.repoDir = '/work/repo'
     run.baseSha = 'base000'
+    run.touched = []
+    run.gateScripts = []
     run.remoteHead = over.remoteHead ?? ''
     run.summary = ''
     run.sandbox = (
@@ -1018,6 +1020,7 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
       deps: {},
       taskId: 1,
       row: { repository, issueNumber: 7 },
+      api: { openPullRequestsBetween: async () => [] },
       issue: { title: 'T', body: 'B' },
       repo: {},
       branch: 'factory/7',
