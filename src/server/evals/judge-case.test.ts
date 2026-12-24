@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -42,6 +42,7 @@ function fixture(
   beforeDelivery?: (repo: string) => void,
   beforeBase?: (repo: string) => void,
   tests: Files = withheld,
+  removeFromReference?: string,
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
@@ -60,6 +61,7 @@ function fixture(
     },
     'base',
   )
+  if (removeFromReference) rmSync(join(repo, removeFromReference), { recursive: true })
   const mergedSha = commit(repo, { ...tests, ...changes }, 'reference')
   git('-C', repo, 'checkout', '-qb', 'candidate', baseSha)
   beforeDelivery?.(repo)
@@ -110,6 +112,44 @@ describe('judgeCase', () => {
       'git diff --exit-code HEAD && git show HEAD:answer.js | grep -q 42 && node answer.test.js',
     ])
     expect(await run()).toEqual({ status: 'passed' })
+  })
+
+  it.each([
+    ['src/widget.js/index.js', 'src/widget.js'],
+    ['src/widget.js', 'src/widget.js/index.test.js'],
+  ])('replaces %s with %s without disturbing siblings', async (oldPath, newPath) => {
+    const root = 'src/widget.js'
+    const { run } = fixture(
+      { [newPath]: 'reference' },
+      { [newPath]: 'delivered' },
+      [
+        `grep -qx ${newPath.endsWith('.test.js') ? 'reference' : 'delivered'} ${newPath}`,
+        'grep -qx preserved src/widget.js.bak && git diff --exit-code HEAD',
+      ],
+      (repo) => rmSync(join(repo, root), { recursive: true }),
+      (repo) => {
+        mkdirSync(join(repo, oldPath === root ? 'src' : root), { recursive: true })
+        writeFileSync(join(repo, oldPath), 'original')
+        writeFileSync(join(repo, 'src/widget.js.bak'), 'preserved')
+      },
+      withheld,
+      root,
+    )
+    expect(await run()).toEqual({ status: 'passed' })
+  })
+
+  it('stops before checks when a delivered file would displace a withheld test', async () => {
+    const { run, sandbox } = fixture(
+      { 'answer.js/index.test.js': 'trusted' },
+      fix,
+      'true',
+      undefined,
+      undefined,
+      withheld,
+      'answer.js',
+    )
+    expect(await run()).toMatchObject({ status: 'failed' })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('passes a correct source-only change', async () => {

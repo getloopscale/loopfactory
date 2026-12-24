@@ -137,17 +137,21 @@ function fileAt(commit, path) {
   }
 }
 
-function copy(commit, path) {
-  const file = fileAt(commit, path)
-  if (file) git('update-index', '--add', '--cacheinfo', file.mode, file.id, path)
-  else git('update-index', '--force-remove', '--', path)
-}
-
-for (const path of tests) copy(merge, path)
 const heads = git('bundle', 'unbundle', '../delivery.bundle').toString().split('\n')
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
-for (const path of overlay) copy(delivered, path)
+// A file may replace a directory or vice versa, even across the test/source boundary.
+// Remove only absent paths first. Git must still reject conflicts with retained entries.
+const changes = [
+  ...tests.map(path => ({ path, file: fileAt(merge, path) })),
+  ...overlay.map(path => ({ path, file: fileAt(delivered, path) })),
+]
+for (const { path, file } of changes) {
+  if (!file) git('update-index', '--force-remove', '--', path)
+}
+for (const { path, file } of changes) {
+  if (file) git('update-index', '--add', '--cacheinfo', file.mode, file.id, path)
+}
 // Checks compare committed trees. Keep the base as both the integration tip and sole parent.
 const tree = git('write-tree').toString().trim()
 const head = git('-c', 'user.name=Judge', '-c', 'user.email=judge@example.invalid',
