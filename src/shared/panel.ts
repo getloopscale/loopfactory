@@ -943,6 +943,8 @@ export type ProvenCheck = {
 export type ChecksProof = {
   fullName: string
   kind: ProofKind
+  /** Run all effective checks on the integration head without adopting any results. */
+  verifyOnly?: boolean
   status: 'proving' | 'done' | 'failed'
   /** When it was asked for. */
   at: string
@@ -976,7 +978,11 @@ export type ProviderProof = { at: string; sha: string | null; passed: string[]; 
 export type ProviderProofs = Partial<Record<SandboxProviderName, ProviderProof>>
 
 /** A proof as a repository's row keeps it: one stored before proofs had a kind has none, and is of `checks`. */
-export type StoredProof = Omit<ChecksProof, 'kind'> & { kind?: ProofKind }
+export type StoredProof = Omit<ChecksProof, 'kind'> & {
+  kind?: ProofKind
+  /** The latest non-adopting run, kept apart from the proposal the doctor compares with providers. */
+  verification?: ChecksProof
+}
 
 /** What saving a repository answers with. */
 export type RepositorySaved = {

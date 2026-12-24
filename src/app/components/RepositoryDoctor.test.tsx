@@ -299,6 +299,30 @@ describe('proving the checks', () => {
     }
   })
 
+  it.each([repo.checks, null].map((checks) => ({ checks })))(
+    'checks the current head even when nothing is marked unproven (%#)',
+    async ({ checks }) => {
+      const proof = { ...started(), verifyOnly: true }
+      api.post.mockResolvedValue(proof)
+      api.get.mockResolvedValue({ proof: { ...proof, status: 'done', sha: 'a'.repeat(40) } })
+      mount(<ProveChecks repo={{ ...repo, checks, unprovenChecks: [] }} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Run all checks without saving' }))
+      expect(await screen.findByText('a'.repeat(40))).toBeTruthy()
+      expect(api.post).toHaveBeenCalledWith(`${base}/checks/prove`, { checks: 'effective' })
+    },
+  )
+
+  it('does not display a replacement proof as the requested head check', async () => {
+    api.post.mockResolvedValue({ ...started(), verifyOnly: true })
+    api.get.mockResolvedValue({
+      proof: { ...started(), status: 'done', at: 'later', sha: 'b'.repeat(40) },
+    })
+    mount(<ProveChecks repo={repo} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run all checks without saving' }))
+    expect(await screen.findByText(/proof was replaced/i)).toBeTruthy()
+    expect(screen.queryByText('b'.repeat(40))).toBeNull()
+  })
+
   it('names the unproven checks and shows the result of the proof', async () => {
     api.post.mockResolvedValue(started())
     api.get.mockResolvedValue({
@@ -336,7 +360,8 @@ describe('proving the checks twice in one mount', () => {
     api.post.mockResolvedValue(started())
     api.get.mockResolvedValue(failed('first broke'))
     mount(<ProveChecks repo={repo} />)
-    const button = () => screen.getByRole('button') as HTMLButtonElement
+    const button = () =>
+      screen.getByRole('button', { name: /Prove these checks|Proving…/ }) as HTMLButtonElement
 
     fireEvent.click(button())
     expect(await screen.findByText(/first broke/)).toBeTruthy()
@@ -361,7 +386,9 @@ describe('proving the checks twice in one mount', () => {
     api.post.mockReturnValue(new Promise((resolve) => (accept = resolve)))
     api.get.mockReturnValue(new Promise(() => {}))
     mount(<ProveChecks repo={repo} />)
-    const button = screen.getByRole('button') as HTMLButtonElement
+    const button = screen.getByRole('button', {
+      name: /Prove these checks|Proving…/,
+    }) as HTMLButtonElement
 
     fireEvent.click(button)
     fireEvent.click(button)
@@ -376,7 +403,9 @@ describe('proving the checks twice in one mount', () => {
   it('shows a refused request and lets the owner try again', async () => {
     api.post.mockRejectedValueOnce(new Error('no sandbox today'))
     mount(<ProveChecks repo={repo} />)
-    const button = screen.getByRole('button') as HTMLButtonElement
+    const button = screen.getByRole('button', {
+      name: /Prove these checks|Proving…/,
+    }) as HTMLButtonElement
 
     fireEvent.click(button)
 
