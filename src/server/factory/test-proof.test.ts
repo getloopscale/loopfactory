@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { parseChecks } from '../../app/lib/repo-form'
+import { withChangesetCheck } from './changesets'
 import { FakeBackend, type Reply } from './fake-sandbox'
 import {
   PROOF_DIR,
@@ -7,6 +9,7 @@ import {
   PROOF_REPORT,
   addsProofFinding,
   checkRunner,
+  checksForHead,
   namedCommand,
   namedRunner,
   readReport,
@@ -41,7 +44,65 @@ function backendFor(files: string[], extra: (c: string) => Reply | undefined = (
   return new FakeBackend((c) => (c.includes(' diff -z ') ? listing(...files) : extra(c)))
 }
 
+describe('checksForHead', () => {
+  const install = { name: 'install', command: 'npm ci' }
+  const npm = { ...run, checks: [install] }
+
+  it('requires npm test after npm ci for changed tests', async () => {
+    expect(await checksForHead(backendFor(['test/example.js']), npm)).toEqual([
+      install,
+      { name: 'test', command: 'npm test' },
+    ])
+  })
+
+  it.each(['npm ci', 'setup: npm ci', 'test: npm ci'])(
+    'adds a distinct test check for panel input %s',
+    async (line) => {
+      const checks = parseChecks(line)
+      const selected = await checksForHead(backendFor(['example.test.js']), { ...run, checks })
+      expect(selected).toEqual([checks[0], { name: expect.any(String), command: 'npm test' }])
+      expect(selected[1].name).not.toBe(selected[0].name)
+    },
+  )
+
+  it('only discounts the factory changeset check when choosing a distinct name', async () => {
+    const checks = withChangesetCheck(parseChecks('setup: npm ci'), true, 'workspace')
+    const backend = backendFor(['example.test.js'])
+    expect(await checksForHead(backend, { ...run, checks })).toEqual([
+      ...checks,
+      { name: 'test', command: 'npm test' },
+    ])
+    const explicit = [checks[0], { ...checks[1], name: 'test' }]
+    expect(await checksForHead(backend, { ...run, checks: explicit })).toEqual(explicit)
+  })
+
+  it('keeps installation alone for unrelated changes', async () => {
+    expect(await checksForHead(backendFor(['src/example.js']), npm)).toEqual([install])
+  })
+
+  it('leaves explicit tests and other installers alone', async () => {
+    for (const checks of [[install, { name: 'unit', command: 'npm test' }], [run.checks[0]]]) {
+      const backend = backendFor(['example.test.js'])
+      expect(await checksForHead(backend, { ...run, checks })).toEqual(checks)
+      expect(backend.commands).toEqual([])
+    }
+  })
+
+  it('stops verification if the changed files cannot be read', async () => {
+    const backend = new FakeBackend(() => ({ exitCode: 128, stderr: 'missing commit' }))
+    await expect(checksForHead(backend, npm)).rejects.toThrow('missing commit')
+  })
+})
+
 describe('proveTests', () => {
+  it('does not count a custom-named npm ci as a test on the base', async () => {
+    const proof = await proveTests(backendFor(['example.test.js']), {
+      ...run,
+      checks: parseChecks('setup: npm ci'),
+    })
+    expect(proof.outcome).toBe('not_run')
+  })
+
   it('is proven, naming the check, when a check fails on the base with the head tests', async () => {
     const backend = backendFor(['src/a.ts', 'src/a.test.ts'], (c) =>
       c.endsWith('run test') ? { exitCode: 1 } : undefined,
@@ -302,6 +363,14 @@ describe('the proof runs only the changed test files when the runner is known (#
     })
   const ranChecks = (backend: FakeBackend) =>
     backend.commands.filter((c) => /pnpm (test|typecheck|lint)$/.test(c))
+
+  it('installs plain panel npm ci on the base before running named tests', async () => {
+    const backend = named(['example.test.js'])
+    await proveTests(backend, { ...run, checks: parseChecks('npm ci\ntest: npm test') })
+    const install = backend.commands.indexOf(`cd ${PROOF_DIR} && npm ci`)
+    expect(install).toBeGreaterThanOrEqual(0)
+    expect(backend.commands.findIndex((c) => c.includes('xargs -0'))).toBeGreaterThan(install)
+  })
 
   it('is proven when a named file fails on the base, and runs no check of the task', async () => {
     const backend = named(['src/a.ts', 'src/a.test.ts', 'src/b.test.ts'], {
