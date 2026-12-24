@@ -138,7 +138,7 @@ export async function finishCheck(
           .set({
             state: 'refused',
             decidedAt: new Date(),
-            decision: 'Evaluation failed or the candidate changed.',
+            decision: 'evaluation_failed',
           })
           .where(eq(overlayAdjustment.revisionId, id))
       await tx.update(revisions).set({ state: 'failed' }).where(pending(id))

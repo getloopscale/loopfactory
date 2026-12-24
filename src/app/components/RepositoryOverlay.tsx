@@ -98,7 +98,11 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
               [
                 c.checks,
                 [
-                  ...(data.inheritedChecks ? [c.inherited] : []),
+                  ...(data.checksUnavailable
+                    ? [c.unavailable]
+                    : data.inheritedChecks
+                      ? [c.inherited]
+                      : []),
                   ...data.checks.map((check) => check.name + ' · ' + check.command),
                 ],
               ],
@@ -135,7 +139,14 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
               </p>
               {row.evaluation && <p>pnpm evals:check · {c[row.evaluation]}</p>}
               {row.before && <MeasuresTable before={row.before} after={row.after} />}
-              {row.decision && <p>{row.decision}</p>}
+              {row.decision
+                ?.split(',')
+                .map(
+                  (code) =>
+                    Object.hasOwn(c.decisions, code) && (
+                      <p key={code}>{c.decisions[code as keyof typeof c.decisions]}</p>
+                    ),
+                )}
               {row.state === 'applied' && !row.decision && <p>{c.waiting}</p>}
               {row.state === 'proposed' && (
                 <Button

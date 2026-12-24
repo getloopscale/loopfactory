@@ -1,8 +1,12 @@
+import { retryableFailure } from '../../shared/panel'
+import { retryAt } from '../factory/auto-retry'
+import { automaticRunsSincePerson } from '../panel/queries'
 import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
 import type { Measures } from '../../shared/repository-overlay'
 import type { ColumnEvent } from '../../shared/business-board'
 import type { Database } from '../db'
 import {
+  publication,
   repository,
   task,
   stageEvent,
@@ -38,32 +42,64 @@ export function summarize(rows: Outcome[]): Measures {
 export function comparison(before: Measures, after: Measures) {
   if (before.tasks.length < 5 || after.tasks.length < WINDOW) return undefined
   const worse = []
-  if (after.released < before.released) worse.push('fewer releases without a person')
-  if (after.sentBack > before.sentBack) worse.push('more send-backs')
-  if (after.red > before.red) worse.push('more failed checks')
+  if (after.released < before.released) worse.push('fewer_releases')
+  if (after.sentBack > before.sentBack) worse.push('more_returns')
+  if (after.red > before.red) worse.push('more_red')
   if (after.cost !== null && before.cost !== null && after.cost > before.cost)
-    worse.push('higher cost per task')
+    worse.push('higher_cost')
   return worse.length
-    ? { state: 'undone' as const, decision: worse.join(', ') }
-    : { state: 'kept' as const, decision: 'No comparable measure worsened.' }
+    ? { state: 'undone' as const, decision: worse.join(',') }
+    : { state: 'kept' as const, decision: 'stable' }
 }
 
 /** Freeze the baseline at application. Never count work already underway as exposed to the change. */
 export async function sample(db: Database, name: string, at: Date, side: 'before' | 'after') {
   const prior = side === 'before'
   const order = prior ? desc : asc
-  const rows = await db
-    .select({ id: task.id, createdAt: task.createdAt })
-    .from(task)
-    .where(
-      and(
-        sql`lower(${task.repository}) = lower(${name})`,
-        inArray(task.stage, ['released', 'failed', 'handoff']),
-        prior ? lt(task.createdAt, at) : gte(task.createdAt, at),
-      ),
-    )
-    .orderBy(order(task.createdAt), order(task.id))
-    .limit(WINDOW)
+  // Page past retries until the window contains ten settled tasks. A release can be
+  // recorded before the workflow publishes and a failure can still be due another run.
+  const rows: { id: number; createdAt: Date }[] = []
+  for (let offset = 0; rows.length < WINDOW; offset += WINDOW) {
+    const batch = await db
+      .select({
+        id: task.id,
+        createdAt: task.createdAt,
+        stage: task.stage,
+        detail: sql<Record<
+          string,
+          unknown
+        > | null>`(select detail from stage_event where task_id=task.id and stage=task.stage order by id desc limit 1)`,
+        retries: sql<number>`case when ${task.stage}='failed' then (select ${automaticRunsSincePerson()} from stage_event where task_id=task.id) else 0 end`,
+      })
+      .from(task)
+      .where(
+        and(
+          sql`lower(${task.repository}) = lower(${name})`,
+          inArray(task.stage, ['released', 'failed', 'handoff']),
+          prior ? lt(task.createdAt, at) : gte(task.createdAt, at),
+          sql`not exists (select 1 from ${publication} where ${publication.taskId}=${task.id} and ${publication.status}='waiting')`,
+        ),
+      )
+      .orderBy(order(task.createdAt), order(task.id))
+      .limit(WINDOW)
+      .offset(offset)
+    for (const item of batch) {
+      if (item.stage === 'released' && item.detail?.publishing) continue
+      // Reset times affect when a retry is due, never whether it is scheduled.
+      if (
+        item.stage === 'failed' &&
+        retryAt({
+          retryable: retryableFailure(item.detail),
+          failedAt: item.createdAt,
+          automaticRetries: Number(item.retries),
+        })
+      )
+        continue
+      rows.push(item)
+      if (rows.length === WINDOW) break
+    }
+    if (batch.length < WINDOW) break
+  }
   const ids = rows.map((t) => t.id)
   if (!ids.length) return summarize([])
   const events = await db

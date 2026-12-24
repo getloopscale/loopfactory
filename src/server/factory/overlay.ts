@@ -1,3 +1,5 @@
+import { CHANGESET_CHECK, CHANGESET_CHECK_PATH } from './changesets'
+import { DEFAULT_CHECKS, type CheckSpec } from './evidence'
 import { z } from 'zod'
 import { MIN_RUN_MINUTES, MAX_RUN_MINUTES } from '../../shared/panel'
 import { roles, type Instructions } from '../../shared/repository-configuration'
@@ -16,7 +18,12 @@ const ids = z.array(z.number().int().positive()).max(100)
 export const proposalSchema = z.strictObject({
   mode: z.enum(['auto', 'trial']),
   reason: z.string().trim().min(1).max(2000),
-  evidence: z.strictObject({ tasks: ids, findings: ids }),
+  evidence: z
+    .strictObject({ tasks: ids, findings: ids })
+    .refine(
+      (e) => e.tasks.length + e.findings.length > 0,
+      'Identify a task or finding that prompted the change.',
+    ),
   change: z.discriminatedUnion('kind', [
     z.strictObject({
       kind: z.literal('instruction'),
@@ -42,29 +49,41 @@ export const proposalSchema = z.strictObject({
   ]),
 })
 
+// Reserve the name checksForHead can require, even before the changed files are known.
+export function reservedTestName(checks: CheckSpec[]) {
+  const baseline = checks.filter(
+    (c) => c.name !== CHANGESET_CHECK || !c.command.startsWith(`node ${CHANGESET_CHECK_PATH} `),
+  )
+  if (baseline.length !== 1 || !/^npm[ \t]+ci$/.test(baseline[0].command.trim())) return undefined
+  const [test] = DEFAULT_CHECKS
+  return baseline[0].name === test.name ? 'npm-test' : test.name
+}
+
 export function refusalReason(config: RepoConfig, change: AdjustmentChange) {
   switch (change.kind) {
     case 'removeCheck':
     case 'replaceCheck':
-      return 'An adjustment cannot remove or replace a check.'
+      return 'check_protected'
     case 'loosenGate':
-      return 'An adjustment cannot loosen a gate.'
+      return 'gate_protected'
     case 'disableReview':
-      return 'An adjustment cannot disable review.'
+      return 'review_protected'
     case 'egress':
-      return 'Only the owner can approve recipe network access in repository settings.'
+      return 'network_protected'
     case 'addCheck': {
-      const checks = [...(config.checks ?? []), ...(config.extraChecks ?? [])]
+      const baseline = config.checks ?? DEFAULT_CHECKS
+      const checks = [...baseline, ...(config.extraChecks ?? [])]
       if (
-        ['install', 'changeset', ...(!config.checks ? ['test'] : [])].includes(change.name) ||
+        change.name === reservedTestName(baseline) ||
+        ['install', CHANGESET_CHECK].includes(change.name) ||
         checks.some((c) => c.name === change.name)
       )
-        return 'An adjustment cannot replace an existing check.'
-      if (checks.length >= 8) return 'At most eight checks are allowed.'
+        return 'check_conflict'
+      if (checks.length >= 8) return 'check_limit'
       break
     }
     case 'addFix':
-      if ((config.fixes?.length ?? 0) >= 8) return 'At most eight fixes are allowed.'
+      if ((config.fixes?.length ?? 0) >= 8) return 'fix_limit'
   }
 }
 

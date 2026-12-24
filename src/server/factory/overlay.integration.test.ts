@@ -12,10 +12,15 @@ import {
   finishCheck,
 } from '../evals/configuration-check'
 import { measureOverlays } from '../metrics/overlay-measure'
-import { overlayView } from '../panel/repository-overlay'
+import { overlayView as readOverlay } from '../panel/repository-overlay'
 import { proposeAdjustment, decideAdjustment } from './overlay-store'
 import { loadRepoConfig } from './repo-config'
 
+const overlayView = (
+  db: ReturnType<typeof getDb>,
+  name: string,
+  read: Parameters<typeof readOverlay>[2] = async () => undefined,
+) => readOverlay(db, name, read)
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
@@ -44,7 +49,7 @@ it('records a refusal for removing a check for either proposer', async () => {
   for (const proposer of ['person', 'specialist'] as const) {
     expect(
       await propose({ proposer, change: { kind: 'removeCheck', name: 'test' } }),
-    ).toMatchObject({ state: 'refused', decision: expect.stringContaining('remove') })
+    ).toMatchObject({ state: 'refused', decision: 'check_protected' })
   }
   expect((await overlayView(getDb(), 'o/r')).history).toHaveLength(2)
 })
@@ -127,7 +132,7 @@ it.each(['failed', 'released'])('settles a window of %s tasks exactly once', asy
   expect(result.after?.tasks).toHaveLength(10)
   if (stage === 'failed') {
     expect(result.state).toBe('undone')
-    expect(result.decision).toContain('fewer releases')
+    expect(result.decision).toContain('fewer_releases')
     expect(await loadRepoConfig(db, 'o/r')).toEqual(initial)
   } else {
     expect(result.state).toBe('kept')
@@ -165,4 +170,130 @@ it('measures send-backs, failed checks and cumulative pass cost only for this pr
   expect(row.state).toBe('applied')
   expect(row.before?.cost).toBe(2)
   expect(row.after).toMatchObject({ sentBack: 1 / 9, red: 1 / 9, cost: 3 })
+})
+
+it('rejects empty evidence before recording a proposal from either source', async () => {
+  for (const proposer of ['person', 'specialist'] as const)
+    await expect(propose({ proposer, evidence: { tasks: [], findings: [] } })).rejects.toThrow()
+  expect((await overlayView(getDb(), 'o/r')).history).toHaveLength(0)
+})
+
+it('refuses recipe collisions at proposal and rechecks the recipe before approval', async () => {
+  const db = getDb()
+  const recipe = async () => ({ checks: [{ name: 'lint', command: 'strict lint' }], egress: [] })
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'true' }
+  const add = (mode: Proposal['mode']) =>
+    proposeAdjustment(
+      db,
+      'o/r',
+      { ...base, mode, change },
+      async () => {},
+      undefined,
+      mode === 'auto' ? recipe : async () => undefined,
+    )
+  expect(await add('auto')).toMatchObject({ state: 'refused', decision: 'check_conflict' })
+  const trial = await add('trial')
+  expect(await decideAdjustment(db, 'o/r', trial.id, 'apply', recipe)).toMatchObject({
+    state: 'refused',
+    decision: 'check_conflict',
+  })
+  expect((await overlayView(db, 'o/r', recipe)).checks).toEqual((await recipe()).checks)
+})
+
+it('shows only the winning baseline check after a later recipe or settings collision', async () => {
+  const db = getDb()
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'extra lint' }
+  await proposeAdjustment(
+    db,
+    'o/r',
+    { ...base, change },
+    async () => {},
+    undefined,
+    async () => undefined,
+  )
+  const recipe = async () => ({ checks: [{ name: 'lint', command: 'strict lint' }], egress: [] })
+  expect((await overlayView(db, 'o/r', recipe)).checks).toEqual((await recipe()).checks)
+  await getPool().query("update repository set checks=$1 where full_name='o/r'", [
+    JSON.stringify([{ name: 'lint', command: 'owner lint' }]),
+  ])
+  expect((await overlayView(db, 'o/r', recipe)).checks).toEqual([
+    { name: 'lint', command: 'owner lint' },
+  ])
+})
+
+it('excludes pending publications and scheduled retries from both windows until settled', async () => {
+  const db = getDb()
+  const pool = getPool()
+  async function pending(n: number) {
+    await pool.query(
+      "insert into publication(task_id,repository,release_branch,promoted_sha,actor) select id,repository,'main','abc','owner' from task where issue_number=$1",
+      [n],
+    )
+    await pool.query(
+      'update stage_event set detail=\'{"publishing":true}\' where task_id=(select id from task where issue_number=$1)',
+      [n],
+    )
+    await pool.query("update task set stage='failed' where issue_number=$1", [n + 1])
+    await pool.query(
+      "update stage_event set stage='failed',detail='{\"quota\":true}' where task_id=(select id from task where issue_number=$1)",
+      [n + 1],
+    )
+  }
+  await tasks(1, 'released')
+  await pending(9)
+  const row = await propose()
+  await tasks(11, 'released')
+  await pending(11)
+  await measureOverlays(db)
+  const [partial] = (await overlayView(db, 'o/r')).history
+  expect(partial.before?.tasks).toHaveLength(8)
+  expect(partial.after?.tasks).toHaveLength(8)
+  expect(partial.state).toBe('applied')
+  await pool.query("update publication set status='published'")
+  await pool.query("update task set stage='released' where issue_number in (10,12)")
+  await pool.query(
+    `insert into stage_event(task_id,stage,detail) select id,'released','{"tag":"v2"}' from task where issue_number between 9 and 12`,
+  )
+  await measureOverlays(db)
+  const [settled] = (await overlayView(db, 'o/r')).history
+  expect(settled).toMatchObject({ id: row.id, state: 'kept', after: { released: 1 } })
+  expect(settled.after?.tasks).toHaveLength(10)
+})
+
+it('fills the window past a scheduled retry and a waiting tag even when its release event has a tag', async () => {
+  const pool = getPool()
+  await tasks(1, 'released')
+  await tasks(11, 'released')
+  await pool.query(
+    "insert into publication(task_id,repository,release_branch,promoted_sha,actor,kind) select id,repository,'main','abc','owner','tag' from task where issue_number=20",
+  )
+  await pool.query("update task set stage='failed' where issue_number=19")
+  await pool.query(
+    `update stage_event set stage='failed',detail='{"error":"fetch failed"}' where task_id=(select id from task where issue_number=19)`,
+  )
+  const row = await propose()
+  expect(row.before?.tasks).toEqual([18, 17, 16, 15, 14, 13, 12, 11, 10, 9])
+})
+
+it('still offers undo history when the current recipe cannot be read, without guessing the checks', async () => {
+  const row = await propose()
+  const unavailable = async () => {
+    throw new Error('recipe unavailable')
+  }
+  const view = await overlayView(getDb(), 'o/r', unavailable)
+  expect(view).toMatchObject({
+    checks: [],
+    checksUnavailable: true,
+    history: [{ id: row.id, state: 'applied' }],
+  })
+  await expect(
+    proposeAdjustment(
+      getDb(),
+      'o/r',
+      { ...base, change: { kind: 'addCheck', name: 'lint', command: 'true' } },
+      async () => {},
+      undefined,
+      unavailable,
+    ),
+  ).rejects.toThrow('recipe unavailable')
 })

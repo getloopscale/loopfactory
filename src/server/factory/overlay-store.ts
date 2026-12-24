@@ -1,3 +1,6 @@
+import { githubAppFromEnv } from './deps'
+import { readRecipe, resolveRecipe, type Recipe } from './recipe'
+import { savedName } from '../panel/recipe'
 import { and, eq, sql } from 'drizzle-orm'
 import type { Proposal } from '../../shared/repository-overlay'
 import type { Database } from '../db'
@@ -9,6 +12,12 @@ import { ActionRefused } from '../panel/actions'
 import { proposalSchema, refusalReason } from './overlay'
 import { loadRepoConfig } from './repo-config'
 import { SETTINGS_LOCK } from './settings'
+
+export type RecipeReader = (name: string) => Promise<Recipe | undefined>
+export const projectRecipe: RecipeReader = async (name) => {
+  const { token } = await githubAppFromEnv().installationToken(name)
+  return readRecipe(name, token)
+}
 
 type Repo = typeof repository.$inferSelect
 async function lock(db: Database, name: string) {
@@ -38,8 +47,7 @@ async function activate(db: Database, repo: Repo, id: number) {
       state: 'applied',
       appliedAt,
       before,
-      decision:
-        before.tasks.length < 5 ? 'Insufficient baseline: fewer than five settled tasks.' : null,
+      decision: before.tasks.length < 5 ? 'insufficient_baseline' : null,
     })
     .where(eq(adjustments.id, id))
     .returning()
@@ -53,6 +61,7 @@ export async function proposeAdjustment(
   input: Proposal,
   enqueue: (id: number) => Promise<unknown>,
   own?: string,
+  fetchRecipe: RecipeReader = projectRecipe,
 ) {
   const { proposer, specialist, ...fields } = input
   const proposal: Proposal = {
@@ -60,9 +69,14 @@ export async function proposeAdjustment(
     proposer,
     ...(proposer === 'specialist' ? { specialist } : {}),
   }
+  const recipe =
+    proposal.change.kind === 'addCheck' ? await fetchRecipe(await savedName(db, name)) : undefined
   return db.transaction(async (tx) => {
     const repo = await lock(tx, name)
-    const decision = refusalReason(await loadRepoConfig(tx, repo.fullName), proposal.change)
+    const decision = refusalReason(
+      resolveRecipe(await loadRepoConfig(tx, repo.fullName), recipe),
+      proposal.change,
+    )
     const gated =
       isFactoryRepository(repo.fullName, own) &&
       ['instruction', 'skill'].includes(proposal.change.kind)
@@ -100,7 +114,24 @@ export async function decideAdjustment(
   name: string,
   id: number,
   action: 'apply' | 'undo',
+  fetchRecipe: RecipeReader = projectRecipe,
 ) {
+  // Read remote state before taking any locks. The proposal is immutable and checked again under lock.
+  let recipe: Recipe | undefined
+  if (action === 'apply') {
+    const [target] = await db
+      .select({
+        name: repository.fullName,
+        proposal: adjustments.proposal,
+        state: adjustments.state,
+      })
+      .from(adjustments)
+      .innerJoin(repository, eq(repository.id, adjustments.repositoryId))
+      .where(and(eq(adjustments.id, id), sql`lower(${repository.fullName})=lower(${name})`))
+    if (!target) throw new ActionRefused('Unknown adjustment')
+    if (target.state !== 'proposed') throw new ActionRefused('Adjustment is no longer proposed')
+    if (target.proposal.change.kind === 'addCheck') recipe = await fetchRecipe(target.name)
+  }
   return db.transaction(async (tx) => {
     if (action === 'apply') {
       // Take the same locks, in the same order, as finishCheck before verifying a receipt.
@@ -121,7 +152,7 @@ export async function decideAdjustment(
         .update(adjustments)
         .set({
           state: 'undone',
-          decision: [row.decision, 'Undone by owner.'].filter(Boolean).join(' '),
+          decision: [row.decision, 'owner_undo'].filter(Boolean).join(','),
           decidedAt: new Date(),
         })
         .where(eq(adjustments.id, id))
@@ -130,7 +161,10 @@ export async function decideAdjustment(
     }
     if (row.state !== 'proposed') throw new ActionRefused('Adjustment is no longer proposed')
     if (await measuring(tx, repo)) throw new ActionRefused('Another adjustment is being measured')
-    const reason = refusalReason(await loadRepoConfig(tx, name), row.proposal.change)
+    const reason = refusalReason(
+      resolveRecipe(await loadRepoConfig(tx, name), recipe),
+      row.proposal.change,
+    )
     if (reason) {
       const [updated] = await tx
         .update(adjustments)

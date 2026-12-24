@@ -42,7 +42,7 @@ it('rejects attempts to set an adjustment state or arbitrary repository fields',
     mode: 'auto',
     reason: 'check formatting',
     change: { kind: 'addCheck', name: 'format', command: 'check' },
-    evidence: { tasks: [], findings: [] },
+    evidence: { tasks: [], findings: [1] },
   }
   expect(proposalSchema.safeParse(proposal).success).toBe(true)
   expect(proposalSchema.safeParse({ ...proposal, state: 'applied' }).success).toBe(false)
@@ -50,4 +50,30 @@ it('rejects attempts to set an adjustment state or arbitrary repository fields',
     proposalSchema.safeParse({ ...proposal, change: { ...proposal.change, reviewer: false } })
       .success,
   ).toBe(false)
+})
+
+it('requires task or finding evidence at the owner boundary', () => {
+  const fields = { mode: 'trial', reason: 'test', change: { kind: 'disableReview' } }
+  expect(
+    proposalSchema.safeParse({ ...fields, evidence: { tasks: [], findings: [] } }).success,
+  ).toBe(false)
+  expect(
+    proposalSchema.safeParse({ ...fields, evidence: { tasks: [], findings: [1] } }).success,
+  ).toBe(true)
+})
+
+it('allows a new test check unless it would shadow a mandatory test', () => {
+  const change = { kind: 'addCheck' as const, name: 'test', command: 'make test' }
+  expect(
+    refusalReason({ egress: [], checks: [{ name: 'lint', command: 'make lint' }] }, change),
+  ).toBeUndefined()
+  expect(
+    refusalReason({ egress: [], checks: [{ name: 'setup', command: 'npm ci' }] }, change),
+  ).toBe('check_conflict')
+  expect(
+    refusalReason(
+      { egress: [], checks: [{ name: 'test', command: 'npm ci' }] },
+      { ...change, name: 'npm-test' },
+    ),
+  ).toBe('check_conflict')
 })

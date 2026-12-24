@@ -6,6 +6,7 @@ import { retryRead } from '../github/retry-read'
 import { gated } from '../github/rate-limit'
 
 import { DEFAULT_CHECKS, type CheckSpec } from './evidence'
+import { reservedTestName } from './overlay'
 import { DOMAIN, type RepoConfig } from './repo-config'
 
 /**
@@ -144,21 +145,27 @@ export function pendingEgress(config: RepoConfig, recipe: Recipe | undefined): s
  * The settings a run uses: what the owner set in the panel wins, then the recipe, then the factory's
  * default (which is what an absent field means). The install command runs as the first check.
  */
-export function withRecipe(
-  config: RepoConfig,
-  recipe: Recipe | undefined,
-  defaults = DEFAULT_CHECKS,
-): RepoConfig {
+export function withRecipe(config: RepoConfig, recipe: Recipe | undefined): RepoConfig {
   const resolved = resolveRecipe(config, recipe)
   if (!config.extraChecks?.length) return resolved
-  const checks = [...(resolved.checks ?? defaults)]
-  for (const check of config.extraChecks) {
-    if (!checks.some((c) => c.name === check.name)) checks.push(check)
+  return {
+    ...resolved,
+    checks: appendChecks(resolved.checks ?? DEFAULT_CHECKS, config.extraChecks),
   }
-  return { ...resolved, checks }
 }
 
-function resolveRecipe(config: RepoConfig, recipe: Recipe | undefined): RepoConfig {
+/** Owner and mandatory checks always win, including when the recipe changes after application. */
+export function appendChecks(baseline: CheckSpec[], extra?: CheckSpec[]) {
+  if (!extra?.length) return baseline
+  const reserved = reservedTestName(baseline)
+  const checks = [...baseline]
+  for (const check of extra) {
+    if (check.name !== reserved && !checks.some((c) => c.name === check.name)) checks.push(check)
+  }
+  return checks
+}
+
+export function resolveRecipe(config: RepoConfig, recipe: Recipe | undefined): RepoConfig {
   if (!recipe) return config
   const install = recipe.install ? [{ name: 'install', command: recipe.install }] : []
   const recipeChecks =

@@ -3239,6 +3239,48 @@ describe('runTask review loop', () => {
     expect(seen.pulls).toEqual([])
   })
 
+  it('keeps mandatory npm test ahead of adjusted lint for an install-only project with changed tests', async () => {
+    const id = await seedTask()
+    await getDb()
+      .insert(repository)
+      .values({
+        fullName: 'paulo/app',
+        enabled: true,
+        checks: [{ name: 'install', command: 'npm ci' }],
+      })
+    await proposeAdjustment(
+      getDb(),
+      'paulo/app',
+      {
+        proposer: 'person',
+        mode: 'auto',
+        reason: 'Check style',
+        evidence: { tasks: [id], findings: [] },
+        change: { kind: 'addCheck', name: 'lint', command: 'npm run lint' },
+      },
+      async () => {},
+      undefined,
+      async () => undefined,
+    )
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (command.includes(' diff -z ')) return { stdout: 'example.test.js\0' }
+        if (command.endsWith('npm test') && !onBase(command))
+          return { exitCode: 1, stderr: 'broken test' }
+        return undefined
+      }),
+    )
+    const result = await runTask(deps(sandbox, { harness: resumableBuilder() }), id)
+    const rows = await getDb()
+      .select()
+      .from(evidence)
+      .where(eq(evidence.taskId, id))
+      .orderBy(evidence.id)
+    expect([...new Set(rows.map((r) => r.command))]).toEqual(['npm ci', 'npm test', 'npm run lint'])
+    expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
+    expect(await stagesOf(id)).not.toContain('merge')
+  })
+
   it.each(['install: npm ci', 'npm ci', 'setup: npm ci', 'test: npm ci'])(
     'blocks integration when npm test fails after %s',
     async (line) => {
@@ -11057,7 +11099,7 @@ it('appends an adjusted builder instruction only on its repository', async () =>
       proposer: 'person',
       mode: 'auto',
       reason: 'Coverage',
-      evidence: { tasks: [], findings: [] },
+      evidence: { tasks: [], findings: [1] },
       change: { kind: 'instruction', role: 'builder', text: 'Check the manifest.' },
     },
     async () => {},
@@ -11082,7 +11124,7 @@ it('stops before another paid pass when the task cost limit is reached', async (
       proposer: 'person',
       mode: 'auto',
       reason: 'Budget',
-      evidence: { tasks: [], findings: [] },
+      evidence: { tasks: [], findings: [1] },
       change: { kind: 'costLimit', usd: 0.05 },
     },
     async () => {},

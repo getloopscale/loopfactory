@@ -41,6 +41,7 @@ export type Adjustment = Proposal & {
 export type OverlayView = {
   checks: { name: string; command: string }[]
   inheritedChecks: boolean
+  checksUnavailable: boolean
   fixes: string[]
   skills: Skill[]
   instructions: Instructions

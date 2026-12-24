@@ -1,3 +1,4 @@
+import { appendChecks } from './recipe'
 import { appendInstructions } from './overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions, activeConfiguration } from './role-instructions'
@@ -416,6 +417,7 @@ export class Run {
 
   private requestedChange?: string
   private instructions: Instructions = {}
+  private readonly costLimitUsd?: number
   private constructor(
     private readonly c: RunContext,
     private readonly builder: CodingHarness,
@@ -429,6 +431,7 @@ export class Run {
   ) {
     this.sessionStartedAt = startedAt
     this.cost = c.resuming?.costUsd ?? 0
+    this.costLimitUsd = c.repo.costLimitUsd
     this.sessionId = c.resuming?.sessionId
     this.requestedChange = ownerRequest(c.continuation ?? c.startingOver)
   }
@@ -660,7 +663,7 @@ export class Run {
   private headChecks?: CheckSpec[]
 
   private get checks() {
-    return this.headChecks ?? this.configuredChecks
+    return appendChecks(this.headChecks ?? this.configuredChecks, this.c.repo.extraChecks)
   }
 
   private get configuredChecks() {
@@ -914,7 +917,7 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
-    await checkCostLimit(db, taskId, this.c.repo.costLimitUsd)
+    if (this.costLimitUsd !== undefined) await checkCostLimit(db, taskId, this.costLimitUsd)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1

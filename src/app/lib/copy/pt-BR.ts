@@ -1508,6 +1508,26 @@ export const ptBR: Copy = {
     },
   },
   overlay: {
+    unavailable:
+      'Não foi possível ler a receita do repositório. As verificações em vigor estão indisponíveis.',
+    decisions: {
+      check_protected: 'Um ajuste não pode remover ou substituir uma verificação.',
+      gate_protected: 'Um ajuste não pode flexibilizar um controle.',
+      review_protected: 'Um ajuste não pode desativar a revisão.',
+      network_protected:
+        'Só o proprietário pode aprovar o acesso à rede nas configurações do repositório.',
+      check_conflict: 'Um ajuste não pode substituir uma verificação existente.',
+      check_limit: 'São permitidas até oito verificações.',
+      fix_limit: 'São permitidas até oito correções.',
+      insufficient_baseline: 'Há menos de cinco tarefas concluídas para comparação.',
+      owner_undo: 'Desfeito pelo proprietário.',
+      evaluation_failed: 'A avaliação falhou ou a proposta mudou.',
+      fewer_releases: 'Menos tarefas foram publicadas sem intervenção humana.',
+      more_returns: 'Mais tarefas foram devolvidas.',
+      more_red: 'Mais verificações falharam.',
+      higher_cost: 'O custo por tarefa aumentou.',
+      stable: 'Nenhuma medida comparável piorou.',
+    },
     title: 'Ajustes do projeto',
     checks: 'Verificações',
     inherited: 'Receita ou padrões da fábrica',

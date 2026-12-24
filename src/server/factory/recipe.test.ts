@@ -192,3 +192,10 @@ it('appends overlay checks after recipe or default checks without changing netwo
     checks: [{ name: 'install', command: 'make' }, ...recipe.checks, extra],
   })
 })
+
+it('keeps the fallback test name free when a later recipe becomes install-only', () => {
+  const config = { egress: [], extraChecks: [{ name: 'test', command: 'make lint' }] }
+  expect(withRecipe(config, { install: 'npm ci', egress: [] }).checks).toEqual([
+    { name: 'install', command: 'npm ci' },
+  ])
+})

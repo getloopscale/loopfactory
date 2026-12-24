@@ -8,7 +8,7 @@ import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
 import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
-import { withRecipe } from './recipe'
+import { resolveRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
 
 import {
@@ -146,7 +146,7 @@ async function execute(
       taskId,
       row,
       issue,
-      repo: withRecipe(saved, read.recipe, deps.checks),
+      repo: resolveRecipe(saved, read.recipe),
       token,
       api: deps.githubApi ?? createGithubApi(),
       branch: `factory/${row.issueNumber}`,
