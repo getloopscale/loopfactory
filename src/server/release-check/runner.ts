@@ -27,7 +27,7 @@ import {
 import type { PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress } from './facts'
-import { JOURNEYS, type Journey } from './journeys'
+import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys'
 
 /**
  * Runs a round: one agent per journey, one that explores, a second agent over every finding, and
@@ -84,13 +84,27 @@ const ofJourney = (journey: Journey, observed: string): SeenFinding => ({
   evidence: [],
 })
 
-function allFailedDeliberately(repositories: string[], evidence: SeenEvidence[]) {
-  const pending = new Set(repositories.map((name) => 'proof for ' + name.toLowerCase()))
-  return (
-    pending.size > 0 &&
-    evidence.length === pending.size &&
-    evidence.every(({ did, saw }) => pending.delete(did.toLowerCase()) && deliberateFailure(saw))
-  )
+/** Account for each repository once. An access check can explain an alternative, never the proof itself. */
+function noSuitableRepository(staging: Staging, evidence: SeenEvidence[]) {
+  const pending = new Set(staging.repositories.map((name) => name.toLowerCase()))
+  if (evidence.length !== pending.size) return false
+  let proved = false
+  for (const { did, saw, url } of evidence) {
+    const match = /^(proof for|checked access for) (.+)$/.exec(did.toLowerCase())
+    if (!match || !pending.delete(match[2])) return false
+    if (match[1] === 'proof for') {
+      if (!deliberateFailure(saw)) return false
+      proved = true
+    } else {
+      const denied = NO_ACCESS_BADGES.some((badge) => badge.toLowerCase() === saw.toLowerCase())
+      if (!denied && saw !== NOT_LISTED) return false
+      if (!URL.canParse(url)) return false
+      const page = new URL(url)
+      if (page.origin !== new URL(staging.url).origin) return false
+      if (!/^\/repositories\/?$/.test(page.pathname)) return false
+    }
+  }
+  return proved
 }
 
 async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
@@ -115,7 +129,7 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
     answer.prepared === false &&
     answer.passed === false &&
     answer.findings.length === 0 &&
-    allFailedDeliberately(deps.staging.repositories, answer.evidence)
+    noSuitableRepository(deps.staging, answer.evidence)
   const missing = missingTask || missingRepository
   if (!missing && answer.passed !== undefined) {
     const seen =

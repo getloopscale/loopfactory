@@ -65,6 +65,9 @@ export const PROOF_PREFIXES = [
   'npm error Error:',
 ] as const
 
+export const NO_ACCESS_BADGES = ['App has no access', 'O App não tem acesso'] as const
+export const NOT_LISTED = 'Not listed in Repositories'
+
 export const JOURNEYS: readonly Journey[] = [
   {
     key: 'enable-a-repository',

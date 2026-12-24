@@ -80,6 +80,43 @@ describe('enabling a repository', () => {
     observed: 'No suitable test repository remained.',
   }
 
+  const inaccessible = {
+    did: 'Checked access for o/second',
+    saw: 'App has no access',
+    url: 'https://staging.example/repositories',
+  }
+
+  it.each([
+    'App has no access',
+    'APP HAS NO ACCESS',
+    'O App não tem acesso',
+    'O APP NÃO TEM ACESSO',
+    'Not listed in Repositories',
+  ])(
+    'keeps proof and access evidence without a finding when the alternative is unavailable (%s)',
+    async (saw) => {
+      const evidence = [{ ...inaccessible, saw }, fixture]
+      const result = await runSetup({ ...unavailable, evidence, findings: [] })
+      expect(result).toMatchObject({ passed: undefined, observed: unavailable.observed, evidence })
+      expect(reportFinding).not.toHaveBeenCalled()
+    },
+  )
+
+  it('requires an attempt on the next repository after an inaccessible alternative', async () => {
+    const evidence = [fixture, inaccessible]
+    const names = ['o/first', 'o/second', 'o/third']
+    const result = await runSetup({ ...unavailable, evidence }, names)
+    expect(result.passed).toBe(false)
+    expect(reportFinding).toHaveBeenCalledOnce()
+  })
+
+  it('keeps judging the remaining repositories after an inaccessible alternative', async () => {
+    const evidence = [fixture, inaccessible, { ...second, did: 'Proof for o/third' }]
+    const result = await runSetup({ ...unavailable, evidence }, ['o/first', 'o/second', 'o/third'])
+    expect(result).toMatchObject({ passed: undefined, evidence })
+    expect(reportFinding).not.toHaveBeenCalled()
+  })
+
   it.each([
     'Error: This is an intentional failure.',
     'RELEASE CHECK INTENTIONALLY FAILS!',
@@ -121,6 +158,16 @@ describe('enabling a repository', () => {
     [
       [fixture],
       [fixture, fixture],
+      [fixture, { ...inaccessible, saw: 'Not tried' }],
+      [fixture, { ...inaccessible, saw: 'Disabled' }],
+      [fixture, { ...inaccessible, saw: 'App has no access message absent' }],
+      [fixture, { ...inaccessible, url: 'https://other.example/repositories' }],
+      [fixture, { ...inaccessible, url: '' }],
+      [fixture, { ...inaccessible, did: 'Checked access for o/first' }],
+      [fixture, { ...inaccessible, did: 'Checked access for o/other' }],
+      [fixture, { ...inaccessible, did: second.did }],
+      [fixture, inaccessible, second],
+      [inaccessible, { ...inaccessible, did: 'Checked access for o/first' }],
       [fixture, { ...fixture, did: 'Proof for o/other' }],
       [fixture, { ...second, saw: 'FAILED: unexpected error' }],
       [fixture, { ...second, saw: 'FAILED: Error: Error: Intentional failure' }],
@@ -141,7 +188,7 @@ describe('enabling a repository', () => {
       [fixture, second, { saw: 'Health still requires proof after a successful run' }],
     ].map((evidence) => ({ evidence })),
   )(
-    'preserves fallback findings without distinct deliberate failures for every repository (%#)',
+    'preserves fallback findings without complete proof and access evidence (%#)',
     async ({ evidence }) => {
       const observed = 'Setup failed on the second repository.'
       const result = await runSetup({ ...unavailable, observed, evidence })
