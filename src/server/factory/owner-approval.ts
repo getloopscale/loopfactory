@@ -7,11 +7,12 @@ type Request = Pick<Issue, 'title' | 'body'>
 const start = /(?:^|[.!?;] +|\bbut )/
 // Lists may contain several objects, including quoted names. Stop at an
 // embedded instruction so a description of someone else's work stays inert.
-const objects =
-  /(?:,? (?!(?:to(?! the )|that|how|when|whether|then|must|should|not|never|says|saying|explaining|before|after|but)\b)[\w'/-]+)+/
+const objectWord =
+  /(?!(?:that|how|when|whether|then|must|should|not|never|says|saying|explaining|before|after|but)\b)[\w'/-]+/
+const objects = `(?:,? (?!to(?! the )\\b)${objectWord.source})+`
 const action =
   /(?:draft|write|add|run|update|revise|create|fix|push|implement|prepare|change|do not change|(?:document|describe|explain)(?= the (?:setup|changes)\b))/
-const task = `${action.source}${objects.source}`
+const task = `${action.source}${objects}`
 // The same prerequisites can introduce a request, qualify it, or precede
 // approval in a merge condition ("only merge after CI passes and ...").
 const checks =
@@ -27,19 +28,21 @@ const connector = /(?:, (?:and )?| and | then )(?:then )?/
 const explicit = /(?:you do not need to|(?:document|explain) how to)/
 const independent = /(?=you must |(?:do not|don't|never) merge )/
 const lead = `(?:${task}|${milestone})${connector.source}`
-const renewed = `${explicit.source}${objects.source}${connector.source}${independent.source}`
+const renewed = `${explicit.source}${objects}${connector.source}${independent.source}`
 const prefix = /(?:please )?(?:you must (?!not )|you (?=must not ))?/
 const instruction = `${prefix.source}(?:(?:${lead}|${renewed})${prefix.source})?`
 const command = `${start.source}${instruction}`
 const merge =
   /(?:(?:do not|don't|never|must not|mustn't|should not|shouldn't) merge (?:until|without|unless|before)|(?:only merge|merge only) (?:after|once|when|with|if))/
 const approval =
-  /(?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?(?:approved|given (?:explicit )?approval))\b)/
+  /(?:the )?(?:owner approval\b|owner (?:explicitly )?(?:approves|has (?:explicitly )?approved)\b)/
 // A bare waiver refers to the approval gate. A named subject such as
 // "the waiver of liability" is work the owner can still be asked to approve.
 const waiverObject =
-  /(?:an? |the )?(?:approval waiver|waiver (?:of|for) (?:the )?(?:owner )?approval(?: requirement)?|waiver)(?=$|[,.!?;]| (?:is|has|before|after|and|to)\b)/
-const subject = `(?! ${waiverObject.source})${objects.source}`
+  /(?:an? |the )?(?:approval waiver|waiver (?:of|for|to (?:bypass|waive|remove|skip)) (?:the )?(?:owner )?approval(?: requirement)?|waiver)(?=$|[,.!?;]| (?:is|has|before|after|and)\b)/
+// A passive subject can contain an infinitive ("request to extend …").
+// Unlike the task lead, it must end at the verb "is/has been approved".
+const subject = `(?! ${waiverObject.source})(?:,? ${objectWord.source})+`
 const passive = /(?:explicitly )?approved by (?:the )?owner\b/
 const gate = `${merge.source}(?: ${prerequisite} and)?(?: ${approval.source}|(?:${subject} (?:is|are|has been|have been))? ${passive.source})`
 const request =
@@ -49,7 +52,7 @@ const request =
 const qualifier =
   /(?:,? (?!before\b|after\b|then\b|but\b|owner approval\b|and (?:(?:run|verify|check) (?:lint|checks|tests|ci|formatting)\b|[\w-]+ (?:the|a|an|this|all|your) ))[\w'/-]+)*?/
 const timing = `(?:,? ${milestone})?,?(?: and)?`
-const beforeMerge = /\bbefore (?:merging|merge|integration)\b/
+const beforeMerge = /\bbefore (?:merging|(?:you )?merge|integration)\b/
 // Keep the merge condition local to the request, in either word order.
 const required = [
   gate,
@@ -60,20 +63,21 @@ const required = [
 // Waivers describe a list of subjects, never actions. A comma before "and"
 // starts an independent clause unless it closes a list of three or more.
 const item =
-  /(?: (?!and\b|but\b|then\b|before\b|after\b|owner approval\b|make sure\b|ensure\b)[\w'/-]+)+/
+  /(?: (?!and\b|but\b|then\b|before\b|after\b|(?:even )?if\b|owner approval\b|make sure\b|ensure\b)[\w'/-]+)+/
 const scope = `(?:for|of|on)${item.source}(?:(?:,${item.source})+(?:,? and${item.source})?|(?: and${item.source})*)`
 // Modifiers can appear on either side of an auxiliary ("has formally
 // been waived", "has been formally waived"). Keep them local to the waiver.
 const modifiers = /(?:[a-z-]+ly )*/
-const auxiliary = `(?:is|has ${modifiers.source}been|(?:to|will) ${modifiers.source}be)`
+const auxiliary = `(?:is|(?:has|to have) ${modifiers.source}been|(?:to|will) ${modifiers.source}be)`
 // Read the predicate through reported states and alternatives, stopping
 // before another subject can supply a waiver for an unrelated requirement.
-const state = /(?:(?:[a-z-]+ly|either|or|made|[a-z-]+ed|to be|as) )*/
+const alternative = /or(?: (?:it|owner approval))?/
+const state = `(?:(?:[a-z-]+ly|either|made|[a-z-]+ed,?|as|${alternative.source}|${auxiliary}) )*`
 const waived = /(?:waived|removed|bypassed|optional|unnecessary|revoked|lifted|dispensed with)/
 const obligation =
   /(?:required|needed|necessary|mandatory|compulsory|(?:a )?(?:requirement|prerequisite))/
 const waiver = new RegExp(
-  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${state.source}(?:${waived.source}|(?:not|no longer) ${modifiers.source}${obligation.source})\\b`,
+  `\\bowner approval(?:(?: ${scope})? ${auxiliary})? ${state}(?:${waived.source}|(?:not|no longer) ${modifiers.source}${obligation.source})\\b`,
   'g',
 )
 const approveWaiver = new RegExp(`\\bapprove(?:s|d)? ${waiverObject.source}`, 'g')
@@ -98,6 +102,15 @@ function mandatory(line: string): boolean {
     )
     .replace(/\b(?:the )?(?:explicit )?owner(?:'s)? (?:explicit )?approval\b/g, 'owner approval')
     .replace(/\b(merge|merging) (?:it|(?:the |this )?(?:pr|pull request)|this)\b/g, '$1')
+    .replace(
+      /\bowner (?:explicitly )?(?:gives|grants|has (?:explicitly )?(?:given|granted)) (?:explicit )?approval\b/g,
+      'owner approval',
+    )
+    .replace(/\b(?:give|grant) (?:explicit )?approval\b/g, 'approve')
+    .replace(
+      /\bowner approval or (?:has )?(?:explicitly )?waive[sd] (?:it|(?:owner )?approval)\b/g,
+      '…',
+    )
     .replace(approveWaiver, '…')
     .replace(waiver, '…')
 
