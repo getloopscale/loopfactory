@@ -746,6 +746,28 @@ describe('runTask', () => {
       ])
     })
 
+    it('starts the reviewer with the skills enabled after the builder ran', async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed(addsTest))
+      const harness = resumableBuilder()
+      const build = harness.run
+      harness.run = async (...args) => {
+        const result = await build(...args)
+        await setRegisteredSkill('reviewer', true)
+        return result
+      }
+      const reviewer = approving()
+      const review = vi.fn(reviewer.run)
+      reviewer.run = review
+
+      await runOnly(deps(sandbox, { harness, reviewer }), id)
+
+      expect(review.mock.calls[0][1].skills?.map((skill) => skill.name)).toEqual([
+        'reviewer',
+        'example',
+      ])
+    })
+
     it('in auto, puts the finding of an unproven head into the verdict recorded for its review', async () => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
       const id = await seedTask()
@@ -8787,7 +8809,7 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
   it('on a public repository: opens no knowledge feed, and the builder is told nothing of one', async () => {
     const id = await seedTask()
     await labelled(id)
-    await setBuilderSkill(true)
+    await setRegisteredSkill('builder', true)
     const sandbox = new FakeSandbox(changed(checkoutSkillReply))
     const prompts: string[] = []
     const capture: CodingHarness = {
@@ -10823,7 +10845,7 @@ function checkoutSkillReply(command: string) {
   if (command.includes('cat-file')) return { stdout: JSON.stringify([file]) }
 }
 
-async function setBuilderSkill(enabled: boolean) {
+async function setRegisteredSkill(role: 'builder' | 'reviewer', enabled: boolean) {
   await getPool().query(
     'insert into setting(key,value) values ($1,$2) on conflict(key) do update set value=excluded.value',
     [
@@ -10840,7 +10862,7 @@ async function setBuilderSkill(enabled: boolean) {
             skills: [registeredSkill],
           },
         ],
-        assignments: { 'paulo/app': { [registeredSkill.id]: enabled ? ['builder'] : [] } },
+        assignments: { 'paulo/app': { [registeredSkill.id]: enabled ? [role] : [] } },
       }),
     ],
   )
@@ -10848,14 +10870,14 @@ async function setBuilderSkill(enabled: boolean) {
 
 it('refreshes skills for builder rework while retaining the original checkout and pass history', async () => {
   const id = await seedTask()
-  await setBuilderSkill(true)
+  await setRegisteredSkill('builder', true)
   const builder = resumableBuilder()
   const resume = vi.fn(builder.resume!)
   builder.resume = resume
   const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
   const review = reviewer.run
   reviewer.run = async (...args) => {
-    await setBuilderSkill(false)
+    await setRegisteredSkill('builder', false)
     return review(...args)
   }
   const sandbox = new FakeSandbox(changed(checkoutSkillReply))
@@ -10875,7 +10897,7 @@ it.each(['claude', 'codex'])(
   'records only installed skills when %s fails before or after launch',
   async (name) => {
     const create = name === 'claude' ? claudeCodeHarness : codexHarness
-    await setBuilderSkill(true)
+    await setRegisteredSkill('builder', true)
     for (const launched of [false, true]) {
       const id = await seedTask(launched ? 8 : 7)
       const harness = create({ kind: 'api-key', secret: 'test' })
@@ -10897,7 +10919,7 @@ it.each(['claude', 'codex'])(
 
 it('removes surviving skills before resuming a now public untrusted issue from a snapshot', async () => {
   const id = await seedTask()
-  await setBuilderSkill(true)
+  await setRegisteredSkill('builder', true)
   await getDb()
     .update(task)
     .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })

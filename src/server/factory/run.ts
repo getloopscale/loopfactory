@@ -1,7 +1,7 @@
 import { activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
 import { resetSkills } from './skill-install'
 import { checkoutSkills } from './skill-source'
-import type { SkillBundle } from '../../shared/skills'
+import type { SkillBundle, SkillConfig } from '../../shared/skills'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions, activeConfiguration } from './role-instructions'
 import { ReviewHistory } from './review-disagreement'
@@ -912,12 +912,19 @@ export class Run {
     return listed.stdout.trim().split(/\s/)[0] ?? ''
   }
 
+  private async skillConfig(who: CodingHarness): Promise<SkillConfig> {
+    return who.name === 'loopcode' || this.c.knowledge === false
+      ? emptyConfig()
+      : activeSkills(this.c.deps.db, this.c.row.repository)
+  }
+
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */
   private async settle(
     who: CodingHarness,
     role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens',
     attempt: number,
     call: PassCall,
+    firstConfig?: SkillConfig,
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
@@ -925,14 +932,14 @@ export class Run {
     const started = Date.now()
     const firstSeq = this.transcript.last + 1
     let installed: SkillBundle[] = []
-    const invoke = async () => {
+    const invoke = async (config?: SkillConfig) => {
       const repo = this.c.row.repository
       const trusted = this.c.knowledge !== false
       const skills =
         who.name === 'loopcode'
           ? []
           : selectSkills(
-              trusted ? await activeSkills(db, repo) : emptyConfig(),
+              config ?? (await this.skillConfig(who)),
               repo,
               role,
               this.checkoutSkills,
@@ -953,7 +960,7 @@ export class Run {
     }
     let result: HarnessResult
     try {
-      result = await invoke()
+      result = await invoke(firstConfig)
       if (providerRefusal(result) === 'unauthorized' && who.reauthorize) {
         await this.transcript.drain()
         result = await this.afterRefusal(who, invoke)
@@ -2647,9 +2654,11 @@ export class Run {
     this.risk = this.assess(sha, { touched, size, unplanned })
     // A resolved conflict is reviewed alone: its tests were proven with the work. The proof runs in a checkout of its
     // own while the reviewer reads this one, and is joined before the verdict is read (#716).
+    // Finish the catalog read before starting the proof, so both passes can start together.
+    const config = await this.skillConfig(this.reviewer)
     const proving = this.resolvedMerge ? Promise.resolve(undefined) : this.provesTests(sha)
-    const result = await alongside(proving, () =>
-      this.settle(this.reviewer, 'reviewer', attempt, (onEvent, live, selection) =>
+    const result = await alongside(proving, () => {
+      const review: PassCall = (onEvent, live, selection) =>
         this.reviewer.run(this.backend, {
           onEvent,
           ...selection,
@@ -2686,13 +2695,17 @@ export class Run {
                   ...(this.earlier ? { earlier: this.earlier } : {}),
                   builderSummary: this.reviewAnswer ?? this.summary,
                   ...(this.plan
-                    ? { plan: this.renderedPlan, unplanned, acceptance: this.plan.acceptance ?? [] }
+                    ? {
+                        plan: this.renderedPlan,
+                        unplanned,
+                        acceptance: this.plan.acceptance ?? [],
+                      }
                     : {}),
                 }),
           ),
-        }),
-      ),
-    )
+        })
+      return this.settle(this.reviewer, 'reviewer', attempt, review, config)
+    })
     const proved = addsProofFinding(this.testProofMode(), await proving)
     this.touched = touched
     this.gateScripts = gateScripts
