@@ -57,7 +57,6 @@ describe('the folded menu', () => {
       [t.cockpit.name, '/cockpit'],
       [t.places.board, '/engineering'],
       [t.places.requests, '/requests'],
-      [t.places.plans, '/plans'],
       [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],
       [t.places.automations, '/automations'],
@@ -106,7 +105,7 @@ describe('the folded menu', () => {
     expect(screen.getByRole('link', { name: t.places.health }).className).toContain('font-medium')
     for (const name of [
       t.places.board,
-      t.places.plans,
+      t.places.requests,
       t.places.repositories,
       t.places.inbox,
       t.places.agents,
@@ -134,8 +133,8 @@ describe('the folded menu', () => {
       'page',
     )
     cleanup()
-    mount('/plans/3')
-    expect(screen.getByRole('link', { name: t.places.plans }).getAttribute('aria-current')).toBe(
+    mount('/requests?plan=3')
+    expect(screen.getByRole('link', { name: t.places.requests }).getAttribute('aria-current')).toBe(
       'page',
     )
     cleanup()
@@ -143,7 +142,7 @@ describe('the folded menu', () => {
     expect(screen.getByRole('button', { name: t.menu.newChat }).getAttribute('aria-current')).toBe(
       'page',
     )
-    for (const name of [t.places.board, t.places.plans, t.places.health]) {
+    for (const name of [t.places.board, t.places.requests, t.places.health]) {
       expect(screen.getByRole('link', { name }).getAttribute('aria-current')).toBeNull()
     }
   })
@@ -173,7 +172,8 @@ describe('the folded menu', () => {
     mount()
     for (const name of [t.menu.show, t.menu.newChat, t.menu.searchChats, t.menu.account])
       expect(screen.getByRole('button', { name })).toBeDefined()
-    for (const name of Object.values(t.places))
+    expect(screen.queryByRole('link', { name: t.places.plans })).toBeNull()
+    for (const name of Object.values(t.places).filter((name) => name !== t.places.plans))
       expect(screen.getByRole('link', { name })).toBeDefined()
     expect(screen.queryByRole('link', { name: ptBR.places.board })).toBeNull()
   })

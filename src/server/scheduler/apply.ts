@@ -1,3 +1,4 @@
+import { appendToIssueBody } from '../factory/request-marker'
 import { eq, sql } from 'drizzle-orm'
 
 import { HOLD_LOCK } from '../coordinator/queue-apply'
@@ -362,9 +363,7 @@ export async function applyAcceptance(
   }
   let after = current
   if (!written) {
-    const body = [current.body.trimEnd(), acceptanceSection(criteria)]
-      .filter((p) => p !== '')
-      .join('\n\n')
+    const body = appendToIssueBody(current.body, acceptanceSection(criteria))
     await deps.issues.updateIssueBody(run.repository, token, run.issueNumber, body)
     after = await deps.readIssue(run.repository, run.issueNumber, token)
     // The factory's edit, not the author's: the next run must not hand the task over for it (#932).

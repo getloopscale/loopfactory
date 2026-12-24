@@ -441,7 +441,7 @@ describe('the business board', () => {
           column: 'needs_answer',
           question: { id: 5, text: 'Which report?' },
           priority: 2,
-          unpostedAnswer: { questionId: 5 },
+          unpostedAnswer: { taskId: 1, questionId: 5 },
         }),
         card({
           taskId: 2,
@@ -613,7 +613,7 @@ describe('the business board', () => {
 
   it('offers to tell the issue again an answer whose comment was not confirmed', async () => {
     const calls = serve(
-      { cards: [card({ column: 'queued', unpostedAnswer: { questionId: 5 } })] },
+      { cards: [card({ column: 'queued', unpostedAnswer: { taskId: 1, questionId: 5 } })] },
       { 'POST /api/requests/1/answer': { commentId: '9' } },
     )
     render(<Page />)
@@ -791,3 +791,192 @@ it.each(['pm', 'requester', 'viewer', 'owner'] as const)(
     else expect(screen.queryByRole('region', { name: en.setup.push.label })).toBeNull()
   },
 )
+
+it.each([0, 1])('shows confirmed filing progress with private steps and %i live', async (live) => {
+  serve({
+    role: 'viewer',
+    cards: [
+      card({
+        issueNumber: null,
+        url: '',
+        taskId: null,
+        column: 'needs_answer',
+        plan: {
+          id: 3,
+          confirmed: true,
+          status: 'ready',
+          total: 5,
+          filed: 2,
+          live,
+          canOpen: false,
+          steps: [
+            { title: 'Export', issueNumber: 100, column: live ? 'live' : 'queued' },
+            { title: 'Import', issueNumber: 101, column: 'queued' },
+          ],
+        },
+      }),
+    ],
+  })
+  render(<Page />)
+  expect(await screen.findByText('2 of 5 issues filed')).toBeDefined()
+  expect(screen.getByText(`${live} of 5 live`)).toBeDefined()
+  expect(screen.queryByText(en.requests.steps)).toBeNull()
+  expect(screen.queryByText(en.requests.beingOpened)).toBeNull()
+})
+
+it('opens a large request in its focused view', async () => {
+  const calls = serve(
+    {},
+    {
+      'POST /api/requests': { planId: 3 },
+      'GET /api/requests/plans/3': {
+        id: 3,
+        status: 'planning',
+        goal: 'Export',
+        repository: 'paulo/app',
+        items: [],
+      },
+    },
+  )
+  render(<Page />)
+  fireEvent.click(await screen.findByRole('button', { name: en.requests.newRequest }))
+  fireEvent.click(screen.getByLabelText(en.requests.large))
+  fireEvent.change(screen.getByRole('textbox', { name: en.requests.form.titleField }), {
+    target: { value: 'Export' },
+  })
+  fireEvent.change(screen.getByLabelText(en.requests.form.description), {
+    target: { value: 'All reports' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: en.requests.form.create }))
+  expect(await screen.findByText(en.plans.reading)).toBeDefined()
+  expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ large: true })
+})
+
+it('offers a single acceptance for a fully live plan', async () => {
+  const calls = serve({
+    cards: [
+      card({
+        issueNumber: null,
+        url: '',
+        column: 'live',
+        plan: {
+          id: 3,
+          confirmed: true,
+          status: 'created',
+          total: 2,
+          filed: 2,
+          live: 2,
+          canOpen: true,
+          steps: [
+            { title: 'Export', issueNumber: 101, column: 'live' },
+            { title: 'Print', issueNumber: 102, column: 'live' },
+          ],
+        },
+      }),
+    ],
+  })
+  render(<Page />)
+  expect(await screen.findByText('2 of 2 live')).toBeDefined()
+  fireEvent.click(screen.getByText(en.requests.acceptLive))
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([
+      { method: 'POST', url: '/api/requests/1/review', body: { kind: 'accept' } },
+    ]),
+  )
+})
+
+describe('the active question on one plan card', () => {
+  const step = (taskId: number, id: number) =>
+    card({
+      taskId,
+      issueNumber: null,
+      url: '',
+      column: 'needs_answer',
+      question: { id, text: 'Question ' + id },
+      plan: {
+        id: 42,
+        status: 'created',
+        confirmed: true,
+        canOpen: true,
+        total: 2,
+        filed: 2,
+        live: 0,
+        steps: [
+          { title: 'Export', issueNumber: 100, column: 'needs_answer' },
+          { title: 'Import', issueNumber: 101, column: 'needs_answer' },
+        ],
+      },
+    })
+  const changePeriod = () =>
+    fireEvent.change(screen.getByLabelText(en.requests.metrics.period), { target: { value: '90' } })
+  it('offers a fresh answer after the first step is answered and the board reloads', async () => {
+    const board = { cards: [step(1, 5)] }
+    const calls = serve(board, {
+      'POST /api/requests/1/answer': { ok: true },
+      'POST /api/requests/2/answer': { ok: true },
+    })
+    render(<Page />)
+    fireEvent.change(await screen.findByLabelText(en.requests.answerLabel), {
+      target: { value: 'First answer' },
+    })
+    board.cards = [step(2, 6)]
+    fireEvent.click(screen.getByText(en.requests.send))
+    await screen.findByText('Question 6')
+    expect(screen.queryByText(en.requests.answered)).toBeNull()
+    const field = screen.getByLabelText<HTMLTextAreaElement>(en.requests.answerLabel)
+    expect(field.value).toBe('')
+    fireEvent.change(field, { target: { value: 'Second answer' } })
+    fireEvent.click(screen.getByText(en.requests.send))
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === 'POST')).toEqual([
+        {
+          method: 'POST',
+          url: '/api/requests/1/answer',
+          body: { questionId: 5, text: 'First answer' },
+        },
+        {
+          method: 'POST',
+          url: '/api/requests/2/answer',
+          body: { questionId: 6, text: 'Second answer' },
+        },
+      ]),
+    )
+  })
+  it.each([1, 2])('does not carry a draft into the next question on task %i', async (taskId) => {
+    const board = { cards: [step(1, 5)], metrics: metrics() }
+    serve(board)
+    render(<Page />)
+    fireEvent.change(await screen.findByLabelText(en.requests.answerLabel), {
+      target: { value: 'Not for the next question' },
+    })
+    board.cards = [step(taskId, 6)]
+    changePeriod()
+    await screen.findByText('Question 6')
+    expect(screen.getByLabelText<HTMLTextAreaElement>(en.requests.answerLabel).value).toBe('')
+  })
+  it('resets retry errors and posts to the step that owns the unconfirmed answer', async () => {
+    const board = {
+      cards: [{ ...step(1, 5), unpostedAnswer: { taskId: 1, questionId: 3 } }],
+      metrics: metrics(),
+    }
+    const calls = serve(board, {
+      'POST /api/requests/1/answer': { status: 502, message: 'First retry failed' },
+      'POST /api/requests/2/answer': { ok: true },
+    })
+    render(<Page />)
+    fireEvent.click(await screen.findByText(en.requests.postAgain))
+    await screen.findByText('First retry failed')
+    board.cards = [{ ...step(1, 6), unpostedAnswer: { taskId: 2, questionId: 4 } }]
+    changePeriod()
+    await screen.findByText('Question 6')
+    expect(screen.queryByText('First retry failed')).toBeNull()
+    fireEvent.click(screen.getByText(en.requests.postAgain))
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        method: 'POST',
+        url: '/api/requests/2/answer',
+        body: { questionId: 4, text: '' },
+      }),
+    )
+  })
+})
