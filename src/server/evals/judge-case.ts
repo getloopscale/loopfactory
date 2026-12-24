@@ -90,14 +90,18 @@ const transfer = String.raw`
 const fs = require('node:fs')
 const zlib = require('node:zlib')
 const [mode, archive] = process.argv.slice(1)
-const protectedFiles = [${QUALITY_GATE_FILES.join(',')},
-  /^\.yarnrc(?:\.yml)?$/, /^\.env(?:\..*)?$/, /^(?:jest|playwright|babel|webpack|rollup)\.config\..+$/,
-  /^turbo\.jsonc?$/, /^pnpm-lock\.yaml$/]
+// A new manifest or ignore file can change a check even when no existing file is replaced.
+const protectedFiles = [
+  ${QUALITY_GATE_FILES.join(',')},
+  /^package\.json$/, /^(?:package-lock|npm-shrinkwrap)\.json$/, /^(?:pnpm-lock\.yaml|yarn\.lock)$/,
+  /^\..*ignore$/, /^\.gitattributes$/, /^\..+rc(?:\..+)?$/, /^\.env(?:\..*)?$/,
+  /^(?:jest|playwright|babel|webpack|rollup)\.config\..+$/, /^(?:biome|turbo)\.jsonc?$/,
+]
 function allowed(path) {
   if (typeof path !== 'string' || path.includes('\0')) return false
   const parts = path.split('/')
   if (parts.some(p => ['', '.', '..', '.git', 'node_modules', '.turbo', '.cache'].includes(p))) return false
-  return !protectedFiles.some(pattern => pattern.test(parts.at(-1)))
+  return !parts.some(part => protectedFiles.some(pattern => pattern.test(part)))
 }
 if (mode === 'save') {
   const files = require('node:child_process').execFileSync('git',

@@ -190,6 +190,39 @@ describe('judgeCase', () => {
     }
   })
 
+  it('keeps a generated package.json from changing how a later check loads a module', async () => {
+    const f = fixture()
+    try {
+      const c = example(
+        `mkdir -p lib/nested && echo '{"type":"module"}' > lib/package.json && echo 'module.exports = 42' > lib/nested/value.js`,
+        `node -e "if (require('./lib/nested/value.js') !== 42) process.exit(1)"`,
+      )
+      expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+        status: 'passed',
+      })
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['.gitignore', 'lib/.gitignore'])(
+    'keeps a generated %s from hiding output from later checks',
+    async (path) => {
+      const f = fixture()
+      try {
+        const c = example(
+          `mkdir lib && echo value.js > ${path} && cp answer lib/value.js`,
+          'cmp answer lib/value.js && git ls-files --others --exclude-standard -- lib/value.js | grep -Fx lib/value.js',
+        )
+        expect(await judgeCase(f, { ...c, baseSha: f.baseSha }, f.bytes)).toEqual({
+          status: 'passed',
+        })
+      } finally {
+        rmSync(f.dir, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('preserves build output without importing replacements, links or runner configuration', async () => {
     const f = fixture()
     try {
@@ -198,6 +231,13 @@ describe('judgeCase', () => {
         '.pnpmfile.mjs',
         'vitest.config.ts',
         'tsconfig.json',
+        '.npmignore',
+        '.gitattributes',
+        '.babelrc.json',
+        'biome.json',
+        'jest.config.cjs',
+        'jest.config.json',
+        'package-lock.json',
         'node_modules/.bin/test',
       ]
       const command = [
