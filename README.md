@@ -277,6 +277,6 @@ loopzero.config.ts    LoopZero configuration, including the `storage` block
 
 ## Context for agents
 
-`AGENTS.md` describes the code for whoever writes it. `.loopzero/LOOPZERO.md` describes the product
-for the agent that talks to users. The second one is still the scaffold text, because the factory
-has no agent.
+`AGENTS.md` describes the code for whoever writes it. `.loopzero/LOOPZERO.md` provides product context
+for the panel assistant defined in `src/server/agents/chat.ts`. It explains how the factory works and
+guides the assistant in helping the owner describe what they want built.
