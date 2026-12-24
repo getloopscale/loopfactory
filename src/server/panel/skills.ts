@@ -15,7 +15,7 @@ import {
   catalog,
   rolesFor,
   savedSkills,
-  selectSkills,
+  roleSelection,
   SKILL_KEY,
 } from '../factory/skill-catalog'
 import {
@@ -104,8 +104,12 @@ export async function skillsView(
           .orderBy(desc(revisions.id))
           .limit(1)
       : []
-  const current = new Map(
-    catalog(active, measuredCheckout(active, checkout)).map((skill) => [skill.id, skill]),
+  const liveSkills = catalog(active, measuredCheckout(active, checkout))
+  const current = new Map(liveSkills.map((skill) => [skill.id, skill]))
+  const duplicates = new Map(
+    skillRoles.map(
+      (role) => [role, roleSelection(active, target, role, liveSkills).duplicates] as const,
+    ),
   )
   // A candidate may remove a skill that the last successful evaluation still supplies.
   const proposed = catalog(config, checkout)
@@ -114,6 +118,10 @@ export async function skillsView(
   const entries = [...proposed, ...previous].map((skill) => {
     const { id, name, source, commit } = skill
     const live = current.get(id)
+    const enabled = live && !live.refused ? rolesFor(active, live, target) : []
+    const conflicts = enabled.filter(
+      (role) => live && duplicates.get(role)?.has(live.name.toLowerCase()),
+    )
     return {
       id,
       name,
@@ -122,7 +130,8 @@ export async function skillsView(
       global: rolesFor(config, skill, '*'),
       override: config.assignments[target.toLowerCase()]?.[id],
       refused: skill.refused,
-      active: live && !live.refused ? rolesFor(active, live, target) : [],
+      conflicts,
+      active: enabled.filter((role) => !conflicts.includes(role)),
       activeName: live?.name,
       activeCommit: live?.commit,
       previousOnly: !ids.has(id),
@@ -175,7 +184,8 @@ export async function saveSkills(
   }
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SKILL_KEY}))`)
-    const config = await savedSkills(tx)
+    const before = await savedSkills(tx)
+    const config = { ...before, assignments: { ...before.assignments } }
     if (change.version !== config.version)
       throw new ActionRefused('Skill settings changed. Reload before saving.')
     const repos = await tx
@@ -191,7 +201,9 @@ export async function saveSkills(
         throw new ActionRefused('Unknown repository')
       const skill = catalog(config, [...snapshots.values()].flat()).find((s) => s.id === change.id)
       if (!skill) throw new ActionRefused('Unknown skill')
-      const assignments = (config.assignments[change.scope.toLowerCase()] ??= {})
+      const scope = change.scope.toLowerCase()
+      const assignments = { ...before.assignments[scope] }
+      config.assignments[scope] = assignments
       if (change.roles === null) delete assignments[change.id]
       else assignments[change.id] = [...new Set(change.roles)]
     } else if (pin) {
@@ -207,13 +219,19 @@ export async function saveSkills(
     if (Buffer.byteLength(value) > 4 * 1024 * 1024)
       throw new ActionRefused('Skill catalog exceeds 4 MB')
     const validate = (scope: string, checkout: SkillBundle[]) => {
+      // Compare the same checkout before and after the edit. Existing duplicates can
+      // be repaired one row at a time, but no role can gain a new collision.
+      const proposed = catalog(config, checkout)
+      const original = catalog(before, checkout)
       for (const role of skillRoles) {
-        try {
-          selectSkills(config, scope, role, checkout)
-        } catch {
-          throw new ActionRefused(
-            'Two enabled skills have the same name for ' + role + ' in ' + scope,
-          )
+        const { duplicates } = roleSelection(config, scope, role, proposed)
+        if (!duplicates.size) continue
+        const prior = roleSelection(before, scope, role, original).duplicates
+        for (const [name, ids] of duplicates) {
+          if (ids.some((id) => !prior.get(name)?.includes(id)))
+            throw new ActionRefused(
+              'Two enabled skills have the same name for ' + role + ' in ' + scope,
+            )
         }
       }
     }

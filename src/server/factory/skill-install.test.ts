@@ -255,3 +255,41 @@ it('stops before Codex when the linked tree cannot be fully scanned', async () =
     rmSync(base, { recursive: true, force: true })
   }
 })
+
+it.each(['claude', 'codex'])(
+  'installs long accepted paths with %s for registered and checkout skills',
+  async (harness) => {
+    const home = mkdtempSync(join(tmpdir(), 'skill-path-'))
+    try {
+      const backend = localBackend(home)
+      const manifest = (name: string) => '---\nname: ' + name + '\ndescription: test\n---\nbody'
+      const filename = 'a'.repeat(235)
+      const registered = bundles(
+        { 'SKILL.md': manifest('migrate'), [filename]: 'source' },
+        'team',
+        'abc',
+      )
+      const prefix = '.agents/skills/x/'
+      const support = 'b'.repeat(240 - prefix.length)
+      const name = 'x'.repeat(64)
+      const checkout = bundles(
+        { [prefix + 'SKILL.md']: manifest(name), [prefix + support]: 'checkout' },
+        'checkout:o/r',
+        'def',
+        false,
+        true,
+      )
+      const skills = [...registered, ...checkout]
+      if (harness === 'claude') await installClaude(backend, 'builder', skills)
+      else await installCodex(backend, skills)
+      const dir = join(
+        home,
+        harness === 'claude' ? 'factory-plugin-builder/skills' : '.agents/skills',
+      )
+      expect(readFileSync(join(dir, 'migrate', filename), 'utf8')).toBe('source')
+      expect(readFileSync(join(dir, name, support), 'utf8')).toBe('checkout')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  },
+)

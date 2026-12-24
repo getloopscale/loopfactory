@@ -12,6 +12,7 @@ const setupSentences: SetupSentences = SETUP_SAY_EN
 
 export const en = {
   skills: {
+    duplicate: 'Duplicate name',
     refused: 'Skill refused. Check its manifest and automatic actions.',
     legacy: 'No skill history',
     title: 'Skills',

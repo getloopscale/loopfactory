@@ -80,6 +80,26 @@ export function measuredCheckout(config: SkillConfig, checkout: SkillBundle[]) {
     )
   })
 }
+export function roleSelection(
+  config: SkillConfig,
+  repo: string,
+  role: SkillRole,
+  skills: SkillBundle[],
+) {
+  const chosen = skills.filter(
+    (skill) => !skill.refused && rolesFor(config, skill, repo).includes(role),
+  )
+  const groups = new Map<string, string[]>()
+  for (const skill of chosen) {
+    const name = skill.name.toLowerCase()
+    const ids = groups.get(name) ?? []
+    ids.push(skill.id)
+    groups.set(name, ids)
+  }
+  for (const [name, ids] of groups) if (ids.length === 1) groups.delete(name)
+  return { chosen, duplicates: groups }
+}
+
 export function selectSkills(
   config: SkillConfig,
   repo: string,
@@ -87,18 +107,15 @@ export function selectSkills(
   checkout: SkillBundle[] = [],
   trusted = true,
 ) {
-  const chosen = catalog(
-    trusted ? config : emptyConfig(),
-    trusted ? measuredCheckout(config, checkout) : [],
-  ).filter(
-    (skill) =>
-      !skill.refused &&
-      rolesFor(trusted ? config : emptyConfig(), skill, repo).includes(
-        role === 'lens' ? 'reviewer' : role,
-      ),
+  const settings = trusted ? config : emptyConfig()
+  const skills = catalog(settings, trusted ? measuredCheckout(config, checkout) : [])
+  const { chosen, duplicates } = roleSelection(
+    settings,
+    repo,
+    role === 'lens' ? 'reviewer' : role,
+    skills,
   )
-  if (new Set(chosen.map((s) => s.name.toLowerCase())).size !== chosen.length)
-    throw new Error('Duplicate enabled skill name for ' + role)
+  if (duplicates.size) throw new Error('Duplicate enabled skill name for ' + role)
   return chosen
 }
 export function origins(skills: SkillBundle[]): SkillOrigin[] {

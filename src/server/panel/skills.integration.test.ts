@@ -351,3 +351,29 @@ it('keeps the delivered name and pin visible when a same-path rename is pending 
   expect(await evaluateConfiguration(db, queued[2], async () => {}, undefined, access)).toBe(false)
   await check('failed')
 })
+
+it.each(['*', 'o/r'])(
+  'repairs independent checkout collisions one at a time in %s',
+  async (scope) => {
+    const { access, save } = fixture()
+    const paths = ['.agents', '.claude'].flatMap((root) =>
+      ['build', 'test'].map((name) => root + '/skills/' + name + '/SKILL.md'),
+    )
+    access.api.filePaths = async (repo) => (repo === 'o/r' ? paths : [])
+    access.api.readFile = async (_repo, _token, path) =>
+      '---\nname: ' + path.split('/')[2] + '\ndescription: example\n---\nbody'
+    const id = (index: number) => 'checkout:o/r/' + paths[index]
+    const db = getDb()
+    await save({ version: 0, scope, id: id(0), roles: [] })
+    const view = await skillsView(db, access, 'o/r')
+    expect(view.entries.find((s) => s.id === id(1))).toMatchObject({ conflicts: ['builder'] })
+    await expect(save({ version: 1, scope, id: id(0), roles: ['builder'] })).rejects.toThrow(
+      /same name/,
+    )
+    await save({ version: 1, scope, id: id(3), roles: ['reviewer'] })
+    const updated = await skillsView(db, access, 'o/r')
+    const active = (index: number) => updated.entries.find((s) => s.id === id(index))?.active
+    expect(paths.map((_, i) => active(i))).toEqual([[], ['builder'], ['builder'], ['reviewer']])
+    await expect(save({ version: 2, scope, id: id(3), roles: null })).rejects.toThrow(/same name/)
+  },
+)

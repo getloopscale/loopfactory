@@ -25,10 +25,12 @@ const automatic =
 const denied = 'This source includes automatic actions. Allow hooks explicitly before saving.'
 type Files = Record<string, string>
 
+export const validSkillName = (name: string) => /^[a-zA-Z0-9][\w-]{0,63}$/.test(name)
+
 // The SDK may infer a name from the folder. Both harnesses need the same explicit manifest.
 export function manifestName(raw: string, allowHooks: boolean) {
   const { name } = parseSkillFrontmatter(raw, '')
-  if (!/^[a-zA-Z0-9][\w-]{0,63}$/.test(name)) throw new Error('Invalid skill name')
+  if (!validSkillName(name)) throw new Error('Invalid skill name')
   const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
   if (!header) throw new Error('Invalid skill header')
   const metadata = parse(header[1], { maxAliasCount: 0 })

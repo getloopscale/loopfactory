@@ -1,7 +1,7 @@
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import type { SkillBundle } from '../../shared/skills'
 import { pluginDir, pluginFiles, type CodingRole } from './agent-plugin'
-import { safePath } from './skill-source'
+import { safePath, validSkillName } from './skill-source'
 
 async function prepare(backend: SandboxBackend, command: string) {
   const result = await backend.execute(command)
@@ -13,10 +13,11 @@ async function upload(
   dir: string,
   files: Record<string, string>,
   executables: string[] = [],
+  validate = safePath,
 ) {
   const folders = new Set<string>([dir])
   for (const path of Object.keys(files)) {
-    if (!safePath(path)) throw new Error('Invalid skill file path')
+    if (!validate(path)) throw new Error('Invalid skill file path')
     folders.add(dir + '/' + path.split('/').slice(0, -1).join('/'))
   }
   await prepare(backend, `mkdir -p ${[...folders].map(shellEscapePosix).join(' ')}`)
@@ -49,7 +50,11 @@ async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillB
   const executables = skills.flatMap((skill) =>
     (skill.executables ?? []).map((path) => skill.name + '/' + path),
   )
-  await upload(backend, dir, files, executables)
+  // The destination adds a validated name outside the source-relative path budget.
+  await upload(backend, dir, files, executables, (path) => {
+    const slash = path.indexOf('/')
+    return slash > 0 && validSkillName(path.slice(0, slash)) && safePath(path.slice(slash + 1))
+  })
 }
 
 export async function installClaude(

@@ -105,3 +105,33 @@ it('shows the delivered name with its roles and commit separately from the renam
   expect(await screen.findByText('renamed')).toBeTruthy()
   expect(screen.getByRole('cell', { name: /original.*Builder.*old-pin/ })).toBeTruthy()
 })
+
+it('distinguishes conflicting checkout skills by manifest path and edits the selected copy', async () => {
+  const paths = ['.agents/skills/build/SKILL.md', '.claude/skills/build/SKILL.md']
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push(JSON.parse(String(init.body)))
+    return Response.json({
+      version: 1,
+      repository: 'a/b',
+      repositories: ['a/b'],
+      sources: [],
+      entries: paths.map((path) => ({
+        id: 'checkout:a/b/' + path,
+        name: 'build',
+        source: 'checkout:a/b',
+        commit: 'abc',
+        global: ['builder'],
+        active: [],
+        conflicts: ['builder'],
+      })),
+    })
+  })
+  render(<Skills back={() => {}} />)
+  for (const path of paths) expect(await screen.findByText(path)).toBeTruthy()
+  expect(screen.getAllByText(/Duplicate name.*Builder/)).toHaveLength(2)
+  fireEvent.click(screen.getByLabelText('build · ' + paths[1] + ' · Builder'))
+  await waitFor(() =>
+    expect(writes).toEqual([{ version: 1, id: 'checkout:a/b/' + paths[1], scope: '*', roles: [] }]),
+  )
+})

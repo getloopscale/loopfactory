@@ -157,12 +157,18 @@ export function Skills({ back }: { back: () => void }) {
                   {data.entries.map((entry) => {
                     const roles = global ? entry.global : (entry.override ?? entry.global)
                     const scope = global ? '*' : data.repository
+                    const path =
+                      entry.source !== 'factory' && entry.id.startsWith(entry.source + '/')
+                        ? entry.id.slice(entry.source.length + 1)
+                        : ''
+                    const label = path ? entry.name + ' · ' + path : entry.name
                     return (
                       <tr key={entry.id} className={TABLE.row}>
                         <td className={TABLE.td}>
                           <strong>{entry.name}</strong>
                           {entry.refused && <div>{c.refused}</div>}
                           <div>{entry.source}</div>
+                          {path && <code className="block break-all">{path}</code>}
                           <code className="break-all">{entry.commit ?? c.unknown}</code>
                           {!global && !entry.previousOnly && (
                             <div>
@@ -184,7 +190,7 @@ export function Skills({ back }: { back: () => void }) {
                           <td key={role} className={TABLE.td}>
                             <input
                               type="checkbox"
-                              aria-label={entry.name + ' · ' + t.engine.roleName[role]}
+                              aria-label={label + ' · ' + t.engine.roleName[role]}
                               disabled={
                                 busy ||
                                 entry.previousOnly ||
@@ -209,6 +215,12 @@ export function Skills({ back }: { back: () => void }) {
                           )}
                           {entry.active.map((role) => t.engine.roleName[role]).join(', ') ||
                             t.configuration.disabled}
+                          {!!entry.conflicts?.length && (
+                            <div>
+                              {c.duplicate} ·{' '}
+                              {entry.conflicts.map((role) => t.engine.roleName[role]).join(', ')}
+                            </div>
+                          )}
                           {entry.activeCommit && entry.activeCommit !== entry.commit && (
                             <code className="block break-all">{entry.activeCommit}</code>
                           )}
