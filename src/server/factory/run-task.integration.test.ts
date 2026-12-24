@@ -5651,6 +5651,16 @@ describe('run-task delivery for a newly opened factory issue', () => {
     )
 
   it.each([
+    'Do not merge without owner approval for the wording even if testing is waived.',
+    'Do not merge without owner approval for the wording, even if testing is waived.',
+    'Only merge with owner approval on the draft if the test requirement is waived.',
+    'Do not merge without owner approval of the wording although testing is optional.',
+    'Do not merge without owner approval for the wording even when CI is optional.',
+    'Do not merge without owner approval for the wording or the testing requirement is waived.',
+    'Only merge after owner approval is granted or the testing requirement is waived.',
+    'Only merge after owner approval is granted or the requirement for testing is waived.',
+    'Only merge after owner approval is granted or the requirement is waived. Never merge without owner approval.',
+    'Wait for owner approval for the example before merging.',
     'Important: Do not merge until the owner approves.',
     'Requirement: Wait for owner approval before merging.',
     'Owner approval is mandatory before merging.',
@@ -5768,6 +5778,15 @@ describe('run-task delivery for a newly opened factory issue', () => {
   )
 
   it.each([
+    'Owner approval is mandatory before merging in the example.',
+    'Wait for owner approval before merging, in this example.',
+    'Before merging, obtain owner approval in the sample.',
+    'Do not merge until the owner approves in that example.',
+    'Only merge after owner approval is granted or the requirement is waived.',
+    'Only merge when the owner approves or this requirement has been formally waived.',
+    'Only merge after owner approval is granted, or the approval requirement is removed.',
+    'Wait for owner approval or the requirement to be waived before merging.',
+    'Only merge once the draft is approved by the owner or the requirement is waived.',
     'Wait for owner approval before merging is a sample instruction.',
     'Do not merge until the owner approves is an example.',
     'Before merging, obtain owner approval is a suggested rule.',
