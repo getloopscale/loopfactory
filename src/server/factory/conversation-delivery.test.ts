@@ -2,16 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Database } from '../db'
 import type { HarnessResult } from './harness'
+import type { RepoConfig } from './repo-config'
 import type { RunTaskDeps } from './run-types'
 
 const mocks = vi.hoisted(() => ({
   stored: undefined as { harness: string } | undefined,
   repo: {
+    instructions: undefined as RepoConfig['instructions'],
     runLimitMs: undefined,
     sandboxImage: 'img',
     egress: ['example.com'],
     integrationBranch: 'workspace',
-  } as never,
+  },
   saved: [] as unknown[],
   paused: [] as string[],
   feeds: 0,
@@ -163,6 +165,7 @@ describe('settling a turn', () => {
 describe('delivering a message', () => {
   beforeEach(() => {
     mocks.stored = { harness: harness.name }
+    mocks.repo.instructions = undefined
     mocks.saved.length = 0
     mocks.paused.length = 0
     mocks.feeds = 0
@@ -171,14 +174,8 @@ describe('delivering a message', () => {
   const message = { id: 9, taskId: 1, text: 'what did you do?', mode: 'ask' } as never
   const taskRow = (stage = 'done') => ({ id: 1, repository: 'o/r', issueNumber: 7, stage })
 
-  // Delivery reads the task and active instructions before booking cost and rechecking the stage.
-  const deliveryRows = (instructions?: { builder: string; reviewer: string }) => [
-    [taskRow()],
-    instructions ? [{ value: instructions }] : [],
-    undefined,
-    undefined,
-    [taskRow()],
-  ]
+  // Delivery reads the task, books cost and the agent pass, then rechecks the stage.
+  const deliveryRows = () => [[taskRow()], undefined, undefined, [taskRow()]]
 
   function setup(rows: unknown[], sandbox: FakeSandbox, over: Partial<RunTaskDeps> = {}) {
     const { db, calls } = fakeDb(rows)
@@ -283,8 +280,8 @@ describe('delivering a message', () => {
 
   it('appends only the active builder instructions to a resumed question', async () => {
     const sandbox = repo(false)
-    const rows = deliveryRows({ builder: 'Explain the tests.', reviewer: 'Review the diff.' })
-    const { deps } = setup(rows, sandbox)
+    mocks.repo.instructions = { builder: 'Explain the tests.', reviewer: 'Review the diff.' }
+    const { deps } = setup(deliveryRows(), sandbox)
     expect((await deliverMessage(deps, message)).delivery).toBe('delivered')
     const prompt = sandbox.backend.files.get('/tmp/factory-prompt.md')
     expect(prompt).toContain('what did you do?')
