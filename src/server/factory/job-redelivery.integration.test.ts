@@ -18,6 +18,7 @@ import {
 } from '../db/schema'
 import { claimTurn, createSession, eventsAfter, getSession, sendMessage } from '../code/store'
 
+import { retryableFailure } from '../../shared/panel'
 import { FakeGithub } from '../../test/fake-github'
 import { runDueRetries } from '../panel/retry-waiting'
 import { recordDrainSql } from '../self-deploy/drain-record'
@@ -448,6 +449,57 @@ describe('a conversation delivered again when a message is not its own (#948)', 
   })
 })
 
+const busyInvocation = 'b'.repeat(32)
+const crashedInvocation = 'a'.repeat(32)
+
+it.each(['run-task', 'resume-task'])(
+  'excludes an independently stopped %s with a live lease from another worker’s drain',
+  async (name) => {
+    const crashed = await aTask('verify')
+    const input =
+      name === 'resume-task'
+        ? { taskId: crashed, questionId: await anAnswer(crashed) }
+        : { taskId: crashed }
+    const unrelated = await aJob(name, input)
+    await delivered(unrelated)
+    await holdRun(getDb(), crashed, unrelated, crashedInvocation)
+    const busy = await aTask('review')
+    const busyInput =
+      name === 'resume-task' ? { taskId: busy, questionId: await anAnswer(busy) } : { taskId: busy }
+    const killed = await aJob(name, busyInput)
+    await delivered(killed)
+    await holdRun(getDb(), busy, killed, busyInvocation)
+    await getPool().query(recordDrainSql(83, [busyInvocation]))
+    await handler('../jobs/' + name, input, await delivered(unrelated))
+    const failure = (await lastEvent(crashed))?.detail as Record<string, unknown>
+    expect(failure).not.toHaveProperty('deployAttemptId')
+    expect(retryableFailure(failure)).toBeNull()
+    expect(await stageOf(crashed)).toBe('failed')
+    await handler('../jobs/' + name, busyInput, await delivered(killed))
+    expect((await lastEvent(busy))?.detail).toMatchObject({ deployAttemptId: 83 })
+  },
+)
+
+it.each(['ended', 'superseded', 'cancelled'])(
+  'leaves a recorded run alone after it is %s',
+  async (change) => {
+    const taskId = await aTask('verify')
+    const jobId = await aJob('run-task', { taskId })
+    await delivered(jobId)
+    await holdRun(getDb(), taskId, jobId, busyInvocation)
+    await getPool().query(recordDrainSql(83, [busyInvocation]))
+    if (change === 'superseded') await holdRun(getDb(), taskId, 'new-job', busyInvocation)
+    else
+      await getDb()
+        .update(task)
+        .set(change === 'ended' ? { runJobEndedAt: new Date() } : { stage: 'cancelled' })
+        .where(eq(task.id, taskId))
+    await handler('../jobs/run-task', { taskId }, await delivered(jobId))
+    expect(await stageOf(taskId)).toBe(change === 'cancelled' ? 'cancelled' : 'verify')
+    expect(await lastEvent(taskId)).toBeUndefined()
+  },
+)
+
 it('deploys after a bounded drain and automatically continues the interrupted build on its branch', async () => {
   const taskId = await aTask('build')
   const jobId = await aJob('run-task', { taskId })
@@ -455,7 +507,7 @@ it('deploys after a bounded drain and automatically continues the interrupted bu
   const options = { maxAttemptsByName: { 'run-task': definition.maxAttempts! } }
   const [first] = await jobBackend().dequeue(options)
   expect(first.jobId).toBe(jobId)
-  await getPool().query('update task set run_job_id=$1 where id=$2', [jobId, taskId])
+  await holdRun(getDb(), taskId, jobId, busyInvocation)
   const commit = 'b'.repeat(40)
   const worker = 'aifactory-worker@1.service'
   let elapsed = 0
@@ -474,8 +526,8 @@ it('deploys after a bounded drain and automatically continues the interrupted bu
       resultFile: '/state/result',
     },
     {
-      recordDrain: async (id) => {
-        await getPool().query(recordDrainSql(id))
+      recordDrain: async (id, _signal, invocations) => {
+        await getPool().query(recordDrainSql(id, invocations))
       },
       now: () => elapsed,
       sleep: async (ms) => {
@@ -484,6 +536,8 @@ it('deploys after a bounded drain and automatically continues the interrupted bu
       run: async (_, args) => {
         if (args.includes('rev-parse')) return commit
         if (args.includes('list-units')) return worker
+        if (args.some((arg) => arg.includes('InvocationID')))
+          return `Id=${worker}\nActiveState=deactivating\nMainPID=123\nInvocationID=${busyInvocation}`
         if (args.includes('show')) return 'deactivating'
         if (args.includes('kill') && args.includes(worker)) {
           killedAt = elapsed
@@ -549,8 +603,8 @@ it.each(['verify', 'review'] as const)(
     const input = { taskId, questionId }
     const id = await aJob('resume-task', input)
     await delivered(id)
-    await holdRun(getDb(), taskId, id)
-    await getPool().query(recordDrainSql(83))
+    await holdRun(getDb(), taskId, id, busyInvocation)
+    await getPool().query(recordDrainSql(83, [busyInvocation]))
     await handler('../jobs/resume-task', input, await delivered(id))
     expect((await lastEvent(taskId))?.detail).toMatchObject({
       failedAt: stage,
@@ -566,11 +620,11 @@ it('does not transfer a drain to a later run of the same task or a stopped merge
   const taskId = await aTask('verify')
   const old = await aJob('run-task', { taskId })
   await delivered(old)
-  await holdRun(getDb(), taskId, old)
+  await holdRun(getDb(), taskId, old, busyInvocation)
   const merge = { taskId: await aTask('merge', 'abc1234'), sha: 'abc1234' }
   const mergeId = await aJob('merge-task', merge)
   await delivered(mergeId)
-  await getPool().query(recordDrainSql(83))
+  await getPool().query(recordDrainSql(83, [busyInvocation]))
   const next = await aJob('run-task', { taskId })
   await delivered(next)
   await holdRun(getDb(), taskId, next)

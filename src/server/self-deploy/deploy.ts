@@ -14,7 +14,7 @@ import {
   type Served,
 } from '../release-check/staging'
 
-import { recordDrainSql } from './drain-record'
+import { isInvocation, recordDrainSql } from './drain-record'
 import { unitName } from './decide'
 import { planPath, resultPath, type DeployResult } from './results'
 
@@ -57,7 +57,7 @@ export type DeployPlan = z.infer<typeof DEPLOY_PLAN>
 
 export type DeployDeps = {
   run: DeployCommand
-  recordDrain: (attemptId: number, signal: AbortSignal) => Promise<void>
+  recordDrain: (attemptId: number, signal: AbortSignal, invocations: string[]) => Promise<void>
   served: () => Promise<Served>
   /** How many migrations the production database has applied. Throws when it cannot be read. */
   migrations: () => Promise<number>
@@ -97,13 +97,43 @@ export function workerUnits(output: string): string[] {
 export const DRAIN_MS = 120_000
 const FORCE_RESERVE_MS = 10_000
 
+// Read named properties together. A unit with only leftover children has no live job owner.
+function drainTargets(output: string, expected: string[]) {
+  const missing = new Set(expected)
+  const targets: { unit: string; invocation?: string }[] = []
+  for (const block of output.trim().split(/\n\n+/)) {
+    const fields = new Map<string, string>()
+    for (const line of block.split('\n')) {
+      const [name, value, extra] = line.split('=')
+      if (!name || value === undefined || extra !== undefined || fields.has(name))
+        throw new Error('Invalid worker properties during drain')
+      fields.set(name, value)
+    }
+    const unit = fields.get('Id')
+    const state = fields.get('ActiveState')
+    const pid = fields.get('MainPID')
+    const id = fields.get('InvocationID')
+    if (!unit || !missing.delete(unit) || !state)
+      throw new Error('Invalid worker state during drain')
+    if (state === 'inactive' || state === 'failed') continue
+    if (!['active', 'activating', 'reloading', 'deactivating'].includes(state))
+      throw new Error('Unknown worker state during drain')
+    if (pid === '0') targets.push({ unit })
+    else if (pid && /^[1-9]\d*$/.test(pid) && id && isInvocation(id))
+      targets.push({ unit, invocation: id })
+    else throw new Error('Missing worker identity during drain')
+  }
+  if (missing.size) throw new Error('Missing worker state during drain')
+  return targets
+}
+
 /** All workers share one clock, even when the systemd bus hangs. */
 export async function drainWorkers(
   deps: Pick<DeployDeps, 'run' | 'now' | 'sleep'>,
   dir: string,
   env: NodeJS.ProcessEnv,
   workers: string[],
-  beforeKill?: (signal: AbortSignal) => Promise<void>,
+  beforeKill?: (signal: AbortSignal, invocations: string[]) => Promise<void>,
 ) {
   const now = deps.now ?? Date.now
   const deadline = now() + DRAIN_MS
@@ -160,7 +190,20 @@ export async function drainWorkers(
       if (!draining.length) return
       if (now() < stopAt) await bounded(forceBy, () => wait(Math.min(1000, stopAt - now())))
     }
-    if (beforeKill) await bounded(forceBy, beforeKill)
+    // A worker may have crashed during the last wait while its job still has a live lease.
+    if (beforeKill) {
+      const states = await control(
+        forceBy,
+        'show',
+        '--property=Id,ActiveState,MainPID,InvocationID',
+        ...draining,
+      )
+      const targets = drainTargets(states, draining)
+      draining = targets.map((target) => target.unit)
+      if (!draining.length) return
+      const ids = targets.flatMap((target) => (target.invocation ? [target.invocation] : []))
+      if (ids.length) await bounded(forceBy, (signal) => beforeKill(signal, ids))
+    }
     // A worker can finish between show and kill. The final stop confirms all units are down.
     await control(forceBy, 'kill', '--signal=KILL', ...draining).catch(() => undefined)
     await control(forceBy, 'stop', ...workers)
@@ -274,8 +317,8 @@ export async function runDeploy(
   if (initial) return initial
 
   try {
-    await drainWorkers(deps, plan.dir, env, workers, (signal) =>
-      deps.recordDrain(plan.attemptId, signal),
+    await drainWorkers(deps, plan.dir, env, workers, (signal, invocations) =>
+      deps.recordDrain(plan.attemptId, signal, invocations),
     )
   } catch (error) {
     return failed('Could not drain workers: ' + message(error), plan.before)
@@ -602,7 +645,7 @@ export async function launchDeploy(
 /** The deps of a real deploy. */
 export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps => ({
   run: runCommand,
-  recordDrain: async (attemptId, signal) => {
+  recordDrain: async (attemptId, signal, invocations) => {
     const c = configFromEnv(env)
     await runCommand(
       'docker',
@@ -617,7 +660,7 @@ export const realDeps = (plan: DeployPlan, env: NodeJS.ProcessEnv): DeployDeps =
         '-v',
         'ON_ERROR_STOP=1',
         '-c',
-        recordDrainSql(attemptId),
+        recordDrainSql(attemptId, invocations),
       ],
       { cwd: plan.dir, env, signal },
     )

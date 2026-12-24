@@ -4,20 +4,28 @@ import type { Database } from '../db'
 import { setting } from '../db/schema'
 
 const PREFIX = 'self-deploy:drain:'
+export const workerKey = (jobId: string) => `${PREFIX}worker:${jobId}`
+
+// systemd gives every start of a unit a distinct INVOCATION_ID, including restarts on the same port.
+export const isInvocation = (id: string) => /^[0-9a-f]{32}$/.test(id) && !/^0+$/.test(id)
 
 /**
  * The transient unit uses psql before checkout. Capture only live first deliveries still holding
  * their task. A later deploy must not overwrite evidence for jobs still awaiting redelivery.
  */
-export function recordDrainSql(attemptId: number): string {
+export function recordDrainSql(attemptId: number, invocations: string[]): string {
   if (!Number.isSafeInteger(attemptId) || attemptId <= 0) throw new Error('Invalid deploy attempt')
+  if (!invocations.length || !invocations.every(isInvocation))
+    throw new Error('Invalid worker invocation')
   return `with expired as (
     delete from setting where key like '${PREFIX}%' and updated_at < now() - interval '1 day'
   )
   insert into setting (key, value)
   select '${PREFIX}' || j.name || ':' || t.id || ':' || t.run_job_id, '${attemptId}'
   from loopzero_jobs j join task t on t.run_job_id = j.id::text
-  where j.name in ('run-task', 'resume-task') and j.attempts = 1
+  join setting w on w.key = '${workerKey('')}' || t.run_job_id
+  where w.value in (${invocations.map((id) => `'${id}'`).join(',')})
+    and j.name in ('run-task', 'resume-task') and j.attempts = 1
     and j.failed_at is null and j.locked_until > now() and t.run_job_ended_at is null
     and j.input->>'taskId' = t.id::text
   on conflict (key) do nothing`

@@ -26,6 +26,16 @@ const DUMP = '/home/factory/backups/aifactory/factory-20261222-100000.dump'
 const WORKERS =
   'aifactory-worker@1.service loaded active running w\naifactory-worker@2.service loaded active running w\n'
 
+function liveWorkers(args: string[]) {
+  return args
+    .filter((arg) => arg.endsWith('.service'))
+    .map(
+      (unit, i) =>
+        `Id=${unit}\nActiveState=deactivating\nMainPID=123\nInvocationID=${String(i + 1).repeat(32)}`,
+    )
+    .join('\n\n')
+}
+
 const PLAN: DeployPlan = {
   attemptId: 4,
   tag: 'v0.31.0',
@@ -50,6 +60,7 @@ type Setup = {
   afterDrain?: 'moved' | 'fetch' | 'rev-parse' | 'invalid'
   busy?: boolean
   recordFails?: boolean
+  finalState?: string
   /** Why the restore fails, when it does. */
   restoreFails?: string
 }
@@ -70,6 +81,7 @@ function deploy(setup: Setup) {
       steps.push(line)
       if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
       if (line.startsWith('systemctl --user list-units')) return WORKERS
+      if (line.includes('InvocationID')) return setup.finalState ?? liveWorkers(args)
       if (line.startsWith('systemctl --user show'))
         return setup.busy ? 'inactive\ndeactivating' : 'inactive\ninactive'
       if (clock && setup.afterDrain && command === 'git') {
@@ -149,6 +161,19 @@ describe('runDeploy (#1188)', () => {
     ).toEqual(['record drain 4', 'systemctl --user kill --signal=KILL aifactory-worker@2.service'])
     expect(run.steps.slice(-2)).toEqual(RESTART)
   })
+
+  it.each(['unknown', 'deactivating\nInvocationID=' + 'a'.repeat(32)])(
+    'refuses inconsistent identity data before recording or killing workers (%s)',
+    async (state) => {
+      const finalState = `Id=aifactory-worker@2.service\nActiveState=${state}\nMainPID=123\nInvocationID=${'b'.repeat(32)}`
+      const run = deploy({ served: [{ commit: TARGET }], busy: true, finalState })
+      expect(await run.result).toMatchObject({ outcome: 'failed' })
+      expect(run.steps.some((step) => step.startsWith('record') || step.includes(' kill '))).toBe(
+        false,
+      )
+      expect(run.steps.at(-1)).toBe(RESTART[1])
+    },
+  )
 
   it('restarts workers without killing them if the drain cannot be recorded', async () => {
     const run = deploy({ served: [], busy: true, recordFails: true })
@@ -509,6 +534,43 @@ describe('launchDeploy', () => {
 })
 
 describe('one deadline for every worker', () => {
+  it('rechecks worker identity after the last wait and excludes an independent crash', async () => {
+    let now = 0
+    const calls: string[][] = []
+    const record = vi.fn(async () => {})
+    await drainWorkers(
+      {
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms
+        },
+        run: async (_, args) => {
+          calls.push(args)
+          if (args.includes('list-units')) return WORKERS
+          if (args.includes('--property=Id,ActiveState,MainPID,InvocationID'))
+            return [
+              'Id=aifactory-worker@1.service\nActiveState=failed\nMainPID=0',
+              'Id=aifactory-worker@2.service\nActiveState=deactivating\nMainPID=123\nInvocationID=' +
+                'b'.repeat(32),
+            ].join('\n\n')
+          if (args.includes('show')) return 'deactivating\ndeactivating'
+          return ''
+        },
+      },
+      PLAN.dir,
+      {},
+      [],
+      record,
+    )
+    expect(record).toHaveBeenCalledWith(expect.any(AbortSignal), ['b'.repeat(32)])
+    expect(calls.find((args) => args.includes('kill'))).toEqual([
+      '--user',
+      'kill',
+      '--signal=KILL',
+      'aifactory-worker@2.service',
+    ])
+  })
+
   it('counts discovery and stop time against the grace period and kills both remaining workers together', async () => {
     let now = 0
     const calls: string[] = []
@@ -543,6 +605,7 @@ describe('one deadline for every worker', () => {
           run: async (_: string, args: string[]) => {
             if (args.includes(hung)) return new Promise<string>(() => {})
             if (args.includes('list-units')) return WORKERS
+            if (args.some((arg) => arg.includes('InvocationID'))) return liveWorkers(args)
             return 'active\nactive'
           },
         }
@@ -603,6 +666,7 @@ it('replaces a pending restart and drains an already deactivating worker before 
             : ''
         if (args.includes('stop') && args.includes(worker) && args.includes('--job-mode=replace'))
           restart = false
+        if (line.includes('InvocationID')) return liveWorkers(args)
         if (args.includes('show')) return 'deactivating'
         if (args.includes('backup')) return JSON.stringify({ event: 'backup', path: DUMP })
         return ''
