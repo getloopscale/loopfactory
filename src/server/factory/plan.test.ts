@@ -10,112 +10,26 @@ const issue = (n: number) => ({ title: `Issue ${n}`, body: `Do ${n}` })
 const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(plan)}`
 
 describe('parsePlan', () => {
-  it.each([
-    'Update the existing GitHub Actions workflow file',
-    'Add a GitHub Actions test workflow',
-    'Create a test .github/workflows/ci.yml',
-    'Modify [.github/workflows/ci.yml](https://example.com/ci)',
-    'Remove [GitHub Actions workflow](https://example.com/ci)',
-    'Create a GitHub Actions workflow file',
-    'Add a CI workflow (GitHub Actions)',
-    'Use .github/workflows/ci.yml to define a new test workflow',
-    'Remove [ci.yml](.github/workflows/ci.yml)',
-    'Modify the GitHub Actions workflow YAML file',
-    'Delete [the workflow](./.github/workflows/ci.yml)',
-    'Use .github/CODEOWNERS to add a new reviewer',
-    'Run npm publish --dry-run=false',
-    'Run npm publish --dry-run and npm publish',
-    'Run npm publish --dry-run --no-dry-run',
-    'Use .github/workflows/ci.yml as a template and edit .github/CODEOWNERS',
-    'Remove the GitHub Actions workflow file (ci.yml)',
-    'Run npm publish --dry-run && npm publish',
-    'Run npm publish --dry-run and publish the package',
-    'Add a GitHub Actions CI workflow to run tests',
-    'Create a workflow to build and test on GitHub Actions',
-    'Update GitHub issue #42 directly',
-    '- npm publish',
-    'Create [ci.yml](.github/workflows/ci.yml)',
-    'Test automation: create .github/workflows/ci.yml',
-    'Test suite must run via a new .github/workflows/ci.yml',
-    'Add a workflow to run tests on GitHub Actions',
-    'Create a workflow running tests on GitHub Actions',
-    'Add a CI workflow triggered by pull requests',
-    'Create a workflow that builds the app using GitHub Actions',
-    'Test setup requires adding .github/workflows/test.yml',
-    'Documentation: update GitHub issue #42',
-    'Test automation: publish packages',
-    'Add a badge to .github/README.md',
-    'Set up CI with GitHub Actions',
-    'Configure GitHub Actions to run tests',
-    'Update GitHub issue #42',
-    'Change the title of the pull request',
-    'Publish packages',
-    'Publish the CLI to npm',
-    'Publish packages without a dry run',
-    'Create a test workflow at .github/workflows/test.yml',
-    'Document the CLI and update GitHub issue #42',
-    'Read the configuration, then edit .github/CODEOWNERS',
-    'Add a workflow for GitHub Actions',
-    'Document the CLI, create .github/workflows/ci.yml, and publish packages',
-    'Read the README, update GitHub issue #42',
-    'Add tests and a CI workflow',
-    'Create a new GitHub Actions workflow',
-  ])('excludes "%s" in either field even as the only step', (request) => {
-    for (const step of [
-      { title: request, body: 'Required.' },
-      { title: 'Delivery', body: request },
-    ]) {
-      const draft = parsePlan(ending({ issues: [step] }))!
-      expect(draft.items).toEqual([])
-      expect(draft.summary).toContain('Left to a person')
-    }
+  it('excludes a step that declares .github/workflows/ci.yml in its files', () => {
+    const step = { title: 'Set up CI', body: 'Run the tests.', files: ['.github/workflows/ci.yml'] }
+    const draft = parsePlan(ending({ issues: [issue(1), step, issue(2)] }))!
+    expect(draft.items).toEqual([issue(1), issue(2)])
+    expect(draft.summary).toContain('Left to a person: Set up CI (a change under .github/)')
+  })
+
+  it('keeps a step that declares README.md, without its files', () => {
+    const step = { title: 'Document the CLI', body: 'Describe the commands.', files: ['README.md'] }
+    expect(parsePlan(ending({ summary: 'One step.', issues: [step] }))).toEqual({
+      summary: 'One step.',
+      items: [{ title: step.title, body: step.body }],
+    })
   })
 
   it.each([
-    ['Add [CI](.github/workflows/ci.yml) to README.md', 'Verify the result.'],
-    ['Update README.md to describe .github/workflows/ci.yml', 'Verify the result.'],
-    [
-      'Add a link to https://github.com/org/repo/blob/main/.github/workflows/ci.yml in README.md',
-      'Verify the result.',
-    ],
-    ['Update the issue title in the sidebar', 'Verify the result.'],
-    [
-      'Add [CI](https://github.com/org/repo/blob/main/.github/workflows/ci.yml) to README.md',
-      'Verify the destination.',
-    ],
-    ['Document the release command', 'Run npm publish --dry-run to verify package contents.'],
-    ['Use .github/workflows/ci.yml as a fixture', 'Check the parser.'],
-    ['Add a GitHub Actions workflow file example to README.md', 'Only change the docs.'],
-    ['Run npm publish --dry-run', 'Verify the result.'],
-    ['Remove [CI](.github/workflows/ci.yml) from docs/setup.md', 'Verify the result.'],
-    ['Update the pull request body in the preview panel', 'Verify the result.'],
-    ['Run pnpm publish --access public --dry-run', 'Verify the result.'],
-    ['Run yarn publish --dry-run=true', 'Verify the result.'],
-    ['Read .github/workflows/ci.yml to document the build', 'Verify the result.'],
-    ['Add a link to [CI](.github/workflows/ci.yml)', 'Verify the result.'],
-    ['Add a status badge for .github/workflows/ci.yml to README.md', 'Show the build result.'],
-    ['Add a README link pointing to .github/workflows/ci.yml', 'Use relative paths.'],
-    ['Add a link to ./.github/workflows/ci.yml', 'Use the README.'],
-    ['Document the pipeline', 'Add a [workflow link](.github/workflows/ci.yml).'],
-    ['Update the issue details page', 'Render the issue title.'],
-    ['Add a link to .github/workflows/ci.yml in README.md', 'Keep the link relative.'],
-    ['Add a CI workflow badge to README.md', 'Show its status.'],
-    ['Update the pull request review panel', 'Show a list of reviews.'],
-    ['Add a GitHub Actions workflow status widget', 'Display the latest result.'],
-    ['Update README.md', 'Link to the existing .github/workflows/ci.yml.'],
-    ['Display the issue title', 'Add tests.'],
-    ['Show the pull request body', 'Link to the source on GitHub.'],
-    ['Document the CI workflow', 'Explain how to set up CI with GitHub Actions.'],
-    ['Test the workflow parser', 'Use .github/workflows/ci.yml as a fixture.'],
-    ['Document npm publish', 'Add tests for the npm publish command.'],
-    ['Update issue title rendering', 'Show the issue title on GitHub.'],
-    ['Add GitHub Actions documentation', 'Describe the CI workflow.'],
-    ['Update GitHub Actions workflow documentation', 'Describe the existing setup.'],
-    ['Update the issue list', 'Display the title on GitHub.'],
-    ['Document releases', 'Explain how to publish packages with npm publish.'],
-    ['Add tests for issue titles', 'Do not update GitHub issue #42.'],
-    ['Display release status', 'Check whether the CI workflow passed.'],
-  ])('keeps descriptive references in "%s" without changing the summary', (title, body) => {
+    ['Set up CI with GitHub Actions', 'Create a GitHub Actions workflow that runs the tests.'],
+    ['Publish packages', 'Update GitHub issue #42 when the release is out.'],
+    ['Add a CI badge', 'Link to https://github.com/o/app/blob/main/.github/workflows/ci.yml.'],
+  ])('keeps a step that only mentions GitHub in its text: %s', (title, body) => {
     const step = { title, body }
     expect(parsePlan(ending({ summary: 'One step.', issues: [step] }))).toEqual({
       summary: 'One step.',
@@ -124,18 +38,13 @@ describe('parsePlan', () => {
   })
 
   it.each([
-    ['Add CI', 'Create `.github/workflows/ci.yml` to run tests.', '.github/'],
-    ['Update .github/CODEOWNERS', 'Add a reviewer.', '.github/'],
-    ['Add a CI workflow', 'Run the tests.', 'GitHub Actions workflow'],
-    ['Release', 'Run pnpm publish.', 'publishing a package'],
-    ['Update the issue body', 'Describe the fix.', 'editing an issue'],
-    ['Edit GitHub issue #42', 'Describe the fix.', 'editing an issue'],
-    ['Edit the pull request title', 'Mention the change.', 'editing an issue'],
-  ])('leaves %s to a person even when proposed as an issue', (title, body, reason) => {
-    const draft = parsePlan(ending({ issues: [issue(1), { title, body }, issue(2)] }))!
-    expect(draft.items).toEqual([issue(1), issue(2)])
-    expect(draft.summary).toContain(`Left to a person: ${title}`)
-    expect(draft.summary).toContain(reason)
+    ['Add CI', 'Create `.github/workflows/ci.yml` to run tests.'],
+    ['Update .github/CODEOWNERS', 'Add a reviewer.'],
+    ['Add CI', 'Create [ci.yml](./.github/workflows/ci.yml).'],
+  ])('excludes a step that names a path under .github/ in its text: %s', (title, body) => {
+    const draft = parsePlan(ending({ issues: [{ title, body }] }))!
+    expect(draft.items).toEqual([])
+    expect(draft.summary).toContain(`Left to a person: ${title} (a change under .github/)`)
   })
 
   it('keeps explicit and detected work visible ahead of a long summary', () => {
@@ -143,10 +52,12 @@ describe('parsePlan', () => {
       ending({
         summary: 'S'.repeat(600),
         leftToPerson: [' Add CI ', 'Add CI', null, ''],
-        issues: [issue(1), { title: 'Release', body: 'Publish the package' }],
+        issues: [issue(1), { title: 'Release', body: 'Edit .github/release.yml' }],
       }),
     )!
-    expect(draft.summary).toMatch(/^Left to a person: Add CI; Release \(publishing a package\)/)
+    expect(draft.summary).toMatch(
+      /^Left to a person: Add CI; Release \(a change under \.github\/\)/,
+    )
     expect(draft.summary).toHaveLength(600)
     expect(draft.items).toEqual([issue(1)])
   })
@@ -221,6 +132,7 @@ describe('planPrompt', () => {
     expect(prompt).toContain('publish packages')
     expect(prompt).toContain('edit GitHub issues or pull requests')
     expect(prompt).toContain('"leftToPerson"')
+    expect(prompt).toContain('"files"')
   })
 
   it('names the repository and the goal, forbids changes, and asks for independent issues', () => {

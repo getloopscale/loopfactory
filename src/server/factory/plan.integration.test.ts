@@ -89,52 +89,18 @@ const planned = JSON.stringify({
 })
 
 describe('runPlan', () => {
-  const workflow = { title: 'Set up CI', body: 'Add .github/workflows/ci.yml' }
+  const workflow = {
+    title: 'Set up CI',
+    body: 'Run the tests.',
+    files: ['.github/workflows/ci.yml'],
+  }
 
-  const restricted = [
-    'Create a GitHub Actions workflow file',
-    'Add a CI workflow (GitHub Actions)',
-    'Use .github/workflows/ci.yml to define a new test workflow',
-    'Remove [ci.yml](.github/workflows/ci.yml)',
-    'Test automation: create .github/workflows/ci.yml',
-    'Test suite must run via a new .github/workflows/ci.yml',
-    'Add a workflow to run tests on GitHub Actions',
-  ].map((title) => ({ title, body: 'Run the tests.' }))
-
-  it('keeps UI, link and badge changes selectable alongside excluded workflow requests', async () => {
+  it('stores only selectable steps in order and explains the omitted work before confirmation', async () => {
     const id = await newPlan()
-    const feasible = [
-      'Add [CI](.github/workflows/ci.yml) to README.md',
-      'Update README.md to describe .github/workflows/ci.yml',
-      'Add a link to https://github.com/org/repo/blob/main/.github/workflows/ci.yml in README.md',
-      'Update the issue title in the sidebar',
-      'Run npm publish --dry-run',
-      'Update the issue details page',
-      'Add a link to .github/workflows/ci.yml in README.md',
-      'Add a CI workflow badge to README.md',
-    ].map((title) => ({ title, body: 'Update the display.' }))
-    const issues = [...restricted, ...feasible]
-    await runPlan(deps(agent(answer(JSON.stringify({ issues })))), id)
-
-    const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
-    expect(row.status).toBe('ready')
-    for (const step of restricted) expect(row.summary).toContain(step.title)
-    const items = await getDb()
-      .select()
-      .from(planItem)
-      .where(eq(planItem.planId, id))
-      .orderBy(planItem.position)
-    expect(items).toMatchObject(
-      feasible.map((item, position) => ({ ...item, position, selected: true })),
-    )
-  })
-
-  it('stores only feasible steps in order and explains the omitted work before confirmation', async () => {
-    const id = await newPlan()
-    const first = { title: 'Display the issue title', body: 'Add tests.' }
-    const last = { title: 'Document the CI workflow', body: 'Explain the checks on GitHub.' }
+    const first = { title: 'Set up CI with GitHub Actions', body: 'Add tests.' }
+    const last = { title: 'Document the CI workflow', body: 'Explain the checks.' }
     const reply = {
-      issues: [first, workflow, { title: 'Release', body: 'Publish packages' }, last],
+      issues: [first, workflow, { ...last, files: ['README.md'] }],
       leftToPerson: ['Publish the package'],
     }
     await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
@@ -142,8 +108,7 @@ describe('runPlan', () => {
     const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
     expect(row.status).toBe('ready')
     expect(row.summary).toContain('Left to a person: Publish the package')
-    expect(row.summary).toContain('Set up CI')
-    expect(row.summary).toContain('Release (publishing a package)')
+    expect(row.summary).toContain('Set up CI (a change under .github/)')
     const items = await getDb()
       .select()
       .from(planItem)
@@ -156,19 +121,16 @@ describe('runPlan', () => {
   })
 
   it.each([
-    ...restricted.map((step) => ({ issues: [step] })),
     { issues: [workflow], leftToPerson: [] },
+    { issues: [{ title: 'Set up CI', body: 'Create .github/workflows/ci.yml.' }] },
     { issues: [], leftToPerson: ['Set up CI'] },
-    { issues: [{ title: 'Set up CI with GitHub Actions', body: 'Run tests.' }] },
-    { issues: [{ title: 'Update GitHub issue #42', body: 'Describe the fix.' }] },
-    { issues: [{ title: 'Publish packages', body: 'Release the CLI.' }] },
   ])('explains a human-only plan without creating any steps: %j', async (reply) => {
     const id = await newPlan('Add a CI workflow that runs the tests')
     await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
 
     const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
     expect(row.status).toBe('failed')
-    expect(row.error).toContain(`Left to a person: ${reply.issues[0]?.title ?? 'Set up CI'}`)
+    expect(row.error).toContain('Left to a person: Set up CI')
     expect(row.costUsd).toBeCloseTo(0.07)
     expect(await getDb().select().from(planItem).where(eq(planItem.planId, id))).toEqual([])
   })

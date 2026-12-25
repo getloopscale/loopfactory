@@ -15,6 +15,7 @@ import { dropGithubCredential, githubEgress } from './credential-renewal'
 import {
   FORBIDDEN_PATHS,
   forbiddenPathsRule,
+  isForbiddenPath,
   type CodingHarness,
   type HarnessResult,
 } from './harness'
@@ -49,7 +50,7 @@ Break the goal into at most ${MAX_ITEMS} GitHub issues, each one a coding agent 
 - Each issue must stand alone: it must not depend on another issue being merged first.
 - Each one must be small enough for one pull request.
 - Each body says what to build and where, then lists acceptance criteria as behavior someone can check ("the function returns X for Y", "the test for Z passes"), never as effort or file counts.
-- Name the files and the existing code the agent should look at when you know them.
+- Name the files and the existing code the agent should look at when you know them, and list in files each path the issue creates or changes.
 The builder has these restrictions:
 ${forbiddenPathsRule()}
 - Do not create or edit GitHub Actions workflows, publish packages, or edit GitHub issues or pull requests.
@@ -57,115 +58,21 @@ List each restricted request in leftToPerson, describing what a person must do. 
 ${input.knowledgeDir ? `- Keep each issue within the owner's rules; name the rule when it decides how something is built.\n\n${knowledgeRules(input.knowledgeDir)}\n` : ''}
 Finish with one JSON object on its own, and nothing after it:
 
-{"summary":"one or two sentences on how you split the work","issues":[{"title":"short imperative title","body":"markdown body"}],"leftToPerson":["work only a person can do"]}
+{"summary":"one or two sentences on how you split the work","issues":[{"title":"short imperative title","body":"markdown body","files":["paths the issue creates or changes"]}],"leftToPerson":["work only a person can do"]}
 `
 }
 
-// Match the object of a change. In "update the issue details page" the object is the
-// page, whereas in "update the issue to describe the fix" it ends before "to".
-const targetEnd =
-  /^(?:$|[.:"]| \(| (?:to|for|on|in|at|from|by|via|using|with|that|which|so|when|as|under|into|named|called|directly|and|or)\b)/
-const workflowChange =
-  /\b(?:add|set up|setup|create|configure|enable|implement|install|change|edit|update|modify|remove|delete|fix|define|rewrite|replace|rename) (?:an? |the )?(?:new |existing |current )?(github actions(?: [\w-]+){0,3} workflows?|github actions|ci workflows?|workflows?|ci)\b/g
-const issueChange =
-  /\b(?:edit|update|modify|change|rewrite|rename|close|reopen) (?:an? |the )?(?:(?:title|body|description) of (?:an? |the )?)?(?:github )?(?:(?:issues?|pull requests?|prs?)(?: #\d+)?|#\d+)(?:'s)?(?: (?:title|body|description))?\b/g
-
-function changesWorkflow(text: string) {
-  for (const match of text.matchAll(workflowChange)) {
-    const purpose = text
-      .slice(match.index + match[0].length)
-      .replace(/^ (?:ya?ml )?(?:files?|definitions?|configuration|ya?ml)\b/, '')
-    if (
-      !targetEnd.test(purpose) &&
-      !/^ (?:running|triggered|executing|building|testing)\b/.test(purpose)
-    )
-      continue
-    if (/^(?:github actions|ci workflows?)/.test(match[1]) || /\bgithub actions\b/.test(purpose))
-      return true
-  }
-  return false
-}
-
-// Read Markdown destinations as paths. Adding a link to a document changes the
-// document, while removing the linked file itself changes the repository.
-function changesPath(text: string, path: string) {
-  for (let i = text.indexOf(path); i !== -1; i = text.indexOf(path, i + path.length)) {
-    const before = text.slice(0, i).replace(/(?:https?:\/\/[^\s()]*\/|(?:\.\/)+)$/, '')
-    const after = text.slice(i).replace(/^\S+/, '')
-    if (
-      /\b(?:links? (?:pointing )?to|badges? for|reference to|read|inspect|parse|document|describe|explain|display|show) (?:the )?(?:existing )?(?:file )?$/.test(
-        before,
-      )
-    )
-      continue
-    if (
-      /\buse $/.test(before) &&
-      /^ as (?:an? |the )?(?:fixture|example|reference|input|template)\b/.test(after)
-    )
-      continue
-    if (/^ (?:to|from|in) (?:the )?(?:readme\b|docs?\b|documentation\b|\S+\.md\b)/.test(after))
-      continue
-    return true
-  }
-  return false
-}
-
-function changesIssue(text: string) {
-  for (const match of text.matchAll(issueChange)) {
-    const rest = text.slice(match.index + match[0].length)
-    if (!targetEnd.test(rest)) continue
-    if (
-      /^ (?:in|on|within|for) (?:the )?(?:[\w-]+ ){0,3}(?:ui|sidebar|panel|page|view|screen|component|widget|dialog|preview|card|table|list|header|modal|form)\b/.test(
-        rest,
-      )
-    )
-      continue
-    return true
-  }
-  return false
-}
-
-function publishesPackage(text: string) {
-  if (/(?:^|\b(?:run|execute|invoke) |: )(?:npm|pnpm|yarn) publish\b/.test(text))
-    return (
-      / --(?:no-dry-run|dry-run=false)\b/.test(text) ||
-      !/ --dry-run(?:=true)?(?:\s|\.?$)/.test(text)
-    )
-  return /\bpublish(?:es|ing)?\b[^.]*\b(?:packages?|npm|registry)\b/.test(text)
-}
-
-function personReason(title: string, body: string) {
-  const clauses = `${title}\n${body}`
-    .toLowerCase()
-    .replace(/[`*]/g, '')
-    .replace(/\[([^\]\n]*)\]\(([^)\n]+)\)/g, (_, label: string, url: string) =>
-      FORBIDDEN_PATHS.some((prefix) => url.includes(prefix))
-        ? /\blink$/.test(label)
-          ? `link to ${url}`
-          : url
-        : label,
-    )
-    // Carry the verb across a list of deliverables such as "add tests and a CI workflow".
-    .replace(
-      /\b(add|create|implement) ([^,.;\n]+?) and (?=(?:an? |the )?(?:new )?(?:ci workflow|github actions))/g,
-      '$1 $2 and $1 ',
-    )
-    .split(
-      /[\n,;!?]|&&|\|\||\.\s+|\s+(?:and then|then|but|and(?= (?:npm|pnpm|yarn|add|create|edit|update|publish|run|configure)\b))\s+/,
-    )
-  for (const clause of clauses) {
-    const text = clause
-      .trim()
-      .replace(/^[-+\d.]+ /, '')
-      .replace(/\s+/g, ' ')
-      .split(/\b(?:do not|don't|never|without|how to)\b/, 1)[0]
-      .trim()
-    const path = FORBIDDEN_PATHS.find((prefix) => changesPath(text, prefix))
-    if (path) return `a change under ${path}`
-    if (changesWorkflow(text)) return 'a GitHub Actions workflow'
-    if (changesIssue(text)) return 'editing an issue or a pull request on GitHub'
-    if (publishesPackage(text)) return 'publishing a package'
-  }
+/**
+ * The forbidden path a step declares, in its list of files or as a path in its title or body. Only paths count:
+ * what the prose says about workflows, packages or issues is never read, and a URL is not a path in the repository.
+ */
+function forbiddenPathOf(files: unknown, title: string, body: string) {
+  const declared = Array.isArray(files)
+    ? files.filter((f): f is string => typeof f === 'string')
+    : []
+  const mentioned = `${title}\n${body}`.split(/[\s`'"()[\]<>,;]+/)
+  const path = [...declared.map((f) => f.trim()), ...mentioned].find(isForbiddenPath)
+  if (path) return FORBIDDEN_PATHS.find((p) => path.replace(/^(\.\/)+/, '').startsWith(p))
 }
 
 /** Keep the explanation visible even when the agent uses the entire summary budget. */
@@ -198,8 +105,8 @@ export function parsePlan(text: string): PlanDraft | undefined {
       const title = issue.title.trim()
       const body = issue.body.trim()
       if (!title || !body) continue
-      const reason = personReason(title, body)
-      if (reason) left.add(`${title.slice(0, TITLE_MAX)} (${reason})`)
+      const path = forbiddenPathOf(issue.files, title, body)
+      if (path) left.add(`${title.slice(0, TITLE_MAX)} (a change under ${path})`)
       else if (items.length < MAX_ITEMS)
         items.push({ title: title.slice(0, TITLE_MAX), body: body.slice(0, BODY_MAX) })
     }
