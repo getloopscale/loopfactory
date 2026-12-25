@@ -15,6 +15,7 @@ import { refreshCodexModels } from './codex-models'
 import { CODEX_VERSION, codexCredentialFromEnv } from './harness-codex'
 import { securityEfforts, securityOptions } from './security-role'
 import {
+  automaticReviewers,
   canStart,
   DEFAULT_HARNESS,
   harnessRegistry,
@@ -111,14 +112,13 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     )
   // The reviewer is another agent than the builder when one can start (#1179): the same agent in a fresh session
   // shares the builder's blind spots. FACTORY_REVIEWER or a `reviewer:<name>` label can name any agent.
-  const pickReviewer = (labels: string[], builder: string) =>
-    reviewerFor(registry, {
-      configured: env.FACTORY_REVIEWER,
-      builder,
-      labels,
-      ready: (name) => canStart(registry, name),
-      optionsFor: (engine) => optionsFor(env, 'reviewer', engine),
-    })
+  const reviewerChoice = (labels: string[], builder: string) => ({
+    configured: env.FACTORY_REVIEWER,
+    builder,
+    labels,
+    ready: (name: string) => canStart(registry, name),
+    optionsFor: (engine: string) => optionsFor(env, 'reviewer', engine),
+  })
   const mergerName = env.FACTORY_MERGER
   const pickMerger = (labels: string[]) =>
     mergerName || labels.some((l) => /^merger:/i.test(l))
@@ -140,7 +140,9 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     sandbox: sandboxProviderFromEnv(env),
     harness: pick,
     releaseMode: releaseModeFromEnv(env),
-    reviewer: pickReviewer,
+    reviewer: (labels, builder) => reviewerFor(registry, reviewerChoice(labels, builder)),
+    automaticReviewers: (labels, builder) =>
+      automaticReviewers(registry, reviewerChoice(labels, builder)),
     merger: pickMerger,
     lens: (reviewer) => lensFor(registry, env, reviewer),
     security: () => securityFor(registry, env),
