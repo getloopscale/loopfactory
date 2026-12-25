@@ -486,12 +486,23 @@ export const itemLink = (row: {
       : row.displayIdentifier
     : undefined
 
-/** The commit identity as a git config file. Newlines would start a new setting, so refuse them. */
-export function gitConfig(author: { name: string; email: string }): string {
-  if (/[\r\n]/.test(author.name + author.email)) {
+/**
+ * The commit identity as a git config file. Newlines would start a new setting, so refuse them. `commitAuthor`,
+ * the repository's own author (#1551), goes in `[author]`, quoted so `#`, `;` and spaces stay in the value:
+ * git takes it as the author of every commit and merge it makes, and `[user]` (the App) stays committer.
+ */
+export function gitConfig(
+  author: { name: string; email: string },
+  commitAuthor?: { name: string; email: string },
+): string {
+  const values = [author, commitAuthor].flatMap((a) => (a ? [a.name, a.email] : []))
+  if (values.some((value) => /[\r\n]/.test(value))) {
     throw new StageFailure('the commit author must be a single line')
   }
-  return `[user]\n\tname = ${author.name}\n\temail = ${author.email}\n`
+  const user = `[user]\n\tname = ${author.name}\n\temail = ${author.email}\n`
+  if (!commitAuthor) return user
+  const quoted = (value: string) => `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
+  return `${user}[author]\n\tname = ${quoted(commitAuthor.name)}\n\temail = ${quoted(commitAuthor.email)}\n`
 }
 
 /** A run that continues on the branch the agent pushed, with what to change. */
