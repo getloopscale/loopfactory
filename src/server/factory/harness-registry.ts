@@ -111,6 +111,47 @@ export function plannerFor(
   return planner.name === choice.builder ? undefined : planner
 }
 
+export type ReviewerCandidate = { name: string; harness: () => CodingHarness }
+
+/** Ready alternatives in preference order. Only the selected reviewer needs sandbox setup. */
+export function automaticReviewers(
+  registry: HarnessRegistry,
+  choice: ReviewerChoice,
+): ReviewerCandidate[] {
+  if (choice.configured || choice.labels.some((label) => /^reviewer:/i.test(label))) return []
+  return REVIEWER_PREFERENCE.filter((name) => name !== choice.builder && choice.ready(name)).map(
+    (name) => {
+      let agent: CodingHarness | undefined
+      return {
+        name,
+        harness: () => (agent ??= pickHarness(registry, name, [], 'reviewer', choice.optionsFor)),
+      }
+    },
+  )
+}
+
+export function availableReviewer(
+  candidates: ReviewerCandidate[],
+  builder: CodingHarness,
+  quotas: ReadonlyMap<string, string>,
+) {
+  const skipped: string[] = []
+  for (const candidate of candidates) {
+    const reset = quotas.get(candidate.name)
+    if (!reset) return { reviewer: candidate.harness(), reason: skipped.join(' ') }
+    skipped.push(`Skipped ${candidate.name} because its quota is exhausted until ${reset}.`)
+  }
+  return { reviewer: builder, reason: skipped.join(' ') }
+}
+
+type ReviewerChoice = {
+  configured?: string
+  builder: string
+  labels: string[]
+  ready: (name: string) => boolean
+  optionsFor?: (engine: string) => HarnessOptions | undefined
+}
+
 /**
  * The agent that reviews a task: a `reviewer:<name>` label, else the one the owner configured, else
  * `defaultReviewerName`. Nothing when that is the builder's own agent and nobody asked for it, so the run reviews
@@ -118,13 +159,7 @@ export function plannerFor(
  */
 export function reviewerFor(
   registry: HarnessRegistry,
-  choice: {
-    configured?: string
-    builder: string
-    labels: string[]
-    ready: (name: string) => boolean
-    optionsFor?: (engine: string) => HarnessOptions | undefined
-  },
+  choice: ReviewerChoice,
 ): CodingHarness | undefined {
   const labelled = choice.labels.some((l) => /^reviewer:/i.test(l))
   const fallback = choice.configured || defaultReviewerName(choice.builder, choice.ready)
