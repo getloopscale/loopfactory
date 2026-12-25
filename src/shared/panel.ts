@@ -53,11 +53,11 @@ export const COLUMNS: { id: Column }[] = [
 
 /**
  * Why a failed task is not waiting for a person: the agent's usage limit, the environment (GitHub, the
- * network, the sandbox, a restart), an issue it is blocked by that is still open, or checks that fail on the
- * integration branch too (`base`). Each passes, and the factory runs the task again once it has. A failure of
- * the work itself is none of them, and stays with a person.
+ * network, the sandbox), a deploy interruption, an open blocker, or checks that fail on the integration
+ * branch too (`base`). The factory retries a deploy interruption immediately and waits for the other
+ * conditions to pass. A failure of the work itself stays with a person.
  */
-export type Retryable = 'quota' | 'environment' | 'blocked' | 'base' | null
+export type Retryable = 'quota' | 'environment' | 'blocked' | 'base' | 'deploy' | null
 
 /**
  * The sandbox provider has no template of the factory's (E2B answers `404: template 'aifactory-sandbox:4' not
@@ -164,7 +164,7 @@ export function retryableFailure(detail: Record<string, unknown> | null | undefi
     Number.isSafeInteger(detail.deployAttemptId) &&
     detail.deployAttemptId > 0
   )
-    return 'environment'
+    return 'deploy'
   return ENVIRONMENT.test(detail.error) ? 'environment' : null
 }
 

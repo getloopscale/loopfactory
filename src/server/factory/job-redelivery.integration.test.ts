@@ -27,6 +27,7 @@ import { DRAIN_MS, drainWorkers, runDeploy } from '../self-deploy/deploy'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
 import { failStoppedTask, replacementKey, WORKER_STOPPED } from './job-redelivery'
+import { AUTOMATIC_RETRIES } from './transitions'
 import { claimNext } from './message-claim'
 
 const runTask = vi.fn()
@@ -654,7 +655,7 @@ it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed 
       expect(event?.stage).toBe('failed')
       const detail = event?.detail as Record<string, unknown>
       expect(detail.deployAttemptId).toBe(interrupted ? 83 : undefined)
-      expect(retryableFailure(detail)).toBe(interrupted ? 'environment' : null)
+      expect(retryableFailure(detail)).toBe(interrupted ? 'deploy' : null)
     }
     expect(await resumedAtOf(resume.questionId)).toEqual(claimedAt)
   },
@@ -662,6 +663,12 @@ it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed 
 
 it('deploys and retries the interrupted build when kill reports an auxiliary process error', async () => {
   const taskId = await aTask('build')
+  for (let i = 0; i < AUTOMATIC_RETRIES; i++) {
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId, stage: 'intake', detail: { automatic: true } })
+    await getDb().insert(stageEvent).values({ taskId, stage: 'build' })
+  }
   const jobId = await aJob('run-task', { taskId })
   const definition = (await import('../jobs/run-task')).default
   const options = { maxAttemptsByName: { 'run-task': definition.maxAttempts! } }
@@ -744,7 +751,7 @@ it('deploys and retries the interrupted build when kill reports an auxiliary pro
     enqueueResume: async () => {},
     deleteSnapshot: async () => {},
   }
-  const pass = () => runDueRetries(deps, { limit: 1, now: new Date(Date.now() + 6 * 60_000) })
+  const pass = () => runDueRetries(deps, { limit: 1 })
   expect(await pass()).toMatchObject({ started: 1 })
   expect(await pass()).toMatchObject({ started: 0 })
   expect(await stageOf(taskId)).toBe('intake')
