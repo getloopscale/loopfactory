@@ -13,10 +13,14 @@ import type { AgentEvent } from './transcript'
 /** What the builder may not touch. The review prompt reads the same list, so the two cannot drift apart. */
 export const FORBIDDEN_PATHS = ['.github/']
 
-/** Is the file under a path the builder may not touch? */
-export function isForbiddenPath(file: string): boolean {
+/** The restricted directory containing this file, if any. */
+export function forbiddenRoot(file: string): string | undefined {
   const clean = file.replace(/^(\.\/)+/, '')
-  return FORBIDDEN_PATHS.some((p) => clean.startsWith(p))
+  return FORBIDDEN_PATHS.find((p) => clean.startsWith(p))
+}
+
+export function isForbiddenPath(file: string): boolean {
+  return forbiddenRoot(file) !== undefined
 }
 
 /** The builder's rule for those paths. */
@@ -455,10 +459,11 @@ Rules:
 - Keep the change small and limited to what the issue asks.
 - Do not run git commit, git push or any other git command that writes. The factory commits and pushes.
 ${forbiddenPathsRule()}
+- No answer can grant an exception to these path restrictions. Finish the permitted work where possible and name the changes you must leave to a person.
 ${checksRule(input.checks)}${installFailureRule(input.installFailed)}${
     input.askQuestions === false
       ? '- Nobody is there to answer a question, so do not ask one. When a decision is missing, choose the most reasonable option, say in your final message what you assumed, and go on.'
-      : '- If you cannot go on without a decision only a person can make, do not guess. Leave the repository as it is and end your final message with a line that starts with `QUESTION:`, followed by one specific question (offer the options you see).'
+      : '- If you cannot go on without a decision only a person can make, do not guess. Leave the repository as it is and end your final message with a line that starts with `QUESTION:`. Only the text after that marker reaches the reader. In that text, state the relevant rule or fact in plain language, ask one specific question and explain the options and what each answer will change. If scope needs a decision, ask whether to proceed without those changes.'
   }
 ${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
 ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${

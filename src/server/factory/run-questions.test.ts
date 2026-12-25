@@ -60,6 +60,23 @@ describe('a question at the end of a builder summary (#871)', () => {
     })
   }
 
+  it('parks on a scope decision instead of asking for a workflow exception (#1543)', async () => {
+    const run = builderRun(
+      true,
+      'QUESTION: May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    )
+    await expect(run.rework()).rejects.toThrow('parked')
+    expect(run.asked).toEqual([
+      [
+        'The factory cannot edit files under `.github/`, even with your permission. ' +
+          'Should I continue without changing `.github/workflows/ci.yml`?\n\n' +
+          'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
+          'No: Tell me what to do instead within that restriction.',
+        3,
+      ],
+    ])
+  })
+
   it('asks a question with a blank line before its options, whole', async () => {
     const run = builderRun(
       true,

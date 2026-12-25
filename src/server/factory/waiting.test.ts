@@ -7,6 +7,7 @@ import type { IssueComment } from '../github/pulls'
 import {
   answerMarker,
   answerPrompt,
+  builderQuestion,
   dropSnapshot,
   freeSnapshot,
   parseQuestion,
@@ -50,6 +51,36 @@ describe('parseQuestion', () => {
   it('is nothing for an empty question, and cuts a very long one', () => {
     expect(parseQuestion('done\nQUESTION:   ')).toBeUndefined()
     expect(parseQuestion(`QUESTION: ${'x'.repeat(5000)}`)).toHaveLength(1500)
+  })
+})
+
+describe('builderQuestion', () => {
+  it.each([
+    'Can I edit ./.github/workflows/ci.yml?',
+    'Will you allow me to update `.github/workflows/ci.yml`?',
+    'Can you grant an exception for .github/workflows/ci.yml?',
+  ])('offers a feasible choice for %s', (asked) => {
+    const body = builderQuestion(asked)
+    expect(body).toContain('cannot edit files under `.github/`')
+    expect(body).toContain('without changing `.github/workflows/ci.yml`')
+    expect(questionComment(4, body)).toContain(body)
+  })
+
+  it.each([
+    'May I add `.github-example/ci.yml`?',
+    'I lack permission to edit .github/workflows/ci.yml. Should I deliver the rest?',
+    'You cannot grant an exception for .github/. Should I document the manual step?',
+    'Can I edit README.md to describe .github/workflows/ci.yml?',
+    'Should I continue without changing .github/workflows/ci.yml?\n\nA) Continue\nB) Revise',
+    'Can I document how a person can edit `.github/workflows/ci.yml`?',
+  ])('preserves the owner decision in %s', (asked) => {
+    expect(builderQuestion(asked)).toBe(asked)
+  })
+
+  it('keeps mentions in the affected filename inert on the issue', () => {
+    const body = builderQuestion('May I add `.github/@owner.yml`?')
+    expect(body).toContain('without changing `.github/@owner.yml`')
+    expect(questionComment(4, body)).not.toContain('@owner')
   })
 })
 

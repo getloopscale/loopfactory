@@ -556,6 +556,10 @@ describe('buildPrompt', () => {
   it('lets the agent ask by default, with a QUESTION: line', () => {
     const prompt = buildPrompt({ repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' })
     expect(prompt).toContain('QUESTION:')
+    expect(prompt).toContain('rule or fact')
+    expect(prompt).toContain('what each answer will change')
+    expect(prompt).toContain('No answer can grant an exception')
+    expect(prompt).toContain('leave to a person')
     expect(prompt).not.toContain('Nobody is there to answer')
   })
 
@@ -571,6 +575,7 @@ describe('buildPrompt', () => {
     expect(prompt).toContain('Nobody is there to answer a question, so do not ask one')
     expect(prompt).toContain('say in your final message what you assumed')
     expect(prompt).not.toContain('QUESTION:')
+    expect(prompt).not.toContain('ask whether to proceed')
   })
 
   it('gives only an owner request precedence over conflicting issue requirements', () => {

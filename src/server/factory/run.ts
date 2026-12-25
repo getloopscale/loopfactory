@@ -213,7 +213,7 @@ import { Preparation } from './sandbox-prepared'
 import { enterRunStage, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
 import { recordPass } from '../trace/record'
 import { Transcript } from './transcript-store'
-import { answerPrompt, parseQuestion, questionComment } from './waiting'
+import { answerPrompt, builderQuestion, parseQuestion, questionComment } from './waiting'
 import { endLive, liveFor, type PassCall } from './live-conversation'
 
 /** Where a run is, kept outside it so a failure before the run exists is still reported at a stage. */
@@ -1136,7 +1136,7 @@ export class Run {
   private async askIfAsked(summary: string, attempt: number): Promise<void> {
     if (this.c.repo.askQuestions === false) return
     const asked = parseQuestion(withoutLearned(summary))
-    if (asked) await this.ask(asked, attempt)
+    if (asked) await this.ask(builderQuestion(asked), attempt)
   }
 
   /**

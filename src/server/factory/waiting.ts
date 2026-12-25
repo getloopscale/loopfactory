@@ -2,6 +2,7 @@ import { toUSVString } from 'node:util'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
+import { forbiddenRoot } from './harness'
 import { activeConfiguration } from './role-instructions'
 import { matches } from '../ingest/triggers'
 import { acceptsVerifiedWriters, type Rule } from '../../shared/repository-configuration'
@@ -39,6 +40,30 @@ export function parseQuestion(text: string): string | undefined {
   const body = text.slice(found.index + found[0].length).trim()
   if (body === '') return undefined
   return body.slice(0, QUESTION_MAX)
+}
+
+// Match the object of a permission request. A path mentioned elsewhere may just explain the options.
+const EDIT_REQUEST =
+  /\b(?:(?:may|can|could|should) (?:I|we)|(?:can|could|will|would) you (?:allow|permit) (?:me|us) to|(?:do I have|do we have) permission to) (?:add|create|edit|change|modify|update|remove|delete|write to)\s+/i
+const EXCEPTION_REQUEST =
+  /\b(?:can|could|will|would) you (?:grant|allow|make) (?:an|the) exception for\s+/i
+
+/** An answer can settle scope, but cannot authorize the builder to change a forbidden file. */
+export function builderQuestion(asked: string): string {
+  const request = EDIT_REQUEST.exec(asked) ?? EXCEPTION_REQUEST.exec(asked)
+  if (!request) return asked
+  const target = asked.slice(request.index + request[0].length)
+  const file = /^`([^`\n]+)`/.exec(target)?.[1] ?? /^[^\s?,;]+/.exec(target)?.[0]
+  if (!file) return asked
+  const root = forbiddenRoot(file)
+  if (!root) return asked
+  const path = file.replace(/^(\.\/)+/, '')
+  return (
+    `The factory cannot edit files under \`${root}\`, even with your permission. ` +
+    `Should I continue without changing \`${path}\`?\n\n` +
+    'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
+    'No: Tell me what to do instead within that restriction.'
+  )
 }
 
 /**
