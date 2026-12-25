@@ -91,6 +91,18 @@ describe('runDueRetries', () => {
     expect(logged).toEqual([])
   })
 
+  it('returns all deploy interruptions without spending the ordinary retry limit', async () => {
+    cards.push(
+      { ...card(1, 'paulo/app', 50), retryable: 'deploy' },
+      card(2, 'paulo/app', 20),
+      card(3, 'paulo/app', 10),
+      { ...card(4, 'paulo/app', 1), retryable: 'deploy' },
+    )
+
+    expect(await runDueRetries(deps, { limit: 1 })).toEqual({ started: 3, skipped: 0, waiting: 0 })
+    expect(vi.mocked(retryAutomatically).mock.calls.map(([, id]) => id)).toEqual([1, 2, 4])
+  })
+
   it('takes the oldest first and counts a failed one against the limit', async () => {
     cards.push(card(3, 'paulo/app', 5), card(1, 'paulo/archived', 50), card(2, 'paulo/app', 20))
 

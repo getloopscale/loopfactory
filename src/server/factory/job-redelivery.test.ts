@@ -310,8 +310,8 @@ describe('decideGiveBack', () => {
 
 it('only retries a stopped run or resume with a valid deploy attempt', () => {
   const stopped = { error: WORKER_STOPPED, job: 'run-task', deployAttemptId: 83 }
-  expect(retryableFailure(stopped)).toBe('environment')
-  expect(retryableFailure({ ...stopped, job: 'resume-task' })).toBe('environment')
+  expect(retryableFailure(stopped)).toBe('deploy')
+  expect(retryableFailure({ ...stopped, job: 'resume-task' })).toBe('deploy')
   expect(retryableFailure({ ...stopped, job: 'merge-task' })).toBeNull()
   expect(retryableFailure({ ...stopped, error: 'work failed' })).toBeNull()
   for (const deployAttemptId of [undefined, 0, -1, '83']) {
