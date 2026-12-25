@@ -21,6 +21,7 @@ import { FakeBackend, FakeSandbox } from './fake-sandbox'
 import { codexHarness } from './harness-codex'
 import { LocalBackend } from '../../test/local-backend'
 import { CONFLICT_NOTE_OPENING } from './merge-base'
+import { NO_CONFIG } from './repo-config'
 import { budgetsOf, heldFor, Run } from './run'
 import { Asked, MAX_CHECK_REWORKS, StageFailure } from './run-support'
 import { Preparation } from './sandbox-prepared'
@@ -132,6 +133,7 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch, settings: strin
       github: { installationToken: async () => ({ token: 'github-2' }) },
     },
     row: { repository: 'o/r' },
+    repo: NO_CONFIG,
     taskId: 1,
     state,
     token: 'github-1',
