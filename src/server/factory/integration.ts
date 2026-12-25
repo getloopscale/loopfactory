@@ -20,6 +20,7 @@ import {
   type Pinned,
   type PromotionDeps,
 } from './promotion-merge'
+import { mergeQueueRefusal } from './merge-queue'
 import { selfCiRefusal } from './self-ci'
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -206,7 +207,9 @@ export type ApprovedWork = {
  * merges no draft. One that is not a draft gets no call.
  *
  * A pull request that does not go into the integration branch, or does not come from the repository itself, is
- * refused before anything touches it: it stays open for a person, with the reason.
+ * refused before anything touches it: it stays open for a person, with the reason. So is one into an integration
+ * branch that merges through a merge queue (`mergeQueueRefusal`): the factory never turns on auto-merge or merges
+ * there.
  */
 export async function integrate(
   work: ApprovedWork,
@@ -216,6 +219,8 @@ export async function integrate(
   const { db, api, repository, token, title } = work
   const mismatch = pullRequestMismatch(opened, { repository, base: work.integration })
   if (mismatch) return { error: mismatch }
+  const queued = await mergeQueueRefusal(api, repository, token, work.integration)
+  if (queued) return { error: queued }
   const markReady = (to: string) => api.markReadyForReview(repository, token, opened.number, to)
   const restored = titleToRestore(opened, title)
   if (restored !== undefined) await markReady(restored)
