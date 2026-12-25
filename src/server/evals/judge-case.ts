@@ -335,13 +335,18 @@ function literal(word: string) {
   return !/^[-#~]/.test(word) && !word.includes('\0') && !/['"\x60\\$;&|<>()*?{}[\]]/u.test(word)
 }
 
-function directVitest(words: string[]) {
+type Runner = { command: string; filtered: boolean }
+
+function directVitest(words: string[]): Runner | undefined {
   const run = words.indexOf('run')
   const prefix = words.slice(0, run).join(' ')
   if (run < 0 || !['vitest', 'npx vitest', 'pnpm vitest', 'pnpm exec vitest'].includes(prefix))
     return
   if (!words.slice(run + 1).every(literal)) return
-  return words.join(' ').replace(/^npx /, 'npx --no-install ')
+  return {
+    command: words.join(' ').replace(/^npx /, 'npx --no-install '),
+    filtered: words.length > run + 1,
+  }
 }
 
 function vitestCommand(command: string, scripts?: Record<string, string>) {
@@ -357,8 +362,13 @@ function vitestCommand(command: string, scripts?: Record<string, string>) {
   const direct = directVitest(script.trim().split(/\s+/))
   if (!direct) return
   const runner = words.join(' ') + (manager === 'npm' ? ' --' : '')
-  if (direct === script) return runner
-  return `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct)} ${runner}`
+  return {
+    filtered: direct.filtered,
+    command:
+      direct.command === script
+        ? runner
+        : `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct.command)} ${runner}`,
+  }
 }
 
 const noVitest = {
@@ -446,7 +456,7 @@ async function measureCase(
       if (result.reason) return { status: 'unverified', reason: result.reason }
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
-      const runners: string[] = []
+      const runners: Runner[] = []
       for (const { command } of c.checks) {
         const runner = vitestCommand(command, result.scripts)
         if (!runner)
@@ -499,7 +509,10 @@ async function measureCase(
         for (const [i, { command }] of c.checks.entries()) {
           const runner = runners[i]
           const file = `${randomUUID()}.json`
-          const check = `${runner} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
+          // Vitest unions positional filters. Only supply withheld paths to an
+          // unfiltered command. The reference reports together must cover every path.
+          const selection = runner.filtered ? '' : ' ' + filters
+          const check = `${runner.command} --pool=forks --reporter=json --outputFile=/tmp/${file}${selection}`
           const { exitCode, timedOut } = await backend.execute(
             `${isolate} ${shellEscapePosix(check)}`,
             {

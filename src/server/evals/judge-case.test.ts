@@ -64,6 +64,7 @@ function fixture(
   tests: Files = verify.length ? smoke : withheld,
   removeFromReference?: string,
   pretest = 'true',
+  unitScript = 'vitest run',
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
@@ -77,7 +78,7 @@ function fixture(
       'package.json': JSON.stringify({
         scripts: {
           test: 'vitest run',
-          'test+unit': 'vitest run',
+          'test+unit': unitScript,
           pretest: 'node runner.js && sh pretest.sh',
         },
         devDependencies: { vitest: '^5.1.2' },
@@ -437,6 +438,55 @@ describe('answer', () => {
       (repo) => rmSync(join(repo, 'answer.js')),
     )
     expect(await run()).toEqual(unverified)
+  })
+
+  const separateTests = {
+    'a.test.js': `import { test } from 'vitest'
+      import { writeFileSync } from 'node:fs'
+      test('once', () => writeFileSync('a-ran', '', { flag: 'wx' }))`,
+    'b.test.js': withheld['answer.test.js'] + `
+      import { writeFileSync } from 'node:fs'
+      test('once', () => writeFileSync('b-ran', '', { flag: 'wx' }))`,
+  }
+
+  it.each([
+    ['vitest run a.test.js', 'npm run test+unit', 'vitest run b.test.js'],
+    ['npm run test+unit', 'pnpm exec vitest run b.test.js', 'npx vitest run a.test.js'],
+  ])('keeps disjoint selections for %s then %s in both phases', async (first, second, script) => {
+    const { run, sandbox } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = -1' },
+      [],
+      undefined,
+      undefined,
+      separateTests,
+      undefined,
+      'true',
+      script,
+    )
+    const checks = [first, second].map((command) => ({ name: command, command }))
+    expect(await run(checks)).toMatchObject({
+      status: 'failed',
+      command: second,
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/b.test.js', 'answers'])],
+      evidence: [
+        { command: first, referenceExitCode: 0, exitCode: 0 },
+        { command: second, referenceExitCode: 0, exitCode: 1 },
+      ],
+    })
+    expect(sandbox.specs).toHaveLength(1)
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(4)
+  })
+
+  it('stops before the candidate when the recorded filters miss a withheld file', async () => {
+    const { run, sandbox } = fixture(fix, fix, [], undefined, undefined, separateTests)
+    const command = 'vitest run a.test.js'
+    expect(await run([{ name: 'first', command }])).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('Withheld tests'),
+      evidence: [{ command, referenceExitCode: 0 }],
+    })
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(1)
   })
 
   it('runs each check once per phase in order with shared state and no extra commands', async () => {
