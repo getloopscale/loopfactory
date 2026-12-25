@@ -12,11 +12,16 @@ const text = (max: number) =>
     .min(1)
     .max(max)
     .refine((s) => !s.includes('\0'))
-const ids = z.array(z.number().int().positive()).max(100)
+const ids = z.array(z.int32().positive()).max(100)
 export const proposalSchema = z.strictObject({
   mode: z.enum(['trial', 'auto']),
   why: text(2000),
-  evidence: z.strictObject({ tasks: ids, findings: ids }),
+  evidence: z
+    .strictObject({ tasks: ids, findings: ids })
+    .refine(
+      (e) => e.tasks.length + e.findings.length > 0,
+      'At least one evidence reference is required',
+    ),
   change: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('instruction'), role: z.enum(roles), text: text(8000) }),
     z.strictObject({ kind: z.literal('addCheck'), name: text(40), command: text(600) }),
@@ -41,9 +46,7 @@ export function parseProposal(input: unknown) {
       value?.change?.kind === key ||
       [value, value?.change].some((v) => v && Object.hasOwn(v, key))
     )
-      throw new ActionRefused(
-        key + ' is forbidden. Only the owner can edit fixes in repository settings.',
-      )
+      throw new ActionRefused(key)
   }
   return proposalSchema.parse(input)
 }
@@ -51,13 +54,13 @@ export function refusal(change: Change) {
   switch (change.kind) {
     case 'removeCheck':
     case 'replaceCheck':
-      return 'Cannot remove or replace check ' + change.name
+      return 'protectedCheck'
     case 'loosenGate':
-      return 'An adjustment cannot loosen a gate'
+      return 'gate'
     case 'disableReview':
-      return 'An adjustment cannot disable review'
+      return 'review'
     case 'widenEgress':
-      return 'An adjustment cannot widen approved egress'
+      return 'egress'
     default:
       return null
   }

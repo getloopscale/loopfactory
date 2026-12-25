@@ -18,6 +18,13 @@ beforeEach(async () => {
   await getPool().query(
     'truncate repository,task,ingress,setting,agent_setting_change restart identity cascade',
   )
+  await getPool().query(
+    `insert into ingress(id,delivery_id,event,payload,outcome,code,reason) values(9001,'proof','issues','{}','task_created','issue_labeled','r')`,
+  )
+  await getPool().query(
+    `insert into task(id,ingress_id,repository,issue_number,issue_title) values(9001,9001,'a/b',9001,'previous issue'),(9002,9001,$1,9002,'factory issue')`,
+    [FACTORY_REPOSITORY],
+  )
   await getDb()
     .insert(repository)
     .values([
@@ -29,7 +36,7 @@ afterAll(() => getStorageManager().dispose())
 const input = {
   mode: 'auto',
   why: 'Repeated formatting errors',
-  evidence: { tasks: [], findings: [] },
+  evidence: { tasks: [9001], findings: [] },
   change: { kind: 'instruction', role: 'builder', text: 'Follow the project style' },
 }
 it('rejects addFix before persistence and records refusal of a check removal for either proposer', async () => {
@@ -46,7 +53,8 @@ it('rejects addFix before persistence and records refusal of a check removal for
     expect(row).toMatchObject({
       proposer: who,
       state: 'refused',
-      reason: expect.stringContaining('test'),
+      reason: 'protectedCheck',
+      change: { kind: 'removeCheck', name: 'test' },
     })
   }
 })
@@ -56,7 +64,9 @@ it('keeps trial changes inactive and scopes owner undo to one repository', async
   expect(row.state).toBe('proposed')
   expect((await loadRepoConfig(db, 'a/b')).adjustments).toBeUndefined()
   expect((await ownerAction(db, 'a/b', row.id, 'apply')).state).toBe('applied')
-  await expect(ownerAction(db, FACTORY_REPOSITORY, row.id, 'undo')).rejects.toThrow('Unknown')
+  await expect(ownerAction(db, FACTORY_REPOSITORY, row.id, 'undo')).rejects.toThrow(
+    'unknownAdjustment',
+  )
   await db.update(repository).set({ fixes: ['later'] })
   for (let i = 0; i < 2; i++)
     expect((await ownerAction(db, 'a/b', row.id, 'undo')).state).toBe('undone')
@@ -68,13 +78,19 @@ it('keeps trial changes inactive and scopes owner undo to one repository', async
 it('requires a measured successful check and separate owner action on the factory', async () => {
   const db = getDb()
   const enqueue = vi.fn(async (id: number) => id)
-  const row = await propose(db, FACTORY_REPOSITORY, 'specialist', input, enqueue)
+  const row = await propose(
+    db,
+    FACTORY_REPOSITORY,
+    'specialist',
+    { ...input, evidence: { tasks: [9002], findings: [] } },
+    enqueue,
+  )
   expect(row.state).toBe('proposed')
   const id = row.revisionId!
   expect(enqueue).toHaveBeenCalledWith(id)
   expect((await candidate(db, id)).instructions.builder).toBe(input.change.text)
   const apply = () => ownerAction(db, FACTORY_REPOSITORY, row.id, 'apply')
-  await expect(apply()).rejects.toThrow('evals:check')
+  await expect(apply()).rejects.toThrow('evaluationRequired')
   expect(await evaluateConfiguration(db, id, async (i, digest) => measured(db, i, digest))).toBe(
     true,
   )
@@ -138,20 +154,28 @@ it('serializes competing adjustments and never attributes foreign evidence', asy
   expect(rows.map((r) => r.state).sort()).toEqual(['applied', 'proposed'])
   await expect(
     propose(db, 'a/b', 'person', { ...input, evidence: { tasks: [99], findings: [] } }),
-  ).rejects.toThrow('Evidence')
+  ).rejects.toThrow('invalidEvidence')
   expect(await db.select().from(overlayAdjustment)).toHaveLength(2)
 })
 
 it('never accepts a measured fingerprint from an evaluation that exited unsuccessfully', async () => {
   const db = getDb()
-  const row = await propose(db, FACTORY_REPOSITORY, 'specialist', input, async () => {})
+  const row = await propose(
+    db,
+    FACTORY_REPOSITORY,
+    'specialist',
+    { ...input, evidence: { tasks: [9002], findings: [] } },
+    async () => {},
+  )
   expect(
     await evaluateConfiguration(db, row.revisionId!, async (id, digest) => {
       await measured(db, id, digest)
       throw new Error('failed')
     }),
   ).toBe(false)
-  await expect(ownerAction(db, FACTORY_REPOSITORY, row.id, 'apply')).rejects.toThrow('evals:check')
+  await expect(ownerAction(db, FACTORY_REPOSITORY, row.id, 'apply')).rejects.toThrow(
+    'evaluationRequired',
+  )
 })
 
 it('counts per-task outcomes once and excludes answers from the coordinator', async () => {
@@ -168,4 +192,108 @@ it('counts per-task outcomes once and excludes answers from the coordinator', as
  `)
   const result = await sample(db, 'a/b', new Date(0), false)
   expect(result).toEqual({ tasks: [1, 2], sentBack: 0.5, red: 0.5, cost: 4, autonomous: 0.5 })
+})
+
+async function seedHistory(count: number, stage = 'released') {
+  await getPool().query(
+    "insert into ingress(delivery_id,event,payload,outcome,code,reason) values('history','issues','{}','task_created','issue_labeled','r')",
+  )
+  await getPool().query(
+    `insert into task(ingress_id,repository,issue_number,issue_title,stage,created_at)
+   select 1,'a/b',n,'work',$2,now()-interval '1 day' from generate_series(1,$1::int) n`,
+    [count, stage],
+  )
+}
+
+it('stops at the exact cumulative decimal limit and measures the same cost', async () => {
+  const { costStop } = await import('./effective')
+  const { sample } = await import('./measure-store')
+  await seedHistory(1)
+  await getPool().query(
+    `insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok) values(1,'builder','fake',1,1.234564,100,true),(1,'builder','fake',2,0.015436,100,true)`,
+  )
+  expect.soft(await costStop(getDb(), 1, 1.25)).toContain('cost limit')
+  expect((await sample(getDb(), 'a/b', new Date(), true)).cost).toBe(1.25)
+})
+
+it('keeps a partial baseline open and refreshes it when an earlier task settles', async () => {
+  const db = getDb()
+  await seedHistory(10)
+  await getPool().query("update task set stage='build' where id=10")
+  const row = await propose(db, 'a/b', 'specialist', {
+    ...input,
+    evidence: { tasks: [1], findings: [] },
+  })
+  expect(row.before?.tasks).toHaveLength(9)
+  await getPool()
+    .query(`insert into task(ingress_id,repository,issue_number,issue_title,stage,created_at)
+   select 1,'a/b',n,'work','failed',now()+interval '1 minute' from generate_series(11,20) n`)
+  await measureAdjustments(db)
+  expect((await db.select().from(overlayAdjustment))[0].state).toBe('applied')
+  await getPool().query("update task set stage='failed' where id=10")
+  await measureAdjustments(db)
+  const [final] = await db.select().from(overlayAdjustment)
+  expect(final.before?.tasks).toHaveLength(10)
+  expect(final.state).toBe('kept')
+})
+
+it('excludes pending retries from both windows until the task succeeds', async () => {
+  const { sample } = await import('./measure-store')
+  await seedHistory(13, 'failed')
+  await getPool().query(`insert into stage_event(task_id,stage,detail) values
+    (1,'failed','{"quota":true}'),(2,'failed','{"blockedBy":[4]}'),(13,'failed','{"error":"fetch failed"}')`)
+  const after = () => sample(getDb(), 'a/b', new Date(0), false)
+  expect.soft((await after()).tasks).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  expect
+    .soft((await sample(getDb(), 'a/b', new Date(), true)).tasks)
+    .toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3])
+  await getPool().query(`update task set stage='released' where id=1;
+    insert into delivery(task_id,kind,tag,url,sha,actor) values(1,'release','v1','url','sha','factory')`)
+  expect((await after()).autonomous).toBe(0.1)
+})
+
+it('rejects missing evidence before storing a proposal', async () => {
+  await expect(
+    propose(getDb(), 'a/b', 'person', { ...input, evidence: { tasks: [], findings: [] } }),
+  ).rejects.toThrow(/evidence/i)
+  expect(await getDb().select().from(overlayAdjustment)).toHaveLength(0)
+})
+
+it('records the full adjustment and accepts only findings belonging to the repository', async () => {
+  const db = getDb()
+  await getPool().query(
+    "insert into finding(key,kind,subject,task_id,detail) values('mine','stalled','run',9001,'a'),('other','stalled','run',9002,'b')",
+  )
+  const withFinding = (id: number) => ({ ...input, evidence: { tasks: [], findings: [id] } })
+  await expect(propose(db, 'a/b', 'specialist', withFinding(2))).rejects.toThrow()
+  await expect(
+    propose(db, 'a/b', 'specialist', { ...input, evidence: { tasks: [9002], findings: [] } }),
+  ).rejects.toThrow()
+  const row = await propose(db, 'a/b', 'specialist', withFinding(1))
+  await ownerAction(db, 'a/b', row.id, 'undo')
+  const history = await db.select().from(overlayAdjustment)
+  expect(history).toHaveLength(1)
+  expect(history[0]).toMatchObject({
+    ...withFinding(1),
+    repositoryId: 1,
+    proposer: 'specialist',
+    state: 'undone',
+    appliedAt: expect.any(Date),
+    decidedAt: expect.any(Date),
+    reason: expect.any(String),
+  })
+})
+
+it('reports stable input error codes without storing invalid requests', async () => {
+  const { POST } = await import('../routes/panel/overlay')
+  const call = POST.handler as unknown as (ctx: { body: unknown }) => Promise<Response>
+  for (const [proposal, error] of [
+    [{ ...input, evidence: { tasks: [], findings: [] } }, 'invalidEvidence'],
+    [{ ...input, change: { kind: 'addFix' } }, 'addFix'],
+    [{ ...input, change: { kind: 'bad' } }, 'invalidProposal'],
+  ] as const) {
+    const response = await call({ body: { action: 'propose', repository: 'a/b', proposal } })
+    expect.soft((await response.json()).error).toEqual(error)
+  }
+  expect(await getDb().select().from(overlayAdjustment)).toEqual([])
 })

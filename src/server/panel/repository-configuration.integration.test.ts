@@ -282,6 +282,14 @@ it('returns the selected repository permissions independently of trigger overrid
 it('rejects a stale overlay receipt after an owner configuration change', async () => {
   const { propose, ownerAction } = await import('../overlay/adjustments')
   const db = getDb()
+  await getPool().query('truncate ingress,task restart identity cascade')
+  await getPool().query(
+    "insert into ingress(delivery_id,event,payload,outcome,code,reason) values('prior','issues','{}','task_created','issue_labeled','r')",
+  )
+  await getPool().query(
+    "insert into task(ingress_id,repository,issue_number,issue_title) values(1,$1,1,'prior')",
+    [FACTORY_REPOSITORY],
+  )
   const row = await propose(
     db,
     FACTORY_REPOSITORY,
@@ -290,7 +298,7 @@ it('rejects a stale overlay receipt after an owner configuration change', async 
       change: { kind: 'instruction', role: 'planner', text: 'Use project conventions' },
       mode: 'auto',
       why: 'consistency',
-      evidence: { tasks: [], findings: [] },
+      evidence: { tasks: [1], findings: [] },
     },
     enqueue,
   )

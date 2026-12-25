@@ -25,7 +25,7 @@ async function lock(db: Database, name: string) {
     .from(repository)
     .where(eq(repository.fullName, name))
     .for('update')
-  if (!repo) throw new ActionRefused('Unknown repository')
+  if (!repo) throw new ActionRefused('unknownRepository')
   return repo
 }
 
@@ -41,7 +41,7 @@ async function validateEvidence(db: Database, name: string, refs: Adjustment['ev
     .innerJoin(task, eq(finding.taskId, task.id))
     .where(and(mine, inArray(finding.id, refs.findings)))
   if (tasks.length !== refs.tasks.length || findings.length !== refs.findings.length)
-    throw new ActionRefused('Evidence must refer to distinct tasks or findings in this repository')
+    throw new ActionRefused('invalidEvidence')
 }
 
 async function problem(db: Database, repo: Repo, change: Change) {
@@ -52,7 +52,7 @@ async function problem(db: Database, repo: Repo, change: Change) {
       ['changeset', 'install'].includes(change.name) ||
       existing.some((c) => c.name === change.name)
     )
-      return 'Check name is reserved or already used'
+      return 'reserved'
     const proof = repo.checksProof
     const proven = [
       ...(repo.checksProvenSha ? repo.checksProven : []),
@@ -63,24 +63,21 @@ async function problem(db: Database, repo: Repo, change: Change) {
         (c) => c.status === 'passed' && c.name === change.name && c.command === change.command,
       )
     )
-      return 'Only an exact proven check can be added'
+      return 'proof'
   }
   if (change.kind === 'enableSkill') {
-    if (isFactoryRepository(repo.fullName))
-      return 'Use the evaluated skill configuration for factory skills'
+    if (isFactoryRepository(repo.fullName)) return 'factorySkill'
     const skills = withSkillEnables(await activeSkills(db, repo.fullName), repo.fullName, [
       ...changes,
       change,
     ])
     const selection = roleSelection(skills, repo.fullName, change.role, catalog(skills))
     if (selection.duplicates.size || !selection.chosen.some((s) => s.id === change.id && !s.hooks))
-      return 'Skill unavailable, conflicting or requires hooks'
+      return 'skillUnavailable'
   }
   const { minutes, usd } = limits(repo, changes)
-  if (change.kind === 'runLimit' && change.minutes > (minutes ?? 90))
-    return 'Cannot increase run limit'
-  if (change.kind === 'costLimit' && usd !== null && change.usd > usd)
-    return 'Cannot increase cost limit'
+  if (change.kind === 'runLimit' && change.minutes > (minutes ?? 90)) return 'timeIncrease'
+  if (change.kind === 'costLimit' && usd !== null && change.usd > usd) return 'costIncrease'
   return refusal(change)
 }
 
@@ -117,7 +114,7 @@ export async function propose(
     const gated = !reason && proposal.change.kind === 'instruction' && isFactoryRepository(name)
     let revisionId: number | undefined
     if (gated) {
-      if (!enqueue) throw new ActionRefused('An evaluation job is required')
+      if (!enqueue) throw new ActionRefused('evaluationJob')
       // An inert revision links the existing check job to the live composed candidate.
       const [revision] = await tx
         .insert(revisions)
@@ -155,30 +152,27 @@ export async function ownerAction(
       .select()
       .from(adjustments)
       .where(and(eq(adjustments.id, id), eq(adjustments.repositoryId, repo.id)))
-    if (!row) throw new ActionRefused('Unknown adjustment')
+    if (!row) throw new ActionRefused('unknownAdjustment')
     const save = async (patch: Partial<typeof adjustments.$inferInsert>) =>
       (await tx.update(adjustments).set(patch).where(eq(adjustments.id, id)).returning())[0]
     if (action === 'undo') {
       if (row.state === 'undone') return row
-      if (row.state !== 'applied' && row.state !== 'kept')
-        throw new ActionRefused('Adjustment is not active')
-      return save({ state: 'undone', reason: 'Undone by owner', decidedAt: new Date() })
+      if (row.state !== 'applied' && row.state !== 'kept') throw new ActionRefused('inactive')
+      return save({ state: 'undone', reason: 'ownerUndo', decidedAt: new Date() })
     }
-    if (row.state !== 'proposed' || (await measuring(tx, repo.id)))
-      throw new ActionRefused('Only one proposed adjustment can enter measurement at a time')
+    if (row.state !== 'proposed' || (await measuring(tx, repo.id))) throw new ActionRefused('busy')
     const reason = await problem(tx, repo, row.change)
     if (reason) return save({ state: 'refused', reason, decidedAt: new Date() })
     if (row.change.kind === 'instruction' && isFactoryRepository(name)) {
       const revisionId = row.revisionId
-      if (!revisionId || !row.receipt)
-        throw new ActionRefused('A successful pnpm evals:check is required')
+      if (!revisionId || !row.receipt) throw new ActionRefused('evaluationRequired')
       const [revision] = await tx.select().from(revisions).where(eq(revisions.id, revisionId))
       if (
         revision.state !== 'pending' ||
         revision.fingerprint !== row.receipt ||
         (await candidate(tx, revisionId)).digest !== row.receipt
       )
-        throw new ActionRefused('Evaluation is stale. Propose again.')
+        throw new ActionRefused('stale')
       await tx.update(revisions).set({ state: 'superseded' }).where(eq(revisions.id, revisionId))
     }
     return save(await application(tx, repo))

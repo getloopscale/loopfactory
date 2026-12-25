@@ -52,7 +52,7 @@ export function limits(
 export async function costStop(db: Database, taskId: number, limit?: number) {
   if (limit === undefined) return
   const [spent] = await db
-    .select({ usd: sql<number>`coalesce(sum(${agentRun.costUsd}::numeric),0)::float8` })
+    .select({ usd: sql<number>`coalesce(sum(${agentRun.costUsd}::text::numeric),0)::float8` })
     .from(agentRun)
     .where(eq(agentRun.taskId, taskId))
   if (spent.usd >= limit) return 'Task cost limit reached ($' + limit + ')'

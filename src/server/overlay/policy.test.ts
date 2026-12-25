@@ -19,5 +19,16 @@ it('refuses unsupported fields and gate changes', () => {
   for (const kind of ['widenEgress', 'loosenGate', 'disableReview'] as const)
     expect(refusal({ kind, detail: 'change' })).toBeTruthy()
   for (const kind of ['replaceCheck', 'removeCheck'] as const)
-    expect(refusal({ kind, name: 'required' })).toContain('required')
+    expect(refusal({ kind, name: 'required' })).toBe('protectedCheck')
+})
+it('requires at least one supporting reference', () => {
+  expect(() => parseProposal({ ...proposal, evidence: { tasks: [], findings: [] } })).toThrow(
+    /evidence/i,
+  )
+})
+
+it('rejects evidence IDs beyond the database integer range before lookup', () => {
+  expect(() =>
+    parseProposal({ ...proposal, evidence: { tasks: [2147483648], findings: [] } }),
+  ).toThrow()
 })

@@ -22,20 +22,24 @@ export function summarize(rows: Outcome[]): Measures {
   }
 }
 export function compare(before: Measures, after: Measures) {
-  if (!before.tasks.length || after.tasks.length < WINDOW)
+  if (before.tasks.length < WINDOW || after.tasks.length < WINDOW)
     return {
       state: 'applied' as const,
-      reason: !before.tasks.length
-        ? 'No completed baseline tasks'
-        : 'Waiting for ten completed tasks',
+      reason: before.tasks.length < WINDOW ? 'waitingBaseline' : 'waitingAfter',
     }
   const worse = []
-  if (after.autonomous < before.autonomous) worse.push('fewer autonomous releases')
-  if (after.sentBack > before.sentBack) worse.push('more send-backs')
-  if (after.red > before.red) worse.push('more red checks')
-  if (after.cost !== null && before.cost !== null && after.cost > before.cost)
-    worse.push('higher cost per task')
+  if (after.autonomous < before.autonomous) worse.push('fewerReleases')
+  if (after.sentBack > before.sentBack) worse.push('moreReturns')
+  if (after.red > before.red) worse.push('moreRed')
+  // The two windows are summed in opposite orders. Ignore only floating-point
+  // accumulation noise, scaled to the size of the window and the observed cost.
+  if (
+    after.cost !== null &&
+    before.cost !== null &&
+    after.cost - before.cost > Number.EPSILON * WINDOW * Math.max(after.cost, before.cost)
+  )
+    worse.push('higherCost')
   return worse.length
-    ? { state: 'undone' as const, reason: worse.join(', ') }
-    : { state: 'kept' as const, reason: 'No comparable measure worsened' }
+    ? { state: 'undone' as const, reason: worse.join(',') }
+    : { state: 'kept' as const, reason: 'stable' }
 }

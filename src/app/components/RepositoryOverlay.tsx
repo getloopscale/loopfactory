@@ -4,7 +4,7 @@ import { useResource } from '../lib/live'
 import { Button } from '@getloopscale/ui'
 import { useState } from 'react'
 import type { Change, Measures, OverlayView } from '../../shared/overlay'
-import { post } from '../lib/api'
+import { ApiError, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { money } from '../lib/format'
 import { Surface } from './ui/Surface'
@@ -92,6 +92,13 @@ export function RepositoryOverlay({
     ...inherited,
     ...view.checks.filter((check) => !inherited.some((base) => base.name === check.name)),
   ]
+  function explain(code: string, change?: Change) {
+    if (!Object.hasOwn(c.reasons, code)) return change ? c.reasons.unknown : c.reasons.actionFailed
+    const message = c.reasons[code as keyof typeof c.reasons]
+    return code === 'protectedCheck' && change && 'name' in change
+      ? message + ' ' + change.name
+      : message
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function act(id: number, action: 'apply' | 'undo') {
@@ -101,7 +108,7 @@ export function RepositoryOverlay({
       await post('/api/panel/overlay', { repository, id, action })
       await reload()
     } catch (e) {
-      setError(String(e))
+      setError(e instanceof ApiError && e.code ? e.code : 'actionFailed')
     } finally {
       setBusy(false)
     }
@@ -112,7 +119,9 @@ export function RepositoryOverlay({
       <div className="space-y-3 break-words text-sm">
         <div>
           <strong>{c.checks}</strong>
-          {view.inherited && !inherited.length && <p>{recipe.data?.problem || c.inherited}</p>}
+          {view.inherited && !inherited.length && (
+            <p>{recipe.data?.problem ? t.recipe.unusable : c.inherited}</p>
+          )}
           {checks.map((check) => (
             <p key={check.name}>
               {check.name} · <code>{check.command}</code>
@@ -160,7 +169,7 @@ export function RepositoryOverlay({
           {c.cost} · {view.usd === null ? c.none : money(view.usd)}
         </p>
         <h3 className="font-medium">{c.history}</h3>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{explain(error)}</p>}
         {!view.history.length && <p>{c.none}</p>}
         {view.history.map((row) => (
           <article key={row.id} className="space-y-2 border-t border-border pt-3">
@@ -186,7 +195,14 @@ export function RepositoryOverlay({
               {row.before && <Sample label={c.before} value={row.before} />}
               {row.after && <Sample label={c.after} value={row.after} />}
             </div>
-            {row.reason && <p>{row.reason}</p>}
+            {row.reason && (
+              <p>
+                {row.reason
+                  .split(',')
+                  .map((code) => explain(code, row.change))
+                  .join(' · ')}
+              </p>
+            )}
             {row.evaluation && <p>{c[row.evaluation]}</p>}
             {row.state === 'proposed' && (
               <Button

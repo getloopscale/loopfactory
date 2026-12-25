@@ -109,13 +109,13 @@ async function seedBoth() {
 
 describe('repositoryDetail', () => {
   it('returns only the repository asked for', async () => {
+    const { mine } = await seedBoth()
     const proposal = {
       mode: 'auto',
       why: 'project conventions',
-      evidence: { tasks: [], findings: [] },
+      evidence: { tasks: [mine], findings: [] },
       change: { kind: 'instruction', role: 'builder', text: 'Only here' },
     }
-    await seedBoth()
     await propose(getDb(), 'paulo/app', 'specialist', proposal)
     const d = await repositoryDetail(getDb(), 'paulo/app', now)
     expect(d?.overlay?.instructions.builder).toBe('Only here')

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { OverlayView } from '../../shared/overlay'
@@ -78,4 +79,54 @@ it('shows inherited checks and discovers checkout skills on demand', async () =>
   expect(request).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByText(en.overlay.checkout))
   expect(await screen.findByText(/local-guide/)).toBeTruthy()
+})
+
+it('renders refusals, waiting, rollback and action errors in Brazilian Portuguese', async () => {
+  window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+  const row: OverlayView['history'][number] = {
+    id: 1,
+    proposer: 'specialist',
+    change: { kind: 'removeCheck', name: 'lint' },
+    why: 'Falhas',
+    mode: 'auto',
+    at: new Date().toISOString(),
+    state: 'refused',
+    reason: 'protectedCheck',
+    evaluation: null,
+    evidence: { tasks: [1], findings: [] },
+    before: null,
+    after: null,
+  }
+  const view: OverlayView = {
+    checks: [],
+    fixes: [],
+    inherited: false,
+    skills: [],
+    instructions: {},
+    minutes: null,
+    usd: null,
+    history: [
+      row,
+      { ...row, id: 2, state: 'applied', reason: 'waitingBaseline' },
+      { ...row, id: 3, state: 'undone', reason: 'moreRed,higherCost' },
+    ],
+  }
+  vi.stubGlobal(
+    'fetch',
+    async () =>
+      new Response(JSON.stringify({ error: 'inactive', message: 'English server error' }), {
+        status: 409,
+      }),
+  )
+  render(
+    <CopyProvider>
+      <RepositoryOverlay repository="one/repo" view={view} reload={async () => {}} />
+    </CopyProvider>,
+  )
+  window.localStorage.removeItem(LANGUAGE_KEY)
+  expect(screen.getByText(/Não é possível remover ou substituir a verificação lint/)).toBeTruthy()
+  expect(screen.getByText(/Aguardando dez tarefas anteriores/)).toBeTruthy()
+  expect(screen.getByText(/Mais verificações com falha.*Custo maior por tarefa/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }))
+  expect((await screen.findByRole('alert')).textContent).toBe('O ajuste não está ativo.')
 })

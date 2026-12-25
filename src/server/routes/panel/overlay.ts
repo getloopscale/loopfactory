@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { getDb, getPool } from '../../db'
 import * as schema from '../../db/schema'
 import { propose, ownerAction } from '../../overlay/adjustments'
-import { refusal } from '../../panel/deps'
+import { ActionRefused } from '../../panel/actions'
 import { ownerOnly } from '../../panel/policy'
 
 const repository = z.string().min(1).max(201)
@@ -16,7 +16,7 @@ export const POST = route()
       z.strictObject({
         repository,
         action: z.enum(['apply', 'undo']),
-        id: z.number().int().positive(),
+        id: z.int32().positive(),
       }),
     ]),
   )
@@ -51,9 +51,15 @@ export const POST = route()
         client.release()
       }
     } catch (error) {
-      if (error instanceof z.ZodError)
-        return Response.json({ message: error.issues[0].message }, { status: 400 })
-      return refusal(error)
+      if (error instanceof z.ZodError) {
+        const code = error.issues.some((issue) => issue.path[0] === 'evidence')
+          ? 'invalidEvidence'
+          : 'invalidProposal'
+        return Response.json({ error: code }, { status: 400 })
+      }
+      if (error instanceof ActionRefused)
+        return Response.json({ error: error.message }, { status: 409 })
+      throw error
     }
   })
   .build()

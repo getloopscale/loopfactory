@@ -11387,9 +11387,12 @@ it.each([true, false])(
 )
 
 describe('repository overlay', () => {
+  beforeEach(async () => {
+    proposal.evidence.tasks = [await seedTask(6)]
+  })
   const proposal = {
     mode: 'auto',
-    evidence: { tasks: [], findings: [] },
+    evidence: { tasks: [] as number[], findings: [] },
     why: 'Project convention',
     change: { kind: 'instruction', role: 'builder', text: 'Use the blue widget' },
   }
@@ -11472,9 +11475,39 @@ describe('repository overlay', () => {
       .orderBy(evidence.id)
     expect(results.map((r) => r.name)).toEqual(['recipe', 'lint'])
   })
-  it('uses adjusted time and stops before another paid pass at the task limit', async () => {
+  it.each(['instruction', 'enableSkill'])(
+    'uses the active %s adjustment in a stopped task conversation',
+    async (kind) => {
+      const db = getDb()
+      await addInstructions({ builder: 'Original guidance' })
+      const change =
+        kind === 'instruction'
+          ? proposal.change
+          : { kind: 'enableSkill', role: 'builder', id: 'factory/planner' }
+      await propose(db, 'paulo/app', 'specialist', { ...proposal, change })
+      const taskId = await seedTask()
+      await db.update(task).set({ stage: 'done' }).where(eq(task.id, taskId))
+      const [message] = await db
+        .insert(agentMessage)
+        .values({ taskId, author: 'owner', text: 'why?', mode: 'ask' })
+        .returning()
+      const run = vi.fn(okHarness.run)
+      const result = await deliverMessage(
+        deps(new FakeSandbox(changed()), { harness: { ...okHarness, run } }),
+        message,
+      )
+      expect(result).toMatchObject({ delivery: 'delivered' })
+      const input = run.mock.calls[0][1]
+      expect(input.prompt).toContain('Original guidance')
+      expect(input.prompt.includes(proposal.change.text)).toBe(kind === 'instruction')
+      expect(input.skills?.map((skill) => skill.id)).toEqual(
+        kind === 'instruction' ? ['factory/builder'] : ['factory/builder', 'factory/planner'],
+      )
+    },
+  )
+  it('uses adjusted time and stops before another paid pass at the exact cumulative task limit', async () => {
     const db = getDb()
-    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true, costLimitUsd: 0.1 })
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true, costLimitUsd: 1.25 })
     await propose(db, 'paulo/app', 'person', {
       ...proposal,
       change: { kind: 'runLimit', minutes: 75 },
@@ -11482,7 +11515,20 @@ describe('repository overlay', () => {
     const sandbox = new FakeSandbox(changed())
     const reviewer = approving()
     const taskId = await seedTask()
-    const result = await runOnly(deps(sandbox, { reviewer }), taskId)
+    await db.insert(agentRun).values({
+      taskId,
+      role: 'builder',
+      harness: 'fake',
+      attempt: 1,
+      ok: true,
+      durationMs: 1,
+      costUsd: 1.234564,
+    })
+    const harness: CodingHarness = {
+      ...okHarness,
+      run: async () => ({ ok: true, summary: 'done', costUsd: 0.015436 }),
+    }
+    const result = await runOnly(deps(sandbox, { reviewer, harness }), taskId)
     expect(sandbox.specs[0].timeoutMs).toBe(75 * 60_000)
     expect(reviewer.prompts).toHaveLength(0)
     expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('cost limit') })

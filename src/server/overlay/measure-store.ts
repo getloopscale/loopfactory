@@ -1,39 +1,75 @@
-import { and, asc, desc, eq, inArray, lt, gte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, notInArray, lt, gte, sql } from 'drizzle-orm'
+import { retryableFailure } from '../../shared/panel'
+import { retryAt } from '../factory/auto-retry'
+import { automaticRunsSincePerson } from '../panel/queries'
 import type { Database } from '../db'
 import { decision, overlayAdjustment as adjustments, repository, task } from '../db/schema'
 import { answeredByPerson } from '../panel/business-metrics'
 import { byPerson } from '../metrics/history'
 import { compare, summarize, WINDOW } from './measure'
 
-/** Freeze the baseline at application. Count a task once even when it has several passes. */
+// A failed task is settled only once the same retry policy used by the board has no next run.
+function pendingRetry(row: {
+  failure: { detail: Record<string, unknown> | null; at: string } | null
+  automatic: number
+}) {
+  return (
+    !!row.failure &&
+    retryAt({
+      retryable: retryableFailure(row.failure.detail),
+      failedAt: new Date(row.failure.at),
+      automaticRetries: Number(row.automatic),
+    }) !== null
+  )
+}
+
+/** Skip unsettled failures before filling either ten-task window. */
 export async function sample(db: Database, name: string, at: Date, before: boolean) {
   // Drizzle drops table qualifiers in single-table selections. Correlate each subquery
   // explicitly, otherwise its own id shadows the task id.
-  const rows = await db
-    .select({
-      id: task.id,
-      stage: task.stage,
-      sentBack: sql<boolean>`exists(select 1 from stage_event e where e.task_id="task"."id" and e.stage='intake' and e.detail->>'decision'='request_changes' and e.detail->>'withdrawn' is distinct from 'true')`,
-      red: sql<boolean>`exists(select 1 from evidence e where e.task_id="task"."id" and not e.passed)`,
-      answers: sql<
-        string | null
-      >`(select string_agg(q.answered_by,',') from question q where q.task_id="task"."id" and q.answered_at is not null)`,
-      handoff: sql<boolean>`exists(select 1 from stage_event e where e.task_id="task"."id" and e.stage='handoff')`,
-      shipped: sql<boolean>`exists(select 1 from delivery d where d.task_id="task"."id" and d.kind='release' and d.actor<>'human')`,
-      cost: sql<
-        number | null
-      >`(select case when count(*)=count(cost_usd) then sum(cost_usd::numeric)::float8 end from agent_run where task_id="task"."id")`,
-    })
-    .from(task)
-    .where(
-      and(
-        sql`lower(${task.repository})=lower(${name})`,
-        inArray(task.stage, ['released', 'failed', 'handoff']),
-        before ? lt(task.createdAt, at) : gte(task.createdAt, at),
-      ),
-    )
-    .orderBy(...[task.createdAt, task.id].map((col) => (before ? desc(col) : asc(col))))
-    .limit(WINDOW)
+  const batch = (seen: number[]) =>
+    db
+      .select({
+        id: task.id,
+        stage: task.stage,
+        failure: sql<{
+          detail: Record<string, unknown> | null
+          at: string
+        } | null>`case when "task".stage='failed' then
+        (select json_build_object('detail',detail,'at',at) from stage_event where task_id="task".id and stage='failed' order by id desc limit 1) end`,
+        automatic: sql<number>`case when "task".stage='failed' then
+        (select ${automaticRunsSincePerson()} from stage_event where task_id="task".id) else 0 end`,
+        sentBack: sql<boolean>`exists(select 1 from stage_event e where e.task_id="task"."id" and e.stage='intake' and e.detail->>'decision'='request_changes' and e.detail->>'withdrawn' is distinct from 'true')`,
+        red: sql<boolean>`exists(select 1 from evidence e where e.task_id="task"."id" and not e.passed)`,
+        answers: sql<
+          string | null
+        >`(select string_agg(q.answered_by,',') from question q where q.task_id="task"."id" and q.answered_at is not null)`,
+        handoff: sql<boolean>`exists(select 1 from stage_event e where e.task_id="task"."id" and e.stage='handoff')`,
+        shipped: sql<boolean>`exists(select 1 from delivery d where d.task_id="task"."id" and d.kind='release' and d.actor<>'human')`,
+        cost: sql<
+          number | null
+        >`(select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id="task"."id")`,
+      })
+      .from(task)
+      .where(
+        and(
+          sql`lower(${task.repository})=lower(${name})`,
+          inArray(task.stage, ['released', 'failed', 'handoff']),
+          notInArray(task.id, seen),
+          before ? lt(task.createdAt, at) : gte(task.createdAt, at),
+        ),
+      )
+      .orderBy(...[task.createdAt, task.id].map((col) => (before ? desc(col) : asc(col))))
+      .limit(WINDOW)
+  const rows: Awaited<ReturnType<typeof batch>> = []
+  const seen: number[] = []
+  while (rows.length < WINDOW) {
+    const remaining = WINDOW - rows.length
+    const page = await batch(seen)
+    rows.push(...page.filter((row) => !pendingRetry(row)).slice(0, remaining))
+    if (page.length < WINDOW) break
+    seen.push(...page.map((row) => row.id))
+  }
   if (!rows.length) return summarize([])
   const decisions = await db
     .select()
@@ -77,11 +113,20 @@ export async function measureAdjustments(db: Database) {
         .from(adjustments)
         .where(and(eq(adjustments.id, item.id), eq(adjustments.state, 'applied')))
       if (!repo || !row?.before || !row.appliedAt) return
+      const before =
+        row.before.tasks.length === WINDOW
+          ? row.before
+          : await sample(tx, repo.fullName, row.appliedAt, true)
       const after = await sample(tx, repo.fullName, row.appliedAt, false)
-      const result = compare(row.before, after)
+      const result = compare(before, after)
       await tx
         .update(adjustments)
-        .set({ ...result, after, decidedAt: result.state === 'applied' ? null : new Date() })
+        .set({
+          ...result,
+          before,
+          after,
+          decidedAt: result.state === 'applied' ? null : new Date(),
+        })
         .where(eq(adjustments.id, row.id))
     })
 }
