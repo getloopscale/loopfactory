@@ -18,7 +18,7 @@ export type Judgement = { evidence?: Evidence[]; reason: string; command?: strin
       status: 'failed'
       exitCode?: number
       /** Reference occurrences that did not succeed, including the missing subset. */
-      failedTestIds?: string[]
+      failedTestIds: string[]
       missingTestIds?: string[]
     }
 )

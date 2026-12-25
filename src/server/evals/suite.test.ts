@@ -703,7 +703,7 @@ describe('checkWithRecord', () => {
   })
 
   it('records the advisory verdict without vetoing a measured pass or skipping readiness', async () => {
-    const verdict = { status: 'failed', reason: 'missing test' }
+    const verdict = { status: 'failed', reason: 'missing test', failedTestIds: ['a'] }
     const results = baseline.results.map((r) => ({ ...r, caseJudge: { advisory: true, verdict } }))
     const { log, input } = harness({ runQuick: async () => ({ results, skipped: [] }) })
     expect(await run(input)).toMatchObject({ ok: true, recorded: true })

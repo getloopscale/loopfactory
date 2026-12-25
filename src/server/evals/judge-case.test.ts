@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { commit } from '../../test/diverged-repository'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
+import { findPass, RECEIPT_VERSION, recordPass } from './check-receipt'
 import { judgeCase } from './judge-case'
 
 const example: EvalCase = {
@@ -531,6 +532,39 @@ describe('answer', () => {
     })
     return sandbox
   }
+
+  it('records only unverified and failed advisory verdicts from Vitest reports', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'judge-receipt-'))
+    roots.push(folder)
+    const clean = await judgeCase({ sandbox: reports(['first', 'second']) }, example, delivery)
+    const sandbox = reports(['first'], 0, false, ['second'])
+    const failed = await judgeCase({ sandbox }, example, delivery)
+    recordPass(folder, {
+      version: RECEIPT_VERSION,
+      fingerprint: 'abc',
+      commit: delivery.sha,
+      completedAt: new Date().toISOString(),
+      quickCases: 2,
+      judgeCases: 1,
+      caseJudge: {
+        advisory: true,
+        results: [
+          { id: 'clean', verdict: clean },
+          { id: 'failure', verdict: failed },
+        ],
+      },
+    })
+
+    const judge = findPass(folder, 'abc')?.caseJudge
+    expect(judge).toMatchObject({
+      advisory: true,
+      results: [
+        { id: 'clean', verdict: unverified },
+        { id: 'failure', verdict: { status: 'failed', failedTestIds: [testId('second')] } },
+      ],
+    })
+    expect(JSON.stringify(judge)).not.toContain('passed')
+  })
 
   it.each([
     { titles: ['first'], failures: [], missing: ['second'] },

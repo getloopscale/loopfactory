@@ -178,7 +178,7 @@ describe('runCase', () => {
     const provider = sandbox()
     const bundle = Buffer.from('delivery')
     provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, bundle)
-    const verdict = { status: 'failed', reason: 'missing test' } as const
+    const verdict = { status: 'failed' as const, reason: 'missing test', failedTestIds: ['a'] }
     const judgeCase = vi.fn<typeof judgeDelivery>(async () => {
       expect(provider.stopped).toBe(1)
       return verdict
