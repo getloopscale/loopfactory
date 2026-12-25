@@ -1007,19 +1007,43 @@ class CaseRun {
 
   private async bundle(sha: string): Promise<Delivery | undefined> {
     const backend = this.backend
-    if (!('downloadFile' in backend) || typeof backend.downloadFile !== 'function')
-      return undefined
-
     const path = `/tmp/eval-${sha}.bundle`
     const made = await backend.execute(
       `${this.git} bundle create ${path} ${this.c.baseSha}..HEAD && wc -c < ${path}`,
       { timeoutMs: 60_000 },
     )
-    const bytes = Number(made.stdout.trim())
-    if (made.exitCode !== 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > (64 << 20))
+    const size = made.stdout.trim()
+    const bytes = Number(size)
+    if (
+      made.timedOut ||
+      made.exitCode !== 0 ||
+      !/^\d+$/.test(size) ||
+      bytes <= 0 ||
+      bytes > 64 << 20
+    )
       return undefined
-    const bundle: Buffer = await backend.downloadFile(path)
-    return bundle.length === bytes ? { sha, bundle } : undefined
+    if ('downloadFile' in backend && typeof backend.downloadFile === 'function') {
+      const bundle: Buffer = await backend.downloadFile(path)
+      return bundle.length === bytes ? { sha, bundle } : undefined
+    }
+
+    // Docker decodes stdout as UTF-8 and cuts it at 20 MiB. Bound each read even if
+    // the file grows and reject incomplete or malformed chunks before joining them.
+    const chunkSize = 8 << 20
+    const chunks: Buffer[] = []
+    for (let offset = 0; offset < bytes; offset += chunkSize) {
+      const length = Math.min(chunkSize, bytes - offset)
+      const part = await backend.execute(
+        `dd if=${path} bs=64K iflag=skip_bytes,count_bytes skip=${offset} count=${length} status=none | base64 -w0`,
+        { timeoutMs: 60_000 },
+      )
+      if (part.timedOut || part.exitCode !== 0 || part.stdout.length !== 4 * Math.ceil(length / 3))
+        return undefined
+      const chunk = Buffer.from(part.stdout, 'base64')
+      if (chunk.length !== length || chunk.toString('base64') !== part.stdout) return undefined
+      chunks.push(chunk)
+    }
+    return { sha, bundle: Buffer.concat(chunks) }
   }
 
   measured(end: CaseEnd): MeasuredCase {

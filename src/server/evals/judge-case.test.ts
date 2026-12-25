@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -67,7 +75,12 @@ function fixture(
     repo,
     {
       'package.json': JSON.stringify({
-        scripts: { test: 'vitest run', pretest: 'node runner.js && sh pretest.sh' },
+        scripts: {
+          test: 'vitest run',
+          'test+unit': 'vitest run',
+          pretest: 'node runner.js && sh pretest.sh',
+        },
+        devDependencies: { vitest: '^5.1.2' },
       }),
       'pretest.sh': pretest,
       'runner.js': '// trusted pretest',
@@ -87,13 +100,11 @@ function fixture(
   git('-C', repo, 'checkout', '-q', 'workspace')
   git('-C', repo, 'branch', '-D', 'candidate')
   const sandbox: FakeSandbox = new FakeSandbox((cmd) => {
-    if (cmd.includes('prepare.cjs'))
-      for (const [path, data] of sandbox.backend.binary) {
-        writeFileSync(path.replace('/tmp/', root + '/'), data)
-      }
     // Only remap outer provider paths. Inside Bubblewrap /tmp is already phase-local.
     const local = cmd.startsWith('bwrap ')
-      ? cmd.replace('--bind /tmp/', '--bind ' + root + '/')
+      ? cmd
+          .replace('--bind /tmp/', '--bind ' + root + '/')
+          .replace('--ro-bind /tmp/judge-modules', '--ro-bind ' + root + '/judge-modules')
       : cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
     const result = spawnSync('sh', ['-c', local], {
       cwd: root,
@@ -101,18 +112,18 @@ function fixture(
       timeout: 15_000,
       env: {
         ...process.env,
-        HOME: root,
         TMPDIR: root,
-        PATH: join(process.cwd(), 'node_modules/.bin') + ':' + process.env.PATH,
+        PATH: process.env.PATH?.split(':')
+          .filter((dir) => dir && !existsSync(join(dir, 'vitest')))
+          .join(':'),
+        npm_config_offline: 'true',
+        COREPACK_ENABLE_NETWORK: '0',
       },
     })
-    if (cmd.includes('prepare.cjs') && result.status === 0)
-      for (const phase of ['reference', 'candidate'])
-        symlinkSync(
-          join(process.cwd(), 'node_modules'),
-          join(root, 'judge-' + phase, 'node_modules'),
-        )
     return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr }
+  })
+  vi.spyOn(sandbox.backend, 'uploadFile').mockImplementation(async (path, data) => {
+    writeFileSync(path.replace('/tmp/', root + '/'), data)
   })
   vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) =>
     readFileSync(path.replace('/tmp/', root + '/')),
@@ -143,6 +154,24 @@ function fixture(
 
 describe('judgeCase', () => {
   it.each([
+    'npm test',
+    'vitest run',
+    'npx vitest run',
+    'pnpm test',
+    'pnpm vitest run',
+    'pnpm exec vitest run',
+    'npm run test+unit',
+  ])('runs %s offline in a fresh checkout with no installed dependencies', async (command) => {
+    const { run } = fixture(fix, { 'answer.js': 'module.exports = -1' })
+    expect(await run([{ name: 'test', command }])).toMatchObject({
+      status: 'failed',
+      command,
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+      evidence: [{ command, referenceExitCode: 0, exitCode: 1 }],
+    })
+  })
+
+  it.each([
     ['withheld test', 'answer.test.js', 'process.exit(0)'],
     ['test script', 'package.json', '{"scripts":{"test":"exit 0"}}'],
     ['Vitest setup file', 'bootstrap.js', 'process.exit(0)'],
@@ -164,6 +193,11 @@ describe('judgeCase', () => {
     ['npm run test', 'pnpm test'],
     ['npm run-script test', 'vitest run'],
     ['vitest run "a.test.ts"', 'vitest run'],
+    ['vitest run src/a.ts;exit', 'vitest run'],
+    ['vitest run $(echo)', 'vitest run'],
+    ['vitest run #comment', 'vitest run'],
+    ['npm run "test"', 'vitest run'],
+    ['npm run --silent', 'vitest run'],
     ['vitest run --', 'vitest run'],
     ['vitest --run -- --pool=threads', 'vitest run'],
     ['npm --loglevel silent run test', 'vitest run'],
@@ -417,16 +451,15 @@ describe('answer', () => {
       evidence: commands.map((command) => ({ command, referenceExitCode: 0, exitCode: 0 })),
     })
     expect(sandbox.specs).toHaveLength(1)
-    const checks = execute.mock.calls.filter(
-      ([cmd]) => !cmd.includes('prepare.cjs') && !cmd.includes('git checkout'),
-    )
+    const checks = execute.mock.calls.filter(([cmd]) => cmd.startsWith('bwrap '))
     for (const [cmd] of checks) expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
     const ordered = commands.map((command) => [
       expect.stringContaining(command),
       { timeoutMs: DEFAULT_CHECK_MS },
     ])
     expect(checks).toEqual([...ordered, ...ordered])
-    expect(sandbox.backend.commands).toHaveLength(8)
+    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('tar -xzf'))).toHaveLength(1)
+    expect(sandbox.backend.commands).toHaveLength(9)
     expect(sandbox.stopped).toBe(1)
   })
 
@@ -583,6 +616,7 @@ describe('answer', () => {
               test: testScript,
               silent: 'vitest run',
               'test:unit': 'pnpm exec vitest run',
+              'test+unit': 'vitest run src/café.test.ts',
             },
           }),
         }
@@ -618,6 +652,8 @@ describe('answer', () => {
       )
       return reference ? { exitCode: 0 } : { exitCode, timedOut }
     })
+    // Synthetic reports need no on-disk checkout or text copy of the runner archive.
+    vi.spyOn(sandbox.backend, 'uploadFile').mockResolvedValue(undefined)
     return sandbox
   }
 
@@ -636,6 +672,9 @@ describe('answer', () => {
   it.each([
     'vitest run',
     'vitest run a.test.ts b.test.ts',
+    'vitest run src/café.test.ts',
+    'vitest run src/a#1.test.ts',
+    'npm run test+unit',
     'pnpm vitest run',
     'pnpm  exec\tvitest run',
     'npm test',
@@ -978,6 +1017,21 @@ describe('answer', () => {
       status: 'unverified',
       reason: expect.stringContaining('provider unavailable'),
     })
+  })
+
+  it('runs no check if the trusted runner cannot be unpacked', async () => {
+    const sandbox = reports(['first', 'second'])
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
+      const result = await execute(cmd)
+      return cmd.includes('tar -xzf') ? { ...result, exitCode: 1 } : result
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+      status: 'unverified',
+      reason: expect.stringContaining('trusted Vitest runner'),
+    })
+    expect(sandbox.backend.commands.some((cmd) => cmd.startsWith('bwrap '))).toBe(false)
+    expect(sandbox.stopped).toBe(1)
   })
 
   it('leaves upload failures unverified and stops the sandbox', async () => {

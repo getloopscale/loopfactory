@@ -1,4 +1,8 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { readdirSync, realpathSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+import { promisify } from 'node:util'
 
 import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import { z } from 'zod'
@@ -21,6 +25,39 @@ export type Judgement = { evidence?: Evidence[]; reason: string; command?: strin
       missingTestIds?: string[]
     }
 )
+
+// The evaluation process already runs the factory's locked Vitest. Package only its
+// pnpm dependency tree, preserving the relative links and native binaries. No project
+// files or package manager downloads participate in provisioning the runner.
+async function packVitest() {
+  const modules = resolve('node_modules')
+  const store = join(modules, '.pnpm')
+  const packages = new Set<string>()
+  function visit(link: string) {
+    const dir = relative(store, realpathSync(link)).split('/')[0]
+    if (!dir || dir === '..') throw new Error('Vitest dependency outside the factory pnpm store')
+    if (packages.has(dir)) return
+    packages.add(dir)
+    const deps = join(store, dir, 'node_modules')
+    for (const entry of readdirSync(deps, { withFileTypes: true })) {
+      const path = join(deps, entry.name)
+      if (entry.isSymbolicLink()) visit(path)
+      else if (entry.name.startsWith('@')) {
+        for (const scoped of readdirSync(path, { withFileTypes: true }))
+          if (scoped.isSymbolicLink()) visit(join(path, scoped.name))
+      }
+    }
+  }
+  visit(join(modules, 'vitest'))
+  const { stdout } = await promisify(execFile)(
+    'tar',
+    ['-czf', '-', '--', 'vitest', ...Array.from(packages, (dir) => '.pnpm/' + dir)],
+    { cwd: modules, encoding: 'buffer', maxBuffer: 64 << 20, timeout: 60_000 },
+  )
+  return stdout
+}
+
+let runnerArchive: Promise<Buffer> | undefined
 
 const SOURCE_EXTENSIONS = [
   '.ts',
@@ -266,24 +303,34 @@ try {
 }
 `
 
-// Match whole invocations. A script must itself be direct, with only literal file arguments.
-function directVitest(command: string) {
-  const words = command.trim().split(/\s+/).join(' ')
-  if (!/^(?:(?:npx|pnpm|pnpm exec) )?vitest run(?: (?!-)[\w./@:-]+)*$/.test(words)) return
-  return words.replace(/^npx /, 'npx --no-install ')
+// A literal argument may contain Unicode and punctuation, but never an option,
+// quoting, expansion, redirection or other shell syntax.
+function literal(word: string) {
+  return !/^[-#~]/.test(word) && !word.includes('\0') && !/['"\x60\\$;&|<>()*?{}[\]]/u.test(word)
+}
+
+function directVitest(words: string[]) {
+  const run = words.indexOf('run')
+  const prefix = words.slice(0, run).join(' ')
+  if (run < 0 || !['vitest', 'npx vitest', 'pnpm vitest', 'pnpm exec vitest'].includes(prefix))
+    return
+  if (!words.slice(run + 1).every(literal)) return
+  return words.join(' ').replace(/^npx /, 'npx --no-install ')
 }
 
 function vitestCommand(command: string, scripts?: Record<string, string>) {
-  const words = command.trim().split(/\s+/).join(' ')
-  const match = /^(npm|pnpm|yarn) (test|run (?!-)([\w./@:-]+))$/.exec(words)
-  if (!match) return directVitest(command)
-  const name = match[3] ?? 'test'
-  if (!scripts || !Object.hasOwn(scripts, name)) return
+  const words = command.trim().split(/\s+/)
+  const [manager, verb, scriptName] = words
+  if (!['npm', 'pnpm', 'yarn'].includes(manager) || (verb !== 'test' && verb !== 'run'))
+    return directVitest(words)
+  if (words.length !== (verb === 'test' ? 2 : 3)) return
+  const name = scriptName ?? 'test'
+  if (!literal(name) || !scripts || !Object.hasOwn(scripts, name)) return
   const script = scripts[name]
   if (typeof script !== 'string') return
-  const direct = directVitest(script)
+  const direct = directVitest(script.trim().split(/\s+/))
   if (!direct) return
-  const runner = match[1] === 'npm' ? words + ' --' : words
+  const runner = words.join(' ') + (manager === 'npm' ? ' --' : '')
   if (direct === script) return runner
   return `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct)} ${runner}`
 }
@@ -382,6 +429,18 @@ async function measureCase(
       }
       if (!tests.length) return noVitest
 
+      const archive = await (runnerArchive ??= packVitest().catch((error) => {
+        runnerArchive = undefined
+        throw error
+      }))
+      await backend.uploadFile('/tmp/judge-vitest.tgz', archive)
+      const unpacked = await backend.execute(
+        'mkdir -p /tmp/judge-modules/.bin && cd /tmp/judge-modules && tar -xzf /tmp/judge-vitest.tgz && ln -s ../vitest/vitest.mjs .bin/vitest',
+        { timeoutMs: 60_000 },
+      )
+      if (unpacked.timedOut || unpacked.exitCode !== 0)
+        return { status: 'unverified', reason: 'Could not prepare the trusted Vitest runner' }
+
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
       const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
       const remaining = new Set(tests.map((path) => dir + '/' + path))
@@ -401,7 +460,11 @@ async function measureCase(
           'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
           `--bind ${root} /tmp`,
           '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
-          '--setenv COREPACK_HOME /tmp/home/.cache/node/corepack',
+          '--ro-bind /tmp/judge-modules /tmp/node_modules',
+          '--unsetenv NODE_PATH',
+          '--setenv PATH "/tmp/node_modules/.bin:$PATH"',
+          '--setenv COREPACK_HOME "$HOME/.cache/node/corepack" --setenv COREPACK_ENABLE_NETWORK 0',
+          '--setenv npm_config_offline true',
           `--chdir ${dir} -- sh -c`,
         ].join(' ')
         for (const [i, { command }] of c.checks.entries()) {

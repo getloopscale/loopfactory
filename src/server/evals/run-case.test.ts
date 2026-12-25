@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { CODEX_PRICING } from '../factory/codex-cost'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -193,6 +194,62 @@ describe('runCase', () => {
     expect(judgeCase).toHaveBeenCalledWith(expect.anything(), evalCase, { sha: 'b'.repeat(40), bundle })
     expect(result).toMatchObject({ passed: true, caseJudge: { advisory: true, verdict } })
   })
+
+  it.each(['complete', 'truncated', 'oversized', 'timeout'] as const)(
+    'handles a %s delivery through a text-only sandbox',
+    async (mode) => {
+      const provider = sandbox()
+      const backend = provider.backend
+      Object.defineProperty(backend, 'downloadFile', { value: undefined })
+      const sha = 'b'.repeat(40)
+      const path = `/tmp/eval-${sha}.bundle`
+      const dir = mkdtempSync(join(tmpdir(), 'eval-transfer-'))
+      const bundle = Buffer.alloc((8 << 20) + 5, Buffer.from([0, 255, 128, 10, 13]))
+      writeFileSync(join(dir, 'bundle'), bundle)
+      const execute = backend.execute.bind(backend)
+      let reads = 0
+      vi.spyOn(backend, 'execute').mockImplementation(async (command) => {
+        const reply = await execute(command)
+        if (!command.includes(path)) return reply
+        if (command.includes('bundle create'))
+          return { ...reply, stdout: String(mode === 'oversized' ? (64 << 20) + 1 : bundle.length) }
+        reads++
+        const stdout = execFileSync('sh', ['-c', command.replace(path, 'bundle')], {
+          cwd: dir,
+          maxBuffer: 20 << 20,
+        }).toString()
+        return {
+          ...reply,
+          stdout: mode === 'truncated' ? stdout.slice(0, -4) : stdout,
+          timedOut: mode === 'timeout',
+        }
+      })
+      const judgeCase = vi.fn<typeof judgeDelivery>(async () => ({
+        status: 'unverified',
+        reason: 'advisory',
+      }))
+      try {
+        const builder = agent('builder', planned(built()))
+        const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+        const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase)
+        expect(result.passed).toBe(true)
+        if (mode === 'complete') {
+          await result.advise?.(new AbortController().signal, 1000)
+          expect(judgeCase).toHaveBeenCalledOnce()
+          const delivery = judgeCase.mock.calls[0][2]
+          expect(delivery.sha).toBe(sha)
+          expect(delivery.bundle.equals(bundle)).toBe(true)
+          expect(reads).toBeGreaterThan(1)
+        } else {
+          expect(result.caseJudge?.verdict.status).toBe('unverified')
+          expect(result.advise).toBeUndefined()
+          expect(reads).toBe(mode === 'oversized' ? 0 : 1)
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('preserves the measured result when the advisory judge is unavailable', async () => {
     const provider = sandbox()
