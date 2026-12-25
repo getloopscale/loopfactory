@@ -30,13 +30,31 @@ export const ROUND_STATES = ['running', 'passed', 'found', 'incomplete', 'blocke
 export type RoundState = (typeof ROUND_STATES)[number]
 
 export type PreflightFailure = {
-  step: 'provider' | 'deploy' | 'health' | 'setup' | 'repositories' | 'canary' | 'preflight'
+  step:
+    'provider' | 'quota' | 'deploy' | 'health' | 'setup' | 'repositories' | 'canary' | 'preflight'
   reason: string
 }
 
-/** Only the step is stable across releases, task numbers and provider errors. */
+/**
+ * Only the step is stable across releases, task numbers and provider errors. A provider pause or an agent's quota
+ * is a wait, not something wrong with staging, so neither files an issue.
+ */
 export function environmentSignature(mode: ReleaseCheckMode, step: PreflightFailure['step']) {
-  return mode === 'auto' && step !== 'provider' ? `release-check:environment:${step}` : undefined
+  return mode === 'auto' && step !== 'provider' && step !== 'quota'
+    ? `release-check:environment:${step}`
+    : undefined
+}
+
+/** How long a round stopped by its agents' quota waits when the quota gave no reset time it could read. */
+export const QUOTA_RETRY_MS = 60 * 60_000
+
+/**
+ * Until when no round opens after an agent's quota stopped one: the reset the quota gave, when it is still ahead,
+ * or `QUOTA_RETRY_MS` from now.
+ */
+export function quotaPauseUntil(resumesAt: string | undefined, now: Date): Date {
+  const reset = resumesAt ? Date.parse(resumesAt) : Number.NaN
+  return reset > now.getTime() ? new Date(reset) : new Date(now.getTime() + QUOTA_RETRY_MS)
 }
 
 /** `unknown` is a journey whose agent did not answer: nobody saw it pass or fail. */
@@ -103,6 +121,8 @@ export type RoundFacts = {
   tested: string[]
   blocked: string[]
   pause: ProviderPause | null
+  /** The wait after a round whose agents hit their quota (#1558), or nothing. */
+  quotaPause: ProviderPause | null
   now: Date
   /** A round of the repository has not ended. */
   running: boolean
@@ -112,12 +132,20 @@ export type RoundDecision =
   | { action: 'start'; release: Release; skipped: string[]; pauseReason?: string }
   | {
       action: 'none'
-      reason: 'off' | 'no_staging' | 'no_release' | 'tested' | 'round_running' | 'provider_paused'
+      reason:
+        | 'off'
+        | 'no_staging'
+        | 'no_release'
+        | 'tested'
+        | 'round_running'
+        | 'provider_paused'
+        | 'quota_paused'
     }
 
 /**
  * Whether a round starts, and for which release. Only the newest release is tested: the ones published since
- * the last round and never tested are named as `skipped`, since their changes are in the newest.
+ * the last round and never tested are named as `skipped`, since their changes are in the newest. While the agents'
+ * quota pause holds, no round opens.
  */
 export function decideRound(facts: RoundFacts): RoundDecision {
   if (facts.mode === 'off') return { action: 'none', reason: 'off' }
@@ -127,6 +155,9 @@ export function decideRound(facts: RoundFacts): RoundDecision {
   if (!newest) return { action: 'none', reason: 'no_release' }
   if (facts.tested.includes(newest.tag)) return { action: 'none', reason: 'tested' }
   if (facts.running) return { action: 'none', reason: 'round_running' }
+  // The agents' quota is not back: a round now would only stop again, so the tag waits, untested.
+  if (admit(facts.quotaPause, facts.now).kind === 'wait')
+    return { action: 'none', reason: 'quota_paused' }
   const skipped: string[] = []
   for (const release of newestFirst.slice(1)) {
     if (facts.tested.includes(release.tag)) break

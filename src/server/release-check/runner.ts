@@ -29,10 +29,11 @@ import {
   reportFinding,
   settleRound,
   startJourney,
+  stopForQuota,
   type BlockDeps,
   type Settled,
 } from './apply'
-import { EXPLORER, roundExpired, type PreflightFailure } from './decide'
+import { EXPLORER, quotaPauseUntil, roundExpired, type PreflightFailure } from './decide'
 import { evidenceOf, unnamedShots, type Shot } from './evidence'
 import { roundProgress, type FiledFinding } from './facts'
 import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys'
@@ -41,12 +42,35 @@ import { JOURNEYS, NOT_LISTED, NO_ACCESS_BADGES, type Journey } from './journeys
  * Runs a round: one agent per journey, one that explores, a second agent over every finding, and
  * then `settleRound`. It decides nothing of its own: what an agent answered is read by `answer.ts`, recorded by
  * `apply.ts` and decided over by `decide.ts`. An agent that did not answer leaves its journey `unknown` and its
- * finding not reproduced, never a guess.
+ * finding not reproduced, never a guess. An agent its quota stopped ends the round `blocked` until the quota is back.
  */
 
-/** What one agent pass ended with: its last words, or why it has none, and the screenshots it kept. */
+/**
+ * What one agent pass ended with: its last words, or why it has none, and the screenshots it kept. `quota` says the
+ * agent's quota stopped it, with when the quota comes back when it said.
+ */
 export type AgentRun =
-  { ok: true; answer: string; shots?: Shot[] } | { ok: false; reason: string; shots?: Shot[] }
+  | { ok: true; answer: string; shots?: Shot[] }
+  | { ok: false; reason: string; shots?: Shot[]; quota?: QuotaStopped }
+
+export type QuotaStopped = { message: string; resumesAt?: string }
+
+/** A pass the agents' quota stopped: no result, so the round stops for the quota instead of going on (#1558). */
+class StoppedByQuota extends Error {
+  constructor(
+    readonly quota: QuotaStopped,
+    readonly journey?: string,
+  ) {
+    super(`the quota ran out: ${quota.message}`)
+  }
+}
+
+/** One agent pass, which throws `StoppedByQuota` when the quota stopped it. */
+async function pass(deps: RoundDeps, prompt: string, label: string, journey?: string) {
+  const run = await deps.agent(prompt, label)
+  if (!run.ok && run.quota) throw new StoppedByQuota(run.quota, journey)
+  return run
+}
 
 export type RoundDeps = BlockDeps & {
   staging: Staging
@@ -115,7 +139,7 @@ function noSuitableRepository(staging: Staging, evidence: SeenEvidence[]) {
 async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
   await startJourney(deps.db, roundId, journey.key)
   const by = `journey:${journey.key}`
-  const run = await deps.agent(journeyPrompt(deps.staging, journey), by)
+  const run = await pass(deps, journeyPrompt(deps.staging, journey), by, journey.key)
   const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
   const repositoryCount = journey.requiresUsableRepository ? deps.staging.repositories.length : 0
   const answer = run.ok ? parseJourney(run.answer, repositoryCount) : undefined
@@ -155,7 +179,7 @@ async function runJourney(deps: RoundDeps, roundId: number, journey: Journey) {
 }
 
 async function explore(deps: RoundDeps, roundId: number, journeys: readonly Journey[]) {
-  const run = await deps.agent(explorationPrompt(deps.staging, journeys), EXPLORER)
+  const run = await pass(deps, explorationPrompt(deps.staging, journeys), EXPLORER)
   const seen = run.ok ? parseExploration(run.answer) : undefined
   if (!seen) return
   const kept = await keepShots(deps.db, roundId, EXPLORER, run.shots ?? [])
@@ -175,7 +199,7 @@ async function reproduce(deps: RoundDeps, roundId: number, expired: () => boolea
   for (const finding of findings.filter((f) => f.state === 'found')) {
     if (expired()) return
     const by = `reproduce:${finding.id}`
-    const run = await deps.agent(reproducePrompt(deps.staging, finding), by)
+    const run = await pass(deps, reproducePrompt(deps.staging, finding), by)
     const kept = await keepShots(deps.db, roundId, by, run.shots ?? [])
     const verdict = run.ok ? parseReproduction(run.answer) : undefined
     const observed = verdict?.observed ?? (run.ok ? NO_ANSWER : run.reason)
@@ -265,12 +289,27 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
     const open = new Set(
       rows.filter((j) => j.state === 'planned' || j.state === 'running').map((j) => j.journey),
     )
-    for (const journey of journeys.filter((j) => open.has(j.key))) {
-      await runJourney(deps, roundId, journey)
-      if (expired()) return finishExpired()
+    try {
+      for (const journey of journeys.filter((j) => open.has(j.key))) {
+        await runJourney(deps, roundId, journey)
+        if (expired()) return finishExpired()
+      }
+      await explore(deps, roundId, journeys)
+      await reproduce(deps, roundId, expired)
+    } catch (error) {
+      if (!(error instanceof StoppedByQuota)) throw error
+      // What the agents could not finish is no result: the round waits for the quota, never `incomplete`.
+      return stopForQuota(
+        deps.db,
+        round,
+        {
+          journey: error.journey,
+          message: error.quota.message,
+          until: quotaPauseUntil(error.quota.resumesAt, now()),
+        },
+        now(),
+      )
     }
-    await explore(deps, roundId, journeys)
-    await reproduce(deps, roundId, expired)
     if (expired()) return finishExpired()
   }
   const settled = await settleRound(deps, roundId, {

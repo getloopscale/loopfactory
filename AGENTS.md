@@ -449,7 +449,10 @@ reads that file, not a convention.
   nothing. The cron queues the `release-check-round` job, and `runRound` (`release-check/runner.ts`) gives each journey that has
   not ended to one agent, lets one agent explore, has another repeat the steps of every finding, and settles the
   round; `answer.ts` reads what an agent ended with, and an agent that did not answer leaves its journey `unknown` and
-  its finding not reproduced, so a round that found nothing without seeing every journey end is `incomplete`. A round
+  its finding not reproduced, so a round that found nothing without seeing every journey end is `incomplete`. A pass its agent's quota
+  stopped is no result: `stopForQuota` ends the round `blocked` with the quota as its reason and keeps the wait in
+  `setting` (`release_check.quota_pause`, until the reset the quota gave or `QUOTA_RETRY_MS`), and `decideRound`
+  opens no round, the same tag again included, until it ends. A round
   still running after `ROUND_LIMIT_MS` (six hours) is ended as `incomplete` by the next pass. A pass
   (`release-check/session.ts`) is a sandbox of the `browser` image with nothing cloned and no knowledge feed, since the
   agent is an end user and its findings become public issues: the firewall signs
