@@ -61,14 +61,49 @@ Finish with one JSON object on its own, and nothing after it:
 `
 }
 
-// The coordinator treats bare references as grounds for refusal. A plan may legitimately
-// ask for documentation, tests or UI work about the same subjects.
+// Match the object of a change. In "update the issue details page" the object is the
+// page, whereas in "update the issue to describe the fix" it ends before "to".
+const targetEnd =
+  /^(?:$|[.:"]| (?:to|for|on|in|at|from|by|via|using|with|that|which|so|when|as|under|into|named|called|directly|and|or)\b)/
 const workflowChange =
-  /\b(?:add|set up|setup|create|configure|enable|implement|install|change|edit|update|modify|remove|delete|fix) (?:an? |the )?(?:new )?(?:github actions|ci workflows?|(?:ci|workflows?) (?:with|using|via|on|for) github actions)\b(?! (?:workflows? )?(?:documentation|docs|examples?|tests?|parser|status|display)\b)/
+  /\b(?:add|set up|setup|create|configure|enable|implement|install|change|edit|update|modify|remove|delete|fix) (?:an? |the )?(?:new )?(github actions(?: ci)?(?: workflows?)?|ci workflows?|workflows?|ci)\b/g
 const issueChange =
-  /\b(?:edit|update|modify|change|rewrite|rename|close|reopen) (?:an? |the )?(?:(?:title|body|description) of (?:an? |the )?)?(?:github )?(?:issues?|pull requests?|prs?|#\d+)\b(?! (?:title |body |description )?(?:list|display|rendering|parser|component|tests?|formatting|documentation)\b)/
-const publication =
-  /\b(?:npm|pnpm|yarn) publish\b|\bpublish(?:es|ing)?\b[^.]*\b(?:packages?|npm|registry)\b/
+  /\b(?:edit|update|modify|change|rewrite|rename|close|reopen) (?:an? |the )?(?:(?:title|body|description) of (?:an? |the )?)?(?:github )?(?:(?:issues?|pull requests?|prs?)(?: #\d+)?|#\d+)(?:'s)?(?: (?:title|body|description))?\b/g
+
+function changesWorkflow(text: string) {
+  for (const match of text.matchAll(workflowChange)) {
+    const purpose = text.slice(match.index + match[0].length)
+    if (
+      !targetEnd.test(purpose) &&
+      !/^ (?:running|triggered|executing|building|testing)\b/.test(purpose)
+    )
+      continue
+    if (/^(?:github actions|ci workflows?)/.test(match[1]) || /\bgithub actions\b/.test(purpose))
+      return true
+  }
+  return false
+}
+
+// A link or example points at a file. A new file or a write to it still needs a person,
+// even when the sentence starts with a label such as "Test automation".
+function changesPath(text: string, path: string) {
+  for (let i = text.indexOf(path); i !== -1; i = text.indexOf(path, i + path.length)) {
+    const before = text.slice(0, i).replace(/(?:\.\/)+$/, '')
+    if (
+      /\b(?:links? (?:pointing )?to|badges? for|reference to|read|inspect|parse|document|display|show|test|use) (?:the )?(?:existing )?(?:file )?$/.test(
+        before,
+      )
+    )
+      continue
+    if (
+      /\]\($/.test(before) &&
+      !/\b(?:create|edit|add|update|modify|delete) \[[^\]]+\]\($/.test(before)
+    )
+      continue
+    return true
+  }
+  return false
+}
 
 function personReason(title: string, body: string) {
   const clauses = `${title}\n${body}`
@@ -79,25 +114,28 @@ function personReason(title: string, body: string) {
       /\b(add|create|implement) ([^,.;\n]+?) and (?=(?:an? |the )?(?:new )?(?:ci workflow|github actions))/g,
       '$1 $2 and $1 ',
     )
-    .split(/[\n,;!?]|\.\s+|\s+(?:and then|then|and|but)\s+/)
+    .split(
+      /[\n,;!?]|\.\s+|\s+(?:and then|then|but|and(?= (?:add|create|edit|update|publish|run|configure)\b))\s+/,
+    )
   for (const clause of clauses) {
     const text = clause
       .trim()
+      .replace(/^[-+\d.]+ /, '')
       .replace(/\s+/g, ' ')
-      .replace(/^[-#\d.]+ /, '')
       .split(/\b(?:do not|don't|never|without|how to)\b/, 1)[0]
+      .trim()
+    const path = FORBIDDEN_PATHS.find((prefix) => changesPath(text, prefix))
+    if (path) return `a change under ${path}`
+    if (changesWorkflow(text)) return 'a GitHub Actions workflow'
+    for (const match of text.matchAll(issueChange)) {
+      if (targetEnd.test(text.slice(match.index + match[0].length)))
+        return 'editing an issue or a pull request on GitHub'
+    }
     if (
-      /^(?:read|inspect|reference|document|explain|display|show|test|parse|describe|add tests? for)\b/.test(
-        text,
-      )
+      /\bpublish(?:es|ing)?\b[^.]*\b(?:packages?|npm|registry)\b/.test(text) ||
+      /(?:^|\b(?:run|execute|invoke) |: )(?:npm|pnpm|yarn) publish\b/.test(text)
     )
-      continue
-    const path = FORBIDDEN_PATHS.find((prefix) => text.includes(prefix))
-    if (path && !/^use .* as (?:a |an )?(?:fixture|example|reference)\b/.test(text))
-      return `a change under ${path}`
-    if (workflowChange.test(text)) return 'a GitHub Actions workflow'
-    if (issueChange.test(text)) return 'editing an issue or a pull request on GitHub'
-    if (publication.test(text)) return 'publishing a package'
+      return 'publishing a package'
   }
 }
 

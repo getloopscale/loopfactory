@@ -11,6 +11,21 @@ const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(pla
 
 describe('parsePlan', () => {
   it.each([
+    'Add a GitHub Actions CI workflow to run tests',
+    'Create a workflow to build and test on GitHub Actions',
+    'Update GitHub issue #42 directly',
+    '- npm publish',
+    'Create [ci.yml](.github/workflows/ci.yml)',
+    'Test automation: create .github/workflows/ci.yml',
+    'Test suite must run via a new .github/workflows/ci.yml',
+    'Add a workflow to run tests on GitHub Actions',
+    'Create a workflow running tests on GitHub Actions',
+    'Add a CI workflow triggered by pull requests',
+    'Create a workflow that builds the app using GitHub Actions',
+    'Test setup requires adding .github/workflows/test.yml',
+    'Documentation: update GitHub issue #42',
+    'Test automation: publish packages',
+    'Add a badge to .github/README.md',
     'Set up CI with GitHub Actions',
     'Configure GitHub Actions to run tests',
     'Update GitHub issue #42',
@@ -38,6 +53,16 @@ describe('parsePlan', () => {
   })
 
   it.each([
+    ['Add a status badge for .github/workflows/ci.yml to README.md', 'Show the build result.'],
+    ['Add a README link pointing to .github/workflows/ci.yml', 'Use relative paths.'],
+    ['Add a link to ./.github/workflows/ci.yml', 'Use the README.'],
+    ['Document the pipeline', 'Add a [workflow link](.github/workflows/ci.yml).'],
+    ['Update the issue details page', 'Render the issue title.'],
+    ['Add a link to .github/workflows/ci.yml in README.md', 'Keep the link relative.'],
+    ['Add a CI workflow badge to README.md', 'Show its status.'],
+    ['Update the pull request review panel', 'Show a list of reviews.'],
+    ['Add a GitHub Actions workflow status widget', 'Display the latest result.'],
+    ['Update README.md', 'Link to the existing .github/workflows/ci.yml.'],
     ['Display the issue title', 'Add tests.'],
     ['Show the pull request body', 'Link to the source on GitHub.'],
     ['Document the CI workflow', 'Explain how to set up CI with GitHub Actions.'],

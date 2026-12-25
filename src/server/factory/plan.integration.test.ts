@@ -91,6 +91,35 @@ const planned = JSON.stringify({
 describe('runPlan', () => {
   const workflow = { title: 'Set up CI', body: 'Add .github/workflows/ci.yml' }
 
+  const restricted = [
+    'Test automation: create .github/workflows/ci.yml',
+    'Test suite must run via a new .github/workflows/ci.yml',
+    'Add a workflow to run tests on GitHub Actions',
+  ].map((title) => ({ title, body: 'Run the tests.' }))
+
+  it('keeps UI, link and badge changes selectable alongside excluded workflow requests', async () => {
+    const id = await newPlan()
+    const feasible = [
+      'Update the issue details page',
+      'Add a link to .github/workflows/ci.yml in README.md',
+      'Add a CI workflow badge to README.md',
+    ].map((title) => ({ title, body: 'Update the display.' }))
+    const issues = feasible.flatMap((item, index) => [restricted[index], item])
+    await runPlan(deps(agent(answer(JSON.stringify({ issues })))), id)
+
+    const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
+    expect(row.status).toBe('ready')
+    for (const step of restricted) expect(row.summary).toContain(step.title)
+    const items = await getDb()
+      .select()
+      .from(planItem)
+      .where(eq(planItem.planId, id))
+      .orderBy(planItem.position)
+    expect(items).toMatchObject(
+      feasible.map((item, position) => ({ ...item, position, selected: true })),
+    )
+  })
+
   it('stores only feasible steps in order and explains the omitted work before confirmation', async () => {
     const id = await newPlan()
     const first = { title: 'Display the issue title', body: 'Add tests.' }
@@ -118,6 +147,7 @@ describe('runPlan', () => {
   })
 
   it.each([
+    ...restricted.map((step) => ({ issues: [step] })),
     { issues: [workflow], leftToPerson: [] },
     { issues: [], leftToPerson: ['Set up CI'] },
     { issues: [{ title: 'Set up CI with GitHub Actions', body: 'Run tests.' }] },
