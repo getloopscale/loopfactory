@@ -315,6 +315,14 @@ describe('the cause of a failure', () => {
     expect(failureCause('"test" fails on workspace at 07de7d1 too')).toBe('failure')
   })
 
+  it('is no_change for approved work whose commits cancel each other (#1572)', () => {
+    expect(
+      failureCause(
+        'the agent made no change to the repository: factory/1566 has commits beyond workspace at 63368fd but no net change against it, so there is no pull request to open. The agent said: done',
+      ),
+    ).toBe('no_change')
+  })
+
   it('is out_of_time for a step that was not started because the sandbox had too little time left', () => {
     for (const error of [
       "no time left for the checks: 50 of the sandbox's 60 minutes are gone, and it may take 15",
