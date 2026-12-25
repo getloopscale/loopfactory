@@ -192,25 +192,25 @@ importers:
         version: 2.3.7(supports-color@7.2.0)
       loopzero:
         specifier: ^0.8.0
-        version: 0.8.0(b787b0de0f651a25b172455ba2b96757)
+        version: 0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)
       loopzero-agents:
         specifier: ^0.7.0
         version: 0.7.0(patch_hash=5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01)(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
-        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757))
+        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65))
       loopzero-auth-github:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65))
       loopzero-auth-google:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65))
       loopzero-sdk:
         specifier: ^0.6.0
         version: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
       loopzero-ui:
-        specifier: ^0.12.0
-        version: 0.12.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+        specifier: ^0.13.1
+        version: 0.13.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       lucide-react:
         specifier: ^1.16.0
         version: 1.91.0(@types/react@19.3.3)(react@19.3.1)
@@ -3719,8 +3719,8 @@ packages:
       ws:
         optional: true
 
-  loopzero-ui@0.12.0:
-    resolution: {integrity: sha512-1b2pFOE6d3lS0xk6qqD5pUDeqr00d8+aMt+sE1a6ATsl5nV+27QsfAT+wEqVKBzfQuUhvjY6dBUQHCxhL8b+og==}
+  loopzero-ui@0.13.1:
+    resolution: {integrity: sha512-XbNuuT21+6f3lVQOxliBH4NlCiEEVSD3LV8xAdA5dp7+er/kYk5byANVS5KA1Si5Y8+CVmLIAONhgrO0h1OGbA==}
     engines: {node: '>=22.19.0', pnpm: '>=10.34.1'}
     peerDependencies:
       '@tailwindcss/vite': ^4.0.0
@@ -8395,20 +8395,20 @@ snapshots:
       - unpdf
       - vitest
 
-  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757)):
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)):
     dependencies:
-      loopzero: 0.8.0(b787b0de0f651a25b172455ba2b96757)
+      loopzero: 0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757)):
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)):
     dependencies:
-      loopzero: 0.8.0(b787b0de0f651a25b172455ba2b96757)
+      loopzero: 0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757)):
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)):
     dependencies:
       jose: 6.3.1
-      loopzero: 0.8.0(b787b0de0f651a25b172455ba2b96757)
+      loopzero: 0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
   loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
@@ -8443,7 +8443,7 @@ snapshots:
       proper-lockfile: 4.1.2
       ws: 8.23.2
 
-  loopzero-ui@0.12.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1):
+  loopzero-ui@0.13.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1):
     dependencies:
       '@radix-ui/react-checkbox': 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.6(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -8486,7 +8486,7 @@ snapshots:
       - '@types/react-dom'
       - typescript
 
-  loopzero@0.8.0(b787b0de0f651a25b172455ba2b96757):
+  loopzero@0.8.0(d67fffdf0348a0ebec5ad14c38b6ff65):
     dependencies:
       busboy: 1.6.0
       cac: 6.7.14
@@ -8508,7 +8508,7 @@ snapshots:
     optionalDependencies:
       '@vitejs/plugin-react': 4.7.0(supports-color@7.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
-      loopzero-ui: 0.12.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+      loopzero-ui: 0.13.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       tsx: 4.23.16
       typescript: 5.9.3
       vite: 7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)
