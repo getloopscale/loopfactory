@@ -32,6 +32,7 @@ export type FailureToRetry = {
  * from half an hour. A failure of the work itself never does.
  */
 export function retryAt(failure: FailureToRetry): Date | null {
+  if (failure.retryable === 'deploy') return failure.failedAt
   const failed = failure.failedAt.getTime()
   if (failure.retryable === 'quota') {
     const stored = failure.resumesAt ? new Date(failure.resumesAt) : undefined
