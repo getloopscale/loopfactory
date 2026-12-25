@@ -92,6 +92,10 @@ describe('runPlan', () => {
   const workflow = { title: 'Set up CI', body: 'Add .github/workflows/ci.yml' }
 
   const restricted = [
+    'Create a GitHub Actions workflow file',
+    'Add a CI workflow (GitHub Actions)',
+    'Use .github/workflows/ci.yml to define a new test workflow',
+    'Remove [ci.yml](.github/workflows/ci.yml)',
     'Test automation: create .github/workflows/ci.yml',
     'Test suite must run via a new .github/workflows/ci.yml',
     'Add a workflow to run tests on GitHub Actions',
@@ -100,11 +104,16 @@ describe('runPlan', () => {
   it('keeps UI, link and badge changes selectable alongside excluded workflow requests', async () => {
     const id = await newPlan()
     const feasible = [
+      'Add [CI](.github/workflows/ci.yml) to README.md',
+      'Update README.md to describe .github/workflows/ci.yml',
+      'Add a link to https://github.com/org/repo/blob/main/.github/workflows/ci.yml in README.md',
+      'Update the issue title in the sidebar',
+      'Run npm publish --dry-run',
       'Update the issue details page',
       'Add a link to .github/workflows/ci.yml in README.md',
       'Add a CI workflow badge to README.md',
     ].map((title) => ({ title, body: 'Update the display.' }))
-    const issues = feasible.flatMap((item, index) => [restricted[index], item])
+    const issues = [...restricted, ...feasible]
     await runPlan(deps(agent(answer(JSON.stringify({ issues })))), id)
 
     const [row] = await getDb().select().from(plan).where(eq(plan.id, id))

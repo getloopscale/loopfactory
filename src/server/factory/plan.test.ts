@@ -11,6 +11,25 @@ const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(pla
 
 describe('parsePlan', () => {
   it.each([
+    'Update the existing GitHub Actions workflow file',
+    'Add a GitHub Actions test workflow',
+    'Create a test .github/workflows/ci.yml',
+    'Modify [.github/workflows/ci.yml](https://example.com/ci)',
+    'Remove [GitHub Actions workflow](https://example.com/ci)',
+    'Create a GitHub Actions workflow file',
+    'Add a CI workflow (GitHub Actions)',
+    'Use .github/workflows/ci.yml to define a new test workflow',
+    'Remove [ci.yml](.github/workflows/ci.yml)',
+    'Modify the GitHub Actions workflow YAML file',
+    'Delete [the workflow](./.github/workflows/ci.yml)',
+    'Use .github/CODEOWNERS to add a new reviewer',
+    'Run npm publish --dry-run=false',
+    'Run npm publish --dry-run and npm publish',
+    'Run npm publish --dry-run --no-dry-run',
+    'Use .github/workflows/ci.yml as a template and edit .github/CODEOWNERS',
+    'Remove the GitHub Actions workflow file (ci.yml)',
+    'Run npm publish --dry-run && npm publish',
+    'Run npm publish --dry-run and publish the package',
     'Add a GitHub Actions CI workflow to run tests',
     'Create a workflow to build and test on GitHub Actions',
     'Update GitHub issue #42 directly',
@@ -53,6 +72,27 @@ describe('parsePlan', () => {
   })
 
   it.each([
+    ['Add [CI](.github/workflows/ci.yml) to README.md', 'Verify the result.'],
+    ['Update README.md to describe .github/workflows/ci.yml', 'Verify the result.'],
+    [
+      'Add a link to https://github.com/org/repo/blob/main/.github/workflows/ci.yml in README.md',
+      'Verify the result.',
+    ],
+    ['Update the issue title in the sidebar', 'Verify the result.'],
+    [
+      'Add [CI](https://github.com/org/repo/blob/main/.github/workflows/ci.yml) to README.md',
+      'Verify the destination.',
+    ],
+    ['Document the release command', 'Run npm publish --dry-run to verify package contents.'],
+    ['Use .github/workflows/ci.yml as a fixture', 'Check the parser.'],
+    ['Add a GitHub Actions workflow file example to README.md', 'Only change the docs.'],
+    ['Run npm publish --dry-run', 'Verify the result.'],
+    ['Remove [CI](.github/workflows/ci.yml) from docs/setup.md', 'Verify the result.'],
+    ['Update the pull request body in the preview panel', 'Verify the result.'],
+    ['Run pnpm publish --access public --dry-run', 'Verify the result.'],
+    ['Run yarn publish --dry-run=true', 'Verify the result.'],
+    ['Read .github/workflows/ci.yml to document the build', 'Verify the result.'],
+    ['Add a link to [CI](.github/workflows/ci.yml)', 'Verify the result.'],
     ['Add a status badge for .github/workflows/ci.yml to README.md', 'Show the build result.'],
     ['Add a README link pointing to .github/workflows/ci.yml', 'Use relative paths.'],
     ['Add a link to ./.github/workflows/ci.yml', 'Use the README.'],
