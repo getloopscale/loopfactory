@@ -170,7 +170,12 @@ export async function sample(
           !sentBack(history, live) &&
           !history.events.some(
             (e) =>
-              e.stage === 'released' && e.detail?.actor === 'human' && Date.parse(e.at) <= live,
+              Date.parse(e.at) <= live &&
+              ((e.stage === 'released' && e.detail?.actor === 'human') ||
+                (e.stage === 'intake' &&
+                  e.detail?.decision === 'retry' &&
+                  e.detail.automatic !== true) ||
+                (e.stage === 'done' && e.detail?.decision === 'resolve')),
           ),
         sentBack: history.events.some(
           (e) =>

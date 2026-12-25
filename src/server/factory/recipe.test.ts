@@ -176,7 +176,7 @@ describe('readRecipe on a dropped connection', () => {
 })
 
 it('appends overlay checks after recipe or default checks without changing network access', () => {
-  const extra = { name: 'extra', command: 'make extra' }
+  const extra = { name: 'extra', command: 'test -f README.md' }
   const config = { egress: [], extraChecks: [extra] }
   expect(withRecipe(config, undefined).checks).toEqual([
     { name: 'test', command: 'npm test' },
@@ -194,8 +194,17 @@ it('appends overlay checks after recipe or default checks without changing netwo
 })
 
 it('keeps the fallback test name free when a later recipe becomes install-only', () => {
-  const config = { egress: [], extraChecks: [{ name: 'test', command: 'make lint' }] }
+  const config = {
+    egress: [],
+    extraChecks: [{ name: 'test', command: 'test -s eslint.config.js' }],
+  }
   expect(withRecipe(config, { install: 'npm ci', egress: [] }).checks).toEqual([
     { name: 'install', command: 'npm ci' },
   ])
+})
+
+it('filters unsafe extra checks at assembly while retaining manual commands', () => {
+  const checks = [{ name: 'manual', command: 'make check' }]
+  const extraChecks = [{ name: 'extra', command: 'make extra' }]
+  expect(withRecipe({ egress: [], checks, extraChecks }, undefined).checks).toEqual(checks)
 })

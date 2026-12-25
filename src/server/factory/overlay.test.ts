@@ -62,7 +62,7 @@ it('requires task or finding evidence at the owner boundary', () => {
 })
 
 it('allows a new test check unless it would shadow a mandatory test', () => {
-  const change = { kind: 'addCheck' as const, name: 'test', command: 'make test' }
+  const change = { kind: 'addCheck' as const, name: 'test', command: 'test -f package.json' }
   expect(
     refusalReason({ egress: [], checks: [{ name: 'lint', command: 'make lint' }] }, change),
   ).toBeUndefined()
@@ -75,4 +75,38 @@ it('allows a new test check unless it would shadow a mandatory test', () => {
       { ...change, name: 'npm-test' },
     ),
   ).toBe('check_conflict')
+})
+
+it('only permits literal read-only file tests as additional checks', () => {
+  for (const command of [
+    'npm run lint',
+    'make extra',
+    'test -f a && echo b',
+    'test -s ../a',
+    'test -f $FILE',
+    'test -d /tmp',
+  ]) {
+    expect(refusalReason({ egress: [] }, { kind: 'addCheck', name: 'extra', command })).toBe(
+      'unsafe_check',
+    )
+  }
+})
+
+it('reserves integration check names for protected results', () => {
+  const integrationChecks = [{ name: 'integration', command: 'make integration' }]
+  expect(
+    refusalReason(
+      { egress: [], integrationChecks },
+      {
+        kind: 'addCheck',
+        name: 'integration',
+        command: 'test -s README.md',
+      },
+    ),
+  ).toBe('check_conflict')
+  expect(
+    composeOverlay({ egress: [], integrationChecks }, [
+      { kind: 'addCheck', name: 'integration', command: 'test -s README.md' },
+    ]).extraChecks,
+  ).toBeUndefined()
 })

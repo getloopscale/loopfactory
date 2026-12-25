@@ -748,7 +748,7 @@ describe('runTask', () => {
       ])
     })
 
-    it.each(['make check-extra', 'vitest run'])(
+    it.each(['test -f package.json', 'test -s vitest.config.ts'])(
       'overlay checks cannot change the baseline proof or suppress its finding (%s)',
       async (command) => {
         vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
@@ -3283,7 +3283,7 @@ describe('runTask review loop', () => {
     expect(seen.pulls).toEqual([])
   })
 
-  it('keeps mandatory npm test ahead of adjusted lint for an install-only project with changed tests', async () => {
+  it('keeps mandatory npm test ahead of an adjusted lint config check for an install-only project with changed tests', async () => {
     const id = await seedTask()
     await getDb()
       .insert(repository)
@@ -3298,9 +3298,9 @@ describe('runTask review loop', () => {
       {
         proposer: 'person',
         mode: 'auto',
-        reason: 'Check style',
+        reason: 'Check lint configuration',
         evidence: { tasks: [id], findings: [] },
-        change: { kind: 'addCheck', name: 'lint', command: 'npm run lint' },
+        change: { kind: 'addCheck', name: 'lint', command: 'test -s eslint.config.js' },
       },
       async () => {},
       undefined,
@@ -3320,7 +3320,11 @@ describe('runTask review loop', () => {
       .from(evidence)
       .where(eq(evidence.taskId, id))
       .orderBy(evidence.id)
-    expect([...new Set(rows.map((r) => r.command))]).toEqual(['npm ci', 'npm test', 'npm run lint'])
+    expect([...new Set(rows.map((r) => r.command))]).toEqual([
+      'npm ci',
+      'npm test',
+      'test -s eslint.config.js',
+    ])
     expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
     expect(await stagesOf(id)).not.toContain('merge')
   })
@@ -9739,7 +9743,7 @@ describe("a project's recipe", () => {
       .values({ fullName: 'paulo/app', enabled: true, fixes: ['make format'] })
       .returning()
     for (const change of [
-      { kind: 'addCheck', name: 'extra', command: 'make extra' },
+      { kind: 'addCheck', name: 'extra', command: 'test -d src' },
       { kind: 'skill', role: 'builder', enabled: false },
       { kind: 'runLimit', minutes: 150 },
     ] as const) {
@@ -9784,7 +9788,7 @@ describe("a project's recipe", () => {
       .from(evidence)
       .where(eq(evidence.taskId, id))
       .orderBy(evidence.id)
-    expect(rows.map((r) => r.command)).toEqual(['pnpm install', 'pnpm test', 'make extra'])
+    expect(rows.map((r) => r.command)).toEqual(['pnpm install', 'pnpm test', 'test -d src'])
   })
 
   it('runs without a domain the recipe asks for until the owner approves it, and with it after', async () => {
@@ -11312,7 +11316,7 @@ it('never opens an empty baseline gate with an overlay check', async () => {
       mode: 'auto',
       reason: 'More coverage',
       evidence: { tasks: [id], findings: [] },
-      change: { kind: 'addCheck', name: 'extra', command: 'make extra' },
+      change: { kind: 'addCheck', name: 'extra', command: 'test -d src' },
     },
     async () => {},
     undefined,

@@ -4,9 +4,22 @@ import type { AdjustmentChange, Measures, OverlayView } from '../../shared/repos
 import { post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import type { Copy } from '../lib/copy/en'
-import { money } from '../lib/format'
 import { useResource } from '../lib/live'
 import { Surface } from './ui/Surface'
+
+// Keep cents for ordinary amounts and show the full value when cents would hide a difference.
+function money(usd: number) {
+  const cents = usd.toFixed(2)
+  return (
+    '$' +
+    (Number(cents) === usd
+      ? cents
+      : usd.toLocaleString('en-US', {
+          maximumSignificantDigits: 17,
+          useGrouping: false,
+        }))
+  )
+}
 
 function describe(change: AdjustmentChange, c: Copy['overlay']) {
   const label = c[change.kind]

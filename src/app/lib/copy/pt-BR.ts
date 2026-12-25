@@ -1517,6 +1517,8 @@ export const ptBR: Copy = {
       network_protected:
         'Só o proprietário pode aprovar o acesso à rede nas configurações do repositório.',
       check_conflict: 'Um ajuste não pode substituir uma verificação existente.',
+      unsafe_check:
+        'Ajustes permitem apenas test -f, test -d ou test -s com um caminho relativo literal.',
       check_limit: 'São permitidas até oito verificações.',
       insufficient_baseline: 'Há menos de cinco tarefas concluídas para comparação.',
       owner_undo: 'Desfeito pelo proprietário.',

@@ -82,6 +82,14 @@ export function reservedTestName(checks: CheckSpec[]) {
   return baseline[0].name === test.name ? 'npm-test' : test.name
 }
 
+// Later gates reuse this sandbox. Only allow the shell's read-only file predicates
+// with a single literal relative path, never a program or a repository script.
+function checkRefusal(check: CheckSpec, integrationChecks?: CheckSpec[]) {
+  if (integrationChecks?.some((c) => c.name === check.name)) return 'check_conflict'
+  const path = /^test -[fds] ([a-zA-Z0-9_./-]+)$/.exec(check.command)?.[1]
+  if (!path || path.split('/').some((part) => !part || part === '..')) return 'unsafe_check'
+}
+
 export function refusalReason(config: RepoConfig, change: AdjustmentChange) {
   switch (change.kind) {
     case 'removeCheck':
@@ -103,7 +111,7 @@ export function refusalReason(config: RepoConfig, change: AdjustmentChange) {
       )
         return 'check_conflict'
       if (checks.length >= 8) return 'check_limit'
-      break
+      return checkRefusal(change, config.integrationChecks)
     }
   }
 }
@@ -127,6 +135,7 @@ export function composeOverlay(base: RepoConfig, changes: AdjustmentChange[]): R
         })
         break
       case 'addCheck':
+        if (checkRefusal(change, result.integrationChecks)) break
         result.extraChecks = [
           ...(result.extraChecks ?? []),
           { name: change.name, command: change.command },
@@ -153,7 +162,12 @@ export function appendChecks(baseline: CheckSpec[], extra?: CheckSpec[]) {
   const reserved = reservedTestName(baseline)
   const checks = [...baseline]
   for (const check of extra) {
-    if (check.name !== reserved && !checks.some((c) => c.name === check.name)) checks.push(check)
+    if (
+      !checkRefusal(check) &&
+      check.name !== reserved &&
+      !checks.some((c) => c.name === check.name)
+    )
+      checks.push(check)
   }
   return checks
 }

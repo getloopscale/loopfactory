@@ -1044,6 +1044,8 @@ export const en = {
       review_protected: 'An adjustment cannot disable review.',
       network_protected: 'Only the owner can approve recipe network access in repository settings.',
       check_conflict: 'An adjustment cannot replace an existing check.',
+      unsafe_check:
+        'Adjustments allow only test -f, test -d or test -s with a literal relative path.',
       check_limit: 'At most eight checks are allowed.',
       insufficient_baseline: 'Fewer than five settled tasks are available for comparison.',
       owner_undo: 'Undone by owner.',

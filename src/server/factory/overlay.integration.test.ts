@@ -198,7 +198,7 @@ it('rejects empty evidence before recording a proposal from either source', asyn
 it('refuses recipe collisions at proposal and rechecks the recipe before approval', async () => {
   const db = getDb()
   const recipe = async () => ({ checks: [{ name: 'lint', command: 'strict lint' }], egress: [] })
-  const change = { kind: 'addCheck' as const, name: 'lint', command: 'true' }
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'test -s eslint.config.js' }
   const add = (mode: Proposal['mode']) =>
     proposeAdjustment(
       db,
@@ -219,7 +219,7 @@ it('refuses recipe collisions at proposal and rechecks the recipe before approva
 
 it('shows only the winning baseline check after a later recipe or settings collision', async () => {
   const db = getDb()
-  const change = { kind: 'addCheck' as const, name: 'lint', command: 'extra lint' }
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'test -s eslint.config.js' }
   const check = await proposeAdjustment(
     db,
     'o/r',
@@ -309,7 +309,7 @@ it('still offers undo history when the current recipe cannot be read, without gu
     proposeAdjustment(
       getDb(),
       'o/r',
-      { ...base, change: { kind: 'addCheck', name: 'lint', command: 'true' } },
+      { ...base, change: { kind: 'addCheck', name: 'lint', command: 'test -s eslint.config.js' } },
       async () => {},
       undefined,
       unavailable,
@@ -507,17 +507,17 @@ it('retains fractional microdollars across passes and undoes a higher-cost windo
 
 it('requires owner approval for a specialist check even in auto mode', async () => {
   const db = getDb()
-  const change = { kind: 'addCheck' as const, name: 'lint', command: 'make lint' }
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'test -s eslint.config.js' }
   const noRecipe = async () => undefined
   const row = await proposeAdjustment(db, 'o/r', { ...base, change }, noRecipe, undefined, noRecipe)
   expect(row.state).toBe('proposed')
   expect((await loadRepoConfig(db, 'o/r')).extraChecks).toBeUndefined()
   await decideAdjustment(db, 'o/r', row.id, 'apply', noRecipe)
   expect((await loadRepoConfig(db, 'o/r')).extraChecks).toEqual([
-    { name: 'lint', command: 'make lint' },
+    { name: 'lint', command: 'test -s eslint.config.js' },
   ])
   await getPool().query(
-    `update overlay_adjustment set proposal=jsonb_set(proposal, '{change,command}', '"make other"') where id=$1`,
+    `update overlay_adjustment set proposal=jsonb_set(proposal, '{change,command}', '"test -s other.js"') where id=$1`,
     [row.id],
   )
   expect((await loadRepoConfig(db, 'o/r')).extraChecks).toBeUndefined()
@@ -526,12 +526,88 @@ it('requires owner approval for a specialist check even in auto mode', async () 
 it.each(['applied', 'kept'])(
   'ignores a legacy %s specialist check without approval',
   async (state) => {
-    const proposal = { ...base, change: { kind: 'addCheck', name: 'lint', command: 'make lint' } }
+    const proposal = {
+      ...base,
+      change: { kind: 'addCheck', name: 'lint', command: 'test -s eslint.config.js' },
+    }
     await getPool().query(
       `insert into overlay_adjustment(repository_id, state, applied_at, proposal)
      select id, $1, now(), $2 from repository where full_name='o/r'`,
       [state, proposal],
     )
     expect((await loadRepoConfig(getDb(), 'o/r')).extraChecks).toBeUndefined()
+  },
+)
+
+it.each(['person', 'specialist'] as const)(
+  'refuses a %s command that could affect integration checks, even on later approval',
+  async (proposer) => {
+    const db = getDb()
+    const noRecipe = async () => undefined
+    const change = { kind: 'addCheck' as const, name: 'extra', command: 'make check-extra' }
+    const proposal = { ...base, proposer, change }
+    const row = await proposeAdjustment(db, 'o/r', proposal, noRecipe, undefined, noRecipe)
+    expect(row).toMatchObject({ state: 'refused', decision: 'unsafe_check' })
+    await getPool().query("update overlay_adjustment set state='proposed' where id=$1", [row.id])
+    expect(await decideAdjustment(db, 'o/r', row.id, 'apply', noRecipe)).toMatchObject({
+      state: 'refused',
+      decision: 'unsafe_check',
+    })
+    expect((await loadRepoConfig(db, 'o/r')).extraChecks).toBeUndefined()
+  },
+)
+
+it.each(['applied', 'kept'])('ignores unsafe %s checks even with owner approval', async (state) => {
+  const change = { kind: 'addCheck', name: 'extra', command: 'vitest run' }
+  for (const proposer of ['person', 'specialist']) {
+    await getPool().query(
+      `insert into overlay_adjustment(repository_id, state, applied_at, proposal, receipt)
+       select id, $1, now(), $2, $3 from repository where full_name=$4`,
+      [
+        state,
+        { ...base, proposer, change },
+        'owner-check:["extra","vitest run"]',
+        proposer === 'person' ? 'o/r' : 'o/other',
+      ],
+    )
+  }
+  for (const name of ['o/r', 'o/other'])
+    expect((await loadRepoConfig(getDb(), name)).extraChecks).toBeUndefined()
+})
+
+it.each(['retry', 'resolve'])(
+  'excludes a manual %s before shipment in both windows',
+  async (decision) => {
+    const db = getDb()
+    async function window(start: number, count: number) {
+      await tasks(start, 'released')
+      await getPool().query(
+        `insert into stage_event(task_id,stage,detail,at)
+       select task_id,$1,$2,at - interval '1 second' from stage_event
+       where task_id >= $3 and task_id < $3::int + $4::int and stage='released'`,
+        [decision === 'retry' ? 'intake' : 'done', { decision }, start, count],
+      )
+      await getPool().query(
+        `insert into stage_event(task_id,stage,detail,at)
+       select task_id,'intake','{"decision":"retry","automatic":true}'::jsonb,at - interval '1 second'
+       from stage_event where task_id=$1 and stage='released'
+       union all select task_id,'done','{"decision":"resolve"}',at + interval '1 second'
+       from stage_event where task_id=$1 and stage='released'`,
+        [start + 9],
+      )
+    }
+    await window(1, 1)
+    await propose()
+    await window(11, 2)
+    await measureOverlays(db)
+    const [row] = (await overlayView(db, 'o/r')).history
+    expect(row).toMatchObject({
+      before: { released: 0.9 },
+      after: { released: 0.8 },
+      state: 'undone',
+      decision: 'fewer_releases',
+    })
+    expect(row.before?.tasks).toHaveLength(10)
+    expect(row.after?.tasks).toHaveLength(10)
   },
 )

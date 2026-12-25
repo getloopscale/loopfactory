@@ -136,3 +136,39 @@ it.each([
     expect(screen.getByText(new RegExp(feedback))).toBeTruthy()
   },
 )
+
+it.each(['en', 'pt-BR'])('shows precise limits and cost changes in %s', async (language) => {
+  localStorage.setItem(LANGUAGE_KEY, language)
+  const before = { tasks: [1], released: 1, sentBack: 0, red: 0, cost: 0.1 }
+  const data = {
+    skills: [],
+    checks: [],
+    fixes: [],
+    instructions: {},
+    runLimitMinutes: null,
+    costLimitUsd: 0.0000002,
+    history: [
+      {
+        id: 1,
+        state: 'kept',
+        mode: 'auto',
+        proposer: 'person',
+        reason: 'Budget',
+        at: new Date().toISOString(),
+        change: { kind: 'costLimit', usd: 0.0000002 },
+        evidence: { tasks: [1], findings: [] },
+        before,
+        after: { ...before, cost: 0.1000002 },
+      },
+    ],
+  }
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(data)))
+  render(
+    <CopyProvider>
+      <RepositoryOverlay repository="o/r" />
+    </CopyProvider>,
+  )
+  expect(await screen.findAllByText(/\$0\.0000002/)).toHaveLength(2)
+  expect(screen.getByText('$0.10')).toBeTruthy()
+  expect(screen.getByText('$0.1000002')).toBeTruthy()
+})
