@@ -4,6 +4,7 @@ import type {
   ChecksProof,
   ProofKind,
   ProviderProof,
+  ProvenCheck,
   ProviderProofs,
   SandboxProviderName,
   StoredProof,
@@ -15,6 +16,7 @@ import type { CheckSpec } from '../factory/evidence'
 import {
   effectiveChecks,
   kindOf,
+  mergeProven,
   passedChecks,
   proofView,
   proveChecks,
@@ -180,8 +182,19 @@ export async function readProof(
 
 type Settled = Partial<typeof repository.$inferInsert>
 
-/** The finished proof and what of it becomes the repository's checks of its kind: only what passed. */
-function settled(proof: ChecksProof, found: Proof, previous: StoredProof): Settled {
+/** The saved checks of one kind and their proofs, as the row holds them when the proof finishes. */
+type SavedChecks = { list: CheckSpec[] | null; proven: ProvenCheck[] }
+
+/**
+ * The finished proof and what of it becomes the repository's checks of its kind: what passed is added to
+ * the saved checks, replacing a saved check of the same name, and the saved checks it did not run stay.
+ */
+function settled(
+  proof: ChecksProof,
+  found: Proof,
+  previous: StoredProof,
+  current: SavedChecks,
+): Settled {
   const columns = COLUMNS[proof.kind]
   const passed = passedChecks(found.results)
   const done: ChecksProof = {
@@ -198,10 +211,11 @@ function settled(proof: ChecksProof, found: Proof, previous: StoredProof): Settl
     return { [columns.proof]: storeRequest(previous, done) }
   }
   if (passed.length === 0) return { [columns.proof]: done }
+  const merged = mergeProven(current.list, current.proven, passed)
   return {
     [columns.proof]: done,
-    [columns.list]: passed.map(({ name, command }) => ({ name, command })),
-    [columns.proven]: passed,
+    [columns.list]: merged.checks,
+    [columns.proven]: merged.checksProven,
     [columns.sha]: found.sha,
     updatedAt: new Date(),
   }
@@ -220,8 +234,8 @@ function unrun(proof: ChecksProof, error: unknown, previous: StoredProof): Settl
 }
 
 /**
- * Runs a proof that was asked for and keeps what it found. The checks that passed become the
- * repository's checks of the proof's kind, with the commit they passed on; one that failed or was too slow
+ * Runs a proof that was asked for and keeps what it found. The checks that passed join the repository's
+ * saved checks of the proof's kind, with the commit they passed on, and the saved ones it did not run stay; one that failed or was too slow
  * is kept only in the proof, with its output, and when none passed the saved checks stay as they were. A
  * proof that could not run is recorded as failed with the reason, as a plan is: nobody retries it from a
  * queue. Whatever is written is written only while this proof is still the repository's last of its kind.
@@ -259,7 +273,10 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
       proof.verifyOnly ? 'effective' : proof.checks,
       OPTIONS[kind],
     )
-    values = settled(proof, found, previous)
+    values = settled(proof, found, previous, {
+      list: row[COLUMNS[kind].list],
+      proven: row[COLUMNS[kind].proven],
+    })
     if (!proof.verifyOnly && kind === 'checks' && deps.provider && found.results.length > 0) {
       const entry: ProviderProof = {
         at: new Date().toISOString(),

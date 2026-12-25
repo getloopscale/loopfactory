@@ -345,6 +345,25 @@ describe('a proof', () => {
     })
   })
 
+  it('keeps the saved checks the proof did not run when only the unproven one is proven', async () => {
+    const INSTALL = { name: 'install', command: 'npm ci' }
+    await prove([INSTALL])
+    await getDb()
+      .update(repository)
+      .set({ checks: [INSTALL, TEST] })
+
+    const proof = await prove([TEST])
+
+    expect(proof).toMatchObject({ status: 'done', saved: ['test'] })
+    const row = await saved()
+    expect(row.checks).toEqual([INSTALL, TEST])
+    expect(row.checksProvenSha).toBe(SHA)
+    expect(row.checksProven.map((c) => [c.name, c.status])).toEqual([
+      ['install', 'passed'],
+      ['test', 'passed'],
+    ])
+  })
+
   it('reports a check cut at its limit as too slow, with its duration, and does not save it', async () => {
     const sandbox = sandboxWith()
     sandbox.backend.execute = async (command: string) => {
@@ -583,6 +602,21 @@ describe('a proof of integration checks', () => {
       integrationChecks: [],
       integrationChecksProvenSha: null,
     })
+  })
+
+  it('keeps the saved integration checks the proof did not run', async () => {
+    const SMOKE = { name: 'smoke', command: 'pnpm test:smoke' }
+    await proveIntegration([SMOKE])
+    await getDb()
+      .update(repository)
+      .set({ integrationChecks: [SMOKE, E2E] })
+
+    const proof = await proveIntegration([E2E])
+
+    expect(proof).toMatchObject({ status: 'done', saved: ['e2e'] })
+    const row = await saved()
+    expect(row.integrationChecks).toEqual([SMOKE, E2E])
+    expect(row.integrationChecksProven.map((c) => c.name)).toEqual(['smoke', 'e2e'])
   })
 
   it('leaves the integration checks untouched when the checks are proven', async () => {
