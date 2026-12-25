@@ -25,6 +25,8 @@ import { budgetsOf, heldFor, Run } from './run'
 import { Asked, MAX_CHECK_REWORKS, StageFailure } from './run-support'
 import { Preparation } from './sandbox-prepared'
 import type { EgressRule } from './sandbox'
+import { setting } from '../db/schema'
+import type { PassCall } from './live-conversation'
 
 const enterMerge = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('./merge-task', async (original) => ({
@@ -88,8 +90,15 @@ const refreshing = (token: string | undefined) =>
         )
       : new Response('{"error":"invalid_grant"}', { status: 400 })) as unknown as typeof fetch
 
+/** These fixtures bypass the constructor and the checkout that normally populate the skill catalog. */
+function runWithBuiltinSkills() {
+  const run = Object.create(Run.prototype) as Record<string, unknown>
+  run.checkoutSkills = []
+  return run
+}
+
 /** A Run with only what `settle` touches, so the real settle runs against a real Codex harness. */
-function reviewerRun(answers: string[], fetchLike: typeof fetch) {
+function reviewerRun(answers: string[], fetchLike: typeof fetch, settings: string[] = []) {
   const sandbox = new FakeSandbox((command) =>
     command.includes(' exec ') ? { stdout: answers.shift() ?? DONE } : {},
   )
@@ -108,10 +117,18 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
     where: async () => undefined,
   }
   const state = { current: 'review' }
-  const run = Object.create(Run.prototype) as Record<string, unknown>
+  const run = runWithBuiltinSkills()
   const c = {
     deps: {
-      db: { insert: () => chain, update: () => chain },
+      db: {
+        insert: () => chain,
+        update: () => chain,
+        select: () => ({
+          from: () => ({
+            where: async () => (settings.length ? [{ value: settings.shift() }] : []),
+          }),
+        }),
+      },
       github: { installationToken: async () => ({ token: 'github-2' }) },
     },
     row: { repository: 'o/r' },
@@ -144,15 +161,21 @@ function reviewerRun(answers: string[], fetchLike: typeof fetch) {
   const settle = () =>
     (
       run as unknown as {
-        settle: (...a: unknown[]) => Promise<{ ok: boolean; summary: string }>
+        settle: (
+          who: typeof reviewer,
+          role: 'reviewer',
+          attempt: number,
+          call: PassCall,
+        ) => Promise<{ ok: boolean; summary: string }>
       }
-    ).settle(reviewer, 'reviewer', 1, (onEvent: unknown) =>
+    ).settle(reviewer, 'reviewer', 1, (onEvent, _live, selection) =>
       reviewer.run(sandbox.backend, {
         prompt: 'P',
         cwd: '/work/repo',
         timeoutMs: 5,
         onEvent,
-      } as never),
+        ...selection,
+      }),
     )
   const online = (step: () => Promise<void>) =>
     (run as unknown as { online: (s: () => Promise<void>) => Promise<void> }).online(step)
@@ -168,6 +191,7 @@ describe('a reviewer pass the provider refused with a 401', () => {
   it('renews the login, gives the firewall the new token, runs again and stays in its stage', async () => {
     const renewed = access(240)
     const { settle, rules, updates, state, sandbox } = reviewerRun([REFUSED], refreshing(renewed))
+    const uploads = vi.spyOn(sandbox.backend, 'uploadFile')
 
     const result = await settle()
 
@@ -175,8 +199,25 @@ describe('a reviewer pass the provider refused with a 401', () => {
     expect(rules[1]!.headers!.authorization).toBe(`Bearer ${renewed}`)
     expect(updates).toHaveLength(1)
     expect(sandbox.backend.commands.filter((c) => c.includes(' exec '))).toHaveLength(2)
+    const reviewerSkill = '/tmp/factory-codex-skills/reviewer/SKILL.md'
+    expect(uploads.mock.calls.filter(([path]) => path === reviewerSkill)).toHaveLength(2)
     expect(state.current).toBe('review')
     expect((await panel()).account.connected).toBe(true)
+  })
+
+  it('rechecks reviewer settings when relaunching after a login renewal', async () => {
+    const initial = { version: 1, sources: [], assignments: {} }
+    const disabled = { ...initial, version: 2, assignments: { 'o/r': { 'factory/reviewer': [] } } }
+    const { settle, sandbox, rows } = reviewerRun([REFUSED], refreshing(access(240)), [
+      JSON.stringify(initial),
+      JSON.stringify(disabled),
+    ])
+    const uploads = vi.spyOn(sandbox.backend, 'uploadFile')
+    expect(await settle()).toMatchObject({ ok: true })
+    expect(uploads.mock.calls.filter(([path]) => path.endsWith('/reviewer/SKILL.md'))).toHaveLength(
+      1,
+    )
+    expect(rows).toContainEqual(expect.objectContaining({ skills: [] }))
   })
 
   it('ends as an environment failure that retries, naming the Codex login, when the renewal fails', async () => {
@@ -344,10 +385,15 @@ describe('the install before the builder', () => {
     const db = {
       insert: () => chain,
       update: () => chain,
-      select: () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) }),
+      select: () => ({
+        from: (table: unknown) =>
+          table === setting
+            ? { where: async () => [] }
+            : { where: () => ({ orderBy: async () => [] }) },
+      }),
       transaction: async () => {},
     }
-    const run = Object.create(Run.prototype) as Record<string, unknown>
+    const run = runWithBuiltinSkills()
     run.c = {
       taskId: 1,
       deps: { checks, sandbox: {}, db, planFirst: opts.planFirst },

@@ -94,7 +94,12 @@ export async function configurationView(
     reviewExternalPulls: selected?.reviewExternalPulls ?? false,
     gated: section === 'instructions' && !!selected && isFactoryRepository(selected.name, own),
     skills: section === 'instructions' ? ROLE_SKILLS : {},
-    history: rows.map(({ id, at, state, value }) => ({ id, at: at.toISOString(), state, value })),
+    history: rows.map(({ id, at, state, value }) => ({
+      id,
+      at: at.toISOString(),
+      state,
+      value: value as ConfigurationView['history'][number]['value'],
+    })),
   }
 }
 

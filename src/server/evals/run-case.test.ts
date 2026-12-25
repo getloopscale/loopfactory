@@ -2314,3 +2314,76 @@ it('applies candidate instructions to quick fixtures by role even for a shared p
   expect(builder.prompts[1]).toMatch(/Build addition$/)
   expect(reviewer.prompts[0]).toMatch(/Review addition$/)
 })
+
+it('runs the candidate role selection in the evaluation harness', async () => {
+  const builder = agent('builder', planned(built()))
+  const seen: HarnessInput[] = []
+  const resume = builder.resume!
+  builder.resume = (backend, id, input) => {
+    seen.push(input)
+    return resume(backend, id, input)
+  }
+  await runCase(
+    {
+      ...deps(sandbox(), builder, agent('reviewer', [built(APPROVE)])),
+      skillRepository: 'factory/own',
+      checkout: [],
+      skillConfig: {
+        sources: [],
+        version: 1,
+        assignments: { 'factory/own': { 'factory/builder': [], 'factory/planner': ['builder'] } },
+      },
+    },
+    evalCase,
+  )
+  expect(seen[0].skills?.map((s) => s.name)).toEqual(['planner'])
+})
+
+it('uses the supplied factory checkout in another repository, including the empty selection', async () => {
+  const skill = {
+    name: 'migration',
+    id: 'checkout:factory/own/.agents/skills/migration/SKILL.md',
+    source: 'checkout:factory/own',
+    commit: BASE,
+    checkout: true,
+    files: { 'SKILL.md': '---\nname: migration\ndescription: test\n---\nfactory candidate' },
+  }
+  for (const checkout of [[skill], []]) {
+    const builder = agent('builder', planned(built()))
+    const seen: HarnessInput[] = []
+    const resume = builder.resume!
+    builder.resume = (backend, id, input) => {
+      seen.push(input)
+      return resume(backend, id, input)
+    }
+    const provider = sandbox()
+    await runCase(
+      {
+        ...deps(provider, builder, agent('reviewer', [built(APPROVE)])),
+        skillConfig: {
+          sources: [],
+          version: 1,
+          assignments: { 'factory/own': { [skill.id]: ['builder'] } },
+        },
+        skillRepository: 'factory/own',
+        checkout,
+      },
+      evalCase,
+    )
+    expect(seen[0].skills?.filter((s) => s.checkout)).toEqual(checkout)
+    expect(provider.backend.commands.some((c) => c.includes('ls-tree'))).toBe(false)
+  }
+})
+
+it('rejects a factory evaluation with no checkout snapshot before starting a fixture', async () => {
+  await expect(
+    runCase(
+      {
+        ...deps(sandbox(), agent('builder', planned(built())), agent('reviewer', [built(APPROVE)])),
+        skillRepository: 'factory/own',
+        skillConfig: { sources: [], assignments: {}, version: 1 },
+      },
+      evalCase,
+    ),
+  ).rejects.toThrow(/checkout snapshot/)
+})

@@ -786,6 +786,7 @@ export async function taskDetail(db: Database, id: number): Promise<TaskDetail |
     })),
     coordinatorActions: actions.map((a) => actionView(a, row)),
     runs: runs.map((r): RunView => ({
+      skills: r.skills,
       id: r.id,
       role: r.role,
       harness: r.harness,

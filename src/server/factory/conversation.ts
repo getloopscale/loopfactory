@@ -1,3 +1,5 @@
+import { passSkills, origins } from './skill-catalog'
+import type { SkillBundle, SkillOrigin } from '../../shared/skills'
 import { withInstructions, activeConfiguration } from './role-instructions'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
@@ -63,7 +65,7 @@ async function repositoryState(backend: SandboxBackend, repoDir: string): Promis
   return `${head.stdout.trim()}\n${status.stdout}`
 }
 
-export type AskTurn = { changed: boolean; result: HarnessResult }
+export type AskTurn = { skills?: SkillOrigin[]; changed: boolean; result: HarnessResult }
 
 /**
  * One read-only turn: resumes the session with the prompt in ask mode, or starts a session when the task kept
@@ -73,19 +75,51 @@ export type AskTurn = { changed: boolean; result: HarnessResult }
 export async function askTurn(
   backend: SandboxBackend,
   harness: CodingHarness,
-  turn: { repoDir: string; sessionId?: string; prompt: string; timeoutMs: number },
+  turn: {
+    skills?: SkillBundle[]
+    onFailure?: (skills: SkillOrigin[], result?: HarnessResult) => Promise<void>
+    repoDir: string
+    sessionId?: string
+    prompt: string
+    timeoutMs: number
+  },
 ): Promise<AskTurn> {
   if (turn.sessionId !== undefined && !harness.resume) {
     throw new Error(`${harness.name} cannot resume a session`)
   }
   const before = await repositoryState(backend, turn.repoDir)
-  const input = { prompt: turn.prompt, cwd: turn.repoDir, timeoutMs: turn.timeoutMs, ask: true }
-  const result =
-    turn.sessionId !== undefined && harness.resume
-      ? await harness.resume(backend, turn.sessionId, input)
-      : await harness.run(backend, input)
-  const after = await repositoryState(backend, turn.repoDir)
-  return { changed: before !== after, result }
+  let installed = false
+  const input = {
+    ...(turn.skills
+      ? {
+          skills: turn.skills,
+          role: 'builder' as const,
+          onSkillsInstalled: () => {
+            installed = true
+          },
+        }
+      : {}),
+    prompt: turn.prompt,
+    cwd: turn.repoDir,
+    timeoutMs: turn.timeoutMs,
+    ask: true,
+  }
+  let result: HarnessResult | undefined
+  try {
+    result =
+      turn.sessionId !== undefined && harness.resume
+        ? await harness.resume(backend, turn.sessionId, input)
+        : await harness.run(backend, input)
+    const after = await repositoryState(backend, turn.repoDir)
+    return {
+      ...(turn.skills ? { skills: installed || result.ok ? origins(turn.skills) : [] } : {}),
+      changed: before !== after,
+      result,
+    }
+  } catch (error) {
+    await turn.onFailure?.(installed || result?.ok ? origins(turn.skills ?? []) : [], result)
+    throw error
+  }
 }
 
 /** What the agent is told with the owner's words. */
@@ -187,6 +221,7 @@ export async function bookCost(
   result: HarnessResult,
   durationMs: number,
   ok: boolean,
+  skills?: SkillOrigin[],
 ): Promise<void> {
   const cost = result.costUsd ?? 0
   if (cost > 0) {
@@ -195,7 +230,9 @@ export async function bookCost(
       .set({ costUsd: sql`${task.costUsd} + ${cost}` })
       .where(eq(task.id, taskId))
   }
-  await db.insert(agentRun).values(conversationRun(taskId, harness, result, durationMs, ok))
+  await db
+    .insert(agentRun)
+    .values({ ...conversationRun(taskId, harness, result, durationMs, ok), skills })
 }
 
 /** Saves the session only while the task's agent is still stopped; answers why not when it is not. */
@@ -309,10 +346,10 @@ export async function settleTurn(
   const { result } = turn
   const costUsd = result.costUsd
   if (turn.changed) {
-    await bookCost(db, row.id, harness, result, durationMs, false)
+    await bookCost(db, row.id, harness, result, durationMs, false, turn.skills)
     return { delivery: 'failed', reason: CHANGED_IN_ASK, costUsd }
   }
-  await bookCost(db, row.id, harness, result, durationMs, result.ok)
+  await bookCost(db, row.id, harness, result, durationMs, result.ok, turn.skills)
   if (!result.ok) return { delivery: 'failed', reason: result.summary.slice(0, 500), costUsd }
   // The task's row is locked while the session is written and the stage read again: a run that began
   // meanwhile (a guide, a send-back, a retry) is the session's writer now, and an answer must not overwrite it.
@@ -401,6 +438,20 @@ async function attempt(
           feed?.dir,
         )
     const turn = await askTurn(backend, harness, {
+      onFailure: (skills, result) =>
+        bookCost(
+          db,
+          row.id,
+          harness,
+          result ?? { ok: false, summary: '' },
+          Date.now() - started,
+          false,
+          skills,
+        ),
+      skills:
+        harness.name === 'loopcode'
+          ? []
+          : await passSkills(db, backend, repoDir, row.repository, 'builder', ready.knowledge),
       repoDir,
       sessionId,
       prompt: withInstructions(

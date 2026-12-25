@@ -211,6 +211,7 @@ function setup(
     load: async () => stored,
     settle: async (_id, set) => void settled.push(set),
     setting: async () => ({ enabled: true, on: opts.on ?? true }),
+    skills: async () => ({ version: 0, sources: [], assignments: {} }),
     config: async () => ({
       egress: ['example.org'],
       checks: [{ name: 'test', command: 'npm test' }],
@@ -270,6 +271,17 @@ function setup(
 }
 
 describe('reviewExternalPull', () => {
+  it('respects disabled reviewer skills on external reviews', async () => {
+    const t = setup()
+    t.deps.store.skills = async (repo) => ({
+      version: 1,
+      sources: [],
+      assignments: { [repo]: { 'factory/reviewer': [] } },
+    })
+    await reviewExternalPull(t.deps, 1)
+    expect(t.prompts[0].skills).toEqual([])
+  })
+
   it('reads exactly the head commit and posts one COMMENT review for it', async () => {
     const t = setup()
     expect(await reviewExternalPull(t.deps, 1)).toBe('posted')

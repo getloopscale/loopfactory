@@ -81,3 +81,9 @@ it('shows the same built-in instructions that the plugin installs', () => {
     expect(pluginFiles(role)['skills/' + role + '/SKILL.md']).toContain(SKILLS[role])
   }
 })
+
+it('disabling the role skill keeps its guard intact', () => {
+  const files = pluginFiles('builder', false)
+  expect(files['skills/builder/SKILL.md']).toBeUndefined()
+  expect(files['hooks/guard.mjs']).toBe(GUARD_SCRIPT)
+})
