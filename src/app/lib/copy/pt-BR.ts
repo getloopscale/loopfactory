@@ -1038,8 +1038,6 @@ export const ptBR: Copy = {
     heading: 'O que você quer fazer?',
     waitingForChecks:
       'O GitHub une este pull request assim que as verificações exigidas do repositório passarem, e a fábrica termina a integração depois. Uma verificação que falhar devolve o trabalho ao agente.',
-    waitingForMerge:
-      'Este repositório faz o próprio merge: o pull request está aberto e pronto, e a fábrica não faz merge, promoção nem tag. Quando alguém fizer o merge, a tarefa é integrada e a issue fechada. Uma verificação exigida que falhar devolve o trabalho ao agente.',
     waitingOnBase: (checks: string, branch: string) =>
       `Esta tarefa espera ${checks} passar na branch de integração ${branch}: as verificações que ela falhou falham lá também, então não são dela. A fábrica segue quando a branch passar.`,
     releaseWaitBefore: 'O pull request do lançamento',
@@ -1662,11 +1660,6 @@ export const ptBR: Copy = {
       manual: 'Só eu, pelo painel',
       trial: 'Registrar o que um agente faria',
       auto: 'Um agente pode publicar',
-      delivery: 'Entrega',
-      integrate: 'A fábrica faz o merge, a pré-versão e a versão',
-      pullRequest: 'Abrir o pull request e parar: outra pessoa faz o merge',
-      deliveryAssistContext:
-        'Como a fábrica entrega o trabalho aprovado neste repositório. Responda com exatamente uma palavra: `integrate` quando a fábrica faz o merge do próprio pull request, promove para develop com uma tag de pré-versão e publica, ou `pull_request` quando ela só abre o pull request contra a branch de integração, marca como pronto e espera, porque uma pessoa ou uma fila de merge de outra pessoa faz o merge. Com `pull_request` a fábrica nunca faz merge, promoção ou tag; uma verificação obrigatória que falha ainda devolve o trabalho, e a tarefa é integrada e a issue fechada quando alguém fizer o merge.',
       save: 'Salvar configurações',
     },
   },
@@ -2445,7 +2438,6 @@ export const ptBR: Copy = {
       harness: 'Agente construtor',
       reviewer: 'Revisor',
       releaseMode: 'Release',
-      delivery: 'Entrega',
       yes: 'sim',
       no: 'não',
       theDefault: 'o padrão',
@@ -2456,10 +2448,6 @@ export const ptBR: Copy = {
         manual: 'só uma pessoa libera',
         trial: 'só registra o que faria',
         auto: 'um agente pode liberar',
-      } as Record<string, string>,
-      deliveries: {
-        integrate: 'a fábrica faz o merge e publica',
-        pull_request: 'abre o pull request e para',
       } as Record<string, string>,
     },
   },

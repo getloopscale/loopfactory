@@ -38,7 +38,6 @@ function setup(
     refuseWrite?: boolean
     body?: string
     recordedHash?: string
-    delivery?: 'integrate' | 'pull_request'
   } = {},
 ) {
   const inserted: Record<string, unknown>[] = []
@@ -61,9 +60,9 @@ function setup(
           },
         ]
       : table === repository
-        ? opts.enabled === undefined && opts.delivery === undefined
+        ? opts.enabled === undefined
           ? []
-          : [{ enabled: opts.enabled, delivery: opts.delivery }]
+          : [{ enabled: opts.enabled }]
         : table === coordinatorAction
           ? earlier
           : []
@@ -224,43 +223,6 @@ describe('applying a gap draft', () => {
     expect(created).toHaveLength(0)
     expect(sendBack).not.toHaveBeenCalled()
     expect(inserted[0]).toMatchObject({ outcome: 'trial' })
-  })
-})
-
-describe('a rerun in a repository that keeps the merge (#1566)', () => {
-  const failing = {
-    taskId: 1,
-    kind: 'checks_unchanged',
-    head: 'abc@3',
-    evidence: 'lint: 1 error',
-  } as unknown as TaskException
-  const fakeCi = () => {
-    const reruns: number[] = []
-    const ciChecks = {
-      failedChecks: async () => [{ id: 5, name: 'ci', actions: true, url: '', summary: '' }],
-      rerunFailedJobs: async (_r: string, _t: string, id: number) => {
-        reruns.push(id)
-        return { started: true as const }
-      },
-    }
-    return { reruns, ciChecks }
-  }
-  const rerun: Decision = { action: 'rerun_checks', reason: 'flaky' }
-
-  it('refuses the rerun and calls GitHub for none, read from the repository', async () => {
-    const { deps, inserted } = setup({ delivery: 'pull_request' })
-    const { reruns, ciChecks } = fakeCi()
-    expect(await applyDecision({ ...deps, ciChecks }, failing, rerun, 'auto')).toBe('refused')
-    expect(reruns).toEqual([])
-    expect(String(inserted.at(-1)?.reason)).toContain('first run')
-  })
-
-  it('refuses the rerun of an exception marked first run only', async () => {
-    const { deps } = setup()
-    const { reruns, ciChecks } = fakeCi()
-    const first = { ...failing, firstRunOnly: true } as TaskException
-    expect(await applyDecision({ ...deps, ciChecks }, first, rerun, 'auto')).toBe('refused')
-    expect(reruns).toEqual([])
   })
 })
 

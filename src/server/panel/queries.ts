@@ -43,7 +43,7 @@ import { FREE_BASE_RUNS, outcome } from '../factory/transitions'
 import { guideAvailability } from './guide-availability'
 import { openTerminalOf } from '../factory/terminal-lock'
 import { integrationBranch } from '../factory/branches'
-import { baseHoldOf, deliveredAsPullRequest } from '../factory/await-ci'
+import { baseHoldOf } from '../factory/await-ci'
 import { ciOf, readPullRequestCi } from '../factory/pull-request-ci'
 import { pendingSendBack } from '../factory/send-back'
 import { cardAgent, STEP_STAGES, type ReportedModels, type StepEvent } from './card-agent'
@@ -209,7 +209,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
     .orderBy(stageEvent.taskId, desc(stageEvent.id))
   const lastFailure = new Map(failures.map((f) => [f.taskId, f]))
   const byTask = new Map(activity.map((a) => [a.taskId, a]))
-  const { holds, ownMerge } = await baseHolds(db, rows)
+  const holds = await baseHolds(db, rows)
   const returns = await returnsFromDone(db, rows)
   const queues = await queueViews(
     db,
@@ -249,9 +249,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       leadTime: leadTimeOfCard(r, seen?.delivered ?? null, now, limits),
       approved: r.headSha !== null && kinds.some((k) => k.sha === r.headSha),
       integrated: r.mergedSha !== null,
-      // A repository that keeps the merge waits for it, not for CI to merge it (#1550).
-      waitingForChecks: r.awaitingCiSha !== null && !ownMerge.has(r.id),
-      waitingForMerge: ownMerge.has(r.id),
+      waitingForChecks: r.awaitingCiSha !== null,
       ci: ciOf(ci.get(r.id), r),
       waitingOnBase: holds.get(r.id) ?? null,
       change: changes.get(r.id) ?? null,
@@ -470,15 +468,11 @@ async function returnsFromDone(db: Database, rows: TaskRow[]) {
   return back
 }
 
-/**
- * The hold a red integration branch puts on each task that waits for its checks, on its latest `done` event, and the
- * waiting tasks that event says were handed to a repository that keeps the merge (`ownMerge`, #1550).
- */
+/** The hold a red integration branch puts on each task that waits for its checks, on its latest `done` event. */
 async function baseHolds(db: Database, rows: TaskRow[]) {
   const waiting = rows.filter((r) => r.stage === 'done' && r.awaitingCiSha !== null)
   const holds = new Map<number, NonNullable<TaskCard['waitingOnBase']>>()
-  const ownMerge = new Set<number>()
-  if (waiting.length === 0) return { holds, ownMerge }
+  if (waiting.length === 0) return holds
   const events = await db
     .selectDistinctOn([stageEvent.taskId], { taskId: stageEvent.taskId, detail: stageEvent.detail })
     .from(stageEvent)
@@ -498,7 +492,6 @@ async function baseHolds(db: Database, rows: TaskRow[]) {
     .where(inArray(repository.fullName, [...new Set(waiting.map((r) => r.repository))]))
   const detail = new Map(events.map((e) => [e.taskId, e.detail]))
   for (const r of waiting) {
-    if (deliveredAsPullRequest(detail.get(r.id))) ownMerge.add(r.id)
     const hold = baseHoldOf(detail.get(r.id), r.awaitingCiSha)
     if (!hold) continue
     const config = configs.find((c) => c.fullName === r.repository)
@@ -508,7 +501,7 @@ async function baseHolds(db: Database, rows: TaskRow[]) {
       since: hold.since,
     })
   }
-  return { holds, ownMerge }
+  return holds
 }
 
 /** The latest release of a task that waits for checks or was refused, while the task is not released. */

@@ -3,12 +3,7 @@ import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } 
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import type {
-  DoctorReport,
-  RepositoriesView,
-  RepositoryDelivery,
-  RepositoryView,
-} from '../../shared/panel'
+import type { DoctorReport, RepositoriesView, RepositoryView } from '../../shared/panel'
 import { Assist } from '../components/Assist'
 import { AgentIcon } from '../components/cockpit/AgentIcon'
 import { RecipeCard } from '../components/RecipeCard'
@@ -35,7 +30,7 @@ import {
   MAX_LEAD_TIME_MINUTES,
   MIN_LEAD_TIME_MINUTES,
 } from '../../shared/lead-time'
-import { MAX_RUN_MINUTES, MIN_RUN_MINUTES, REPOSITORY_DELIVERIES } from '../../shared/panel'
+import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import {
   formatChecks,
   formatDomains,
@@ -122,7 +117,6 @@ type Form = {
   harness: string
   reviewer: string
   release: string
-  delivery: RepositoryDelivery
   image: 'default' | 'browser'
   runLimit: string
   atRisk: string
@@ -144,23 +138,11 @@ const formOf = (repo: RepositoryView): Form => ({
   harness: repo.harness ?? '',
   reviewer: repo.reviewer ?? '',
   release: repo.releaseMode ?? '',
-  delivery: repo.delivery ?? 'integrate',
   image: repo.sandboxImage ?? 'default',
   runLimit: repo.runLimitMinutes?.toString() ?? '',
   atRisk: repo.leadTimeAtRiskMinutes?.toString() ?? '',
   overdue: repo.leadTimeOverdueMinutes?.toString() ?? '',
 })
-
-/** The delivery an assistant's answer names (#1550), or nothing when it names neither. */
-function deliveryOf(text: string): RepositoryDelivery | undefined {
-  const word = text
-    .trim()
-    .toLowerCase()
-    .replace(/[`'".]/g, '')
-  return (REPOSITORY_DELIVERIES as readonly string[]).includes(word)
-    ? (word as RepositoryDelivery)
-    : undefined
-}
 
 const minutesOf = (text: string) => (text.trim() ? Number(text) : null)
 
@@ -185,7 +167,6 @@ const FIELDS: { [K in keyof Form]: (value: Form[K]) => Record<string, unknown> }
   harness: (v) => ({ harness: v || null }),
   reviewer: (v) => ({ reviewer: v || null }),
   release: (v) => ({ releaseMode: v || null }),
-  delivery: (v) => ({ delivery: v }),
   image: (v) => ({ sandboxImage: v }),
   runLimit: (v) => ({ runLimitMinutes: minutesOf(v) }),
   atRisk: (v) => ({ leadTimeAtRiskMinutes: minutesOf(v) }),
@@ -237,7 +218,6 @@ function Settings({
     harness,
     reviewer,
     release,
-    delivery,
     image,
     runLimit,
     atRisk,
@@ -257,7 +237,6 @@ function Settings({
   const setHarness = edit('harness')
   const setReviewer = edit('reviewer')
   const setRelease = edit('release')
-  const setDelivery = edit('delivery')
   const setImage = edit('image')
   const setRunLimit = edit('runLimit')
   const setAtRisk = edit('atRisk')
@@ -513,28 +492,6 @@ function Settings({
           </select>
         </label>
       </div>
-      <Assist
-        kind="changes"
-        context={s.deliveryAssistContext}
-        text={delivery}
-        repository={repo.fullName}
-        onUse={(p) => {
-          const chosen = deliveryOf(p.text)
-          if (chosen) setDelivery(chosen)
-        }}
-      />
-      <label className="block">
-        <span className="text-foreground">{s.delivery}</span>
-        <select
-          aria-label={s.delivery}
-          value={delivery}
-          onChange={(e) => setDelivery(e.target.value as RepositoryDelivery)}
-          className={selectClass}
-        >
-          <option value="integrate">{s.integrate}</option>
-          <option value="pull_request">{s.pullRequest}</option>
-        </select>
-      </label>
       <div className="flex items-center gap-3">
         <Button size="sm" disabled={busy} onClick={() => void save()}>
           {s.save}

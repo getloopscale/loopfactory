@@ -280,7 +280,6 @@ export async function readExceptionFacts(deps: FactsDeps): Promise<TaskFacts[]> 
       pullRequestUrl: task.pullRequestUrl,
       awaitingCiSha: task.awaitingCiSha,
       baseBranch: repository.baseBranch,
-      delivery: repository.delivery,
     })
     .from(task)
     .leftJoin(repository, eq(repository.fullName, task.repository))
@@ -327,11 +326,7 @@ export async function readExceptionFacts(deps: FactsDeps): Promise<TaskFacts[]> 
         findings: found
           .filter((f) => f.taskId === r.id)
           .map((f): OpenFinding => ({ id: f.id, kind: f.kind, detail: f.detail })),
-        repository: {
-          fullName: r.repository,
-          integrationBranch: integrationBranch(r),
-          ...(r.delivery ? { delivery: r.delivery } : {}),
-        },
+        repository: { fullName: r.repository, integrationBranch: integrationBranch(r) },
         ...(checked.includes(r.id) ? { checks: checks(r.id, []) } : {}),
         ...(r.stage === 'waiting' ? questionOf(asked, r.id, at) : {}),
       }

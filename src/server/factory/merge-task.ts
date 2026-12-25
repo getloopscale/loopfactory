@@ -16,7 +16,6 @@ import {
   describeDelivery,
   describeIntegration,
   integrate,
-  openForMerge,
   releaseByMode,
   type ApprovedWork,
   type Integrated,
@@ -255,10 +254,6 @@ async function openAndIntegrate(
   // Opening the pull request took a call to GitHub; a cancel that came in meanwhile keeps it from being merged,
   // and the pull request it just opened is closed, so none is left open that no task owns.
   if ((await stageNow(deps.db, row.id)) !== 'pr') return abandoned(work, pull.number)
-  // A repository that keeps the merge gets its pull request and nothing else (#1550).
-  if (repo.delivery === 'pull_request') {
-    return awaitMerge(work, detail, pull.url, await openForMerge(work, pull))
-  }
   const integrated = await integrate(work, detail.sha, pull)
   if (integrated.awaitingChecks || integrated.heldUntil) {
     const waiting = await awaitChecks(work, detail, pull.url, integrated)
@@ -377,43 +372,6 @@ async function awaitChecks(
       awaitingCiSha: sha,
       integrationHeld: integrated.heldUntil !== undefined,
     },
-  )
-  if (!recorded) return leftWhileMerging(work.taskId, 'pr')
-  return { status: 'done', branch, sha, pullRequestUrl, summary: detail.agentSummary }
-}
-
-/**
- * The approved work of a repository that keeps the merge (`delivery: 'pull_request'`, #1550) waits at its open, ready
- * pull request: the task is `done` with the verified commit in `awaitingCiSha`, and its `done` event records the
- * delivery, so the `integrate-after-ci` cron sends it back when a required check fails and integrates it from the
- * merge someone else makes, without merging, promoting or tagging anything. A pull request refused before anything
- * touched it (another base, a fork) is recorded as the integration error and waits for nobody.
- */
-async function awaitMerge(
-  work: ApprovedWork,
-  detail: MergeDetail,
-  pullRequestUrl: string,
-  opened: { ready: true } | { error: string },
-): Promise<MergeResult> {
-  const { branch, sha } = detail
-  const refused = 'error' in opened ? opened.error : undefined
-  const recorded = await enterStageFrom(
-    work.db,
-    work.taskId,
-    ['pr'],
-    'done',
-    {
-      branch,
-      sha,
-      pullRequestUrl,
-      costUsd: detail.costUsd,
-      attempts: detail.attempts,
-      agentSummary: detail.agentSummary,
-      ...changeOf(detail),
-      delivery: 'pull_request',
-      ...(refused ? { integrationError: refused } : {}),
-    },
-    refused ? { pullRequestUrl } : { pullRequestUrl, awaitingCiSha: sha },
   )
   if (!recorded) return leftWhileMerging(work.taskId, 'pr')
   return { status: 'done', branch, sha, pullRequestUrl, summary: detail.agentSummary }

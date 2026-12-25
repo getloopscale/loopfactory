@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Database } from '../db'
 import { FakeGithub } from '../../test/fake-github'
 
-import { integrate, openForMerge, type ApprovedWork } from './integration'
+import { integrate, type ApprovedWork } from './integration'
 
 vi.mock('./promotion-merge', async (original) => ({
   ...(await original<object>()),
@@ -184,46 +184,5 @@ describe('integrate a pull request that is not the expected one', () => {
     expect(opened.number).toBe(5)
     expect(api.callsTo('mergePullRequest').map(([number]) => number)).toEqual([5])
     expect(api.repo(REPO).pull(4)?.merged).toBe(false)
-  })
-})
-
-describe("open for the repository's own merge (#1550)", () => {
-  const REPO = 'getloopscale/loop-runtime'
-  /** Every call that merges, promotes or tags: none is made for a repository that keeps the merge. */
-  const nothingMerged = () => {
-    expect(api.callsTo('mergePullRequest')).toEqual([])
-    expect(api.callsTo('enableAutoMerge')).toEqual([])
-    expect(api.callsTo('disableAutoMerge')).toEqual([])
-    expect(api.callsTo('createRelease')).toEqual([])
-    expect(api.callsTo('createBranch')).toEqual([])
-    expect(api.callsTo('deleteBranch')).toEqual([])
-    expect(api.callsTo('requiredChecks')).toEqual([])
-  }
-
-  it('marks a draft ready, with its title restored, and calls no merge, auto-merge, promotion or tag', async () => {
-    api.repo(REPO).required.set('workspace', ['CI gate'])
-    const pr = { ...open(REPO), draft: true, title: '[needs a person] Fix (#95)' }
-
-    expect(await openForMerge(work(REPO), pr)).toEqual({ ready: true })
-
-    expect(api.callsTo('markReadyForReview')).toEqual([[5, 'Fix (#95)']])
-    nothingMerged()
-  })
-
-  it('leaves a pull request that is already ready as it is', async () => {
-    expect(await openForMerge(work(REPO), open(REPO))).toEqual({ ready: true })
-
-    expect(api.callsTo('markReadyForReview')).toEqual([])
-    nothingMerged()
-  })
-
-  it('refuses a pull request into another base, and touches nothing', async () => {
-    const pr = { ...open(REPO), baseRef: 'main', draft: true }
-
-    expect(await openForMerge(work(REPO), pr)).toEqual({
-      error: 'pull request #5 goes into main, not into workspace',
-    })
-    expect(api.callsTo('markReadyForReview')).toEqual([])
-    nothingMerged()
   })
 })

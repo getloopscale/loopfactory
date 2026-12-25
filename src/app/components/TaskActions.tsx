@@ -135,11 +135,6 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
           {t.taskActions.waitingForChecks}
         </p>
       ) : null}
-      {task.waitingForMerge ? (
-        <p className={`text-sm text-muted-foreground ${READABLE}`}>
-          {t.taskActions.waitingForMerge}
-        </p>
-      ) : null}
       {task.waitingOnBase ? (
         <p className={`text-sm text-foreground ${READABLE}`}>
           {t.taskActions.waitingOnBase(

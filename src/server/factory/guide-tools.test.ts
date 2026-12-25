@@ -190,7 +190,6 @@ describe('what the guides read', () => {
           harness: 'codex',
           reviewer: 'codex',
           releaseMode: 'trial',
-          delivery: 'pull_request',
         },
       ],
     } as unknown as RepositoriesView
@@ -199,14 +198,12 @@ describe('what the guides read', () => {
       checks: 'npm test (the default)',
       integrationBranch: 'workspace (the default)',
       releaseBranch: 'the default branch',
-      delivery: 'integrate (the default)',
     })
     expect(b).toMatchObject({
       checks: ['unit: pnpm test'],
       extraDomains: ['pypi.org'],
       integrationBranch: 'int',
       releaseMode: 'trial',
-      delivery: 'pull request only: the factory opens it and stops, someone else merges',
     })
   })
 

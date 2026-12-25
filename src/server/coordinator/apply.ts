@@ -362,17 +362,6 @@ async function rerunChecks(deps: ApplyDeps, exception: TaskException): Promise<s
   if (!ci?.rerunFailedJobs || sha === 'none') {
     throw new ActionRefused('no commit or no way to read its checks to rerun')
   }
-  // A repository that keeps the merge reruns no check, whatever decided it (#1566): read here, before GitHub.
-  const [repo] = await deps.db
-    .select({ delivery: repository.delivery })
-    .from(repository)
-    .innerJoin(task, eq(task.repository, repository.fullName))
-    .where(eq(task.id, exception.taskId))
-  if (exception.firstRunOnly || repo?.delivery === 'pull_request') {
-    throw new ActionRefused(
-      'this repository keeps the merge: every check must pass on its first run, so none is rerun',
-    )
-  }
   const earlier = await deps.db
     .select({
       exceptionKind: coordinatorAction.exceptionKind,

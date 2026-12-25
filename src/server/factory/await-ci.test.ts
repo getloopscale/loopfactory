@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  deliveredAsPullRequest,
-  handoffMergeFinding,
-  mergedByPerson,
-  pendingCompletionOf,
-} from './await-ci'
+import { handoffMergeFinding, mergedByPerson, pendingCompletionOf } from './await-ci'
 
 describe('the pending completion of an integration (#803)', () => {
   it('reads what a claimed integration still has to do', () => {
@@ -78,15 +73,5 @@ describe('who merged a handed-over pull request (#1073)', () => {
     const { detail } = handoffMergeFinding(5, 'https://github.com/paulo/app/pull/12', app, 4242)
     expect(detail).toContain('revert it there, or accept the merge with "Accept the merge"')
     expect(detail).not.toContain('integrate it.')
-  })
-})
-
-describe('what a waiting task was delivered as (#1550)', () => {
-  it('is a pull request only when its done event says so', () => {
-    expect(deliveredAsPullRequest({ delivery: 'pull_request', sha: 's' })).toBe(true)
-    expect(deliveredAsPullRequest({ delivery: 'integrate' })).toBe(false)
-    expect(deliveredAsPullRequest({ awaitingChecks: ['CI'] })).toBe(false)
-    expect(deliveredAsPullRequest(null)).toBe(false)
-    expect(deliveredAsPullRequest(undefined)).toBe(false)
   })
 })

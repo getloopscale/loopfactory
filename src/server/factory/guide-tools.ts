@@ -107,10 +107,6 @@ export function repositoriesForGuide(view: RepositoriesView) {
       builder: r.harness ?? "the factory's default",
       reviewer: r.reviewer ?? "the factory's default",
       releaseMode: r.releaseMode ?? "the factory's default",
-      delivery:
-        r.delivery === 'pull_request'
-          ? 'pull request only: the factory opens it and stops, someone else merges'
-          : 'integrate (the default)',
     })),
   }
 }

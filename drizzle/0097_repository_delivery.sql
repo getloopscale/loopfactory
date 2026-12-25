@@ -1,1 +1,0 @@
-ALTER TABLE "repository" ADD COLUMN "delivery" text DEFAULT 'integrate' NOT NULL;

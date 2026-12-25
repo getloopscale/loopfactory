@@ -27,18 +27,3 @@ describe('fixes', () => {
     expect(repositoryPatchSchema.safeParse({ fixes: ['x'.repeat(601)] }).success).toBe(false)
   })
 })
-
-describe('delivery (#1550)', () => {
-  const delivery = (value: unknown) => repositoryPatchSchema.safeParse({ delivery: value })
-
-  it('accepts a delivery of integrate or pull_request', () => {
-    expect(delivery('integrate').success).toBe(true)
-    expect(delivery('pull_request').success).toBe(true)
-    expect(repositoryPatchSchema.safeParse({}).success).toBe(true)
-  })
-
-  it('refuses an unknown one, and null', () => {
-    expect(delivery('merge').success).toBe(false)
-    expect(delivery(null).success).toBe(false)
-  })
-})

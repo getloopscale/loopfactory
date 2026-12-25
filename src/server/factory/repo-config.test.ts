@@ -120,7 +120,6 @@ describe('loadRepoConfig', () => {
     harness: 'codex',
     reviewer: 'claude-code',
     releaseMode: 'auto',
-    delivery: 'pull_request',
     runLimitMinutes: 30,
   }
 
@@ -166,8 +165,6 @@ describe('loadRepoConfig', () => {
     expect(config.harness).toBeUndefined()
     expect(config.reviewer).toBeUndefined()
     expect(config.releaseMode).toBeUndefined()
-    // A repository the factory integrates says nothing about its delivery (#1550).
-    expect(config.delivery).toBeUndefined()
     expect(config.runLimitMs).toBeUndefined()
     expect(config.askQuestions).toBe(true)
   })

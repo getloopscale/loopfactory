@@ -793,39 +793,6 @@ describe('rerunning the checks that passed on the own run of the factory', () =>
     expect(decide(rerunnable, [before]).action).not.toBe('rerun_checks')
   })
 
-  it('sends the failure back instead in a repository that keeps the merge (#1566)', () => {
-    const d = decide(
-      exception({
-        rerunnable: true,
-        firstRunOnly: true,
-        head: 'abc1234def@9',
-        ciOutput: 'lint: 1 error',
-      }),
-      [],
-    )
-    expect(d.action).toBe('send_back')
-    expect(d.note).toContain('ERROR: lint exited with 1')
-  })
-
-  it('reads the facts of a repository that keeps the merge as first run only', () => {
-    const facts = {
-      taskId: 7,
-      stage: 'handoff' as const,
-      headSha: 'abc',
-      last: readOf(null),
-      automaticRuns: readOf(0),
-      findings: [],
-    }
-    const on = (delivery?: 'integrate' | 'pull_request') =>
-      recognise({
-        ...facts,
-        repository: { fullName: 'o/r', integrationBranch: 'workspace', delivery },
-      })
-    expect(on('pull_request')[0]).toMatchObject({ firstRunOnly: true })
-    expect(on('integrate')[0]).not.toHaveProperty('firstRunOnly')
-    expect(on()[0]).not.toHaveProperty('firstRunOnly')
-  })
-
   it('a question of the builder that waited is escalated, for the unblocker to answer', () => {
     const asked = exception({ kind: 'builder_question', head: 'question:4', evidence: 'A or B?' })
     expect(decide(asked, [])).toMatchObject({ action: 'escalate' })

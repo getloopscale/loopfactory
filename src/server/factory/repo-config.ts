@@ -29,11 +29,6 @@ export type RepoConfig = {
   harness?: string
   reviewer?: string
   releaseMode?: ReleaseMode
-  /**
-   * `pull_request`: approved work opens its pull request and stops, with no merge, promotion or tag (#1550). Absent
-   * means the factory integrates it.
-   */
-  delivery?: 'pull_request'
   /** The sandbox image; absent means the default one. */
   sandboxImage?: SandboxImage
   /** How long a run may last, in ms; absent means the factory's default. */
@@ -80,7 +75,6 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     harness: row.harness ?? undefined,
     reviewer: row.reviewer ?? undefined,
     releaseMode: row.releaseMode ?? undefined,
-    delivery: row.delivery === 'pull_request' ? 'pull_request' : undefined,
     sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
     runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
   }

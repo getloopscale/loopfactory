@@ -94,8 +94,6 @@ export type RepositoryPatch = {
   harness?: string | null
   reviewer?: string | null
   releaseMode?: 'manual' | 'trial' | 'auto' | null
-  /** `pull_request` opens the pull request and stops: no merge, promotion or tag (#1550). */
-  delivery?: 'integrate' | 'pull_request'
   /** How long a run may last, in minutes; `null` clears it, so the factory's default applies. */
   runLimitMinutes?: number | null
   /** The sandbox image: `browser` has a headless browser preinstalled. */
@@ -223,7 +221,6 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       harness: row?.harness ?? null,
       reviewer: row?.reviewer ?? null,
       releaseMode: row?.releaseMode ?? null,
-      delivery: row?.delivery ?? 'integrate',
       runLimitMinutes: row?.runLimitMinutes ?? null,
       sandboxImage: row?.sandboxImage ?? 'default',
       leadTimeAtRiskMinutes: row?.leadTimeAtRiskMinutes ?? null,
@@ -426,7 +423,6 @@ export async function saveRepository(
     ...(patch.harness === undefined ? {} : { harness: patch.harness }),
     ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
     ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
-    ...(patch.delivery === undefined ? {} : { delivery: patch.delivery }),
     ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
     ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
     ...(patch.leadTimeAtRiskMinutes === undefined
