@@ -14,7 +14,13 @@ export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
   | { status: 'unverified' }
-  | { status: 'failed'; failedTestIds?: string[]; exitCode?: number }
+  | {
+      status: 'failed'
+      exitCode?: number
+      /** Reference occurrences that did not succeed, including the missing subset. */
+      failedTestIds?: string[]
+      missingTestIds?: string[]
+    }
 )
 
 const SOURCE_EXTENSIONS = [
@@ -188,14 +194,19 @@ const reportSchema = z.object({
 })
 
 async function readReport(backend: SandboxBackend, path: string) {
+  // A transport failure says nothing about the tests. Let the caller report it separately.
+  let bytes: Buffer | string
+  if ('downloadFile' in backend && typeof backend.downloadFile === 'function') {
+    bytes = await backend.downloadFile(path)
+  } else {
+    const result = await backend.execute('cat ' + path, { timeoutMs: 10_000 })
+    if (result.timedOut || result.exitCode !== 0) throw new Error('Could not read Vitest report')
+    bytes = result.stdout
+  }
   try {
-    const bytes =
-      'downloadFile' in backend && typeof backend.downloadFile === 'function'
-        ? await backend.downloadFile(path)
-        : (await backend.execute('cat ' + path, { timeoutMs: 10_000 })).stdout
     const report = reportSchema.parse(JSON.parse(bytes.toString()))
     const passed = new Map<string, number>()
-    const failedTestIds: string[] = []
+    const failed = new Map<string, number>()
     let total = 0
     let count = 0
     const files = new Set<string>()
@@ -203,7 +214,7 @@ async function readReport(backend: SandboxBackend, path: string) {
       for (const test of file.assertionResults) {
         total++
         const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
-        if (test.status === 'failed') failedTestIds.push(id)
+        if (test.status === 'failed') failed.set(id, (failed.get(id) ?? 0) + 1)
         if (test.status !== 'passed') continue
         files.add(file.name)
         count++
@@ -216,11 +227,11 @@ async function readReport(backend: SandboxBackend, path: string) {
       report.numFailedTests === 0 &&
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
-      failedTestIds.length === 0 &&
+      failed.size === 0 &&
       count > 0 &&
       count === report.numPassedTests &&
       total === report.numTotalTests
-    return { clean, total, passed, files, failedTestIds }
+    return { clean, total, passed, files, failed }
   } catch {
     // An absent or malformed report has no usable test IDs.
   }
@@ -274,7 +285,7 @@ async function measureCase(
     ![c.baseSha, merge, delivery.sha].every((sha) => /^[a-f0-9]{40}$/.test(sha)) ||
     !/^[\w.-]+\/[\w.-]+$/.test(c.repository)
   ) {
-    return { status: 'failed', reason: 'Invalid repository or commit identifier' }
+    return { status: 'unverified', reason: 'Invalid repository or commit identifier' }
   }
 
   const timeoutMs = deps.checkMs ?? DEFAULT_CHECK_MS
@@ -296,8 +307,12 @@ async function measureCase(
       { signal: deps.signal },
     )
     let stopping: Promise<void> | undefined
-    const stop = () => (stopping ??= sandbox.stop())
-    const abort = () => void stop().catch(() => {})
+    // Abort and normal cleanup share one attempt. Cleanup cannot replace a completed verdict.
+    const stop = () =>
+      (stopping ??= Promise.resolve()
+        .then(() => sandbox.stop())
+        .catch(() => console.warn('evals: could not stop the case judge sandbox', sandbox.id)))
+    const abort = () => void stop()
     deps.signal?.addEventListener('abort', abort, { once: true })
     try {
       deps.signal?.throwIfAborted()
@@ -309,7 +324,10 @@ async function measureCase(
         { timeoutMs: 180_000 },
       )
       if (prepared.timedOut || prepared.exitCode !== 0) {
-        return { status: 'failed', reason: 'Could not prepare the reference checkout and delivery' }
+        return {
+          status: 'unverified',
+          reason: 'Could not prepare the reference checkout and delivery',
+        }
       }
       const result = JSON.parse(prepared.stdout)
       if (result.reason) return { status: 'unverified', reason: result.reason }
@@ -330,7 +348,7 @@ async function measureCase(
             { timeoutMs: 180_000 },
           )
           if (checkout.timedOut || checkout.exitCode !== 0)
-            return { status: 'failed', reason: 'Could not apply the delivery' }
+            return { status: 'unverified', reason: 'Could not apply the delivery' }
         }
         // Give both runs the same absolute test IDs but disjoint writable storage, even
         // for builds outside the checkout. Each command sees its own phase's prior output.
@@ -366,17 +384,26 @@ async function measureCase(
             continue
           }
           const reference = references.get(i)
-          if (
-            !report?.clean ||
-            !reference ||
-            report.total !== reference.total ||
-            [...reference.passed].some(([id, count]) => (report.passed.get(id) ?? 0) < count)
-          ) {
+          if (!reference) return noVitest
+          const failedTestIds: string[] = []
+          const missingTestIds: string[] = []
+          // Match occurrences by reference ID. Candidate-only names never reach the receipt.
+          for (const [id, count] of reference.passed) {
+            const deficit = count - (report?.passed.get(id) ?? 0)
+            const reportedFailures = Math.min(count, report?.failed.get(id) ?? 0)
+            const affected = Math.max(deficit, reportedFailures)
+            for (let n = 0; n < affected; n++) {
+              failedTestIds.push(id)
+              if (n >= reportedFailures) missingTestIds.push(id)
+            }
+          }
+          if (!report?.clean || report.total !== reference.total || failedTestIds.length) {
             return {
               status: 'failed',
               command,
               exitCode,
-              failedTestIds: report?.failedTestIds ?? [],
+              failedTestIds,
+              missingTestIds,
               reason: 'Vitest did not reproduce the passing reference tests and totals',
             }
           }
@@ -392,6 +419,6 @@ async function measureCase(
       await stop()
     }
   } catch (error) {
-    return { status: 'failed', reason: String(error) }
+    return { status: 'unverified', reason: String(error) }
   }
 }

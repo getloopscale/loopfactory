@@ -154,7 +154,14 @@ describe('answer', () => {
   test('number', () => expect(typeof answer).toBe('number'))
 })`,
     }
-    const { run } = fixture(fix, { 'answer.js': 'module.exports = -1' }, [], undefined, undefined, tests)
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = -1' },
+      [],
+      undefined,
+      undefined,
+      tests,
+    )
     expect(await run()).toMatchObject({
       status: 'failed',
       failedTestIds: ['value', 'positive'].map((title) =>
@@ -218,7 +225,10 @@ describe('answer', () => {
       withheld,
       'answer.js',
     )
-    expect(await run()).toMatchObject({ status: 'failed' })
+    expect(await run()).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('prepare'),
+    })
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
@@ -275,11 +285,14 @@ describe('answer', () => {
     expect(await run()).toEqual(unverified)
   })
 
-  it('fails before checks when a required trusted path is invalid UTF-8', async () => {
+  it('stops before checks when a required trusted path is invalid UTF-8', async () => {
     const { run, sandbox } = fixture(fix, fix, 'true', undefined, (repo) => {
       writeFileSync(Buffer.concat([Buffer.from(repo + '/'), Buffer.from([0xff])]), 'trusted')
     })
-    expect(await run()).toMatchObject({ status: 'failed' })
+    expect(await run()).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('prepare'),
+    })
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
@@ -422,12 +435,15 @@ describe('answer', () => {
     })
   })
 
-  it('fails closed on an overlaid symlink', async () => {
+  it('refuses to measure an overlaid symlink', async () => {
     const { run, sandbox } = fixture(fix, {}, 'true', (repo) => {
       rmSync(join(repo, 'answer.js'))
       symlinkSync('runner.js', join(repo, 'answer.js'))
     })
-    expect(await run()).toMatchObject({ status: 'failed' })
+    expect(await run()).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('prepare'),
+    })
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
@@ -463,7 +479,15 @@ describe('answer', () => {
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
-  function reports(candidate: string[], exitCode = 0, timedOut = false) {
+  const testId = (title: string) => JSON.stringify(['/tmp/judge-work/answer.test.js', title])
+
+  function reports(
+    candidate: string[],
+    exitCode = 0,
+    timedOut = false,
+    failures: string[] = [],
+    referenceTitles = ['first', 'second'],
+  ) {
     const sandbox: FakeSandbox = new FakeSandbox((cmd) => {
       if (cmd.includes('prepare.cjs'))
         return {
@@ -478,24 +502,25 @@ describe('answer', () => {
       const reference = !sandbox.backend.commands.some((command) =>
         command.includes('git checkout'),
       )
-      const titles = reference ? ['first', 'second'] : candidate
+      const titles = reference ? referenceTitles : [...candidate, ...failures]
+      const failed = reference ? 0 : failures.length
       sandbox.backend.downloads.set(
         `/tmp/judge-${reference ? 'reference' : 'candidate'}/${file}`,
         Buffer.from(
           JSON.stringify({
-            success: true,
-            numFailedTests: 0,
-            numFailedTestSuites: 0,
+            success: !failed,
+            numFailedTests: failed,
+            numFailedTestSuites: failed ? 1 : 0,
             numTotalTests: titles.length,
-            numPassedTests: titles.length,
+            numPassedTests: titles.length - failed,
             testResults: [
               {
                 name: '/tmp/judge-work/answer.test.js',
-                status: 'passed',
-                assertionResults: titles.map((title) => ({
+                status: failed ? 'failed' : 'passed',
+                assertionResults: titles.map((title, index) => ({
                   title,
                   ancestorTitles: [],
-                  status: 'passed',
+                  status: index < titles.length - failed ? 'passed' : 'failed',
                 })),
               },
             ],
@@ -507,28 +532,75 @@ describe('answer', () => {
     return sandbox
   }
 
-  it.each([['first'], ['first', 'other'], ['first', 'first'], ['first', 'second', 'extra']])(
-    'fails on incomplete or different results %#',
-    async (...titles) => {
-      const sandbox = reports(titles)
+  it.each([
+    { titles: ['first'], failures: [], missing: ['second'] },
+    { titles: ['first', 'other'], failures: [], missing: ['second'] },
+    { titles: ['first', 'first'], failures: [], missing: ['second'] },
+    { titles: ['first', 'second', 'extra'], failures: [], missing: [] },
+    { titles: ['first'], failures: ['renamed'], missing: ['second'] },
+    { titles: ['first'], failures: ['second'], missing: [] },
+  ])(
+    'identifies affected reference tests for different results %#',
+    async ({ titles, failures, missing }) => {
+      const sandbox = reports(titles, 0, false, failures)
       expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
         status: 'failed',
         command: 'npm test',
         exitCode: 0,
+        failedTestIds: titles.includes('second') ? [] : [testId('second')],
+        missingTestIds: missing.map(testId),
       })
     },
   )
 
-  it('fails on a missing candidate report even when the process exits zero', async () => {
+  it('counts duplicate reference IDs separately for failures and missing tests', async () => {
+    const sandbox = reports(['same'], 1, false, ['same'], Array(4).fill('same'))
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'failed',
+      failedTestIds: Array(3).fill(testId('same')),
+      missingTestIds: Array(2).fill(testId('same')),
+    })
+  })
+
+  it('does not let extra successes hide a reported failure of the same reference ID', async () => {
+    const sandbox = reports(['first', 'second'], 0, false, ['second', 'second'])
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'failed',
+      failedTestIds: [testId('second')],
+      missingTestIds: [],
+    })
+  })
+
+  it('leaves an unavailable fallback report read unverified', async () => {
+    const sandbox = reports(['first', 'second'])
+    Object.defineProperty(sandbox.backend, 'downloadFile', { value: undefined })
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
+      const result = await execute(cmd)
+      if (!cmd.startsWith('cat ')) return result
+      return {
+        ...result,
+        stdout: sandbox.backend.downloads.get(cmd.slice(4))!.toString(),
+        exitCode: cmd.includes('judge-candidate') ? 1 : 0,
+      }
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('read Vitest report'),
+      evidence: unverified.evidence,
+    })
+  })
+
+  it('leaves a failed candidate report download unverified and keeps exit evidence', async () => {
     const sandbox = reports(['first', 'second'])
     const download = sandbox.backend.downloadFile.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'downloadFile')
       .mockImplementationOnce(download)
       .mockRejectedValue(new Error('missing'))
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
-      status: 'failed',
-      command: 'npm test',
-      exitCode: 0,
+      status: 'unverified',
+      reason: expect.stringContaining('missing'),
+      evidence: unverified.evidence,
     })
   })
 
@@ -608,9 +680,80 @@ describe('answer', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
-  it('fails closed and stops on preparation errors', async () => {
+  it('leaves invalid delivery identifiers unverified without starting a sandbox', async () => {
+    const sandbox = new FakeSandbox()
+    expect(await judgeCase({ sandbox }, example, { ...delivery, sha: 'invalid' })).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('identifier'),
+    })
+    expect(sandbox.specs).toHaveLength(0)
+  })
+
+  it('leaves provider creation failures unverified with a diagnostic', async () => {
+    const sandbox = new FakeSandbox()
+    vi.spyOn(sandbox, 'create').mockRejectedValue(new Error('provider unavailable'))
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('provider unavailable'),
+    })
+  })
+
+  it('leaves upload failures unverified and stops the sandbox', async () => {
+    const sandbox = new FakeSandbox()
+    vi.spyOn(sandbox.backend, 'uploadFile').mockRejectedValue(new Error('upload unavailable'))
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('upload unavailable'),
+    })
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it('keeps reference evidence when the candidate checkout fails', async () => {
+    const sandbox = reports(['first', 'second'])
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
+      const result = await execute(cmd)
+      return cmd.includes('git checkout') ? { ...result, exitCode: 1 } : result
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('apply the delivery'),
+      evidence: [{ command: 'npm test', referenceExitCode: 0 }],
+    })
+    expect(sandbox.stopped).toBe(1)
+  })
+
+  it.each([true, false])(
+    'preserves a completed report when stop rejects (clean %s)',
+    async (clean) => {
+      const sandbox = clean
+        ? reports(['first', 'second'])
+        : reports(['first'], 1, false, ['second'])
+      const create = sandbox.create.bind(sandbox)
+      const stop = vi.fn().mockRejectedValue(new Error('cleanup unavailable'))
+      vi.spyOn(sandbox, 'create').mockImplementation(async (spec) => ({
+        ...(await create(spec)),
+        stop,
+      }))
+      const verdict = await judgeCase({ sandbox }, example, delivery)
+      if (clean) expect(verdict).toEqual(unverified)
+      else
+        expect(verdict).toMatchObject({
+          status: 'failed',
+          failedTestIds: [testId('second')],
+          missingTestIds: [],
+          evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 1 }],
+        })
+      expect(stop).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('stops and leaves preparation errors unverified', async () => {
     const sandbox = new FakeSandbox(() => ({ exitCode: 1 }))
-    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({ status: 'failed' })
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: expect.stringContaining('prepare'),
+    })
     expect(sandbox.backend.commands).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
   })
