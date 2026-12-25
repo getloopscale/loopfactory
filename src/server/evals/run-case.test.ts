@@ -175,10 +175,22 @@ afterEach(() => {
 })
 
 describe('runCase', () => {
+  function withDelivery(provider: FakeSandbox, bundle: Buffer, pending = false) {
+    const path = `/tmp/eval-${'b'.repeat(40)}.bundle`
+    provider.backend.downloads.set(path, bundle)
+    const execute = provider.backend.execute.bind(provider.backend)
+    vi.spyOn(provider.backend, 'execute').mockImplementation(async (command) => {
+      const result = await execute(command)
+      if (!command.includes(path) || !command.includes('dd if=')) return result
+      if (pending) return new Promise<never>(() => {})
+      return { ...result, stdout: bundle.toString('base64') + '.' }
+    })
+  }
+
   it('reports the advisory verdict on the measured commit after releasing the agent sandbox', async () => {
     const provider = sandbox()
     const bundle = Buffer.from('delivery')
-    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, bundle)
+    withDelivery(provider, bundle)
     const verdict = { status: 'failed' as const, reason: 'missing test', failedTestIds: ['a'] }
     const judgeCase = vi.fn<typeof judgeDelivery>(async () => {
       expect(provider.stopped).toBe(1)
@@ -195,12 +207,12 @@ describe('runCase', () => {
     expect(result).toMatchObject({ passed: true, caseJudge: { advisory: true, verdict } })
   })
 
-  it.each(['complete', 'truncated', 'oversized', 'timeout'] as const)(
-    'handles a %s delivery through a text-only sandbox',
+  it.each(['complete', 'truncated', 'oversized', 'growing', 'timeout'] as const)(
+    'bounds a %s delivery during transfer',
     async (mode) => {
       const provider = sandbox()
       const backend = provider.backend
-      Object.defineProperty(backend, 'downloadFile', { value: undefined })
+      if (mode !== 'growing') Object.defineProperty(backend, 'downloadFile', { value: undefined })
       const sha = 'b'.repeat(40)
       const path = `/tmp/eval-${sha}.bundle`
       const dir = mkdtempSync(join(tmpdir(), 'eval-transfer-'))
@@ -211,8 +223,10 @@ describe('runCase', () => {
       vi.spyOn(backend, 'execute').mockImplementation(async (command) => {
         const reply = await execute(command)
         if (!command.includes(path)) return reply
-        if (command.includes('bundle create'))
-          return { ...reply, stdout: String(mode === 'oversized' ? (64 << 20) + 1 : bundle.length) }
+        if (command.includes('bundle create')) {
+          const size = mode === 'oversized' ? (64 << 20) + 1 : mode === 'growing' ? 10 : bundle.length
+          return { ...reply, stdout: String(size) }
+        }
         reads++
         const stdout = execFileSync('sh', ['-c', command.replace(path, 'bundle')], {
           cwd: dir,
@@ -241,7 +255,12 @@ describe('runCase', () => {
           expect(delivery.bundle.equals(bundle)).toBe(true)
           expect(reads).toBeGreaterThan(1)
         } else {
-          expect(result.caseJudge?.verdict.status).toBe('unverified')
+          if (mode === 'oversized' || mode === 'growing') {
+            expect(result.caseJudge?.verdict).toMatchObject({
+              status: 'unmeasured',
+              reason: expect.stringContaining(mode === 'oversized' ? '67108865 bytes' : '11 bytes'),
+            })
+          } else expect(result.caseJudge?.verdict.status).toBe('unverified')
           expect(result.advise).toBeUndefined()
           expect(reads).toBe(mode === 'oversized' ? 0 : 1)
         }
@@ -253,7 +272,7 @@ describe('runCase', () => {
 
   it('preserves the measured result when the advisory judge is unavailable', async () => {
     const provider = sandbox()
-    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, Buffer.from('delivery'))
+    withDelivery(provider, Buffer.from('delivery'))
     const builder = agent('builder', planned(built()))
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
     const judgeCase = vi.fn().mockRejectedValue(new Error('unavailable'))
@@ -272,8 +291,7 @@ describe('runCase', () => {
 
   it('never waits for an unfinished bundle to return the approved measurement', async () => {
     const provider = sandbox()
-    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, Buffer.from('delivery'))
-    vi.spyOn(provider.backend, 'downloadFile').mockImplementation(() => new Promise<never>(() => {}))
+    withDelivery(provider, Buffer.from('delivery'), true)
     const builder = agent('builder', planned(built()))
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
     const judgeCase = vi.fn()

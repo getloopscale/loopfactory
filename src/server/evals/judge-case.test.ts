@@ -125,9 +125,6 @@ function fixture(
   vi.spyOn(sandbox.backend, 'uploadFile').mockImplementation(async (path, data) => {
     writeFileSync(path.replace('/tmp/', root + '/'), data)
   })
-  vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) =>
-    readFileSync(path.replace('/tmp/', root + '/')),
-  )
   const c = {
     ...example,
     baseSha,
@@ -476,7 +473,13 @@ describe('answer', () => {
     ])
     expect(checks).toEqual([...ordered, ...ordered])
     expect(sandbox.backend.commands.filter((cmd) => cmd.includes('tar -xzf'))).toHaveLength(1)
-    expect(sandbox.backend.commands).toHaveLength(9)
+    const transfers = sandbox.backend.commands.filter((cmd) => cmd.includes('dd if='))
+    expect(transfers).toHaveLength(6)
+    for (const [i, transfer] of transfers.entries()) {
+      expect(transfer).toContain(i < 3 ? '/tmp/judge-reference/' : '/tmp/judge-candidate/')
+      expect(transfer).toContain('skip=0 count=8388608')
+    }
+    expect(sandbox.backend.commands).toHaveLength(9 + transfers.length)
     expect(sandbox.stopped).toBe(1)
   })
 
@@ -669,6 +672,15 @@ describe('answer', () => {
       )
       return reference ? { exitCode: 0 } : { exitCode, timedOut }
     })
+    // Serve synthetic bytes through the same framed command output as a sandbox.
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    sandbox.backend.execute = async (cmd) => {
+      const result = await execute(cmd)
+      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes(key))
+      if (!path || !sandbox.backend.downloadFile) return result
+      const bytes = await sandbox.backend.downloadFile(path)
+      return { ...result, stdout: bytes.toString('base64') + '.' }
+    }
     // Synthetic reports need no on-disk checkout or text copy of the runner archive.
     vi.spyOn(sandbox.backend, 'uploadFile').mockResolvedValue(undefined)
     return sandbox
@@ -849,6 +861,31 @@ describe('answer', () => {
       failedTestIds: [testId('second')],
       missingTestIds: [],
     })
+  })
+
+  it('stops an oversized candidate report after the first excess byte', async () => {
+    const sandbox = reports(['first', 'second'])
+    // An endless source cannot be buffered to completion.
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    let transferred = 0
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
+      const path = [...sandbox.backend.downloads.keys()].find((key) =>
+        key.includes('judge-candidate') && cmd.includes(key),
+      )
+      if (!path) return execute(cmd)
+      const stdout = execFileSync('sh', ['-c', cmd.replace(path, '/dev/zero')], {
+        timeout: 5000,
+        maxBuffer: 12 << 20,
+      }).toString()
+      transferred += Buffer.from(stdout.slice(0, -1), 'base64').length
+      return { stdout, stderr: '', exitCode: 0, timedOut: false }
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+      status: 'unmeasured',
+      reason: expect.stringContaining('8388609 bytes'),
+      evidence: unverified.evidence,
+    })
+    expect(transferred).toBe((8 << 20) + 1)
   })
 
   it('detects truncated fallback output even when the encoded payload is complete', async () => {

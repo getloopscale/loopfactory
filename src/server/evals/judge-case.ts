@@ -15,7 +15,7 @@ import type { EvalCase } from './cases'
 export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
-  | { status: 'unmeasured'; command: string }
+  | { status: 'unmeasured' }
   | { status: 'unverified' }
   | {
       status: 'failed'
@@ -229,19 +229,45 @@ const reportSchema = z.object({
   ),
 })
 
-async function readReport(backend: SandboxBackend, path: string) {
-  // A transport failure says nothing about the tests. Let the caller report it separately.
-  let bytes: Buffer
-  if ('downloadFile' in backend && typeof backend.downloadFile === 'function') {
-    bytes = await backend.downloadFile(path)
-  } else {
-    // Text backends decode stdout before returning it. Carry bytes as ASCII and
-    // end with a non-base64 marker so an output limit cannot silently cut the report.
-    const result = await backend.execute(`base64 -w0 < ${path} && printf .`, { timeoutMs: 10_000 })
-    if (result.timedOut || result.exitCode !== 0) throw new Error('Could not read Vitest report')
-    bytes = Buffer.from(result.stdout.slice(0, -1), 'base64')
-    if (bytes.toString('base64') + '.' !== result.stdout) return undefined
+export class TransferTooLarge extends Error {
+  constructor(file: string, limit: number, minimum: number) {
+    super(`${file} is at least ${minimum} bytes, exceeding the ${limit} byte limit`)
   }
+}
+
+// downloadFile buffers the whole file. Bound each read at the source, including
+// one probe byte for growth. Base64 survives text backends and the final marker
+// detects truncated stdout even when the remaining bytes are valid JSON.
+export async function readBounded(
+  backend: SandboxBackend,
+  path: string,
+  file: string,
+  limit: number,
+  timeoutMs: number,
+): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = []
+  let offset = 0
+  for (;;) {
+    const count = Math.min(8 << 20, limit - offset + 1)
+    const read = `dd if=${shellEscapePosix(path)} bs=64K iflag=skip_bytes,count_bytes skip=${offset} count=${count} status=none | base64 -w0`
+    const result = await backend.execute(
+      `bash -o pipefail -c ${shellEscapePosix(read)} && printf .`,
+      { timeoutMs },
+    )
+    if (result.timedOut || result.exitCode !== 0) throw new Error(`Could not read ${file}`)
+    if (result.stdout.length > 4 * Math.ceil(count / 3) + 1) return undefined
+    const chunk = Buffer.from(result.stdout.slice(0, -1), 'base64')
+    if (chunk.toString('base64') + '.' !== result.stdout) return undefined
+    offset += chunk.length
+    if (offset > limit) throw new TransferTooLarge(file, limit, offset)
+    chunks.push(chunk)
+    if (chunk.length < count) return Buffer.concat(chunks, offset)
+  }
+}
+
+async function readReport(backend: SandboxBackend, path: string) {
+  const bytes = await readBounded(backend, path, 'Vitest report', 8 << 20, 10_000)
+  if (!bytes) return undefined
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const report = reportSchema.parse(JSON.parse(text))
@@ -530,6 +556,7 @@ async function measureCase(
       await stop()
     }
   } catch (error) {
+    if (error instanceof TransferTooLarge) return { status: 'unmeasured', reason: error.message }
     return { status: 'unverified', reason: String(error) }
   }
 }

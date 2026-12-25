@@ -123,7 +123,7 @@ import {
   type CaseTiming,
   type FailedCheckOutput,
 } from './compare'
-import type { judgeCase, Delivery } from './judge-case'
+import { readBounded, TransferTooLarge, type judgeCase, type Delivery } from './judge-case'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
@@ -618,7 +618,9 @@ class CaseRun {
     if (this.deps.judgeCase && COMMIT.test(sha)) {
       this.delivery = undefined
       void this.bundle(sha)
-        .catch(() => undefined) // Report an unavailable delivery as unverified.
+        .catch((error) =>
+          error instanceof TransferTooLarge ? { sha, reason: error.message } : undefined,
+        )
         .then((delivery) => {
           if (this.committed === sha) this.delivery = delivery
         })
@@ -1020,7 +1022,7 @@ class CaseRun {
     return { ...end, securityBlocked: [...(end.securityBlocked ?? []), ...this.floorFound] }
   }
 
-  private delivery?: Delivery
+  private delivery?: Delivery | { sha: string; reason: string }
 
   private async bundle(sha: string): Promise<Delivery | undefined> {
     const backend = this.backend
@@ -1031,36 +1033,12 @@ class CaseRun {
     )
     const size = made.stdout.trim()
     const bytes = Number(size)
-    if (
-      made.timedOut ||
-      made.exitCode !== 0 ||
-      !/^\d+$/.test(size) ||
-      bytes <= 0 ||
-      bytes > 64 << 20
-    )
+    if (made.timedOut || made.exitCode !== 0 || !/^\d+$/.test(size) || bytes <= 0)
       return undefined
-    if ('downloadFile' in backend && typeof backend.downloadFile === 'function') {
-      const bundle: Buffer = await backend.downloadFile(path)
-      return bundle.length === bytes ? { sha, bundle } : undefined
-    }
-
-    // Docker decodes stdout as UTF-8 and cuts it at 20 MiB. Bound each read even if
-    // the file grows and reject incomplete or malformed chunks before joining them.
-    const chunkSize = 8 << 20
-    const chunks: Buffer[] = []
-    for (let offset = 0; offset < bytes; offset += chunkSize) {
-      const length = Math.min(chunkSize, bytes - offset)
-      const part = await backend.execute(
-        `dd if=${path} bs=64K iflag=skip_bytes,count_bytes skip=${offset} count=${length} status=none | base64 -w0`,
-        { timeoutMs: 60_000 },
-      )
-      if (part.timedOut || part.exitCode !== 0 || part.stdout.length !== 4 * Math.ceil(length / 3))
-        return undefined
-      const chunk = Buffer.from(part.stdout, 'base64')
-      if (chunk.length !== length || chunk.toString('base64') !== part.stdout) return undefined
-      chunks.push(chunk)
-    }
-    return { sha, bundle: Buffer.concat(chunks) }
+    const limit = 64 << 20
+    if (bytes > limit) throw new TransferTooLarge('Delivery bundle', limit, bytes)
+    const bundle = await readBounded(backend, path, 'Delivery bundle', bytes, 60_000)
+    return bundle?.length === bytes ? { sha, bundle } : undefined
   }
 
   measured(end: CaseEnd): MeasuredCase {
@@ -1072,6 +1050,13 @@ class CaseRun {
       result.caseJudge = {
         advisory: true,
         verdict: { status: 'unverified', reason: 'Delivery unavailable when measurement finished' },
+      }
+      return result
+    }
+    if ('reason' in delivery) {
+      result.caseJudge = {
+        advisory: true,
+        verdict: { status: 'unmeasured', reason: delivery.reason },
       }
       return result
     }
