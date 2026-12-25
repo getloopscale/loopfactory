@@ -220,7 +220,7 @@ it('refuses recipe collisions at proposal and rechecks the recipe before approva
 it('shows only the winning baseline check after a later recipe or settings collision', async () => {
   const db = getDb()
   const change = { kind: 'addCheck' as const, name: 'lint', command: 'extra lint' }
-  await proposeAdjustment(
+  const check = await proposeAdjustment(
     db,
     'o/r',
     { ...base, change },
@@ -228,6 +228,8 @@ it('shows only the winning baseline check after a later recipe or settings colli
     undefined,
     async () => undefined,
   )
+  await decideAdjustment(db, 'o/r', check.id, 'apply', async () => undefined)
+  expect((await loadRepoConfig(db, 'o/r')).extraChecks).toHaveLength(1)
   const recipe = async () => ({ checks: [{ name: 'lint', command: 'strict lint' }], egress: [] })
   expect((await overlayView(db, 'o/r', recipe)).checks).toEqual((await recipe()).checks)
   await getPool().query("update repository set checks=$1 where full_name='o/r'", [
@@ -502,3 +504,34 @@ it('retains fractional microdollars across passes and undoes a higher-cost windo
   })
   expect(await loadRepoConfig(getDb(), 'o/r')).toEqual(initial)
 })
+
+it('requires owner approval for a specialist check even in auto mode', async () => {
+  const db = getDb()
+  const change = { kind: 'addCheck' as const, name: 'lint', command: 'make lint' }
+  const noRecipe = async () => undefined
+  const row = await proposeAdjustment(db, 'o/r', { ...base, change }, noRecipe, undefined, noRecipe)
+  expect(row.state).toBe('proposed')
+  expect((await loadRepoConfig(db, 'o/r')).extraChecks).toBeUndefined()
+  await decideAdjustment(db, 'o/r', row.id, 'apply', noRecipe)
+  expect((await loadRepoConfig(db, 'o/r')).extraChecks).toEqual([
+    { name: 'lint', command: 'make lint' },
+  ])
+  await getPool().query(
+    `update overlay_adjustment set proposal=jsonb_set(proposal, '{change,command}', '"make other"') where id=$1`,
+    [row.id],
+  )
+  expect((await loadRepoConfig(db, 'o/r')).extraChecks).toBeUndefined()
+})
+
+it.each(['applied', 'kept'])(
+  'ignores a legacy %s specialist check without approval',
+  async (state) => {
+    const proposal = { ...base, change: { kind: 'addCheck', name: 'lint', command: 'make lint' } }
+    await getPool().query(
+      `insert into overlay_adjustment(repository_id, state, applied_at, proposal)
+     select id, $1, now(), $2 from repository where full_name='o/r'`,
+      [state, proposal],
+    )
+    expect((await loadRepoConfig(getDb(), 'o/r')).extraChecks).toBeUndefined()
+  },
+)

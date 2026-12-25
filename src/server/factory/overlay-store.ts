@@ -9,7 +9,7 @@ import { isFactoryRepository } from '../evals/cases'
 import { candidate } from '../evals/configuration-check'
 import { MIN_BASELINE, sample } from '../metrics/overlay-measure'
 import { ActionRefused } from '../panel/actions'
-import { proposalSchema, refusalReason } from './overlay'
+import { proposalSchema, refusalReason, requiredCheckReceipt } from './overlay'
 import { loadRepoConfig } from './repo-config'
 import { SETTINGS_LOCK } from './settings'
 
@@ -38,7 +38,7 @@ async function measuring(db: Database, repo: Repo) {
   return !!current
 }
 
-async function activate(db: Database, repo: Repo, id: number) {
+async function activate(db: Database, repo: Repo, id: number, checkReceipt?: string) {
   await db
     .update(adjustments)
     .set({ appliedAt: sql`clock_timestamp()` })
@@ -48,6 +48,7 @@ async function activate(db: Database, repo: Repo, id: number) {
     .update(adjustments)
     .set({
       state: 'applied',
+      receipt: checkReceipt,
       before,
       decision: before.tasks.length < MIN_BASELINE ? 'insufficient_baseline' : null,
     })
@@ -106,7 +107,8 @@ export async function proposeAdjustment(
       await enqueue(revision.id)
       return { ...row, revisionId: revision.id }
     }
-    if (proposal.mode === 'trial' || (await measuring(tx, repo))) return row
+    if (proposal.mode === 'trial' || requiredCheckReceipt(proposal) || (await measuring(tx, repo)))
+      return row
     return activate(tx, repo, row.id)
   })
 }
@@ -187,6 +189,6 @@ export async function decideAdjustment(
         .set({ state: 'previous' })
         .where(eq(configurationRevision.id, row.revisionId))
     }
-    return activate(tx, repo, id)
+    return activate(tx, repo, id, requiredCheckReceipt(row.proposal))
   })
 }

@@ -1,5 +1,11 @@
 import type { Instructions } from '../../shared/repository-configuration'
-import { composeOverlay, comparableUsd, totalCost, type SkillSelection } from './overlay'
+import {
+  composeOverlay,
+  comparableUsd,
+  requiredCheckReceipt,
+  totalCost,
+  type SkillSelection,
+} from './overlay'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -68,7 +74,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
   if (!row) return NO_CONFIG
   const adjustments = await db
-    .select({ proposal: overlayAdjustment.proposal })
+    .select({ proposal: overlayAdjustment.proposal, receipt: overlayAdjustment.receipt })
     .from(overlayAdjustment)
     .where(
       and(
@@ -97,7 +103,10 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
       sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
       runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
     },
-    adjustments.map((a) => a.proposal.change),
+    adjustments.flatMap(({ proposal, receipt }) => {
+      const required = requiredCheckReceipt(proposal)
+      return required && receipt !== required ? [] : [proposal.change]
+    }),
   )
 }
 

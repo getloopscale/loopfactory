@@ -1,4 +1,4 @@
-import { proposeAdjustment } from './overlay-store'
+import { decideAdjustment, proposeAdjustment } from './overlay-store'
 import { parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -755,7 +755,7 @@ describe('runTask', () => {
         const id = await seedTask()
         const db = getDb()
         await db.insert(repository).values({ fullName: 'paulo/app', enabled: true })
-        await proposeAdjustment(
+        const check = await proposeAdjustment(
           db,
           'paulo/app',
           {
@@ -770,6 +770,8 @@ describe('runTask', () => {
           undefined,
           async () => undefined,
         )
+        expect(check.state).toBe('proposed')
+        await decideAdjustment(db, 'paulo/app', check.id, 'apply', async () => undefined)
         const sandbox = new FakeSandbox(
           changed((line) =>
             line === `cd ${PROOF_DIR} && ${command}` ? { exitCode: 1 } : addsTest(line),

@@ -3,7 +3,7 @@ import { DEFAULT_CHECKS, type CheckSpec } from './evidence'
 import { z } from 'zod'
 import { MIN_RUN_MINUTES, MAX_RUN_MINUTES } from '../../shared/panel'
 import { roles, type Instructions } from '../../shared/repository-configuration'
-import type { AdjustmentChange, Skill } from '../../shared/repository-overlay'
+import type { AdjustmentChange, Proposal, Skill } from '../../shared/repository-overlay'
 import type { RepoConfig } from './repo-config'
 
 export const skills = ['builder', 'planner', 'reviewer', 'lens'] as const
@@ -65,6 +65,12 @@ export const proposalSchema = z.strictObject({
     },
   ),
 })
+
+// A specialist's shell command requires explicit owner approval. Bind it to the exact check.
+export function requiredCheckReceipt({ proposer, change }: Proposal) {
+  if (change.kind !== 'addCheck' || proposer === 'person') return undefined
+  return 'owner-check:' + JSON.stringify([change.name, change.command])
+}
 
 // Reserve the name checksForHead can require, even before the changed files are known.
 export function reservedTestName(checks: CheckSpec[]) {
