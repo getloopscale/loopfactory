@@ -286,6 +286,7 @@ describe('stageLabel with what is known of the task', () => {
     expect(stageLabel('done', { integrated: false })).toBe('pull request open')
     expect(stageLabel('failed', { retryable: 'quota' })).toBe('waiting for the limit')
     expect(stageLabel('failed', { retryable: 'environment' })).toBe('will retry')
+    expect(stageLabel('failed', { retryable: 'deploy' })).toBe('will retry')
     expect(stageLabel('failed', { retryable: 'blocked' })).toBe('waiting for another issue')
     expect(stageLabel('failed', { retryable: 'base' })).toBe('waiting for the base to pass')
     expect(stageLabel('build', { retryable: 'base' })).toBe('building')

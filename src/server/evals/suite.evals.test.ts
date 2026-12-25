@@ -42,6 +42,7 @@ import { FACTORY_REPOSITORY, markQuick, selectCandidates, type EvalCase } from '
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
+import { judgeCase } from './judge-case'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -54,7 +55,6 @@ import {
   parseConcurrency,
   parseMarginMinutes,
   runSuiteFromTestStart,
-  spentOn,
   startMarginFor,
   writeJson,
   writeRunOutcome,
@@ -221,6 +221,7 @@ async function runCases(
       const result = await runCase(
         {
           ...prepared.get(id)!,
+          judgeCase,
           instructions: proposal?.instructions,
           skillConfig: proposal
             ? { ...proposal.skills, evaluationCheckout: proposal.checkout }
@@ -254,7 +255,7 @@ async function runCases(
     commit: git('rev-parse', 'HEAD'),
     ranAt: new Date().toISOString(),
     setup: await currentSetup(cases, inputs),
-    spentUsd: spentOn(ran.results, E2B_USD_PER_MS),
+    spentUsd: ran.spentUsd,
     summary: summarize(ran.results),
     skipped: ran.skipped,
     results: ran.results,

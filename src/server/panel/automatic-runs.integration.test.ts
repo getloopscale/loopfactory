@@ -3,6 +3,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
+import { WORKER_STOPPED } from '../../shared/panel'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { ingress, stageEvent, task } from '../db/schema'
@@ -41,7 +42,7 @@ async function counted(events: Event[]): Promise<number> {
     .values({
       ingressId: i.id,
       repository: 'paulo/app',
-      issueNumber: 7,
+      issueNumber: i.id,
       issueTitle: 'Issue 7',
       stage: 'done',
     })
@@ -77,6 +78,25 @@ const mergeOfBase = ranAgain({ decision: 'request_changes', note: 'why', mergeBa
 const ciRed = ranAgain({ decision: 'request_changes', note: 'The required checks failed: CI' })
 
 describe('automaticRunsSincePerson', () => {
+  it('leaves out only the automatic retries of confirmed deploy interruptions', async () => {
+    const stopped = { error: WORKER_STOPPED, job: 'run-task' }
+    const retry = (detail: object): Event[] => [
+      { stage: 'failed', detail },
+      ...ranAgain({ decision: 'retry' }),
+    ]
+    const events = [
+      ...first,
+      ...ciRed,
+      ...retry({ ...stopped, deployAttemptId: 83 }),
+      ...retry({ ...stopped, job: 'resume-task', deployAttemptId: 84 }),
+    ]
+    expect(await counted(events)).toBe(1)
+    expect(await counted([...events, ...ciRed])).toBe(2)
+    for (const deployAttemptId of [undefined, '83', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await counted(retry({ ...stopped, deployAttemptId }))).toBe(1)
+    }
+  })
+
   it('counts a send-back for checks that failed on the work', async () => {
     expect(await counted([...first, ...times(3, ciRed)])).toBe(3)
   })

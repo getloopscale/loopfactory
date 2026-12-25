@@ -367,6 +367,7 @@ export const en = {
     retry: {
       quota: 'The agent hit its usage limit',
       environment: 'The environment failed',
+      deploy: 'A deploy interrupted the run',
       blocked: 'Blocked by an open issue',
       base: 'The integration branch is red',
     },

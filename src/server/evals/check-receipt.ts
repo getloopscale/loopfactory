@@ -13,6 +13,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 
 import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
 import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
+import type { Judgement } from './judge-case'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -33,6 +34,7 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/evals/compare.ts',
   'src/server/evals/suite.ts',
   'src/server/evals/run-case.ts',
+  'src/server/evals/judge-case.ts',
   'src/server/evals/check-receipt.ts',
   'src/server/evals/check-database.ts',
   'src/server/evals/suite.evals.test.ts',
@@ -157,7 +159,9 @@ export type Pass = {
   commit: string
   completedAt: string
   quickCases: number
+  /** The readiness judge remains required. The delivered branches are advisory only. */
   judgeCases: number
+  caseJudge: { advisory: true; results: { id: string; verdict: Judgement }[] }
 }
 
 /** The quick cases and judge cases a pass has to cover; nothing skipped, none failed. */

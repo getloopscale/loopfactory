@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ReturnReason } from '../../../shared/panel'
 import { card } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
+import { ptBR } from '../../lib/copy/pt-BR'
 
 import { AgentLine, waitLine } from './CockpitCard'
 
@@ -33,6 +34,15 @@ describe('waitLine', () => {
     })
 
     expect(waitLine(task, en)).toBe(`${en.cockpit.retry.quota} · ${en.time.runsInHours(2)}`)
+  })
+
+  it('explains a deploy interruption and shows the retry on the next pass', () => {
+    const task = card({ stage: 'failed', retryable: 'deploy', retryAt: new Date().toISOString() })
+
+    expect(waitLine(task, en)).toBe(`A deploy interrupted the run · ${en.time.runsNextPass}`)
+    expect(waitLine(task, ptBR)).toBe(
+      `Um deploy interrompeu a execução · ${ptBR.time.runsNextPass}`,
+    )
   })
 
   it('says nothing for a failure that repeats at a time nobody set yet', () => {

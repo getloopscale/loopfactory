@@ -206,6 +206,7 @@ describe('the change the factory holds for the owner to review', () => {
     for (const path of [
       'src/server/evals/cases.ts',
       'src/server/evals/run-case.ts',
+      'src/server/evals/judge-case.ts',
       'src/server/evals/suite.ts',
       'src/server/evals/compare.ts',
       'src/server/evals/check-database.ts',

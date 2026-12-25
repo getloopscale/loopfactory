@@ -1,17 +1,16 @@
-import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import pg from 'pg'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { getPool, readDatabaseUrl } from '../db'
-import { checkDatabase, isolatedPostgres, postgres } from './check-database'
+import { checkDatabase, postgres } from './check-database'
 import { checkWithRecord } from './suite'
 
 const admin = new pg.Client({ connectionString: readDatabaseUrl() })
@@ -22,43 +21,17 @@ const folder = mkdtempSync(join(tmpdir(), 'check-migrations-'))
 const env = { DATABASE_URL: url.href, EVALS_MODE: 'check' }
 let created = false
 
-// Integration tests forbid Docker. Execute the same initdb and pg_ctl commands
-// against a fresh local cluster, translating only the container's paths.
-const local = {
-  ...postgres,
-  start(socket: string) {
-    const data = join(socket, 'data')
-    function run(tool: string, args: string[]) {
-      try {
-        execFileSync(tool, args)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        const bin = execFileSync('pg_config', ['--bindir'], { encoding: 'utf8' }).trim()
-        execFileSync(join(bin, tool), args)
-      }
-    }
-    return isolatedPostgres(socket, ([command, , tool, ...args]) => {
-      if (command === 'exec')
-        run(
-          tool,
-          args.map((arg) =>
-            arg
-              .replace('/tmp/data', data)
-              .replace('/tmp/server.log', join(socket, 'server.log'))
-              .replace('/socket', socket),
-          ),
-        )
-      if (command === 'rm' && existsSync(join(data, 'postmaster.pid')))
-        run('pg_ctl', ['-D', data, '-m', 'immediate', 'stop'])
-      return 'local'
-    })
-  },
-}
-
 function journal(...tags: string[]) {
   const entries = tags.map((tag, idx) => ({ idx, when: idx + 1, tag, breakpoints: true }))
   writeFileSync(join(folder, 'meta/_journal.json'), JSON.stringify({ entries }))
 }
+
+beforeEach(() => {
+  expect(
+    postgres.localTools(),
+    'Install PostgreSQL 17 server binaries for integration tests',
+  ).toBeDefined()
+})
 
 beforeAll(async () => {
   await admin.connect()
@@ -107,7 +80,7 @@ async function evaluate(
   runQuick: () => Promise<{ results: (typeof result)[]; skipped: string[] }>,
 ) {
   writeFileSync(join(folder, 'candidate.sql'), sql)
-  const db = await checkDatabase(env, local, folder)
+  const db = await checkDatabase(env, postgres, folder)
   try {
     getStorageManager().configure(db.storage)
     return await checkWithRecord(Date.now(), {
@@ -132,7 +105,7 @@ async function evaluate(
       await getStorageManager().dispose()
     } finally {
       await db.dispose()
-      expect(existsSync(db.storage.servers!.primary.host)).toBe(false)
+      expect(existsSync(dirname(db.storage.servers!.primary.host))).toBe(false)
     }
     const dropped = await admin.query('select 1 from pg_database where datname = $1', [
       db.storage.databases!.main.database,
@@ -155,10 +128,16 @@ it('migrates a copy before reading candidate configuration and comparing cases',
 
 it('reports the migration error without starting a case', async () => {
   const run = vi.fn(async () => ({ results: [result], skipped: [] }))
-  await expect(evaluate('select 1 / 0', run)).rejects.toMatchObject({
-    message: expect.stringContaining('division by zero'),
-    cause: { code: '22012', message: 'division by zero' },
-  })
+  const sql = vi.spyOn(postgres, 'sql')
+  try {
+    await expect(evaluate('select 1 / 0', run)).rejects.toMatchObject({
+      message: expect.stringContaining('division by zero'),
+      cause: { code: '22012', message: 'division by zero' },
+    })
+    expect(existsSync(dirname(sql.mock.calls[0][0].host))).toBe(false)
+  } finally {
+    sql.mockRestore()
+  }
   expect(run).not.toHaveBeenCalled()
   expect(await sourceState()).toEqual(original)
 })
@@ -172,9 +151,11 @@ it('bounds the whole migration and removes its database before returning the tim
       ';--> statement-breakpoint\n',
     ),
   )
+  const sql = vi.spyOn(postgres, 'sql')
   const queries = vi.spyOn(pg.Client.prototype, 'query')
   try {
-    await expect(checkDatabase(env, local, folder, 450)).rejects.toThrow(/migration timed out/i)
+    await expect(checkDatabase(env, postgres, folder, 450)).rejects.toThrow(/migration timed out/i)
+    expect(existsSync(dirname(sql.mock.calls[0][0].host))).toBe(false)
     const create = queries.mock.calls.find(([sql]) =>
       String(sql).startsWith('create database evals_'),
     )
@@ -186,6 +167,7 @@ it('bounds the whole migration and removes its database before returning the tim
     const dropped = await admin.query('select 1 from pg_database where datname = $1', [scratch])
     expect(dropped.rowCount).toBe(0)
   } finally {
+    sql.mockRestore()
     queries.mockRestore()
   }
   expect(await sourceState()).toEqual(original)
@@ -199,13 +181,20 @@ it('runs migrations in a separate cluster as an unprivileged role', async () => 
       exists(select from pg_database where datname = '${name}') as sees_source
       from pg_roles where rolname = current_user`,
   )
-  const db = await checkDatabase(env, local, folder)
+  const db = await checkDatabase(env, postgres, folder)
   const client = new pg.Client({
     ...db.storage.servers!.primary,
     database: db.storage.databases!.main.database,
   })
   try {
     await client.connect()
+    const {
+      rows: [network],
+    } = await client.query(`
+      select current_setting('listen_addresses') as addresses,
+        inet_server_addr() as address`)
+    expect(network).toEqual({ addresses: '', address: null })
+    expect(statSync(join(db.storage.servers!.primary.host, '.s.PGSQL.5432')).isSocket()).toBe(true)
     const { rows } = await client.query('select * from migration_identity')
     expect(rows).toEqual([{ role_name: 'candidate', privileged: false, sees_source: false }])
   } finally {
