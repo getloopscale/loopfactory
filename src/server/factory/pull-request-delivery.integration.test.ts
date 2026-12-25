@@ -154,10 +154,11 @@ async function approvedTask(): Promise<number> {
     name: 'test',
     command: 'pnpm test',
     exitCode: 0,
+    timedOut: false,
     passed: true,
     output: '',
     durationMs: 1,
-  } as never)
+  })
   return t.id
 }
 
