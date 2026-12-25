@@ -4,8 +4,6 @@ import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import { z } from 'zod'
 
 import { DEFAULT_CHECK_MS } from '../factory/agent-time'
-import { uploadChangesetCheck } from '../factory/changeset-check'
-import { CHANGESET_CHECK_PATH } from '../factory/changesets'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
 import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
@@ -13,6 +11,7 @@ import type { EvalCase } from './cases'
 export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
+  | { status: 'unmeasured'; command: string }
   | { status: 'unverified' }
   | {
       status: 'failed'
@@ -169,24 +168,7 @@ require('node:fs').cpSync('.git', '../../judge-candidate/judge-work/.git', { rec
 git('checkout', '--force', '--detach', merge)
 const manifest = fileAt(merge, 'package.json')
 const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scripts : {}
-// Ask the installed npm parser which words are positional. Option values may themselves
-// be script names. This reads CLI definitions only and never invokes a recorded check.
-function npmScripts() {
-  const fs = require('node:fs')
-  if (!fs.existsSync('../../npm-commands.json')) return {}
-  const commands = JSON.parse(fs.readFileSync('../../npm-commands.json'))
-  const cli = execFileSync('sh', ['-c', 'command -v npm'], { encoding: 'utf8' }).trim()
-  const fromNpm = require('node:module').createRequire(fs.realpathSync(cli))
-  const { definitions, shorthands } = fromNpm('@npmcli/config/lib/definitions')
-  const types = Object.fromEntries(Object.entries(definitions).map(([key, def]) => [key, def.type]))
-  const nopt = fromNpm('nopt')
-  return Object.fromEntries(commands.map(command => {
-    const words = command.split(/[ \t]+/)
-    const [verb, name] = nopt(types, shorthands, words, 1).argv.remain
-    return [command, verb === 'run' || verb === 'run-script' ? name : verb]
-  }))
-}
-console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts, npm: npmScripts() }))
+console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts }))
 `
 
 const reportSchema = z.object({
@@ -268,8 +250,7 @@ async function readReport(backend: SandboxBackend, path: string) {
   return undefined
 }
 
-// Keep the package manager's environment and lifecycle hooks. Forwarded arguments cannot
-// override scalar flags already in a script, so replace those flags for this invocation only.
+// Keep lifecycle hooks while disabling implicit installs in a trusted npx script.
 const RUN_SCRIPT = String.raw`
 const fs = require('node:fs')
 const [name, script, manager, ...args] = process.argv.slice(1)
@@ -285,91 +266,26 @@ try {
 }
 `
 
-function withoutJudgeOptions(args: string) {
-  return args
-    .replace(/\s+--(?:no-)?run(?:=\S+)?(?=\s|$)/g, '')
-    .replace(/\s+--(?:pool|reporters?|output(?:File|-file)(?:\.[\w-]+)?)(?:=|\s+)\S+/g, '')
+// Match whole invocations. A script must itself be direct, with only literal file arguments.
+function directVitest(command: string) {
+  const words = command.trim().split(/\s+/).join(' ')
+  if (!/^(?:(?:npx|pnpm|pnpm exec) )?vitest run(?: (?!-)[\w./@:-]+)*$/.test(words)) return
+  return words.replace(/^npx /, 'npx --no-install ')
 }
 
-// Keep the separator and everything after it opaque to option normalization.
-function splitOptions(args: string) {
-  const at = args.search(/\s+--(?=\s|$)/)
-  return at < 0 ? [args, ''] : [args.slice(0, at), args.slice(at)]
-}
-
-function packageScript(command: string, scripts: Record<string, string>, npmName?: string) {
-  if (!/^(npm|pnpm|yarn)(?:[ \t]+[\w./=@:-]+)+$/.test(command)) return
-  if (npmName && command.startsWith('npm')) {
-    const [invocation, args] = splitOptions(command)
-    return { manager: 'npm', invocation, name: npmName, args }
-  }
-  const words = command.split(/[ \t]+/)
-  // Keep manager options verbatim. A separate value can follow a flag on either side
-  // of "run". Stop at the trusted script, never at a name in its forwarded arguments.
-  let i = 1
-  let explicitRun = false
-  while (i < words.length) {
-    const word = words[i]
-    if (word === '--') return
-    if (word.startsWith('-')) {
-      i++
-      const value = words[i]
-      if (
-        value &&
-        !word.includes('=') &&
-        !value.startsWith('-') &&
-        (explicitRun || value !== 'run') &&
-        !Object.hasOwn(scripts, value)
-      )
-        i++
-    } else if (!explicitRun && (word === 'run' || (words[0] === 'npm' && word === 'run-script'))) {
-      explicitRun = true
-      i++
-    } else break
-  }
-  const name = words[i]
-  if (!name || !Object.hasOwn(scripts, name)) return
-  return {
-    manager: words[0],
-    invocation: words.slice(0, i + 1).join(' '),
-    name,
-    args: i + 1 < words.length ? ' ' + words.slice(i + 1).join(' ') : '',
-  }
-}
-
-// Only simple direct invocations and trusted scripts with shell-free arguments are supported.
-function vitestCommand(command: string, scripts: Record<string, string> = {}, npmName?: string) {
-  const direct =
-    /^(?:pnpm (?:exec )?|npx (?:--no-install )?|yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:[ \t]+[\w./=@:-]+)*$/
-  const script = direct.test(command) ? undefined : packageScript(command, scripts, npmName)
-  const source = script ? scripts[script.name] : command
-  if (typeof source !== 'string' || !direct.test(source)) return
-  const [options, tail] = splitOptions(source)
-  const normalized = withoutJudgeOptions(options).replace(
-    /^npx vitest\b/,
-    'npx --no-install vitest',
-  )
-  let runner = normalized
-  let suffix = tail
-  if (script) {
-    const { invocation, manager, name, args } = script
-    runner = invocation
-    let forwarded = args
-    if (manager === 'npm') {
-      // npm consumes options up to its own separator. Only the remainder reaches Vitest.
-      const [npmOptions, rest] = splitOptions(args)
-      runner += npmOptions + ' --'
-      forwarded = rest.replace(/^\s+--/, '')
-    }
-    // Arguments appended to a script already ending in -- are positional too.
-    const [flags, positional] = splitOptions(tail + forwarded)
-    runner += withoutJudgeOptions(flags)
-    suffix = positional
-    if (normalized !== source)
-      runner = `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(normalized)} ${runner}`
-  }
-  if (!/\bvitest\s+run(?:\s|$)/.test(normalized)) runner += ' --run'
-  return { prefix: runner, suffix }
+function vitestCommand(command: string, scripts?: Record<string, string>) {
+  const words = command.trim().split(/\s+/).join(' ')
+  const match = /^(npm|pnpm|yarn) (test|run (?!-)([\w./@:-]+))$/.exec(words)
+  if (!match) return directVitest(command)
+  const name = match[3] ?? 'test'
+  if (!scripts || !Object.hasOwn(scripts, name)) return
+  const script = scripts[name]
+  if (typeof script !== 'string') return
+  const direct = directVitest(script)
+  if (!direct) return
+  const runner = match[1] === 'npm' ? words + ' --' : words
+  if (direct === script) return runner
+  return `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct)} ${runner}`
 }
 
 const noVitest = {
@@ -441,12 +357,6 @@ async function measureCase(
     try {
       deps.signal?.throwIfAborted()
       const { backend } = sandbox
-      // Only options preceding the script name need npm's argument parser.
-      const npmCommands = c.checks
-        .map(({ command }) => command)
-        .filter((command) => /^npm[ \t]+(?:run(?:-script)?[ \t]+)?-/.test(command))
-      if (npmCommands.length)
-        await backend.uploadFile('/tmp/npm-commands.json', Buffer.from(JSON.stringify(npmCommands)))
       await backend.uploadFile('/tmp/prepare.cjs', PREPARE)
       await backend.uploadFile('/tmp/delivery.bundle', delivery.bundle)
       const prepared = await backend.execute(
@@ -463,13 +373,16 @@ async function measureCase(
       if (result.reason) return { status: 'unverified', reason: result.reason }
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
-      const runners = c.checks.map(({ command }) =>
-        vitestCommand(command, result.scripts, result.npm?.[command]),
-      )
-      if (!tests.length || !runners.some(Boolean)) return noVitest
+      const runners: string[] = []
+      for (const { command } of c.checks) {
+        const runner = vitestCommand(command, result.scripts)
+        if (!runner)
+          return { status: 'unmeasured', command, reason: `Unsupported Vitest command: ${command}` }
+        runners.push(runner)
+      }
+      if (!tests.length) return noVitest
 
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
-      await uploadChangesetCheck(backend, c.checks)
       const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
       const remaining = new Set(tests.map((path) => dir + '/' + path))
       for (const phase of ['reference', 'candidate'] as const) {
@@ -486,7 +399,7 @@ async function measureCase(
         // for builds outside the checkout. Each command sees its own phase's prior output.
         const isolate = [
           'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
-          `--bind ${root} /tmp --ro-bind-try ${CHANGESET_CHECK_PATH} ${CHANGESET_CHECK_PATH}`,
+          `--bind ${root} /tmp`,
           '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
           '--setenv COREPACK_HOME /tmp/home/.cache/node/corepack',
           `--chdir ${dir} -- sh -c`,
@@ -494,9 +407,7 @@ async function measureCase(
         for (const [i, { command }] of c.checks.entries()) {
           const runner = runners[i]
           const file = `${randomUUID()}.json`
-          const check = runner
-            ? `${runner.prefix} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}${runner.suffix}`
-            : command
+          const check = `${runner} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
           const { exitCode, timedOut } = await backend.execute(
             `${isolate} ${shellEscapePosix(check)}`,
             {
@@ -506,7 +417,6 @@ async function measureCase(
           if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
           else evidence[i].exitCode = exitCode
           if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
-          if (!runner) continue
 
           const report = await readReport(backend, root + '/' + file)
           if (!report) {

@@ -55,7 +55,7 @@ function fixture(
   beforeBase?: (repo: string) => void,
   tests: Files = verify.length ? smoke : withheld,
   removeFromReference?: string,
-  testScript = 'vitest run',
+  pretest = 'true',
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
@@ -67,8 +67,9 @@ function fixture(
     repo,
     {
       'package.json': JSON.stringify({
-        scripts: { test: testScript, pretest: 'node runner.js', silent: 'node runner.js' },
+        scripts: { test: 'vitest run', pretest: 'node runner.js && sh pretest.sh' },
       }),
+      'pretest.sh': pretest,
       'runner.js': '// trusted pretest',
       'vitest.config.ts': 'export default { test: { setupFiles: ["./bootstrap.js"] } }',
       'bootstrap.js': '// trusted',
@@ -153,6 +154,16 @@ describe('judgeCase', () => {
   })
 
   it.each([
+    ['pnpm --dir . run test', 'vitest run'],
+    ['yarn run --cwd . test', 'vitest run'],
+    ['pnpm vitest', 'vitest run'],
+    ['yarn vitest', 'vitest run'],
+    ['yarn vitest run', 'vitest run'],
+    ['npx vitest', 'vitest run'],
+    ['npm run test', 'jest'],
+    ['npm run test', 'pnpm test'],
+    ['npm run-script test', 'vitest run'],
+    ['vitest run "a.test.ts"', 'vitest run'],
     ['vitest run --', 'vitest run'],
     ['vitest --run -- --pool=threads', 'vitest run'],
     ['npm --loglevel silent run test', 'vitest run'],
@@ -171,23 +182,15 @@ describe('judgeCase', () => {
     ['npm test', 'vitest --run'],
     ['npm test', 'vitest run --pool forks'],
     ['npm test', 'vitest --pool=threads --reporter verbose --outputFile=other.json'],
-  ])('uses judge options once for %s with test script %s', async (command, script) => {
-    const { run } = fixture(
-      fix,
-      { 'answer.js': 'module.exports = -1' },
-      [],
-      undefined,
-      undefined,
-      withheld,
-      undefined,
-      script,
-    )
-    expect(await run([{ name: 'test', command }])).toMatchObject({
-      status: 'failed',
+  ])('leaves %s with test script %s unmeasured', async (command, script) => {
+    const sandbox = reports(['first'], 1, false, ['second'], undefined, script)
+    const checks = [{ name: 'test', command }]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+      status: 'unmeasured',
       command,
-      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
-      evidence: [{ command, referenceExitCode: 0, exitCode: 1 }],
+      reason: expect.stringContaining(command),
     })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('names a skipped reference test that runs and fails on the candidate', async () => {
@@ -389,12 +392,25 @@ describe('answer', () => {
   })
 
   it('runs each check once per phase in order with shared state and no extra commands', async () => {
-    const { run, sandbox } = fixture(fix, fix)
-    const commands = [
-      'echo failed > state && cat state',
-      'grep -qx failed state || rm answer.test.js',
-      'npm test',
-    ]
+    const { run, sandbox } = fixture(
+      fix,
+      fix,
+      [],
+      undefined,
+      undefined,
+      {
+        'answer.test.js':
+          withheld['answer.test.js'] +
+          `
+        import { existsSync, writeFileSync } from 'node:fs'
+        test('shared state', () => {
+          writeFileSync(existsSync('state') ? 'second' : 'state', '')
+        })`,
+      },
+      undefined,
+      'test -f second',
+    )
+    const commands = ['vitest run', 'vitest run answer.test.js', 'npm test']
     const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await run(commands.map((command) => ({ name: command, command })))).toEqual({
       ...unverified,
@@ -423,14 +439,13 @@ describe('answer', () => {
       undefined,
       (repo) => writeFileSync(join(repo, '.gitignore'), 'dist/\n'),
       { 'answer.test.js': withheld['answer.test.js'].replace('./answer.js', './dist/answer.js') },
+      undefined,
+      build,
     )
-    const result = await run([{ name: 'build', command: build }, ...example.checks])
+    const result = await run()
     expect(result).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
     expect(result).toMatchObject({
-      evidence: [
-        { command: build, referenceExitCode: 0, exitCode: 0 },
-        { command: 'npm test', referenceExitCode: 0, exitCode: 1 },
-      ],
+      evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 1 }],
     })
   })
 
@@ -453,15 +468,14 @@ describe('answer', () => {
       undefined,
       undefined,
       tests,
+      undefined,
+      build,
     )
-    const result = await run([{ name: 'build', command: build }, ...example.checks])
+    const result = await run()
     expect(result).toMatchObject({
       status: 'failed',
       command: 'npm test',
-      evidence: [
-        { command: build, referenceExitCode: 0, exitCode: 0 },
-        { command: 'npm test', referenceExitCode: 0, exitCode: 1 },
-      ],
+      evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 1 }],
     })
   })
 
@@ -479,19 +493,21 @@ describe('answer', () => {
       undefined,
       undefined,
       tests,
+      undefined,
+      build,
     )
-    expect(await run([{ name: 'build', command: build }, ...example.checks])).toEqual({
-      ...unverified,
-      evidence: [{ command: build, referenceExitCode: 0, exitCode: 0 }, ...unverified.evidence],
-    })
+    expect(await run()).toEqual(unverified)
   })
 
-  it('keeps nonzero prerequisite exits as evidence when Vitest passes', async () => {
+  it('rejects a mixed list before running even its supported checks', async () => {
     const command = 'exit 17'
-    expect(await fixture(fix, fix).run([{ name: 'prepare', command }, ...example.checks])).toEqual({
-      ...unverified,
-      evidence: [{ command, referenceExitCode: 17, exitCode: 17 }, ...unverified.evidence],
+    const { run, sandbox } = fixture(fix, fix)
+    expect(await run([...example.checks, { name: 'prepare', command }])).toEqual({
+      status: 'unmeasured',
+      command,
+      reason: expect.stringContaining(command),
     })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('fails when the delivered source requires an unavailable dependency', async () => {
@@ -538,11 +554,11 @@ describe('answer', () => {
     })
   })
 
-  it('leaves a non-Vitest command unverified', async () => {
+  it('leaves a non-Vitest command unmeasured', async () => {
     const { run, sandbox } = fixture(fix, fix)
     expect(await run([{ name: 'test', command: 'node answer.test.js' }])).toMatchObject({
-      status: 'unverified',
-      reason: expect.stringContaining('Vitest'),
+      status: 'unmeasured',
+      reason: expect.stringContaining('node answer.test.js'),
     })
     expect(sandbox.backend.commands).toHaveLength(1)
   })
@@ -563,7 +579,11 @@ describe('answer', () => {
           stdout: JSON.stringify({
             head: delivery.sha,
             tests: ['answer.test.js'],
-            scripts: { test: testScript },
+            scripts: {
+              test: testScript,
+              silent: 'vitest run',
+              'test:unit': 'pnpm exec vitest run',
+            },
           }),
         }
       const file = /--outputFile=\/tmp\/(\S+)/.exec(cmd)?.[1]
@@ -601,7 +621,7 @@ describe('answer', () => {
     return sandbox
   }
 
-  it.each(['npx vitest', 'npm test'])(
+  it.each(['npx vitest run', 'npm test'])(
     'prevents an implicit npx install for %s',
     async (command) => {
       const sandbox = reports(['first', 'second'], 0, false, [], undefined, 'npx vitest run')
@@ -613,22 +633,19 @@ describe('answer', () => {
     },
   )
 
-  it.each(['pnpm --dir . run test', 'yarn run --cwd . test'])(
-    'keeps the manager option and its value together in %s',
-    async (command) => {
-      const sandbox = reports(['first'], 1, false, ['second'])
-      const checks = [{ name: 'test', command }]
-      expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
-        status: 'failed',
-        failedTestIds: [testId('second')],
-      })
-      const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
-      expect(runs).toHaveLength(2)
-      for (const run of runs) expect(run).toContain(command + ' --pool=forks')
-    },
-  )
-
-  it.each(['pnpm vitest', 'yarn vitest'])('keeps %s as a direct invocation', async (command) => {
+  it.each([
+    'vitest run',
+    'vitest run a.test.ts b.test.ts',
+    'pnpm vitest run',
+    'pnpm  exec\tvitest run',
+    'npm test',
+    'pnpm test',
+    'yarn test',
+    'npm run test',
+    'pnpm run test',
+    'yarn run test',
+    'npm run test:unit',
+  ])('judges %s with the trusted Vitest runner', async (command) => {
     const sandbox = reports(['first'], 1, false, ['second'])
     const checks = [{ name: 'test', command }]
     expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
@@ -867,6 +884,7 @@ describe('answer', () => {
       .mockImplementationOnce(download)
       .mockImplementationOnce(download)
       .mockImplementationOnce(download)
+      .mockImplementationOnce(download)
       .mockImplementationOnce(async (path) => {
         const report = JSON.parse((await download(path)).toString())
         report.testResults[0].assertionResults.pop()
@@ -874,7 +892,7 @@ describe('answer', () => {
         report.numPassedTests--
         return Buffer.from(JSON.stringify(report))
       })
-    const checks = ['npm test', 'vitest run', 'echo last'].map((command) => ({
+    const checks = ['npm test', 'vitest run', 'pnpm test'].map((command) => ({
       name: command,
       command,
     }))
@@ -887,10 +905,10 @@ describe('answer', () => {
       evidence: [
         { command: 'npm test', referenceExitCode: 0, exitCode: 9 },
         { command: 'vitest run', referenceExitCode: 0, exitCode: 9 },
-        { command: 'echo last', referenceExitCode: 0 },
+        { command: 'pnpm test', referenceExitCode: 0 },
       ],
     })
-    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('echo last'))).toHaveLength(1)
+    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('pnpm test'))).toHaveLength(1)
   })
 
   it('preserves reference evidence when the reference report is missing', async () => {
