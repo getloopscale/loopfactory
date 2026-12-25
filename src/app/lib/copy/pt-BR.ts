@@ -214,6 +214,13 @@ export const ptBR: Copy = {
     costLimitUsd: 'Custo por tarefa (USD)',
     checks: 'Verificações',
     fixes: 'Correções do proprietário',
+    checkName: 'Nome da verificação',
+    checkCommand: 'Comando da verificação',
+    prove: 'Comprovar sem salvar',
+    proving: 'Comprovação em andamento. As verificações aprovadas aparecerão abaixo.',
+    proofFailed: 'A comprovação falhou. Revise o comando e tente novamente.',
+    noAvailable:
+      'Nenhuma nova verificação disponível. Confira se o nome está em uso ou é reservado.',
     addCheck: 'Adicionar verificação comprovada',
     enableSkill: 'Ativar habilidade',
     propose: 'Propor ajuste',

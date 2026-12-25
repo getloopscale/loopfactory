@@ -96,3 +96,33 @@ it('proposes the chosen proven check by name, shows the decision, and applies a 
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
   await waitFor(() => expect(writes[1]).toEqual({ action: 'apply', repository: 'o/r', id: 5 }))
 })
+
+it('requests a sandbox proof without saving a check or proposing an adjustment', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    return Response.json({
+      runLimitMinutes: 60,
+      checks: [],
+      skills: [],
+      fixes: [],
+      instructions: {},
+      proven: [],
+      history: [],
+      proofStatus: writes.length ? 'proving' : undefined,
+    })
+  })
+  render(<RepositoryOverlay repository="o/r" />)
+  fireEvent.click(await screen.findByText('Propose adjustment', { selector: 'summary' }))
+  fireEvent.change(screen.getByLabelText('Propose adjustment'), { target: { value: 'addCheck' } })
+  fireEvent.change(screen.getByLabelText('Check name'), { target: { value: 'lint' } })
+  fireEvent.change(screen.getByLabelText('Check command'), { target: { value: 'npm run lint' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Prove without saving' }))
+  expect(await screen.findByText(/Proof in progress/)).toBeTruthy()
+  expect(writes).toEqual([
+    [
+      '/api/panel/repositories/o/r/checks/prove',
+      { checks: { overlay: [{ name: 'lint', command: 'npm run lint' }] } },
+    ],
+  ])
+})

@@ -33,6 +33,7 @@ export type Adjustment = {
 }
 export type OverlayView = {
   incomplete: boolean
+  proofStatus?: 'proving' | 'failed' | 'done'
   proven: { name: string; command: string }[]
   instructions: Instructions
   checks: { name: string; command: string }[]

@@ -1,3 +1,4 @@
+import { proveOverlayCheck } from '../../test/overlay-proof'
 import { ownerDecision, proposeAdjustment } from './overlay-store'
 import { claudeCodeHarness } from './harness-claude'
 import { codexHarness, parseCodexResult } from './harness-codex'
@@ -11610,18 +11611,8 @@ it('appends a proven overlay check after recipe checks and respects the adjusted
   await db.insert(repository).values({
     fullName: 'paulo/app',
     enabled: true,
-    checksProvenSha: 'abc123',
-    checksProven: [
-      {
-        name: 'lint',
-        command: 'npm run lint',
-        status: 'passed',
-        exitCode: 0,
-        durationMs: 50,
-        output: '',
-      },
-    ],
   })
+  await proveOverlayCheck(db, 'paulo/app', { name: 'lint', command: 'npm run lint' })
   const actor = { proposer: 'person' as const, identity: 'owner' }
   const input = { repository: 'paulo/app', mode: 'auto', why: 'quality', evidence: ['task 1'] }
   const recipe = async () => ({ egress: [], checks: [{ name: 'test', command: 'npm test' }] })

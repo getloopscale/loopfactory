@@ -1,3 +1,6 @@
+import { integrationBranch } from '../../shared/branches'
+import { proofView } from './prove-checks'
+import type { CheckSpec } from './evidence'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Adjustment, OverlayChange } from '../../shared/overlay'
 import type { Database } from '../db'
@@ -56,13 +59,37 @@ function held(repo: Repo, change: OverlayChange) {
   return isFactoryRepository(repo.fullName) && ['instruction', 'enableSkill'].includes(change.kind)
 }
 
-function proven(repo: Repo, c: Extract<OverlayChange, { kind: 'addCheck' }>) {
+// Only an owner-requested, non-adopting proof may supply commands. An ordinary proof
+// saves its checks immediately and cannot authorize re-adding one the owner later removed.
+export function overlayProof(repo: Repo) {
+  const proof = proofView(repo.checksProof, new Date())
+  if (!proof?.verifyOnly || proof.overlayBranch !== integrationBranch(repo)) return
+  return proof
+}
+
+function provenChecks(repo: Repo) {
+  const proof = overlayProof(repo)
+  if (!proof?.sha || proof.status !== 'done') return []
+  return proof.results.filter((result) => result.status === 'passed')
+}
+
+function proven(repo: Repo, c: CheckSpec) {
+  return provenChecks(repo).some((x) => x.name === c.name && x.command === c.command)
+}
+
+function taken(repo: Repo, name: string, base: CheckSpec[], checks: CheckSpec[]) {
   return (
-    repo.checksProvenSha &&
-    repo.checksProven.some(
-      (x) => x.status === 'passed' && x.name === c.name && x.command === c.command,
-    )
+    ['install', 'changeset'].includes(name) ||
+    repo.integrationChecks?.some((x) => x.name === name) ||
+    fallbackCheck(base)?.name === name ||
+    checks.some((x) => x.name === name)
   )
+}
+
+export function availableChecks(repo: Repo, base: CheckSpec[], checks: CheckSpec[]) {
+  return provenChecks(repo)
+    .filter((c) => !taken(repo, c.name, base, checks))
+    .map(({ name, command }) => ({ name, command }))
 }
 
 // GitHub reads can take seconds. Only use their results for the same project and branch,
@@ -85,11 +112,6 @@ type Inspection = Awaited<ReturnType<typeof inspect>>
 
 async function refusal(db: Database, repo: Repo, c: OverlayChange, snapshot: Inspection) {
   if (c.kind === 'addCheck') {
-    if (
-      ['install', 'changeset'].includes(c.name) ||
-      repo.integrationChecks?.some((x) => x.name === c.name)
-    )
-      return 'Cannot replace an existing or reserved check.'
     if (!proven(repo, c)) return 'Only a check proven on this repository can be added.'
     const base = repo.checks?.length
       ? repo.checks
@@ -98,8 +120,7 @@ async function refusal(db: Database, repo: Repo, c: OverlayChange, snapshot: Ins
         : undefined
     if (!base) throw new ActionRefused('Repository changed. Reload before applying.')
     const checks = additionalChecks(base, await activeChanges(db, repo.fullName))
-    if (fallbackCheck(base)?.name === c.name || checks.some((x) => x.name === c.name))
-      return 'Cannot replace an existing or reserved check.'
+    if (taken(repo, c.name, base, checks)) return 'Cannot replace an existing or reserved check.'
   }
   if (c.kind === 'enableSkill') {
     const current = await activeSkills(db, repo.fullName)

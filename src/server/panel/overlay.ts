@@ -8,7 +8,12 @@ import {
   configurationRevision as revisions,
 } from '../db/schema'
 import { additionalChecks, proposalSchema } from '../factory/overlay'
-import { ownerDecision, proposeAdjustment } from '../factory/overlay-store'
+import {
+  ownerDecision,
+  proposeAdjustment,
+  overlayProof,
+  availableChecks,
+} from '../factory/overlay-store'
 import { DEFAULT_CHECKS } from '../factory/evidence'
 import { loadRepoConfig } from '../factory/repo-config'
 import { readRecipe, withRecipe } from '../factory/recipe'
@@ -56,6 +61,7 @@ export async function overlayView(
   const skills = await activeSkills(db, name, config.adjustments ?? [])
   const entries = catalog(skills)
   let incomplete = !access
+  let checksKnown = !!config.checks
   if (access) {
     try {
       const checkout = await projectSkills(access, { name, baseBranch: repo.baseBranch })
@@ -71,6 +77,7 @@ export async function overlayView(
       try {
         const { token } = await access.github.installationToken(name)
         config.checks = withRecipe(config, await readRecipe(name, token)).checks
+        checksKnown = true
       } catch {
         incomplete = true
       }
@@ -82,13 +89,18 @@ export async function overlayView(
     .leftJoin(revisions, eq(revisions.id, adjustments.revisionId))
     .where(eq(adjustments.repositoryId, repo.id))
     .orderBy(desc(adjustments.id))
+  const base = config.checks ?? DEFAULT_CHECKS
+  const checks = additionalChecks(base, config.adjustments)
+  const proof = overlayProof(repo)
   return {
     incomplete,
     instructions: await activeConfiguration(db, name, 'instructions', config.adjustments ?? []),
-    checks: additionalChecks(config.checks ?? DEFAULT_CHECKS, config.adjustments),
-    proven: repo.checksProven
-      .filter((c) => c.status === 'passed')
-      .map(({ name, command }) => ({ name, command })),
+    checks,
+    proofStatus:
+      proof?.status === 'done' && !proof.results.some((x) => x.status === 'passed')
+        ? 'failed'
+        : proof?.status,
+    proven: checksKnown ? availableChecks(repo, base, checks) : [],
     fixes: config.fixes ?? [],
     runLimitMinutes: (config.runLimitMs ?? DEFAULT_TIMEOUTS.sandboxMs) / 60000,
     costLimitUsd: config.costLimitUsd,

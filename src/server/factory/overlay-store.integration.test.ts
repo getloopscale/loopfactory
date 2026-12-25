@@ -1,3 +1,4 @@
+import { proveOverlayCheck } from '../../test/overlay-proof'
 import { sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -15,7 +16,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query(
-    "truncate repository restart identity cascade; insert into repository(full_name) values ('o/r'),('o/s')",
+    "truncate repository restart identity cascade; insert into repository(full_name,enabled) values ('o/r',true),('o/s',true)",
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -89,11 +90,7 @@ it('refuses unproven commands, check name collisions and unknown skills without 
 })
 
 const lint = { kind: 'addCheck', name: 'lint', command: 'npm run lint' }
-async function proveLint() {
-  await getPool().query("update repository set checks_proven_sha='abc', checks_proven=$1", [
-    JSON.stringify([{ ...lint, status: 'passed' }]),
-  ])
-}
+const proveLint = () => proveOverlayCheck(getDb(), 'o/r', lint)
 const inherited = {
   recipe: async () => ({ egress: [], checks: [{ name: 'lint', command: 'owner lint' }] }),
   checkout: async () => [
@@ -156,13 +153,10 @@ it.each(['test', 'npm-test'])(
   async (name) => {
     const db = getDb()
     const change = { ...lint, name }
-    await getPool().query(
-      "update repository set checks_proven_sha='abc', checks_proven=$1, checks=$2",
-      [
-        JSON.stringify([{ ...change, status: 'passed' }]),
-        JSON.stringify([{ name: name === 'test' ? 'install' : 'test', command: 'npm ci' }]),
-      ],
-    )
+    await getPool().query('update repository set checks=$1', [
+      JSON.stringify([{ name: name === 'test' ? 'install' : 'test', command: 'npm ci' }]),
+    ])
+    await proveOverlayCheck(db, 'o/r', change)
     expect((await proposeAdjustment(db, { ...input, change }, actor)).state).toBe('refused')
   },
 )

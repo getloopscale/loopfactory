@@ -1,3 +1,4 @@
+import { changeOverlay, overlayAction, overlayView } from './overlay'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -698,5 +699,83 @@ describe('reading the proof', () => {
 
     expect(fresh?.status).toBe('proving')
     expect(stale?.status).toBe('failed')
+  })
+})
+
+it('proves a new overlay check without adopting it and applies and undoes it through the panel', async () => {
+  const db = getDb()
+  await prove([TEST])
+  fake.repo(NAME).log('workspace', [SHA])
+  const view = () => overlayView(db, NAME)
+  expect((await view()).proven).toEqual([])
+  await startProof(starting(new Date(NOW.getTime() + 1000)), NAME, { overlay: [LINT] })
+  await runProof(running(), queued.at(-1)!)
+  const ready = await view()
+  expect(ready.proven).toEqual([LINT])
+  expect(ready.checks).toEqual([TEST])
+  expect((await saved()).checksProven.map((c) => c.name)).toEqual(['test'])
+  const submit = (body: object) =>
+    changeOverlay(db, overlayAction.parse({ repository: NAME, ...body }), async () => {})
+  const proposal = {
+    action: 'propose',
+    mode: 'trial',
+    why: 'quality',
+    evidence: ['task 3'],
+    change: { kind: 'addCheck', ...ready.proven[0] },
+  }
+  expect(
+    await submit({ ...proposal, change: { ...proposal.change, command: 'different' } }),
+  ).toMatchObject({ state: 'refused' })
+  const { id } = await submit(proposal)
+  expect((await view()).checks).toEqual([TEST])
+  await submit({ action: 'apply', id })
+  expect(await view()).toMatchObject({ checks: [TEST, LINT], proven: [] })
+  await submit({ action: 'undo', id })
+  expect((await view()).checks).toEqual([TEST])
+  expect((await saved()).checks).toEqual([TEST])
+})
+
+it('rejects failed and superseded overlay proofs at application', async () => {
+  const db = getDb()
+  await prove([TEST])
+  fake.repo(NAME).log('workspace', [SHA])
+  const request = async (time: number, sandbox: FakeSandbox) => {
+    await startProof(starting(new Date(NOW.getTime() + time)), NAME, { overlay: [LINT] })
+    await runProof(running(sandbox), queued.at(-1)!)
+  }
+  await request(1000, sandboxWith())
+  const submit = (body: object) =>
+    changeOverlay(db, overlayAction.parse({ repository: NAME, ...body }), async () => {})
+  const { id } = await submit({
+    action: 'propose',
+    mode: 'trial',
+    why: 'quality',
+    evidence: [],
+    change: { kind: 'addCheck', ...LINT },
+  })
+  await request(2000, sandboxWith(failing(LINT.command, { exitCode: 1 })))
+  expect((await overlayView(db, NAME)).proven).toEqual([])
+  await submit({ action: 'apply', id })
+  expect((await overlayView(db, NAME)).history[0].state).toBe('refused')
+  expect((await saved()).checks).toEqual([TEST])
+})
+
+it('rejects an overlay proof when the integration head moves during verification', async () => {
+  await prove([TEST])
+  fake.repo(NAME).log('workspace', [SHA])
+  await startProof(starting(), NAME, { overlay: [LINT] })
+  await runProof(
+    running(
+      sandboxWith((command) => {
+        if (command.endsWith(LINT.command)) fake.repo(NAME).log('workspace', ['d'.repeat(40)])
+        return undefined
+      }),
+    ),
+    queued.at(-1)!,
+  )
+  expect(await overlayView(getDb(), NAME)).toMatchObject({
+    proofStatus: 'failed',
+    proven: [],
+    checks: [TEST],
   })
 })

@@ -954,8 +954,10 @@ export type ProvenCheck = {
 export type ChecksProof = {
   fullName: string
   kind: ProofKind
-  /** Run all effective checks on the integration head without adopting any results. */
+  /** A verification never replaces the owner's saved checks. */
   verifyOnly?: boolean
+  /** A verification of proposed additions, valid only for this integration branch. */
+  overlayBranch?: string
   status: 'proving' | 'done' | 'failed'
   /** When it was asked for. */
   at: string

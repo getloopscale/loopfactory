@@ -2404,3 +2404,17 @@ it('respects a task cost ceiling before review and keeps the original checks', a
   for (const cmd of ['pnpm test', 'pnpm lint'])
     expect(provider.ran.some((r) => r.command.endsWith(cmd))).toBe(true)
 })
+
+it.each([0.9, 0.900001])(
+  'uses decimal pass costs before review at a ceiling of %s',
+  async (limit) => {
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0 }])
+    const builder = agent('builder', [{ ...planned()[0], costUsd: 0.7 }, built('done', 0.2)])
+    const result = await runCase(
+      { ...deps(sandbox(), builder, reviewer), costLimitUsd: limit },
+      evalCase,
+    )
+    expect(reviewer.prompts).toHaveLength(limit === 0.9 ? 0 : 1)
+    expect(result.costUsd).toBe(0.9)
+  },
+)

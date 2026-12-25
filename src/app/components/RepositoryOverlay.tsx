@@ -1,9 +1,9 @@
 import { Button, Input } from '@getloopscale/ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Measures, OverlayChange, OverlayView } from '../../shared/overlay'
 import { roles } from '../../shared/repository-configuration'
 import { skillRoles } from '../../shared/skills'
-import { post } from '../lib/api'
+import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { useResource } from '../lib/live'
 import { Assist } from './Assist'
@@ -11,7 +11,7 @@ import { Surface } from './ui/Surface'
 
 const path = '/api/panel/overlay'
 const kinds = ['instruction', 'runLimitMinutes', 'costLimitUsd', 'addCheck', 'enableSkill'] as const
-const blank = { instruction: '', why: '', evidence: '', value: '' }
+const blank = { name: '', command: '', instruction: '', why: '', evidence: '', value: '' }
 function describe(c: OverlayChange) {
   if ('text' in c) return [c.role, c.text].join(' · ')
   if ('command' in c) return [c.name, c.command].join(' · ')
@@ -32,6 +32,47 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
   const [fields, edit] = useState(blank)
   const [busy, setBusy] = useState(false)
   const [message, report] = useState('')
+  const proofPath = '/api/panel/repositories/' + repository + '/checks/prove'
+  const proving = data?.proofStatus === 'proving'
+  useEffect(() => {
+    if (!proving) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      try {
+        const { proof } = await get<{ proof: { status: string } | null }>(proofPath)
+        if (stopped) return
+        if (proof?.status !== 'proving') {
+          await reload()
+          return
+        }
+      } catch (e) {
+        if (stopped) return
+        report(e instanceof Error ? e.message : String(e))
+      }
+      timer = setTimeout(poll, 3000)
+    }
+    timer = setTimeout(poll, 3000)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [proofPath, proving, reload])
+  async function prove() {
+    setBusy(true)
+    report('')
+    try {
+      await post(proofPath, {
+        checks: { overlay: [{ name: fields.name.trim(), command: fields.command.trim() }] },
+      })
+      edit((prev) => ({ ...prev, value: '' }))
+      await reload()
+    } catch (e) {
+      report(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   const input = (key: keyof typeof blank, label: string) => {
     const update = (value: string) => edit((prev) => ({ ...prev, [key]: value }))
     return (
@@ -181,6 +222,21 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
                     ))}
                   </select>
                 )}
+                {kind === 'addCheck' && (
+                  <>
+                    {input('name', c.checkName)}
+                    {input('command', c.checkCommand)}
+                    <Button
+                      disabled={busy || proving || !fields.name.trim() || !fields.command.trim()}
+                      onClick={() => void prove()}
+                    >
+                      {c.prove}
+                    </Button>
+                    {proving && <p>{c.proving}</p>}
+                    {data.proofStatus === 'failed' && <p>{c.proofFailed}</p>}
+                    {data.proofStatus === 'done' && !data.proven.length && <p>{c.noAvailable}</p>}
+                  </>
+                )}
                 {options ? (
                   <select
                     aria-label={c[kind]}
@@ -203,6 +259,8 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
                   disabled={
                     busy ||
                     !fields.why.trim() ||
+                    (options !== undefined &&
+                      !options.some((option) => option.value === fields.value)) ||
                     !(kind === 'instruction' ? fields.instruction : fields.value).trim()
                   }
                   onClick={propose}
