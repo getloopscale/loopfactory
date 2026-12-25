@@ -11460,30 +11460,53 @@ describe('repository overlay', () => {
       checksProvenSha: 'base',
       checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
     })
+    const fetchRecipe = async () => ({
+      egress: [],
+      checks: [{ name: 'recipe', command: 'pnpm test' }],
+    })
     const add = (command: string) =>
-      propose(db, 'paulo/app', 'specialist', {
-        ...proposal,
-        change: { kind: 'addCheck', name: 'lint', command },
-      })
+      propose(
+        db,
+        'paulo/app',
+        'specialist',
+        {
+          ...proposal,
+          change: { kind: 'addCheck', name: 'lint', command },
+        },
+        undefined,
+        fetchRecipe,
+      )
     expect((await add('unknown')).state).toBe('refused')
     expect((await add(check.command)).state).toBe('applied')
     const sandbox = new FakeSandbox(changed())
     const id = await seedTask()
-    await runOnly(
-      deps(sandbox, {
-        fetchRecipe: async () => ({
-          egress: [],
-          checks: [{ name: 'recipe', command: 'pnpm test' }],
-        }),
-      }),
-      id,
-    )
+    await runOnly(deps(sandbox, { fetchRecipe }), id)
     const results = await db
       .select()
       .from(evidence)
       .where(eq(evidence.taskId, id))
       .orderBy(evidence.id)
     expect(results.map((r) => r.name)).toEqual(['recipe', 'lint'])
+    // A recipe can also change between application and the first adjusted run.
+    const next = await seedTask(9)
+    const updated = { name: 'lint', command: 'pnpm original' }
+    await runOnly(
+      deps(new FakeSandbox(changed()), {
+        fetchRecipe: async () => ({ egress: [], checks: [updated] }),
+      }),
+      next,
+    )
+    const [last] = await db.select().from(evidence).where(eq(evidence.taskId, next))
+    expect(last).toMatchObject(updated)
+    const [addition] = await db
+      .select()
+      .from(overlayAdjustment)
+      .where(eq(overlayAdjustment.reason, 'reserved'))
+    expect(addition).toMatchObject({ reason: 'reserved' })
+    expect(
+      (await getPool().query('select adjustment_ids from task_overlay where task_id=$1', [next]))
+        .rows,
+    ).toEqual([{ adjustment_ids: [] }])
   })
   it.each(['instruction', 'enableSkill'])(
     'uses the active %s adjustment in a stopped task conversation',
@@ -11543,6 +11566,10 @@ describe('repository overlay', () => {
     })
     async function settle(n: number) {
       const id = await seedTask(n)
+      await getPool().query(
+        "insert into delivery(task_id,kind,tag,url,sha,actor) values($1,'release','v1','url','sha','factory')",
+        [id],
+      )
       await loadRepoConfig(db, 'paulo/app', id)
       await db.update(task).set({ stage: 'released' }).where(eq(task.id, id))
     }

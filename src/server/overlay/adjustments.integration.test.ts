@@ -210,6 +210,9 @@ async function seedHistory(count: number, stage = 'released') {
    select 1,'a/b',n,'work',$2,now()-interval '1 day' from generate_series(1,$1::int) n`,
     [count, stage],
   )
+  if (stage === 'released')
+    await getPool().query(`insert into delivery(task_id,kind,tag,url,sha,actor)
+      select id,'release','v1','url','sha','human' from task where stage='released'`)
   await recordReads(1, count)
 }
 
@@ -335,6 +338,8 @@ it('counts a queued task on its first overlay read and excludes mixed retries fr
   for (const id of [10, 11])
     expect((await loadRepoConfig(db, 'a/b', id)).adjustments).toEqual([input.change])
   await getPool().query(`update task set stage='released' where id in (10,11,12);
+    insert into delivery(task_id,kind,tag,url,sha,actor)
+    select id,'release','v2','url','sha','factory' from task where id in (10,11,12);
     insert into task(ingress_id,repository,issue_number,issue_title,stage,created_at)
     select 1,'a/b',n,'next','failed',now()+interval '1 minute' from generate_series(13,22) n`)
   await recordReads(13, 10)
@@ -351,7 +356,9 @@ it('rechecks a full baseline after a retry and never substitutes a different ove
   await seedHistory(1)
   await ownerAction(db, 'a/b', previous.id, 'undo')
   await getPool().query(`insert into task(ingress_id,repository,issue_number,issue_title,stage)
-    select 1,'a/b',n,'work','released' from generate_series(2,21) n`)
+    select 1,'a/b',n,'work','released' from generate_series(2,21) n;
+    insert into delivery(task_id,kind,tag,url,sha,actor)
+    select id,'release','v2','url','sha','factory' from task where id between 2 and 21`)
   await recordReads(2, 10)
   const current = await propose(db, 'a/b', 'specialist', input)
   expect(current.before?.tasks).toHaveLength(10)
@@ -388,4 +395,191 @@ it('backfills only work passes and keeps conversation spending out of both measu
   for (const before of [true, false])
     expect.soft(await sample(getDb(), 'a/b', [], before)).toMatchObject({ tasks: [2], cost: 2 })
   expect(await costStop(getDb(), 2, 5)).toContain('cost limit')
+})
+
+it('waits for release claims and publication in both windows before keeping an adjustment', async () => {
+  const db = getDb()
+  const pool = getPool()
+  await seedHistory(10, 'done')
+  await pool.query("update task set stage='released' where id<=10")
+  await pool.query(`insert into delivery(task_id,kind,tag,url,sha,actor)
+    select id,'release','v1','url','sha','factory' from task where id < 10`)
+  const row = await propose(db, 'a/b', 'specialist', input)
+  expect.soft(row.before?.tasks).toHaveLength(9)
+  await pool.query(`insert into task(ingress_id,repository,issue_number,issue_title,stage)
+    select 1,'a/b',n,'new','released' from generate_series(11,20) n;
+    insert into delivery(task_id,kind,tag,url,sha,actor)
+    select id,'release','v2','url','sha','factory' from task where id between 11 and 19;
+    insert into publication(task_id,repository,release_branch,promoted_sha,actor)
+    values(10,'a/b','main','base','factory'),(20,'a/b','main','next','factory')`)
+  const measure = async () => {
+    await measureAdjustments(db)
+    return (await db.select().from(overlayAdjustment))[0]
+  }
+  const publish = async (id: number) => {
+    // shipContained writes the delivery before the publication is marked published.
+    await pool.query(
+      "insert into delivery(task_id,kind,tag,url,sha,actor) values($1,'release','v3','url','sha','factory')",
+      [id],
+    )
+    expect((await measure()).state).toBe('applied')
+    await pool.query("update publication set status='published' where task_id=$1", [id])
+  }
+  expect.soft((await measure()).before?.tasks).toHaveLength(9)
+  await publish(10)
+  await recordReads(11, 10)
+  const pending = await measure()
+  expect.soft(pending.after?.tasks).toHaveLength(9)
+  expect.soft(pending.state).toBe('applied')
+  await publish(20)
+  expect(await measure()).toMatchObject({
+    state: 'kept',
+    reason: 'stable',
+    after: { autonomous: 1 },
+  })
+})
+
+it('keeps both original cohorts when the owner undoes a kept adjustment during measurement', async () => {
+  const db = getDb()
+  await seedHistory(10, 'failed')
+  async function next(start: number, end: number) {
+    await getPool().query(
+      `insert into task(ingress_id,repository,issue_number,issue_title,stage)
+      select 1,'a/b',n,'work','failed' from generate_series($1::int,$2::int) n`,
+      [start, end],
+    )
+    await recordReads(start, end - start + 1)
+  }
+  const a = await propose(db, 'a/b', 'specialist', input)
+  await next(11, 20)
+  await measureAdjustments(db)
+  const b = await propose(db, 'a/b', 'person', { ...input, change: { kind: 'costLimit', usd: 1 } })
+  await next(21, 30)
+  await getPool().query("update task set stage='build' where id=30")
+  const measure = async () => {
+    await measureAdjustments(db)
+    return (await db.select().from(overlayAdjustment)).find((r) => r.id === b.id)!
+  }
+  const original = await measure()
+  expect(original.after?.tasks).toHaveLength(9)
+  await ownerAction(db, 'a/b', a.id, 'undo')
+  await next(31, 40)
+  const waiting = await measure()
+  expect.soft(waiting.before).toEqual(b.before)
+  expect.soft(waiting.after).toEqual(original.after)
+  expect.soft(waiting.state).toBe('applied')
+  await getPool().query("update task set stage='failed' where id=30")
+  const final = await measure()
+  expect(final.state).toBe('kept')
+  expect(final.after?.tasks).toEqual([21, 22, 23, 24, 25, 26, 27, 28, 29, 30])
+})
+
+it.each(['auto', 'trial'] as const)(
+  'refuses a proven check that conflicts with the inherited recipe at %s application',
+  async (mode) => {
+    const db = getDb()
+    const check = { name: 'format', command: 'pnpm format:check' }
+    await db
+      .update(repository)
+      .set({
+        checksProvenSha: 'abc',
+        checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+      })
+    const recipe = async () => ({
+      egress: [],
+      checks: [{ name: 'format', command: 'npm run original' }],
+    })
+    const proposal = await propose(
+      db,
+      'a/b',
+      'specialist',
+      { ...input, mode, change: { kind: 'addCheck', ...check } },
+      undefined,
+      mode === 'auto' ? recipe : async () => undefined,
+    )
+    const result =
+      mode === 'auto' ? proposal : await ownerAction(db, 'a/b', proposal.id, 'apply', recipe)
+    expect(result).toMatchObject({ state: 'refused', reason: 'reserved' })
+    expect((await loadRepoConfig(db, 'a/b')).adjustments).toBeUndefined()
+    expect((await db.select().from(overlayAdjustment))[0].reason).toBe('reserved')
+  },
+)
+
+it('reads the recipe outside repository locks and never falls back after a failed read', async () => {
+  const db = getDb()
+  const check = { name: 'lint', command: 'pnpm lint' }
+  await db
+    .update(repository)
+    .set({
+      checksProvenSha: 'abc',
+      checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+    })
+  const change = { kind: 'addCheck', ...check }
+  const read = async () => {
+    await getPool().query("select id from repository where full_name='a/b' for update nowait")
+    return undefined
+  }
+  const trial = await propose(
+    db,
+    'a/b',
+    'specialist',
+    { ...input, mode: 'trial', change },
+    undefined,
+    read,
+  )
+  await expect(
+    ownerAction(db, 'a/b', trial.id, 'apply', async () => {
+      throw new Error('recipe unavailable')
+    }),
+  ).rejects.toThrow('recipe unavailable')
+  expect((await db.select().from(overlayAdjustment))[0].state).toBe('proposed')
+  expect((await ownerAction(db, 'a/b', trial.id, 'apply', read)).state).toBe('applied')
+})
+
+it('preserves explicit, default and mandatory checks when an addition claims their name', async () => {
+  const db = getDb()
+  const names = ['test', 'changeset', 'install', 'npm-test', 'unit']
+  const checksProven = names.map((name) => ({
+    name,
+    command: 'pnpm other',
+    status: 'passed' as const,
+    durationMs: 10,
+    exitCode: 0,
+    output: '',
+  }))
+  await db.update(repository).set({ checksProvenSha: 'abc', checksProven })
+  const read = vi.fn(async () => undefined)
+  const add = (name: string) =>
+    propose(
+      db,
+      'a/b',
+      'person',
+      { ...input, change: { kind: 'addCheck', name, command: 'pnpm other' } },
+      undefined,
+      read,
+    )
+  for (const name of ['test', 'changeset', 'install'])
+    expect(await add(name)).toMatchObject({ state: 'refused', reason: 'reserved' })
+  read.mockClear()
+  for (const [base, name] of [
+    ['test', 'npm-test'],
+    ['unit', 'test'],
+    ['unit', 'unit'],
+  ]) {
+    const checks = [{ name: base, command: 'npm ci' }]
+    await db.update(repository).set({ checks })
+    expect(await add(name)).toMatchObject({ state: 'refused', reason: 'reserved' })
+    expect((await loadRepoConfig(db, 'a/b')).checks).toEqual(checks)
+  }
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('refuses a factory skill adjustment without changing the evaluated catalog', async () => {
+  const row = await propose(getDb(), FACTORY_REPOSITORY, 'specialist', {
+    ...input,
+    evidence: { tasks: [9002], findings: [] },
+    change: { kind: 'enableSkill', role: 'builder', id: 'factory/planner' },
+  })
+  expect(row).toMatchObject({ state: 'refused', reason: 'factorySkill' })
+  expect((await loadRepoConfig(getDb(), FACTORY_REPOSITORY)).adjustments).toBeUndefined()
 })

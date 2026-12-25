@@ -2028,7 +2028,9 @@ export const overlayAdjustment = pgTable(
     mode: text('mode').$type<Adjustment['mode']>().notNull(),
     state: text('state').$type<Adjustment['state']>().notNull(),
     reason: text('reason'),
-    before: jsonb('before').$type<import('../../shared/overlay').Measures>(),
+    before: jsonb('before').$type<
+      import('../../shared/overlay').Measures & { adjustmentIds: number[] }
+    >(),
     after: jsonb('after').$type<import('../../shared/overlay').Measures>(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
     appliedAt: timestamp('applied_at', { withTimezone: true }),

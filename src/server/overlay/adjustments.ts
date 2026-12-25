@@ -10,11 +10,13 @@ import {
 } from '../db/schema'
 import { isFactoryRepository } from '../evals/cases'
 import { candidate } from '../evals/configuration-check'
-import { DEFAULT_CHECKS } from '../factory/evidence'
+import { githubAppFromEnv } from '../factory/deps'
+import { readRecipe, withRecipe, type Recipe } from '../factory/recipe'
+import { DEFAULT_CHECKS, type CheckSpec } from '../factory/evidence'
 import { SETTINGS_LOCK } from '../factory/settings'
 import { activeSkills, catalog, roleSelection, withSkillEnables } from '../factory/skill-catalog'
 import { ActionRefused } from '../panel/actions'
-import { activeChanges, activeRows, checksFor, limits } from './effective'
+import { activeChanges, activeRows, reservedCheck, limits } from './effective'
 import { sample } from './measure-store'
 import { parseProposal, refusal } from './policy'
 
@@ -52,13 +54,52 @@ async function validateEvidence(db: Database, name: string, refs: Adjustment['ev
     throw new ActionRefused('invalidEvidence')
 }
 
-async function problem(db: Database, repo: Repo, change: Change) {
+type RecipeReader = (name: string) => Promise<Recipe | undefined>
+const projectRecipe: RecipeReader = async (name) => {
+  const { token } = await githubAppFromEnv().installationToken(name)
+  return readRecipe(name, token)
+}
+
+// GitHub reads can retry. Never hold the repository or evaluation locks while waiting.
+async function inheritedChecks(
+  db: Database,
+  name: string,
+  target: Change | number,
+  read: RecipeReader,
+) {
+  if (typeof target === 'number') {
+    const [row] = await db
+      .select({ change: adjustments.change })
+      .from(adjustments)
+      .innerJoin(repository, eq(repository.id, adjustments.repositoryId))
+      .where(
+        and(
+          eq(repository.fullName, name),
+          eq(adjustments.id, target),
+          eq(adjustments.state, 'proposed'),
+        ),
+      )
+    if (!row) return
+    target = row.change
+  }
+  if (target.kind !== 'addCheck') return
+  const [repo] = await db
+    .select({ checks: repository.checks })
+    .from(repository)
+    .where(eq(repository.fullName, name))
+  if (!repo || repo.checks?.length) return
+  return withRecipe({ egress: [] }, await read(name)).checks ?? DEFAULT_CHECKS
+}
+
+async function problem(db: Database, repo: Repo, change: Change, inherited?: CheckSpec[]) {
   const changes = await activeChanges(db, repo.id)
   if (change.kind === 'addCheck') {
-    const existing = checksFor(repo.checks?.length ? repo.checks : DEFAULT_CHECKS, changes)
+    const base = repo.checks?.length ? repo.checks : inherited
+    // The owner cleared explicit checks between the preflight and the lock.
+    if (!base) throw new ActionRefused('busy')
     if (
-      ['changeset', 'install'].includes(change.name) ||
-      existing.some((c) => c.name === change.name)
+      reservedCheck(base, change.name) ||
+      changes.some((c) => c.kind === 'addCheck' && c.name === change.name)
     )
       return 'reserved'
     const proof = repo.checksProof
@@ -97,12 +138,14 @@ async function measuring(db: Database, id: number) {
   return !!current
 }
 async function application(db: Database, repo: Repo) {
-  const appliedAt = new Date()
-  const ids = (await activeRows(db, repo.id)).map((row) => row.id)
+  const active = await activeRows(db, repo.id)
+  const ids = active.map((row) => row.id)
+  // Even an older proposal applied in the same millisecond must sort last.
+  const appliedAt = new Date(Math.max(Date.now(), (active.at(-1)?.appliedAt?.getTime() ?? 0) + 1))
   return {
     state: 'applied' as const,
     appliedAt,
-    before: await sample(db, repo.fullName, ids, true),
+    before: { ...(await sample(db, repo.fullName, ids, true)), adjustmentIds: ids },
     reason: null,
   }
 }
@@ -114,12 +157,14 @@ export async function propose(
   proposer: Adjustment['proposer'],
   input: unknown,
   enqueue?: (id: number) => Promise<unknown>,
+  recipe: RecipeReader = projectRecipe,
 ) {
   const proposal = parseProposal(input)
+  const inherited = await inheritedChecks(db, name, proposal.change, recipe)
   return db.transaction(async (tx) => {
     const repo = await lock(tx, name)
     await validateEvidence(tx, name, proposal.evidence)
-    const reason = await problem(tx, repo, proposal.change)
+    const reason = await problem(tx, repo, proposal.change, inherited)
     const gated = !reason && proposal.change.kind === 'instruction' && isFactoryRepository(name)
     let revisionId: number | undefined
     if (gated) {
@@ -150,7 +195,9 @@ export async function ownerAction(
   name: string,
   id: number,
   action: 'apply' | 'undo',
+  recipe: RecipeReader = projectRecipe,
 ) {
+  const inherited = action === 'apply' ? await inheritedChecks(db, name, id, recipe) : undefined
   return db.transaction(async (tx) => {
     if (action === 'apply' && isFactoryRepository(name)) {
       await tx.execute(sql`select pg_advisory_xact_lock(${SETTINGS_LOCK})`)
@@ -170,7 +217,7 @@ export async function ownerAction(
       return save({ state: 'undone', reason: 'ownerUndo', decidedAt: new Date() })
     }
     if (row.state !== 'proposed' || (await measuring(tx, repo.id))) throw new ActionRefused('busy')
-    const reason = await problem(tx, repo, row.change)
+    const reason = await problem(tx, repo, row.change, inherited)
     if (reason) return save({ state: 'refused', reason, decidedAt: new Date() })
     if (row.change.kind === 'instruction' && isFactoryRepository(name)) {
       const revisionId = row.revisionId

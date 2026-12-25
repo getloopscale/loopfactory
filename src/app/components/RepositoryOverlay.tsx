@@ -88,10 +88,10 @@ export function RepositoryOverlay({
       : view.inherited && recipe.data && !recipe.data.problem
         ? (view.defaults ?? [])
         : []
-  const checks = [
-    ...inherited,
-    ...view.checks.filter((check) => !inherited.some((base) => base.name === check.name)),
-  ]
+  const conflicts = view.checks.filter((check) =>
+    inherited.some((base) => base.name === check.name),
+  )
+  const checks = [...inherited, ...view.checks.filter((check) => !conflicts.includes(check))]
   function explain(code: string, change?: Change) {
     if (!Object.hasOwn(c.reasons, code)) return change ? c.reasons.unknown : c.reasons.actionFailed
     const message = c.reasons[code as keyof typeof c.reasons]
@@ -125,6 +125,11 @@ export function RepositoryOverlay({
           {checks.map((check) => (
             <p key={check.name}>
               {check.name} · <code>{check.command}</code>
+            </p>
+          ))}
+          {conflicts.map((check) => (
+            <p key={'conflict-' + check.name}>
+              {c.reasons.reserved} · {check.name} · <code>{check.command}</code>
             </p>
           ))}
         </div>

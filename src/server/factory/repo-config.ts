@@ -62,21 +62,32 @@ export async function loadRepoConfig(
   db: Database,
   fullName: string,
   taskId?: number,
+  inheritedChecks?: CheckSpec[],
 ): Promise<RepoConfig> {
   // Serialize the read and its record with application, undo and measurement.
   return taskId === undefined
     ? readConfig(db, fullName)
-    : db.transaction((tx) => readConfig(tx, fullName, taskId))
+    : db.transaction((tx) => readConfig(tx, fullName, taskId, inheritedChecks))
 }
 
-async function readConfig(db: Database, fullName: string, taskId?: number): Promise<RepoConfig> {
+async function readConfig(
+  db: Database,
+  fullName: string,
+  taskId?: number,
+  inheritedChecks?: CheckSpec[],
+): Promise<RepoConfig> {
   const query = db
     .select()
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
-  const [row] = await (taskId === undefined ? query : query.for('share'))
+  const [row] = await (taskId === undefined ? query : query.for('update'))
   if (!row) return NO_CONFIG
-  const changes = await activeChanges(db, row.id, taskId)
+  const changes = await activeChanges(
+    db,
+    row.id,
+    taskId,
+    row.checks?.length ? row.checks : inheritedChecks,
+  )
   const { minutes, usd } = limits(row, changes)
   return {
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,

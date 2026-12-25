@@ -130,3 +130,29 @@ it('renders refusals, waiting, rollback and action errors in Brazilian Portugues
   fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }))
   expect((await screen.findByRole('alert')).textContent).toBe('O ajuste não está ativo.')
 })
+
+it('shows an inherited name conflict while a recipe change awaits the next run', async () => {
+  vi.stubGlobal(
+    'fetch',
+    async () =>
+      new Response(
+        JSON.stringify({
+          recipe: { checks: [{ name: 'unit', command: 'npm run original' }] },
+        }),
+      ),
+  )
+  const view: OverlayView = {
+    minutes: null,
+    usd: null,
+    checks: [{ name: 'unit', command: 'npm run extra' }],
+    inherited: true,
+    instructions: {},
+    fixes: [],
+    skills: [],
+    history: [],
+  }
+  render(<RepositoryOverlay repository="one/repo" view={view} reload={async () => {}} />)
+  expect(await screen.findByText('npm run original')).toBeTruthy()
+  expect(screen.getByText('npm run extra')).toBeTruthy()
+  expect(screen.getByText(en.overlay.reasons.reserved, { exact: false })).toBeTruthy()
+})

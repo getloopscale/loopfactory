@@ -12,7 +12,6 @@ import {
 } from '../db/schema'
 import { answeredByPerson } from '../panel/business-metrics'
 import { byPerson } from '../metrics/history'
-import { activeRows } from './effective'
 import { compare, summarize, WINDOW } from './measure'
 
 // A failed task is settled only once the same retry policy used by the board has no next run.
@@ -63,6 +62,13 @@ export async function sample(db: Database, name: string, ids: number[], before: 
         and(
           sql`lower(${task.repository})=lower(${name})`,
           inArray(task.stage, ['released', 'failed', 'handoff']),
+          // A release claims the stage before merging. A publication may also
+          // be waiting there, even briefly after shipment has started.
+          sql`(${task.stage} <> 'released' or (
+            not exists (select 1 from publication p where p.task_id=${task.id} and p.status='waiting')
+            and (exists (select 1 from delivery d where d.task_id=${task.id} and d.kind='release')
+              or exists (select 1 from publication p where p.task_id=${task.id} and p.status='failed'))
+          ))`,
           notInArray(task.id, seen),
           eq(taskOverlay.adjustmentIds, ids),
         ),
@@ -121,15 +127,14 @@ export async function measureAdjustments(db: Database) {
         .from(adjustments)
         .where(and(eq(adjustments.id, item.id), eq(adjustments.state, 'applied')))
       if (!repo || !row?.before || !row.appliedAt) return
-      // Even a complete baseline can lose a task to an adjusted continuation.
-      const ids = (await activeRows(tx, repo.id)).map((r) => r.id)
-      const before = await sample(
-        tx,
-        repo.fullName,
-        ids.filter((id) => id !== row.id),
-        true,
-      )
-      const after = await sample(tx, repo.fullName, ids, false)
+      // Refresh settled tasks, but never substitute a different configuration
+      // when the owner undoes a prior adjustment during this window.
+      const { adjustmentIds } = row.before
+      const before = {
+        ...(await sample(tx, repo.fullName, adjustmentIds, true)),
+        adjustmentIds,
+      }
+      const after = await sample(tx, repo.fullName, [...adjustmentIds, row.id], false)
       const result = compare(before, after)
       await tx
         .update(adjustments)

@@ -7,7 +7,7 @@ import type { CheckSpec } from '../factory/evidence'
 
 export function activeRows(db: Database, repositoryId: number) {
   return db
-    .select({ id: adjustments.id, change: adjustments.change })
+    .select({ id: adjustments.id, change: adjustments.change, appliedAt: adjustments.appliedAt })
     .from(adjustments)
     .where(
       and(
@@ -18,9 +18,43 @@ export function activeRows(db: Database, repositoryId: number) {
     .orderBy(asc(adjustments.appliedAt), asc(adjustments.id))
 }
 
-export async function activeChanges(db: Database, repositoryId: number, taskId?: number) {
-  const rows = await activeRows(db, repositoryId)
+export function reservedCheck(base: CheckSpec[], name: string) {
+  if (['changeset', 'install'].includes(name) || base.some((c) => c.name === name)) return true
+  // checksForHead can add a mandatory test when the only check is npm ci.
+  return (
+    base.length === 1 &&
+    /^npm[ \t]+ci$/.test(base[0].command.trim()) &&
+    name === (base[0].name === 'test' ? 'npm-test' : 'test')
+  )
+}
+
+export async function activeChanges(
+  db: Database,
+  repositoryId: number,
+  taskId?: number,
+  base?: CheckSpec[],
+) {
+  let rows = await activeRows(db, repositoryId)
   if (taskId !== undefined) {
+    // The recipe or owner settings can change after approval. Refuse a
+    // collision under the repository lock before recording this task's exposure.
+    if (base) {
+      const conflicts = rows.filter(
+        ({ change }) => change.kind === 'addCheck' && reservedCheck(base, change.name),
+      )
+      if (conflicts.length) {
+        await db
+          .update(adjustments)
+          .set({ state: 'refused', reason: 'reserved', decidedAt: new Date() })
+          .where(
+            inArray(
+              adjustments.id,
+              conflicts.map((row) => row.id),
+            ),
+          )
+        rows = rows.filter((row) => !conflicts.includes(row))
+      }
+    }
     // Once a task has crossed configurations no later retry can make it comparable.
     await db
       .insert(taskOverlay)

@@ -10,6 +10,7 @@ import { openBlockersOf } from './blocker-check'
 import { BlockedByOpenIssues } from './blockers'
 import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
+import { DEFAULT_CHECKS } from './evidence'
 import { withRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
 
@@ -133,7 +134,10 @@ async function execute(
       })
       if (changed) throw new IssueChanged(changed)
       await refuseWhileBlocked(deps, row.repository, issue, readIssue)
-      const saved = await loadRepoConfig(db, row.repository, row.id)
+      // Read from GitHub before any sandbox exists, so nothing the agent does can change it.
+      const recipe = await deps.fetchRecipe?.(row.repository, token)
+      const inherited = withRecipe({ egress: [] }, recipe).checks ?? deps.checks ?? DEFAULT_CHECKS
+      const saved = await loadRepoConfig(db, row.repository, row.id, inherited)
       const stop = await costStop(db, taskId, saved.costLimitUsd)
       if (stop) throw new Error(stop)
       return {
@@ -141,8 +145,7 @@ async function execute(
         issue,
         saved,
         knowledge: await knowledgeAllowed(deps, row.repository, issue, token, factory),
-        // Read from GitHub before any sandbox exists, so nothing the agent does can change it.
-        recipe: await deps.fetchRecipe?.(row.repository, token),
+        recipe,
         clarifications: await clarificationsOf(deps, taskId),
       }
     })
