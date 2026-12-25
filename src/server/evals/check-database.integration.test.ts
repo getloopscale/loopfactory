@@ -166,7 +166,7 @@ it('bounds the whole migration and removes its database before returning the tim
   expect(await sourceState()).toEqual(original)
 })
 
-it('listens only on the private evaluation socket and migrates as an unprivileged role', async () => {
+it('runs migrations in a separate cluster as an unprivileged role', async () => {
   writeFileSync(
     join(folder, 'candidate.sql'),
     `create table migration_identity as select current_user as role_name,

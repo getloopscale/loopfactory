@@ -179,10 +179,12 @@ it('reports a failed cleanup even when preparation outlives the hook', async () 
   await expect(check.dispose()).rejects.toThrow('Could not remove evaluation database')
 })
 
-it('only sends the source connection to pg_dump on the Docker path', async () => {
+it('only sends the source connection to pg_dump', async () => {
   const io = fake()
   const db = await checkDatabase(env, io)
   try {
+    expect(io.sourceMajor).not.toHaveBeenCalled()
+    expect(io.transfer.mock.calls[0][0]).toBe('pg_dump')
     expect(db.storage.servers!.primary.host).toMatch(/^\//)
     expect(db.storage.servers!.primary.user).toBe('candidate')
     expect(
@@ -256,6 +258,10 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+function serverCommands() {
+  return commands.exec.mock.calls.filter(([, args]) => args[0] !== '--version')
+}
+
 function local(bin: string) {
   vi.stubEnv('PATH', '/test/bin')
   commands.access.mockImplementation((path) => {
@@ -276,12 +282,11 @@ it.each(['/test/bin', '/usr/lib/postgresql/17/bin'])(
     try {
       expect(io.start).not.toHaveBeenCalled()
       expect(io.sourceMajor).toHaveBeenCalledWith(expect.objectContaining({ database: 'factory' }))
-      expect(commands.exec.mock.calls.map(([tool]) => tool)).toEqual([
-        join(bin, 'initdb'),
+      expect(serverCommands().map(([tool]) => tool)).toEqual([
         join(bin, 'initdb'),
         join(bin, 'pg_ctl'),
       ])
-      expect(commands.exec.mock.calls[1][1]).toEqual(
+      expect(serverCommands()[0][1]).toEqual(
         expect.arrayContaining([
           join(root, 'data'),
           '--auth-host=reject',
@@ -301,7 +306,7 @@ it.each(['/test/bin', '/usr/lib/postgresql/17/bin'])(
     } finally {
       await db.dispose()
     }
-    expect(commands.exec).toHaveBeenCalledTimes(4)
+    expect(serverCommands()).toHaveLength(3)
     expect(existsSync(root)).toBe(false)
   },
 )
@@ -310,7 +315,7 @@ it('refuses a local initdb that differs from the source major version', async ()
   const io = local('/test/bin')
   commands.exec.mockReturnValue('initdb (PostgreSQL) 16.9')
   await expect(checkDatabase(env, io)).rejects.toThrow(/16\.9.*source PostgreSQL 17/)
-  expect(commands.exec).toHaveBeenCalledTimes(1)
+  expect(serverCommands()).toHaveLength(0)
   expect(commands.spawn).not.toHaveBeenCalled()
   expect(io.start).not.toHaveBeenCalled()
 })
@@ -378,3 +383,58 @@ it.each(['initdb', 'start', 'migrate'])('removes local files after %s fails', as
   expect(commands.exec.mock.calls.some(([, args]) => args.includes('stop'))).toBe(step !== 'initdb')
   expect(io.start).not.toHaveBeenCalled()
 })
+
+const allTools = ['initdb', 'pg_ctl', 'pg_dump', 'pg_restore']
+it.each([
+  { scenario: 'older clients', present: ['pg_dump', 'pg_restore'] },
+  { scenario: 'an older installation', present: allTools },
+  { scenario: 'an older controller', present: ['pg_ctl'] },
+  { scenario: 'an older restore tool', present: ['pg_restore'] },
+  ...allTools.map((stale) => ({ scenario: 'a stale ' + stale, present: allTools, stale })),
+  { scenario: 'a broken client wrapper', present: ['pg_dump'], broken: true },
+])('uses the complete PostgreSQL 17 installation after $scenario on PATH', async (entry) => {
+  const io = local('/pg17')
+  vi.stubEnv('PATH', '/earlier:/pg17')
+  commands.access.mockImplementation((path) => {
+    if (dirname(path) === '/pg17' || entry.present.some((name) => path === '/earlier/' + name))
+      return
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+  })
+  commands.exec.mockImplementation((path) => {
+    if (dirname(path) === '/pg17') return 'tool (PostgreSQL) 17.4'
+    if ('broken' in entry) throw new Error('missing default cluster')
+    if ('stale' in entry && path !== '/earlier/' + entry.stale) return 'tool (PostgreSQL) 17.4'
+    return 'tool (PostgreSQL) 16.9'
+  })
+  const db = await checkDatabase(env, io)
+  await db.dispose()
+  expect(io.start).not.toHaveBeenCalled()
+  expect(serverCommands().map(([path]) => path)).toEqual([
+    '/pg17/initdb',
+    '/pg17/pg_ctl',
+    '/pg17/pg_ctl',
+  ])
+  expect(commands.spawn.mock.calls.map(([path]) => path)).toEqual([
+    '/pg17/pg_dump',
+    '/pg17/pg_restore',
+  ])
+})
+
+it.each([
+  { dump: 16, restore: 16 },
+  { dump: 17, restore: 16 },
+  { dump: 18, restore: 17 },
+])(
+  'refuses incompatible clients before startup (dump $dump, restore $restore)',
+  async ({ dump, restore }) => {
+    const io = local('/test/bin')
+    commands.exec.mockImplementation((path) => {
+      const major = path.endsWith('pg_dump') ? dump : path.endsWith('pg_restore') ? restore : 17
+      return `tool (PostgreSQL) ${major}.4`
+    })
+    await expect(checkDatabase(env, io)).rejects.toThrow(/pg_dump and pg_restore/)
+    expect(serverCommands()).toHaveLength(0)
+    expect(commands.spawn).not.toHaveBeenCalled()
+    expect(io.start).not.toHaveBeenCalled()
+  },
+)

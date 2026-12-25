@@ -97,33 +97,86 @@ export function isolatedPostgres(socket: string, docker = dockerCommand) {
   }
 }
 
+const toolNames = ['initdb', 'pg_ctl', 'pg_dump', 'pg_restore'] as const
+type Tools = Record<(typeof toolNames)[number], string>
+
 function localTools() {
-  const dirs = [
+  const dirs = new Set([
     '/usr/lib/postgresql/17/bin',
     ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
-  ]
-  function find(tool: string) {
-    for (const dir of dirs) {
-      const path = resolve(dir, tool)
-      try {
-        accessSync(path, constants.X_OK)
-        return path
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
+  ])
+  function executable(path: string) {
+    try {
+      accessSync(path, constants.X_OK)
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return false
+      throw error
     }
   }
-  const initdb = find('initdb')
-  const pg_ctl = find('pg_ctl')
-  if (!initdb && !pg_ctl) return undefined
-  const pg_dump = find('pg_dump')
-  const pg_restore = find('pg_restore')
-  if (!initdb || !pg_ctl || !pg_dump || !pg_restore)
-    throw new Error('Local evaluation requires initdb, pg_ctl, pg_dump and pg_restore')
-  return { initdb, pg_ctl, pg_dump, pg_restore }
+  const candidates = [...dirs].map((dir) => {
+    const tools: Partial<Tools> = {}
+    for (const name of toolNames) {
+      const path = resolve(dir, name)
+      if (executable(path)) tools[name] = path
+    }
+    return tools
+  })
+  return candidates.some(({ initdb, pg_ctl }) => initdb || pg_ctl) ? candidates : undefined
 }
 
-type Tools = NonNullable<ReturnType<typeof localTools>>
+function compatibleTools(candidates: Partial<Tools>[], sourceMajor: number): Tools {
+  // Prefer a complete installation over wrappers or individual tools earlier on PATH.
+  const byMajor = new Map<number, Partial<Tools>>()
+  let firstInitdb: string | undefined
+  const failures: unknown[] = []
+  for (const candidate of candidates) {
+    const installation: Partial<Tools> = {}
+    for (const name of toolNames) {
+      const path = candidate[name]
+      if (!path) continue
+      let version: string
+      try {
+        version = localCommand(path, ['--version'])
+      } catch (error) {
+        failures.push(error)
+        continue
+      }
+      const major = Number(version.match(/PostgreSQL\) (\d+)/)?.[1])
+      if (!major) {
+        failures.push(new Error(`Cannot determine PostgreSQL version of ${path}: ${version}`))
+        continue
+      }
+      if (name === 'initdb') firstInitdb ??= version
+      const tools = byMajor.get(major) ?? {}
+      tools[name] ??= path
+      byMajor.set(major, tools)
+      if (major === 17) installation[name] = path
+    }
+    const { initdb, pg_ctl, pg_dump, pg_restore } = installation
+    if (sourceMajor === 17 && initdb && pg_ctl && pg_dump && pg_restore)
+      return { initdb, pg_ctl, pg_dump, pg_restore }
+  }
+
+  const { initdb, pg_ctl } = byMajor.get(17) ?? {}
+  if (firstInitdb && (!initdb || sourceMajor !== 17))
+    throw new Error(
+      `Local ${initdb ? 'initdb (PostgreSQL) 17' : firstInitdb}, source PostgreSQL ${sourceMajor}. Both must be PostgreSQL 17`,
+    )
+
+  // Split installations can use a matching pair of newer dump and restore clients.
+  if (initdb && pg_ctl) {
+    for (const major of [...byMajor.keys()].sort((a, b) => a - b)) {
+      const { pg_dump, pg_restore } = byMajor.get(major)!
+      if (major >= 17 && pg_dump && pg_restore) return { initdb, pg_ctl, pg_dump, pg_restore }
+    }
+  }
+  throw new Error(
+    'Local evaluation requires PostgreSQL 17 initdb, pg_ctl, pg_dump and pg_restore',
+    { cause: failures[0] },
+  )
+}
 
 function localCommand(tool: string, args: string[]) {
   // The temporary server must not inherit the factory's credentials.
@@ -135,12 +188,7 @@ function localCommand(tool: string, args: string[]) {
   }).trim()
 }
 
-function localPostgres(tools: Tools, dir: string, socket: string, sourceMajor: number) {
-  const version = localCommand(tools.initdb, ['--version'])
-  const major = version.match(/PostgreSQL\) (\d+)/)?.[1]
-  if (Number(major) !== sourceMajor)
-    throw new Error(`Local ${version} does not match source PostgreSQL ${sourceMajor}`)
-
+function localPostgres(tools: Tools, dir: string, socket: string) {
   const data = join(dir, 'data')
   localCommand(tools.initdb, [
     '-U',
@@ -328,11 +376,13 @@ export async function checkDatabase(
   }
   try {
     mkdirSync(host)
-    const tools = io.localTools()
-    if (tools) {
+    const candidates = io.localTools()
+    let tools: Tools | undefined
+    if (candidates) {
       const major = await io.sourceMajor(origin)
       signal.throwIfAborted()
-      stop = localPostgres(tools, dir, host, major)
+      tools = compatibleTools(candidates, major)
+      stop = localPostgres(tools, dir, host)
     } else {
       // The parent is mode 0700. Allow the container's postgres uid to create its socket.
       chmodSync(host, 0o777)
