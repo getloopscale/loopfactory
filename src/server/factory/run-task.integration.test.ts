@@ -2566,6 +2566,150 @@ const reviewsOf = async (taskId: number) =>
 const finding = { severity: 'major', file: 'src/truncate.js', issue: 'max=0 is not rejected' }
 
 describe('runTask review loop', () => {
+  const candidate = (agent: CodingHarness) => ({ name: agent.name, harness: () => agent })
+
+  it('uses a fresh builder session without a quota reason when no other reviewer can start', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const review = approving()
+    const result = await runTask(
+      deps(new FakeSandbox(changed()), {
+        harness: {
+          ...builder,
+          name: 'codex',
+          run: (backend, input) =>
+            input.role === 'reviewer' ? review.run(backend, input) : builder.run(backend, input),
+        },
+        automaticReviewers: () => [],
+        reviewer: () => undefined,
+      }),
+      id,
+    )
+    expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    expect(review.prompts).toHaveLength(1)
+    expect(builder.resumed).toEqual([])
+    expect(await reviewsOf(id)).toMatchObject([{ reviewer: 'codex', summary: 'ok' }])
+  })
+
+  it.each(['egress', 'prepare'] as const)(
+    'does not require an unused reviewer whose %s fails',
+    async (step) => {
+      const id = await seedTask()
+      const codex = { ...approving(), name: 'codex' }
+      const unused = vi.fn(async () => {
+        throw new Error('unused Claude setup failed')
+      })
+      const claude = { ...approving(), name: 'claude-code', [step]: unused }
+      const result = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: { ...okHarness, name: 'loopcode' },
+          automaticReviewers: () => [candidate(codex), candidate(claude)],
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+      expect(unused).not.toHaveBeenCalled()
+      expect(await reviewsOf(id)).toMatchObject([{ reviewer: 'codex', summary: 'ok' }])
+    },
+  )
+
+  it('falls back to a fresh codex review for quota and restores the preferred reviewer at renewal', async () => {
+    const id = await seedTask()
+    const reset = new Date('2026-12-27T20:00:00Z')
+    const builder = resumableBuilder()
+    const sandbox = new FakeSandbox(changed())
+    const rule = { domain: 'review.example.com', headers: { authorization: 'test' } }
+    const prepare = vi.fn(async () => {
+      expect(sandbox.inForce).toContainEqual(rule)
+      expect(attachesGithubCredential(sandbox.inForce)).toBe(false)
+    })
+    const claude = { ...approving(), name: 'claude-code', egress: async () => [rule], prepare }
+    const fallback = reviewerSaying(verdictJson('changes', [finding]))
+    const codex: CodingHarness = {
+      ...builder,
+      name: 'codex',
+      run: (backend, input) =>
+        input.role === 'reviewer' ? fallback.run(backend, input) : builder.run(backend, input),
+      resume: async (...args) => {
+        expect(args[2].role).toBe('builder')
+        expect(fallback.prompts).toHaveLength(1)
+        expect(prepare).not.toHaveBeenCalled()
+        expect(sandbox.inForce).not.toContainEqual(rule)
+        vi.setSystemTime(reset)
+        return builder.resume!(...args)
+      },
+    }
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-27T19:59:00Z'))
+      // With no known stop, the first task picks Claude and records the provider's refusal.
+      const first = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: { ...okHarness, name: 'codex' },
+          automaticReviewers: () => [
+            candidate({
+              ...okHarness,
+              name: 'claude-code',
+              run: async () => ({
+                ok: false,
+                summary: 'usage limit',
+                quota: { message: 'usage limit', resetsAt: 'Dec 27, 8pm (UTC)' },
+              }),
+            }),
+          ],
+        }),
+        await seedTask(8),
+      )
+      expect(first).toMatchObject({
+        status: 'failed',
+        stage: 'review',
+        error: expect.stringContaining('claude-code quota ran out'),
+      })
+
+      // A later refusal with no usable renewal cannot cancel the known stop.
+      await getDb()
+        .insert(stageEvent)
+        .values({
+          taskId: await seedTask(9),
+          stage: 'failed',
+          detail: {
+            quota: true,
+            error: 'the claude-code quota ran out: usage limit',
+            resetsAt: 'unknown',
+          },
+        })
+
+      const result = await runTask(
+        deps(sandbox, {
+          harness: codex,
+          automaticReviewers: () => [candidate(claude)],
+        }),
+        id,
+      )
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(fallback.prompts).toHaveLength(1)
+    expect(builder.resumed).toHaveLength(1)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expectCredentialOnlyForNetworkSteps(sandbox)
+    expect(claude.prompts).toHaveLength(1)
+    const reason = `Skipped claude-code because its quota is exhausted until ${reset.toISOString()}.`
+    expect(await reviewsOf(id)).toMatchObject([
+      { reviewer: 'codex', verdict: 'changes', summary: expect.stringContaining(reason) },
+      { reviewer: 'claude-code', verdict: 'approve', summary: 'ok' },
+    ])
+    const stages = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'review')))
+      .orderBy(stageEvent.id)
+    expect(stages[0].detail).toMatchObject({ reviewer: 'codex', reviewerReason: reason })
+    expect(stages[1].detail).not.toHaveProperty('reviewerReason')
+  })
+
   it('opens the pull request with the review in it when the reviewer approves', async () => {
     const id = await seedTask()
     const reviewer = reviewerSaying(verdictJson('approve', [], 'Does what the issue asks.'))
