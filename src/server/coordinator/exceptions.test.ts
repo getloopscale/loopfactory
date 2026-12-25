@@ -152,14 +152,14 @@ describe('recognising the exceptions of a task', () => {
     ])
   })
 
-  it('leaves a deploy interruption to the environment retry', () => {
-    const detail = {
-      error: 'the worker that ran this job stopped',
-      job: 'run-task',
-      deployAttemptId: 83,
+  it('leaves a deploy interruption to retry-due even past the automatic limit', () => {
+    for (const job of ['run-task', 'resume-task']) {
+      const stopped = { error: 'the worker that ran this job stopped', job }
+      const detail = { ...stopped, deployAttemptId: 83 }
+      expect(recognise(failedWith(detail, 2))).toEqual([])
+      expect(recognise(failedWith(detail, 3))).toEqual([])
+      expect(recognise(failedWith(stopped, 3))).toMatchObject([{ kind: 'failure' }])
     }
-    expect(recognise(failedWith(detail, 2))).toEqual([])
-    expect(recognise(failedWith(detail, 3))).toMatchObject([{ kind: 'environment' }])
   })
 
   it('leaves alone a failure of the environment that still has automatic retries', () => {
