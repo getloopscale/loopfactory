@@ -315,7 +315,7 @@ export async function readyToDeliver(deps: RunTaskDeps, message: Message): Promi
   const stored = await storedSession(db, { taskId: row.id, role: 'builder' })
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await (deps.fetchIssue ?? defaultFetchIssue)(row.repository, row.issueNumber, token)
-  const repo = await loadRepoConfig(db, row.repository)
+  const repo = await loadRepoConfig(db, row.repository, row.id)
   const reason = await costStop(db, row.id, repo.costLimitUsd)
   if (reason) return { delivery: 'failed', reason }
   const labels = labelsWithRepoChoice(issue.labels ?? [], repo)

@@ -58,13 +58,25 @@ export function validBranch(name: string): boolean {
 export const DOMAIN = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 
 /** The owner's settings for a repository, matched without regard to case as GitHub does. */
-export async function loadRepoConfig(db: Database, fullName: string): Promise<RepoConfig> {
-  const [row] = await db
+export async function loadRepoConfig(
+  db: Database,
+  fullName: string,
+  taskId?: number,
+): Promise<RepoConfig> {
+  // Serialize the read and its record with application, undo and measurement.
+  return taskId === undefined
+    ? readConfig(db, fullName)
+    : db.transaction((tx) => readConfig(tx, fullName, taskId))
+}
+
+async function readConfig(db: Database, fullName: string, taskId?: number): Promise<RepoConfig> {
+  const query = db
     .select()
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
+  const [row] = await (taskId === undefined ? query : query.for('share'))
   if (!row) return NO_CONFIG
-  const changes = await activeChanges(db, row.id)
+  const changes = await activeChanges(db, row.id, taskId)
   const { minutes, usd } = limits(row, changes)
   return {
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,

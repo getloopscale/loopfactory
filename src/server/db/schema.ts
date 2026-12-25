@@ -2045,3 +2045,14 @@ export const overlayAdjustment = pgTable(
       .where(sql`${t.state} = 'applied'`),
   ],
 )
+
+/** The first overlay used for work on a task. Null IDs mark a task that later used a different overlay. */
+export const taskOverlay = pgTable('task_overlay', {
+  taskId: integer('task_id')
+    .primaryKey()
+    .references(() => task.id, { onDelete: 'cascade' }),
+  adjustmentIds: integer('adjustment_ids').array(),
+  firstRead: timestamp('first_read', { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`),
+})

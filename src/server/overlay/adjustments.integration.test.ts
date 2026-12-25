@@ -107,6 +107,7 @@ it.each([true, false])(
       select 1,'a/b',n,'work',$1,now()+($2::int-5)*interval '1 minute' from generate_series($2::int,$2::int+9) n`,
         [stage, start],
       )
+      await recordReads(start, 10)
     }
     await getPool().query(
       "insert into ingress(delivery_id,event,payload,outcome,code,reason) values('d','issues','{}','task_created','issue_labeled','r')",
@@ -190,9 +191,14 @@ it('counts per-task outcomes once and excludes answers from the coordinator', as
  insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok) values(1,'builder','fake',1,1,100,true),(1,'builder','fake',2,2,100,true),(2,'builder','fake',1,5,100,true);
  insert into evidence(task_id,name,command,sha,exit_code,timed_out,passed,output,duration_ms) values(1,'test','test','sha',1,false,false,'',100);
  `)
-  const result = await sample(db, 'a/b', new Date(0), false)
+  await recordReads(1, 2)
+  const result = await sample(db, 'a/b', [], false)
   expect(result).toEqual({ tasks: [1, 2], sentBack: 0.5, red: 0.5, cost: 4, autonomous: 0.5 })
 })
+
+async function recordReads(start: number, count: number) {
+  for (let id = start; id < start + count; id++) await loadRepoConfig(getDb(), 'a/b', id)
+}
 
 async function seedHistory(count: number, stage = 'released') {
   await getPool().query(
@@ -203,6 +209,7 @@ async function seedHistory(count: number, stage = 'released') {
    select 1,'a/b',n,'work',$2,now()-interval '1 day' from generate_series(1,$1::int) n`,
     [count, stage],
   )
+  await recordReads(1, count)
 }
 
 it('stops at the exact cumulative decimal limit and measures the same cost', async () => {
@@ -213,7 +220,7 @@ it('stops at the exact cumulative decimal limit and measures the same cost', asy
     `insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok) values(1,'builder','fake',1,1.234564,100,true),(1,'builder','fake',2,0.015436,100,true)`,
   )
   expect.soft(await costStop(getDb(), 1, 1.25)).toContain('cost limit')
-  expect((await sample(getDb(), 'a/b', new Date(), true)).cost).toBe(1.25)
+  expect((await sample(getDb(), 'a/b', [], true)).cost).toBe(1.25)
 })
 
 it('keeps a partial baseline open and refreshes it when an earlier task settles', async () => {
@@ -228,6 +235,7 @@ it('keeps a partial baseline open and refreshes it when an earlier task settles'
   await getPool()
     .query(`insert into task(ingress_id,repository,issue_number,issue_title,stage,created_at)
    select 1,'a/b',n,'work','failed',now()+interval '1 minute' from generate_series(11,20) n`)
+  await recordReads(11, 10)
   await measureAdjustments(db)
   expect((await db.select().from(overlayAdjustment))[0].state).toBe('applied')
   await getPool().query("update task set stage='failed' where id=10")
@@ -242,10 +250,10 @@ it('excludes pending retries from both windows until the task succeeds', async (
   await seedHistory(13, 'failed')
   await getPool().query(`insert into stage_event(task_id,stage,detail) values
     (1,'failed','{"quota":true}'),(2,'failed','{"blockedBy":[4]}'),(13,'failed','{"error":"fetch failed"}')`)
-  const after = () => sample(getDb(), 'a/b', new Date(0), false)
+  const after = () => sample(getDb(), 'a/b', [], false)
   expect.soft((await after()).tasks).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
   expect
-    .soft((await sample(getDb(), 'a/b', new Date(), true)).tasks)
+    .soft((await sample(getDb(), 'a/b', [], true)).tasks)
     .toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3])
   await getPool().query(`update task set stage='released' where id=1;
     insert into delivery(task_id,kind,tag,url,sha,actor) values(1,'release','v1','url','sha','factory')`)
@@ -296,4 +304,44 @@ it('reports stable input error codes without storing invalid requests', async ()
     expect.soft((await response.json()).error).toEqual(error)
   }
   expect(await getDb().select().from(overlayAdjustment)).toEqual([])
+})
+
+it('counts a queued task on its first overlay read and excludes mixed retries from both windows', async () => {
+  const db = getDb()
+  await seedHistory(9)
+  await getPool().query(
+    "insert into task(ingress_id,repository,issue_number,issue_title,created_at) select 1,'a/b',n,'queued',now()-interval '1 day' from generate_series(10,12) n",
+  )
+  await loadRepoConfig(db, 'a/b', 11)
+  const row = await propose(db, 'a/b', 'specialist', input)
+  expect(row.before?.tasks).toHaveLength(9)
+  for (const id of [10, 11])
+    expect((await loadRepoConfig(db, 'a/b', id)).adjustments).toEqual([input.change])
+  await getPool().query(`update task set stage='released' where id in (10,11,12);
+    insert into task(ingress_id,repository,issue_number,issue_title,stage,created_at)
+    select 1,'a/b',n,'next','failed',now()+interval '1 minute' from generate_series(13,22) n`)
+  await recordReads(13, 10)
+  await measureAdjustments(db)
+  const [result] = await db.select().from(overlayAdjustment)
+  expect.soft(result.before?.tasks).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1])
+  expect.soft(result.after?.tasks).toEqual([10, 13, 14, 15, 16, 17, 18, 19, 20, 21])
+  expect(result).toMatchObject({ state: 'applied', reason: 'waitingBaseline', decidedAt: null })
+})
+
+it('rechecks a full baseline after a retry and never substitutes a different overlay', async () => {
+  const db = getDb()
+  const previous = await propose(db, 'a/b', 'specialist', input)
+  await seedHistory(1)
+  await ownerAction(db, 'a/b', previous.id, 'undo')
+  await getPool().query(`insert into task(ingress_id,repository,issue_number,issue_title,stage)
+    select 1,'a/b',n,'work','released' from generate_series(2,21) n`)
+  await recordReads(2, 10)
+  const current = await propose(db, 'a/b', 'specialist', input)
+  expect(current.before?.tasks).toHaveLength(10)
+  await recordReads(11, 11)
+  await measureAdjustments(db)
+  const result = (await db.select().from(overlayAdjustment)).find((r) => r.id === current.id)!
+  expect(result.before?.tasks).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2])
+  expect(result.after?.tasks).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
+  expect(result.state).toBe('applied')
 })

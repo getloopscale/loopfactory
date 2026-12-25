@@ -133,7 +133,7 @@ async function execute(
       })
       if (changed) throw new IssueChanged(changed)
       await refuseWhileBlocked(deps, row.repository, issue, readIssue)
-      const saved = await loadRepoConfig(db, row.repository)
+      const saved = await loadRepoConfig(db, row.repository, row.id)
       const stop = await costStop(db, taskId, saved.costLimitUsd)
       if (stop) throw new Error(stop)
       return {

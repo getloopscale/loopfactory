@@ -2,12 +2,12 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Change } from '../../shared/overlay'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
-import { agentRun, overlayAdjustment as adjustments } from '../db/schema'
+import { agentRun, overlayAdjustment as adjustments, taskOverlay } from '../db/schema'
 import type { CheckSpec } from '../factory/evidence'
 
-export async function activeChanges(db: Database, repositoryId: number) {
-  const rows = await db
-    .select({ change: adjustments.change })
+export function activeRows(db: Database, repositoryId: number) {
+  return db
+    .select({ id: adjustments.id, change: adjustments.change })
     .from(adjustments)
     .where(
       and(
@@ -16,6 +16,21 @@ export async function activeChanges(db: Database, repositoryId: number) {
       ),
     )
     .orderBy(asc(adjustments.appliedAt), asc(adjustments.id))
+}
+
+export async function activeChanges(db: Database, repositoryId: number, taskId?: number) {
+  const rows = await activeRows(db, repositoryId)
+  if (taskId !== undefined) {
+    // Once a task has crossed configurations no later retry can make it comparable.
+    await db
+      .insert(taskOverlay)
+      .values({ taskId, adjustmentIds: rows.map((row) => row.id) })
+      .onConflictDoUpdate({
+        target: taskOverlay.taskId,
+        set: { adjustmentIds: null },
+        setWhere: sql`${taskOverlay.adjustmentIds} <> excluded.adjustment_ids`,
+      })
+  }
   return rows.map((row) => row.change)
 }
 

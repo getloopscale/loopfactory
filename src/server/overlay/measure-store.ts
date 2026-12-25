@@ -1,11 +1,18 @@
-import { and, asc, desc, eq, inArray, notInArray, lt, gte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm'
 import { retryableFailure } from '../../shared/panel'
 import { retryAt } from '../factory/auto-retry'
 import { automaticRunsSincePerson } from '../panel/queries'
 import type { Database } from '../db'
-import { decision, overlayAdjustment as adjustments, repository, task } from '../db/schema'
+import {
+  decision,
+  overlayAdjustment as adjustments,
+  repository,
+  task,
+  taskOverlay,
+} from '../db/schema'
 import { answeredByPerson } from '../panel/business-metrics'
 import { byPerson } from '../metrics/history'
+import { activeRows } from './effective'
 import { compare, summarize, WINDOW } from './measure'
 
 // A failed task is settled only once the same retry policy used by the board has no next run.
@@ -24,9 +31,9 @@ function pendingRetry(row: {
 }
 
 /** Skip unsettled failures before filling either ten-task window. */
-export async function sample(db: Database, name: string, at: Date, before: boolean) {
-  // Drizzle drops table qualifiers in single-table selections. Correlate each subquery
-  // explicitly, otherwise its own id shadows the task id.
+export async function sample(db: Database, name: string, ids: number[], before: boolean) {
+  // A task can wait in the queue across application. Partition and order by
+  // actual overlay reads, skipping mixed tasks and work without a recorded read.
   const batch = (seen: number[]) =>
     db
       .select({
@@ -51,15 +58,16 @@ export async function sample(db: Database, name: string, at: Date, before: boole
         >`(select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id="task"."id")`,
       })
       .from(task)
+      .innerJoin(taskOverlay, eq(taskOverlay.taskId, task.id))
       .where(
         and(
           sql`lower(${task.repository})=lower(${name})`,
           inArray(task.stage, ['released', 'failed', 'handoff']),
           notInArray(task.id, seen),
-          before ? lt(task.createdAt, at) : gte(task.createdAt, at),
+          eq(taskOverlay.adjustmentIds, ids),
         ),
       )
-      .orderBy(...[task.createdAt, task.id].map((col) => (before ? desc(col) : asc(col))))
+      .orderBy(...[taskOverlay.firstRead, task.id].map((col) => (before ? desc(col) : asc(col))))
       .limit(WINDOW)
   const rows: Awaited<ReturnType<typeof batch>> = []
   const seen: number[] = []
@@ -113,11 +121,15 @@ export async function measureAdjustments(db: Database) {
         .from(adjustments)
         .where(and(eq(adjustments.id, item.id), eq(adjustments.state, 'applied')))
       if (!repo || !row?.before || !row.appliedAt) return
-      const before =
-        row.before.tasks.length === WINDOW
-          ? row.before
-          : await sample(tx, repo.fullName, row.appliedAt, true)
-      const after = await sample(tx, repo.fullName, row.appliedAt, false)
+      // Even a complete baseline can lose a task to an adjusted continuation.
+      const ids = (await activeRows(tx, repo.id)).map((r) => r.id)
+      const before = await sample(
+        tx,
+        repo.fullName,
+        ids.filter((id) => id !== row.id),
+        true,
+      )
+      const after = await sample(tx, repo.fullName, ids, false)
       const result = compare(before, after)
       await tx
         .update(adjustments)

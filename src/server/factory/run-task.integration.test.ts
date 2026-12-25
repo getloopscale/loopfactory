@@ -11430,6 +11430,13 @@ describe('repository overlay', () => {
     expect(fixes).toHaveLength(1)
     const row = await propose(db, 'paulo/app', 'specialist', proposal)
     await execute(8)
+    expect(
+      (
+        await getPool().query(
+          'select adjustment_ids from task_overlay join task on task.id=task_id where issue_number=8',
+        )
+      ).rows,
+    ).toEqual([{ adjustment_ids: [row.id] }])
     expect(fixes).toHaveLength(2)
     await execute(9, true)
     expect(observed[0]).toMatch(/Original guidance$/)
@@ -11484,7 +11491,7 @@ describe('repository overlay', () => {
         kind === 'instruction'
           ? proposal.change
           : { kind: 'enableSkill', role: 'builder', id: 'factory/planner' }
-      await propose(db, 'paulo/app', 'specialist', { ...proposal, change })
+      const adjustment = await propose(db, 'paulo/app', 'specialist', { ...proposal, change })
       const taskId = await seedTask()
       await db.update(task).set({ stage: 'done' }).where(eq(task.id, taskId))
       const [message] = await db
@@ -11497,6 +11504,13 @@ describe('repository overlay', () => {
         message,
       )
       expect(result).toMatchObject({ delivery: 'delivered' })
+      expect(
+        (
+          await getPool().query('select adjustment_ids from task_overlay where task_id=$1', [
+            taskId,
+          ])
+        ).rows,
+      ).toEqual([{ adjustment_ids: [adjustment.id] }])
       const input = run.mock.calls[0][1]
       expect(input.prompt).toContain('Original guidance')
       expect(input.prompt.includes(proposal.change.text)).toBe(kind === 'instruction')

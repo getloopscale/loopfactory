@@ -14,7 +14,7 @@ import { DEFAULT_CHECKS } from '../factory/evidence'
 import { SETTINGS_LOCK } from '../factory/settings'
 import { activeSkills, catalog, roleSelection, withSkillEnables } from '../factory/skill-catalog'
 import { ActionRefused } from '../panel/actions'
-import { activeChanges, checksFor, limits } from './effective'
+import { activeChanges, activeRows, checksFor, limits } from './effective'
 import { sample } from './measure-store'
 import { parseProposal, refusal } from './policy'
 
@@ -90,10 +90,11 @@ async function measuring(db: Database, id: number) {
 }
 async function application(db: Database, repo: Repo) {
   const appliedAt = new Date()
+  const ids = (await activeRows(db, repo.id)).map((row) => row.id)
   return {
     state: 'applied' as const,
     appliedAt,
-    before: await sample(db, repo.fullName, appliedAt, true),
+    before: await sample(db, repo.fullName, ids, true),
     reason: null,
   }
 }
