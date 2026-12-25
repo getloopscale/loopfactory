@@ -72,6 +72,7 @@ describe('records', () => {
     completedAt: 'now',
     quickCases: 5,
     judgeCases: 2,
+    caseJudge: { advisory: true, results: [{ id: 'a', verdict: { status: 'passed', evidence: [] } }] },
   })
   const folder = () => join(mkdtempSync(join(tmpdir(), 'passes-')), 'x', 'passes')
 

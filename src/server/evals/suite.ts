@@ -454,12 +454,14 @@ export async function checkWithRecord(
   if (found)
     return { ran: false, ok: true, reasons: [], changed: [], costNotes: [], accepted: found.fingerprint }
   let skipped = 0
+  let results: CaseResult[] = []
   const checked = await checkFromTestStart(testStartedAt, {
     ...input,
     readSetup: async () => setup,
     runQuick: async (at) => {
       const ran = await input.runQuick(at)
       skipped = ran.skipped.length
+      results = ran.results
       return ran
     },
   })
@@ -492,6 +494,12 @@ export async function checkWithRecord(
       completedAt: new Date(now()).toISOString(),
       quickCases: input.quickCases,
       judgeCases: input.judgeCases,
+      caseJudge: {
+        advisory: true,
+        results: results.flatMap(({ id, caseJudge }) =>
+          caseJudge ? [{ id, verdict: caseJudge.verdict }] : [],
+        ),
+      },
     })
   } catch (error) {
     return { ...checked, recorded: false, notRecorded: `the record could not be written: ${String(error)}` }

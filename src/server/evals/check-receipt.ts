@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { AGENT_CONFIGURATION } from './cases'
+import type { Judgement } from './judge-case'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -102,7 +103,9 @@ export type Pass = {
   commit: string
   completedAt: string
   quickCases: number
+  /** The readiness judge remains required. The delivered branches are advisory only. */
   judgeCases: number
+  caseJudge: { advisory: true; results: { id: string; verdict: Judgement }[] }
 }
 
 /** The quick cases and judge cases a pass has to cover; nothing skipped, none failed. */

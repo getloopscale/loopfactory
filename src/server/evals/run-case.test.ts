@@ -13,6 +13,7 @@ import { parseCodexResult } from '../factory/harness-codex'
 
 import type { EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, type CaseResult } from './compare'
+import type { judgeCase as judgeDelivery } from './judge-case'
 import { runCase } from './run-case'
 import { writeJson } from './suite'
 
@@ -173,6 +174,37 @@ afterEach(() => {
 })
 
 describe('runCase', () => {
+  it('reports the advisory verdict on the measured commit after releasing the agent sandbox', async () => {
+    const provider = sandbox()
+    const bundle = Buffer.from('delivery')
+    provider.backend.downloads.set('/tmp/eval-delivery.bundle', bundle)
+    const verdict = { status: 'failed', reason: 'missing test' } as const
+    const judgeCase = vi.fn<typeof judgeDelivery>(async () => {
+      expect(provider.stopped).toBe(1)
+      return verdict
+    })
+    const builder = agent('builder', planned(built()))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+    const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase)
+    expect(judgeCase).toHaveBeenCalledWith(expect.anything(), evalCase, { sha: 'b'.repeat(40), bundle })
+    expect(result).toMatchObject({ passed: true, caseJudge: { advisory: true, verdict } })
+  })
+
+  it('preserves the measured result when the advisory judge is unavailable', async () => {
+    const provider = sandbox()
+    provider.backend.downloads.set('/tmp/eval-delivery.bundle', Buffer.from('delivery'))
+    const builder = agent('builder', planned(built()))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+    const judgeCase = vi.fn().mockRejectedValue(new Error('unavailable'))
+    const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase)
+    expect(judgeCase).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({
+      passed: true,
+      reason: 'approved',
+      caseJudge: { advisory: true, verdict: { status: 'unmeasured' } },
+    })
+  })
+
   it("plans the sandbox and the agent's pass against the limits of the repository", async () => {
     const provider = sandbox()
     const given: number[] = []

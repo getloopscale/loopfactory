@@ -235,8 +235,11 @@ const noVitest = {
   reason: 'Withheld tests were not run successfully by Vitest on the reference',
 } as const
 
+// Workers and reporter share an OS identity. Even a complete report is advisory only.
+type JudgeDeps = { sandbox: IsolatedSandboxProvider; checkMs?: number; signal?: AbortSignal }
+
 export async function judgeCase(
-  deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
+  deps: JudgeDeps,
   c: EvalCase,
   delivery: Delivery,
 ): Promise<Judgement> {
@@ -246,7 +249,7 @@ export async function judgeCase(
 }
 
 async function measureCase(
-  deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
+  deps: JudgeDeps,
   c: EvalCase,
   delivery: Delivery,
   evidence: Evidence[],
@@ -267,15 +270,24 @@ async function measureCase(
   const referenceRoot = '/tmp/judge-reference'
   const candidateRoot = '/tmp/judge-candidate'
   try {
-    const sandbox = await createIsolatedSandbox(deps.sandbox, {
-      owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
-      egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
-      timeoutMs: Math.min(
-        deps.sandbox.maxSessionMs ?? Infinity,
-        360_000 + 2 * timeoutMs * c.checks.length,
-      ),
-    })
+    const sandbox = await createIsolatedSandbox(
+      deps.sandbox,
+      {
+        owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
+        egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
+        timeoutMs: Math.min(
+          deps.sandbox.maxSessionMs ?? Infinity,
+          360_000 + 2 * timeoutMs * c.checks.length,
+        ),
+      },
+      { signal: deps.signal },
+    )
+    let stopping: Promise<void> | undefined
+    const stop = () => (stopping ??= sandbox.stop())
+    const abort = () => void stop().catch(() => {})
+    deps.signal?.addEventListener('abort', abort, { once: true })
     try {
+      deps.signal?.throwIfAborted()
       const { backend } = sandbox
       await backend.uploadFile('/tmp/prepare.cjs', PREPARE)
       await backend.uploadFile('/tmp/delivery.bundle', delivery.bundle)
@@ -359,7 +371,8 @@ async function measureCase(
       }
       return { status: 'passed', evidence }
     } finally {
-      await sandbox.stop()
+      deps.signal?.removeEventListener('abort', abort)
+      await stop()
     }
   } catch (error) {
     return { status: 'failed', reason: String(error) }

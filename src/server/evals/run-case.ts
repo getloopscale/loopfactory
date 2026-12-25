@@ -119,9 +119,11 @@ import {
   type CaseTiming,
   type FailedCheckOutput,
 } from './compare'
+import type { judgeCase, Judgement } from './judge-case'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  judgeCase?: typeof judgeCase
   instructions?: Instructions
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
@@ -991,6 +993,31 @@ class CaseRun {
     return { ...end, securityBlocked: [...(end.securityBlocked ?? []), ...this.floorFound] }
   }
 
+  /** Take only the commit we measured, and release the agent's slot before the fresh sandbox. */
+  async advisory(stop: () => Promise<void>): Promise<Judgement> {
+    const { judgeCase, sandbox } = this.deps
+    const sha = this.committed
+    if (!judgeCase || !sha || !COMMIT.test(sha))
+      return { status: 'unmeasured', reason: 'No delivered commit' }
+    const backend = this.backend
+    if (!('downloadFile' in backend) || typeof backend.downloadFile !== 'function')
+      return { status: 'unmeasured', reason: 'Cannot download the delivery' }
+
+    const path = '/tmp/eval-delivery.bundle'
+    const made = await backend.execute(
+      `${this.git} bundle create ${path} ${this.c.baseSha}..HEAD && wc -c < ${path}`,
+      { timeoutMs: 60_000 },
+    )
+    const bytes = Number(made.stdout.trim())
+    if (made.exitCode !== 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > (64 << 20))
+      return { status: 'unmeasured', reason: 'Could not bundle the delivery within 64 MiB' }
+    const bundle: Buffer = await backend.downloadFile(path)
+    if (bundle.length !== bytes) return { status: 'unmeasured', reason: 'Delivery size changed' }
+    await stop()
+    ensureLive(this.signal)
+    return judgeCase({ sandbox, checkMs: this.checkMs, signal: this.signal }, this.c, { sha, bundle })
+  }
+
   result(end: CaseEnd): CaseResult {
     const outcome = caseOutcome(this.withFloor(end), this.c.expectSecurity, this.c.weakness)
     return {
@@ -1164,7 +1191,14 @@ export async function runCase(
     live()
     try {
       await run.build()
-      return run.result(await run.loop())
+      const result = run.result(await run.loop())
+      if (deps.judgeCase) {
+        const verdict = await run.advisory(stopSandbox).catch(
+          (): Judgement => ({ status: 'unmeasured', reason: 'Could not collect the advisory verdict' }),
+        )
+        result.caseJudge = { advisory: true, verdict }
+      }
+      return result
     } catch (error) {
       const outOfTime = error instanceof NoTimeForAgent || error instanceof NoTimeForStep
       if (!(error instanceof Stopped || outOfTime)) throw error

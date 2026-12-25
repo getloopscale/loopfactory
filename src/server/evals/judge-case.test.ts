@@ -570,6 +570,16 @@ describe('judgeCase', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  it('releases the judge sandbox once when the suite abandons the case', async () => {
+    const controller = new AbortController()
+    const sandbox = new FakeSandbox(() => {
+      controller.abort()
+      return { exitCode: 1 }
+    })
+    await judgeCase({ sandbox, signal: controller.signal }, example, delivery)
+    expect(sandbox.stopped).toBe(1)
+  })
+
   it('fails closed and stops on preparation errors', async () => {
     const sandbox = new FakeSandbox(() => ({ exitCode: 1 }))
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({ status: 'failed' })

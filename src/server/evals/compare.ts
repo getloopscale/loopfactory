@@ -1,10 +1,13 @@
 import { CODEX_PRICING } from '../factory/codex-cost'
 import { retryableFailure } from '../../shared/panel'
 import type { PlantedWeakness } from './cases'
+import type { Judgement } from './judge-case'
 
 /** What one case of the suite came to. */
 export type CaseResult = {
   id: string
+  /** Vitest workers share the reporter's OS identity. Never use this to decide a pass. */
+  caseJudge?: { advisory: true; verdict: Judgement }
   passed: boolean
   /** Why it passed or failed, in a line. */
   reason: string

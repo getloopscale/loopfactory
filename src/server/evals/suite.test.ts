@@ -632,6 +632,30 @@ describe('checkWithRecord', () => {
   }
   const run = (input: ReturnType<typeof harness>['input']) => checkWithRecord(Date.now(), input)
 
+  it('keeps a quick regression red even when the delivered branch judge passes', async () => {
+    const results = baseline.results.map((r) => ({
+      ...r,
+      passed: false,
+      reason: 'checks failed',
+      caseJudge: { advisory: true, verdict: { status: 'passed', evidence: [] } },
+    }))
+    const { log, input } = harness({ runQuick: async () => ({ results, skipped: [] }) })
+    expect(await run(input)).toMatchObject({ ok: false, recorded: false })
+    expect(log.records).toEqual([])
+  })
+
+  it('records the advisory verdict without vetoing a measured pass or skipping readiness', async () => {
+    const verdict = { status: 'failed', reason: 'missing test' }
+    const results = baseline.results.map((r) => ({ ...r, caseJudge: { advisory: true, verdict } }))
+    const { log, input } = harness({ runQuick: async () => ({ results, skipped: [] }) })
+    expect(await run(input)).toMatchObject({ ok: true, recorded: true })
+    expect(log.judge).toBe(1)
+    expect(log.records[0].caseJudge).toEqual({
+      advisory: true,
+      results: results.map(({ id }) => ({ id, verdict })),
+    })
+  })
+
   it('measures a candidate despite unchanged code and an existing receipt', async () => {
     const { log, input } = harness({
       changedPaths: [],

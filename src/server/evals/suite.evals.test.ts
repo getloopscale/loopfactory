@@ -41,6 +41,7 @@ import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } f
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import type { Instructions } from '../../shared/repository-configuration'
+import { judgeCase } from './judge-case'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -194,7 +195,7 @@ async function runCases(
     async (id, signal) => {
       const c = byId.get(id)!
       const result = await runCase(
-        { ...prepared.get(id)!, instructions },
+        { ...prepared.get(id)!, instructions, judgeCase },
         c,
         signal,
       )
