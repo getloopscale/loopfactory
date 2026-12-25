@@ -111,26 +111,34 @@ export function plannerFor(
   return planner.name === choice.builder ? undefined : planner
 }
 
-/** All possible automatic reviewers must be prepared before the sandbox starts. */
+export type ReviewerCandidate = { name: string; harness: () => CodingHarness }
+
+/** Ready alternatives in preference order. Only the selected reviewer needs sandbox setup. */
 export function automaticReviewers(
   registry: HarnessRegistry,
   choice: ReviewerChoice,
-): CodingHarness[] {
+): ReviewerCandidate[] {
   if (choice.configured || choice.labels.some((label) => /^reviewer:/i.test(label))) return []
   return REVIEWER_PREFERENCE.filter((name) => name !== choice.builder && choice.ready(name)).map(
-    (name) => pickHarness(registry, name, [], 'reviewer', choice.optionsFor),
+    (name) => {
+      let agent: CodingHarness | undefined
+      return {
+        name,
+        harness: () => (agent ??= pickHarness(registry, name, [], 'reviewer', choice.optionsFor)),
+      }
+    },
   )
 }
 
 export function availableReviewer(
-  candidates: CodingHarness[],
+  candidates: ReviewerCandidate[],
   builder: CodingHarness,
   quotas: ReadonlyMap<string, string>,
 ) {
   const skipped: string[] = []
   for (const candidate of candidates) {
     const reset = quotas.get(candidate.name)
-    if (!reset) return { reviewer: candidate, reason: skipped.join(' ') }
+    if (!reset) return { reviewer: candidate.harness(), reason: skipped.join(' ') }
     skipped.push(`Skipped ${candidate.name} because its quota is exhausted until ${reset}.`)
   }
   return { reviewer: builder, reason: skipped.join(' ') }

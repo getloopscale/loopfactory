@@ -8,13 +8,18 @@ type Stop = { harness: string; at: Date; resumesAt: string | null; resetsAt: str
 
 export function activeQuotas(stops: Stop[], now: Date): Map<string, string> {
   const active = new Map<string, string>()
+  // Newest first. Only a reliable reset supersedes an earlier one, even if it has passed.
+  const resolved = new Set<string>()
   for (const stop of stops) {
+    if (resolved.has(stop.harness)) continue
     const stored = stop.resumesAt ? new Date(stop.resumesAt) : undefined
     const reset =
       stored && Number.isFinite(stored.getTime())
         ? stored
         : quotaResumesAt(stop.resetsAt ?? undefined, stop.at)
-    if (reset && reset > now) active.set(stop.harness, reset.toISOString())
+    if (!reset) continue
+    resolved.add(stop.harness)
+    if (reset > now) active.set(stop.harness, reset.toISOString())
   }
   return active
 }
@@ -27,7 +32,7 @@ export async function reviewerQuotas(db: Database, names: string[]) {
   const detail = stageEvent.detail
   const harness = sql<string>`substring(${detail}->>'error' from '^the ([a-z0-9-]+) quota ran out[,:]')`
   const stops = await db
-    .selectDistinctOn([harness], {
+    .select({
       harness,
       at: stageEvent.at,
       resumesAt: sql<string | null>`${detail}->>'resumesAt'`,
@@ -38,6 +43,7 @@ export async function reviewerQuotas(db: Database, names: string[]) {
       and(
         eq(stageEvent.stage, 'failed'),
         sql`${detail}->'quota' = 'true'::jsonb`,
+        sql`coalesce(${detail}->>'resumesAt', ${detail}->>'resetsAt') is not null`,
         inArray(harness, names),
       ),
     )

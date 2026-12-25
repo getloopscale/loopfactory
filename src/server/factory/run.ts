@@ -188,7 +188,7 @@ import {
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
 import { labelsWithRepoChoice } from './repo-config'
-import { availableReviewer } from './harness-registry'
+import { availableReviewer, type ReviewerCandidate } from './harness-registry'
 import { reviewerQuotas } from './reviewer-quota'
 import {
   NEEDS_APPROVAL,
@@ -198,6 +198,7 @@ import {
   type RunTaskDeps,
 } from './run-types'
 import {
+  assertIsolated,
   createIsolatedSandbox,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
@@ -303,11 +304,26 @@ export const DEFAULT_TIMEOUTS: Timeouts = { sandboxMs: 90 * 60_000, agentMs: 45 
 /** The longest the planning turn may take: it reads and writes a plan, it does not build or test. */
 export const PLAN_MS = 15 * 60_000
 
+async function selectReviewer(
+  deps: RunTaskDeps,
+  candidates: ReviewerCandidate[],
+  builder: CodingHarness,
+) {
+  const quotas = await reviewerQuotas(
+    deps.db,
+    candidates.map((agent) => agent.name),
+  )
+  return availableReviewer(candidates, builder, quotas)
+}
+
 /** The result of running the checks on a commit: what ran, what it adds up to, and what to show. */
 type Checked = { results: CheckResult[]; here: StoredCheck[]; verdict: Verdict }
 
-/** Per run, keyed by its egress rules: puts one rule in the firewall through the run's queue of changes. */
-const refreshers = new WeakMap<EgressRule[], (rule: EgressRule) => Promise<void>>()
+/** Agent credentials change through the same queue as GitHub renewals. */
+const refreshers = new WeakMap<
+  EgressRule[],
+  { replace(rule: EgressRule): Promise<void>; extend(rules: EgressRule[]): Promise<void> }
+>()
 
 /** Per run, keyed by its egress rules: attaches the GitHub credential only around the factory's own git steps. */
 const gates = new WeakMap<EgressRule[], GithubGate>()
@@ -411,6 +427,7 @@ export class Run {
 
   /** The agent that runs the lenses: the reviewer's unless the owner chose another (#701). */
   private lens: CodingHarness | undefined
+  private prepared = new Set<string>()
 
   /** The plan another agent wrote, which the builder's first pass is given as text. */
   private plannedBy: string | undefined
@@ -421,7 +438,7 @@ export class Run {
     private readonly c: RunContext,
     private readonly builder: CodingHarness,
     private reviewer: CodingHarness,
-    private readonly candidates: CodingHarness[],
+    private readonly candidates: ReviewerCandidate[],
     private sandbox: IsolatedSandbox,
     private readonly spec: SandboxSpec,
     private readonly repoDir: string,
@@ -629,12 +646,19 @@ export class Run {
       : started
     if (update) {
       gates.set(egress, gate)
-      refreshers.set(egress, (rule) =>
-        serial(async () => {
-          put(rule)
-          await update(gate.inForce())
-        }),
-      )
+      refreshers.set(egress, {
+        replace: (rule) =>
+          serial(async () => {
+            put(rule)
+            await update(gate.inForce())
+          }),
+        extend: (rules) =>
+          serial(async () => {
+            const merged = mergeEgress([egress, rules])
+            egress.splice(0, egress.length, ...merged)
+            await update(gate.inForce())
+          }),
+      })
     }
     return renewGithubCredential(serialized, egress, {
       ...Run.githubRenewal(c),
@@ -714,9 +738,11 @@ export class Run {
     const labels = labelsWithRepoChoice(issue.labels ?? [], c.repo)
     const builder = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
     const candidates = deps.automaticReviewers?.(labels, builder.name) ?? []
-    const chosen =
-      candidates[0] ??
-      (typeof deps.reviewer === 'function' ? deps.reviewer(labels, builder.name) : deps.reviewer)
+    const chosen = candidates.length
+      ? (await selectReviewer(deps, candidates, builder)).reviewer
+      : typeof deps.reviewer === 'function'
+        ? deps.reviewer(labels, builder.name)
+        : deps.reviewer
     const reviewer = chosen ?? builder
     const planner = deps.planner?.(labels, builder.name) ?? builder
     const chosenMerger = typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger
@@ -726,7 +752,6 @@ export class Run {
     const agents = [
       builder,
       reviewer,
-      ...candidates,
       planner,
       merger,
       lens,
@@ -796,6 +821,7 @@ export class Run {
       run.securityRequired = deps.security !== undefined
       run.merger = merger
       run.lens = lens
+      run.prepared = new Set(agents.map((agent) => agent.name))
       run.feed = feed
       run.preparation = prep
       run.remoteHead = await Run.remoteHeadOf(sandbox.backend, repoDir, c, online)
@@ -1038,7 +1064,7 @@ export class Run {
     try {
       const push = refreshers.get(rules)
       for (const rule of await who.reauthorize(this.backend, installed)) {
-        if (push) await push(rule)
+        if (push) await push.replace(rule)
         else {
           const i = rules.findIndex((known) => known.domain === rule.domain)
           if (i >= 0) rules[i] = rule
@@ -2041,14 +2067,23 @@ export class Run {
   private async chooseReviewer() {
     if (!this.candidates.length) return
     const { deps } = this.c
-    const quotas = await reviewerQuotas(
-      deps.db,
-      this.candidates.map((agent) => agent.name),
-    )
-    const { reviewer, reason } = availableReviewer(this.candidates, this.builder, quotas)
+    const { reviewer, reason } = await selectReviewer(deps, this.candidates, this.builder)
     if (reviewer !== this.reviewer) {
+      const lens = deps.lens?.(reviewer.name) ?? reviewer
+      for (const agent of [reviewer, lens]) {
+        if (this.prepared.has(agent.name)) continue
+        const rules = await agent.egress()
+        if (rules.length) {
+          assertIsolated({ ...this.spec, egress: rules })
+          const firewall = refreshers.get(this.spec.egress)
+          if (!firewall) throw new Error('cannot update the reviewer firewall rules')
+          await firewall.extend(rules)
+        }
+        await agent.prepare?.(this.backend)
+        this.prepared.add(agent.name)
+      }
       this.reviewer = reviewer
-      this.lens = deps.lens?.(reviewer.name) ?? reviewer
+      this.lens = lens
     }
     return reason || undefined
   }

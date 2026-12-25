@@ -177,6 +177,20 @@ describe('reviewerFor', () => {
   const ready = () => true
   const onlyClaude = (name: string) => name === 'claude-code'
 
+  it('does not construct a lower-priority reviewer until needed', () => {
+    const builder = { ...registry.codex(), name: 'loopcode' }
+    const candidates = automaticReviewers(registry, {
+      builder: builder.name,
+      labels: [],
+      ready,
+      optionsFor: (name) => {
+        if (name === 'claude-code') throw new Error('unused reviewer')
+        return undefined
+      },
+    })
+    expect(availableReviewer(candidates, builder, new Map()).reviewer.name).toBe('codex')
+  })
+
   it('skips a quota-blocked preferred reviewer in preference order', () => {
     const builder = { ...registry.codex(), name: 'loopcode' }
     const candidates = automaticReviewers(registry, { builder: builder.name, labels: [], ready })

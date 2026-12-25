@@ -10,6 +10,7 @@ import type { GithubApi } from '../github/pulls'
 import type { ReleaseMode } from './deliver'
 import type { CheckSpec } from './evidence'
 import type { CodingHarness } from './harness'
+import type { ReviewerCandidate } from './harness-registry'
 import type { IsolatedSandboxProvider } from './sandbox'
 
 export const NEEDS_APPROVAL = 'needs-approval'
@@ -60,7 +61,7 @@ export type RunTaskDeps = {
    */
   reviewer?: CodingHarness | ((labels: string[], builder: string) => CodingHarness | undefined)
   /** In preference order, empty when the owner chose a reviewer or no alternative can start. */
-  automaticReviewers?: (labels: string[], builder: string) => CodingHarness[]
+  automaticReviewers?: (labels: string[], builder: string) => ReviewerCandidate[]
   /**
    * The security reviewer of approved work, at the highest effort its engine offers (`securityOptions`). When this
    * is set the review runs before every merge, and a function that returns nothing means the agent cannot start:
