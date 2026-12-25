@@ -33,6 +33,7 @@ export const repositoryPatchSchema = z.object({
   reviewer: z.string().max(40).nullable().optional(),
   releaseMode: z.enum(['manual', 'trial', 'auto']).nullable().optional(),
   sandboxImage: z.enum(['default', 'browser']).optional(),
+  costLimitUsd: z.number().min(0.01).max(1000000).nullable().optional(),
   runLimitMinutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES).nullable().optional(),
   leadTimeAtRiskMinutes: z
     .number()

@@ -1,4 +1,5 @@
-import { activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
+import { checksFor, instructionsFor, costStop } from '../overlay/effective'
+import { withSkillEnables, activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
 import { resetSkills } from './skill-install'
 import { checkoutSkills } from './skill-source'
 import type { SkillBundle, SkillConfig } from '../../shared/skills'
@@ -665,7 +666,7 @@ export class Run {
   private headChecks?: CheckSpec[]
 
   private get checks() {
-    return this.headChecks ?? this.configuredChecks
+    return checksFor(this.headChecks ?? this.configuredChecks, this.c.repo.adjustments)
   }
 
   private get configuredChecks() {
@@ -782,7 +783,10 @@ export class Run {
     return prep.step('repository_facts', async () => {
       const told = await Run.withConflictFiles(c, sandbox.backend, repoDir, baseSha)
       const run = new Run(told, builder, reviewer, attached, spec, repoDir, baseSha, startedAt)
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
+      run.instructions = instructionsFor(
+        await activeConfiguration(deps.db, c.row.repository, 'instructions'),
+        c.repo.adjustments,
+      )
       if (c.knowledge !== false) {
         run.checkoutSkills = await checkoutSkills(sandbox.backend, repoDir, c.row.repository)
       }
@@ -915,7 +919,11 @@ export class Run {
   private async skillConfig(who: CodingHarness): Promise<SkillConfig> {
     return who.name === 'loopcode'
       ? emptyConfig()
-      : activeSkills(this.c.deps.db, this.c.row.repository)
+      : withSkillEnables(
+          await activeSkills(this.c.deps.db, this.c.row.repository),
+          this.c.row.repository,
+          this.c.repo.adjustments,
+        )
   }
 
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */
@@ -928,6 +936,8 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    const stop = await costStop(db, taskId, this.c.repo.costLimitUsd)
+    if (stop) throw new Error(stop)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1

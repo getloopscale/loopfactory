@@ -414,6 +414,13 @@ describe('the settings form of a repository', () => {
     expect(puts[1]).toEqual({ linearLabel: 'build' })
   })
 
+  it('saves the task cost limit independently', async () => {
+    const puts = serve(() => withRepo({ costLimitUsd: 2 }))
+    await screen.findByLabelText(en.overlay.cost)
+    type(en.overlay.cost, '1.25')
+    save()
+    await waitFor(() => expect(puts).toEqual([{ costLimitUsd: 1.25 }]))
+  })
   it('parses the boxes it sends and still refuses limits that do not fit together', async () => {
     const puts = serve(() => withRepo({ leadTimeOverdueMinutes: 300 }))
     await screen.findByLabelText(en.leadTimeLimits.atRisk)

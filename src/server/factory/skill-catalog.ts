@@ -160,12 +160,31 @@ export async function passSkills(
   repo: string,
   role: SkillRole | 'lens',
   trusted: boolean,
+  changes?: import('../../shared/overlay').Change[],
 ) {
   return selectSkills(
-    await activeSkills(db, repo),
+    withSkillEnables(await activeSkills(db, repo), repo, changes),
     repo,
     role,
     trusted ? await checkoutSkills(backend, cwd, repo) : [],
     trusted,
   )
+}
+
+/** Overlay assignments only add roles to an existing registered skill. */
+export function withSkillEnables(
+  config: SkillConfig,
+  repo: string,
+  changes: import('../../shared/overlay').Change[] = [],
+) {
+  if (!changes.some((c) => c.kind === 'enableSkill')) return config
+  const name = repo.toLowerCase()
+  const local = { ...config.assignments[name] }
+  const result = { ...config, assignments: { ...config.assignments, [name]: local } }
+  for (const change of changes) {
+    if (change.kind !== 'enableSkill') continue
+    const skill = catalog(config).find((s) => s.id === change.id && !s.refused && !s.hooks)
+    if (skill) local[change.id] = [...new Set([...rolesFor(result, skill, repo), change.role])]
+  }
+  return result
 }

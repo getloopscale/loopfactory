@@ -27,3 +27,10 @@ describe('fixes', () => {
     expect(repositoryPatchSchema.safeParse({ fixes: ['x'.repeat(601)] }).success).toBe(false)
   })
 })
+
+it('accepts optional bounded cost limits', () => {
+  for (const value of [undefined, null, 0.01, 8.5])
+    expect(repositoryPatchSchema.safeParse({ costLimitUsd: value }).success).toBe(true)
+  for (const value of [0, -1, Infinity, 1e7])
+    expect(repositoryPatchSchema.safeParse({ costLimitUsd: value }).success).toBe(false)
+})

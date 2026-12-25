@@ -95,6 +95,7 @@ export type RepositoryPatch = {
   reviewer?: string | null
   releaseMode?: 'manual' | 'trial' | 'auto' | null
   /** How long a run may last, in minutes; `null` clears it, so the factory's default applies. */
+  costLimitUsd?: number | null
   runLimitMinutes?: number | null
   /** The sandbox image: `browser` has a headless browser preinstalled. */
   sandboxImage?: 'default' | 'browser'
@@ -150,6 +151,13 @@ export function patchProblem(patch: RepositoryPatch, agents: string[]): string |
     (patch.fixes ? fixesProblem(patch.fixes) : undefined) ??
     (patch.riskPatterns ? riskPatternsProblem(patch.riskPatterns) : undefined)
   if (listed) return listed
+  if (
+    patch.costLimitUsd != null &&
+    (!Number.isFinite(patch.costLimitUsd) ||
+      patch.costLimitUsd < 0.01 ||
+      patch.costLimitUsd > 1000000)
+  )
+    return 'Invalid task cost limit'
   const minutes = patch.runLimitMinutes
   if (minutes != null && (minutes < MIN_RUN_MINUTES || minutes > MAX_RUN_MINUTES)) {
     return `a run may last from ${MIN_RUN_MINUTES} to ${MAX_RUN_MINUTES} minutes`
@@ -221,6 +229,7 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       harness: row?.harness ?? null,
       reviewer: row?.reviewer ?? null,
       releaseMode: row?.releaseMode ?? null,
+      costLimitUsd: row?.costLimitUsd ?? null,
       runLimitMinutes: row?.runLimitMinutes ?? null,
       sandboxImage: row?.sandboxImage ?? 'default',
       leadTimeAtRiskMinutes: row?.leadTimeAtRiskMinutes ?? null,
@@ -423,6 +432,7 @@ export async function saveRepository(
     ...(patch.harness === undefined ? {} : { harness: patch.harness }),
     ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
     ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
+    ...(patch.costLimitUsd === undefined ? {} : { costLimitUsd: patch.costLimitUsd }),
     ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
     ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
     ...(patch.leadTimeAtRiskMinutes === undefined

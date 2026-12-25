@@ -118,6 +118,7 @@ type Form = {
   reviewer: string
   release: string
   image: 'default' | 'browser'
+  costLimit: string
   runLimit: string
   atRisk: string
   overdue: string
@@ -139,6 +140,7 @@ const formOf = (repo: RepositoryView): Form => ({
   reviewer: repo.reviewer ?? '',
   release: repo.releaseMode ?? '',
   image: repo.sandboxImage ?? 'default',
+  costLimit: repo.costLimitUsd?.toString() ?? '',
   runLimit: repo.runLimitMinutes?.toString() ?? '',
   atRisk: repo.leadTimeAtRiskMinutes?.toString() ?? '',
   overdue: repo.leadTimeOverdueMinutes?.toString() ?? '',
@@ -168,6 +170,7 @@ const FIELDS: { [K in keyof Form]: (value: Form[K]) => Record<string, unknown> }
   reviewer: (v) => ({ reviewer: v || null }),
   release: (v) => ({ releaseMode: v || null }),
   image: (v) => ({ sandboxImage: v }),
+  costLimit: (v) => ({ costLimitUsd: minutesOf(v) }),
   runLimit: (v) => ({ runLimitMinutes: minutesOf(v) }),
   atRisk: (v) => ({ leadTimeAtRiskMinutes: minutesOf(v) }),
   overdue: (v) => ({ leadTimeOverdueMinutes: minutesOf(v) }),
@@ -398,6 +401,19 @@ function Settings({
           onChange={(e) => setLinearLabel(e.target.value)}
           className="mt-1 w-full"
         />
+      </label>
+      <label className="block">
+        <span className="text-foreground">{t.overlay.cost}</span>
+        <Input
+          aria-label={t.overlay.cost}
+          type="number"
+          min="0.01"
+          step="0.01"
+          value={form.costLimit}
+          onChange={(e) => edit('costLimit')(e.target.value)}
+          className="mt-1 w-full"
+        />
+        <span className="text-muted-foreground">{t.overlay.costHelp}</span>
       </label>
       <label className="block">
         <span className="text-foreground">{t.runLimit.label}</span>

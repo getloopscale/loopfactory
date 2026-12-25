@@ -134,6 +134,11 @@ export const kindOf = (labels: string[]): EvalCase['kind'] =>
  * models they are given, the facts the factory checks without a model, and the sandbox they work in.
  */
 export const AGENT_CONFIGURATION = [
+  'src/server/overlay/effective.ts',
+  'src/server/overlay/adjustments.ts',
+  'src/server/overlay/policy.ts',
+  'src/shared/overlay.ts',
+  'src/server/routes/panel/overlay.ts',
   'src/shared/skills.ts',
   'src/server/factory/skill-catalog.ts',
   'src/server/factory/skill-source.ts',

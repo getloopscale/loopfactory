@@ -354,6 +354,7 @@ describe('the repositories page', () => {
 
     it('saves, reads back, refuses a value out of range, and clears with null', async () => {
       await enable()
+      expect(await put({ costLimitUsd: 2.5 })).toEqual({ status: 200 })
       expect(await put({ runLimitMinutes: 150 })).toEqual({ status: 200 })
       expect(await listed()).toBe(150)
 
@@ -366,6 +367,7 @@ describe('the repositories page', () => {
       expect(await listed()).toBeNull()
       const [row] = await getDb().select().from(repository)
       expect(row?.runLimitMinutes).toBeNull()
+      expect(row?.costLimitUsd).toBe(2.5)
     })
   })
 

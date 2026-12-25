@@ -278,3 +278,33 @@ it('returns the selected repository permissions independently of trigger overrid
     reviewExternalPulls: true,
   })
 })
+
+it('rejects a stale overlay receipt after an owner configuration change', async () => {
+  const { propose, ownerAction } = await import('../overlay/adjustments')
+  const db = getDb()
+  const row = await propose(
+    db,
+    FACTORY_REPOSITORY,
+    'person',
+    {
+      change: { kind: 'instruction', role: 'planner', text: 'Use project conventions' },
+      mode: 'auto',
+      why: 'consistency',
+      evidence: { tasks: [], findings: [] },
+    },
+    enqueue,
+  )
+  expect(
+    await evaluateConfiguration(db, row.revisionId!, async (id, digest) =>
+      measured(db, id, digest),
+    ),
+  ).toBe(true)
+  const revision = await save(0, 'Later edit')
+  expect(
+    await evaluateConfiguration(db, revision.id, async (id, digest) => measured(db, id, digest)),
+  ).toBe(true)
+  await expect(ownerAction(db, FACTORY_REPOSITORY, row.id, 'apply')).rejects.toThrow('stale')
+  expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({
+    builder: 'Later edit',
+  })
+})

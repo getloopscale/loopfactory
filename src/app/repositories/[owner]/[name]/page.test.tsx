@@ -95,3 +95,20 @@ describe('the page of one repository', () => {
     expect(screen.getByRole('link', { name: '#12' }).getAttribute('href')).toBe('/tasks/7')
   })
 })
+it('shows the project overlay on the selected repository', async () => {
+  show({
+    ...empty,
+    overlay: {
+      checks: [],
+      inherited: true,
+      fixes: ['owner formatter'],
+      skills: [],
+      instructions: {},
+      minutes: null,
+      usd: null,
+      history: [],
+    },
+  })
+  expect(await screen.findByText(en.overlay.title)).toBeTruthy()
+  expect(screen.getByText(/owner formatter/)).toBeTruthy()
+})

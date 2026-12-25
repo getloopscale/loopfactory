@@ -200,7 +200,7 @@ export type DecisionRow = {
  * (`would_release`, in trial mode or when an automatic release was refused), and a release an agent started,
  * whose note begins with the actor (`agent:<name>`, where a person's is `human`).
  */
-const byPerson = (d: DecisionRow) =>
+export const byPerson = (d: DecisionRow) =>
   d.kind !== 'would_release' && !(d.kind === 'release' && d.note.startsWith('agent:'))
 
 /** A person's decisions, each adding one to the decisions per delivery of its day. */

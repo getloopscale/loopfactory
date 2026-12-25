@@ -1,3 +1,4 @@
+import { costStop } from '../overlay/effective'
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm'
 
 import { question as questionTable, task } from '../db/schema'
@@ -133,6 +134,8 @@ async function execute(
       if (changed) throw new IssueChanged(changed)
       await refuseWhileBlocked(deps, row.repository, issue, readIssue)
       const saved = await loadRepoConfig(db, row.repository)
+      const stop = await costStop(db, taskId, saved.costLimitUsd)
+      if (stop) throw new Error(stop)
       return {
         token,
         issue,

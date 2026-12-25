@@ -102,7 +102,9 @@ describe('validBranch', () => {
 
 function fakeDb(rows: unknown[]): Database {
   return {
-    select: () => ({ from: () => ({ where: async () => rows }) }),
+    select: (fields?: unknown) => ({
+      from: () => ({ where: () => (fields ? { orderBy: async () => [] } : rows) }),
+    }),
   } as unknown as Database
 }
 

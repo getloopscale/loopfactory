@@ -1,3 +1,4 @@
+import { costStop, instructionsFor } from '../overlay/effective'
 import { passSkills, origins } from './skill-catalog'
 import type { SkillBundle, SkillOrigin } from '../../shared/skills'
 import { withInstructions, activeConfiguration } from './role-instructions'
@@ -315,6 +316,8 @@ export async function readyToDeliver(deps: RunTaskDeps, message: Message): Promi
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await (deps.fetchIssue ?? defaultFetchIssue)(row.repository, row.issueNumber, token)
   const repo = await loadRepoConfig(db, row.repository)
+  const reason = await costStop(db, row.id, repo.costLimitUsd)
+  if (reason) return { delivery: 'failed', reason }
   const labels = labelsWithRepoChoice(issue.labels ?? [], repo)
   const harness = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   if (stored && stored.harness !== harness.name) {
@@ -451,11 +454,22 @@ async function attempt(
       skills:
         harness.name === 'loopcode'
           ? []
-          : await passSkills(db, backend, repoDir, row.repository, 'builder', ready.knowledge),
+          : await passSkills(
+              db,
+              backend,
+              repoDir,
+              row.repository,
+              'builder',
+              ready.knowledge,
+              repo.adjustments,
+            ),
       repoDir,
       sessionId,
       prompt: withInstructions(
-        await activeConfiguration(db, row.repository, 'instructions'),
+        instructionsFor(
+          await activeConfiguration(db, row.repository, 'instructions'),
+          repo.adjustments,
+        ),
         'builder',
         prompt,
       ),

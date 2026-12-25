@@ -1,3 +1,4 @@
+import { propose } from '../overlay/adjustments'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -108,8 +109,18 @@ async function seedBoth() {
 
 describe('repositoryDetail', () => {
   it('returns only the repository asked for', async () => {
+    const proposal = {
+      mode: 'auto',
+      why: 'project conventions',
+      evidence: { tasks: [], findings: [] },
+      change: { kind: 'instruction', role: 'builder', text: 'Only here' },
+    }
     await seedBoth()
+    await propose(getDb(), 'paulo/app', 'specialist', proposal)
     const d = await repositoryDetail(getDb(), 'paulo/app', now)
+    expect(d?.overlay?.instructions.builder).toBe('Only here')
+    expect(d?.overlay?.history).toHaveLength(1)
+    expect((await repositoryDetail(getDb(), 'paulo/other', now))?.overlay?.history).toEqual([])
     expect(d?.tasks).toEqual([{ stage: 'intake', count: 1 }])
     expect(d?.passes).toHaveLength(2)
     expect(d?.findings.map((f) => f.detail).sort()).toEqual(['bm', 'mine'])

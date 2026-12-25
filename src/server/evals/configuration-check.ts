@@ -11,7 +11,13 @@ import { promisify } from 'node:util'
 import { and, eq, max, sql, inArray } from 'drizzle-orm'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
-import { agentSettingChange, configurationRevision as revisions, repository } from '../db/schema'
+import { activeChanges, instructionsFor } from '../overlay/effective'
+import {
+  overlayAdjustment,
+  agentSettingChange,
+  configurationRevision as revisions,
+  repository,
+} from '../db/schema'
 
 import { EFFORT_ENV, MODEL_ENV, engineModels } from '../factory/engine-models'
 import { loadRepoConfig, type RepoConfig } from '../factory/repo-config'
@@ -37,7 +43,7 @@ export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
 const pending = (id: number) =>
   and(
     eq(revisions.id, id),
-    inArray(revisions.section, ['instructions', 'skills']),
+    inArray(revisions.section, ['instructions', 'skills', 'overlay']),
     eq(revisions.state, 'pending'),
   )
 
@@ -48,10 +54,18 @@ export async function candidate(db: Database, id: number) {
     .select({ name: repository.fullName })
     .from(repository)
     .where(eq(repository.id, row.repositoryId))
-  const instructions =
-    row.section === 'instructions'
+  const [overlay] = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(eq(overlayAdjustment.revisionId, id))
+  const changes = await activeChanges(db, row.repositoryId)
+  if (overlay) changes.push(overlay.change)
+  const instructions = instructionsFor(
+    row.section === 'instructions' && !overlay
       ? (row.value as Instructions)
-      : await activeConfiguration(db, target.name, 'instructions')
+      : await activeConfiguration(db, target.name, 'instructions'),
+    changes,
+  )
   const skills =
     row.section === 'skills'
       ? readSkillConfig(row.value as SkillConfig)
@@ -160,6 +174,17 @@ export async function finishCheck(
     ) {
       await tx.update(revisions).set({ state: 'failed' }).where(pending(id))
       return false
+    }
+    if (row.section === 'overlay') {
+      // Only the owner can apply a measured overlay. Keep it pending for the digest recheck.
+      const [linked] = await tx
+        .update(overlayAdjustment)
+        .set({ receipt: expected })
+        .where(eq(overlayAdjustment.revisionId, id))
+        .returning({ id: overlayAdjustment.id })
+      if (!linked) throw new Error('Missing overlay proposal')
+      signal?.throwIfAborted()
+      return true
     }
     await tx
       .update(revisions)

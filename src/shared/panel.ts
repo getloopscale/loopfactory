@@ -900,6 +900,7 @@ export type RepositoryView = {
   reviewer: string | null
   releaseMode: 'manual' | 'trial' | 'auto' | null
   /** How long a run may last, in minutes; null means the factory's default. */
+  costLimitUsd?: number | null
   runLimitMinutes: number | null
   /** The sandbox image the repository's runs start from. */
   sandboxImage: 'default' | 'browser'
@@ -1367,6 +1368,7 @@ export type StoppedLine = {
 
 /** What the page of one repository shows (`/repositories/<owner>/<name>`). A cost or a value that is unknown is null, never zero. */
 export type RepositoryDetail = {
+  overlay?: import('./overlay').OverlayView
   repository: string
   /** The repository's tasks, one entry per stage that has any. */
   tasks: { stage: string; count: number }[]

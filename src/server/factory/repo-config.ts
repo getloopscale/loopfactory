@@ -1,3 +1,4 @@
+import { activeChanges, limits } from '../overlay/effective'
 import { sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -33,6 +34,8 @@ export type RepoConfig = {
   sandboxImage?: SandboxImage
   /** How long a run may last, in ms; absent means the factory's default. */
   runLimitMs?: number
+  costLimitUsd?: number
+  adjustments?: import('../../shared/overlay').Change[]
 }
 
 export const NO_CONFIG: RepoConfig = { egress: [] }
@@ -61,6 +64,8 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
   if (!row) return NO_CONFIG
+  const changes = await activeChanges(db, row.id)
+  const { minutes, usd } = limits(row, changes)
   return {
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,
     integrationChecks:
@@ -76,7 +81,9 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     reviewer: row.reviewer ?? undefined,
     releaseMode: row.releaseMode ?? undefined,
     sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
-    runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
+    runLimitMs: minutes ? minutes * 60_000 : undefined,
+    costLimitUsd: usd ?? undefined,
+    adjustments: changes.length ? changes : undefined,
   }
 }
 

@@ -485,3 +485,8 @@ it.each(['conversation', 'external-review', 'run'])('holds %s skill decisions fo
   const path = 'src/server/factory/' + module + '.ts'
   expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
 })
+
+it('holds the factory overlay implementation for evaluation', () => {
+  const paths = ['src/server/overlay/effective.ts', 'src/server/overlay/adjustments.ts']
+  expect(heldForEvaluation(FACTORY_REPOSITORY, paths)).toEqual(paths)
+})

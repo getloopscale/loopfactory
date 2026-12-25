@@ -843,6 +843,7 @@ export const repository = pgTable('repository', {
   /** Whether the reviewer reads pull requests the factory did not open, by authors with write access. */
   reviewExternalPulls: boolean('review_external_pulls').notNull().default(false),
   /** How long a run may last in this repository, in minutes; absent means the factory's default. */
+  costLimitUsd: real('cost_limit_usd'),
   runLimitMinutes: integer('run_limit_minutes'),
   /** From this many minutes of lead time a task is at risk; absent means the factory's default. */
   leadTimeAtRiskMinutes: integer('lead_time_at_risk_minutes'),
@@ -1991,7 +1992,7 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers' | 'skills'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'skills' | 'overlay'>().notNull(),
     value: jsonb('value')
       .$type<
         | import('../../shared/repository-configuration').Revision['value']
@@ -2009,5 +2010,38 @@ export const configurationRevision = pgTable(
     uniqueIndex('configuration_active')
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
+  ],
+)
+
+type Adjustment = import('../../shared/overlay').Adjustment
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    proposer: text('proposer').$type<Adjustment['proposer']>().notNull(),
+    change: jsonb('change').$type<Adjustment['change']>().notNull(),
+    why: text('why').notNull(),
+    evidence: jsonb('evidence').$type<Adjustment['evidence']>().notNull(),
+    mode: text('mode').$type<Adjustment['mode']>().notNull(),
+    state: text('state').$type<Adjustment['state']>().notNull(),
+    reason: text('reason'),
+    before: jsonb('before').$type<import('../../shared/overlay').Measures>(),
+    after: jsonb('after').$type<import('../../shared/overlay').Measures>(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    revisionId: integer('revision_id')
+      .unique()
+      .references(() => configurationRevision.id),
+    receipt: text('receipt'),
+  },
+  (t) => [
+    index('overlay_history').on(t.repositoryId, t.id),
+    uniqueIndex('overlay_measuring')
+      .on(t.repositoryId)
+      .where(sql`${t.state} = 'applied'`),
   ],
 )

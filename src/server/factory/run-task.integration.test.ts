@@ -1,3 +1,4 @@
+import { propose, ownerAction } from '../overlay/adjustments'
 import { claudeCodeHarness } from './harness-claude'
 import { codexHarness, parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -11384,3 +11385,117 @@ it.each([true, false])(
     ])
   },
 )
+
+describe('repository overlay', () => {
+  const proposal = {
+    mode: 'auto',
+    evidence: { tasks: [], findings: [] },
+    why: 'Project convention',
+    change: { kind: 'instruction', role: 'builder', text: 'Use the blue widget' },
+  }
+  it('appends builder instructions only in the selected project and preserves owner fixes', async () => {
+    const db = getDb()
+    await addInstructions({ builder: 'Original guidance' })
+    await db
+      .update(repository)
+      .set({ fixes: ['owner-fix'] })
+      .where(eq(repository.fullName, 'paulo/app'))
+    await db.insert(repository).values({ fullName: 'other/project', enabled: true })
+    const observed: string[] = []
+    const harness: CodingHarness = {
+      ...okHarness,
+      run: async (_backend, input) => {
+        observed.push(input.prompt)
+        dirty = true
+        return { ok: true, summary: 'changed', costUsd: 0.1 }
+      },
+    }
+    const fixes: string[] = []
+    const execute = async (n: number, other = false) => {
+      const id = await seedTask(n)
+      if (other) await db.update(task).set({ repository: 'other/project' }).where(eq(task.id, id))
+      const sandbox = new FakeSandbox(
+        changed((c) => {
+          if (c.includes('write-tree')) return { stdout: 'tree0' }
+          if (c.endsWith('owner-fix')) fixes.push(c)
+          return undefined
+        }),
+      )
+      await runOnly(deps(sandbox, { harness }), id)
+    }
+    await execute(7)
+    expect(fixes).toHaveLength(1)
+    const row = await propose(db, 'paulo/app', 'specialist', proposal)
+    await execute(8)
+    expect(fixes).toHaveLength(2)
+    await execute(9, true)
+    expect(observed[0]).toMatch(/Original guidance$/)
+    expect(observed[1]).toMatch(/Original guidance\n\nUse the blue widget$/)
+    expect(observed[2]).toContain('truncate')
+    expect(observed[2]).not.toContain('blue widget')
+    await ownerAction(db, 'paulo/app', row.id, 'undo')
+    await execute(10)
+    expect(fixes).toHaveLength(3)
+    expect(observed[3]).toMatch(/Original guidance$/)
+  })
+  it('retains the recipe checks when adding an exact previously proven check', async () => {
+    const db = getDb()
+    const check = { name: 'lint', command: 'pnpm lint' }
+    await db
+      .insert(repository)
+      .values({
+        fullName: 'paulo/app',
+        enabled: true,
+        checksProvenSha: 'base',
+        checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+      })
+    const add = (command: string) =>
+      propose(db, 'paulo/app', 'specialist', {
+        ...proposal,
+        change: { kind: 'addCheck', name: 'lint', command },
+      })
+    expect((await add('unknown')).state).toBe('refused')
+    expect((await add(check.command)).state).toBe('applied')
+    const sandbox = new FakeSandbox(changed())
+    const id = await seedTask()
+    await runOnly(
+      deps(sandbox, {
+        fetchRecipe: async () => ({
+          egress: [],
+          checks: [{ name: 'recipe', command: 'pnpm test' }],
+        }),
+      }),
+      id,
+    )
+    const results = await db
+      .select()
+      .from(evidence)
+      .where(eq(evidence.taskId, id))
+      .orderBy(evidence.id)
+    expect(results.map((r) => r.name)).toEqual(['recipe', 'lint'])
+  })
+  it('uses adjusted time and stops before another paid pass at the task limit', async () => {
+    const db = getDb()
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true, costLimitUsd: 0.1 })
+    await propose(db, 'paulo/app', 'person', {
+      ...proposal,
+      change: { kind: 'runLimit', minutes: 75 },
+    })
+    const sandbox = new FakeSandbox(changed())
+    const reviewer = approving()
+    const taskId = await seedTask()
+    const result = await runOnly(deps(sandbox, { reviewer }), taskId)
+    expect(sandbox.specs[0].timeoutMs).toBe(75 * 60_000)
+    expect(reviewer.prompts).toHaveLength(0)
+    expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('cost limit') })
+    const [message] = await db
+      .insert(agentMessage)
+      .values({ taskId, author: 'owner', text: 'why?', mode: 'ask' })
+      .returning()
+    expect(await deliverMessage(deps(sandbox), message)).toMatchObject({
+      delivery: 'failed',
+      reason: expect.stringContaining('cost limit'),
+    })
+    expect(sandbox.specs).toHaveLength(1)
+  })
+})

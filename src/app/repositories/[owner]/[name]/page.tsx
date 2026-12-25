@@ -1,3 +1,4 @@
+import { RepositoryOverlay } from '../../../components/RepositoryOverlay'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 
@@ -53,6 +54,13 @@ export default function RepositoryPage() {
       {d ? (
         <>
           <Pane label={c.runs}>
+            {d.overlay && (
+              <RepositoryOverlay
+                repository={d.repository}
+                view={d.overlay}
+                reload={resource.reload}
+              />
+            )}
             <Section title={c.runs}>
               {d.tasks.length === 0 ? (
                 <Empty text={c.noTasks} />
