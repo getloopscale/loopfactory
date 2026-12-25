@@ -54,6 +54,7 @@ function fixture(
   beforeBase?: (repo: string) => void,
   tests: Files = verify.length ? smoke : withheld,
   removeFromReference?: string,
+  testScript = 'vitest run',
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
@@ -65,7 +66,7 @@ function fixture(
     repo,
     {
       'package.json': JSON.stringify({
-        scripts: { test: 'vitest run', pretest: 'node runner.js' },
+        scripts: { test: testScript, pretest: 'node runner.js' },
       }),
       'runner.js': '// trusted pretest',
       'vitest.config.ts': 'export default { test: { setupFiles: ["./bootstrap.js"] } }',
@@ -96,7 +97,12 @@ function fixture(
       cwd: root,
       encoding: 'utf8',
       timeout: 15_000,
-      env: { ...process.env, HOME: root, TMPDIR: root },
+      env: {
+        ...process.env,
+        HOME: root,
+        TMPDIR: root,
+        PATH: join(process.cwd(), 'node_modules/.bin') + ':' + process.env.PATH,
+      },
     })
     if (cmd.includes('prepare.cjs') && result.status === 0)
       for (const phase of ['reference', 'candidate'])
@@ -143,6 +149,55 @@ describe('judgeCase', () => {
     const { run, sandbox } = fixture(fix, { [path]: content })
     expect(await run()).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
     expect(sandbox.stopped).toBe(1)
+  })
+
+  it.each([
+    ['vitest --run', 'vitest run'],
+    ['vitest run --pool=forks', 'vitest run'],
+    ['vitest --pool threads --reporter=verbose --outputFile other.json', 'vitest run'],
+    ['npm test -- --run --pool=forks', 'vitest run'],
+    ['npm test', 'vitest --run'],
+    ['npm test', 'vitest run --pool forks'],
+    ['npm test', 'vitest --pool=threads --reporter verbose --outputFile=other.json'],
+  ])('uses judge options once for %s with test script %s', async (command, script) => {
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = -1' },
+      [],
+      undefined,
+      undefined,
+      withheld,
+      undefined,
+      script,
+    )
+    expect(await run([{ name: 'test', command }])).toMatchObject({
+      status: 'failed',
+      command,
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+      evidence: [{ command, referenceExitCode: 0, exitCode: 1 }],
+    })
+  })
+
+  it('names a skipped reference test that runs and fails on the candidate', async () => {
+    const tests = {
+      'answer.test.js': `import { test, expect } from 'vitest'
+import answer from './answer.js'
+test('always', () => expect(typeof answer).toBe('number'))
+test.skipIf(answer === 42)('conditional', () => expect(answer).toBe(42))`,
+    }
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = -1' },
+      [],
+      undefined,
+      undefined,
+      tests,
+    )
+    expect(await run()).toMatchObject({
+      status: 'failed',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'conditional'])],
+      missingTestIds: [],
+    })
   })
 
   it('names the failed reference tests with their file and suite', async () => {
@@ -532,6 +587,15 @@ describe('answer', () => {
     })
     return sandbox
   }
+
+  it.each(['pnpm vitest', 'yarn vitest'])('keeps %s as a direct invocation', async (command) => {
+    const sandbox = reports(['first'], 1, false, ['second'])
+    const checks = [{ name: 'test', command }]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+      status: 'failed',
+      failedTestIds: [testId('second')],
+    })
+  })
 
   it('records only unverified and failed advisory verdicts from Vitest reports', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'judge-receipt-'))

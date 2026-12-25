@@ -209,6 +209,7 @@ async function readReport(backend: SandboxBackend, path: string) {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const report = reportSchema.parse(JSON.parse(text))
+    const occurrences = new Map<string, number>()
     const passed = new Map<string, number>()
     const failed = new Map<string, number>()
     let total = 0
@@ -219,6 +220,7 @@ async function readReport(backend: SandboxBackend, path: string) {
       for (const test of file.assertionResults) {
         total++
         const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
+        occurrences.set(id, (occurrences.get(id) ?? 0) + 1)
         if (test.status === 'failed') {
           failedCount++
           failed.set(id, (failed.get(id) ?? 0) + 1)
@@ -242,21 +244,54 @@ async function readReport(backend: SandboxBackend, path: string) {
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
       passedCount > 0
-    return { clean, total, passed, files, failed }
+    return { clean, total, occurrences, passed, files, failed }
   } catch {
     // An absent or malformed report has no usable test IDs.
   }
   return undefined
 }
 
-// Forward options only to a direct Vitest invocation or a trusted script running it.
+// Keep the package manager's environment and lifecycle hooks. Forwarded arguments cannot
+// override scalar flags already in a script, so replace those flags for this invocation only.
+const RUN_SCRIPT = String.raw`
+const fs = require('node:fs')
+const [name, script, manager, ...args] = process.argv.slice(1)
+const original = fs.readFileSync('package.json')
+const manifest = JSON.parse(original)
+manifest.scripts[name] = script
+try {
+  fs.writeFileSync('package.json', JSON.stringify(manifest))
+  const result = require('node:child_process').spawnSync(manager, args, { stdio: 'inherit' })
+  process.exitCode = result.status ?? 1
+} finally {
+  fs.writeFileSync('package.json', original)
+}
+`
+
+function withoutJudgeOptions(args: string) {
+  return args
+    .replace(/\s+--(?:no-)?run(?:=\S+)?(?=\s|$)/g, '')
+    .replace(/\s+--(?:pool|reporters?|output(?:File|-file)(?:\.[\w-]+)?)(?:=|\s+)\S+/g, '')
+}
+
+// Only simple direct invocations and trusted scripts with shell-free arguments are supported.
 function vitestCommand(command: string, scripts: Record<string, string> = {}) {
   const direct =
-    /^(?:pnpm (?:exec )?|npx |yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+[\w./=@:-]+)*$/
-  if (direct.test(command)) return command
-  const script = /^(npm|pnpm|yarn) (?:run )?([\w:-]+)$/.exec(command)
-  if (!script || !direct.test(scripts[script[2]] ?? '')) return
-  return command + (script[1] === 'npm' ? ' --' : '')
+    /^(?:pnpm (?:exec )?|npx |yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:[ \t]+[\w./=@:-]+)*$/
+  const script = direct.test(command)
+    ? null
+    : /^((npm|pnpm|yarn) (?:run )?([\w:-]+))(?: --)?((?: [\w./=@:-]+)*)$/.exec(command)
+  const source = script ? scripts[script[3]] : command
+  if (typeof source !== 'string' || !direct.test(source)) return
+  const normalized = withoutJudgeOptions(source)
+  let runner = normalized
+  if (script) {
+    const [, invocation, manager, name, args] = script
+    runner = invocation + (manager === 'npm' ? ' --' : '') + withoutJudgeOptions(args)
+    if (normalized !== source)
+      runner = `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(normalized)} ${runner}`
+  }
+  return /\bvitest\s+run(?:\s|$)/.test(normalized) ? runner : runner + ' --run'
 }
 
 const noVitest = {
@@ -374,7 +409,7 @@ async function measureCase(
           const runner = runners[i]
           const file = `${randomUUID()}.json`
           const check = runner
-            ? `${runner} --run --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
+            ? `${runner} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
             : command
           const { exitCode, timedOut } = await backend.execute(
             `${isolate} ${shellEscapePosix(check)}`,
@@ -402,8 +437,8 @@ async function measureCase(
           const failedTestIds: string[] = []
           const missingTestIds: string[] = []
           // Match occurrences by reference ID. Candidate-only names never reach the receipt.
-          for (const [id, count] of reference.passed) {
-            const deficit = count - (report.passed.get(id) ?? 0)
+          for (const [id, count] of reference.occurrences) {
+            const deficit = (reference.passed.get(id) ?? 0) - (report.passed.get(id) ?? 0)
             const reportedFailures = Math.min(count, report.failed.get(id) ?? 0)
             const affected = Math.max(deficit, reportedFailures)
             for (let n = 0; n < affected; n++) {
