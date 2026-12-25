@@ -1,7 +1,6 @@
 import { passSkills } from './skill-catalog'
 import { and, eq } from 'drizzle-orm'
 
-import { infeasibleWork } from '../coordinator/scope'
 import type { Database } from '../db'
 import { plan, planItem } from '../db/schema'
 import type { GithubApp } from '../github/app'
@@ -62,14 +61,44 @@ Finish with one JSON object on its own, and nothing after it:
 `
 }
 
+// The coordinator treats bare references as grounds for refusal. A plan may legitimately
+// ask for documentation, tests or UI work about the same subjects.
+const workflowChange =
+  /\b(?:add|set up|setup|create|configure|enable|implement|install|change|edit|update|modify|remove|delete|fix) (?:an? |the )?(?:new )?(?:github actions|ci workflows?|(?:ci|workflows?) (?:with|using|via|on|for) github actions)\b(?! (?:workflows? )?(?:documentation|docs|examples?|tests?|parser|status|display)\b)/
+const issueChange =
+  /\b(?:edit|update|modify|change|rewrite|rename|close|reopen) (?:an? |the )?(?:(?:title|body|description) of (?:an? |the )?)?(?:github )?(?:issues?|pull requests?|prs?|#\d+)\b(?! (?:title |body |description )?(?:list|display|rendering|parser|component|tests?|formatting|documentation)\b)/
+const publication =
+  /\b(?:npm|pnpm|yarn) publish\b|\bpublish(?:es|ing)?\b[^.]*\b(?:packages?|npm|registry)\b/
+
 function personReason(title: string, body: string) {
-  const text = `${title}\n${body}`.toLowerCase()
-  const path = FORBIDDEN_PATHS.find((prefix) => text.includes(prefix))
-  if (path) return `a change under ${path}`
-  if (/\b(?:github actions|ci)\s+workflows?\b/.test(text)) return 'a GitHub Actions workflow'
-  if (/\bedit (?:an? |the )?(?:github )?(?:issues?|pull requests?|prs?)\b/.test(text))
-    return 'editing an issue or a pull request on GitHub'
-  return infeasibleWork([title, body])
+  const clauses = `${title}\n${body}`
+    .toLowerCase()
+    .replace(/[`*]/g, '')
+    // Carry the verb across a list of deliverables such as "add tests and a CI workflow".
+    .replace(
+      /\b(add|create|implement) ([^,.;\n]+?) and (?=(?:an? |the )?(?:new )?(?:ci workflow|github actions))/g,
+      '$1 $2 and $1 ',
+    )
+    .split(/[\n,;!?]|\.\s+|\s+(?:and then|then|and|but)\s+/)
+  for (const clause of clauses) {
+    const text = clause
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/^[-#\d.]+ /, '')
+      .split(/\b(?:do not|don't|never|without|how to)\b/, 1)[0]
+    if (
+      /^(?:read|inspect|reference|document|explain|display|show|test|parse|describe|add tests? for)\b/.test(
+        text,
+      )
+    )
+      continue
+    const path = FORBIDDEN_PATHS.find((prefix) => text.includes(prefix))
+    if (path && !/^use .* as (?:a |an )?(?:fixture|example|reference)\b/.test(text))
+      return `a change under ${path}`
+    if (workflowChange.test(text)) return 'a GitHub Actions workflow'
+    if (issueChange.test(text)) return 'editing an issue or a pull request on GitHub'
+    if (publication.test(text)) return 'publishing a package'
+  }
 }
 
 /** Keep the explanation visible even when the agent uses the entire summary budget. */

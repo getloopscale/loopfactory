@@ -93,15 +93,19 @@ describe('runPlan', () => {
 
   it('stores only feasible steps in order and explains the omitted work before confirmation', async () => {
     const id = await newPlan()
-    const first = { title: 'Test the CLI', body: 'Check the help output.' }
-    const last = { title: 'Document flags', body: 'List the flags in README.md.' }
-    const reply = { issues: [first, workflow, last], leftToPerson: ['Publish the package'] }
+    const first = { title: 'Display the issue title', body: 'Add tests.' }
+    const last = { title: 'Document the CI workflow', body: 'Explain the checks on GitHub.' }
+    const reply = {
+      issues: [first, workflow, { title: 'Release', body: 'Publish packages' }, last],
+      leftToPerson: ['Publish the package'],
+    }
     await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
 
     const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
     expect(row.status).toBe('ready')
     expect(row.summary).toContain('Left to a person: Publish the package')
     expect(row.summary).toContain('Set up CI')
+    expect(row.summary).toContain('Release (publishing a package)')
     const items = await getDb()
       .select()
       .from(planItem)
@@ -116,13 +120,16 @@ describe('runPlan', () => {
   it.each([
     { issues: [workflow], leftToPerson: [] },
     { issues: [], leftToPerson: ['Set up CI'] },
+    { issues: [{ title: 'Set up CI with GitHub Actions', body: 'Run tests.' }] },
+    { issues: [{ title: 'Update GitHub issue #42', body: 'Describe the fix.' }] },
+    { issues: [{ title: 'Publish packages', body: 'Release the CLI.' }] },
   ])('explains a human-only plan without creating any steps: %j', async (reply) => {
     const id = await newPlan('Add a CI workflow that runs the tests')
     await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
 
     const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
     expect(row.status).toBe('failed')
-    expect(row.error).toContain('Left to a person: Set up CI')
+    expect(row.error).toContain(`Left to a person: ${reply.issues[0]?.title ?? 'Set up CI'}`)
     expect(row.costUsd).toBeCloseTo(0.07)
     expect(await getDb().select().from(planItem).where(eq(planItem.planId, id))).toEqual([])
   })

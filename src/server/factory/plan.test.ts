@@ -11,6 +11,54 @@ const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(pla
 
 describe('parsePlan', () => {
   it.each([
+    'Set up CI with GitHub Actions',
+    'Configure GitHub Actions to run tests',
+    'Update GitHub issue #42',
+    'Change the title of the pull request',
+    'Publish packages',
+    'Publish the CLI to npm',
+    'Publish packages without a dry run',
+    'Create a test workflow at .github/workflows/test.yml',
+    'Document the CLI and update GitHub issue #42',
+    'Read the configuration, then edit .github/CODEOWNERS',
+    'Add a workflow for GitHub Actions',
+    'Document the CLI, create .github/workflows/ci.yml, and publish packages',
+    'Read the README, update GitHub issue #42',
+    'Add tests and a CI workflow',
+    'Create a new GitHub Actions workflow',
+  ])('excludes "%s" in either field even as the only step', (request) => {
+    for (const step of [
+      { title: request, body: 'Required.' },
+      { title: 'Delivery', body: request },
+    ]) {
+      const draft = parsePlan(ending({ issues: [step] }))!
+      expect(draft.items).toEqual([])
+      expect(draft.summary).toContain('Left to a person')
+    }
+  })
+
+  it.each([
+    ['Display the issue title', 'Add tests.'],
+    ['Show the pull request body', 'Link to the source on GitHub.'],
+    ['Document the CI workflow', 'Explain how to set up CI with GitHub Actions.'],
+    ['Test the workflow parser', 'Use .github/workflows/ci.yml as a fixture.'],
+    ['Document npm publish', 'Add tests for the npm publish command.'],
+    ['Update issue title rendering', 'Show the issue title on GitHub.'],
+    ['Add GitHub Actions documentation', 'Describe the CI workflow.'],
+    ['Update GitHub Actions workflow documentation', 'Describe the existing setup.'],
+    ['Update the issue list', 'Display the title on GitHub.'],
+    ['Document releases', 'Explain how to publish packages with npm publish.'],
+    ['Add tests for issue titles', 'Do not update GitHub issue #42.'],
+    ['Display release status', 'Check whether the CI workflow passed.'],
+  ])('keeps descriptive references in "%s" without changing the summary', (title, body) => {
+    const step = { title, body }
+    expect(parsePlan(ending({ summary: 'One step.', issues: [step] }))).toEqual({
+      summary: 'One step.',
+      items: [step],
+    })
+  })
+
+  it.each([
     ['Add CI', 'Create `.github/workflows/ci.yml` to run tests.', '.github/'],
     ['Update .github/CODEOWNERS', 'Add a reviewer.', '.github/'],
     ['Add a CI workflow', 'Run the tests.', 'GitHub Actions workflow'],
