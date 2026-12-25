@@ -60,46 +60,12 @@ describe('a question at the end of a builder summary (#871)', () => {
     })
   }
 
-  it.each([
-    'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
-    'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
-    'Can I edit README.md or can I edit .github/workflows/ci.yml?',
-    'Can I edit .github/workflows/ci.yml to list the required checks?',
-    'May I add `ci.yml` in `.github/workflows/`?',
-  ])('parks on a scope decision for %s (#1543)', async (question) => {
-    const run = builderRun(true, `QUESTION: ${question}`)
-    await expect(run.rework()).rejects.toThrow('parked')
-    expect(run.asked).toEqual([
-      [
-        'The factory cannot edit files under `.github/`, even with your permission. ' +
-          'Should I continue without changing `.github/workflows/ci.yml`?\n\n' +
-          'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
-          'No: Tell me what to do instead within that restriction.',
-        3,
-      ],
-    ])
-  })
-
-  it('asks about proceeding without the requested workflow directory change', async () => {
-    const run = builderRun(true, 'QUESTION: May I add a workflow in `.github/workflows/`?')
-    await expect(run.rework()).rejects.toThrow('parked')
-    expect(run.asked[0]?.[0]).toContain('without changing `.github/workflows/`')
-  })
-
-  it.each([
-    'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?',
-    'Should I add `.github/workflows/ci.yml` to `README.md` or keep the instructions generic?',
-    'Should I add `.github/workflows/ci.yml` to `.gitignore` or keep it tracked?',
-  ])('parks on the original scope options for %s', async (question) => {
+  it('asks a question about a forbidden path exactly as the builder wrote it (#1543)', async () => {
+    const question =
+      'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?'
     const run = builderRun(true, `QUESTION: ${question}`)
     await expect(run.rework()).rejects.toThrow('parked')
     expect(run.asked).toEqual([[question, 3]])
-  })
-
-  it('never parks on a forbidden edit request when questions are disabled', async () => {
-    const run = builderRun(false, 'QUESTION: May I add the file `.github/workflows/ci.yml`?')
-    await run.rework()
-    expect(run.asked).toEqual([])
   })
 
   it('asks a question with a blank line before its options, whole', async () => {

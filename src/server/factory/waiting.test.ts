@@ -7,8 +7,8 @@ import type { IssueComment } from '../github/pulls'
 import {
   answerMarker,
   answerPrompt,
-  builderQuestion,
   dropSnapshot,
+  FORBIDDEN_PATH_NOTE,
   freeSnapshot,
   parseQuestion,
   pickAnswer,
@@ -54,84 +54,35 @@ describe('parseQuestion', () => {
   })
 })
 
-describe('builderQuestion', () => {
+describe('questionComment on a forbidden path (#1543)', () => {
   it.each([
+    'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    'Should I remove .github/workflows/ci.yml from scope?',
     'May I add a workflow in `.github/workflows/`?',
-    'Could we create a new release workflow inside ".github/workflows/"?',
-    'Can I add a file to .github/workflows/?',
-    'Can I add a workflow in the `.github/workflows/` directory?',
-    'May I create a workflow under the directory `.github/workflows/`?',
-  ])('recognizes the requested directory in %s', (asked) => {
-    expect(builderQuestion(asked)).toContain('without changing `.github/workflows/`')
+  ])('states the restriction under %s and keeps the question as written', (asked) => {
+    const text = questionComment(4, asked)
+    expect(text).toContain(asked)
+    expect(text).toContain(FORBIDDEN_PATH_NOTE)
+    expect(text.indexOf(asked)).toBeLessThan(text.indexOf(FORBIDDEN_PATH_NOTE))
   })
 
-  it.each([
-    'Can I edit ./.github/workflows/ci.yml?',
-    'May I add `ci.yml` in `.github/workflows/`?',
-    'Can I create the file ci.yml under .github/workflows?',
-    'May I add "ci.yml" to the directory ".github/workflows"?',
-    'Can I remove ci.yml from ./.github/workflows/?',
-    'Can I create workflows/ci.yml inside `.github/`?',
-    'May I add workflows/ci.yml under `./.github`?',
-    'Can I add README.md in docs/ and ci.yml in .github/workflows/?',
-    'Should I add ci.yml in `.github/workflows` and leave deployment to a person?',
-    'Can I add `README.md` to `.github/workflows/ci.yml`?',
-    'May I add `.github/other.yml` to `.gitignore` and edit `.github/workflows/ci.yml`?',
-    'Can I edit .github/workflows/ci.yml to list the required checks?',
-    'Can I update `.github/workflows/ci.yml` to issue a warning?',
-    'Should I edit .github/workflows/ci.yml to plan the release?',
-    'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
-    'Can I edit README.md or can I edit .github/workflows/ci.yml?',
-    'Can I edit README.md and .github/workflows/ci.yml?',
-    'May I add the CI workflow file at `.github/workflows/ci.yml`?',
-    'Can I edit README.md or add the workflow at .github/workflows/ci.yml?',
-    'Can I edit README.md or could you grant an exception for the file ".github/workflows/ci.yml"?',
-    'Can you grant an exception for docs/ or can you grant an exception for .github/workflows/ci.yml?',
-    'Will you allow me to update `.github/workflows/ci.yml`?',
-    'Can you grant an exception for .github/workflows/ci.yml?',
-  ])('offers a feasible choice for %s', (asked) => {
-    const body = builderQuestion(asked)
-    expect(body).toContain('cannot edit files under `.github/`')
-    expect(body).toContain('without changing `.github/workflows/ci.yml`')
-    expect(questionComment(4, body)).toContain(body)
+  it('says the factory never changes files there and a person must', () => {
+    expect(FORBIDDEN_PATH_NOTE).toBe(
+      'The factory never changes files under `.github/`; a person must make any change there.',
+    )
   })
 
-  it.each([
-    'May I add `.github-example/ci.yml`?',
-    'Should I add `.github/workflows/ci.yml` to `.gitignore` or keep it tracked?',
-    'Can I remove .github/workflows/ci.yml from .dockerignore?',
-    'Should I add .github/workflows/ci.yml to the file `config/manifest.json`?',
-    'Can I change `.github/workflows/ci.yml` in `Makefile`?',
-    'Can I change `.github/workflows/ci.yml` in Makefile?',
-    'Should I add ci.yml in .github/workflows/ to the acceptance criteria?',
-    'Can I add `.github/workflows/ci.yml` to [the manifest](config/files.yaml)?',
-    'Should I add `.github/workflows/ci.yml` to `README.md` or keep the instructions generic?',
-    'Can I remove .github/workflows/ci.yml from "docs/setup.md"?',
-    'Should I add .github/workflows/ci.yml to the file `CONTRIBUTING.md`?',
-    'Should I change `.github/workflows/ci.yml` in **the acceptance criteria**?',
-    'May I add a note about the file `.github/workflows/ci.yml`?',
-    'Should I add .github/workflows/ci.yml to scope or leave it out?',
-    'Can I add .github/workflows/ci.yml to [the guide](docs/guide.md)?',
-    'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?',
-    'Should I add `.github/workflows/ci.yml` to the list of manual steps?',
-    'Can I remove the file `.github/workflows/ci.yml` from scope?',
-    'Should I add .github/workflows/ci.yml as a manual step?',
-    'Should I remove .github/workflows/ci.yml and README.md from scope?',
-    'Should I change `.github/workflows/ci.yml` in the documentation or keep the example?',
-    'I lack permission to edit .github/workflows/ci.yml. Should I deliver the rest?',
-    'You cannot grant an exception for .github/. Should I document the manual step?',
-    'Can I edit README.md to describe .github/workflows/ci.yml?',
-    'Should I continue without changing .github/workflows/ci.yml?\n\nA) Continue\nB) Revise',
-    'Can I document how a person can edit `.github/workflows/ci.yml`?',
-  ])('preserves the owner decision in %s', (asked) => {
-    expect(builderQuestion(asked)).toBe(asked)
+  it('keeps the options exactly as the builder wrote them', () => {
+    const asked = 'Should I deliver without `.github/workflows/ci.yml`?\n\nA) Yes\nB) No'
+    expect(questionComment(4, asked)).toContain(asked)
   })
 
-  it('keeps mentions in the affected filename inert on the issue', () => {
-    const body = builderQuestion('May I add `.github/@owner.yml`?')
-    expect(body).toContain('without changing `.github/@owner.yml`')
-    expect(questionComment(4, body)).not.toContain('@owner')
-  })
+  it.each(['A or B?', 'May I add `.github-example/ci.yml`?', 'Should I edit `docs/github/ci.md`?'])(
+    'adds nothing under %s',
+    (asked) => {
+      expect(questionComment(4, asked)).not.toContain(FORBIDDEN_PATH_NOTE)
+    },
+  )
 })
 
 describe('questionComment and answerPrompt', () => {

@@ -1,9 +1,8 @@
-import { posix } from 'node:path'
 import { toUSVString } from 'node:util'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
-import { forbiddenRoot } from './harness'
+import { FORBIDDEN_PATHS } from './harness'
 import { activeConfiguration } from './role-instructions'
 import { matches } from '../ingest/triggers'
 import { acceptsVerifiedWriters, type Rule } from '../../shared/repository-configuration'
@@ -43,117 +42,12 @@ export function parseQuestion(text: string): string | undefined {
   return body.slice(0, QUESTION_MAX)
 }
 
-// Inspect each request, keeping the path tied to its verb rather than scanning the rest of the question.
-const PERMISSION =
-  /\b(?:(?:may|can|could|should) (?:I|we)|(?:can|could|will|would) you (?:allow|permit) (?:me|us) to|(?:do I have|do we have) permission to|(?:can|could|will|would) you(?= (?:grant|allow|make) (?:an|the) exception))\s+/gi
-const ACTION =
-  /^(?:add|create|edit|change|modify|update|remove|delete|write to|(?:grant|allow|make) (?:an|the) exception for)\s+/i
-// A request can name the file directly or describe what to put in a directory.
-const FILE_DESCRIPTION =
-  /^(?:(?:new|existing|CI|release|build|test|deployment|GitHub|Actions)\s+)*(?:workflow(?:\s+file)?|file|directory|folder|path)\s+/i
-const LOCATION =
-  /^(?:at|named|under|in|inside|into|to|within)\s+(?:the\s+)?(?:(?:directory|folder|path)\s+)?/i
-const TARGET = /^(?:[`"']([^`"'\n]+)[`"']|([^\s?,;]+))/
+/** Added under a question that names a path the builder may not touch, so the reader sees the rule the question refers to. */
+export const FORBIDDEN_PATH_NOTE = `The factory never changes files under ${FORBIDDEN_PATHS.map((p) => `\`${p}\``).join(', ')}; a person must make any change there.`
 
-// A directory qualifies the preceding filenames. A destination file is itself the
-// object of the edit, and the preceding names are entries in it.
-function editDestination(rest: string, files: string[]) {
-  const prefix =
-    /^\s+(to|from|in|inside|into|under|within|at)\s+(?:the\s+)?(?:(directory|folder|file)\s+)?/i.exec(
-      rest,
-    )
-  if (!prefix) return
-  const after = rest.slice(prefix[0].length)
-  const target = /^\[[^\]\n]*\]\(([^)\n]+)\)/.exec(after) ?? TARGET.exec(after)
-  if (!target) return
-  const raw = target[1] ?? target[2]
-  if (!raw) return
-  const path = posix.normalize(raw)
-  const remaining = after.slice(target[0].length)
-  const kind = prefix[2] ?? /^\s+(directory|folder|file)\b/i.exec(remaining)?.[1]
-  const directory =
-    /^(directory|folder)$/i.test(kind ?? '') ||
-    path.endsWith('/') ||
-    (!kind &&
-      (forbiddenRoot(path + '/') === path + '/' ||
-        (path.includes('/') && !posix.extname(path) && !posix.basename(path).startsWith('.'))))
-  // Bare words can introduce a purpose ("to list the checks") or a scope decision.
-  if (!directory && !kind && !target[1] && !/[./]/.test(path) && !/^[A-Z][\w-]*file$/.test(path))
-    return
-  return {
-    paths: directory ? files.map((file) => posix.join(path, file)) : [path],
-    remaining,
-  }
-}
-
-function isReference(rest: string): boolean {
-  const suffix = rest.replace(/[`"'*]/g, '')
-  const destination = /^\s+(to|from|in|on|under|as)\s+(.*)/i.exec(suffix)
-  if (!destination) return false
-  const [, preposition, phrase] = destination
-  const noun = phrase.replace(/^(?:the|our|this|my|a|an)\s+/i, '')
-  if (
-    /^to$/i.test(preposition) &&
-    noun === phrase &&
-    /^(?:list|plan|issue|scope)\s+(?!(?:or|and|of)\b)/i.test(noun)
-  ) {
-    return false
-  }
-  return /^(?:acceptance|criteria|requirements?|scope|plan|issue|description|docs?|documentation|readme|example|list|checklist|manual steps?|instructions?)\b/i.test(
-    noun,
-  )
-}
-
-function* requestedFiles(asked: string) {
-  for (const request of asked.matchAll(PERMISSION)) {
-    let rest = asked.slice(request.index + request[0].length)
-    // A final qualifier such as "from scope" can apply to a whole list of files.
-    if (!ACTION.test(rest)) continue
-    const files: string[] = []
-    while (rest) {
-      const action = ACTION.exec(rest)
-      if (action) {
-        yield* files
-        files.length = 0
-        rest = rest.slice(action[0].length)
-      }
-      rest = rest.replace(/^(?:the|a|an)\s+/i, '')
-      const description = FILE_DESCRIPTION.exec(rest)
-      if (description) rest = rest.slice(description[0].length).replace(LOCATION, '')
-      const target = TARGET.exec(rest)
-      if (!target) break
-      const file = target[1] ?? target[2]
-      if (!file) break
-      files.push(file)
-      rest = rest.slice(target[0].length)
-      const destination = editDestination(rest, files)
-      if (destination) {
-        if (!isReference(destination.remaining)) yield* destination.paths
-        files.length = 0
-        rest = destination.remaining
-      }
-      const next = /^(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)/i.exec(rest)
-      if (!next) break
-      rest = rest.slice(next[0].length)
-    }
-    if (!isReference(rest)) yield* files
-  }
-}
-
-/** An answer can settle scope, but cannot authorize the builder to change a forbidden file. */
-export function builderQuestion(asked: string): string {
-  for (const file of requestedFiles(asked)) {
-    const root = forbiddenRoot(file)
-    if (!root) continue
-    const path = file.replace(/^(\.\/)+/, '')
-    return (
-      `The factory cannot edit files under \`${root}\`, even with your permission. ` +
-      `Should I continue without changing \`${path}\`?\n\n` +
-      'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
-      'No: Tell me what to do instead within that restriction.'
-    )
-  }
-  return asked
+/** Does the question name a path under one the builder may not touch? */
+function mentionsForbiddenPath(body: string): boolean {
+  return FORBIDDEN_PATHS.some((p) => body.includes(p))
 }
 
 /**
@@ -167,6 +61,7 @@ export function questionComment(taskId: number, body: string): string {
     '',
     plain(body),
     '',
+    ...(mentionsForbiddenPath(body) ? [FORBIDDEN_PATH_NOTE, ''] : []),
     'Reply in a comment on this issue. The work continues from where it stopped.',
     '',
     FACTORY_SIGNATURE,

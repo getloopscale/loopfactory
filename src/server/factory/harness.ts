@@ -13,14 +13,10 @@ import type { AgentEvent } from './transcript'
 /** What the builder may not touch. The review prompt reads the same list, so the two cannot drift apart. */
 export const FORBIDDEN_PATHS = ['.github/']
 
-/** The restricted directory containing this file, if any. */
-export function forbiddenRoot(file: string): string | undefined {
-  const clean = file.replace(/^(\.\/)+/, '')
-  return FORBIDDEN_PATHS.find((p) => clean.startsWith(p))
-}
-
+/** Is the file under a path the builder may not touch? */
 export function isForbiddenPath(file: string): boolean {
-  return forbiddenRoot(file) !== undefined
+  const clean = file.replace(/^(\.\/)+/, '')
+  return FORBIDDEN_PATHS.some((p) => clean.startsWith(p))
 }
 
 /** The builder's rule for those paths. */
