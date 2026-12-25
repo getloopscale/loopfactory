@@ -15,7 +15,7 @@ import type { EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, type CaseResult } from './compare'
 import type { judgeCase as judgeDelivery } from './judge-case'
 import { runCase } from './run-case'
-import { writeJson } from './suite'
+import { runSuite, writeJson } from './suite'
 
 const BASE = 'a'.repeat(40)
 
@@ -177,7 +177,7 @@ describe('runCase', () => {
   it('reports the advisory verdict on the measured commit after releasing the agent sandbox', async () => {
     const provider = sandbox()
     const bundle = Buffer.from('delivery')
-    provider.backend.downloads.set('/tmp/eval-delivery.bundle', bundle)
+    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, bundle)
     const verdict = { status: 'failed', reason: 'missing test' } as const
     const judgeCase = vi.fn<typeof judgeDelivery>(async () => {
       expect(provider.stopped).toBe(1)
@@ -185,24 +185,47 @@ describe('runCase', () => {
     })
     const builder = agent('builder', planned(built()))
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
-    const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase)
+    const { results: [result] } = await runSuite(
+      [evalCase.id],
+      (_, signal) => runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase, signal),
+      { budgetUsd: 10, concurrency: 1, sandboxUsdPerMs: 0 },
+    )
     expect(judgeCase).toHaveBeenCalledWith(expect.anything(), evalCase, { sha: 'b'.repeat(40), bundle })
     expect(result).toMatchObject({ passed: true, caseJudge: { advisory: true, verdict } })
   })
 
   it('preserves the measured result when the advisory judge is unavailable', async () => {
     const provider = sandbox()
-    provider.backend.downloads.set('/tmp/eval-delivery.bundle', Buffer.from('delivery'))
+    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, Buffer.from('delivery'))
     const builder = agent('builder', planned(built()))
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
     const judgeCase = vi.fn().mockRejectedValue(new Error('unavailable'))
-    const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase)
+    const { results: [result] } = await runSuite(
+      [evalCase.id],
+      (_, signal) => runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase, signal),
+      { budgetUsd: 10, concurrency: 1, sandboxUsdPerMs: 0 },
+    )
     expect(judgeCase).toHaveBeenCalledOnce()
     expect(result).toMatchObject({
       passed: true,
       reason: 'approved',
       caseJudge: { advisory: true, verdict: { status: 'unmeasured' } },
     })
+  })
+
+  it('never waits for an unfinished bundle to return the approved measurement', async () => {
+    const provider = sandbox()
+    provider.backend.downloads.set(`/tmp/eval-${'b'.repeat(40)}.bundle`, Buffer.from('delivery'))
+    vi.spyOn(provider.backend, 'downloadFile').mockImplementation(() => new Promise<never>(() => {}))
+    const builder = agent('builder', planned(built()))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+    const judgeCase = vi.fn()
+    const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase,
+      AbortSignal.timeout(300))
+    expect(result.passed).toBe(true)
+    expect(result.caseJudge?.verdict.status).toBe('unmeasured')
+    expect(judgeCase).not.toHaveBeenCalled()
+    expect(provider.stopped).toBe(1)
   })
 
   it("plans the sandbox and the agent's pass against the limits of the repository", async () => {

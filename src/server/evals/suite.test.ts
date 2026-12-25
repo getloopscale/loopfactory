@@ -169,6 +169,64 @@ describe('runSuite', () => {
   })
 })
 
+describe('advisory case judge', () => {
+  it('finishes all measurements before a hung judge and keeps them at the deadline', async () => {
+    const calls: string[] = []
+    const ran = await runSuite(
+      ['a', 'b'],
+      async (id) => {
+        calls.push(id)
+        return {
+          ...result(id, 0),
+          advise: (signal: AbortSignal) => {
+            calls.push('judge ' + id)
+            signal.addEventListener('abort', () => calls.push('aborted'))
+            return new Promise<never>(() => {})
+          },
+        }
+      },
+      { budgetUsd: 1, concurrency: 1, sandboxUsdPerMs: 0, now: () => 0, abandonAtMs: 30 },
+    )
+    expect(calls).toEqual(['a', 'b', 'judge a', 'aborted'])
+    expect(ran.skipped).toEqual([])
+    expect(ran.results.map((r) => r.passed)).toEqual([true, true])
+    expect(ran.results.map((r) => r.caseJudge?.verdict.status)).toEqual(['unmeasured', 'unmeasured'])
+  })
+
+  it('charges advisory time separately and stops judging at the budget', async () => {
+    let clock = 0
+    const calls: string[] = []
+    const ran = await runSuite(['a', 'b'], async (id) => ({
+      ...result(id, 1, 100),
+      advise: async () => {
+        calls.push(id)
+        clock += 800
+        return { status: 'passed' as const, evidence: [] }
+      },
+    }), { budgetUsd: 3, concurrency: 1, sandboxUsdPerMs: 0.001, now: () => clock })
+    expect(calls).toEqual(['a'])
+    expect(ran.results.map((r) => r.durationMs)).toEqual([100, 100])
+    expect(ran.results[0].caseJudge?.durationMs).toBe(800)
+    expect(spentOn(ran.results, 0.001)).toBeCloseTo(3)
+    expect(ran.spentUsd).toBeCloseTo(3)
+    expect(ran.results[1].caseJudge?.verdict.status).toBe('unmeasured')
+  })
+
+  it('aborts a running judge when the remaining spend runs out', async () => {
+    let aborted = false
+    const ran = await runSuite(['a'], async (id) => ({
+      ...result(id, 0),
+      advise: (signal: AbortSignal) => {
+        signal.addEventListener('abort', () => (aborted = true))
+        return new Promise<never>(() => {})
+      },
+    }), { budgetUsd: 0.03, concurrency: 1, sandboxUsdPerMs: 0.001 })
+    expect(aborted).toBe(true)
+    expect(ran.spentUsd).toBeGreaterThanOrEqual(0.029)
+    expect(ran.results[0].passed).toBe(true)
+  })
+})
+
 describe('startMarginFor', () => {
   it('keeps the longest case limit and time to write, so a case started at the cutoff ends in time', () => {
     expect(startMarginFor([90 * 60_000, 150 * 60_000])).toBe(160 * 60_000)

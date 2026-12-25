@@ -114,12 +114,13 @@ import {
   MEASURED_ITS_BASE,
   type CaseEnd,
   type CaseResult,
+  type MeasuredCase,
   type CaseStep,
   type CaseStepName,
   type CaseTiming,
   type FailedCheckOutput,
 } from './compare'
-import type { judgeCase, Judgement } from './judge-case'
+import type { judgeCase, Delivery } from './judge-case'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
@@ -599,6 +600,15 @@ class CaseRun {
   /** Runs the checks on the commit and keeps every result, as the factory keeps its evidence. */
   private async check(sha: string): Promise<CheckResult[]> {
     this.roomFor('the checks', this.checkMs)
+    // Capture alongside required work. Never hold a slot waiting for an optional transfer.
+    if (this.deps.judgeCase && COMMIT.test(sha)) {
+      this.delivery = undefined
+      void this.bundle(sha)
+        .catch(() => undefined) // Report an unavailable delivery as unmeasured.
+        .then((delivery) => {
+          if (this.committed === sha) this.delivery = delivery
+        })
+    }
     return this.clock.time('checks', () => this.checkOnce(sha))
   }
 
@@ -993,29 +1003,43 @@ class CaseRun {
     return { ...end, securityBlocked: [...(end.securityBlocked ?? []), ...this.floorFound] }
   }
 
-  /** Take only the commit we measured, and release the agent's slot before the fresh sandbox. */
-  async advisory(stop: () => Promise<void>): Promise<Judgement> {
-    const { judgeCase, sandbox } = this.deps
-    const sha = this.committed
-    if (!judgeCase || !sha || !COMMIT.test(sha))
-      return { status: 'unmeasured', reason: 'No delivered commit' }
+  private delivery?: Delivery
+
+  private async bundle(sha: string): Promise<Delivery | undefined> {
     const backend = this.backend
     if (!('downloadFile' in backend) || typeof backend.downloadFile !== 'function')
-      return { status: 'unmeasured', reason: 'Cannot download the delivery' }
+      return undefined
 
-    const path = '/tmp/eval-delivery.bundle'
+    const path = `/tmp/eval-${sha}.bundle`
     const made = await backend.execute(
       `${this.git} bundle create ${path} ${this.c.baseSha}..HEAD && wc -c < ${path}`,
       { timeoutMs: 60_000 },
     )
     const bytes = Number(made.stdout.trim())
     if (made.exitCode !== 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > (64 << 20))
-      return { status: 'unmeasured', reason: 'Could not bundle the delivery within 64 MiB' }
+      return undefined
     const bundle: Buffer = await backend.downloadFile(path)
-    if (bundle.length !== bytes) return { status: 'unmeasured', reason: 'Delivery size changed' }
-    await stop()
-    ensureLive(this.signal)
-    return judgeCase({ sandbox, checkMs: this.checkMs, signal: this.signal }, this.c, { sha, bundle })
+    return bundle.length === bytes ? { sha, bundle } : undefined
+  }
+
+  measured(end: CaseEnd): MeasuredCase {
+    const result = this.result(end)
+    const { judgeCase, sandbox } = this.deps
+    if (!judgeCase) return result
+    const delivery = this.delivery
+    if (!delivery || delivery.sha !== this.committed) {
+      result.caseJudge = {
+        advisory: true,
+        verdict: { status: 'unmeasured', reason: 'Delivery unavailable when measurement finished' },
+      }
+      return result
+    }
+    const c = this.c
+    const checkMs = this.checkMs
+    return {
+      ...result,
+      advise: (signal, allowanceMs) => judgeCase({ sandbox, checkMs, signal, allowanceMs }, c, delivery),
+    }
   }
 
   result(end: CaseEnd): CaseResult {
@@ -1120,7 +1144,7 @@ export async function runCase(
   deps: EvalDeps,
   c: EvalCase,
   signal?: AbortSignal,
-): Promise<CaseResult> {
+): Promise<MeasuredCase> {
   // Every step the case finishes is timed against its start, setup included (#711).
   const clock = new CaseClock()
   // The case's run once it exists, so a case stopped later still reports the reviews it completed.
@@ -1159,7 +1183,7 @@ export async function runCase(
     }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
-  const work = async (): Promise<CaseResult> => {
+  const work = async (): Promise<MeasuredCase> => {
     let sandbox = await clock.time('sandbox', async () => {
       const spec = await specFor(deps, c)
       live()
@@ -1191,14 +1215,7 @@ export async function runCase(
     live()
     try {
       await run.build()
-      const result = run.result(await run.loop())
-      if (deps.judgeCase) {
-        const verdict = await run.advisory(stopSandbox).catch(
-          (): Judgement => ({ status: 'unmeasured', reason: 'Could not collect the advisory verdict' }),
-        )
-        result.caseJudge = { advisory: true, verdict }
-      }
-      return result
+      return run.measured(await run.loop())
     } catch (error) {
       const outOfTime = error instanceof NoTimeForAgent || error instanceof NoTimeForStep
       if (!(error instanceof Stopped || outOfTime)) throw error

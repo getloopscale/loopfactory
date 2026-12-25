@@ -570,6 +570,12 @@ describe('judgeCase', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  it('also caps the provider session at the remaining advisory allowance', async () => {
+    const sandbox = reports(['first', 'second'])
+    await judgeCase({ sandbox, allowanceMs: 12_000 }, example, delivery)
+    expect(sandbox.specs[0].timeoutMs).toBe(12_000)
+  })
+
   it('releases the judge sandbox once when the suite abandons the case', async () => {
     const controller = new AbortController()
     const sandbox = new FakeSandbox(() => {

@@ -10,6 +10,7 @@ import {
   type AgentSetup,
   type Baseline,
   type CaseResult,
+  type MeasuredCase,
 } from './compare'
 
 /**
@@ -107,7 +108,7 @@ export async function checkFromTestStart(
 export async function runSuiteFromTestStart(
   testStartedAt: number,
   ids: string[],
-  runOne: (id: string, signal: AbortSignal) => Promise<CaseResult>,
+  runOne: (id: string, signal: AbortSignal) => Promise<MeasuredCase>,
   options: Omit<Parameters<typeof runSuite>[2], 'deadlineMs' | 'abandonAtMs' | 'startMarginMs'> & {
     /** The margin, or what reads it (the repositories' limits): a read that outlasts the abandon time gives the default. */
     startMarginMs: number | (() => Promise<number>)
@@ -174,7 +175,10 @@ export function checkConcurrency(input: {
 
 /** What the cases cost: what the agents reported plus the time their sandboxes ran. */
 export function spentOn(results: CaseResult[], sandboxUsdPerMs: number): number {
-  return results.reduce((sum, r) => sum + r.costUsd + r.durationMs * sandboxUsdPerMs, 0)
+  return results.reduce(
+    (sum, r) => sum + r.costUsd + (r.durationMs + (r.caseJudge?.durationMs ?? 0)) * sandboxUsdPerMs,
+    0,
+  )
 }
 
 /**
@@ -187,7 +191,7 @@ export function spentOn(results: CaseResult[], sandboxUsdPerMs: number): number 
  */
 export async function runSuite(
   ids: string[],
-  runOne: (id: string, signal: AbortSignal) => Promise<CaseResult>,
+  runOne: (id: string, signal: AbortSignal) => Promise<MeasuredCase>,
   options: {
     budgetUsd: number
     concurrency: number
@@ -198,7 +202,8 @@ export async function runSuite(
     abandonAtMs?: number
     now?: () => number
   },
-): Promise<{ results: CaseResult[]; skipped: string[] }> {
+): Promise<{ results: CaseResult[]; skipped: string[]; spentUsd: number }> {
+  const pending = new Map<string, NonNullable<MeasuredCase['advise']>>()
   const done = new Map<string, CaseResult>()
   // Runs the environment failed, whose results were replaced but whose cost was spent.
   const discarded: CaseResult[] = []
@@ -227,7 +232,11 @@ export async function runSuite(
         result = await runOne(id, controller.signal)
       }
       inFlight.delete(id)
-      if (!abandoned) done.set(id, result)
+      if (!abandoned) {
+        const { advise, ...measured } = result
+        done.set(id, measured)
+        if (advise) pending.set(id, advise)
+      }
     }
   }
   const workers = Promise.all(Array.from({ length: Math.max(1, options.concurrency) }, worker))
@@ -249,7 +258,47 @@ export async function runSuite(
   }
   // What was not started, and what was abandoned in flight, is left.
   const left = new Set([...skipped, ...queue, ...(abandoned ? inFlight : [])])
+  // Required work owns every slot and dollar first. Run optional sandboxes one at a time
+  // against the remaining budget, leaving time for readiness and the receipt.
+  const cutoff = Math.min(
+    options.abandonAtMs ?? Infinity,
+    (options.deadlineMs ?? Infinity) - WRITE_SLACK_MS - 5 * 60_000,
+  )
+  let exhausted = false
+  for (const [id, advise] of pending) {
+    pending.delete(id)
+    const result = done.get(id)!
+    const start = now()
+    const remaining = options.budgetUsd - spent()
+    const affordable = options.sandboxUsdPerMs > 0 ? remaining / options.sandboxUsdPerMs : Infinity
+    const limit = Math.floor(Math.min(cutoff - start, affordable, SUITE_TIMEOUT_MS))
+    if (left.size || exhausted || !(remaining > 0 && limit > 0)) {
+      result.caseJudge = {
+        advisory: true,
+        verdict: { status: 'unmeasured', reason: 'No time or budget left for advisory work' },
+      }
+      continue
+    }
+    const advisory = new AbortController()
+    const verdict = await settleBy(
+      Promise.resolve()
+        .then(() => advise(advisory.signal, limit))
+        .catch(() => ({
+          status: 'unmeasured' as const,
+          reason: 'Could not collect the advisory verdict',
+        })),
+      limit,
+      () => {
+        exhausted = true
+        advisory.abort()
+        return { status: 'unmeasured' as const, reason: 'Advisory time or budget exhausted' }
+      },
+    )
+    const durationMs = Math.max(exhausted ? limit : 0, now() - start)
+    result.caseJudge = { advisory: true, verdict, durationMs }
+  }
   return {
+    spentUsd: spent(),
     results: ids.filter((id) => done.has(id)).map((id) => done.get(id)!),
     skipped: ids.filter((id) => left.has(id) && !done.has(id)),
   }

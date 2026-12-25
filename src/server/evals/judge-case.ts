@@ -236,7 +236,12 @@ const noVitest = {
 } as const
 
 // Workers and reporter share an OS identity. Even a complete report is advisory only.
-type JudgeDeps = { sandbox: IsolatedSandboxProvider; checkMs?: number; signal?: AbortSignal }
+type JudgeDeps = {
+  sandbox: IsolatedSandboxProvider
+  checkMs?: number
+  signal?: AbortSignal
+  allowanceMs?: number
+}
 
 export async function judgeCase(
   deps: JudgeDeps,
@@ -277,6 +282,7 @@ async function measureCase(
         egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
         timeoutMs: Math.min(
           deps.sandbox.maxSessionMs ?? Infinity,
+          deps.allowanceMs ?? Infinity,
           360_000 + 2 * timeoutMs * c.checks.length,
         ),
       },
