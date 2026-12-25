@@ -17,7 +17,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { getDb } from '../db'
-import { checkDatabase } from './check-database'
+import { startCheckDatabase } from './check-database'
 import { integrationBranch } from '../factory/branches'
 import { factoryDeps, githubAppFromEnv } from '../factory/deps'
 import { optionsFor } from '../factory/engine-models'
@@ -66,10 +66,10 @@ const mode = env.EVALS_MODE ?? 'run'
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
 
-let database: Awaited<ReturnType<typeof checkDatabase>> | undefined
+let database: ReturnType<typeof startCheckDatabase> | undefined
 beforeAll(async () => {
-  database = await checkDatabase(env)
-  getStorageManager().configure(database.storage)
+  database = startCheckDatabase(env)
+  getStorageManager().configure((await database.ready).storage)
 }, 15 * 60_000)
 afterAll(async () => {
   try {
@@ -77,7 +77,7 @@ afterAll(async () => {
   } finally {
     await database?.dispose()
   }
-})
+}, 5 * 60_000)
 
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {

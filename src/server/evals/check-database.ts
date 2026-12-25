@@ -11,6 +11,9 @@ import pg from 'pg'
 
 import { readDatabaseUrl, readLeaseUrl, storageFromUrl } from '../db/config'
 
+const MIGRATION_MS = 120_000
+class CleanupError extends AggregateError {}
+
 // Keep the dump off the command line and out of memory. On the factory host the
 // Postgres tools may only be available in the image used by compose.yaml.
 function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
@@ -30,6 +33,7 @@ function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
         env: { ...process.env, PGHOSTADDR: undefined, PGSERVICE: undefined, ...connection },
         stdio: dumping ? ['ignore', fd, 'pipe'] : [fd, 'ignore', 'pipe'],
         timeout: 5 * 60_000,
+        killSignal: 'SIGKILL',
       })
     let result = run(tool, args)
     if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
@@ -55,7 +59,11 @@ function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
   }
 }
 
-async function connected(url: URL, work: (client: pg.Client) => Promise<void>) {
+async function connected(
+  url: URL,
+  work: (client: pg.Client) => Promise<void>,
+  signal?: AbortSignal,
+) {
   // Use the same server and database fields as the suite, even when the URL
   // has query parameters that node-postgres would interpret as overrides.
   const storage = storageFromUrl(url.href)
@@ -63,12 +71,23 @@ async function connected(url: URL, work: (client: pg.Client) => Promise<void>) {
     ...storage.servers!.primary,
     database: storage.databases!.main.database,
     connectionTimeoutMillis: 30_000,
+    statement_timeout: signal ? MIGRATION_MS : 30_000,
+    query_timeout: signal ? MIGRATION_MS + 5000 : 35_000,
   })
   await client.connect()
+  // Ending a busy pg client disconnects the active query. Wait for it to
+  // settle before DROP WITH FORCE terminates any remaining server work.
+  let closing: Promise<void> | undefined
+  const stop = () => {
+    closing ??= client.end()
+  }
+  signal?.addEventListener('abort', stop, { once: true })
   try {
+    signal?.throwIfAborted()
     await work(client)
   } finally {
-    await client.end()
+    signal?.removeEventListener('abort', stop)
+    await (closing ?? client.end())
   }
 }
 
@@ -78,21 +97,28 @@ const postgres = {
       await client.query(statement)
     }),
   transfer,
-  migrate: (url: URL, migrationsFolder: string) =>
-    connected(url, async (client) => {
-      const { rows } = await client.query('select current_database() as name')
-      if (rows[0].name !== url.pathname.slice(1)) throw new Error('Wrong evaluation database')
-      try {
-        await migrate(drizzle(client), { migrationsFolder })
-      } catch (error) {
-        if (error instanceof DrizzleQueryError && error.cause instanceof Error) {
-          throw new Error(`Evaluation migration failed: ${error.cause.message}\n${error.message}`, {
-            cause: error.cause,
-          })
+  migrate: (url: URL, migrationsFolder: string, signal: AbortSignal) =>
+    connected(
+      url,
+      async (client) => {
+        const { rows } = await client.query('select current_database() as name')
+        if (rows[0].name !== url.pathname.slice(1)) throw new Error('Wrong evaluation database')
+        try {
+          await migrate(drizzle(client), { migrationsFolder })
+        } catch (error) {
+          if (error instanceof DrizzleQueryError && error.cause instanceof Error) {
+            throw new Error(
+              `Evaluation migration failed: ${error.cause.message}\n${error.message}`,
+              {
+                cause: error.cause,
+              },
+            )
+          }
+          throw error
         }
-        throw error
-      }
-    }),
+      },
+      signal,
+    ),
 }
 
 /** Only a code candidate needs its own schema. A panel revision measures the
@@ -101,6 +127,8 @@ export async function checkDatabase(
   env: NodeJS.ProcessEnv,
   io = postgres,
   migrationsFolder = 'drizzle',
+  migrationMs = MIGRATION_MS,
+  signal = new AbortController().signal,
 ) {
   const source = new URL(readDatabaseUrl(env))
   const lease = readLeaseUrl(env)
@@ -112,10 +140,12 @@ export async function checkDatabase(
   const name = 'evals_' + randomUUID().replaceAll('-', '')
   const scratch = new URL(source)
   scratch.pathname = '/' + name
-  const dispose = () => io.sql(source, `drop database ${name} with (force)`)
+  const drop = () => io.sql(source, `drop database ${name} with (force)`)
+  const dispose = () => drop().catch(drop)
   // Never drop a database if creation failed, even on a name collision.
   await io.sql(source, `create database ${name}`)
   try {
+    signal.throwIfAborted()
     const dir = mkdtempSync(join(tmpdir(), 'evals-'))
     try {
       const file = join(dir, 'source.dump')
@@ -124,10 +154,46 @@ export async function checkDatabase(
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-    await io.migrate(scratch, migrationsFolder)
+    const deadline = AbortSignal.timeout(migrationMs)
+    const migration = AbortSignal.any([signal, deadline])
+    try {
+      await io.migrate(scratch, migrationsFolder, migration)
+      migration.throwIfAborted()
+    } catch (error) {
+      if (deadline.aborted) throw new Error('Evaluation migration timed out', { cause: error })
+      throw error
+    }
     return { storage: storageFromUrl(scratch.href, lease), dispose }
   } catch (error) {
-    await dispose().catch(() => console.warn(`Could not remove evaluation database ${name}`))
+    try {
+      await dispose()
+    } catch (cleanup) {
+      throw new CleanupError(
+        [error, cleanup],
+        `${String(error)}. Could not remove evaluation database ${name}`,
+        { cause: error },
+      )
+    }
     throw error
+  }
+}
+
+/** Vitest can end beforeAll while preparation is still running. Keep ownership
+ * of the pending result so teardown also covers a late CREATE or migration. */
+export function startCheckDatabase(env: NodeJS.ProcessEnv, io = postgres) {
+  const controller = new AbortController()
+  const ready = checkDatabase(env, io, undefined, undefined, controller.signal)
+  return {
+    ready,
+    async dispose() {
+      controller.abort()
+      // beforeAll owns preparation errors. A late cleanup failure must also
+      // reach afterAll when Vitest has already timed out beforeAll.
+      const database = await ready.catch((error: unknown) => {
+        if (error instanceof CleanupError) throw error
+        return undefined
+      })
+      await database?.dispose()
+    },
   }
 }

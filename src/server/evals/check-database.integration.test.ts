@@ -94,8 +94,11 @@ async function evaluate(
       commit: () => 'head',
     })
   } finally {
-    await getStorageManager().dispose()
-    await db.dispose()
+    try {
+      await getStorageManager().dispose()
+    } finally {
+      await db.dispose()
+    }
     const dropped = await admin.query('select 1 from pg_database where datname = $1', [
       db.storage.databases!.main.database,
     ])
@@ -122,5 +125,30 @@ it('reports the migration error without starting a case', async () => {
     cause: { code: '22012', message: 'division by zero' },
   })
   expect(run).not.toHaveBeenCalled()
+  expect(await sourceState()).toEqual(original)
+})
+
+it('bounds the whole migration and removes its database before returning the timeout', async () => {
+  writeFileSync(
+    join(folder, 'candidate.sql'),
+    // The first two statements exceed the budget together. If cancellation
+    // only checks elapsed time after migration, the third outlives the test.
+    ['select pg_sleep(0.3)', 'select pg_sleep(0.3)', 'select pg_sleep(10)'].join(
+      ';--> statement-breakpoint\n',
+    ),
+  )
+  const queries = vi.spyOn(pg.Client.prototype, 'query')
+  try {
+    await expect(checkDatabase(env, undefined, folder, 450)).rejects.toThrow(/migration timed out/i)
+    const create = queries.mock.calls.find(([sql]) =>
+      String(sql).startsWith('create database evals_'),
+    )
+    expect(create).toBeDefined()
+    const scratch = String(create![0]).split(' ')[2]
+    const dropped = await admin.query('select 1 from pg_database where datname = $1', [scratch])
+    expect(dropped.rowCount).toBe(0)
+  } finally {
+    queries.mockRestore()
+  }
   expect(await sourceState()).toEqual(original)
 })

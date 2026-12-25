@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 
-import { checkDatabase } from './check-database'
+import { checkDatabase, startCheckDatabase } from './check-database'
 
 const env = {
   DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
@@ -56,7 +56,7 @@ it('restores and migrates a distinct copy per check and preserves explicit lease
     )
     expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file)
     expect(existsSync(file)).toBe(false)
-    expect(io.migrate).toHaveBeenNthCalledWith(i + 1, target, 'drizzle')
+    expect(io.migrate).toHaveBeenNthCalledWith(i + 1, target, 'drizzle', expect.any(AbortSignal))
     expect(io.migrate.mock.invocationCallOrder[i]).toBeGreaterThan(
       io.transfer.mock.invocationCallOrder[i * 2 + 1],
     )
@@ -104,3 +104,51 @@ it.each(['pg_dump', 'pg_restore', 'migrate'])(
     if (step !== 'migrate') expect(io.migrate).not.toHaveBeenCalled()
   },
 )
+
+it.each(['create', 'migrate'])(
+  'teardown waits for a late %s and drops its copy once',
+  async (step) => {
+    const io = fake()
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    if (step === 'create') io.sql.mockReturnValueOnce(pending)
+    else io.migrate.mockReturnValueOnce(pending)
+    const check = startCheckDatabase(env, io)
+    await Promise.resolve()
+    const cleanup = check.dispose()
+    expect(io.sql).toHaveBeenCalledTimes(1)
+    finish()
+    await cleanup
+    expect(io.sql.mock.calls.map(([, sql]) => sql)).toEqual([
+      expect.stringMatching(/^create database evals_/),
+      io.sql.mock.calls[0][1].replace('create', 'drop') + ' with (force)',
+    ])
+    if (step === 'create') expect(io.transfer).not.toHaveBeenCalled()
+    else expect(existsSync(io.transfer.mock.calls[0][2])).toBe(false)
+  },
+)
+
+it('retries a failed drop after a migration error without losing the original failure', async () => {
+  const io = fake()
+  io.sql.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('busy'))
+  io.migrate.mockRejectedValueOnce(new Error('invalid migration'))
+  await expect(checkDatabase(env, io)).rejects.toThrow('invalid migration')
+  expect(io.sql.mock.calls[2]).toEqual(io.sql.mock.calls[1])
+})
+
+it('retries cleanup after a successful check and reports persistent drop failures', async () => {
+  const io = fake()
+  const db = await checkDatabase(env, io)
+  io.sql.mockRejectedValue(new Error('drop failed'))
+  await expect(db.dispose()).rejects.toThrow('drop failed')
+  expect(io.sql).toHaveBeenCalledTimes(3)
+})
+
+it('reports a failed cleanup even when preparation outlives the hook', async () => {
+  const io = fake()
+  io.sql.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('drop failed'))
+  const check = startCheckDatabase(env, io)
+  await expect(check.dispose()).rejects.toThrow('Could not remove evaluation database')
+})
