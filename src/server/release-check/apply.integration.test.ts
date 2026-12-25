@@ -1,15 +1,23 @@
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { delivery, releaseCheckJourney, releaseCheckRound, ingress, task } from '../db/schema'
+import {
+  delivery,
+  releaseCheckJourney,
+  releaseCheckRound,
+  ingress,
+  setting,
+  task,
+} from '../db/schema'
 import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
 
-import { releaseCheckPass } from './apply'
+import { releaseCheckPass, stopForQuota } from './apply'
 import { ROUND_LIMIT_MS } from './decide'
-import type { ReleaseSource } from './facts'
+import { QUOTA_PAUSE_KEY, type ReleaseSource } from './facts'
 import { JOURNEYS } from './journeys'
 
 beforeAll(async () => {
@@ -18,6 +26,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await endPause(getDb())
+  await getDb().delete(setting).where(eq(setting.key, QUOTA_PAUSE_KEY))
   await getPool().query(
     'truncate table release_check_finding, release_check_journey, release_check_round, delivery, stage_event, task, ingress restart identity cascade',
   )
@@ -183,6 +192,25 @@ describe('a release check pass', () => {
     expect(await rounds()).toMatchObject([
       { tag: 'v1.1.0', state: 'blocked', reason },
       { tag: 'v1.1.0', state: 'running', reason: null, skippedTags: ['v1.0.0'] },
+    ])
+  })
+
+  it('opens the tag a quota stopped again only once the quota is back (#1558)', async () => {
+    released('v1.1.0', 5)
+    const now = new Date()
+    const started = await pass({ ...STAGING, now })
+    if (!started.started) throw new Error('no round started')
+    const until = new Date(now.getTime() + 60 * 60_000)
+    await stopForQuota(getDb(), started.started, { message: 'weekly limit', until }, now)
+
+    expect(await pass({ ...STAGING, now })).toEqual({ started: null, reason: 'quota_paused' })
+    expect(await rounds()).toMatchObject([{ tag: 'v1.1.0', state: 'blocked' }])
+
+    const again = await pass({ ...STAGING, now: until })
+    expect(again.started).toMatchObject({ tag: 'v1.1.0' })
+    expect(await rounds()).toMatchObject([
+      { tag: 'v1.1.0', state: 'blocked' },
+      { tag: 'v1.1.0', state: 'running' },
     ])
   })
 
