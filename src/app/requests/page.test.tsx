@@ -495,6 +495,25 @@ describe('the business board', () => {
     )
   })
 
+  it('shows when the factory may answer while keeping the answer field available', async () => {
+    const automaticAnswerAt = '2026-12-25T19:44:28Z'
+    serve({
+      cards: [
+        card({
+          column: 'needs_answer',
+          question: { id: 5, text: 'Which report?', automaticAnswerAt },
+        }),
+      ],
+    })
+    render(<Page />)
+    expect(
+      await screen.findByText(
+        en.requests.automaticAnswer(new Date(automaticAnswerAt).toLocaleString()),
+      ),
+    ).toBeDefined()
+    expect(screen.getByLabelText(en.requests.answerLabel)).toBeDefined()
+  })
+
   it('sends the answer to a question from the board', async () => {
     const calls = serve(
       {
@@ -911,6 +930,9 @@ describe('the active question on one plan card', () => {
     fireEvent.change(screen.getByLabelText(en.requests.metrics.period), { target: { value: '90' } })
   it('offers a fresh answer after the first step is answered and the board reloads', async () => {
     const board = { cards: [step(1, 5)] }
+    const automaticAnswerAt = '2026-12-25T19:44:28Z'
+    board.cards[0].question!.automaticAnswerAt = automaticAnswerAt
+    const notice = en.requests.automaticAnswer(new Date(automaticAnswerAt).toLocaleString())
     const calls = serve(board, {
       'POST /api/requests/1/answer': { ok: true },
       'POST /api/requests/2/answer': { ok: true },
@@ -919,9 +941,11 @@ describe('the active question on one plan card', () => {
     fireEvent.change(await screen.findByLabelText(en.requests.answerLabel), {
       target: { value: 'First answer' },
     })
+    expect(screen.getByText(notice)).toBeDefined()
     board.cards = [step(2, 6)]
     fireEvent.click(screen.getByText(en.requests.send))
     await screen.findByText('Question 6')
+    expect(screen.queryByText(notice)).toBeNull()
     expect(screen.queryByText(en.requests.answered)).toBeNull()
     const field = screen.getByLabelText<HTMLTextAreaElement>(en.requests.answerLabel)
     expect(field.value).toBe('')

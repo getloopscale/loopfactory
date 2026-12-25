@@ -1,3 +1,5 @@
+import { forbiddenPathsRule } from '../../factory/harness'
+
 /**
  * What the coordinator's unblocker is told. It investigates a task the coordinator would leave with a person and
  * proposes one action from a closed set; code checks the answer (`coordinator/unblock.ts`) and applies it through
@@ -21,6 +23,9 @@ Choose exactly one action:
 Rules:
 - Every action has a "reason": what you found, in one or two sentences.
 - Never tell the agent to touch the repository's quality configuration: the quality/ folder, Stryker, jscpd, the CRAP baseline or coverage thresholds. Gates are never loosened.
+- Answer only factual questions already settled by the supplied evidence. Escalate choices about what to build, scope changes and requests for exceptions as product_decision, however long the question has waited.
+- The builder must obey these restrictions even when the issue explicitly requires a conflicting change. No answer can grant an exception. Escalate such questions to the owner.
+${forbiddenPathsRule()}
 - You never merge anything.
 - When you cannot tell, escalate with the category that fits best.
 

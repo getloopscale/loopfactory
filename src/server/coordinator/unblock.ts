@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { FORBIDDEN_PATHS } from '../factory/harness'
 import { jsonObjects } from '../factory/review'
 
 import type { Decision, RecordedAction } from './decide'
@@ -105,6 +106,18 @@ const qualityNamed = (...parts: string[]) => {
   return QUALITY_CONFIGURATION.find((name) => told.includes(name))
 }
 
+/** A bare "yes" can grant the exception named only in the question. Include the directory itself, but skip domains like github.com. */
+function forbiddenNamed(...parts: string[]) {
+  const exchange = parts.join('\n').toLowerCase().replaceAll('\\', '/')
+  return FORBIDDEN_PATHS.find((path) => {
+    const directory = path.toLowerCase().replace(/\/$/, '')
+    return exchange
+      .split(directory)
+      .slice(1)
+      .some((rest) => !/^[\w-]|^\.\w/.test(rest))
+  })
+}
+
 /** What the builder is told when the unblocker sends the task back: the note, the files, the output and the step. */
 function sendBackNote(a: Extract<UnblockAnswer, { action: 'send_back' }>): string {
   const parts = [`The coordinator sent this back after investigating it: ${a.note}`]
@@ -180,10 +193,18 @@ export function unblockDecision(
         : escalated(
             `${escalation.reason}. The unblocker said the work is resolved elsewhere, with no commit or passing run as evidence`,
           )
-    case 'answer':
-      return exception.kind === 'builder_question'
-        ? { action: 'answer', by, reason: why, answerText: a.text }
-        : escalated(`${why}. It proposed an answer, but no question of the builder waits here`)
+    case 'answer': {
+      if (exception.kind !== 'builder_question') {
+        return escalated(`${why}. It proposed an answer, but no question of the builder waits here`)
+      }
+      const forbidden = forbiddenNamed(exception.evidence, a.text, a.reason)
+      if (forbidden) {
+        return escalated(
+          `${escalation.reason}. The builder cannot edit ${forbidden}. The owner must decide how to proceed without that change.`,
+        )
+      }
+      return { action: 'answer', by, reason: why, answerText: a.text }
+    }
     case 'blocked_by':
       return { action: 'blocked_by', by, reason: why, blockedBy: a.issue }
   }

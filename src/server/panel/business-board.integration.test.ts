@@ -791,6 +791,27 @@ describe('answering GitHub issues from owner chat', () => {
 })
 
 describe('answering from the board', () => {
+  it('shows the one-hour eligibility time only for builder questions in auto mode', async () => {
+    const id = await aTask(7, ['intake', 'waiting'])
+    await aQuestion(id)
+    const current = async () => (await cardsOf(OWNER))[0].question
+    try {
+      vi.stubEnv('FACTORY_COORDINATOR_MODE', 'auto')
+      expect(await current()).not.toHaveProperty('automaticAnswerAt')
+      const q = await aQuestion(id, { origin: 'agent', commentId: '2' })
+      expect(await current()).toMatchObject({
+        id: q.id,
+        automaticAnswerAt: new Date(q.askedAt.getTime() + 60 * 60_000).toISOString(),
+      })
+      for (const mode of ['trial', 'off']) {
+        vi.stubEnv('FACTORY_COORDINATOR_MODE', mode)
+        expect(await current()).not.toHaveProperty('automaticAnswerAt')
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it.each([
     [OWNER, true],
     [PM, false],

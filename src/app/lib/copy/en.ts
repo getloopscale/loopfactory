@@ -154,6 +154,7 @@ export const en = {
     openJourneys: 'See what was checked',
     closeJourneys: 'Hide what was checked',
     question: 'The question',
+    automaticAnswer: (when: string) => `The factory may answer automatically after ${when}.`,
     answerLabel: 'Your answer',
     send: 'Send answer',
     answered: 'Answer sent. The work goes on.',
