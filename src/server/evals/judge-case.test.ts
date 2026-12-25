@@ -571,19 +571,89 @@ describe('answer', () => {
     })
   })
 
-  it('leaves an unavailable fallback report read unverified', async () => {
-    const sandbox = reports(['first', 'second'])
+  // Run the actual fallback read against test-owned bytes. As in Docker, stdout is decoded
+  // before the judge sees it, so a raw read would silently replace invalid UTF-8.
+  function textBackend(
+    sandbox: FakeSandbox,
+    options: { corrupt?: string; unavailable?: boolean; truncate?: boolean } = {},
+  ) {
+    const root = mkdtempSync(join(tmpdir(), 'judge-report-'))
+    roots.push(root)
     Object.defineProperty(sandbox.backend, 'downloadFile', { value: undefined })
     const execute = sandbox.backend.execute.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
       const result = await execute(cmd)
-      if (!cmd.startsWith('cat ')) return result
-      return {
-        ...result,
-        stdout: sandbox.backend.downloads.get(cmd.slice(4))!.toString(),
-        exitCode: cmd.includes('judge-candidate') ? 1 : 0,
+      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes(key))
+      if (!path) return result
+      const candidate = path.includes('judge-candidate')
+      if (candidate && options.unavailable) return { ...result, exitCode: 1 }
+      const bytes = Buffer.from(sandbox.backend.downloads.get(path)!)
+      if (options.corrupt && path.includes('judge-' + options.corrupt)) {
+        bytes[bytes.indexOf('first')] = 0xff
       }
+      // A truncated transfer can still contain valid JSON if only whitespace is lost.
+      writeFileSync(
+        join(root, 'report'),
+        options.truncate ? Buffer.concat([bytes, Buffer.from(' ')]) : bytes,
+      )
+      const stdout = execFileSync('sh', ['-c', cmd.replace(path, 'report')], {
+        cwd: root,
+      }).toString()
+      return { ...result, stdout: candidate && options.truncate ? stdout.slice(0, -1) : stdout }
     })
+  }
+
+  it.each(['reference', 'candidate'])(
+    'rejects invalid UTF-8 in the fallback %s report',
+    async (phase) => {
+      const sandbox = reports(['first', 'second'])
+      textBackend(sandbox, { corrupt: phase })
+      expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+        status: 'unverified',
+        command: 'npm test',
+        reason: expect.stringContaining(phase + ' Vitest report'),
+        evidence: [
+          {
+            command: 'npm test',
+            referenceExitCode: 0,
+            ...(phase === 'candidate' ? { exitCode: 0 } : {}),
+          },
+        ],
+      })
+    },
+  )
+
+  it('preserves valid Unicode including a literal replacement character in fallback reports', async () => {
+    const titles = ['café', '\uFFFD']
+    const sandbox = reports(titles, 0, false, [], titles)
+    textBackend(sandbox)
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual(unverified)
+  })
+
+  it('retains failing reference IDs from valid fallback reports', async () => {
+    const sandbox = reports(['first'], 1, false, ['second'])
+    textBackend(sandbox)
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'failed',
+      failedTestIds: [testId('second')],
+      missingTestIds: [],
+    })
+  })
+
+  it('detects truncated fallback output even when the encoded payload is complete', async () => {
+    const sandbox = reports(['first', 'second'])
+    textBackend(sandbox, { truncate: true })
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+      status: 'unverified',
+      command: 'npm test',
+      reason: 'Invalid candidate Vitest report',
+      evidence: unverified.evidence,
+    })
+  })
+
+  it('leaves an unavailable fallback report read unverified', async () => {
+    const sandbox = reports(['first', 'second'])
+    textBackend(sandbox, { unavailable: true })
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
       status: 'unverified',
       reason: expect.stringContaining('read Vitest report'),

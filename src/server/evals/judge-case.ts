@@ -195,17 +195,19 @@ const reportSchema = z.object({
 
 async function readReport(backend: SandboxBackend, path: string) {
   // A transport failure says nothing about the tests. Let the caller report it separately.
-  let bytes: Buffer | string
+  let bytes: Buffer
   if ('downloadFile' in backend && typeof backend.downloadFile === 'function') {
     bytes = await backend.downloadFile(path)
   } else {
-    const result = await backend.execute('cat ' + path, { timeoutMs: 10_000 })
+    // Text backends decode stdout before returning it. Carry bytes as ASCII and
+    // end with a non-base64 marker so an output limit cannot silently cut the report.
+    const result = await backend.execute(`base64 -w0 < ${path} && printf .`, { timeoutMs: 10_000 })
     if (result.timedOut || result.exitCode !== 0) throw new Error('Could not read Vitest report')
-    bytes = result.stdout
+    bytes = Buffer.from(result.stdout.slice(0, -1), 'base64')
+    if (bytes.toString('base64') + '.' !== result.stdout) return undefined
   }
   try {
-    const text =
-      typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const report = reportSchema.parse(JSON.parse(text))
     const passed = new Map<string, number>()
     const failed = new Map<string, number>()
