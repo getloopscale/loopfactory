@@ -11441,14 +11441,12 @@ describe('repository overlay', () => {
   it('retains the recipe checks when adding an exact previously proven check', async () => {
     const db = getDb()
     const check = { name: 'lint', command: 'pnpm lint' }
-    await db
-      .insert(repository)
-      .values({
-        fullName: 'paulo/app',
-        enabled: true,
-        checksProvenSha: 'base',
-        checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
-      })
+    await db.insert(repository).values({
+      fullName: 'paulo/app',
+      enabled: true,
+      checksProvenSha: 'base',
+      checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+    })
     const add = (command: string) =>
       propose(db, 'paulo/app', 'specialist', {
         ...proposal,
