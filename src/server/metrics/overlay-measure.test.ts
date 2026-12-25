@@ -33,3 +33,13 @@ it('keeps equal fractional costs across different sample sizes and previously st
   expect(comparison(before, { ...after, cost: 0.7000000000000001 })?.state).toBe('kept')
   expect(comparison(before, { ...after, cost: 0.700001 })?.decision).toBe('higher_cost')
 })
+
+it('preserves a fractional microdollar increase in the mean across ten tasks', () => {
+  const after = summarize([{ ...rows[0], cost: 1.000001 }, ...rows.slice(1)])
+  expect(after.cost).toBe(1.0000001)
+  expect(comparison(baseline, after)?.decision).toBe('higher_cost')
+})
+
+it('compares fractional microdollars in stored window means', () => {
+  expect(comparison(baseline, { ...baseline, cost: 1.0000001 })?.decision).toBe('higher_cost')
+})

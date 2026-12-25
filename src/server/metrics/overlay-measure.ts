@@ -1,5 +1,5 @@
 import { retryableFailure } from '../../shared/panel'
-import { microUsd, totalCost } from '../factory/overlay'
+import { comparableUsd, totalCost } from '../factory/overlay'
 import { retryAt } from '../factory/auto-retry'
 import { automaticRunsSincePerson } from '../panel/queries'
 import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
@@ -44,7 +44,11 @@ export function comparison(before: Measures, after: Measures) {
   if (after.released < before.released) worse.push('fewer_releases')
   if (after.sentBack > before.sentBack) worse.push('more_returns')
   if (after.red > before.red) worse.push('more_red')
-  if (after.cost !== null && before.cost !== null && microUsd(after.cost) > microUsd(before.cost))
+  if (
+    after.cost !== null &&
+    before.cost !== null &&
+    comparableUsd(after.cost) > comparableUsd(before.cost)
+  )
     worse.push('higher_cost')
   return worse.length
     ? { state: 'undone' as const, decision: worse.join(',') }

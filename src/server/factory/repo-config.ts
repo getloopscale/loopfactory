@@ -1,5 +1,5 @@
 import type { Instructions } from '../../shared/repository-configuration'
-import { composeOverlay, microUsd, totalMicroUsd, type SkillSelection } from './overlay'
+import { composeOverlay, comparableUsd, totalCost, type SkillSelection } from './overlay'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
@@ -107,7 +107,7 @@ export async function checkCostLimit(db: Database, taskId: number, limit?: numbe
     .select({ cost: agentRun.costUsd })
     .from(agentRun)
     .where(eq(agentRun.taskId, taskId))
-  if (totalMicroUsd(charges) >= Math.max(1, microUsd(limit)))
+  if (totalCost(charges) >= comparableUsd(limit))
     throw new Error('Task cost limit reached ($' + limit + ').')
 }
 

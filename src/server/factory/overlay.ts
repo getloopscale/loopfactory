@@ -152,16 +152,21 @@ export function appendChecks(baseline: CheckSpec[], extra?: CheckSpec[]) {
   return checks
 }
 
-// Convert each stored charge before addition. Summing Postgres real values can miss an exact cap.
-const MICROS_PER_USD = 1_000_000
-export function microUsd(usd: number) {
-  return Math.round(usd * MICROS_PER_USD)
-}
-
-export function totalMicroUsd(charges: { cost: number | null }[]) {
-  return charges.reduce((sum, row) => sum + microUsd(row.cost ?? 0), 0)
+// Ignore binary floating-point noise in totals, limits and previously stored means.
+// Significant digits preserve small charges even for limits below one microdollar.
+export function comparableUsd(usd: number) {
+  return Number(usd.toPrecision(15))
 }
 
 export function totalCost(charges: { cost: number | null }[], divisor = 1) {
-  return Math.round(totalMicroUsd(charges) / divisor) / MICROS_PER_USD
+  // Compensated summation keeps the low bits lost on each addition until the next one.
+  let sum = 0
+  let correction = 0
+  for (const { cost } of charges) {
+    const charge = (cost ?? 0) - correction
+    const next = sum + charge
+    correction = next - sum - charge
+    sum = next
+  }
+  return comparableUsd(sum / divisor)
 }

@@ -473,3 +473,32 @@ it('keeps history available if the evaluated candidate disappears during a panel
     evaluation: 'unverified',
   })
 })
+
+it('compares fractional microdollars against the task cap before another pass', async () => {
+  await tasks(1, 'released')
+  await getPool().query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select 1,'builder','fake',n,0.0333334,10,true from generate_series(1,3) n`)
+  await expect(checkCostLimit(getDb(), 1, 0.1)).rejects.toThrow('cost limit')
+  await expect(checkCostLimit(getDb(), 1, 0.1000002)).rejects.toThrow('cost limit')
+  await expect(checkCostLimit(getDb(), 1, 0.1000003)).resolves.toBeUndefined()
+})
+
+it('retains fractional microdollars across passes and undoes a higher-cost window', async () => {
+  const pool = getPool()
+  await tasks(1, 'released')
+  await pool.query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select id,'builder','fake',1,0.1,10,true from task`)
+  const initial = await loadRepoConfig(getDb(), 'o/r')
+  await propose()
+  await tasks(11, 'released')
+  await pool.query(`insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok)
+    select id,'builder','fake',n,0.0333334,10,true from task cross join generate_series(1,3) n where issue_number>10`)
+  await measureOverlays(getDb())
+  expect((await overlayView(getDb(), 'o/r')).history[0]).toMatchObject({
+    before: { cost: 0.1 },
+    after: { cost: 0.1000002 },
+    state: 'undone',
+    decision: 'higher_cost',
+  })
+  expect(await loadRepoConfig(getDb(), 'o/r')).toEqual(initial)
+})
