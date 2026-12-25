@@ -11,6 +11,29 @@ import type { CalibrationSignal } from '../../../shared/panel'
 const setupSentences: SetupSentences = SETUP_SAY_EN
 
 export const en = {
+  skills: {
+    duplicate: 'Duplicate name',
+    refused: 'Skill refused. Check its manifest and automatic actions.',
+    legacy: 'No skill history',
+    title: 'Skills',
+    intro:
+      'Choose the skills available to each role. Repository choices override global ones. Changes for the factory run pnpm evals:check and may incur costs.',
+    sources: 'Skill sources',
+    repository: 'GitHub repository (owner/name)',
+    ref: 'Branch, tag or commit',
+    path: 'Directory (blank for root)',
+    hooks: 'Allow automatic hooks in the sandbox',
+    pin: 'Save and pin commit',
+    update: 'Update available',
+    unknown: 'Unknown commit',
+    edit: 'Edit source',
+    refresh: 'Refresh',
+    catalog: 'Available skills',
+    scope: 'Edit scope',
+    global: 'Global',
+    inherit: 'Use global settings',
+    unavailable: 'Could not inspect checkout skills. Check repository access and skill files.',
+  },
   configuration: {
     writers: 'or users with verified write, maintain or admin access',
     answerFilter:

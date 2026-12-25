@@ -279,6 +279,7 @@ export type WatchView = {
 }
 
 export type RunView = {
+  skills?: import('./skills').SkillOrigin[] | null
   id: number
   role: 'builder' | 'planner' | 'reviewer' | 'merger' | 'security' | 'lens' | 'code'
   harness: string
