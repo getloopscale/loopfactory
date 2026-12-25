@@ -604,6 +604,54 @@ describe('answer', () => {
     })
   })
 
+  describe.each(['reference', 'candidate'])('invalid %s report', (phase) => {
+    it.each<[string, (text: string) => string | Buffer]>([
+      [
+        'invalid UTF-8 in a test ID',
+        (text) => {
+          const bytes = Buffer.from(text)
+          bytes[bytes.indexOf('first')] = 0xff
+          return bytes
+        },
+      ],
+      ['truncated JSON', (text) => text.slice(0, -1)],
+      ['incomplete schema', () => '{"success":false}'],
+      [
+        'inconsistent total',
+        (text: string) => text.replace('"numTotalTests":2', '"numTotalTests":3'),
+      ],
+      [
+        'inconsistent successes',
+        (text: string) => text.replace('"numPassedTests":2', '"numPassedTests":1'),
+      ],
+      [
+        'inconsistent failures',
+        (text: string) => text.replace('"numFailedTests":0', '"numFailedTests":1'),
+      ],
+    ])('keeps exit evidence without attributing failures for %s', async (_, corrupt) => {
+      const sandbox = reports(['first', 'second'], 9)
+      const download = sandbox.backend.downloadFile.bind(sandbox.backend)
+      vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
+        const bytes = await download(path)
+        if (!path.includes('judge-' + phase)) return bytes
+        const invalid = corrupt(bytes.toString())
+        return typeof invalid === 'string' ? Buffer.from(invalid) : invalid
+      })
+      expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+        status: 'unverified',
+        command: 'npm test',
+        reason: expect.stringContaining(phase + ' Vitest report'),
+        evidence: [
+          {
+            command: 'npm test',
+            referenceExitCode: 0,
+            ...(phase === 'candidate' ? { exitCode: 9 } : {}),
+          },
+        ],
+      })
+    })
+  })
+
   it('retains every earlier exit and stops at the first failing candidate report', async () => {
     const sandbox = reports(['first', 'second'], 9)
     const download = sandbox.backend.downloadFile.bind(sandbox.backend)
@@ -611,7 +659,13 @@ describe('answer', () => {
       .mockImplementationOnce(download)
       .mockImplementationOnce(download)
       .mockImplementationOnce(download)
-      .mockResolvedValueOnce(Buffer.from('{"success":false}'))
+      .mockImplementationOnce(async (path) => {
+        const report = JSON.parse((await download(path)).toString())
+        report.testResults[0].assertionResults.pop()
+        report.numTotalTests--
+        report.numPassedTests--
+        return Buffer.from(JSON.stringify(report))
+      })
     const checks = ['npm test', 'vitest run', 'echo last'].map((command) => ({
       name: command,
       command,
@@ -620,6 +674,8 @@ describe('answer', () => {
       status: 'failed',
       command: 'vitest run',
       exitCode: 9,
+      failedTestIds: [testId('second')],
+      missingTestIds: [testId('second')],
       evidence: [
         { command: 'npm test', referenceExitCode: 0, exitCode: 9 },
         { command: 'vitest run', referenceExitCode: 0, exitCode: 9 },

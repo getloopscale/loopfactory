@@ -204,33 +204,42 @@ async function readReport(backend: SandboxBackend, path: string) {
     bytes = result.stdout
   }
   try {
-    const report = reportSchema.parse(JSON.parse(bytes.toString()))
+    const text =
+      typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const report = reportSchema.parse(JSON.parse(text))
     const passed = new Map<string, number>()
     const failed = new Map<string, number>()
     let total = 0
-    let count = 0
+    let passedCount = 0
+    let failedCount = 0
     const files = new Set<string>()
     for (const file of report.testResults) {
       for (const test of file.assertionResults) {
         total++
         const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
-        if (test.status === 'failed') failed.set(id, (failed.get(id) ?? 0) + 1)
+        if (test.status === 'failed') {
+          failedCount++
+          failed.set(id, (failed.get(id) ?? 0) + 1)
+        }
         if (test.status !== 'passed') continue
         files.add(file.name)
-        count++
+        passedCount++
         // Keep multiplicity even when two tests share a title.
         passed.set(id, (passed.get(id) ?? 0) + 1)
       }
     }
+    if (
+      total !== report.numTotalTests ||
+      passedCount !== report.numPassedTests ||
+      failedCount !== report.numFailedTests
+    )
+      return undefined
     const clean =
       report.success &&
       report.numFailedTests === 0 &&
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
-      failed.size === 0 &&
-      count > 0 &&
-      count === report.numPassedTests &&
-      total === report.numTotalTests
+      passedCount > 0
     return { clean, total, passed, files, failed }
   } catch {
     // An absent or malformed report has no usable test IDs.
@@ -377,8 +386,11 @@ async function measureCase(
           if (!runner) continue
 
           const report = await readReport(backend, root + '/' + file)
+          if (!report) {
+            return { status: 'unverified', command, reason: `Invalid ${phase} Vitest report` }
+          }
           if (phase === 'reference') {
-            if (!report?.clean) return noVitest
+            if (!report.clean) return noVitest
             for (const file of report.files) remaining.delete(file)
             references.set(i, report)
             continue
@@ -389,15 +401,15 @@ async function measureCase(
           const missingTestIds: string[] = []
           // Match occurrences by reference ID. Candidate-only names never reach the receipt.
           for (const [id, count] of reference.passed) {
-            const deficit = count - (report?.passed.get(id) ?? 0)
-            const reportedFailures = Math.min(count, report?.failed.get(id) ?? 0)
+            const deficit = count - (report.passed.get(id) ?? 0)
+            const reportedFailures = Math.min(count, report.failed.get(id) ?? 0)
             const affected = Math.max(deficit, reportedFailures)
             for (let n = 0; n < affected; n++) {
               failedTestIds.push(id)
               if (n >= reportedFailures) missingTestIds.push(id)
             }
           }
-          if (!report?.clean || report.total !== reference.total || failedTestIds.length) {
+          if (!report.clean || report.total !== reference.total || failedTestIds.length) {
             return {
               status: 'failed',
               command,
