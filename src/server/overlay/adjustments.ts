@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Adjustment, Change } from '../../shared/overlay'
 import type { Database } from '../db'
 import {
@@ -30,16 +30,24 @@ async function lock(db: Database, name: string) {
 }
 
 async function validateEvidence(db: Database, name: string, refs: Adjustment['evidence']) {
-  const mine = eq(task.repository, name)
+  const mine = sql`lower(${task.repository}) = lower(${name})`
   const tasks = await db
     .select({ id: task.id })
     .from(task)
     .where(and(mine, inArray(task.id, refs.tasks)))
+  // Queue and back-merge findings on the repository page have no task.
+  const projectFinding = and(
+    isNull(finding.taskId),
+    or(
+      and(eq(finding.subject, 'queue'), eq(finding.ref, name)),
+      eq(finding.key, `stalled:back_merge:${name}`),
+    ),
+  )
   const findings = await db
     .select({ id: finding.id })
     .from(finding)
-    .innerJoin(task, eq(finding.taskId, task.id))
-    .where(and(mine, inArray(finding.id, refs.findings)))
+    .leftJoin(task, eq(finding.taskId, task.id))
+    .where(and(or(mine, projectFinding), inArray(finding.id, refs.findings)))
   if (tasks.length !== refs.tasks.length || findings.length !== refs.findings.length)
     throw new ActionRefused('invalidEvidence')
 }

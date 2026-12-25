@@ -273,6 +273,7 @@ it('records the full adjustment and accepts only findings belonging to the repos
   await getPool().query(
     "insert into finding(key,kind,subject,task_id,detail) values('mine','stalled','run',9001,'a'),('other','stalled','run',9002,'b')",
   )
+  await getPool().query("update task set repository='A/B' where id=9001")
   const withFinding = (id: number) => ({ ...input, evidence: { tasks: [], findings: [id] } })
   await expect(propose(db, 'a/b', 'specialist', withFinding(2))).rejects.toThrow()
   await expect(
@@ -291,6 +292,21 @@ it('records the full adjustment and accepts only findings belonging to the repos
     decidedAt: expect.any(Date),
     reason: expect.any(String),
   })
+})
+
+it('accepts project findings without a task only for the repository they identify', async () => {
+  const db = getDb()
+  await getPool().query(`insert into finding(key,kind,subject,ref,detail) values
+    ('queue','stalled','queue','a/b','waiting'),
+    ('stalled:back_merge:a/b','stalled','back_merge',null,'conflict'),
+    ('foreign','stalled','queue','other/project','waiting'),
+    ('stalled:back_merge:other/project','stalled','back_merge',null,'conflict')`)
+  const submit = (findings: number[]) =>
+    propose(db, 'a/b', 'specialist', { ...input, evidence: { tasks: [], findings } })
+  for (const foreign of [3, 4])
+    await expect(submit([1, foreign])).rejects.toThrow('invalidEvidence')
+  expect((await submit([1, 2])).evidence.findings).toEqual([1, 2])
+  expect(await db.select().from(overlayAdjustment)).toHaveLength(1)
 })
 
 it('reports stable input error codes without storing invalid requests', async () => {
