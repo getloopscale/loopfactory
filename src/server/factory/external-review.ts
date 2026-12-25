@@ -1,3 +1,4 @@
+import { activeSkills, selectSkills } from './skill-catalog'
 import { posix } from 'node:path'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -58,6 +59,7 @@ export type ExternalReviewStore = {
   /** The repository's row: enabled, and whether the owner turned this review on. */
   setting(repo: string): Promise<{ enabled: boolean; on: boolean } | undefined>
   config(repo: string): Promise<RepoConfig>
+  skills(repo: string): ReturnType<typeof activeSkills>
   recordRun(run: typeof agentRun.$inferInsert): Promise<void>
 }
 
@@ -80,6 +82,7 @@ export const drizzleStore = (db: Database): ExternalReviewStore => ({
     return row
   },
   config: (repo) => loadRepoConfig(db, repo),
+  skills: (repo) => activeSkills(db, repo),
   async recordRun(run) {
     await db.insert(agentRun).values(run)
   },
@@ -227,6 +230,7 @@ async function review(deps: ExternalReviewDeps, row: typeof externalReview.$infe
         cwd: REVIEWER_DIR,
         timeoutMs: deps.reviewMs ?? DEFAULT_REVIEW_MS,
         role: 'reviewer',
+        skills: selectSkills(await store.skills(repo), repo, 'reviewer', [], false),
         readFilesOnly: true,
         readDirs: [repoDir, posix.dirname(DESCRIPTION_FILE)],
         prompt: pullRequestReviewPrompt({

@@ -312,7 +312,12 @@ export type GithubApi = {
    */
   pullRequestFiles(repo: string, token: string, number: number): Promise<PullRequestFiles>
   /** The path of every file on a branch. */
-  filePaths(repo: string, token: string, ref: string): Promise<string[]>
+  filePaths(
+    repo: string,
+    token: string,
+    ref: string,
+    inspect?: (path: string, mode: string, size: number) => void,
+  ): Promise<string[]>
   /** What a file holds on a branch, or undefined when it is not there. */
   readFile(repo: string, token: string, path: string, ref: string): Promise<string | undefined>
   /** The names in a directory at a ref, or undefined when there is no such directory there. */
@@ -826,17 +831,23 @@ export function createGithubApi(
       }
     },
 
-    async filePaths(repo, token, ref) {
+    async filePaths(repo, token, ref, inspect) {
       const body = (await (
         await ensure(
           await call(repo, token, `/git/trees/${encodeURIComponent(ref)}?recursive=1`),
           `listing the files of ${ref} on ${repo}`,
           [200],
         )
-      ).json()) as { truncated: boolean; tree: { path: string; type: string }[] }
+      ).json()) as {
+        truncated: boolean
+        tree: { path: string; type: string; mode: string; size?: number }[]
+      }
       if (body.truncated) {
         throw new Error(`GitHub truncated the listing of ${ref} on ${repo}: it has too many files`)
       }
+      if (inspect)
+        for (const entry of body.tree)
+          if (entry.type !== 'tree') inspect(entry.path, entry.mode, entry.size ?? 0)
       return body.tree.filter((entry) => entry.type === 'blob').map((entry) => entry.path)
     },
 

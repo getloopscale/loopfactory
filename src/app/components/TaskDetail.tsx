@@ -464,6 +464,7 @@ function Runs({ runs }: { runs: RunView[] }) {
               <th className={TABLE.th}>{t.task.role}</th>
               <th className={TABLE.th}>{t.task.agent}</th>
               <th className={TABLE.th}>{t.task.model}</th>
+              <th className={TABLE.th}>{t.skills.title}</th>
               <th className={TABLE.th}>{t.task.attempt}</th>
               <th className={TABLE.th}>{t.task.tokens}</th>
               <th className={TABLE.th}>{t.task.cost}</th>
@@ -483,6 +484,17 @@ function Runs({ runs }: { runs: RunView[] }) {
                 </td>
                 <td className={`${TABLE.td} whitespace-nowrap font-medium`}>
                   {modelOf(r, t.task)}
+                </td>
+                <td className={TABLE.td}>
+                  {r.skills == null
+                    ? t.skills.legacy
+                    : r.skills.length === 0
+                      ? t.configuration.none
+                      : r.skills.map((s) => (
+                          <div key={s.source + '/' + s.name}>
+                            {s.name} · {s.source} · <code>{s.commit ?? t.skills.unknown}</code>
+                          </div>
+                        ))}
                 </td>
                 <td className={`${TABLE.td} font-mono tabular-nums`}>{r.attempt}</td>
                 <td className={`${TABLE.td} whitespace-nowrap font-mono tabular-nums`}>

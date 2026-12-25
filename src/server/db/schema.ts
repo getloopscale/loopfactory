@@ -602,6 +602,7 @@ export const agentRun = pgTable(
     taskId: integer('task_id').references(() => task.id),
     /** The review of a pull request the pass was for, when it was not for a task. */
     externalReviewId: integer('external_review_id'),
+    skills: jsonb('skills').$type<import('../../shared/skills').SkillOrigin[]>(),
     role: text('role', {
       enum: ['builder', 'planner', 'reviewer', 'merger', 'security', 'lens', 'code'],
     }).notNull(),
@@ -1988,9 +1989,12 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'skills'>().notNull(),
     value: jsonb('value')
-      .$type<import('../../shared/repository-configuration').Revision['value']>()
+      .$type<
+        | import('../../shared/repository-configuration').Revision['value']
+        | import('../../shared/skills').SkillConfig
+      >()
       .notNull(),
     state: text('state')
       .$type<import('../../shared/repository-configuration').Revision['state']>()

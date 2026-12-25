@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { AnswerReply } from '../db/schema'
 import { issueRef } from './item-ref'
 import { personaPreamble, type PersonaRole } from '../agents/prompts/personas'
 import { knowledgeRules, LEARNED_RULE } from '../knowledge/prompt'
-import type { SandboxBackend } from 'loopzero-agents/sandbox'
+import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { streams, type EgressRule, type ExecuteResult } from './sandbox'
 import type { CodingRole } from './agent-plugin'
@@ -32,6 +33,9 @@ export type HarnessInput = {
   onEvent?: (event: AgentEvent) => void
   /** The role this pass plays: its persona's plugin is loaded when the agent supports one. */
   role?: CodingRole
+  skills?: import('../../shared/skills').SkillBundle[]
+  /** Called at dispatch, once the harness has installed the entire selection. */
+  onSkillsInstalled?: () => void
   /** A conversation turn that may only read: the agent runs in its CLI's read-only mode and the factory pushes nothing. */
   ask?: boolean
   /**
@@ -188,26 +192,170 @@ export interface CodingHarness {
   interactiveEgress?(): EgressRule[]
 }
 
+// Keep the provider's Node installation on PATH, never a user-installed
+// replacement for npm or for the interpreter in a launcher's shebang.
+const systemPath = `PATH=$(/usr/bin/awk 'BEGIN {
+  n=split(ENVIRON["PATH"], dirs, ":")
+  for(i=1;i<=n;i++) if(substr(dirs[i],1,1)=="/" && index(dirs[i],ENVIRON["HOME"] "/")!=1) {
+    printf "%s%s", sep, dirs[i]; sep=":"
+  }
+}') && test -n "$PATH" && export PATH`
+
+/**
+ * A skill hook runs as the sandbox user. Keep the fingerprint of the clean npm
+ * installation outside that user's disk, including the package behind the bin
+ * link. A new backend (including a restored disk) must establish its own pin.
+ * All three arguments are harness constants.
+ */
+export function pinnedCli(bin: string, pkg: string, version: string) {
+  const pins = new WeakMap<SandboxBackend, string>()
+  const modules = 'lib/node_modules'
+  const parents = ['.', 'bin', 'lib', modules]
+  if (pkg.startsWith('@')) parents.push(modules + '/' + pkg.split('/')[0])
+  const guard = parents
+    .map((p) => 'test ! -L "$HOME/.local' + (p === '.' ? '' : '/' + p) + '"')
+    .join(' && ')
+  const files = `bin/${bin} ${modules}/${pkg}`
+  const measure = `${guard} && cd "$HOME/.local" && /bin/bash -o pipefail -c '/usr/bin/tar --sort=name -cf - ${files} | /usr/bin/sha256sum'`
+  const fingerprint = async (backend: SandboxBackend) => {
+    const result = await backend.execute(measure)
+    if (result.exitCode !== 0) throw new Error(`${bin} installation changed or cannot be verified`)
+    return result.stdout.trim()
+  }
+
+  async function prepare(backend: SandboxBackend) {
+    pins.delete(backend)
+    // Do not let a restored npm configuration, cache or existing package supply
+    // the executable, even for the version probe. Propagate npm's own exit code.
+    const install = await backend.execute(
+      [
+        guard,
+        systemPath,
+        'prefix="$HOME/.local"',
+        `/bin/rm -rf -- "$prefix/bin/${bin}" "$prefix/${modules}/${pkg}"`,
+        'clean=$(/usr/bin/mktemp -d)',
+        `trap '/bin/rm -rf -- "$clean"' EXIT`,
+        'cd "$clean"',
+        `HOME="$clean" npm i -g --prefix "$prefix" --cache "$clean/cache" --userconfig /dev/null ${pkg}@${version} 2>&1`,
+      ].join(' && '),
+      { timeoutMs: 180_000 },
+    )
+    if (install.exitCode !== 0) {
+      throw new Error(
+        `${bin} did not install: ${(install.stdout || install.stderr).trim().slice(-300)}`,
+      )
+    }
+    const check = await backend.execute(`${systemPath} && $HOME/.local/bin/${bin} --version`)
+    if (check.exitCode !== 0) {
+      throw new Error(
+        `${bin} did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`,
+      )
+    }
+    const pin = await fingerprint(backend)
+    // Only a complete digest permits reuse. Without one the next managed
+    // launch must install again, just as on a new backend.
+    if (/^[a-f0-9]{64}  -$/.test(pin)) pins.set(backend, pin)
+  }
+
+  async function verify(backend: SandboxBackend, input: HarnessInput) {
+    if (!pins.has(backend) && input.skills) await prepare(backend)
+    const expected = pins.get(backend)
+    if (!expected) {
+      if (input.skills) throw new Error(`${bin} installation cannot be verified`)
+      return ''
+    }
+    if ((await fingerprint(backend)) !== expected) throw new Error(`${bin} installation changed`)
+    // Do not rely on a previous backend call across dispatch (including inbox setup).
+    return `actual=$(${measure}) && test "$actual" = '${expected}' && `
+  }
+  return { prepare, verify }
+}
+
 /** Whether a run can be watched: someone listens, and the sandbox hands output over as it comes. */
 export const watched = (backend: SandboxBackend, input: HarnessInput): boolean =>
   input.onEvent !== undefined && streams(backend)
 
+// Spawn the CLI directly. The shell can finish every setup step and still fail
+// to exec (missing interpreter, argument limits, permissions). Only the spawn
+// event confirms dispatch. Pipe stdout afterwards to keep the marker first.
+const dispatchMarker = 'factory-agent-started'
+const dispatch = shellEscapePosix(`
+const [receipt, file, ...args] = process.argv.slice(1)
+const child = require('node:child_process').spawn(file, args, {stdio:['inherit','pipe','inherit']})
+child.once('error', error => {
+  console.error(error.message)
+  process.exitCode = error.code === 'ENOENT' ? 127 : 126
+})
+child.once('spawn', () => {
+  if (receipt !== '-') {
+    try { require('node:fs').mkdirSync(receipt) }
+    catch (error) { console.error('Cannot save dispatch receipt:', error.code) }
+  }
+  console.log('${dispatchMarker}')
+  child.stdout.pipe(process.stdout)
+  child.once('close', (code, signal) => {
+    process.exitCode = code ?? 128 + require('node:os').constants.signals[signal]
+  })
+})
+`)
+
 /**
  * Runs the agent's command. When the run is watched, each line of output goes through `read` and the
- * events it finds go to `onEvent` while the agent works; the result is the same either way.
+ * events it finds go to `onEvent` while the agent works. Keep shell setup, pipes and environment
+ * assignments in `setup` so the first word of `launch` is always the executable itself.
  */
-export function executeAgent(
+export async function executeAgent(
   backend: SandboxBackend,
-  command: string,
+  setup: string,
+  launch: string,
   input: HarnessInput,
   read: (line: string) => AgentEvent[],
+  fromFile = true,
 ): Promise<ExecuteResult> {
-  const { onEvent, timeoutMs } = input
-  if (!onEvent || !streams(backend)) return backend.execute(command, { timeoutMs })
-  return backend.executeStreaming(command, {
-    timeoutMs,
-    onStdoutLine: (line) => read(line).forEach(onEvent),
-  })
+  const { onEvent, timeoutMs, onSkillsInstalled } = input
+  const streaming = streams(backend) && (onEvent !== undefined || onSkillsInstalled !== undefined)
+  const marker = dispatchMarker
+  // A non-streaming transport may throw without returning any output. Leave
+  // evidence only for this command, consumed below even on a failed launch.
+  const receipt =
+    onSkillsInstalled && !streaming ? '/tmp/factory-dispatch-' + randomUUID() : undefined
+  const redirect = fromFile ? ` < ${PROMPT_FILE}` : ''
+  const command =
+    (input.skills ? systemPath + ' && ' : '') +
+    setup +
+    (onSkillsInstalled ? `node -e ${dispatch} -- ${receipt ?? '-'} ` : '') +
+    launch +
+    redirect
+  let confirmed = false
+  const confirm = () => {
+    if (!confirmed) onSkillsInstalled?.()
+    confirmed = true
+  }
+  try {
+    const result = streaming
+      ? await backend.executeStreaming(command, {
+          timeoutMs,
+          onStdoutLine: (line) => {
+            if (onSkillsInstalled && line === marker) confirm()
+            else if (onEvent) read(line).forEach(onEvent)
+          },
+        })
+      : await backend.execute(command, { timeoutMs })
+    if (onSkillsInstalled && result.stdout.startsWith(marker + '\n')) {
+      confirm()
+      return { ...result, stdout: result.stdout.slice(marker.length + 1) }
+    }
+    return result
+  } finally {
+    if (receipt) {
+      // Losing the entire sandbox leaves no confirmation. Preserve the
+      // original command error rather than replacing it with a cleanup error.
+      const probe = await backend
+        .execute(`/bin/rmdir ${receipt} && echo ${marker}`)
+        .catch(() => undefined)
+      if (probe?.exitCode === 0 && probe.stdout.trim() === marker) confirm()
+    }
+  }
 }
 
 const RESETS = /(?:try again at|resets?(?: at)?)\s+([^.|\n]{3,40})/i
