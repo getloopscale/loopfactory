@@ -10,13 +10,14 @@ import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
 
 export type Delivery = { bundle: Buffer; sha: string }
-type Evidence = { command: string; referenceExitCode: number; exitCode: number }
-export type Judgement =
+type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
+export type Judgement = { evidence?: Evidence[] } & (
   | { status: 'passed'; evidence: Evidence[] }
   | { status: 'unjudged' }
   | { status: 'unmeasured'; reason: string }
   | { status: 'failed'; reason: string; command?: string; exitCode?: number }
   | { status: 'too_slow'; command: string }
+)
 
 const SOURCE_EXTENSIONS = [
   '.ts',
@@ -237,6 +238,17 @@ export async function judgeCase(
   c: EvalCase,
   delivery: Delivery,
 ): Promise<Judgement> {
+  const evidence: Evidence[] = []
+  const verdict = await measureCase(deps, c, delivery, evidence)
+  return evidence.length ? { ...verdict, evidence } : verdict
+}
+
+async function measureCase(
+  deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
+  c: EvalCase,
+  delivery: Delivery,
+  evidence: Evidence[],
+): Promise<Judgement> {
   const merge = c.original.mergedSha
   if (/^0{40}$/.test(merge))
     return { status: 'unmeasured', reason: 'No reference merge for this case' }
@@ -278,62 +290,57 @@ export async function judgeCase(
       if (!tests.length || !runners.some(Boolean)) return noVitest
 
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
-      const measure = async (runner: string) => {
-        const path = `/tmp/${randomUUID()}.json`
-        const run = await backend.execute(
-          `cd ${dir} && ${runner} --run --pool=forks --reporter=json --outputFile=${path} ${filters}`,
-          { timeoutMs },
-        )
-        const report = run.timedOut ? undefined : await readReport(backend, path)
-        return { report, exitCode: run.exitCode, timedOut: run.timedOut }
-      }
       await uploadChangesetCheck(backend, c.checks)
-      const references = []
+      const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
       const remaining = new Set(tests.map((path) => dir + '/' + path))
-      for (const [i, { command }] of c.checks.entries()) {
-        const runner = runners[i]
-        if (!runner) {
-          // Recorded prerequisites (including installs) run only on the trusted checkout.
-          const run = await backend.execute(`cd ${dir} && ${command}`, { timeoutMs })
-          if (run.timedOut) return { status: 'too_slow', command }
-          continue
+      for (const phase of ['reference', 'candidate'] as const) {
+        if (phase === 'candidate') {
+          // Checkout resets tracked files. Also remove ignored and untracked build output,
+          // dependencies and caches before replaying the recorded steps on the delivery.
+          const checkout = await backend.execute(
+            `cd ${dir} && git checkout --force --detach ${result.head} && git clean -ffdx`,
+            { timeoutMs: 180_000 },
+          )
+          if (checkout.timedOut || checkout.exitCode !== 0)
+            return { status: 'failed', reason: 'Could not apply the delivery' }
         }
-        const reference = await measure(runner)
-        if (reference.timedOut) return { status: 'too_slow', command }
-        if (!reference.report) return noVitest
-        for (const file of reference.report.files) remaining.delete(file)
-        references.push({
-          command,
-          runner,
-          report: reference.report,
-          referenceExitCode: reference.exitCode,
-        })
-      }
-      if (remaining.size) return noVitest
+        for (const [i, { command }] of c.checks.entries()) {
+          const runner = runners[i]
+          const path = `/tmp/${randomUUID()}.json`
+          const check = runner
+            ? `${runner} --run --pool=forks --reporter=json --outputFile=${path} ${filters}`
+            : command
+          const { exitCode, timedOut } = await backend.execute(`cd ${dir} && ${check}`, {
+            timeoutMs,
+          })
+          if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
+          else evidence[i].exitCode = exitCode
+          if (timedOut) return { status: 'too_slow', command }
+          if (!runner) continue
 
-      const checkout = await backend.execute(
-        `cd ${dir} && git checkout --force --detach ${result.head}`,
-        { timeoutMs: 180_000 },
-      )
-      if (checkout.timedOut || checkout.exitCode !== 0)
-        return { status: 'failed', reason: 'Could not apply the delivery' }
-      const evidence: Evidence[] = []
-      for (const { command, runner, report, referenceExitCode } of references) {
-        const { report: candidate, timedOut, exitCode } = await measure(runner)
-        if (timedOut) return { status: 'too_slow', command }
-        if (
-          !candidate ||
-          candidate.total !== report.total ||
-          [...report.passed].some(([id, count]) => (candidate.passed.get(id) ?? 0) < count)
-        ) {
-          return {
-            status: 'failed',
-            command,
-            exitCode,
-            reason: 'Vitest did not reproduce the passing reference tests and totals',
+          const report = await readReport(backend, path)
+          if (phase === 'reference') {
+            if (!report) return noVitest
+            for (const file of report.files) remaining.delete(file)
+            references.set(i, report)
+            continue
+          }
+          const reference = references.get(i)
+          if (
+            !report ||
+            !reference ||
+            report.total !== reference.total ||
+            [...reference.passed].some(([id, count]) => (report.passed.get(id) ?? 0) < count)
+          ) {
+            return {
+              status: 'failed',
+              command,
+              exitCode,
+              reason: 'Vitest did not reproduce the passing reference tests and totals',
+            }
           }
         }
-        evidence.push({ command, referenceExitCode, exitCode })
+        if (remaining.size) return noVitest
       }
       return { status: 'passed', evidence }
     } finally {

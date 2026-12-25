@@ -281,10 +281,50 @@ describe('judgeCase', () => {
       'grep -qx failed state || rm answer.test.js',
       'npm test',
     ]
-    expect(await run(commands.map((command) => ({ name: command, command })))).toEqual(passed)
+    const execute = vi.spyOn(sandbox.backend, 'execute')
+    expect(await run(commands.map((command) => ({ name: command, command })))).toEqual({
+      status: 'passed',
+      evidence: commands.map((command) => ({ command, referenceExitCode: 0, exitCode: 0 })),
+    })
     expect(sandbox.specs).toHaveLength(1)
-    expect(sandbox.backend.commands).toHaveLength(6)
+    const checks = execute.mock.calls.filter(
+      ([cmd]) => !cmd.includes('prepare.cjs') && !cmd.includes('git checkout'),
+    )
+    const ordered = commands.map((command) => [
+      expect.stringContaining('cd /tmp/judge-work && ' + command),
+      { timeoutMs: expect.any(Number) },
+    ])
+    expect(checks).toEqual([...ordered, ...ordered])
+    expect(sandbox.backend.commands).toHaveLength(8)
     expect(sandbox.stopped).toBe(1)
+  })
+
+  it('rebuilds ignored dist from the candidate without reference artifacts', async () => {
+    const build = 'mkdir dist && cp answer.js dist/answer.js'
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = 13' },
+      [],
+      undefined,
+      (repo) => writeFileSync(join(repo, '.gitignore'), 'dist/\n'),
+      { 'answer.test.js': withheld['answer.test.js'].replace('./answer.js', './dist/answer.js') },
+    )
+    const result = await run([{ name: 'build', command: build }, ...example.checks])
+    expect(result).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
+    expect(result).toMatchObject({
+      evidence: [
+        { command: build, referenceExitCode: 0, exitCode: 0 },
+        { command: 'npm test', referenceExitCode: 0, exitCode: 1 },
+      ],
+    })
+  })
+
+  it('keeps nonzero prerequisite exits as evidence when Vitest passes', async () => {
+    const command = 'exit 17'
+    expect(await fixture(fix, fix).run([{ name: 'prepare', command }, ...example.checks])).toEqual({
+      status: 'passed',
+      evidence: [{ command, referenceExitCode: 17, exitCode: 17 }, ...passed.evidence],
+    })
   })
 
   it('fails when the delivered source requires an unavailable dependency', async () => {
@@ -348,7 +388,9 @@ describe('judgeCase', () => {
         }
       const path = /--outputFile=(\S+)/.exec(cmd)?.[1]
       if (!path) return
-      const reference = !sandbox.backend.downloads.size
+      const reference = !sandbox.backend.commands.some((command) =>
+        command.includes('git checkout'),
+      )
       const titles = reference ? ['first', 'second'] : candidate
       sandbox.backend.downloads.set(
         path,
@@ -403,6 +445,40 @@ describe('judgeCase', () => {
     })
   })
 
+  it('retains every earlier exit and stops at the first failing candidate report', async () => {
+    const sandbox = reports(['first', 'second'], 9)
+    const download = sandbox.backend.downloadFile.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'downloadFile')
+      .mockImplementationOnce(download)
+      .mockImplementationOnce(download)
+      .mockImplementationOnce(download)
+      .mockResolvedValueOnce(Buffer.from('{"success":false}'))
+    const checks = ['npm test', 'vitest run', 'echo last'].map((command) => ({
+      name: command,
+      command,
+    }))
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+      status: 'failed',
+      command: 'vitest run',
+      exitCode: 9,
+      evidence: [
+        { command: 'npm test', referenceExitCode: 0, exitCode: 9 },
+        { command: 'vitest run', referenceExitCode: 0, exitCode: 9 },
+        { command: 'echo last', referenceExitCode: 0 },
+      ],
+    })
+    expect(sandbox.backend.commands.filter((cmd) => cmd.endsWith('echo last'))).toHaveLength(1)
+  })
+
+  it('preserves reference evidence when the reference report is missing', async () => {
+    const sandbox = reports([])
+    vi.spyOn(sandbox.backend, 'downloadFile').mockRejectedValue(new Error('missing'))
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unmeasured',
+      evidence: [{ command: 'npm test', referenceExitCode: 0 }],
+    })
+  })
+
   it('records a nonzero exit only as evidence when all reference ids pass', async () => {
     const sandbox = reports(['second', 'first'], 127)
     const execute = vi.spyOn(sandbox.backend, 'execute')
@@ -423,6 +499,7 @@ describe('judgeCase', () => {
     expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
       status: 'too_slow',
       command: 'npm test',
+      evidence: passed.evidence,
     })
     expect(sandbox.stopped).toBe(1)
   })
