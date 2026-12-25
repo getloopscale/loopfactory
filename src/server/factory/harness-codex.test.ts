@@ -1,3 +1,5 @@
+import { bundles } from './skill-source'
+import { emptyConfig, selectSkills } from './skill-catalog'
 import { execFileSync } from 'node:child_process'
 import {
   existsSync,
@@ -803,4 +805,38 @@ describe('a login the provider refused', () => {
     expect(harness.reauthorize).toBeUndefined()
     expect(harness.markRefused).toBeUndefined()
   })
+})
+
+it('installs x for the builder and clears it before a disabled resume', async () => {
+  const sandbox = new FakeSandbox((command) =>
+    command.includes('factory-prompt.md') ? { stdout: '{}' } : undefined,
+  )
+  const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+  const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+  const input = { prompt: 'P', cwd: '/w', timeoutMs: 5, role: 'builder' as const }
+  const manifest = '---\nname: x\ndescription: Write a migration\n---\nRead the schema.'
+  const checkout = bundles(
+    { '.agents/skills/x/SKILL.md': manifest },
+    'checkout:o/r',
+    'abc',
+    false,
+    true,
+  )
+  const config = emptyConfig()
+  const selected = () => selectSkills(config, 'o/r', 'builder', checkout)
+  await harness.run(backend, { ...input, skills: selected() })
+  expect(sandbox.backend.commands.at(-1)).toContain(' -c "$disabled"')
+  expect(sandbox.backend.files.get('/tmp/factory-codex-skills/x/SKILL.md')).toBe(manifest)
+  expect(sandbox.backend.commands.join(' ')).toContain('$HOME/.agents/skills')
+  expect(sandbox.backend.commands.at(-1)).toContain('enabled=false')
+  config.assignments['o/r'] = { [checkout[0].id]: [] }
+  const start = sandbox.backend.commands.length
+  const uploaded = vi.spyOn(backend, 'uploadFile')
+  await harness.resume!(backend, '7db0be59-83ce-4961-a568-391f7b5c0327', {
+    ...input,
+    skills: selected(),
+  })
+  expect(sandbox.backend.commands[start]).toContain('rm -rf')
+  expect(uploaded.mock.calls.some(([path]) => path.endsWith('/x/SKILL.md'))).toBe(false)
+  expect(sandbox.backend.commands.at(-1)).toContain(' -c "$disabled"')
 })

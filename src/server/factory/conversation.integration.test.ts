@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { passSkills, SKILL_KEY } from './skill-catalog'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
@@ -5,9 +7,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentMessage, agentSession, ingress, task } from '../db/schema'
+import { agentRun, agentMessage, agentSession, ingress, task } from '../db/schema'
 
 import {
+  askTurn,
+  bookCost,
   CLAIM_STALE_MS,
   claimNext,
   keepSessionIfStopped,
@@ -15,7 +19,7 @@ import {
   UNTAKEN_MS,
 } from './conversation'
 import { FakeSandbox } from './fake-sandbox'
-import type { ActivePass, CodingHarness } from './harness'
+import { executeAgent, type ActivePass, type CodingHarness } from './harness'
 import { watchMessages } from './live-conversation'
 
 beforeAll(async () => {
@@ -23,6 +27,7 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 beforeEach(async () => {
+  await getPool().query('delete from setting where key=$1', [SKILL_KEY])
   await getPool().query(
     'truncate table agent_message, stage_event, task, ingress restart identity cascade',
   )
@@ -188,3 +193,74 @@ describe('a message to a running pass', () => {
     expect(row).toMatchObject({ delivery: 'pending', claimedAt: null })
   })
 })
+
+it('records only built-ins when continuing a public untrusted session', async () => {
+  const db = getDb()
+  const taskId = await seedTask()
+  const backend = new FakeSandbox().backend
+  const skills = await passSkills(db, backend, '/work', 'paulo/app', 'builder', false)
+  expect(backend.commands).toEqual([])
+  const harness: CodingHarness = {
+    name: 'fake',
+    egress: async () => [],
+    run: async () => {
+      throw Error('expected resume')
+    },
+    resume: async (_backend, _session, input) => {
+      expect(input.skills?.map((s) => s.id)).toEqual(['factory/builder'])
+      return { ok: true, summary: 'done' }
+    },
+  }
+  const turn = await askTurn(backend, harness, {
+    repoDir: '/work',
+    sessionId: 'kept',
+    prompt: 'read',
+    timeoutMs: 100,
+    skills,
+  })
+  await bookCost(db, taskId, harness, turn.result, 1, true, turn.skills)
+  const [row] = await db.select().from(agentRun).where(eq(agentRun.taskId, taskId))
+  expect(row.skills).toMatchObject([{ source: 'factory', name: 'builder' }])
+  expect(row.skills?.[0]).not.toHaveProperty('files')
+})
+
+it.each([false, true])(
+  'persists conversation skills only for a started process on exit 127 (started %s)',
+  async (started) => {
+    const db = getDb()
+    const taskId = await seedTask()
+    const backend = new FakeSandbox((command) => {
+      if (!command.includes('factory-agent-started')) return {}
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' })
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 }
+    }).backend
+    const skills = await passSkills(db, backend, '/work', 'paulo/app', 'builder', false)
+    const harness: CodingHarness = {
+      name: 'fake',
+      egress: async () => [],
+      run: async (backend, input) => {
+        const result = await executeAgent(
+          backend,
+          'true && ',
+          started ? "/bin/sh -c 'exit 127'" : '/missing/agent',
+          input,
+          () => [],
+          false,
+        )
+        expect(result.exitCode).toBe(127)
+        return { ok: false, summary: 'failed' }
+      },
+    }
+    const turn = await askTurn(backend, harness, {
+      repoDir: '/work',
+      prompt: 'read',
+      timeoutMs: 5000,
+      skills,
+    })
+    await bookCost(db, taskId, harness, turn.result, 1, false, turn.skills)
+    const [row] = await db.select().from(agentRun).where(eq(agentRun.taskId, taskId))
+    expect(row.skills).toEqual(
+      started ? [{ name: 'builder', source: 'factory', commit: skills[0].commit }] : [],
+    )
+  },
+)

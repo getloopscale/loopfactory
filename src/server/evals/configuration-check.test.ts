@@ -50,3 +50,9 @@ it('matches the runtime trust checks for every restricted trigger', () => {
     expect(new Set(eligibleAssociations(key))).toEqual(TRUSTED)
   expect(new Set(eligibleAssociations('pull_request_to_review'))).toEqual(WRITE_ASSOCIATIONS)
 })
+
+it('keeps arbitrary skill payloads out of the instructions revision endpoint', () => {
+  expect(
+    changeSchema.safeParse({ ...base, section: 'skills', value: { sources: [] } }).success,
+  ).toBe(false)
+})

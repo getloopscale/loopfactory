@@ -10,6 +10,7 @@ import {
   refusalFields,
   refusalOfStatus,
   executeAgent,
+  pinnedCli,
   PROMPT_FILE,
   SUMMARY_MAX,
   sum,
@@ -19,7 +20,7 @@ import {
   type HarnessResult,
   watched,
 } from './harness'
-import { pluginDir, type CodingRole, pluginFiles } from './agent-plugin'
+import { installClaude } from './skill-install'
 import { claudeEvents, type AgentEvent } from './transcript'
 
 /**
@@ -28,6 +29,7 @@ import { claudeEvents, type AgentEvent } from './transcript'
  * image is plain Node, and a run there found no `claude` at all (getloopscale/loopfactory#1).
  */
 export const CLAUDE_CODE_VERSION = '2.1.319'
+const cli = pinnedCli('claude', '@anthropic-ai/claude-code', CLAUDE_CODE_VERSION)
 /** Claude Code's sessions, under `$HOME`; its login is not here. */
 export const CLAUDE_SESSION_FOLDER = '.claude/projects'
 const CLAUDE = '$HOME/.local/bin/claude'
@@ -121,7 +123,8 @@ export function claudeCodeHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, flags: string) {
     const live = input.live && watched(backend, input) ? input.live : undefined
     if (!live) await backend.uploadFile(PROMPT_FILE, input.prompt)
-    const plugin = input.role ? await installPlugin(backend, input.role) : ''
+    const plugin = await installClaude(backend, input.role, input.skills)
+    const verified = await cli.verify(backend, input)
     // A watched run prints one event per line, and its last line is the same result `json` prints.
     const format = watched(backend, input) ? 'stream-json --verbose' : 'json'
     const inbox = live ? await openInbox(backend, input.prompt, live) : undefined
@@ -137,9 +140,11 @@ export function claudeCodeHarness(
     try {
       result = await executeAgent(
         backend,
-        `cd ${shellEscapePosix(input.cwd)} && ${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}${inbox ? '' : ` < ${PROMPT_FILE}`}`,
+        `cd ${shellEscapePosix(input.cwd)} && ${verified}${inbox ? `${inbox.reader} | ` : ''}${variable}=placeholder-not-a-secret CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 `,
+        `${CLAUDE} -p ${inbox ? '--input-format stream-json ' : ''}--output-format ${format} ${permissionFlags(input)}${model}${effort}${plugin}${flags}`,
         input,
         seenSession,
+        !inbox,
       )
     } finally {
       // Whatever ended the pass (a timeout, a dead sandbox), the `tail` and the inbox files do not outlive it.
@@ -160,16 +165,7 @@ export function claudeCodeHarness(
     interactiveEgress: () => [...CLAUDE_INTERACTIVE_EGRESS],
 
     async prepare(backend) {
-      const install = await backend.execute(
-        `npm i -g --prefix $HOME/.local @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} 2>&1 | tail -3`,
-        { timeoutMs: 180_000 },
-      )
-      const check = await backend.execute(`${CLAUDE} --version`)
-      if (check.exitCode !== 0) {
-        throw new Error(
-          `claude did not install: ${(install.stdout || check.stderr).trim().slice(-300)}`,
-        )
-      }
+      await cli.prepare(backend)
     },
     run: (backend, input) => invoke(backend, input, ''),
     resume: async (backend, sessionId, input) =>
@@ -294,19 +290,6 @@ async function openInbox(
     },
     end: close,
   }
-}
-
-/** Puts the role's plugin in the sandbox and answers the flag that loads it. */
-async function installPlugin(backend: SandboxBackend, role: CodingRole): Promise<string> {
-  const dir = pluginDir(role)
-  const files = pluginFiles(role)
-  const folders = [
-    ...new Set(Object.keys(files).map((f) => `${dir}/${f.split('/').slice(0, -1).join('/')}`)),
-  ]
-  await backend.execute(`mkdir -p ${folders.join(' ')}`)
-  for (const [path, content] of Object.entries(files))
-    await backend.uploadFile(`${dir}/${path}`, content)
-  return ` --plugin-dir ${dir}`
 }
 
 /**

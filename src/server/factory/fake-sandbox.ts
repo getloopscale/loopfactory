@@ -36,6 +36,8 @@ export class FakeBackend extends SandboxBackend {
 
   /** What `wc -c < <path>` prints for a file `downloads` holds, so a measure before a download agrees with it. */
   private measured(command: string): string {
+    // A standalone CLI installation probe sees the same package until a test scripts a change.
+    if (command.endsWith("| /usr/bin/sha256sum'")) return 'a'.repeat(64) + '  -\n'
     const path = /wc -c < (\S+)$/.exec(command)?.[1]
     const bytes = path === undefined ? undefined : this.downloads.get(path)
     return bytes ? `${bytes.length}\n` : ''
