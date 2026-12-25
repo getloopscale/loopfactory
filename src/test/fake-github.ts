@@ -65,6 +65,8 @@ export const AUTO_MERGE_REFUSALS = {
   draft: 'Pull request Pull request is a draft',
   /** What the fake answers when the head is no longer the one auto-merge was asked to be pinned to. */
   headMoved: 'Pull request head is not the expected head',
+  /** What the fake answers for a base whose rulesets require a merge queue (unconfirmed against GitHub). */
+  mergeQueue: 'Changes must be made through the merge queue',
 } as const
 
 /** The account a merge nobody named was made by: the repository's owner, a person. */
@@ -190,6 +192,11 @@ export class FakeRepository {
   private readonly histories = new Map<string, Set<string>>()
   /** The status checks each branch requires before anything merges into it. */
   readonly required = new Map<string, string[]>()
+  /**
+   * The merge method of the merge queue each branch's rulesets require. GitHub merges into such a branch only
+   * through its queue: auto-merge and a direct merge into it are refused.
+   */
+  readonly mergeQueues = new Map<string, string>()
   readonly issues = new Map<number, FakeIssue>()
   readonly permissions = new Map<string, string>()
   readonly pulls: FakePullRequest[] = []
@@ -947,6 +954,9 @@ export class FakeGithub implements GithubApi {
         if (pull.state !== 'open')
           throw githubAnswered(405, action, 'Pull Request is not mergeable')
         if (pull.draft) throw githubAnswered(405, action, 'Pull Request is still a draft')
+        if (r.mergeQueues.has(pull.baseRef)) {
+          throw githubAnswered(405, action, AUTO_MERGE_REFUSALS.mergeQueue)
+        }
         if (r.mergeableState(pull) === 'dirty') {
           throw githubAnswered(405, action, 'Pull Request has merge conflicts')
         }
@@ -969,6 +979,13 @@ export class FakeGithub implements GithubApi {
       { method: 'requiredChecks', repo, token, args: [branch], failed: false },
       (r) => [...new Set(r.required.get(branch) ?? [])],
     )
+  }
+
+  async mergeQueue(repo: string, token: string, branch: string) {
+    return this.call({ method: 'mergeQueue', repo, token, args: [branch], failed: false }, (r) => {
+      const mergeMethod = r.mergeQueues.get(branch)
+      return mergeMethod === undefined ? undefined : { mergeMethod }
+    })
   }
 
   async readPullRequest(repo: string, token: string, number: number) {
@@ -1035,6 +1052,7 @@ export class FakeGithub implements GithubApi {
         const pull = this.pullOrRefuse(r, number, `reading ${repo}#${number}`)
         const refuse = (why: string) => new AutoMergeRefused(repo, number, why)
         if (pull.draft) throw refuse(AUTO_MERGE_REFUSALS.draft)
+        if (r.mergeQueues.has(pull.baseRef)) throw refuse(AUTO_MERGE_REFUSALS.mergeQueue)
         if (!r.allowAutoMerge) throw refuse(AUTO_MERGE_REFUSALS.notAllowed)
         const head = r.headOf(pull)
         if (head && head !== sha) throw refuse(AUTO_MERGE_REFUSALS.headMoved)

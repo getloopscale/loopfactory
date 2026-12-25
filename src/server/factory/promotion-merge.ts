@@ -7,6 +7,7 @@ import { fixGoesFirst, lineHolds } from '../line/incident'
 import { autoMergeOrMergeable, type GithubApi, type OpenPullRequest } from '../github/pulls'
 
 import { conflictTurnHolds } from './conflict-turn'
+import { mergeQueueRefusal } from './merge-queue'
 import { errorMessage } from './error-message'
 import type { ReleaseMode } from './deliver'
 import { WORKING } from './transitions'
@@ -30,7 +31,11 @@ export type PromotionDeps = {
   db: Database
   api: Pick<
     GithubApi,
-    'openPullRequestsBetween' | 'enableAutoMerge' | 'mergePullRequest' | 'readPullRequest'
+    | 'openPullRequestsBetween'
+    | 'enableAutoMerge'
+    | 'mergePullRequest'
+    | 'readPullRequest'
+    | 'mergeQueue'
   >
   now?: () => Date
 }
@@ -97,7 +102,9 @@ const endWait = (db: Database, id: number, status: 'merged' | 'closed', detail?:
  * wait that holds new integrations out. A promotion GitHub finds clean is merged at once, pinned to the same
  * head. When GitHub refuses because the head moved after the factory looked, nothing merges and the wait is
  * recorded at the head it saw, so the next pass pins the new one; any other refusal records no wait and
- * holds nothing. Nothing here throws: the work is integrated whatever becomes of its promotion.
+ * holds nothing. A pre-release branch that merges through a merge queue gets neither auto-merge nor a merge: the
+ * promotion is refused with the reason (`mergeQueueRefusal`) and no wait is recorded. Nothing here throws: the
+ * work is integrated whatever becomes of its promotion.
  */
 export async function pinPromotion(
   deps: PromotionDeps,
@@ -129,6 +136,8 @@ async function pin(
   token: string,
   pull: OpenPullRequest,
 ): Promise<Pinned> {
+  const queued = await mergeQueueRefusal(deps.api, repository, token, PRE_RELEASE_BRANCH)
+  if (queued) return { developAutoMergeError: queued }
   const at = { repo: repository, token, number: pull.number, sha: pull.headSha }
   let next: 'waiting' | 'mergeable'
   try {
@@ -192,7 +201,10 @@ export type PromotionPassResult = {
 
 type Wait = typeof promotionWait.$inferSelect
 
-/** Pins auto-merge again, to the head the promotion has now. A refusal is recorded on the wait. */
+/**
+ * Pins auto-merge again, to the head the promotion has now. A refusal is recorded on the wait, and so is a merge
+ * queue on the pre-release branch, which gets neither auto-merge nor a merge.
+ */
 async function repin(
   deps: PromotionDeps,
   row: Wait,
@@ -202,6 +214,8 @@ async function repin(
   const at = { repo: row.repository, token, number: row.pullRequestNumber, sha }
   let next: 'waiting' | 'mergeable'
   try {
+    const queued = await mergeQueueRefusal(deps.api, row.repository, token, PRE_RELEASE_BRANCH)
+    if (queued) throw new Error(queued)
     next = await autoMergeOrMergeable(deps.api, at)
   } catch (error) {
     await deps.db

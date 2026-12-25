@@ -236,7 +236,11 @@ reads that file, not a convention.
   anything opens (`ReleaseAlreadyRefused`), and `releaseByMode` does not record it again; a person may still ask. Every release, tagged by the factory or published by changesets, releases each finished task
   whose merge is in the promoted commit and closes its issue through `shipContained` in `factory/ship.ts`; an
   issue that will not close is recorded, never thrown. `ensureBranches` creates the two missing
-  branches, never touches one that exists, and refuses the default branch as the integration branch.
+  branches, never touches one that exists, and refuses the default branch as the integration branch. An integration
+  or pre-release branch whose rulesets require a merge queue gets neither auto-merge nor a merge from the factory,
+  which does not enqueue: `integrate`, the held integration of `integrate-after-ci` and the promotion pin refuse with
+  the reason (`mergeQueueRefusal` in `factory/merge-queue.ts`) and leave the pull request open, and the doctor's
+  `merge_queue` item says so.
 - **A tag a workflow publishes is not a release until the workflow succeeded.** In a repository whose
   `publish_mode` is `tag`, `completeRelease` pushes the tag and records a `publication` of `kind` `tag` instead
   of releasing the tasks. The `publish-changesets` cron reads the workflow runs of the tag

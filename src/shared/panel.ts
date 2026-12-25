@@ -1029,6 +1029,7 @@ export type DoctorItemId =
   | 'branches'
   | 'label'
   | 'auto_merge'
+  | 'merge_queue'
   | 'ci_silent'
   | 'checks_parity'
   | 'publish_mode'
