@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -69,10 +69,23 @@ export async function startRound(
     release: { tag: string; sha: string }
     skipped: string[]
     pauseReason?: string
+    previousBlocks?: number
   },
   journeys: readonly Journey[] = JOURNEYS,
 ): Promise<StartedRound | undefined> {
   return db.transaction(async (tx) => {
+    // A blocked attempt leaves both unique indexes before commit. Serialize opens for this
+    // tag and reject decisions made before another attempt appeared, even if it already ended.
+    const tag = decision.release.tag
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${repository + ':' + tag}, 1524))`,
+    )
+    const [history] = await tx
+      .select({ attempts: count() })
+      .from(releaseCheckRound)
+      .where(and(eq(releaseCheckRound.repository, repository), eq(releaseCheckRound.tag, tag)))
+    if (history.attempts !== (decision.previousBlocks ?? 0)) return undefined
+
     const [round] = await tx
       .insert(releaseCheckRound)
       .values({
@@ -221,11 +234,17 @@ export async function releaseCheckPass(
 ): Promise<ReleaseCheckPass> {
   if (env.mode === 'off') return { started: null, reason: 'off' }
   await endExpiredRounds(db, repository, env.now)
-  const decision = decideRound(await roundFacts(db, source, repository, env))
+  const facts = await roundFacts(db, source, repository, env)
+  const decision = decideRound(facts)
   if (decision.action === 'none') return { started: null, reason: decision.reason }
   const sha = await source.commitOf(repository, decision.release.tag)
   const release = { tag: decision.release.tag, sha }
-  const started = await startRound(db, repository, env.mode, { ...decision, release })
+  const previousBlocks = facts.blocked.filter((tag) => tag === release.tag).length
+  const started = await startRound(db, repository, env.mode, {
+    ...decision,
+    release,
+    previousBlocks,
+  })
   if (started && decision.pauseReason !== undefined)
     return { started: null, reason: 'provider_paused' }
   return started ? { started } : { started: null, reason: 'lost_race' }

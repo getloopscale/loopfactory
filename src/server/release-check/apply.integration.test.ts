@@ -117,6 +117,53 @@ async function delivered(tag: string, minute: number) {
 const rounds = () => getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
 
 describe('a release check pass', () => {
+  it('records only one blocked round when two paused passes both decided to start', async () => {
+    released('v1.1.0', 5)
+    const reason = '403: team is blocked: credit_exhausted'
+    await pauseOnRefusal(getDb(), reason)
+    try {
+      // Both passes must finish reading round history before either can insert.
+      let resume!: () => void
+      const ready = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      const concurrent: ReleaseSource = {
+        ...source,
+        async commitOf(repository, tag) {
+          const sha = await source.commitOf(repository, tag)
+          if (commitReads.length === 2) resume()
+          await ready
+          return sha
+        },
+      }
+      const run = () => releaseCheckPass(getDb(), concurrent, REPO, STAGING)
+      const results = await Promise.all([run(), run()])
+      expect(results.map((result) => result.started)).toEqual([null, null])
+      expect(await rounds()).toMatchObject([{ tag: 'v1.1.0', state: 'blocked', reason }])
+    } finally {
+      await endPause(getDb())
+    }
+  })
+
+  it('discards an earlier start decision if another pass recorded a block during the commit lookup', async () => {
+    released('v1.1.0', 5)
+    const reason = '403: team is blocked: spend_limit'
+    const delayed: ReleaseSource = {
+      ...source,
+      async commitOf(repository, tag) {
+        await pauseOnRefusal(getDb(), reason)
+        expect(await pass()).toEqual({ started: null, reason: 'provider_paused' })
+        return source.commitOf(repository, tag)
+      },
+    }
+    try {
+      expect((await releaseCheckPass(getDb(), delayed, REPO, STAGING)).started).toBeNull()
+      expect(await rounds()).toMatchObject([{ tag: 'v1.1.0', state: 'blocked', reason }])
+    } finally {
+      await endPause(getDb())
+    }
+  })
+
   it('records one blocked attempt during a pause and retries the newest tag once after recovery', async () => {
     released('v1.0.0', 1)
     released('v1.1.0', 5)
