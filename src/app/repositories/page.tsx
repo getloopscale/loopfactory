@@ -1,3 +1,4 @@
+import { RepositoryOverlay } from '../components/RepositoryOverlay'
 import { Alert, Badge, Button, Input, Textarea } from '@getloopscale/ui'
 import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
@@ -641,6 +642,7 @@ function RepoSettings({
   return (
     <>
       <RepositoryDoctor key={healthRound} repo={repo} onReport={setReport} />
+      <RepositoryOverlay key={repo.fullName + healthRound} repository={repo.fullName} />
       <Surface title={`${t.places.setup} · ${repo.fullName}`} icon={Settings2} padded>
         <Settings
           repo={repo}

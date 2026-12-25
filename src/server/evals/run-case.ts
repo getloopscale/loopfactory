@@ -1,3 +1,4 @@
+import { additionalChecks, checkBudget } from '../factory/overlay'
 import { selectSkills } from '../factory/skill-catalog'
 import { checkoutSkills } from '../factory/skill-source'
 import type { SkillConfig, SkillRole, SkillBundle } from '../../shared/skills'
@@ -125,6 +126,8 @@ import {
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  costLimitUsd?: number
+  adjustments?: import('../../shared/overlay').OverlayChange[]
   skillConfig?: SkillConfig
   skillRepository?: string
   checkout?: SkillBundle[]
@@ -302,6 +305,7 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
+    checkBudget(this.deps.costLimitUsd, this.cost)
     let result: HarnessResult
     try {
       result = await this.clock.time(step, start, role)
@@ -617,7 +621,7 @@ class CaseRun {
   private headChecks?: CheckSpec[]
 
   private get checks() {
-    return this.headChecks ?? this.c.checks
+    return additionalChecks(this.headChecks ?? this.c.checks, this.deps.adjustments)
   }
 
   private async checkOnce(sha: string): Promise<CheckResult[]> {

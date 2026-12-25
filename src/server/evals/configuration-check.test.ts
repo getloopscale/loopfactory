@@ -56,3 +56,9 @@ it('keeps arbitrary skill payloads out of the instructions revision endpoint', (
     changeSchema.safeParse({ ...base, section: 'skills', value: { sources: [] } }).success,
   ).toBe(false)
 })
+
+it('keeps the overlay evaluation channel out of manual instruction and trigger edits', () => {
+  expect(
+    changeSchema.safeParse({ ...base, section: 'overlay', value: { builder: 'bypass' } }).success,
+  ).toBe(false)
+})

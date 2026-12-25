@@ -1991,7 +1991,7 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers' | 'skills'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'skills' | 'overlay'>().notNull(),
     value: jsonb('value')
       .$type<
         | import('../../shared/repository-configuration').Revision['value']
@@ -2009,5 +2009,37 @@ export const configurationRevision = pgTable(
     uniqueIndex('configuration_active')
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
+  ],
+)
+
+type Adjustment = import('../../shared/overlay').Adjustment
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    proposer: text('proposer').$type<Adjustment['proposer']>().notNull(),
+    identity: text('identity').notNull(),
+    change: jsonb('change').$type<Adjustment['change']>().notNull(),
+    why: text('why').notNull(),
+    evidence: jsonb('evidence').$type<string[]>().notNull(),
+    mode: text('mode').$type<Adjustment['mode']>().notNull(),
+    state: text('state').$type<Adjustment['state']>().notNull(),
+    reason: text('reason'),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    before: jsonb('before').$type<Adjustment['before']>(),
+    after: jsonb('after').$type<Adjustment['after']>(),
+    revisionId: integer('revision_id').references(() => configurationRevision.id),
+    evaluated: text('evaluated'),
+  },
+  (t) => [
+    index('overlay_history').on(t.repositoryId, t.id),
+    uniqueIndex('overlay_measuring')
+      .on(t.repositoryId)
+      .where(sql`${t.state} = 'applied'`),
   ],
 )

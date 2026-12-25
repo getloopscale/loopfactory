@@ -1,3 +1,4 @@
+import { additionalChecks, checkBudget } from './overlay'
 import { activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
 import { resetSkills } from './skill-install'
 import { checkoutSkills } from './skill-source'
@@ -9,9 +10,10 @@ import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
 
 import { type SandboxBackend } from 'loopzero-agents/sandbox'
-import { and, asc, desc, eq, gt, inArray, notLike } from 'drizzle-orm'
+import { sum, and, asc, desc, eq, gt, inArray, notLike } from 'drizzle-orm'
 
 import {
+  agentRun,
   agentSession,
   changePlan,
   evidence,
@@ -692,7 +694,7 @@ export class Run {
   private headChecks?: CheckSpec[]
 
   private get checks() {
-    return this.headChecks ?? this.configuredChecks
+    return additionalChecks(this.headChecks ?? this.configuredChecks, this.c.repo.adjustments)
   }
 
   private get configuredChecks() {
@@ -823,7 +825,12 @@ export class Run {
         baseSha,
         startedAt,
       )
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
+      run.instructions = await activeConfiguration(
+        deps.db,
+        c.row.repository,
+        'instructions',
+        c.repo.adjustments ?? [],
+      )
       if (c.knowledge !== false) {
         run.checkoutSkills = await checkoutSkills(sandbox.backend, repoDir, c.row.repository)
       }
@@ -957,7 +964,7 @@ export class Run {
   private async skillConfig(who: CodingHarness): Promise<SkillConfig> {
     return who.name === 'loopcode'
       ? emptyConfig()
-      : activeSkills(this.c.deps.db, this.c.row.repository)
+      : activeSkills(this.c.deps.db, this.c.row.repository, this.c.repo.adjustments ?? [])
   }
 
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */
@@ -970,6 +977,13 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
+    if (this.c.repo.costLimitUsd !== undefined) {
+      const [total] = await db
+        .select({ cost: sum(agentRun.costUsd) })
+        .from(agentRun)
+        .where(eq(agentRun.taskId, taskId))
+      checkBudget(this.c.repo.costLimitUsd, Number(total.cost))
+    }
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1

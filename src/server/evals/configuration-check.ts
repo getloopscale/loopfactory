@@ -1,8 +1,14 @@
+import { activeChanges, supplement } from '../factory/overlay'
 import type { SkillConfig } from '../../shared/skills'
 import { projectSkills, type SkillAccess } from '../factory/skill-source'
 import { githubAppFromEnv } from '../factory/deps'
 import { createGithubApi } from '../github/pulls'
-import { activeSkills, measuredCheckout, readSkillConfig } from '../factory/skill-catalog'
+import {
+  enableSkills,
+  activeSkills,
+  measuredCheckout,
+  readSkillConfig,
+} from '../factory/skill-catalog'
 import { activeConfiguration } from '../factory/role-instructions'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -11,7 +17,12 @@ import { promisify } from 'node:util'
 import { and, eq, max, sql, inArray } from 'drizzle-orm'
 import type { Instructions } from '../../shared/repository-configuration'
 import type { Database } from '../db'
-import { agentSettingChange, configurationRevision as revisions, repository } from '../db/schema'
+import {
+  overlayAdjustment,
+  agentSettingChange,
+  configurationRevision as revisions,
+  repository,
+} from '../db/schema'
 
 import { EFFORT_ENV, MODEL_ENV, engineModels } from '../factory/engine-models'
 import { loadRepoConfig, type RepoConfig } from '../factory/repo-config'
@@ -37,7 +48,7 @@ export type EvaluationInputs = Awaited<ReturnType<typeof evaluationInputs>>
 const pending = (id: number) =>
   and(
     eq(revisions.id, id),
-    inArray(revisions.section, ['instructions', 'skills']),
+    inArray(revisions.section, ['instructions', 'skills', 'overlay']),
     eq(revisions.state, 'pending'),
   )
 
@@ -48,14 +59,27 @@ export async function candidate(db: Database, id: number) {
     .select({ name: repository.fullName })
     .from(repository)
     .where(eq(repository.id, row.repositoryId))
+  const [adjustment] =
+    row.section === 'overlay'
+      ? await db
+          .select()
+          .from(overlayAdjustment)
+          .where(and(eq(overlayAdjustment.revisionId, id), eq(overlayAdjustment.state, 'proposed')))
+      : []
+  if (row.section === 'overlay' && !adjustment) throw new Error('Missing overlay proposal')
+  const changes = adjustment ? [adjustment.change] : []
   const instructions =
     row.section === 'instructions'
-      ? (row.value as Instructions)
-      : await activeConfiguration(db, target.name, 'instructions')
+      ? supplement(row.value as Instructions, await activeChanges(db, target.name))
+      : supplement(await activeConfiguration(db, target.name, 'instructions'), changes)
   const skills =
     row.section === 'skills'
-      ? readSkillConfig(row.value as SkillConfig)
-      : await activeSkills(db, target.name)
+      ? enableSkills(
+          readSkillConfig(row.value as SkillConfig),
+          target.name,
+          await activeChanges(db, target.name),
+        )
+      : enableSkills(await activeSkills(db, target.name), target.name, changes)
   const checkout =
     row.section === 'skills'
       ? skills.evaluationCheckout
@@ -87,6 +111,8 @@ export async function candidate(db: Database, id: number) {
           c.harness,
           c.reviewer,
           c.runLimitMs,
+          c.costLimitUsd,
+          c.adjustments,
         ]),
       }),
     )
@@ -160,6 +186,15 @@ export async function finishCheck(
     ) {
       await tx.update(revisions).set({ state: 'failed' }).where(pending(id))
       return false
+    }
+    if (row.section === 'overlay') {
+      // A successful child exit is separate from the child's measurement receipt.
+      await tx
+        .update(overlayAdjustment)
+        .set({ evaluated: expected })
+        .where(eq(overlayAdjustment.revisionId, id))
+      signal?.throwIfAborted()
+      return true
     }
     await tx
       .update(revisions)

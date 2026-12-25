@@ -110,6 +110,8 @@ async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabel
     knowledge,
     // The time a task of this repository gets: the owner's limit, else the default.
     timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
+    costLimitUsd: config.costLimitUsd,
+    adjustments: config.adjustments,
   }
 }
 
@@ -118,6 +120,12 @@ async function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
   const setup: Record<string, string> = {}
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
     const { builder, reviewer, planner, security, lens } = await evalDeps(inputs, repository, [])
+    const config = inputs.configs.get(repository)
+    if (config?.adjustments?.length) {
+      setup[repository + ' overlay'] = createHash('sha256')
+        .update(JSON.stringify(config.adjustments))
+        .digest('hex')
+    }
     const skills = inputs.skills.get(repository)
     if (skills?.version) {
       setup[repository + ' skills'] = createHash('sha256').update(JSON.stringify(skills)).digest('hex')

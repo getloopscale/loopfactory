@@ -1,3 +1,4 @@
+import { ownerDecision, proposeAdjustment } from './overlay-store'
 import { claudeCodeHarness } from './harness-claude'
 import { codexHarness, parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -11528,3 +11529,123 @@ it.each([true, false])(
     ])
   },
 )
+
+it('scopes an overlay to the builder of one repository and always executes only owner fixes', async () => {
+  const db = getDb()
+  await addInstructions({ builder: 'Owner instruction' })
+  await db.update(repository).set({ fixes: ['owner-format'] })
+  const proposal = await proposeAdjustment(
+    db,
+    {
+      repository: 'paulo/app',
+      mode: 'auto',
+      why: 'quality',
+      evidence: ['finding 2'],
+      change: { kind: 'instruction', role: 'builder', text: 'Extra builder instruction' },
+    },
+    { proposer: 'specialist', identity: 'coach' },
+  )
+  const prompts: string[] = []
+  for (const n of [7, 8, 9]) {
+    dirty = true
+    const id = await seedTask(n)
+    if (n === 8) await db.update(task).set({ repository: 'paulo/other' }).where(eq(task.id, id))
+    if (n === 9) await ownerDecision(db, 'paulo/app', proposal.id, 'undo')
+    freshGithub()
+    githubApi.repo('paulo/other').prepare()
+    const sandbox = new FakeSandbox(
+      changed((c) => (c.includes('write-tree') ? { stdout: 'tree0' } : undefined)),
+    )
+    const reviewer = approving()
+    const harness: CodingHarness = {
+      ...okHarness,
+      run: async (backend, input) => {
+        prompts.push(input.prompt)
+        return okHarness.run(backend, input)
+      },
+    }
+    await runOnly(deps(sandbox, { harness, reviewer }), id)
+    expect(sandbox.ran.some((r) => r.command.endsWith('owner-format'))).toBe(n !== 8)
+    expect(reviewer.prompts.join(' ')).not.toContain('Extra builder instruction')
+  }
+  expect(prompts[0]).toMatch(/Owner instruction\n\nExtra builder instruction$/)
+  expect(prompts[1]).not.toContain('Extra builder instruction')
+  expect(prompts[2]).toMatch(/Owner instruction$/)
+})
+it('stops starting agent passes at the task cost limit, including previously billed passes', async () => {
+  const db = getDb()
+  await addInstructions({})
+  await proposeAdjustment(
+    db,
+    {
+      repository: 'paulo/app',
+      mode: 'auto',
+      why: 'budget',
+      evidence: [],
+      change: { kind: 'costLimitUsd', value: 1 },
+    },
+    { proposer: 'person', identity: 'owner' },
+  )
+  const id = await seedTask()
+  await db
+    .insert(agentRun)
+    .values({
+      taskId: id,
+      role: 'builder',
+      harness: 'fake',
+      attempt: 1,
+      costUsd: 1,
+      durationMs: 4,
+      ok: true,
+    })
+  const run = vi.fn(okHarness.run)
+  const result = await runOnly(
+    deps(new FakeSandbox(changed()), { harness: { ...okHarness, run } }),
+    id,
+  )
+  expect(result).toMatchObject({ status: 'failed', error: expect.stringMatching(/cost limit/) })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('appends a proven overlay check after recipe checks and respects the adjusted sandbox limit', async () => {
+  const db = getDb()
+  await db
+    .insert(repository)
+    .values({
+      fullName: 'paulo/app',
+      enabled: true,
+      checksProvenSha: 'abc123',
+      checksProven: [
+        {
+          name: 'lint',
+          command: 'npm run lint',
+          status: 'passed',
+          exitCode: 0,
+          durationMs: 50,
+          output: '',
+        },
+      ],
+    })
+  const actor = { proposer: 'person' as const, identity: 'owner' }
+  const input = { repository: 'paulo/app', mode: 'auto', why: 'quality', evidence: ['task 1'] }
+  const check = await proposeAdjustment(
+    db,
+    { ...input, change: { kind: 'addCheck', name: 'lint', command: 'npm run lint' } },
+    actor,
+  )
+  expect(check.state).toBe('applied')
+  const sandbox = new FakeSandbox(changed())
+  await runOnly(
+    deps(sandbox, {
+      fetchRecipe: async () => ({ egress: [], checks: [{ name: 'test', command: 'npm test' }] }),
+    }),
+    await seedTask(),
+  )
+  for (const command of ['npm test', 'npm run lint'])
+    expect(sandbox.ran.some((s) => s.command.endsWith(command))).toBe(true)
+  await ownerDecision(db, 'paulo/app', check.id, 'undo')
+  await proposeAdjustment(db, { ...input, change: { kind: 'runLimitMinutes', value: 150 } }, actor)
+  const second = new FakeSandbox(changed())
+  await runOnly(deps(second), await seedTask(8))
+  expect(second.specs[0].timeoutMs).toBe(150 * 60_000)
+})
