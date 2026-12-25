@@ -2541,18 +2541,7 @@ const finding = { severity: 'major', file: 'src/truncate.js', issue: 'max=0 is n
 describe('runTask review loop', () => {
   it('falls back to a fresh codex review for quota and restores the preferred reviewer at renewal', async () => {
     const id = await seedTask()
-    const reset = new Date(Date.now() + 60_000)
-    await getDb()
-      .insert(stageEvent)
-      .values({
-        taskId: await seedTask(8),
-        stage: 'failed',
-        detail: {
-          quota: true,
-          error: 'the claude-code quota ran out, resets 8pm: usage limit',
-          resumesAt: reset.toISOString(),
-        },
-      })
+    const reset = new Date('2026-12-27T20:00:00Z')
     const builder = resumableBuilder()
     const claude = { ...approving(), name: 'claude-code' }
     const fallback = reviewerSaying(verdictJson('changes', [finding]))
@@ -2568,6 +2557,30 @@ describe('runTask review loop', () => {
     }
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
+      vi.setSystemTime(new Date('2026-12-27T19:59:00Z'))
+      // With no known stop, the first task picks Claude and records the provider's refusal.
+      const first = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: { ...okHarness, name: 'codex' },
+          automaticReviewers: () => [
+            {
+              ...claude,
+              run: async () => ({
+                ok: false,
+                summary: 'usage limit',
+                quota: { message: 'usage limit', resetsAt: 'Dec 27, 8pm (UTC)' },
+              }),
+            },
+          ],
+        }),
+        await seedTask(8),
+      )
+      expect(first).toMatchObject({
+        status: 'failed',
+        stage: 'review',
+        error: expect.stringContaining('claude-code quota ran out'),
+      })
+
       const result = await runTask(
         deps(new FakeSandbox(changed()), {
           harness: codex,
