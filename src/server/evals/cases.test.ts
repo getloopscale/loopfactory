@@ -139,6 +139,7 @@ describe('agentConfigurationChanged', () => {
     expect(AGENT_CONFIGURATION).toEqual(
       expect.arrayContaining([
         'src/server/factory/harness.ts',
+        'src/server/factory/harness-loopcode.ts',
         'src/server/factory/review.ts',
         'src/server/factory/engine-models.ts',
         'ops/sandbox/Dockerfile',
@@ -197,6 +198,7 @@ describe('the change the factory holds for the owner to review', () => {
       'src/server/evals/judge-case.ts',
       'src/server/evals/suite.ts',
       'src/server/evals/compare.ts',
+      'src/server/evals/check-database.ts',
       'src/server/evals/suite.evals.test.ts',
       'evals/baseline.json',
       'evals/cases.json',
@@ -468,5 +470,19 @@ describe('the check that gates a deploy', () => {
 
 it('holds changes to the instruction composer for evaluation', () => {
   const path = 'src/server/factory/role-instructions.ts'
+  expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
+})
+
+it('holds checkout skills, supporting scripts and the skill resolver for evaluation', () => {
+  const files = [
+    '.claude/skills/x/SKILL.md',
+    '.agents/skills/x/check.test.ts',
+    'src/server/factory/skill-catalog.ts',
+  ]
+  expect(agentConfigurationChanged([...files, 'README.md'])).toEqual(files)
+})
+
+it.each(['conversation', 'external-review', 'run'])('holds %s skill decisions for evaluation', (module) => {
+  const path = 'src/server/factory/' + module + '.ts'
   expect(heldForEvaluation(FACTORY_REPOSITORY, [path])).toEqual([path])
 })

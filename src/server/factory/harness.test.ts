@@ -1,11 +1,13 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { bundles } from './skill-source'
+import { emptyConfig, selectSkills } from './skill-catalog'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildPrompt, installFailureRule, providerRefusal } from './harness'
+import { executeAgent, buildPrompt, installFailureRule, providerRefusal } from './harness'
 import {
   anthropicEgress,
   CLAUDE_CODE_VERSION,
@@ -17,7 +19,15 @@ import {
 } from './harness-claude'
 import type { ActivePass } from './harness'
 import type { AgentEvent } from './transcript'
-import { ClaudeStreamBackend, FakeSandbox, type ClaudeScript } from './fake-sandbox'
+import { codexHarness } from './harness-codex'
+import { loopcodeHarness } from './harness-loopcode'
+import {
+  ClaudeStreamBackend,
+  StreamingFakeBackend,
+  FakeBackend,
+  FakeSandbox,
+  type ClaudeScript,
+} from './fake-sandbox'
 
 describe('parseClaudeResult', () => {
   it('reads the answer and the cost of a finished run', () => {
@@ -946,5 +956,330 @@ describe('the inbox of a watched Claude pass', () => {
     const late = run.pass().send('too late')
     release()
     expect(await late).toBe('ended')
+  })
+})
+
+it('installs x for the builder and clears it before a disabled resume', async () => {
+  const sandbox = new FakeSandbox((command) =>
+    command.includes('factory-prompt.md') ? { stdout: '{}' } : undefined,
+  )
+  const { backend } = await sandbox.create({ timeoutMs: 1, egress: [{ domain: 'github.com' }] })
+  const harness = claudeCodeHarness({ kind: 'api-key', secret: 'k' })
+  const input = { prompt: 'P', cwd: '/w', timeoutMs: 5, role: 'builder' as const }
+  const manifest = '---\nname: x\ndescription: Write a migration\n---\nRead the schema.'
+  const checkout = bundles(
+    { '.agents/skills/x/SKILL.md': manifest },
+    'checkout:o/r',
+    'abc',
+    false,
+    true,
+  )
+  const config = emptyConfig()
+  const selected = () => selectSkills(config, 'o/r', 'builder', checkout)
+  await harness.run(backend, { ...input, skills: selected() })
+  expect(sandbox.backend.commands.at(-1)).toContain(
+    '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
+  )
+  expect(sandbox.backend.files.get('/tmp/factory-plugin-builder/skills/x/SKILL.md')).toBe(manifest)
+  expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/hooks/guard.mjs')).toBe(true)
+  config.assignments['o/r'] = { [checkout[0].id]: [] }
+  const start = sandbox.backend.commands.length
+  const uploaded = vi.spyOn(backend, 'uploadFile')
+  await harness.resume!(backend, '7db0be59-83ce-4961-a568-391f7b5c0327', {
+    ...input,
+    skills: selected(),
+  })
+  expect(sandbox.backend.commands[start]).toContain('rm -rf')
+  expect(uploaded.mock.calls.some(([path]) => path.endsWith('/x/SKILL.md'))).toBe(false)
+  expect(sandbox.backend.commands.at(-1)).toContain(
+    '--setting-sources user --plugin-dir /tmp/factory-plugin-builder',
+  )
+})
+
+describe.each([
+  ['claude', '@anthropic-ai/claude-code', claudeCodeHarness({ kind: 'api-key', secret: 'k' })],
+  ['codex', '@openai/codex', codexHarness({ kind: 'api-key', secret: 'k' })],
+  ['lpzcode', 'lpzcode', loopcodeHarness({ kind: 'openrouter', secret: 'k' })],
+] as const)('%s installation across skill passes', (bin, pkg, harness) => {
+  const id = (bin === 'lpzcode' ? 'exec-' : '') + '019a0000-0000-7000-8000-000000000001'
+  const input = { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [] }
+  function fixture(executable = true) {
+    const home = mkdtempSync(join(tmpdir(), 'cli-reuse-'))
+    const launcher = join(home, '.local/bin', bin)
+    const payload = join(home, '.local/lib/node_modules', pkg, 'entry')
+    const install = () => {
+      mkdirSync(dirname(launcher), { recursive: true })
+      mkdirSync(dirname(payload), { recursive: true })
+      writeFileSync(payload, 'pinned package')
+      writeFileSync(
+        launcher,
+        executable ? '#!/bin/sh\necho dispatched\nexit 126\n' : '#!/missing/interpreter\n',
+        { mode: 0o755 },
+      )
+    }
+    let changeOnLaunch = false
+    let dispatched = 0
+    let failed = false
+    const backend = new FakeBackend((command) => {
+      if (command.includes('npm i -g')) {
+        if (failed) return { exitCode: 1, stdout: 'install failed' }
+        install()
+        return {}
+      }
+      if (command.includes('--version')) return {}
+      if (command.includes('.local/bin/' + bin) && command.includes('factory-prompt.md')) {
+        if (changeOnLaunch) writeFileSync(launcher, 'changed during dispatch')
+        // Exercise the whole launch command against the installed stand-in.
+        const shell = command
+          .replace("cd '/work'", 'cd "$HOME"')
+          .replace('/tmp/factory-prompt.md', '/dev/null')
+          .replaceAll('/tmp/factory-dispatch-', home + '/dispatch-')
+        const result = spawnSync('sh', ['-c', shell], {
+          cwd: home,
+          env: { HOME: home, PATH: process.env.PATH },
+          encoding: 'utf8',
+        })
+        if (result.stdout.includes('dispatched')) dispatched++
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 }
+      }
+      if (command.includes('sha256sum')) {
+        return {
+          stdout: execFileSync('sh', ['-c', command], {
+            cwd: home,
+            env: { HOME: home, PATH: process.env.PATH },
+            encoding: 'utf8',
+          }),
+        }
+      }
+      return {}
+    })
+    return {
+      home,
+      backend,
+      launcher,
+      payload,
+      install,
+      fail: () => {
+        failed = true
+      },
+      changeOnLaunch: () => {
+        changeOnLaunch = true
+      },
+      count: () => dispatched,
+    }
+  }
+
+  it.each([false, true])(
+    'confirms a failed resume only if the CLI started (executable %s)',
+    async (executable) => {
+      const f = fixture(executable)
+      try {
+        const onSkillsInstalled = vi.fn()
+        const result = await harness.resume!(f.backend, id, { ...input, onSkillsInstalled })
+        expect(result.ok).toBe(false)
+        expect(f.count()).toBe(executable ? 1 : 0)
+        expect(onSkillsInstalled).toHaveBeenCalledTimes(f.count())
+      } finally {
+        rmSync(f.home, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it.each(['launcher', 'payload'] as const)(
+    'refuses a changed %s before a disabled resume',
+    async (file) => {
+      const f = fixture()
+      try {
+        await harness.prepare!(f.backend)
+        await harness.run(f.backend, input)
+        expect(f.count()).toBe(1)
+        writeFileSync(f[file], 'changed by the previous pass')
+        const onSkillsInstalled = vi.fn()
+        await expect(
+          harness.resume!(f.backend, id, { ...input, onSkillsInstalled }),
+        ).rejects.toThrow(/changed/)
+        expect(onSkillsInstalled).not.toHaveBeenCalled()
+        expect(f.count()).toBe(1)
+      } finally {
+        rmSync(f.home, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('checks again in the launch command if the executable changed after setup', async () => {
+    const f = fixture()
+    try {
+      await harness.prepare!(f.backend)
+      f.changeOnLaunch()
+      const onSkillsInstalled = vi.fn()
+      const result = await harness.run(f.backend, { ...input, onSkillsInstalled })
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      expect(f.count()).toBe(0)
+      expect(result.ok).toBe(false)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+
+  it('never probes a surviving executable when a restored installation fails', async () => {
+    const f = fixture()
+    try {
+      f.install()
+      f.fail()
+      await expect(harness.prepare!(f.backend)).rejects.toThrow(/did not install/)
+      expect(f.backend.commands.some((c) => c.includes('--version'))).toBe(false)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['', 'truncated'])(
+    'refuses an unverifiable installation (%j) before dispatch',
+    async (stdout) => {
+      const backend = new FakeBackend((command) =>
+        command.includes('sha256sum') ? { stdout } : {},
+      )
+      const onSkillsInstalled = vi.fn()
+      await expect(harness.resume!(backend, id, { ...input, onSkillsInstalled })).rejects.toThrow(
+        /cannot be verified/,
+      )
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      expect(backend.commands.some((command) => command.includes('factory-prompt.md'))).toBe(false)
+    },
+  )
+
+  it('requires a fresh install on a renewed backend without a trusted baseline', async () => {
+    const f = fixture()
+    try {
+      f.install()
+      f.fail()
+      await expect(harness.resume!(f.backend, id, input)).rejects.toThrow(/did not install/)
+      expect(f.count()).toBe(0)
+    } finally {
+      rmSync(f.home, { recursive: true, force: true })
+    }
+  })
+})
+
+it('cleans the restored launcher and package before npm and keeps user binaries out of the installer path', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'cli-restore-'))
+  try {
+    const bin = join(home, '.local/bin')
+    const pkg = join(home, '.local/lib/node_modules/@openai/codex')
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(pkg, { recursive: true })
+    writeFileSync(join(bin, 'codex'), 'previous launcher')
+    writeFileSync(join(pkg, 'file'), 'previous package')
+    const backend = new FakeBackend((command) => {
+      if (!command.includes('npm i -g')) return {}
+      // Exercise the actual cleanup and environment, stopping at a stand-in for npm.
+      const probe = command.replace(/npm i -g.*/, `/bin/sh -c 'echo "$PATH"; exit 23'`)
+      const result = spawnSync('sh', ['-c', probe], {
+        cwd: home,
+        env: { HOME: home, PATH: bin + ':/usr/bin:/bin' },
+        encoding: 'utf8',
+      })
+      expect(result.stdout.split(':')).not.toContain(bin)
+      expect(result.status).toBe(23)
+      return { exitCode: 23 }
+    })
+    await expect(codexHarness({ kind: 'api-key', secret: 'k' }).prepare!(backend)).rejects.toThrow(
+      /did not install/,
+    )
+    expect(existsSync(join(bin, 'codex'))).toBe(false)
+    expect(existsSync(pkg)).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])(
+  'confirms streamed dispatch once and hides its marker from the transcript (throw %s)',
+  async (throws) => {
+    const backend = new StreamingFakeBackend(() => ({}))
+    const onSkillsInstalled = vi.fn()
+    const read = vi.fn(() => [])
+    backend.executeStreaming = async (command, opts) => {
+      expect(onSkillsInstalled).not.toHaveBeenCalled()
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' })
+      for (const line of result.stdout.trim().split('\n')) opts.onStdoutLine(line)
+      expect(onSkillsInstalled).toHaveBeenCalledOnce()
+      if (throws) throw Error('lost stream')
+      return {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.status ?? 1,
+        timedOut: false,
+      }
+    }
+    const result = executeAgent(
+      backend,
+      'true && ',
+      'echo answer',
+      { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [], onSkillsInstalled, onEvent: vi.fn() },
+      read,
+      false,
+    )
+    if (throws) await expect(result).rejects.toThrow('lost stream')
+    else expect((await result).stdout).toBe('answer\n')
+    expect(read.mock.calls).toEqual([['answer']])
+    expect(onSkillsInstalled).toHaveBeenCalledOnce()
+  },
+)
+
+it.each([false, true])(
+  'recovers only confirmed dispatch after losing command output (launched %s)',
+  async (launched) => {
+    const onSkillsInstalled = vi.fn()
+    const backend = new FakeBackend((command) => {
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' })
+      if (!command.startsWith('/bin/rmdir')) throw Error('lost output')
+      return { stdout: result.stdout, exitCode: result.status ?? 1 }
+    })
+    await expect(
+      executeAgent(
+        backend,
+        launched ? 'true && ' : 'false && ',
+        "/bin/sh -c 'exit 1'",
+        { prompt: 'P', cwd: '/work', timeoutMs: 5, skills: [], onSkillsInstalled },
+        () => [],
+        false,
+      ),
+    ).rejects.toThrow('lost output')
+    expect(onSkillsInstalled).toHaveBeenCalledTimes(launched ? 1 : 0)
+  },
+)
+
+describe.each([false, true])('agent exec confirmation (streaming %s)', (streaming) => {
+  it.each([
+    ['missing', './absent', false, 127],
+    ['not executable', './denied', false, 126],
+    ['missing interpreter', './broken', false, 127],
+    ['agent returned 126', "/bin/sh -c 'exit 126'", true, 126],
+    ['agent returned 127', "/bin/sh -c 'exit 127'", true, 127],
+  ] as const)('%s', async (_reason, launch, started, status) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-exec-'))
+    try {
+      writeFileSync(join(cwd, 'denied'), 'not executable', { mode: 0o600 })
+      writeFileSync(join(cwd, 'broken'), '#!/missing/interpreter\n', { mode: 0o755 })
+      const Backend = streaming ? StreamingFakeBackend : FakeBackend
+      const backend = new Backend((command) => {
+        const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' })
+        return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 }
+      })
+      const onSkillsInstalled = vi.fn()
+      const result = await executeAgent(
+        backend,
+        'true && ',
+        launch,
+        { prompt: '', cwd, timeoutMs: 5000, skills: [], onSkillsInstalled },
+        () => [],
+        false,
+      )
+      expect(result.exitCode).toBe(status)
+      expect(onSkillsInstalled).toHaveBeenCalledTimes(started ? 1 : 0)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })

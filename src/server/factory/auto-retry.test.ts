@@ -7,6 +7,12 @@ const failedAt = new Date('2026-11-06T00:13:00Z')
 const iso = (d: Date | null) => d?.toISOString() ?? null
 
 describe('when a failed task runs again on its own', () => {
+  it('retries a deploy interruption immediately even after the automatic allowance is spent', () => {
+    for (const automaticRetries of [0, AUTOMATIC_RETRIES]) {
+      expect(retryAt({ retryable: 'deploy', failedAt, automaticRetries })).toEqual(failedAt)
+    }
+  })
+
   it('runs a quota stop again a minute after the quota comes back', () => {
     const at = retryAt({
       retryable: 'quota',

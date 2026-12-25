@@ -53,6 +53,7 @@ import { returnedOf } from './returned'
 import {
   columnOf,
   retryableFailure,
+  WORKER_STOPPED,
   type ChangePlanView,
   type CoordinatorActionView,
   type DecisionView,
@@ -110,10 +111,10 @@ const NETWORK_FREE_SPAN = sql.raw("interval '1 hour'")
  * `NETWORK_FREE_SPAN` of the first run of that streak: a failure that outlasts any outage counts, so it ends
  * in a person's hands.
  *
- * Runs that are not the work's fault are left out too (#350): a check of a `Blocked by` issue, which waiting
- * fixes and which has no limit of its own, and a run that only brings the integration branch into the work (a
+ * A retry after a deploy interruption or a check of a `Blocked by` issue never counts. Also left out
+ * are runs that only bring the integration branch into the work (#350): a
  * send-back for a conflict, or a merge of the base with no agent, after CI blamed the base or the coordinator
- * asked), up to `FREE_BASE_RUNS`. Past those, each such run counts, so a conflict that never resolves still
+ * asked, up to `FREE_BASE_RUNS`. Past those, each such run counts, so a conflict that never resolves still
  * reaches a person.
  */
 export function automaticRunsSincePerson() {
@@ -125,11 +126,15 @@ export function automaticRunsSincePerson() {
   const free = sql`(${network} and ${OUTER.at} - ${streakStart} < ${NETWORK_FREE_SPAN}) or (not ${network} and (${OUTER.detail}->>'decision') is not distinct from 'request_changes')`
   const counted = sql`${OUTER.stage} = 'intake' and ${OUTER.detail}->>'automatic' = 'true' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'automatic') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0) and not exists (select 1 from stage_event s where s.task_id = ${OUTER.taskId} and s.stage = 'sandbox' and s.id = (select min(n.id) from stage_event n where n.task_id = ${OUTER.taskId} and n.id > ${OUTER.id}) and (select f.stage = 'failed' and (${free}) from stage_event f where f.id = (select min(x.id) from stage_event x where x.task_id = ${OUTER.taskId} and x.id > s.id)))`
   // The event just before this intake: the failure a retry starts from, when it is one.
-  const before = sql`(select b.stage = 'failed' and case when jsonb_typeof(b.detail->'blockedBy') = 'array' then jsonb_array_length(b.detail->'blockedBy') > 0 else false end from stage_event b where b.id = (select max(p.id) from stage_event p where p.task_id = ${OUTER.taskId} and p.id < ${OUTER.id}))`
-  const blocked = sql`coalesce(${before}, false)`
+  const blocked = sql`case when jsonb_typeof(b.detail->'blockedBy') = 'array' then jsonb_array_length(b.detail->'blockedBy') > 0 else false end`
+  // Match retryableFailure's deploy evidence, including the positive safe integer check.
+  const attempt = sql`case when jsonb_typeof(b.detail->'deployAttemptId') = 'number' then (b.detail->>'deployAttemptId')::numeric end`
+  const deploy = sql`b.detail->>'error' = ${WORKER_STOPPED} and b.detail->>'job' in ('run-task', 'resume-task')
+    and ${attempt} between 1 and ${Number.MAX_SAFE_INTEGER} and trunc(${attempt}) = ${attempt}`
+  const exempt = sql`coalesce((select b.stage = 'failed' and (${blocked} or (${deploy})) from stage_event b where b.id = (select max(p.id) from stage_event p where p.task_id = ${OUTER.taskId} and p.id < ${OUTER.id})), false)`
   const baseOnly = sql`((${OUTER.detail}->>'mergeBase') is not distinct from 'true' or left(coalesce(${OUTER.detail}->>'note', ''), ${CONFLICT_NOTE_OPENING.length}::int) = ${CONFLICT_NOTE_OPENING})`
-  const own = sql`count(*) filter (where ${counted} and not ${blocked} and not ${baseOnly})`
-  const merges = sql`count(*) filter (where ${counted} and not ${blocked} and ${baseOnly})`
+  const own = sql`count(*) filter (where ${counted} and not ${exempt} and not ${baseOnly})`
+  const merges = sql`count(*) filter (where ${counted} and not ${exempt} and ${baseOnly})`
   return sql<number>`(${own} + greatest(0, ${merges} - ${FREE_BASE_RUNS}::int))`
 }
 
@@ -786,6 +791,7 @@ export async function taskDetail(db: Database, id: number): Promise<TaskDetail |
     })),
     coordinatorActions: actions.map((a) => actionView(a, row)),
     runs: runs.map((r): RunView => ({
+      skills: r.skills,
       id: r.id,
       role: r.role,
       harness: r.harness,

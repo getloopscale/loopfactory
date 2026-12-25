@@ -27,6 +27,7 @@ import { DRAIN_MS, drainWorkers, runDeploy } from '../self-deploy/deploy'
 import { jobBackend } from './job-backend'
 import { deliveredJob, holdRun } from './job-holder'
 import { failStoppedTask, replacementKey, WORKER_STOPPED } from './job-redelivery'
+import { AUTOMATIC_RETRIES } from './transitions'
 import { claimNext } from './message-claim'
 
 const runTask = vi.fn()
@@ -535,6 +536,8 @@ it.each(['kill refused', 'deadline before kill'] as const)(
           if (args.includes('list-units')) return worker
           if (args.some((arg) => arg.includes('InvocationID')))
             return `Id=${worker}\nActiveState=deactivating\nMainPID=123\nInvocationID=${busyInvocation}`
+          if (args.includes('--property=ActiveState,MainPID'))
+            return 'ActiveState=deactivating\nMainPID=123'
           if (args.includes('show')) return 'deactivating'
           if (args.includes('kill')) {
             calls.push('kill')
@@ -616,6 +619,12 @@ it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed 
                     `Id=${j.unit}\nActiveState=deactivating\nMainPID=${123 + i}\nInvocationID=${j.invocation}`,
                 )
                 .join('\n\n')
+            if (args.includes('--property=ActiveState,MainPID')) {
+              const job = jobs.find((j) => args.includes(j.unit))!
+              return killed.includes(job.name)
+                ? 'ActiveState=failed\nMainPID=0'
+                : 'ActiveState=deactivating\nMainPID=123'
+            }
             if (args.includes('show')) return 'deactivating\ndeactivating'
             if (args.includes('kill')) {
               for (const job of jobs.filter((j) => args.includes(j.unit))) {
@@ -646,14 +655,20 @@ it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed 
       expect(event?.stage).toBe('failed')
       const detail = event?.detail as Record<string, unknown>
       expect(detail.deployAttemptId).toBe(interrupted ? 83 : undefined)
-      expect(retryableFailure(detail)).toBe(interrupted ? 'environment' : null)
+      expect(retryableFailure(detail)).toBe(interrupted ? 'deploy' : null)
     }
     expect(await resumedAtOf(resume.questionId)).toEqual(claimedAt)
   },
 )
 
-it('deploys after a bounded drain and redelivers the interrupted build to settle its holder', async () => {
+it('deploys and retries the interrupted build when kill reports an auxiliary process error', async () => {
   const taskId = await aTask('build')
+  for (let i = 0; i < AUTOMATIC_RETRIES; i++) {
+    await getDb()
+      .insert(stageEvent)
+      .values({ taskId, stage: 'intake', detail: { automatic: true } })
+    await getDb().insert(stageEvent).values({ taskId, stage: 'build' })
+  }
   const jobId = await aJob('run-task', { taskId })
   const definition = (await import('../jobs/run-task')).default
   const options = { maxAttemptsByName: { 'run-task': definition.maxAttempts! } }
@@ -688,6 +703,8 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
         if (args.includes('list-units')) return worker
         if (args.some((arg) => arg.includes('InvocationID')))
           return `Id=${worker}\nActiveState=deactivating\nMainPID=123\nInvocationID=${busyInvocation}`
+        if (args.includes('--property=ActiveState,MainPID') && killedAt !== undefined)
+          return 'ActiveState=failed\nMainPID=0'
         if (args.includes('show')) return 'deactivating'
         if (args.includes('kill') && args.includes(worker)) {
           killedAt = elapsed
@@ -696,6 +713,7 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
             "update loopzero_jobs set locked_until=now()-interval '1 second' where id=$1",
             [jobId],
           )
+          throw new Error('Failed to send signal SIGKILL to auxiliary processes: Invalid argument')
         }
         if (args.includes('backup')) return JSON.stringify({ event: 'backup', path: '/dump' })
         if (args.includes('restart') && args.includes(worker)) resumed = true
@@ -733,7 +751,7 @@ it('deploys after a bounded drain and redelivers the interrupted build to settle
     enqueueResume: async () => {},
     deleteSnapshot: async () => {},
   }
-  const pass = () => runDueRetries(deps, { limit: 1, now: new Date(Date.now() + 6 * 60_000) })
+  const pass = () => runDueRetries(deps, { limit: 1 })
   expect(await pass()).toMatchObject({ started: 1 })
   expect(await pass()).toMatchObject({ started: 0 })
   expect(await stageOf(taskId)).toBe('intake')

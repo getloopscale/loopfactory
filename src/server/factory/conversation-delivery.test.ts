@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Database } from '../db'
+import { setting } from '../db/schema'
 import type { HarnessResult } from './harness'
 import type { RunTaskDeps } from './run-types'
 
@@ -13,8 +14,10 @@ const mocks = vi.hoisted(() => ({
     integrationBranch: 'workspace',
   } as never,
   saved: [] as unknown[],
+  passes: [] as unknown[],
   paused: [] as string[],
   feeds: 0,
+  disableBuilder: false,
 }))
 
 vi.mock('./agent-session', () => ({
@@ -66,7 +69,26 @@ function fakeDb(results: unknown[] = []) {
       calls.push(String(key))
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
-    apply: () => proxy,
+    // Keep the skill settings query independent of the delivery script.
+    apply: (_target, _receiver, args) => {
+      if (args[0] === setting)
+        return {
+          where: async () =>
+            mocks.disableBuilder
+              ? [
+                  {
+                    value: JSON.stringify({
+                      sources: [],
+                      version: 1,
+                      assignments: { '*': { 'factory/builder': [] } },
+                    }),
+                  },
+                ]
+              : [],
+        }
+      if (args[0]?.conversation === true) mocks.passes.push(args[0])
+      return proxy
+    },
   })
   return { db: proxy as Database, calls }
 }
@@ -166,6 +188,8 @@ describe('delivering a message', () => {
     mocks.saved.length = 0
     mocks.paused.length = 0
     mocks.feeds = 0
+    mocks.disableBuilder = false
+    mocks.passes.length = 0
   })
 
   const message = { id: 9, taskId: 1, text: 'what did you do?', mode: 'ask' } as never
@@ -292,6 +316,41 @@ describe('delivering a message', () => {
     expect(prompt).not.toContain('Review the diff.')
   })
 
+  it.each([false, true])(
+    'records only dispatched skills when a conversation command fails (dispatched %s)',
+    async (dispatched) => {
+      const sandbox = new FakeSandbox((command) =>
+        command.includes('--resume')
+          ? { exitCode: 1, stdout: dispatched ? 'factory-agent-started\n' : '', stderr: 'failed' }
+          : {},
+      )
+      const { deps } = setup(deliveryRows(), sandbox)
+      expect((await deliverMessage(deps, message)).delivery).toBe('failed')
+      expect(mocks.passes).toMatchObject([
+        { ok: false, skills: dispatched ? [{ source: 'factory', name: 'builder' }] : [] },
+      ])
+    },
+  )
+
+  it.each([false, true])(
+    'records confirmed skills when a conversation throws (launched %s)',
+    async (launched) => {
+      const sandbox = new FakeSandbox((command) => {
+        if (!launched && command.startsWith('/bin/rm -rf /tmp/factory-plugin-'))
+          return { exitCode: 1 }
+        if (command.startsWith('/bin/rmdir /tmp/factory-dispatch-') && launched)
+          return { stdout: 'factory-agent-started\n' }
+        if (command.includes('--resume')) throw new Error('sandbox stopped')
+        return {}
+      })
+      const { deps } = setup(deliveryRows(), sandbox)
+      expect((await deliverMessage(deps, message)).delivery).toBe('failed')
+      expect(mocks.passes).toMatchObject([
+        { ok: false, skills: launched ? [{ source: 'factory', name: 'builder' }] : [] },
+      ])
+    },
+  )
+
   it('records a delivery that throws as failed, and pauses the runs on a provider refusal', async () => {
     const sandbox = repo(false, () => {
       throw new Error('Status code 402')
@@ -338,11 +397,27 @@ describe('delivering a message', () => {
       return { ended, prompt: sandbox.backend.files.get('/tmp/factory-prompt.md') ?? '' }
     }
 
+    it('keeps the guard but respects disabled built-ins in an untrusted conversation', async () => {
+      mocks.disableBuilder = true
+      const sandbox = repo(false)
+      expect((await deliver(sandbox, 'NONE', async () => false)).ended.delivery).toBe('delivered')
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
+        false,
+      )
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/hooks/guard.mjs')).toBe(true)
+      expect(mocks.passes).toMatchObject([{ skills: [] }])
+    })
+
     it('opens no feed and says nothing of the base to a kept session, on a public repository', async () => {
       const sandbox = repo(false)
       const { ended, prompt } = await deliver(sandbox, 'NONE', async () => false)
       expect(ended.delivery).toBe('delivered')
       expect(mocks.feeds).toBe(0)
+      expect(sandbox.backend.commands.some((command) => command.includes('ls-tree'))).toBe(false)
+      expect(sandbox.backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(
+        true,
+      )
+      expect(mocks.passes).toMatchObject([{ skills: [{ name: 'builder', source: 'factory' }] }])
       expect(prompt).toContain('what did you do?')
       expect(prompt).not.toContain('/tmp/knowledge')
       expect(sandbox.stopped).toBe(1)

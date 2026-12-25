@@ -35,7 +35,7 @@ export async function retryWaiting(
 
 /**
  * Runs again, on its own, each failed task whose time came (see `retryAt`), the longest-waiting first and
- * no more than `limit` in one pass, so a quota coming back for a hundred tasks does not start a hundred
+ * at most `limit` ordinary retries per pass, so a quota coming back for a hundred tasks does not start a hundred
  * sandboxes in the same minute. A task that moved on since the board was read is counted and left.
  *
  * A task blocked by an open issue has its blockers read here first, and runs again only once none is open:
@@ -60,12 +60,15 @@ export async function runDueRetries(
   let started = 0
   let skipped = 0
   let waiting = 0
+  // Return every run the deploy interrupted, even when ordinary retries fill the pass.
+  let ordinary = 0
   for (const card of due) {
-    if (started + skipped >= limit) break
+    if (card.retryable !== 'deploy' && ordinary >= limit) continue
     if (card.retryable === 'blocked' && (await stillBlocked(deps, card.id, now))) {
       waiting += 1
       continue
     }
+    if (card.retryable !== 'deploy') ordinary += 1
     try {
       await retryAutomatically(deps, card.id)
       started += 1

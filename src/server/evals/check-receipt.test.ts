@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -141,4 +141,78 @@ it('binds the pass to the proposed instruction digest', () => {
   expect(base(root, { setup: { revision: 'first' } })).not.toBe(
     base(root, { setup: { revision: 'second' } }),
   )
+})
+
+it('invalidates a receipt when a checkout skill changes', () => {
+  const root = tree()
+  const before = base(root)
+  mkdirSync(join(root, '.claude/skills/x'), { recursive: true })
+  writeFileSync(join(root, '.claude/skills/x/SKILL.md'), 'new')
+  expect(base(root)).not.toBe(before)
+})
+
+it('loads the same checked-in skill files the deploy receipt fingerprints', async () => {
+  const { factoryCheckout } = await import('./check-receipt')
+  const root = tree()
+  const folder = join(root, '.agents/skills/migrate')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: migrate\ndescription: migrate\n---\nsteps')
+  writeFileSync(join(folder, 'steps.md'), 'first')
+  const before = base(root)
+  const snapshot = factoryCheckout(root)
+  expect(snapshot[0].files['steps.md']).toBe('first')
+  writeFileSync(join(folder, 'steps.md'), 'second')
+  expect(base(root)).not.toBe(before)
+  expect(factoryCheckout(root)[0].files['steps.md']).toBe('second')
+  expect(snapshot[0].files['steps.md']).toBe('first')
+})
+
+it('refuses linked skill files instead of fingerprinting external content', async () => {
+  const { symlinkSync } = await import('node:fs')
+  const root = tree()
+  const folder = join(root, '.agents/skills/x')
+  mkdirSync(folder, { recursive: true })
+  symlinkSync(join(root, 'src/server/agents/prompts/a.ts'), join(folder, 'SKILL.md'))
+  const { factoryCheckout } = await import('./check-receipt')
+  const sibling = join(root, '.agents/skills/y')
+  mkdirSync(sibling, { recursive: true })
+  writeFileSync(join(sibling, 'SKILL.md'), '---\nname: y\ndescription: y\n---\nsteps')
+  symlinkSync(sibling, join(root, '.codex'))
+  const skills = factoryCheckout(root)
+  expect(skills.find((s) => s.name === 'x')?.refused).toBe(true)
+  expect(skills.find((s) => s.name === 'y')?.files['SKILL.md']).toContain('steps')
+  const outside = join(root, 'outside')
+  writeFileSync(outside, 'one')
+  symlinkSync(outside, join(folder, 'notes'))
+  const before = base(root)
+  writeFileSync(outside, 'two')
+  expect(base(root)).toBe(before)
+})
+
+it('requires a new measurement when only a checkout script executable bit changes', async () => {
+  const { factoryCheckout } = await import('./check-receipt')
+  const { measuredCheckout, emptyConfig } = await import('../factory/skill-catalog')
+  const root = tree()
+  const dir = join(root, '.agents/skills/x')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: x\ndescription: run checks\n---\nsteps')
+  const script = join(dir, 'check')
+  writeFileSync(script, 'echo ok', { mode: 0o644 })
+  const before = base(root)
+  const config = { ...emptyConfig(), evaluationCheckout: factoryCheckout(root) }
+  chmodSync(script, 0o755)
+  const checkout = factoryCheckout(root)
+  expect(checkout[0].executables).toEqual(['check'])
+  expect(base(root)).not.toBe(before)
+  expect(measuredCheckout(config, checkout)).toEqual([])
+})
+
+it.each(['conversation', 'external-review', 'run'])('invalidates the receipt when %s skill decisions change', (module) => {
+  const root = tree()
+  mkdirSync(join(root, 'src/server/factory'))
+  const file = join(root, 'src/server/factory', module + '.ts')
+  writeFileSync(file, 'before')
+  const before = base(root)
+  writeFileSync(file, 'after')
+  expect(base(root)).not.toBe(before)
 })

@@ -147,7 +147,8 @@ export function stageLabel(
   if (stage === 'done' && extra.waitingForChecks) return t.waitingForChecks
   if (stage === 'done' && extra.awaitingMerge) return t.awaitingMerge
   if (stage === 'failed' && extra.retryable === 'quota') return t.waitingForLimit
-  if (stage === 'failed' && extra.retryable === 'environment') return t.willRetry
+  if (stage === 'failed' && (extra.retryable === 'environment' || extra.retryable === 'deploy'))
+    return t.willRetry
   if (stage === 'failed' && extra.retryable === 'blocked') return t.waitingForIssue
   if (stage === 'failed' && extra.retryable === 'base') return t.waitingForBase
   return t[stage]

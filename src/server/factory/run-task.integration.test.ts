@@ -1,4 +1,5 @@
-import { parseCodexResult } from './harness-codex'
+import { claudeCodeHarness } from './harness-claude'
+import { codexHarness, parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -743,6 +744,28 @@ describe('runTask', () => {
           mode: 'trial',
           method: 'checks',
         },
+      ])
+    })
+
+    it('starts the reviewer with the skills enabled after the builder ran', async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed(addsTest))
+      const harness = resumableBuilder()
+      const build = harness.run
+      harness.run = async (...args) => {
+        const result = await build(...args)
+        await setRegisteredSkill('reviewer', true)
+        return result
+      }
+      const reviewer = approving()
+      const review = vi.fn(reviewer.run)
+      reviewer.run = review
+
+      await runOnly(deps(sandbox, { harness, reviewer }), id)
+
+      expect(review.mock.calls[0][1].skills?.map((skill) => skill.name)).toEqual([
+        'reviewer',
+        'example',
       ])
     })
 
@@ -2539,6 +2562,150 @@ const reviewsOf = async (taskId: number) =>
 const finding = { severity: 'major', file: 'src/truncate.js', issue: 'max=0 is not rejected' }
 
 describe('runTask review loop', () => {
+  const candidate = (agent: CodingHarness) => ({ name: agent.name, harness: () => agent })
+
+  it('uses a fresh builder session without a quota reason when no other reviewer can start', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const review = approving()
+    const result = await runTask(
+      deps(new FakeSandbox(changed()), {
+        harness: {
+          ...builder,
+          name: 'codex',
+          run: (backend, input) =>
+            input.role === 'reviewer' ? review.run(backend, input) : builder.run(backend, input),
+        },
+        automaticReviewers: () => [],
+        reviewer: () => undefined,
+      }),
+      id,
+    )
+    expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    expect(review.prompts).toHaveLength(1)
+    expect(builder.resumed).toEqual([])
+    expect(await reviewsOf(id)).toMatchObject([{ reviewer: 'codex', summary: 'ok' }])
+  })
+
+  it.each(['egress', 'prepare'] as const)(
+    'does not require an unused reviewer whose %s fails',
+    async (step) => {
+      const id = await seedTask()
+      const codex = { ...approving(), name: 'codex' }
+      const unused = vi.fn(async () => {
+        throw new Error('unused Claude setup failed')
+      })
+      const claude = { ...approving(), name: 'claude-code', [step]: unused }
+      const result = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: { ...okHarness, name: 'loopcode' },
+          automaticReviewers: () => [candidate(codex), candidate(claude)],
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+      expect(unused).not.toHaveBeenCalled()
+      expect(await reviewsOf(id)).toMatchObject([{ reviewer: 'codex', summary: 'ok' }])
+    },
+  )
+
+  it('falls back to a fresh codex review for quota and restores the preferred reviewer at renewal', async () => {
+    const id = await seedTask()
+    const reset = new Date('2026-12-27T20:00:00Z')
+    const builder = resumableBuilder()
+    const sandbox = new FakeSandbox(changed())
+    const rule = { domain: 'review.example.com', headers: { authorization: 'test' } }
+    const prepare = vi.fn(async () => {
+      expect(sandbox.inForce).toContainEqual(rule)
+      expect(attachesGithubCredential(sandbox.inForce)).toBe(false)
+    })
+    const claude = { ...approving(), name: 'claude-code', egress: async () => [rule], prepare }
+    const fallback = reviewerSaying(verdictJson('changes', [finding]))
+    const codex: CodingHarness = {
+      ...builder,
+      name: 'codex',
+      run: (backend, input) =>
+        input.role === 'reviewer' ? fallback.run(backend, input) : builder.run(backend, input),
+      resume: async (...args) => {
+        expect(args[2].role).toBe('builder')
+        expect(fallback.prompts).toHaveLength(1)
+        expect(prepare).not.toHaveBeenCalled()
+        expect(sandbox.inForce).not.toContainEqual(rule)
+        vi.setSystemTime(reset)
+        return builder.resume!(...args)
+      },
+    }
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-27T19:59:00Z'))
+      // With no known stop, the first task picks Claude and records the provider's refusal.
+      const first = await runTask(
+        deps(new FakeSandbox(changed()), {
+          harness: { ...okHarness, name: 'codex' },
+          automaticReviewers: () => [
+            candidate({
+              ...okHarness,
+              name: 'claude-code',
+              run: async () => ({
+                ok: false,
+                summary: 'usage limit',
+                quota: { message: 'usage limit', resetsAt: 'Dec 27, 8pm (UTC)' },
+              }),
+            }),
+          ],
+        }),
+        await seedTask(8),
+      )
+      expect(first).toMatchObject({
+        status: 'failed',
+        stage: 'review',
+        error: expect.stringContaining('claude-code quota ran out'),
+      })
+
+      // A later refusal with no usable renewal cannot cancel the known stop.
+      await getDb()
+        .insert(stageEvent)
+        .values({
+          taskId: await seedTask(9),
+          stage: 'failed',
+          detail: {
+            quota: true,
+            error: 'the claude-code quota ran out: usage limit',
+            resetsAt: 'unknown',
+          },
+        })
+
+      const result = await runTask(
+        deps(sandbox, {
+          harness: codex,
+          automaticReviewers: () => [candidate(claude)],
+        }),
+        id,
+      )
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(fallback.prompts).toHaveLength(1)
+    expect(builder.resumed).toHaveLength(1)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expectCredentialOnlyForNetworkSteps(sandbox)
+    expect(claude.prompts).toHaveLength(1)
+    const reason = `Skipped claude-code because its quota is exhausted until ${reset.toISOString()}.`
+    expect(await reviewsOf(id)).toMatchObject([
+      { reviewer: 'codex', verdict: 'changes', summary: expect.stringContaining(reason) },
+      { reviewer: 'claude-code', verdict: 'approve', summary: 'ok' },
+    ])
+    const stages = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'review')))
+      .orderBy(stageEvent.id)
+    expect(stages[0].detail).toMatchObject({ reviewer: 'codex', reviewerReason: reason })
+    expect(stages[1].detail).not.toHaveProperty('reviewerReason')
+  })
+
   it('opens the pull request with the review in it when the reviewer approves', async () => {
     const id = await seedTask()
     const reviewer = reviewerSaying(verdictJson('approve', [], 'Does what the issue asks.'))
@@ -9127,15 +9294,31 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
       .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
       .where(eq(task.id, id))
 
+  it('respects disabled built-ins from the first public untrusted pass', async () => {
+    const id = await seedTask()
+    await labelled(id)
+    await disableBuilder()
+    const sandbox = new FakeSandbox(changed(checkoutSkillReply))
+    await runTask(
+      deps(sandbox, { fetchIssue: stranger(), fetchRepositoryPrivate: async () => false }),
+      id,
+    )
+    const [pass] = await runsOf(id)
+    expect(pass).toMatchObject({ role: 'builder', skills: [] })
+    expect(sandbox.backend.commands.some((c) => c.includes('ls-tree'))).toBe(false)
+  })
+
   it('on a public repository: opens no knowledge feed, and the builder is told nothing of one', async () => {
     const id = await seedTask()
     await labelled(id)
-    const sandbox = new FakeSandbox(changed())
+    await setRegisteredSkill('builder', true)
+    const sandbox = new FakeSandbox(changed(checkoutSkillReply))
     const prompts: string[] = []
     const capture: CodingHarness = {
       name: 'capture',
       egress: agentEgress,
-      run: async (_backend, { prompt }) => {
+      run: async (_backend, { prompt, skills }) => {
+        expect(skills?.map((s) => s.name)).toEqual(['builder'])
         prompts.push(prompt)
         return { ok: true, summary: 'done' }
       },
@@ -9152,7 +9335,12 @@ describe('runTask on an issue a stranger wrote (#843)', () => {
       id,
     )
 
+    expect(sandbox.backend.commands.some((c) => c.includes('ls-tree'))).toBe(false)
     expect(sandbox.specs).toHaveLength(1)
+    const [pass] = await getDb().select().from(agentRun).where(eq(agentRun.taskId, id))
+    expect(pass.skills).toEqual([
+      { name: 'builder', source: 'factory', commit: expect.toBeOneOf([null, expect.any(String)]) },
+    ])
     expect(knowledge.deliveries).toEqual([])
     expect([...sandbox.backend.files.keys()].some((f) => f.startsWith('/tmp/knowledge'))).toBe(
       false,
@@ -11077,3 +11265,266 @@ it('appends the active reviewer text even when a later revision is pending', asy
   expect(reviewer.prompts[0]).toMatch(/active addition$/)
   expect(reviewer.prompts[0]).not.toMatch(/pending addition|builder only/)
 })
+
+it.each([true, false])(
+  'records the builder checkout skill only when enabled (%s)',
+  async (enabled) => {
+    const taskId = await seedTask()
+    const path = '.claude/skills/migrate/SKILL.md'
+    const file = '---\nname: migrate\ndescription: Example\n---\nRead the schema.'
+    const checkout = {
+      sha: 'a'.repeat(40),
+      entries: [path, '.agents/skills/refused/SKILL.md'].map((path, i) => ({
+        path,
+        mode: '100644',
+        size: file.length,
+        sha: String(i).repeat(40),
+      })),
+    }
+    const sandbox = new FakeSandbox(
+      changed((command) =>
+        command.includes('ls-tree')
+          ? { stdout: JSON.stringify(checkout) }
+          : command.includes('cat-file')
+            ? {
+                stdout: JSON.stringify([
+                  command.includes('1'.repeat(40)) ? file + ' !`echo test`' : file,
+                ]),
+              }
+            : undefined,
+      ),
+    )
+    if (!enabled)
+      await getPool().query('insert into setting(key,value) values ($1,$2)', [
+        'skills.catalog',
+        JSON.stringify({
+          version: 1,
+          sources: [],
+          assignments: { 'paulo/app': { ['checkout:paulo/app/' + path]: [] } },
+        }),
+      ])
+    const result = await runTask(deps(sandbox), taskId)
+    expect(result.status).toBe('done')
+    const runs = await getDb().select().from(agentRun).where(eq(agentRun.taskId, taskId))
+    expect(runs.find((r) => r.role === 'builder')?.skills?.map((s) => s.name)).toEqual(
+      enabled ? ['builder', 'migrate'] : ['builder'],
+    )
+    expect(runs.find((r) => r.role === 'reviewer')?.skills?.map((s) => s.name)).toEqual([
+      'reviewer',
+    ])
+    if (enabled)
+      expect(runs.find((r) => r.role === 'builder')?.skills?.[1]).toEqual({
+        name: 'migrate',
+        source: 'checkout:paulo/app',
+        commit: checkout.sha,
+      })
+  },
+)
+
+const registeredSkill = {
+  name: 'example',
+  id: 'team/skills:/example/SKILL.md',
+  source: 'team/skills:',
+  commit: 'a'.repeat(40),
+  files: { 'SKILL.md': '---\nname: example\ndescription: Example\n---\nRead this.' },
+}
+function checkoutSkillReply(command: string) {
+  const file = '---\nname: local\ndescription: Local\n---\nRead this.'
+  if (command.includes('ls-tree'))
+    return {
+      stdout: JSON.stringify({
+        sha: 'b'.repeat(40),
+        entries: [
+          {
+            path: '.agents/skills/local/SKILL.md',
+            mode: '100644',
+            size: file.length,
+            sha: 'c'.repeat(40),
+          },
+        ],
+      }),
+    }
+  if (command.includes('cat-file')) return { stdout: JSON.stringify([file]) }
+}
+
+async function setRegisteredSkill(role: 'builder' | 'reviewer', enabled: boolean) {
+  await getPool().query(
+    'insert into setting(key,value) values ($1,$2) on conflict(key) do update set value=excluded.value',
+    [
+      'skills.catalog',
+      JSON.stringify({
+        version: enabled ? 1 : 2,
+        sources: [
+          {
+            repository: 'team/skills',
+            ref: 'main',
+            path: '',
+            allowHooks: false,
+            commit: registeredSkill.commit,
+            skills: [registeredSkill],
+          },
+        ],
+        assignments: { 'paulo/app': { [registeredSkill.id]: enabled ? [role] : [] } },
+      }),
+    ],
+  )
+}
+
+it('refreshes skills for builder rework while retaining the original checkout and pass history', async () => {
+  const id = await seedTask()
+  await setRegisteredSkill('builder', true)
+  const builder = resumableBuilder()
+  const resume = vi.fn(builder.resume!)
+  builder.resume = resume
+  const reviewer = reviewerSaying(verdictJson('changes', [finding]), verdictJson('approve'))
+  const review = reviewer.run
+  reviewer.run = async (...args) => {
+    await setRegisteredSkill('builder', false)
+    return review(...args)
+  }
+  const sandbox = new FakeSandbox(changed(checkoutSkillReply))
+  await runTask(deps(sandbox, { harness: builder, reviewer }), id)
+  expect(sandbox.backend.commands.filter((c) => c.includes('ls-tree'))).toHaveLength(1)
+  const passes = (await runsOf(id)).filter((r) => r.role === 'builder')
+  expect(passes[0].skills?.[1]).toEqual({
+    name: 'example',
+    source: registeredSkill.source,
+    commit: registeredSkill.commit,
+  })
+  expect(resume.mock.calls[0][2].skills?.map((s) => s.name)).toEqual(['builder', 'local'])
+  expect(passes[1].skills?.map((s) => s.name)).toEqual(['builder', 'local'])
+})
+
+it.each(['claude', 'codex'])(
+  'persists only dispatched skills when %s launch returns a failure',
+  async (name) => {
+    const create = name === 'claude' ? claudeCodeHarness : codexHarness
+    await setRegisteredSkill('builder', true)
+    for (const dispatched of [false, true]) {
+      const id = await seedTask(dispatched ? 8 : 7)
+      const harness = create({ kind: 'api-key', secret: 'test' })
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (command.includes('--output-format') || command.includes('codex exec')) {
+            expect(command).toContain('sha256sum')
+            if (name === 'codex') expect(command).toContain('skills.config')
+            return {
+              exitCode: 1,
+              stdout: dispatched ? 'factory-agent-started\n' : '',
+              stderr: dispatched ? 'agent failed' : 'launch prerequisite failed',
+            }
+          }
+        }),
+      )
+      await runTask(deps(sandbox, { harness }), id)
+      const [pass] = await runsOf(id)
+      expect(pass).toMatchObject({ role: 'builder', ok: false })
+      expect(pass.skills?.map((s) => s.name)).toEqual(dispatched ? ['builder', 'example'] : [])
+      if (dispatched)
+        expect(pass.skills?.[1]).toEqual({
+          name: 'example',
+          source: registeredSkill.source,
+          commit: registeredSkill.commit,
+        })
+    }
+  },
+)
+
+it.each(['claude', 'codex'])(
+  'records only installed skills when %s fails before or after launch',
+  async (name) => {
+    const create = name === 'claude' ? claudeCodeHarness : codexHarness
+    await setRegisteredSkill('builder', true)
+    for (const launched of [false, true]) {
+      const id = await seedTask(launched ? 8 : 7)
+      const harness = create({ kind: 'api-key', secret: 'test' })
+      const sandbox = new FakeSandbox(
+        changed((command) => {
+          if (!launched && command.includes('/bin/rm -rf /tmp/factory-plugin-'))
+            return { exitCode: 1 }
+          if (command.startsWith('/bin/rmdir /tmp/factory-dispatch-') && launched)
+            return { stdout: 'factory-agent-started\n' }
+          if (command.includes('--output-format') || command.includes('codex exec'))
+            throw Error('sandbox stopped after launch')
+          return undefined
+        }),
+      )
+      await runTask(deps(sandbox, { harness }), id)
+      const [pass] = await runsOf(id)
+      expect(pass).toMatchObject({ role: 'builder', ok: false })
+      expect(pass.skills?.map((s) => s.name)).toEqual(launched ? ['builder', 'example'] : [])
+    }
+  },
+)
+
+async function disableBuilder() {
+  await getPool().query(
+    `insert into setting(key,value) values ('skills.catalog',$1) on conflict(key) do update set value=excluded.value`,
+    [
+      JSON.stringify({
+        version: 3,
+        sources: [],
+        assignments: { 'paulo/app': { 'factory/builder': [] } },
+      }),
+    ],
+  )
+}
+it.each([true, false])(
+  'removes surviving skills before resuming a now public untrusted issue from a snapshot (builder enabled %s)',
+  async (enabled) => {
+    const id = await seedTask()
+    await setRegisteredSkill('builder', true)
+    await getDb()
+      .update(task)
+      .set({ issueTextHash: issueTextHash('Add truncate', 'Write truncate(text, max).') })
+      .where(eq(task.id, id))
+    const stale = [
+      '/tmp/factory-plugin-builder/skills/example/SKILL.md',
+      '/tmp/factory-codex-skills/example/SKILL.md',
+      '$HOME/.agents/skills/example/SKILL.md',
+    ]
+    const sandbox = new FakeSandbox(
+      changed((command) => {
+        if (
+          command.startsWith('/bin/rm -rf /tmp/factory-plugin-') &&
+          command.includes('/tmp/factory-codex-skills') &&
+          command.includes('$HOME/.agents/skills')
+        ) {
+          for (const path of stale) sandbox.backend.files.delete(path)
+        }
+        return checkoutSkillReply(command)
+      }),
+    )
+    const builder = askingBuilder()
+    const d = deps(sandbox, { harness: builder, fetchRepositoryPrivate: async () => true })
+    const read = d.fetchIssue!
+    d.fetchIssue = async (...args) => ({ ...(await read(...args)), authorAssociation: 'NONE' })
+    await runTask(d, id)
+    expect((await runsOf(id))[0].skills?.map((s) => s.name)).toEqual([
+      'builder',
+      'example',
+      'local',
+    ])
+    for (const path of stale) await sandbox.backend.uploadFile(path, 'old skill')
+    replies(owner())
+    await poll(sandbox)
+    const resume = builder.resume!
+    const seen: string[] = []
+    builder.resume = async (...args) => {
+      seen.push(...args[2].skills!.map((s) => s.id))
+      expect(stale.some((path) => sandbox.backend.files.has(path))).toBe(false)
+      return resume(...args)
+    }
+    d.fetchRepositoryPrivate = async () => false
+    if (!enabled) await disableBuilder()
+    const result = await resumeTask(d, id)
+    expect(sandbox.backend.commands.filter((c) => c.includes('ls-tree'))).toHaveLength(1)
+    expect(sandbox.restored).toEqual(['snap-1'])
+    expect(seen).toEqual(enabled ? ['factory/builder'] : [])
+    expect(result.status).toBe('done')
+    expect((await runsOf(id)).slice(1).map((r) => r.skills)).toMatchObject([
+      enabled ? [{ name: 'builder', source: 'factory' }] : [],
+      [{ name: 'reviewer', source: 'factory' }],
+    ])
+  },
+)

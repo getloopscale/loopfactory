@@ -1,4 +1,4 @@
-// The evaluation suite against real agents, a real sandbox and the factory's own database. It costs
+// The evaluation suite against real agents, a real sandbox and the factory's data. It costs
 // money and runs only through `npm run evals`, `npm run evals:cases` or `npm run evals:check`, never with the
 // unit or integration tests.
 //
@@ -9,6 +9,7 @@
 //   EVALS_CONCURRENCY   cases at a time (check: the quick set, bounded by the free sandbox slots; run: 2)
 //   EVALS_START_MARGIN_MIN  no case starts when less than this is left of the 4 hour test time (default: the longest sandbox limit + 10)
 //   EVALS_BASELINE=1    write the run as evals/baseline.json
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -16,8 +17,8 @@ import { resolve } from 'node:path'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { getDb, readDatabaseUrl } from '../db'
-import { readLeaseUrl, storageFromUrl } from '../db/config'
+import { getDb } from '../db'
+import { startCheckDatabase } from './check-database'
 import { integrationBranch } from '../factory/branches'
 import { factoryDeps, githubAppFromEnv } from '../factory/deps'
 import { optionsFor } from '../factory/engine-models'
@@ -31,16 +32,16 @@ import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import type { KnowledgeSource } from '../knowledge/source'
 
 import {
+  factoryCheckout,
   findPass,
   fingerprint,
   receiptsFolder,
   recordPass,
 } from './check-receipt'
-import { markQuick, selectCandidates, type EvalCase } from './cases'
+import { FACTORY_REPOSITORY, markQuick, selectCandidates, type EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
-import type { Instructions } from '../../shared/repository-configuration'
 import { judgeCase } from './judge-case'
 import { runCase } from './run-case'
 import {
@@ -66,8 +67,18 @@ const mode = env.EVALS_MODE ?? 'run'
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
 
-beforeAll(() => getStorageManager().configure(storageFromUrl(readDatabaseUrl(), readLeaseUrl())))
-afterAll(() => getStorageManager().dispose())
+let database: ReturnType<typeof startCheckDatabase> | undefined
+beforeAll(async () => {
+  database = startCheckDatabase(env)
+  getStorageManager().configure((await database.ready).storage)
+}, 15 * 60_000)
+afterAll(async () => {
+  try {
+    await getStorageManager().dispose()
+  } finally {
+    await database?.dispose()
+  }
+}, 5 * 60_000)
 
 /** The factory's agents and sandbox, with a knowledge base that records no delivery in the database. */
 async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabels: string[]) {
@@ -107,6 +118,10 @@ async function currentSetup(cases: EvalCase[], inputs: EvaluationInputs) {
   const setup: Record<string, string> = {}
   for (const repository of [...new Set(cases.map((c) => c.repository))].sort()) {
     const { builder, reviewer, planner, security, lens } = await evalDeps(inputs, repository, [])
+    const skills = inputs.skills.get(repository)
+    if (skills?.version) {
+      setup[repository + ' skills'] = createHash('sha256').update(JSON.stringify(skills)).digest('hex')
+    }
     const effective = inputs.env
     const merger = effective.FACTORY_MERGER
     const one = agentSetup(
@@ -153,7 +168,9 @@ async function runCases(
   cases: EvalCase[],
   testStartedAt: number,
   pinned?: EvaluationInputs,
-  instructions?: Instructions,
+  proposal?: Pick<Awaited<ReturnType<typeof candidate>>, 'skills' | 'target' | 'checkout'> & {
+    instructions?: Awaited<ReturnType<typeof candidate>>['instructions']
+  },
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
   const prepared = new Map(
@@ -194,7 +211,16 @@ async function runCases(
     async (id, signal) => {
       const c = byId.get(id)!
       const result = await runCase(
-        { ...prepared.get(id)!, instructions, judgeCase },
+        {
+          ...prepared.get(id)!,
+          judgeCase,
+          instructions: proposal?.instructions,
+          skillConfig: proposal
+            ? { ...proposal.skills, evaluationCheckout: proposal.checkout }
+            : inputs.skills.get(c.repository),
+          skillRepository: proposal?.target,
+          checkout: proposal?.checkout,
+        },
         c,
         signal,
       )
@@ -319,6 +345,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       ].filter(Boolean)
       const quick = proposal?.quick ?? readJson<EvalCase[]>(CASES).filter((c) => c.quick)
       let pinned = proposal?.inputs
+      let deploy: Parameters<typeof runCases>[3]
       let initial = true
       return checkWithRecord(testStartedAt, {
         candidate: !!proposal,
@@ -334,16 +361,25 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             const snapshot = first ? proposal : await candidate(getDb(), revision)
             return { ...(await currentSetup(quick, snapshot.inputs)), candidate: snapshot.digest }
           }
-          const inputs = await evaluationInputs(getDb(), quick)
-          if (first) pinned = inputs
-          return currentSetup(quick, inputs)
+          const inputs = await evaluationInputs(getDb(), quick, FACTORY_REPOSITORY)
+          const skills = inputs.skills.get(FACTORY_REPOSITORY)!
+          const checkout = factoryCheckout(process.cwd())
+          if (first) {
+            pinned = inputs
+            deploy = { skills, checkout, target: FACTORY_REPOSITORY }
+          }
+          const setup = await currentSetup(quick, inputs)
+          if (skills.version || checkout.length) {
+            setup['factory skills'] = createHash('sha256').update(JSON.stringify({ skills, checkout })).digest('hex')
+          }
+          return setup
         },
         runQuick: async (startedAt) => {
           const { results, skipped } = await runCases(
             quick,
             startedAt,
             pinned,
-            proposal?.instructions,
+            proposal ?? deploy,
           )
           return { results, skipped }
         },

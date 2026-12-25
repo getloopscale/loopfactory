@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound, task } from '../db/schema'
+import { readPause } from '../factory/provider-pause-store'
 
 import type { ReleaseCheckMode, FiledBefore, RoundFacts, FindingState } from './decide'
 
@@ -29,7 +30,7 @@ export async function roundFacts(
   db: Database,
   source: ReleaseSource,
   repository: string,
-  env: { mode: ReleaseCheckMode; stagingUrl: string | undefined },
+  env: { mode: ReleaseCheckMode; stagingUrl: string | undefined; now?: Date },
 ): Promise<RoundFacts> {
   const releases = (await source.releases(repository))
     .filter((release) => !PRE_RELEASE_TAG.test(release.tag))
@@ -44,7 +45,10 @@ export async function roundFacts(
     mode: env.mode,
     stagingUrl: env.stagingUrl,
     releases,
-    tested: rounds.map((round) => round.tag),
+    tested: rounds.filter((r) => r.state !== 'blocked').map((r) => r.tag),
+    blocked: rounds.filter((r) => r.state === 'blocked').map((r) => r.tag),
+    pause: await readPause(db),
+    now: env.now ?? new Date(),
     running: rounds.some((round) => round.state === 'running'),
   }
 }

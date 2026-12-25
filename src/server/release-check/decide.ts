@@ -3,6 +3,7 @@
  * functions decide over, and `apply.ts` does what they say.
  */
 import type { CoordinatorMode } from '../coordinator/mode'
+import { admit, type ProviderPause } from '../factory/provider-pause'
 
 /** `off`, `trial` (run the round and fill the board, file nothing) or `auto`: the coordinator's three modes. */
 export type ReleaseCheckMode = CoordinatorMode
@@ -29,13 +30,13 @@ export const ROUND_STATES = ['running', 'passed', 'found', 'incomplete', 'blocke
 export type RoundState = (typeof ROUND_STATES)[number]
 
 export type PreflightFailure = {
-  step: 'deploy' | 'health' | 'setup' | 'repositories' | 'canary' | 'preflight'
+  step: 'provider' | 'deploy' | 'health' | 'setup' | 'repositories' | 'canary' | 'preflight'
   reason: string
 }
 
 /** Only the step is stable across releases, task numbers and provider errors. */
 export function environmentSignature(mode: ReleaseCheckMode, step: PreflightFailure['step']) {
-  return mode === 'auto' ? `release-check:environment:${step}` : undefined
+  return mode === 'auto' && step !== 'provider' ? `release-check:environment:${step}` : undefined
 }
 
 /** `unknown` is a journey whose agent did not answer: nobody saw it pass or fail. */
@@ -98,15 +99,21 @@ export type RoundFacts = {
    * and no `pre/` tag.
    */
   releases: Release[]
-  /** The tags that already have a round. */
+  /** Only a non-blocked attempt counts as tested. */
   tested: string[]
+  blocked: string[]
+  pause: ProviderPause | null
+  now: Date
   /** A round of the repository has not ended. */
   running: boolean
 }
 
 export type RoundDecision =
-  | { action: 'start'; release: Release; skipped: string[] }
-  | { action: 'none'; reason: 'off' | 'no_staging' | 'no_release' | 'tested' | 'round_running' }
+  | { action: 'start'; release: Release; skipped: string[]; pauseReason?: string }
+  | {
+      action: 'none'
+      reason: 'off' | 'no_staging' | 'no_release' | 'tested' | 'round_running' | 'provider_paused'
+    }
 
 /**
  * Whether a round starts, and for which release. Only the newest release is tested: the ones published since
@@ -125,7 +132,20 @@ export function decideRound(facts: RoundFacts): RoundDecision {
     if (facts.tested.includes(release.tag)) break
     skipped.push(release.tag)
   }
+  const admission = admit(facts.pause, facts.now)
+  if (admission.kind === 'wait') {
+    if (facts.blocked.includes(newest.tag)) return { action: 'none', reason: 'provider_paused' }
+    return { action: 'start', release: newest, skipped, pauseReason: admission.reason }
+  }
   return { action: 'start', release: newest, skipped }
+}
+
+export function incompleteReason(
+  journeys: readonly { journey: string; state: JourneyState; observed: string | null }[],
+) {
+  const unknown = journeys.filter((j) => j.state === 'unknown')
+  const cause = unknown.find((j) => j.observed?.trim())?.observed ?? 'No observation was recorded.'
+  return `Unknown journeys: ${unknown.map((j) => j.journey).join(', ')}. ${cause}`
 }
 
 export type RoundProgress = {
@@ -263,10 +283,9 @@ export function decideVerifications(
 ): Verification[] {
   const verdicts: Verification[] = []
   for (const finding of before) {
-    if (!finding.issueClosed) continue
+    if (!finding.issueClosed || !round.contained.has(finding.id)) continue
     const seen = round.reproduced.includes(finding.signature)
-    const fixed = round.contained.has(finding.id) && round.passed.has(finding.id)
-    const event = seen ? 'still_there' : fixed ? 'gone' : undefined
+    const event = seen ? 'still_there' : round.passed.has(finding.id) ? 'gone' : undefined
     if (event && nextFindingState(finding.state, event)) verdicts.push({ id: finding.id, event })
   }
   return verdicts

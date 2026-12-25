@@ -205,6 +205,30 @@ function setupError(error: string): string {
 
 /** The panel's text in Brazilian Portuguese. Typed against English: a missing or extra key does not compile. */
 export const ptBR: Copy = {
+  skills: {
+    duplicate: 'Nome duplicado',
+    refused: 'Habilidade recusada. Confira o manifesto e as ações automáticas.',
+    legacy: 'Sem histórico de habilidades',
+    title: 'Habilidades',
+    intro:
+      'Escolha as habilidades de cada função. As opções do repositório prevalecem sobre as globais. Mudanças na fábrica executam pnpm evals:check e podem gerar custos.',
+    sources: 'Fontes de habilidades',
+    repository: 'Repositório GitHub (dono/nome)',
+    ref: 'Branch, tag ou commit',
+    path: 'Diretório (em branco para a raiz)',
+    hooks: 'Permitir hooks automáticos no sandbox',
+    pin: 'Salvar e fixar commit',
+    update: 'Atualização disponível',
+    unknown: 'Commit desconhecido',
+    edit: 'Editar fonte',
+    refresh: 'Atualizar',
+    catalog: 'Habilidades disponíveis',
+    scope: 'Editar escopo',
+    global: 'Global',
+    inherit: 'Usar opções globais',
+    unavailable:
+      'Não foi possível ler as habilidades do repositório. Confira o acesso e os arquivos.',
+  },
   configuration: {
     writers: 'ou usuários com permissão verificada de escrita, manutenção ou administração',
     answerFilter:
@@ -487,6 +511,7 @@ export const ptBR: Copy = {
     retry: {
       quota: 'O agente bateu no limite de uso',
       environment: 'O ambiente falhou',
+      deploy: 'Um deploy interrompeu a execução',
       blocked: 'Bloqueada por uma issue aberta',
       base: 'A branch de integração está vermelha',
     },

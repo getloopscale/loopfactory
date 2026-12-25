@@ -602,6 +602,7 @@ export const agentRun = pgTable(
     taskId: integer('task_id').references(() => task.id),
     /** The review of a pull request the pass was for, when it was not for a task. */
     externalReviewId: integer('external_review_id'),
+    skills: jsonb('skills').$type<import('../../shared/skills').SkillOrigin[]>(),
     role: text('role', {
       enum: ['builder', 'planner', 'reviewer', 'merger', 'security', 'lens', 'code'],
     }).notNull(),
@@ -1544,7 +1545,7 @@ export const pullRequestCiCooldown = pgTable('pull_request_ci_cooldown', {
 
 /**
  * One release check round (`release-check/`): a team of agents uses one released version on staging as an end
- * user would. A repository has at most one round per tag, and at most one that has not ended.
+ * user would. Only blocked rounds can be retried. At most one round per repository runs at a time.
  */
 export const releaseCheckRound = pgTable(
   'release_check_round',
@@ -1560,11 +1561,13 @@ export const releaseCheckRound = pgTable(
     skippedTags: jsonb('skipped_tags').$type<string[]>().notNull().default([]),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp('ended_at', { withTimezone: true }),
-    /** Why a round ended before any agent ran: staging could not be deployed or serves another commit (#1143). */
+    /** Why a round was blocked or incomplete. */
     reason: text('reason'),
   },
   (t) => [
-    uniqueIndex('release_check_round_repository_tag').on(t.repository, t.tag),
+    uniqueIndex('release_check_round_repository_tag')
+      .on(t.repository, t.tag)
+      .where(sql`${t.state} <> 'blocked'`),
     uniqueIndex('release_check_round_one_running')
       .on(t.repository)
       .where(sql`${t.state} = 'running'`),
@@ -1635,6 +1638,8 @@ export const releaseCheckFinding = pgTable(
     signature: text('signature').notNull(),
     /** The issue filed for it, or the open one that already said it. */
     issueNumber: integer('issue_number'),
+    /** This duplicate settled locally without publishing a comment on the closed issue. */
+    commentSuppressed: boolean('comment_suppressed').notNull().default(false),
     /** The round that last looked for a filed finding again. */
     checkedRoundId: integer('checked_round_id').references(() => releaseCheckRound.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1986,9 +1991,12 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'skills'>().notNull(),
     value: jsonb('value')
-      .$type<import('../../shared/repository-configuration').Revision['value']>()
+      .$type<
+        | import('../../shared/repository-configuration').Revision['value']
+        | import('../../shared/skills').SkillConfig
+      >()
       .notNull(),
     state: text('state')
       .$type<import('../../shared/repository-configuration').Revision['state']>()

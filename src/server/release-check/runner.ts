@@ -5,6 +5,8 @@ import {
   verificationPrompt,
   type Staging,
 } from '../agents/prompts/release-check'
+import { admit } from '../factory/provider-pause'
+import { readPause } from '../factory/provider-pause-store'
 
 import {
   deliberateFailure,
@@ -228,8 +230,14 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
     rows.every((j) => j.state !== 'planned' && j.state !== 'running') &&
     findings.some((f) => ['reproduced', 'filed', 'duplicate', 'held'].includes(f.state)) &&
     !findings.some((f) => f.state === 'found')
+  const providerBlock = async (): Promise<PreflightFailure | undefined> => {
+    const admission = admit(await readPause(deps.db), now())
+    if (admission.kind === 'wait') return { step: 'provider', reason: admission.reason }
+  }
   // On a filing retry, defer preflight until a closed finding actually needs a browser.
   const prepare = async (): Promise<Settled | undefined> => {
+    const paused = await providerBlock()
+    if (paused) return blockRound(deps, round, paused)
     let failure: PreflightFailure | undefined
     try {
       failure = await deps.preflight({ tag: round.tag, sha: round.sha })
@@ -239,6 +247,8 @@ export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): P
         reason: error instanceof Error ? error.message : String(error),
       }
     }
+    // Deployment and the canary can take minutes. Check again before dispatching the first agent.
+    failure ??= await providerBlock()
     if (failure && !expired()) return blockRound(deps, round, failure)
   }
   let prepared = !resuming

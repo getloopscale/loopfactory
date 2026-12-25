@@ -1,8 +1,18 @@
+import { skillRoots } from '../../shared/skills'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync,
+  readlinkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { AGENT_CONFIGURATION } from './cases'
+import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
+import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
 import type { Judgement } from './judge-case'
 
 /**
@@ -26,6 +36,7 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/evals/run-case.ts',
   'src/server/evals/judge-case.ts',
   'src/server/evals/check-receipt.ts',
+  'src/server/evals/check-database.ts',
   'src/server/evals/suite.evals.test.ts',
   'src/server/scheduler/judge.ts',
   'src/server/scheduler/readiness.ts',
@@ -43,6 +54,13 @@ function sha(...parts: string[]): string {
 
 /** A file's digest, `absent` when it is not there, so an addition or a deletion changes the fingerprint. */
 function digestOf(root: string, path: string): string {
+  if (skillRoots.some((folder) => path.startsWith(folder + '/'))) {
+    const full = join(root, path)
+    const stat = lstatSync(full)
+    if (stat.isSymbolicLink()) return 'link:' + sha(readlinkSync(full))
+    if (!stat.isFile()) return 'special'
+    return sha(skillMode(stat.mode), readFileSync(full).toString('latin1'))
+  }
   try {
     return sha(readFileSync(join(root, path)).toString('latin1'))
   } catch {
@@ -50,23 +68,61 @@ function digestOf(root: string, path: string): string {
   }
 }
 
-function walk(root: string, folder: string): string[] {
+function walk(root: string, folder: string, strict = false): string[] {
   let entries
   try {
     entries = readdirSync(join(root, folder), { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
   return entries.flatMap((entry) => {
     const path = `${folder}/${entry.name}`
-    return entry.isDirectory() ? walk(root, path) : [path]
+    return entry.isDirectory() ? walk(root, path, strict) : [path]
   })
+}
+
+function skillFiles(root: string) {
+  return skillRoots
+    .flatMap((folder) => {
+      let current = root
+      for (const part of folder.split('/')) {
+        current = join(current, part)
+        const stat = lstatSync(current, { throwIfNoEntry: false })
+        if (!stat?.isDirectory()) return []
+      }
+      return walk(root, folder, true)
+    })
+    .sort()
+}
+
+const skillMode = (mode: number) => (mode & 0o100 ? '100755' : '100644')
+
+/** Deploy checks measure the working tree, including edits not yet committed. */
+export function factoryCheckout(root: string, target = FACTORY_REPOSITORY) {
+  const files: Record<string, string> = Object.create(null)
+  const entries = skillFiles(root).map((path) => {
+    const stat = lstatSync(join(root, path))
+    return { path, mode: stat.isFile() ? skillMode(stat.mode) : 'unsupported', size: stat.size }
+  })
+  for (const group of checkoutGroups(entries)) {
+    if (!group.entries.length) files[group.manifest] = '\0'
+    for (const { path } of group.entries) files[path] = readFileSync(join(root, path), 'utf8')
+  }
+  return bundles(
+    files,
+    'checkout:' + target.toLowerCase(),
+    null,
+    false,
+    true,
+    executablePaths(entries),
+  )
 }
 
 /** The agent configuration files of the working tree, tests left out, sorted. */
 export function configurationFiles(root: string): string[] {
   const all = [...AGENT_CONFIGURATION, ...walk(root, AGENTS_FOLDER)].filter((p) => !isTest(p))
-  return [...new Set([...all, ...CHECK_IMPLEMENTATION])].sort()
+  return [...new Set([...all, ...skillFiles(root), ...CHECK_IMPLEMENTATION])].sort()
 }
 
 /** What a pass measured: file contents and paths, the baseline, the quick cases and the effective agent setup. */

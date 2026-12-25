@@ -705,15 +705,16 @@ describe('what changed between two branches, and the files of a branch', () => {
           tree: [
             { path: 'package.json', type: 'blob' },
             { path: 'apps', type: 'tree' },
-            { path: 'apps/loopbot/package.json', type: 'blob' },
+            { path: 'apps/loopbot/package.json', type: 'blob', mode: '120000', size: 8 },
           ],
         },
       },
     })
-    expect(await createGithubApi(fetch).filePaths('o/r', 't', 'develop')).toEqual([
-      'package.json',
-      'apps/loopbot/package.json',
-    ])
+    const modes: string[] = []
+    expect(
+      await createGithubApi(fetch).filePaths('o/r', 't', 'develop', (_, mode) => modes.push(mode)),
+    ).toEqual(['package.json', 'apps/loopbot/package.json'])
+    expect(modes).toContain('120000')
     expect(calls[0].url).toBe('/git/trees/develop?recursive=1')
   })
 
