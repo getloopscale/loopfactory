@@ -117,14 +117,17 @@ import {
   MEASURED_ITS_BASE,
   type CaseEnd,
   type CaseResult,
+  type MeasuredCase,
   type CaseStep,
   type CaseStepName,
   type CaseTiming,
   type FailedCheckOutput,
 } from './compare'
+import { readBounded, TransferTooLarge, type judgeCase, type Delivery } from './judge-case'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  judgeCase?: typeof judgeCase
   skillConfig?: SkillConfig
   skillRepository?: string
   checkout?: SkillBundle[]
@@ -611,6 +614,17 @@ class CaseRun {
   /** Runs the checks on the commit and keeps every result, as the factory keeps its evidence. */
   private async check(sha: string): Promise<CheckResult[]> {
     this.roomFor('the checks', this.checkMs)
+    // Capture alongside required work. Never hold a slot waiting for an optional transfer.
+    if (this.deps.judgeCase && COMMIT.test(sha)) {
+      this.delivery = undefined
+      void this.bundle(sha)
+        .catch((error) =>
+          error instanceof TransferTooLarge ? { sha, reason: error.message } : undefined,
+        )
+        .then((delivery) => {
+          if (this.committed === sha) this.delivery = delivery
+        })
+    }
     return this.clock.time('checks', () => this.checkOnce(sha))
   }
 
@@ -1008,6 +1022,52 @@ class CaseRun {
     return { ...end, securityBlocked: [...(end.securityBlocked ?? []), ...this.floorFound] }
   }
 
+  private delivery?: Delivery | { sha: string; reason: string }
+
+  private async bundle(sha: string): Promise<Delivery | undefined> {
+    const backend = this.backend
+    const path = `/tmp/eval-${sha}.bundle`
+    const made = await backend.execute(
+      `${this.git} bundle create ${path} ${this.c.baseSha}..HEAD && wc -c < ${path}`,
+      { timeoutMs: 60_000 },
+    )
+    const size = made.stdout.trim()
+    const bytes = Number(size)
+    if (made.timedOut || made.exitCode !== 0 || !/^\d+$/.test(size) || bytes <= 0)
+      return undefined
+    const limit = 64 << 20
+    if (bytes > limit) throw new TransferTooLarge('Delivery bundle', limit, bytes)
+    const bundle = await readBounded(backend, path, 'Delivery bundle', bytes, 60_000)
+    return bundle?.length === bytes ? { sha, bundle } : undefined
+  }
+
+  measured(end: CaseEnd): MeasuredCase {
+    const result = this.result(end)
+    const { judgeCase, sandbox } = this.deps
+    if (!judgeCase) return result
+    const delivery = this.delivery
+    if (!delivery || delivery.sha !== this.committed) {
+      result.caseJudge = {
+        advisory: true,
+        verdict: { status: 'unverified', reason: 'Delivery unavailable when measurement finished' },
+      }
+      return result
+    }
+    if ('reason' in delivery) {
+      result.caseJudge = {
+        advisory: true,
+        verdict: { status: 'unmeasured', reason: delivery.reason },
+      }
+      return result
+    }
+    const c = this.c
+    const checkMs = this.checkMs
+    return {
+      ...result,
+      advise: (signal, allowanceMs) => judgeCase({ sandbox, checkMs, signal, allowanceMs }, c, delivery),
+    }
+  }
+
   result(end: CaseEnd): CaseResult {
     const outcome = caseOutcome(this.withFloor(end), this.c.expectSecurity, this.c.weakness)
     return {
@@ -1110,7 +1170,7 @@ export async function runCase(
   deps: EvalDeps,
   c: EvalCase,
   signal?: AbortSignal,
-): Promise<CaseResult> {
+): Promise<MeasuredCase> {
   if (deps.skillRepository && (!deps.skillConfig || !deps.checkout))
     throw new Error('Missing candidate skill configuration or checkout snapshot')
   // Every step the case finishes is timed against its start, setup included (#711).
@@ -1151,7 +1211,7 @@ export async function runCase(
     }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
-  const work = async (): Promise<CaseResult> => {
+  const work = async (): Promise<MeasuredCase> => {
     let sandbox = await clock.time('sandbox', async () => {
       const spec = await specFor(deps, c)
       live()
@@ -1185,7 +1245,7 @@ export async function runCase(
     live()
     try {
       await run.build()
-      return run.result(await run.loop())
+      return run.measured(await run.loop())
     } catch (error) {
       const outOfTime = error instanceof NoTimeForAgent || error instanceof NoTimeForStep
       if (!(error instanceof Stopped || outOfTime)) throw error
