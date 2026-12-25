@@ -67,6 +67,16 @@ describe('builderQuestion', () => {
 
   it.each([
     'Can I edit ./.github/workflows/ci.yml?',
+    'May I add `ci.yml` in `.github/workflows/`?',
+    'Can I create the file ci.yml under .github/workflows?',
+    'May I add "ci.yml" to the directory ".github/workflows"?',
+    'Can I remove ci.yml from ./.github/workflows/?',
+    'Can I create workflows/ci.yml inside `.github/`?',
+    'May I add workflows/ci.yml under `./.github`?',
+    'Can I add README.md in docs/ and ci.yml in .github/workflows/?',
+    'Should I add ci.yml in `.github/workflows` and leave deployment to a person?',
+    'Can I add `README.md` to `.github/workflows/ci.yml`?',
+    'May I add `.github/other.yml` to `.gitignore` and edit `.github/workflows/ci.yml`?',
     'Can I edit .github/workflows/ci.yml to list the required checks?',
     'Can I update `.github/workflows/ci.yml` to issue a warning?',
     'Should I edit .github/workflows/ci.yml to plan the release?',
@@ -88,6 +98,13 @@ describe('builderQuestion', () => {
 
   it.each([
     'May I add `.github-example/ci.yml`?',
+    'Should I add `.github/workflows/ci.yml` to `.gitignore` or keep it tracked?',
+    'Can I remove .github/workflows/ci.yml from .dockerignore?',
+    'Should I add .github/workflows/ci.yml to the file `config/manifest.json`?',
+    'Can I change `.github/workflows/ci.yml` in `Makefile`?',
+    'Can I change `.github/workflows/ci.yml` in Makefile?',
+    'Should I add ci.yml in .github/workflows/ to the acceptance criteria?',
+    'Can I add `.github/workflows/ci.yml` to [the manifest](config/files.yaml)?',
     'Should I add `.github/workflows/ci.yml` to `README.md` or keep the instructions generic?',
     'Can I remove .github/workflows/ci.yml from "docs/setup.md"?',
     'Should I add .github/workflows/ci.yml to the file `CONTRIBUTING.md`?',
