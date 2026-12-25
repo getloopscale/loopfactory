@@ -194,3 +194,21 @@ describe('withPlanLock', () => {
     await slow
   })
 })
+
+describe('patchProblem and the commit author (#1551)', () => {
+  it('accepts a name and an email, and null to go back to the App', () => {
+    expect(problem({ commitAuthor: { name: 'Paulo Owner', email: 'paulo@example.com' } })).toBe(
+      undefined,
+    )
+    expect(problem({ commitAuthor: null })).toBeUndefined()
+  })
+
+  it('refuses a name over two lines, a half-filled author and an email git would misread', () => {
+    expect(problem({ commitAuthor: { name: 'a\nb', email: 'a@x.co' } })).toMatch(/name must be/)
+    expect(problem({ commitAuthor: { name: '', email: 'a@x.co' } })).toMatch(/name must be/)
+    expect(problem({ commitAuthor: { name: 'Ana', email: '' } })).toBe('"" is not an email address')
+    expect(problem({ commitAuthor: { name: 'Ana', email: 'ana <a@x.co>' } })).toMatch(
+      /not an email address/,
+    )
+  })
+})

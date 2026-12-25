@@ -848,6 +848,11 @@ export const repository = pgTable('repository', {
   leadTimeAtRiskMinutes: integer('lead_time_at_risk_minutes'),
   /** From this many minutes of lead time a task is overdue; absent means the factory's default. */
   leadTimeOverdueMinutes: integer('lead_time_overdue_minutes'),
+  /**
+   * The author of every commit the factory makes in this repository (#1551), the App staying committer;
+   * absent means the App is author too.
+   */
+  commitAuthor: jsonb('commit_author').$type<{ name: string; email: string }>(),
   /** The doctor's last report on the repository, with its time. */
   doctor: jsonb('doctor').$type<DoctorReport>(),
   /** How the repository publishes a release, as the doctor last read it. */
