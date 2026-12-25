@@ -404,6 +404,7 @@ describe('the install before the builder', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.builder = builder
     run.sandbox = { backend }
     run.repoDir = '/work/repo'
@@ -1577,6 +1578,7 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.securitySeen = new Set<string>()
     run.securityReworks = 0
     run.lensReworks = 0
