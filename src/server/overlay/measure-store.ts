@@ -55,7 +55,7 @@ export async function sample(db: Database, name: string, ids: number[], before: 
         shipped: sql<boolean>`exists(select 1 from delivery d where d.task_id="task"."id" and d.kind='release' and d.actor<>'human')`,
         cost: sql<
           number | null
-        >`(select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id="task"."id")`,
+        >`(select case when count(*)=count(cost_usd) then sum(cost_usd::text::numeric)::float8 end from agent_run where task_id="task"."id" and not conversation)`,
       })
       .from(task)
       .innerJoin(taskOverlay, eq(taskOverlay.taskId, task.id))

@@ -1,3 +1,5 @@
+import { loadRepoConfig } from './repo-config'
+import { measureAdjustments } from '../overlay/measure-store'
 import { propose, ownerAction } from '../overlay/adjustments'
 import { claudeCodeHarness } from './harness-claude'
 import { codexHarness, parseCodexResult } from './harness-codex'
@@ -30,6 +32,7 @@ import {
   delivery,
   evidence,
   ingress,
+  overlayAdjustment,
   promotionWait,
   publication,
   question,
@@ -11491,8 +11494,9 @@ describe('repository overlay', () => {
         kind === 'instruction'
           ? proposal.change
           : { kind: 'enableSkill', role: 'builder', id: 'factory/planner' }
-      const adjustment = await propose(db, 'paulo/app', 'specialist', { ...proposal, change })
       const taskId = await seedTask()
+      if (kind === 'enableSkill') await loadRepoConfig(db, 'paulo/app', taskId)
+      await propose(db, 'paulo/app', 'specialist', { ...proposal, change })
       await db.update(task).set({ stage: 'done' }).where(eq(task.id, taskId))
       const [message] = await db
         .insert(agentMessage)
@@ -11510,7 +11514,7 @@ describe('repository overlay', () => {
             taskId,
           ])
         ).rows,
-      ).toEqual([{ adjustment_ids: [adjustment.id] }])
+      ).toEqual(kind === 'enableSkill' ? [{ adjustment_ids: [] }] : [])
       const input = run.mock.calls[0][1]
       expect(input.prompt).toContain('Original guidance')
       expect(input.prompt.includes(proposal.change.text)).toBe(kind === 'instruction')
@@ -11519,6 +11523,48 @@ describe('repository overlay', () => {
       )
     },
   )
+  it('a refused conversation about an earlier handoff cannot complete the adjusted window', async () => {
+    const db = getDb()
+    await db.insert(repository).values({ fullName: 'paulo/app', enabled: true, costLimitUsd: 1 })
+    const taskId = await seedTask()
+    await db.update(task).set({ stage: 'handoff' }).where(eq(task.id, taskId))
+    await db
+      .insert(stageEvent)
+      .values({ taskId, stage: 'handoff', detail: { cause: 'issue_changed' } })
+    await db
+      .insert(agentRun)
+      .values({
+        taskId,
+        role: 'builder',
+        harness: 'fake',
+        attempt: 1,
+        durationMs: 1,
+        ok: true,
+        conversation: true,
+        costUsd: 1,
+      })
+    async function settle(n: number) {
+      const id = await seedTask(n)
+      await loadRepoConfig(db, 'paulo/app', id)
+      await db.update(task).set({ stage: 'released' }).where(eq(task.id, id))
+    }
+    for (let n = 10; n < 20; n++) await settle(n)
+    await propose(db, 'paulo/app', 'specialist', proposal)
+    for (let n = 20; n < 29; n++) await settle(n)
+    const [message] = await db
+      .insert(agentMessage)
+      .values({ taskId, author: 'owner', text: 'why?', mode: 'ask' })
+      .returning()
+    expect(await deliverMessage(deps(new FakeSandbox(changed())), message)).toMatchObject({
+      delivery: 'failed',
+      reason: expect.stringContaining('cost limit'),
+    })
+    await measureAdjustments(db)
+    const [row] = await db.select().from(overlayAdjustment)
+    expect(row.before?.tasks).toHaveLength(10)
+    expect.soft(row.after?.tasks).toHaveLength(9)
+    expect(row).toMatchObject({ state: 'applied', reason: 'waitingAfter', decidedAt: null })
+  })
   it('uses adjusted time and stops before another paid pass at the exact cumulative task limit', async () => {
     const db = getDb()
     await db.insert(repository).values({ fullName: 'paulo/app', enabled: true, costLimitUsd: 1.25 })

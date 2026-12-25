@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -344,4 +345,31 @@ it('rechecks a full baseline after a retry and never substitutes a different ove
   expect(result.before?.tasks).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2])
   expect(result.after?.tasks).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
   expect(result.state).toBe('applied')
+})
+
+it('backfills only work passes and keeps conversation spending out of both measurement windows', async () => {
+  const { sample } = await import('./measure-store')
+  const { costStop } = await import('./effective')
+  await seedHistory(2)
+  await getPool().query(`delete from task_overlay;
+    insert into agent_run(task_id,role,harness,attempt,cost_usd,duration_ms,ok,conversation,at) values
+    (1,'builder','fake',1,5,100,true,true,now()-interval '1 day'),
+    (2,'builder','fake',1,3,100,true,true,now()-interval '1 day'),
+    (2,'builder','fake',2,2,100,true,false,now())`)
+  const backfill = readFileSync('drizzle/0098_task_overlay.sql', 'utf8')
+    .split('--> statement-breakpoint')
+    .at(-1)!
+  await getPool().query(backfill)
+  expect
+    .soft(
+      (
+        await getPool().query(
+          'select task_id, first_read = (select at from agent_run where not conversation) as work from task_overlay',
+        )
+      ).rows,
+    )
+    .toEqual([{ task_id: 2, work: true }])
+  for (const before of [true, false])
+    expect.soft(await sample(getDb(), 'a/b', [], before)).toMatchObject({ tasks: [2], cost: 2 })
+  expect(await costStop(getDb(), 2, 5)).toContain('cost limit')
 })
