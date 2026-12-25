@@ -1,10 +1,19 @@
 import { CODEX_PRICING } from '../factory/codex-cost'
 import { retryableFailure } from '../../shared/panel'
 import type { PlantedWeakness } from './cases'
+import type { Judgement } from './judge-case'
+
+// The suite discards the callback before writing a result. It holds only the delivery
+// and judge inputs, never a live agent sandbox.
+export type MeasuredCase = CaseResult & {
+  advise?: (signal: AbortSignal, allowanceMs: number) => Promise<Judgement>
+}
 
 /** What one case of the suite came to. */
 export type CaseResult = {
   id: string
+  /** Vitest workers share the reporter's OS identity. Never use this to decide a pass. */
+  caseJudge?: { advisory: true; verdict: Judgement; durationMs?: number }
   passed: boolean
   /** Why it passed or failed, in a line. */
   reason: string

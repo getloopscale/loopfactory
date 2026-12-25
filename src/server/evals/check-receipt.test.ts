@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -37,6 +37,15 @@ describe('fingerprint', () => {
     const added = base(root)
     expect(new Set([before, edited, added]).size).toBe(3)
   })
+  it('changes when the case judge changes', () => {
+    const root = tree()
+    mkdirSync(join(root, 'src/server/evals'))
+    const judge = join(root, 'src/server/evals/judge-case.ts')
+    writeFileSync(judge, 'one')
+    const before = base(root)
+    writeFileSync(judge, 'two')
+    expect(base(root)).not.toBe(before)
+  })
   it('ignores tests under agents', () => {
     const root = tree()
     const before = base(root)
@@ -63,8 +72,20 @@ describe('records', () => {
     completedAt: 'now',
     quickCases: 5,
     judgeCases: 2,
+    caseJudge: {
+      advisory: true,
+      results: [{ id: 'a', verdict: { status: 'unverified', reason: 'advisory only' } }],
+    },
   })
   const folder = () => join(mkdtempSync(join(tmpdir(), 'passes-')), 'x', 'passes')
+
+  it('stores the advisory judge without a passed verdict', () => {
+    const f = folder()
+    recordPass(f, pass('aa'))
+    const receipt = JSON.parse(readFileSync(join(f, 'aa.json'), 'utf8'))
+    expect(receipt.caseJudge).toEqual(pass('aa').caseJudge)
+    expect(JSON.stringify(receipt.caseJudge)).not.toContain('passed')
+  })
 
   it('finds a recorded pass and nothing for another fingerprint', () => {
     const f = folder()
