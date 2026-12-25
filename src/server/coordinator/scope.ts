@@ -121,7 +121,7 @@ export function infeasibleNamed(draft: ScopeDraft): string | undefined {
   return infeasibleWork(draft.inScope)
 }
 
-function infeasibleWork(items: string[]) {
+export function infeasibleWork(items: string[]) {
   const told = items.map((item) => item.toLowerCase().replace(/\s+/g, ' '))
   return INFEASIBLE.find(([, patterns]) =>
     told.some((item) => patterns.some((pattern) => pattern.test(item))),

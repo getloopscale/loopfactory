@@ -89,6 +89,44 @@ const planned = JSON.stringify({
 })
 
 describe('runPlan', () => {
+  const workflow = { title: 'Set up CI', body: 'Add .github/workflows/ci.yml' }
+
+  it('stores only feasible steps in order and explains the omitted work before confirmation', async () => {
+    const id = await newPlan()
+    const first = { title: 'Test the CLI', body: 'Check the help output.' }
+    const last = { title: 'Document flags', body: 'List the flags in README.md.' }
+    const reply = { issues: [first, workflow, last], leftToPerson: ['Publish the package'] }
+    await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
+
+    const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
+    expect(row.status).toBe('ready')
+    expect(row.summary).toContain('Left to a person: Publish the package')
+    expect(row.summary).toContain('Set up CI')
+    const items = await getDb()
+      .select()
+      .from(planItem)
+      .where(eq(planItem.planId, id))
+      .orderBy(planItem.position)
+    expect(items).toMatchObject([
+      { ...first, position: 0, selected: true },
+      { ...last, position: 1, selected: true },
+    ])
+  })
+
+  it.each([
+    { issues: [workflow], leftToPerson: [] },
+    { issues: [], leftToPerson: ['Set up CI'] },
+  ])('explains a human-only plan without creating any steps: %j', async (reply) => {
+    const id = await newPlan('Add a CI workflow that runs the tests')
+    await runPlan(deps(agent(answer(JSON.stringify(reply)))), id)
+
+    const [row] = await getDb().select().from(plan).where(eq(plan.id, id))
+    expect(row.status).toBe('failed')
+    expect(row.error).toContain('Left to a person: Set up CI')
+    expect(row.costUsd).toBeCloseTo(0.07)
+    expect(await getDb().select().from(planItem).where(eq(planItem.planId, id))).toEqual([])
+  })
+
   it('turns the agent answer into a ready plan with its items, in order, and the cost', async () => {
     const id = await newPlan()
     const harness = agent(answer(`I read it.\n${planned}`))

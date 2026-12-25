@@ -1,6 +1,7 @@
 import { passSkills } from './skill-catalog'
 import { and, eq } from 'drizzle-orm'
 
+import { infeasibleWork } from '../coordinator/scope'
 import type { Database } from '../db'
 import { plan, planItem } from '../db/schema'
 import type { GithubApp } from '../github/app'
@@ -12,7 +13,12 @@ import type { KnowledgeSource } from '../knowledge/source'
 
 import { cloneRepository } from './clone'
 import { dropGithubCredential, githubEgress } from './credential-renewal'
-import type { CodingHarness, HarnessResult } from './harness'
+import {
+  FORBIDDEN_PATHS,
+  forbiddenPathsRule,
+  type CodingHarness,
+  type HarnessResult,
+} from './harness'
 import { jsonObjects } from './review'
 import { ensureBranches, integrationBranch } from './branches'
 import { loadRepoConfig, labelsWithRepoChoice } from './repo-config'
@@ -45,41 +51,64 @@ Break the goal into at most ${MAX_ITEMS} GitHub issues, each one a coding agent 
 - Each one must be small enough for one pull request.
 - Each body says what to build and where, then lists acceptance criteria as behavior someone can check ("the function returns X for Y", "the test for Z passes"), never as effort or file counts.
 - Name the files and the existing code the agent should look at when you know them.
+The builder has these restrictions:
+${forbiddenPathsRule()}
+- Do not create or edit GitHub Actions workflows, publish packages, or edit GitHub issues or pull requests.
+List each restricted request in leftToPerson, describing what a person must do. Use an empty array if none. Keep this work out of issue titles, bodies and acceptance criteria. Keep independent coding work such as writing tests in issues. If only a person can do the work, return an empty issues array.
 ${input.knowledgeDir ? `- Keep each issue within the owner's rules; name the rule when it decides how something is built.\n\n${knowledgeRules(input.knowledgeDir)}\n` : ''}
 Finish with one JSON object on its own, and nothing after it:
 
-{"summary":"one or two sentences on how you split the work","issues":[{"title":"short imperative title","body":"markdown body"}]}
+{"summary":"one or two sentences on how you split the work","issues":[{"title":"short imperative title","body":"markdown body"}],"leftToPerson":["work only a person can do"]}
 `
 }
 
-/**
- * Reads the plan the agent ended with. Titles and bodies are cut to a size an issue can take, an item
- * without a title or a body is dropped, and a plan with no usable item is no plan at all.
- */
+function personReason(title: string, body: string) {
+  const text = `${title}\n${body}`.toLowerCase()
+  const path = FORBIDDEN_PATHS.find((prefix) => text.includes(prefix))
+  if (path) return `a change under ${path}`
+  if (/\b(?:github actions|ci)\s+workflows?\b/.test(text)) return 'a GitHub Actions workflow'
+  if (/\bedit (?:an? |the )?(?:github )?(?:issues?|pull requests?|prs?)\b/.test(text))
+    return 'editing an issue or a pull request on GitHub'
+  return infeasibleWork([title, body])
+}
+
+/** Keep the explanation visible even when the agent uses the entire summary budget. */
+function planSummary(summary: string, left: Set<string>) {
+  if (!left.size) return summary.slice(0, SUMMARY_MAX)
+  const notice = `Left to a person: ${[...left].join('; ')}`
+  if (notice.length > SUMMARY_MAX) return notice.slice(0, SUMMARY_MAX - 1) + '…'
+  return `${notice}\n\n${summary}`.slice(0, SUMMARY_MAX).trim()
+}
+
+/** A draft with only work for a person explains why there are no issues to confirm. */
 export function parsePlan(text: string): PlanDraft | undefined {
   for (const candidate of jsonObjects(text).reverse()) {
-    let parsed: { summary?: unknown; issues?: unknown }
+    let parsed: { summary?: unknown; issues?: unknown; leftToPerson?: unknown }
     try {
       parsed = JSON.parse(candidate)
     } catch {
       continue
     }
     if (!Array.isArray(parsed.issues)) continue
-    const items = parsed.issues
-      .filter((i): i is Record<string, unknown> => typeof i === 'object' && i !== null)
-      .map((i) => ({
-        title: typeof i.title === 'string' ? i.title.trim().slice(0, TITLE_MAX) : '',
-        body: typeof i.body === 'string' ? i.body.trim().slice(0, BODY_MAX) : '',
-      }))
-      .filter((i) => i.title !== '' && i.body !== '')
-      .slice(0, MAX_ITEMS)
-    if (items.length === 0) continue
-    return {
-      summary: String(parsed.summary ?? '')
-        .trim()
-        .slice(0, SUMMARY_MAX),
-      items,
+    const left = new Set<string>()
+    if (Array.isArray(parsed.leftToPerson)) {
+      for (const entry of parsed.leftToPerson) {
+        if (typeof entry === 'string' && entry.trim()) left.add(entry.trim())
+      }
     }
+    const items: PlanDraft['items'] = []
+    for (const issue of parsed.issues) {
+      if (typeof issue?.title !== 'string' || typeof issue.body !== 'string') continue
+      const title = issue.title.trim()
+      const body = issue.body.trim()
+      if (!title || !body) continue
+      const reason = personReason(title, body)
+      if (reason) left.add(`${title.slice(0, TITLE_MAX)} (${reason})`)
+      else if (items.length < MAX_ITEMS)
+        items.push({ title: title.slice(0, TITLE_MAX), body: body.slice(0, BODY_MAX) })
+    }
+    if (!items.length && !left.size) continue
+    return { summary: planSummary(String(parsed.summary ?? '').trim(), left), items }
   }
   return undefined
 }
@@ -242,6 +271,10 @@ export async function runPlan(deps: PlanDeps, planId: number): Promise<void> {
         ? 'the agent did not end with a usable plan'
         : `the agent did not finish: ${result.summary}`
       await finish({ status: 'failed', costUsd: cost, error: why.slice(0, 600) })
+      return
+    }
+    if (!draft.items.length) {
+      await finish({ status: 'failed', costUsd: cost, error: draft.summary })
       return
     }
     await db

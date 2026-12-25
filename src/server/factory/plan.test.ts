@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { attachesGithubCredential } from './credential-renewal'
 import { FakeSandbox } from './fake-sandbox'
-import type { CodingHarness, HarnessInput } from './harness'
+import { FORBIDDEN_PATHS, type CodingHarness, type HarnessInput } from './harness'
 import { MAX_ITEMS, parsePlan, planPrompt, runPlanner, type PlanDeps } from './plan'
 import type { EgressRule } from './sandbox'
 
@@ -10,6 +10,42 @@ const issue = (n: number) => ({ title: `Issue ${n}`, body: `Do ${n}` })
 const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(plan)}`
 
 describe('parsePlan', () => {
+  it.each([
+    ['Add CI', 'Create `.github/workflows/ci.yml` to run tests.', '.github/'],
+    ['Update .github/CODEOWNERS', 'Add a reviewer.', '.github/'],
+    ['Add a CI workflow', 'Run the tests.', 'GitHub Actions workflow'],
+    ['Release', 'Run pnpm publish.', 'publishing a package'],
+    ['Update the issue body', 'Describe the fix.', 'editing an issue'],
+    ['Edit GitHub issue #42', 'Describe the fix.', 'editing an issue'],
+    ['Edit the pull request title', 'Mention the change.', 'editing an issue'],
+  ])('leaves %s to a person even when proposed as an issue', (title, body, reason) => {
+    const draft = parsePlan(ending({ issues: [issue(1), { title, body }, issue(2)] }))!
+    expect(draft.items).toEqual([issue(1), issue(2)])
+    expect(draft.summary).toContain(`Left to a person: ${title}`)
+    expect(draft.summary).toContain(reason)
+  })
+
+  it('keeps explicit and detected work visible ahead of a long summary', () => {
+    const draft = parsePlan(
+      ending({
+        summary: 'S'.repeat(600),
+        leftToPerson: [' Add CI ', 'Add CI', null, ''],
+        issues: [issue(1), { title: 'Release', body: 'Publish the package' }],
+      }),
+    )!
+    expect(draft.summary).toMatch(/^Left to a person: Add CI; Release \(publishing a package\)/)
+    expect(draft.summary).toHaveLength(600)
+    expect(draft.items).toEqual([issue(1)])
+  })
+
+  it('keeps a human-only answer distinct from malformed output and marks truncation', () => {
+    const draft = parsePlan(ending({ issues: [], leftToPerson: ['W'.repeat(700)] }))!
+    expect(draft.items).toEqual([])
+    expect(draft.summary).toHaveLength(600)
+    expect(draft.summary.endsWith('…')).toBe(true)
+    expect(parsePlan(ending({ issues: [], leftToPerson: [null, ' '] }))).toBeUndefined()
+  })
+
   it('reads the summary and the issues from the object the agent ended with', () => {
     const draft = parsePlan(ending({ summary: 'Two steps.', issues: [issue(1), issue(2)] }))
     expect(draft).toEqual({ summary: 'Two steps.', items: [issue(1), issue(2)] })
@@ -65,6 +101,15 @@ describe('parsePlan', () => {
 })
 
 describe('planPrompt', () => {
+  it('separates work the builder cannot do into leftToPerson', () => {
+    const prompt = planPrompt({ repo: 'o/app', goal: 'Add CI' })
+    for (const path of FORBIDDEN_PATHS) expect(prompt).toContain(path)
+    expect(prompt).toContain('GitHub Actions workflows')
+    expect(prompt).toContain('publish packages')
+    expect(prompt).toContain('edit GitHub issues or pull requests')
+    expect(prompt).toContain('"leftToPerson"')
+  })
+
   it('names the repository and the goal, forbids changes, and asks for independent issues', () => {
     const prompt = planPrompt({ repo: 'o/app', goal: 'Add a CLI' })
     expect(prompt).toContain('o/app')
