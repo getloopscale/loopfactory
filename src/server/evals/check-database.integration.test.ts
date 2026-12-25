@@ -118,6 +118,7 @@ it('migrates a copy before reading candidate configuration and comparing cases',
 it('reports the migration error without starting a case', async () => {
   const run = vi.fn(async () => ({ results: [result], skipped: [] }))
   await expect(evaluate('select 1 / 0', run)).rejects.toMatchObject({
+    message: expect.stringContaining('division by zero'),
     cause: { code: '22012', message: 'division by zero' },
   })
   expect(run).not.toHaveBeenCalled()

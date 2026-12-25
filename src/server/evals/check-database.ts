@@ -4,6 +4,7 @@ import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { DrizzleQueryError } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -81,7 +82,16 @@ const postgres = {
     connected(url, async (client) => {
       const { rows } = await client.query('select current_database() as name')
       if (rows[0].name !== url.pathname.slice(1)) throw new Error('Wrong evaluation database')
-      await migrate(drizzle(client), { migrationsFolder })
+      try {
+        await migrate(drizzle(client), { migrationsFolder })
+      } catch (error) {
+        if (error instanceof DrizzleQueryError && error.cause instanceof Error) {
+          throw new Error(`Evaluation migration failed: ${error.cause.message}\n${error.message}`, {
+            cause: error.cause,
+          })
+        }
+        throw error
+      }
     }),
 }
 
