@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { LocalBackend } from '../../test/local-backend'
 
-import { commitAuthorProblem, rewriteAuthors } from './commit-author'
+import { commitAuthorProblem, rewriteAuthors, withoutTrailers } from './commit-author'
+
+/** A local backend whose uploads land where the sandbox would put them. */
+const writing = () =>
+  Object.assign(new LocalBackend(), {
+    uploadFile: async (path: string, content: string | Buffer) => writeFileSync(path, content),
+  })
 
 const OWNER = { name: 'Paulo Owner', email: 'paulo@example.com' }
 
@@ -49,7 +55,7 @@ describe('rewriteAuthors', () => {
     return run('rev-parse HEAD')
   }
   const show = (sha: string, format: string) => run(`log -1 --format='${format}' ${sha}`)
-  const rewrite = (exclude: string[]) => rewriteAuthors(new LocalBackend(), git(), OWNER, exclude)
+  const rewrite = (exclude: string[]) => rewriteAuthors(writing(), git(), OWNER, exclude)
 
   let base = ''
   let integration = ''
@@ -105,5 +111,84 @@ describe('rewriteAuthors', () => {
     expect(await rewrite([pushed, base, 'not-a-sha', 'f'.repeat(40)])).toBe(1)
     expect(run('rev-parse HEAD^')).toBe(pushed)
     expect(show('HEAD', '%an|%s')).toBe('Paulo Owner|new')
+  })
+
+  describe('what the agent can write in the clone never hides a commit from it', () => {
+    /** The authors of the commits HEAD holds beyond the base, as the push sends them: no replace, no graft. */
+    const outgoing = () =>
+      run(
+        `--no-replace-objects log --format=%an ${base}..HEAD`,
+        `GIT_GRAFT_FILE=/dev/null ${git()}`,
+      )
+        .split('\n')
+        .filter(Boolean)
+
+    it('a remote-tracking ref the agent pointed at its own commit', async () => {
+      commit('c.txt', 'c\n', 'the agent commits', stranger())
+      run('update-ref refs/remotes/origin/published HEAD', stranger())
+      expect(await rewrite([base, integration])).toBe(1)
+      expect(outgoing()).toEqual(['Paulo Owner'])
+    })
+
+    it('a replace ref that shows another author in place of its commit', async () => {
+      const own = commit('c.txt', 'c\n', 'the agent commits', stranger())
+      const disguise = run(
+        `commit-tree ${show(own, '%T')} -p ${base} -m disguise`,
+        `GIT_AUTHOR_NAME='${OWNER.name}' GIT_AUTHOR_EMAIL=${OWNER.email} ${git()}`,
+      )
+      run(`replace ${own} ${disguise}`, stranger())
+      expect(await rewrite([base, integration])).toBe(1)
+      expect(outgoing()).toEqual(['Paulo Owner'])
+      expect(run(`--no-replace-objects log -1 --format=%B HEAD`)).toBe('the agent commits')
+    })
+
+    it("an [author] the agent wrote in the clone's own config, which the factory's commit then took", async () => {
+      run('config author.name agent', stranger())
+      run('config author.email agent@sandbox', stranger())
+      commit('c.txt', 'c\n', 'the factory commits')
+      expect(show('HEAD', '%an')).toBe('agent')
+      expect(await rewrite([base, integration])).toBe(1)
+      expect(outgoing()).toEqual(['Paulo Owner'])
+    })
+
+    it('a graft that skips its commit', async () => {
+      commit('c.txt', 'c\n', 'the agent commits', stranger())
+      const owner = `git -c user.name="${OWNER.name}" -c user.email=${OWNER.email} -C ${dir}`
+      const top = commit('d.txt', 'd\n', 'on top', owner)
+      writeFileSync(join(dir, '.git', 'info', 'grafts'), `${top} ${base}\n`)
+      expect(await rewrite([base, integration])).toBe(2)
+      expect(outgoing()).toEqual(['Paulo Owner', 'Paulo Owner'])
+    })
+  })
+
+  it('drops the trailers of a message the agent wrote, even under the right author, and keeps the rest', async () => {
+    const owner = `git -c user.name="${OWNER.name}" -c user.email=${OWNER.email} -C ${dir}`
+    writeFileSync(join(dir, 'c.txt'), 'c\n')
+    run('add c.txt', owner)
+    writeFileSync(
+      join(dir, '.git', 'agent-message'),
+      'the work\n\nwhy it is so\n\nCo-authored-by: Claude <noreply@anthropic.com>\nSigned-off-by: agent <agent@sandbox>\n',
+    )
+    run(`commit -q -F ${join(dir, '.git', 'agent-message')}`, owner)
+    expect(await rewrite([base, integration])).toBe(1)
+    expect(show('HEAD', '%(trailers)')).toBe('')
+    expect(show('HEAD', '%B')).toBe('the work\n\nwhy it is so')
+    expect(show('HEAD', '%an')).toBe('Paulo Owner')
+  })
+})
+
+describe('withoutTrailers', () => {
+  it('keeps a message with no trailer block as it is', () => {
+    expect(withoutTrailers('fix: a subject alone\n')).toBe('fix: a subject alone\n')
+    expect(withoutTrailers('subject\n\nNote: prose that goes on\nover two lines\n')).toBe(
+      'subject\n\nNote: prose that goes on\nover two lines\n',
+    )
+    expect(withoutTrailers('')).toBe('')
+  })
+
+  it('drops the last paragraph when it holds only trailers, folded lines included', () => {
+    expect(
+      withoutTrailers('subject\n\nbody\n\nCo-authored-by: A <a@x.co>\nRefs: one\n  two\n'),
+    ).toBe('subject\n\nbody\n')
   })
 })
