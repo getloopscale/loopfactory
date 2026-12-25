@@ -61,12 +61,15 @@ type Setup = {
   busy?: boolean
   recordFails?: boolean
   finalState?: string
+  afterKill?: string[]
   /** Why the restore fails, when it does. */
   restoreFails?: string
 }
 
 function deploy(setup: Setup) {
   const steps: string[] = []
+  const confirmed: string[] = []
+  const afterKill = setup.afterKill ?? ['ActiveState=inactive\nMainPID=0']
   let clock = 0
   let fetched = setup.tagged ?? TARGET
   const answers = [...setup.served]
@@ -75,7 +78,8 @@ function deploy(setup: Setup) {
     recordDrain: async (id) => {
       steps.push(`record drain ${id}`)
       if (setup.recordFails) throw new Error('drain record failed')
-      return async () => {
+      return async (_, invocation) => {
+        confirmed.push(invocation)
         steps.push(`confirm drain ${id}`)
       }
     },
@@ -85,6 +89,8 @@ function deploy(setup: Setup) {
       if (setup.fails && line.startsWith(setup.fails)) throw new Error(`${setup.fails} broke`)
       if (line.startsWith('systemctl --user list-units')) return WORKERS
       if (line.includes('InvocationID')) return setup.finalState ?? liveWorkers(args)
+      if (args.includes('--property=ActiveState,MainPID'))
+        return afterKill.length > 1 ? afterKill.shift()! : afterKill[0]
       if (line.startsWith('systemctl --user show'))
         return setup.busy ? 'inactive\ndeactivating' : 'inactive\ninactive'
       if (clock && setup.afterDrain && command === 'git') {
@@ -115,7 +121,7 @@ function deploy(setup: Setup) {
       clock += ms
     },
   }
-  return { steps, restore: deps.restore, result: runDeploy(PLAN, deps, {}) }
+  return { steps, confirmed, restore: deps.restore, result: runDeploy(PLAN, deps, {}) }
 }
 
 const RESTART = [
@@ -185,6 +191,44 @@ describe('runDeploy (#1188)', () => {
       ),
     )
     expect(run.steps.slice(-3)).toEqual(HEALTHY_RESTART)
+  })
+
+  it.each(['inactive', 'failed'])(
+    'confirms the original invocation after a non-zero kill when the worker becomes %s',
+    async (state) => {
+      const run = deploy({
+        served: [{ commit: TARGET }],
+        busy: true,
+        fails: 'systemctl --user kill',
+        afterKill: ['ActiveState=deactivating\nMainPID=123', `MainPID=0\nActiveState=${state}`],
+      })
+      expect(await run.result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
+      expect(run.confirmed).toEqual(['1'.repeat(32)])
+      expect(
+        run.steps.filter((step) => step.includes('--property=ActiveState,MainPID')),
+      ).toHaveLength(2)
+    },
+  )
+
+  it.each([
+    [true, 'ActiveState=deactivating\nMainPID=123'],
+    [false, 'ActiveState=failed\nMainPID=123'],
+    [true, 'ActiveState=inactive'],
+    [false, 'ActiveState=inactive\nMainPID=0\nMainPID=123'],
+  ] as const)('does not confirm an unverified kill (error %s, state %s)', async (error, state) => {
+    const run = deploy({
+      served: [],
+      busy: true,
+      fails: error ? 'systemctl --user kill' : undefined,
+      afterKill: [state],
+    })
+    expect(await run.result).toMatchObject({
+      outcome: 'failed',
+      reason: expect.stringContaining('Could not drain workers'),
+    })
+    expect(run.confirmed).toEqual([])
+    expect(run.steps.some((step) => step.startsWith('git checkout'))).toBe(false)
+    expect(run.steps.at(-1)).toBe(RESTART[1])
   })
 
   it.each(['unknown', 'deactivating\nInvocationID=' + 'a'.repeat(32)])(
@@ -590,6 +634,8 @@ describe('one deadline for every worker', () => {
               'Id=aifactory-worker@2.service\nActiveState=deactivating\nMainPID=123\nInvocationID=' +
                 'b'.repeat(32),
             ].join('\n\n')
+          if (args.includes('--property=ActiveState,MainPID'))
+            return 'ActiveState=failed\nMainPID=0'
           if (args.includes('show')) return 'deactivating\ndeactivating'
           return ''
         },
@@ -647,6 +693,8 @@ describe('one deadline for every worker', () => {
             run: async (_, args) => {
               if (args.includes('list-units')) return WORKERS
               if (args.some((arg) => arg.includes('InvocationID'))) return liveWorkers(args)
+              if (args.includes('--property=ActiveState,MainPID'))
+                return 'ActiveState=failed\nMainPID=0'
               if (args.includes('show')) return 'deactivating\ndeactivating'
               if (args.includes('kill') && args.includes('aifactory-worker@1.service'))
                 return new Promise<string>(() => {})
@@ -684,6 +732,7 @@ describe('one deadline for every worker', () => {
           now += 60000
           return WORKERS
         }
+        if (args.includes('--property=ActiveState,MainPID')) return 'ActiveState=failed\nMainPID=0'
         if (args.includes('show')) return 'deactivating\ndeactivating'
         now += 2000
         return ''
@@ -696,34 +745,41 @@ describe('one deadline for every worker', () => {
       '--user kill --signal=KILL aifactory-worker@2.service',
     ])
   })
-  it.each(['list-units', 'stop', 'show', 'record', 'kill', 'confirm'])(
-    'bounds a hung %s command',
-    async (hung) => {
-      vi.useFakeTimers()
-      try {
-        const deps = {
-          run: async (_: string, args: string[]) => {
-            if (args.includes(hung)) return new Promise<string>(() => {})
-            if (args.includes('list-units')) return WORKERS
-            if (args.some((arg) => arg.includes('InvocationID'))) return liveWorkers(args)
-            return 'active\nactive'
-          },
-        }
-        const done = expect(
-          drainWorkers(deps, PLAN.dir, {}, [], async () => {
-            if (hung === 'record') await new Promise<void>(() => {})
-            return async () => {
-              if (hung === 'confirm') await new Promise<void>(() => {})
-            }
-          }),
-        ).rejects.toThrow('deadline')
-        await vi.advanceTimersByTimeAsync(DRAIN_MS)
-        await done
-      } finally {
-        vi.useRealTimers()
+  it.each([
+    'list-units',
+    'stop',
+    'show',
+    'record',
+    'kill',
+    '--property=ActiveState,MainPID',
+    'confirm',
+  ])('bounds a hung %s command', async (hung) => {
+    vi.useFakeTimers()
+    try {
+      const deps = {
+        run: async (_: string, args: string[]) => {
+          if (args.includes(hung)) return new Promise<string>(() => {})
+          if (args.includes('list-units')) return WORKERS
+          if (args.some((arg) => arg.includes('InvocationID'))) return liveWorkers(args)
+          if (args.includes('--property=ActiveState,MainPID'))
+            return 'ActiveState=failed\nMainPID=0'
+          return 'active\nactive'
+        },
       }
-    },
-  )
+      const done = expect(
+        drainWorkers(deps, PLAN.dir, {}, [], async () => {
+          if (hung === 'record') await new Promise<void>(() => {})
+          return async () => {
+            if (hung === 'confirm') await new Promise<void>(() => {})
+          }
+        }),
+      ).rejects.toThrow('deadline')
+      await vi.advanceTimersByTimeAsync(DRAIN_MS)
+      await done
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 it('includes hung polling and recovery commands in the drain deadline', async () => {
@@ -770,6 +826,7 @@ it('replaces a pending restart and drains an already deactivating worker before 
         if (args.includes('stop') && args.includes(worker) && args.includes('--job-mode=replace'))
           restart = false
         if (line.includes('InvocationID')) return liveWorkers(args)
+        if (args.includes('--property=ActiveState,MainPID')) return 'ActiveState=failed\nMainPID=0'
         if (args.includes('show')) return 'deactivating'
         if (args.includes('backup')) return JSON.stringify({ event: 'backup', path: DUMP })
         return ''
