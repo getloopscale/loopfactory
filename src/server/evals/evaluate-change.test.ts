@@ -126,3 +126,43 @@ it('counts a failing reference test against an approved branch and removes repos
     sandbox.ran.filter((r) => r.command.startsWith('bwrap ')).map((r) => r.egress[0].headers),
   ).toEqual([undefined, undefined])
 }, 15000)
+
+it('judges a failing bundle even when the runner exits nonzero after writing it', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('candidate-runner.ts')) return { exitCode: 1 }
+    if (command.includes('dd if=')) {
+      const text = command.includes('delivery.bundle')
+        ? `# v2 git bundle\n${delivery.sha} HEAD\n\nPACK`
+        : 'approved'
+      return { stdout: Buffer.from(text).toString('base64') + '.' }
+    }
+  })
+  const judge = vi.fn(async () => ({
+    status: 'failed' as const,
+    reason: 'reference failed',
+    failedTestIds: ['answer'],
+  }))
+  const result = await judgeTrial(
+    'owner/factory',
+    'a'.repeat(40),
+    [c],
+    baseline,
+    { ...access, sandbox },
+    signal,
+    undefined,
+    judge,
+  )
+  expect(judge).toHaveBeenCalledOnce()
+  expect(result.comparison.regressions).toEqual([c.id])
+})
+
+it('stops before paying for a judge if approval was withdrawn during the candidate run', async () => {
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn()
+  const pending = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+  await expect(
+    judgeTrial('owner/factory', 'sha', [c], baseline, access, signal, run, judge, pending),
+  ).rejects.toThrow('superseded')
+  expect(run).toHaveBeenCalledOnce()
+  expect(judge).not.toHaveBeenCalled()
+})

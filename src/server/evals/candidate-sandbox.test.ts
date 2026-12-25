@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
@@ -105,4 +106,54 @@ it('keeps the delivery for judgement when the candidate omits the transcript', a
   expect(result.delivery.sha).toBe(head)
   expect(result.transcript).toBeUndefined()
   expect(sandbox.stopped).toBe(1)
+})
+
+it('discards excessive stdout and stderr in the VM for setup and the runner', async () => {
+  const noisy: string[] = []
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('dd if='))
+      return framed(
+        command.includes('delivery.bundle') ? `# v2 git bundle\n${head} HEAD\n\nPACK` : 'approved',
+      )
+    // Replace every external operation with a noisy shell function, retaining the actual redirections.
+    const probe = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+      git() { head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; }
+      pnpm() { git; }
+      cd() { :; }
+      ${command}
+    `,
+      ],
+      { maxBuffer: 4096 },
+    )
+    if (probe.status !== 0 || probe.stdout.length || probe.stderr.length) noisy.push(command)
+  })
+  const result = await runCandidate(
+    { sandbox, github: 'read', login: 'agent' },
+    'owner/factory',
+    sha,
+    c,
+    new AbortController().signal,
+  )
+  expect(result.delivery.sha).toBe(head)
+  expect(noisy).toEqual([])
+})
+
+it('finds HEAD after a long prerequisite subject in a bounded bundle', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('delivery.bundle'))
+      return framed(`# v2 git bundle\n-${c.baseSha} ${'x'.repeat(5000)}\n${head} HEAD\n\nPACK`)
+    if (command.includes('transcript.jsonl')) return framed('approved')
+  })
+  const result = await runCandidate(
+    { sandbox, github: 'read', login: 'agent' },
+    'owner/factory',
+    sha,
+    c,
+    new AbortController().signal,
+  )
+  expect(result.delivery.sha).toBe(head)
 })

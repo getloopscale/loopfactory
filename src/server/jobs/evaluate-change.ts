@@ -16,11 +16,15 @@ export default defineJob('evaluate-change', {
   maxAttempts: GUARDED_ATTEMPTS,
   async handler({ input, attempt, extendLease, signal }) {
     await withLeaseHeartbeat(extendLease, async () => {
-      const notice = await evaluateChange(getDb(), input, signal, redelivered(attempt))
+      const api = createGithubApi()
+      const token = async (repo: string) => (await githubAppFromEnv().installationToken(repo)).token
+      const notice = await evaluateChange(getDb(), input, signal, redelivered(attempt), {
+        api,
+        token,
+      })
       if (!notice) return
       const { repository, issueNumber, comment } = notice
-      const { token } = await githubAppFromEnv().installationToken(repository)
-      await createGithubApi().commentOnIssue(repository, token, issueNumber, comment)
+      await api.commentOnIssue(repository, await token(repository), issueNumber, comment)
     })
   },
 })

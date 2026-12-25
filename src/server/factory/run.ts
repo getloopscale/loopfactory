@@ -3585,7 +3585,11 @@ export class Run {
       ...describeDelivery(handed),
     }
     if (held?.trial) {
-      await queueEvaluation(taskId, { ...detail, cause: 'agent_configuration' }, comment)
+      await queueEvaluation(
+        taskId,
+        { ...detail, cause: 'agent_configuration', integration: integrationBranch(this.c.repo) },
+        comment,
+      )
       return { status: 'evaluating', branch, sha, pullRequestUrl: pull.url }
     }
     await enterRunStage(deps.db, taskId, 'handoff', detail, { pullRequestUrl: pull.url })

@@ -75,7 +75,7 @@ export async function runCandidate(
     const { backend } = vm
     const execute = async (command: string, limit: number) => {
       signal.throwIfAborted()
-      const result = await backend.execute(command, { timeoutMs: limit })
+      const result = await backend.execute(`( ${command} ) >/dev/null 2>&1`, { timeoutMs: limit })
       if (result.exitCode !== 0 || result.timedOut) throw new Error('Evaluation command failed')
     }
     await execute(fetch.join(' && '), 180_000)
@@ -90,10 +90,18 @@ export async function runCandidate(
         'cd /tmp/candidate',
         `git checkout --detach ${sha}`,
         'pnpm install --frozen-lockfile',
-        'pnpm exec tsx src/server/evals/candidate-runner.ts',
       ].join(' && '),
       timeoutMs,
     )
+    // Even a lost command stream or nonzero exit can leave a complete delivery.
+    signal.throwIfAborted()
+    await backend
+      .execute(
+        '( cd /tmp/candidate && pnpm exec tsx src/server/evals/candidate-runner.ts ) >/dev/null 2>&1',
+        { timeoutMs },
+      )
+      .catch(() => undefined)
+    signal.throwIfAborted()
     const bundle = await readBounded(
       backend,
       '/tmp/delivery.bundle',
@@ -111,12 +119,10 @@ export async function runCandidate(
     ).catch(() => undefined)
     signal.throwIfAborted()
     // Only the advertised HEAD identifies the bundle. The judge verifies the named commit in a separate VM.
-    const head = bundle
-      ?.subarray(0, 4096)
-      .toString('latin1')
-      .split('\n\n')[0]
-      .match(/^([a-f0-9]{40}) HEAD$/m)
-    if (!bundle || !head) throw new Error('Incomplete evaluation delivery')
+    const end = bundle?.indexOf('\n\n') ?? -1
+    if (!bundle || end < 0) throw new Error('Incomplete evaluation delivery')
+    const head = bundle.toString('latin1', 0, end).match(/^([a-f0-9]{40}) HEAD$/m)
+    if (!head) throw new Error('Incomplete evaluation delivery')
     return { delivery: { sha: head[1], bundle }, transcript }
   } finally {
     signal.removeEventListener('abort', abort)
