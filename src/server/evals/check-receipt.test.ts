@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -72,9 +72,20 @@ describe('records', () => {
     completedAt: 'now',
     quickCases: 5,
     judgeCases: 2,
-    caseJudge: { advisory: true, results: [{ id: 'a', verdict: { status: 'passed', evidence: [] } }] },
+    caseJudge: {
+      advisory: true,
+      results: [{ id: 'a', verdict: { status: 'unverified', reason: 'advisory only' } }],
+    },
   })
   const folder = () => join(mkdtempSync(join(tmpdir(), 'passes-')), 'x', 'passes')
+
+  it('stores the advisory judge without a passed verdict', () => {
+    const f = folder()
+    recordPass(f, pass('aa'))
+    const receipt = JSON.parse(readFileSync(join(f, 'aa.json'), 'utf8'))
+    expect(receipt.caseJudge).toEqual(pass('aa').caseJudge)
+    expect(JSON.stringify(receipt.caseJudge)).not.toContain('passed')
+  })
 
   it('finds a recorded pass and nothing for another fingerprint', () => {
     const f = folder()

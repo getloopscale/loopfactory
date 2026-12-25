@@ -190,7 +190,7 @@ describe('advisory case judge', () => {
     expect(calls).toEqual(['a', 'b', 'judge a', 'aborted'])
     expect(ran.skipped).toEqual([])
     expect(ran.results.map((r) => r.passed)).toEqual([true, true])
-    expect(ran.results.map((r) => r.caseJudge?.verdict.status)).toEqual(['unmeasured', 'unmeasured'])
+    expect(ran.results.map((r) => r.caseJudge?.verdict.status)).toEqual(['unverified', 'unverified'])
   })
 
   it('charges advisory time separately and stops judging at the budget', async () => {
@@ -201,7 +201,7 @@ describe('advisory case judge', () => {
       advise: async () => {
         calls.push(id)
         clock += 800
-        return { status: 'passed' as const, evidence: [] }
+        return { status: 'unverified' as const, reason: 'advisory only' }
       },
     }), { budgetUsd: 3, concurrency: 1, sandboxUsdPerMs: 0.001, now: () => clock })
     expect(calls).toEqual(['a'])
@@ -209,7 +209,7 @@ describe('advisory case judge', () => {
     expect(ran.results[0].caseJudge?.durationMs).toBe(800)
     expect(spentOn(ran.results, 0.001)).toBeCloseTo(3)
     expect(ran.spentUsd).toBeCloseTo(3)
-    expect(ran.results[1].caseJudge?.verdict.status).toBe('unmeasured')
+    expect(ran.results[1].caseJudge?.verdict.status).toBe('unverified')
   })
 
   it('aborts a running judge when the remaining spend runs out', async () => {
@@ -690,12 +690,12 @@ describe('checkWithRecord', () => {
   }
   const run = (input: ReturnType<typeof harness>['input']) => checkWithRecord(Date.now(), input)
 
-  it('keeps a quick regression red even when the delivered branch judge passes', async () => {
+  it('keeps a quick regression red when the delivered branch is unverified', async () => {
     const results = baseline.results.map((r) => ({
       ...r,
       passed: false,
       reason: 'checks failed',
-      caseJudge: { advisory: true, verdict: { status: 'passed', evidence: [] } },
+      caseJudge: { advisory: true, verdict: { status: 'unverified', reason: 'advisory only' } },
     }))
     const { log, input } = harness({ runQuick: async () => ({ results, skipped: [] }) })
     expect(await run(input)).toMatchObject({ ok: false, recorded: false })

@@ -209,7 +209,7 @@ describe('runCase', () => {
     expect(result).toMatchObject({
       passed: true,
       reason: 'approved',
-      caseJudge: { advisory: true, verdict: { status: 'unmeasured' } },
+      caseJudge: { advisory: true, verdict: { status: 'unverified' } },
     })
   })
 
@@ -223,7 +223,7 @@ describe('runCase', () => {
     const result = await runCase({ ...deps(provider, builder, reviewer), judgeCase }, evalCase,
       AbortSignal.timeout(300))
     expect(result.passed).toBe(true)
-    expect(result.caseJudge?.verdict.status).toBe('unmeasured')
+    expect(result.caseJudge?.verdict.status).toBe('unverified')
     expect(judgeCase).not.toHaveBeenCalled()
     expect(provider.stopped).toBe(1)
   })

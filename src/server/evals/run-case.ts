@@ -604,7 +604,7 @@ class CaseRun {
     if (this.deps.judgeCase && COMMIT.test(sha)) {
       this.delivery = undefined
       void this.bundle(sha)
-        .catch(() => undefined) // Report an unavailable delivery as unmeasured.
+        .catch(() => undefined) // Report an unavailable delivery as unverified.
         .then((delivery) => {
           if (this.committed === sha) this.delivery = delivery
         })
@@ -1030,7 +1030,7 @@ class CaseRun {
     if (!delivery || delivery.sha !== this.committed) {
       result.caseJudge = {
         advisory: true,
-        verdict: { status: 'unmeasured', reason: 'Delivery unavailable when measurement finished' },
+        verdict: { status: 'unverified', reason: 'Delivery unavailable when measurement finished' },
       }
       return result
     }

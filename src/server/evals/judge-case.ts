@@ -12,12 +12,9 @@ import type { EvalCase } from './cases'
 
 export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
-export type Judgement = { evidence?: Evidence[] } & (
-  | { status: 'passed'; evidence: Evidence[] }
-  | { status: 'unjudged' }
-  | { status: 'unmeasured'; reason: string }
-  | { status: 'failed'; reason: string; command?: string; exitCode?: number }
-  | { status: 'too_slow'; command: string }
+export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
+  | { status: 'unverified' }
+  | { status: 'failed'; failedTestIds?: string[]; exitCode?: number }
 )
 
 const SOURCE_EXTENSIONS = [
@@ -170,20 +167,20 @@ console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, pat
 `
 
 const reportSchema = z.object({
-  success: z.literal(true),
-  numFailedTests: z.literal(0),
-  numFailedTestSuites: z.literal(0),
-  numTotalTests: z.number().int().positive(),
-  numPassedTests: z.number().int().positive(),
+  success: z.boolean(),
+  numFailedTests: z.number().int().nonnegative(),
+  numFailedTestSuites: z.number().int().nonnegative(),
+  numTotalTests: z.number().int().nonnegative(),
+  numPassedTests: z.number().int().nonnegative(),
   testResults: z.array(
     z.object({
       name: z.string(),
-      status: z.literal('passed'),
+      status: z.enum(['passed', 'failed']),
       assertionResults: z.array(
         z.object({
           ancestorTitles: z.array(z.string()),
           title: z.string(),
-          status: z.enum(['passed', 'pending', 'skipped', 'todo']),
+          status: z.enum(['passed', 'failed', 'pending', 'skipped', 'todo']),
         }),
       ),
     }),
@@ -198,24 +195,34 @@ async function readReport(backend: SandboxBackend, path: string) {
         : (await backend.execute('cat ' + path, { timeoutMs: 10_000 })).stdout
     const report = reportSchema.parse(JSON.parse(bytes.toString()))
     const passed = new Map<string, number>()
+    const failedTestIds: string[] = []
     let total = 0
     let count = 0
     const files = new Set<string>()
     for (const file of report.testResults) {
       for (const test of file.assertionResults) {
         total++
+        const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
+        if (test.status === 'failed') failedTestIds.push(id)
         if (test.status !== 'passed') continue
         files.add(file.name)
         count++
         // Keep multiplicity even when two tests share a title.
-        const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
         passed.set(id, (passed.get(id) ?? 0) + 1)
       }
     }
-    if (count === report.numPassedTests && total === report.numTotalTests)
-      return { total, passed, files }
+    const clean =
+      report.success &&
+      report.numFailedTests === 0 &&
+      report.numFailedTestSuites === 0 &&
+      report.testResults.every((file) => file.status === 'passed') &&
+      failedTestIds.length === 0 &&
+      count > 0 &&
+      count === report.numPassedTests &&
+      total === report.numTotalTests
+    return { clean, total, passed, files, failedTestIds }
   } catch {
-    // An absent, incomplete or failing report cannot establish a pass.
+    // An absent or malformed report has no usable test IDs.
   }
   return undefined
 }
@@ -231,7 +238,7 @@ function vitestCommand(command: string, scripts: Record<string, string> = {}) {
 }
 
 const noVitest = {
-  status: 'unmeasured',
+  status: 'unverified',
   reason: 'Withheld tests were not run successfully by Vitest on the reference',
 } as const
 
@@ -261,8 +268,8 @@ async function measureCase(
 ): Promise<Judgement> {
   const merge = c.original.mergedSha
   if (/^0{40}$/.test(merge))
-    return { status: 'unmeasured', reason: 'No reference merge for this case' }
-  if (!c.checks.length) return { status: 'unjudged' }
+    return { status: 'unverified', reason: 'No reference merge for this case' }
+  if (!c.checks.length) return { status: 'unverified', reason: 'No recorded check commands' }
   if (
     ![c.baseSha, merge, delivery.sha].every((sha) => /^[a-f0-9]{40}$/.test(sha)) ||
     !/^[\w.-]+\/[\w.-]+$/.test(c.repository)
@@ -305,7 +312,7 @@ async function measureCase(
         return { status: 'failed', reason: 'Could not prepare the reference checkout and delivery' }
       }
       const result = JSON.parse(prepared.stdout)
-      if (result.reason) return { status: 'unmeasured', reason: result.reason }
+      if (result.reason) return { status: 'unverified', reason: result.reason }
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
       const runners = c.checks.map(({ command }) => vitestCommand(command, result.scripts))
@@ -348,19 +355,19 @@ async function measureCase(
           )
           if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
           else evidence[i].exitCode = exitCode
-          if (timedOut) return { status: 'too_slow', command }
+          if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
           if (!runner) continue
 
           const report = await readReport(backend, root + '/' + file)
           if (phase === 'reference') {
-            if (!report) return noVitest
+            if (!report?.clean) return noVitest
             for (const file of report.files) remaining.delete(file)
             references.set(i, report)
             continue
           }
           const reference = references.get(i)
           if (
-            !report ||
+            !report?.clean ||
             !reference ||
             report.total !== reference.total ||
             [...reference.passed].some(([id, count]) => (report.passed.get(id) ?? 0) < count)
@@ -369,13 +376,17 @@ async function measureCase(
               status: 'failed',
               command,
               exitCode,
+              failedTestIds: report?.failedTestIds ?? [],
               reason: 'Vitest did not reproduce the passing reference tests and totals',
             }
           }
         }
         if (remaining.size) return noVitest
       }
-      return { status: 'passed', evidence }
+      return {
+        status: 'unverified',
+        reason: "the report runs with the candidate's identity and cannot prove a pass",
+      }
     } finally {
       deps.signal?.removeEventListener('abort', abort)
       await stop()

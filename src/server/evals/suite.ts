@@ -275,7 +275,7 @@ export async function runSuite(
     if (left.size || exhausted || !(remaining > 0 && limit > 0)) {
       result.caseJudge = {
         advisory: true,
-        verdict: { status: 'unmeasured', reason: 'No time or budget left for advisory work' },
+        verdict: { status: 'unverified', reason: 'No time or budget left for advisory work' },
       }
       continue
     }
@@ -284,14 +284,14 @@ export async function runSuite(
       Promise.resolve()
         .then(() => advise(advisory.signal, limit))
         .catch(() => ({
-          status: 'unmeasured' as const,
+          status: 'unverified' as const,
           reason: 'Could not collect the advisory verdict',
         })),
       limit,
       () => {
         exhausted = true
         advisory.abort()
-        return { status: 'unmeasured' as const, reason: 'Advisory time or budget exhausted' }
+        return { status: 'unverified' as const, reason: 'Advisory time or budget exhausted' }
       },
     )
     const durationMs = Math.max(exhausted ? limit : 0, now() - start)

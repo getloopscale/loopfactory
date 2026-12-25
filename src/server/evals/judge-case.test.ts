@@ -37,8 +37,9 @@ import answer from './answer.js'
 test('answers', () => expect(answer).toBe(42))`,
 }
 const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', () => {})" }
-const passed = {
-  status: 'passed',
+const unverified = {
+  status: 'unverified',
+  reason: "the report runs with the candidate's identity and cannot prove a pass",
   evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 0 }],
 }
 
@@ -121,7 +122,7 @@ function fixture(
         { sha, bundle: readFileSync(bundle) },
       )
       // Inspect the actual candidate checkout independently of the Vitest verdict.
-      if (result.status === 'passed')
+      if (result.status === 'unverified' && result.reason === unverified.reason)
         for (const assertion of [verify].flat())
           execFileSync('sh', ['-ec', assertion], {
             cwd: join(root, 'judge-candidate', 'judge-work'),
@@ -143,6 +144,25 @@ describe('judgeCase', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  it('names the failed reference tests with their file and suite', async () => {
+    const tests = {
+      'answer.test.js': `import { describe, test, expect } from 'vitest'
+import answer from './answer.js'
+describe('answer', () => {
+  test('value', () => expect(answer).toBe(42))
+  test('positive', () => expect(answer).toBeGreaterThan(0))
+  test('number', () => expect(typeof answer).toBe('number'))
+})`,
+    }
+    const { run } = fixture(fix, { 'answer.js': 'module.exports = -1' }, [], undefined, undefined, tests)
+    expect(await run()).toMatchObject({
+      status: 'failed',
+      failedTestIds: ['value', 'positive'].map((title) =>
+        JSON.stringify(['/tmp/judge-work/answer.test.js', 'answer', title]),
+      ),
+    })
+  })
+
   it('shows only the judged tree against both origin/workspace and HEAD~1', async () => {
     const { run } = fixture(
       fix,
@@ -159,7 +179,7 @@ describe('judgeCase', () => {
       undefined,
       withheld,
     )
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual(unverified)
   })
 
   it.each([
@@ -185,7 +205,7 @@ describe('judgeCase', () => {
       {},
       root,
     )
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual(unverified)
   })
 
   it('stops before checks when a delivered file would displace a withheld test', async () => {
@@ -202,8 +222,8 @@ describe('judgeCase', () => {
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
-  it('passes a correct source-only change', async () => {
-    expect(await fixture(fix, fix).run()).toEqual(passed)
+  it('leaves a correct source-only change unverified even when every reference test succeeds', async () => {
+    expect(await fixture(fix, fix).run()).toEqual(unverified)
   })
 
   it.each([
@@ -216,9 +236,9 @@ describe('judgeCase', () => {
     'src/setup.js',
     'bootstrap.js',
     'runner.js',
-  ])('leaves a reference change to %s unmeasured before checks', async (path) => {
+  ])('leaves a reference change to %s unverified before checks', async (path) => {
     const { run, sandbox } = fixture({ [path]: 'changed' }, fix)
-    expect(await run()).toEqual({ status: 'unmeasured', reason: expect.stringContaining(path) })
+    expect(await run()).toEqual({ status: 'unverified', reason: expect.stringContaining(path) })
     expect(sandbox.backend.commands).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
   })
@@ -231,7 +251,7 @@ describe('judgeCase', () => {
     const { run, sandbox } = fixture(change, change, 'true', undefined, (repo) =>
       symlinkSync('settings.ts', join(repo, path)),
     )
-    expect(await run()).toEqual({ status: 'unmeasured', reason: expect.stringContaining(path) })
+    expect(await run()).toEqual({ status: 'unverified', reason: expect.stringContaining(path) })
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
@@ -239,7 +259,7 @@ describe('judgeCase', () => {
     const { run } = fixture(fix, fix, [], (repo) => {
       writeFileSync(Buffer.concat([Buffer.from(repo + '/'), Buffer.from([0xff])]), 'ignored')
     })
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual(unverified)
   })
 
   it('preserves a leading BOM in the first changed path and ignores its unprefixed sibling', async () => {
@@ -252,7 +272,7 @@ describe('judgeCase', () => {
       undefined,
       smoke,
     )
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual(unverified)
   })
 
   it('fails before checks when a required trusted path is invalid UTF-8', async () => {
@@ -265,7 +285,7 @@ describe('judgeCase', () => {
 
   it('reads an exact source path with spaces', async () => {
     const files = { 'new file.js': 'correct' }
-    expect(await fixture(files, files, 'grep -qx correct "new file.js"').run()).toEqual(passed)
+    expect(await fixture(files, files, 'grep -qx correct "new file.js"').run()).toEqual(unverified)
   })
 
   it('treats a directory at the requested file as absent without copying descendants', async () => {
@@ -274,7 +294,7 @@ describe('judgeCase', () => {
     )
     expect(
       await fixture({ 'new file.js': 'correct' }, files, 'test ! -e "new file.js"').run(),
-    ).toEqual(passed)
+    ).toEqual(unverified)
   })
 
   it('removes the base copy when the delivered file is missing', async () => {
@@ -284,7 +304,7 @@ describe('judgeCase', () => {
       'test ! -e answer.js && test ! -e extra.js',
       (repo) => rmSync(join(repo, 'answer.js')),
     )
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual(unverified)
   })
 
   it('shares state across passing commands and ignores their output', async () => {
@@ -296,7 +316,7 @@ describe('judgeCase', () => {
     ]
     const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await run(commands.map((command) => ({ name: command, command })))).toEqual({
-      status: 'passed',
+      ...unverified,
       evidence: commands.map((command) => ({ command, referenceExitCode: 0, exitCode: 0 })),
     })
     expect(sandbox.specs).toHaveLength(1)
@@ -364,7 +384,7 @@ describe('judgeCase', () => {
     })
   })
 
-  it('passes correct source built outside the checkout despite misleading output', async () => {
+  it('leaves correct source unverified when built outside the checkout despite misleading output', async () => {
     const build = 'mkdir ../dist && cp answer.js ../dist/answer.js && echo FAILED'
     const tests = {
       'answer.test.js':
@@ -380,16 +400,16 @@ describe('judgeCase', () => {
       tests,
     )
     expect(await run([{ name: 'build', command: build }, ...example.checks])).toEqual({
-      status: 'passed',
-      evidence: [{ command: build, referenceExitCode: 0, exitCode: 0 }, ...passed.evidence],
+      ...unverified,
+      evidence: [{ command: build, referenceExitCode: 0, exitCode: 0 }, ...unverified.evidence],
     })
   })
 
   it('keeps nonzero prerequisite exits as evidence when Vitest passes', async () => {
     const command = 'exit 17'
     expect(await fixture(fix, fix).run([{ name: 'prepare', command }, ...example.checks])).toEqual({
-      status: 'passed',
-      evidence: [{ command, referenceExitCode: 17, exitCode: 17 }, ...passed.evidence],
+      ...unverified,
+      evidence: [{ command, referenceExitCode: 17, exitCode: 17 }, ...unverified.evidence],
     })
   })
 
@@ -415,11 +435,12 @@ describe('judgeCase', () => {
     const sandbox = new FakeSandbox()
     const original = { ...example.original, mergedSha: '0'.repeat(40) }
     expect(await judgeCase({ sandbox }, { ...example, original }, delivery)).toMatchObject({
-      status: 'unmeasured',
+      status: 'unverified',
       reason: expect.stringContaining('reference'),
     })
     expect(await judgeCase({ sandbox }, { ...example, checks: [] }, delivery)).toEqual({
-      status: 'unjudged',
+      status: 'unverified',
+      reason: 'No recorded check commands',
     })
     expect(sandbox.specs).toHaveLength(0)
   })
@@ -433,10 +454,10 @@ describe('judgeCase', () => {
     })
   })
 
-  it('leaves a non-Vitest command unmeasured', async () => {
+  it('leaves a non-Vitest command unverified', async () => {
     const { run, sandbox } = fixture(fix, fix)
     expect(await run([{ name: 'test', command: 'node answer.test.js' }])).toMatchObject({
-      status: 'unmeasured',
+      status: 'unverified',
       reason: expect.stringContaining('Vitest'),
     })
     expect(sandbox.backend.commands).toHaveLength(1)
@@ -540,7 +561,7 @@ describe('judgeCase', () => {
     const sandbox = reports([])
     vi.spyOn(sandbox.backend, 'downloadFile').mockRejectedValue(new Error('missing'))
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
-      status: 'unmeasured',
+      status: 'unverified',
       evidence: [{ command: 'npm test', referenceExitCode: 0 }],
     })
   })
@@ -549,7 +570,7 @@ describe('judgeCase', () => {
     const sandbox = reports(['second', 'first'], 127)
     const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await judgeCase({ sandbox, checkMs: 321 }, example, delivery)).toEqual({
-      status: 'passed',
+      ...unverified,
       evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 127 }],
     })
     expect(execute.mock.calls.filter(([cmd]) => cmd.includes('--pool=forks'))).toEqual([
@@ -563,9 +584,10 @@ describe('judgeCase', () => {
   it('gives timeout precedence even over a zero exit', async () => {
     const sandbox = reports(['first', 'second'], 0, true)
     expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
-      status: 'too_slow',
+      status: 'unverified',
+      reason: 'Command timed out',
       command: 'npm test',
-      evidence: passed.evidence,
+      evidence: unverified.evidence,
     })
     expect(sandbox.stopped).toBe(1)
   })
