@@ -5,6 +5,7 @@ import { z } from 'zod'
 
 import { DEFAULT_CHECK_MS } from '../factory/agent-time'
 import { uploadChangesetCheck } from '../factory/changeset-check'
+import { CHANGESET_CHECK_PATH } from '../factory/changesets'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
 import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
@@ -141,7 +142,7 @@ function fileAt(commit, path) {
   }
 }
 
-const heads = git('bundle', 'unbundle', '../delivery.bundle').toString().split('\n')
+const heads = git('bundle', 'unbundle', '../../delivery.bundle').toString().split('\n')
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
 // A file may replace a directory or vice versa, even across the test/source boundary.
@@ -160,7 +161,8 @@ for (const { path, file } of changes) {
 const tree = git('write-tree').toString().trim()
 const head = git('-c', 'user.name=Judge', '-c', 'user.email=judge@example.invalid',
   'commit-tree', tree, '-p', base, '-m', 'Judged changes').toString().trim()
-// The candidate tree exists only in Git until the host has saved the reference results.
+// Save only Git metadata before any reference command can generate files.
+require('node:fs').cpSync('.git', '../../judge-candidate/judge-work/.git', { recursive: true })
 git('checkout', '--force', '--detach', merge)
 const manifest = fileAt(merge, 'package.json')
 const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scripts : {}
@@ -262,6 +264,8 @@ async function measureCase(
 
   const timeoutMs = deps.checkMs ?? DEFAULT_CHECK_MS
   const dir = '/tmp/judge-work'
+  const referenceRoot = '/tmp/judge-reference'
+  const candidateRoot = '/tmp/judge-candidate'
   try {
     const sandbox = await createIsolatedSandbox(deps.sandbox, {
       owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
@@ -276,7 +280,7 @@ async function measureCase(
       await backend.uploadFile('/tmp/prepare.cjs', PREPARE)
       await backend.uploadFile('/tmp/delivery.bundle', delivery.bundle)
       const prepared = await backend.execute(
-        `mkdir ${dir} && cd ${dir} && node ../prepare.cjs https://github.com/${c.repository}.git ${c.baseSha} ${merge} ${delivery.sha} ${shellEscapePosix(c.integrationBranch)}`,
+        `mkdir -p ${referenceRoot}/judge-work ${referenceRoot}/home ${candidateRoot}/home && cd ${referenceRoot}/judge-work && node ../../prepare.cjs https://github.com/${c.repository}.git ${c.baseSha} ${merge} ${delivery.sha} ${shellEscapePosix(c.integrationBranch)}`,
         { timeoutMs: 180_000 },
       )
       if (prepared.timedOut || prepared.exitCode !== 0) {
@@ -294,31 +298,42 @@ async function measureCase(
       const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
       const remaining = new Set(tests.map((path) => dir + '/' + path))
       for (const phase of ['reference', 'candidate'] as const) {
+        const root = phase === 'reference' ? referenceRoot : candidateRoot
         if (phase === 'candidate') {
-          // Checkout resets tracked files. Also remove ignored and untracked build output,
-          // dependencies and caches before replaying the recorded steps on the delivery.
           const checkout = await backend.execute(
-            `cd ${dir} && git checkout --force --detach ${result.head} && git clean -ffdx`,
+            `cd ${root}/judge-work && git checkout --force --detach ${result.head}`,
             { timeoutMs: 180_000 },
           )
           if (checkout.timedOut || checkout.exitCode !== 0)
             return { status: 'failed', reason: 'Could not apply the delivery' }
         }
+        // Give both runs the same absolute test IDs but disjoint writable storage, even
+        // for builds outside the checkout. Each command sees its own phase's prior output.
+        const isolate = [
+          'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
+          `--bind ${root} /tmp --ro-bind-try ${CHANGESET_CHECK_PATH} ${CHANGESET_CHECK_PATH}`,
+          '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
+          '--setenv COREPACK_HOME /tmp/home/.cache/node/corepack',
+          `--chdir ${dir} -- sh -c`,
+        ].join(' ')
         for (const [i, { command }] of c.checks.entries()) {
           const runner = runners[i]
-          const path = `/tmp/${randomUUID()}.json`
+          const file = `${randomUUID()}.json`
           const check = runner
-            ? `${runner} --run --pool=forks --reporter=json --outputFile=${path} ${filters}`
+            ? `${runner} --run --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
             : command
-          const { exitCode, timedOut } = await backend.execute(`cd ${dir} && ${check}`, {
-            timeoutMs,
-          })
+          const { exitCode, timedOut } = await backend.execute(
+            `${isolate} ${shellEscapePosix(check)}`,
+            {
+              timeoutMs,
+            },
+          )
           if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
           else evidence[i].exitCode = exitCode
           if (timedOut) return { status: 'too_slow', command }
           if (!runner) continue
 
-          const report = await readReport(backend, path)
+          const report = await readReport(backend, root + '/' + file)
           if (phase === 'reference') {
             if (!report) return noVitest
             for (const file of report.files) remaining.delete(file)

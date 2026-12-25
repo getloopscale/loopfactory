@@ -55,7 +55,6 @@ function fixture(
 ) {
   const root = mkdtempSync(join(tmpdir(), 'judge-'))
   roots.push(root)
-  symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'))
   const repo = join(root, 'origin')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root })
   git('init', '-q', '-b', 'workspace', repo)
@@ -87,14 +86,26 @@ function fixture(
       for (const [path, data] of sandbox.backend.binary) {
         writeFileSync(path.replace('/tmp/', root + '/'), data)
       }
-    const local = cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
-    const result = spawnSync('sh', ['-c', local], { cwd: root, encoding: 'utf8', timeout: 15_000 })
+    // Only remap outer provider paths. Inside Bubblewrap /tmp is already phase-local.
+    const local = cmd.startsWith('bwrap ')
+      ? cmd.replace('--bind /tmp/', '--bind ' + root + '/')
+      : cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
+    const result = spawnSync('sh', ['-c', local], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, HOME: root, TMPDIR: root },
+    })
+    if (cmd.includes('prepare.cjs') && result.status === 0)
+      for (const phase of ['reference', 'candidate'])
+        symlinkSync(
+          join(process.cwd(), 'node_modules'),
+          join(root, 'judge-' + phase, 'node_modules'),
+        )
     return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr }
   })
   vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) =>
-    Buffer.from(
-      readFileSync(path.replace('/tmp/', root + '/'), 'utf8').replaceAll(root + '/', '/tmp/'),
-    ),
+    readFileSync(path.replace('/tmp/', root + '/')),
   )
   const c = {
     ...example,
@@ -112,7 +123,9 @@ function fixture(
       // Inspect the actual candidate checkout independently of the Vitest verdict.
       if (result.status === 'passed')
         for (const assertion of [verify].flat())
-          execFileSync('sh', ['-ec', assertion], { cwd: join(root, 'judge-work') })
+          execFileSync('sh', ['-ec', assertion], {
+            cwd: join(root, 'judge-candidate', 'judge-work'),
+          })
       return result
     },
   }
@@ -290,8 +303,9 @@ describe('judgeCase', () => {
     const checks = execute.mock.calls.filter(
       ([cmd]) => !cmd.includes('prepare.cjs') && !cmd.includes('git checkout'),
     )
+    for (const [cmd] of checks) expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
     const ordered = commands.map((command) => [
-      expect.stringContaining('cd /tmp/judge-work && ' + command),
+      expect.stringContaining(command),
       { timeoutMs: expect.any(Number) },
     ])
     expect(checks).toEqual([...ordered, ...ordered])
@@ -316,6 +330,58 @@ describe('judgeCase', () => {
         { command: build, referenceExitCode: 0, exitCode: 0 },
         { command: 'npm test', referenceExitCode: 0, exitCode: 1 },
       ],
+    })
+  })
+
+  it.each([
+    ['sibling', '../dist', "'../dist/answer.js'"],
+    ['home', '$HOME/dist', "process.env.HOME + '/dist/answer.js'"],
+    ['temporary', '$TMPDIR/dist', "process.env.TMPDIR + '/dist/answer.js'"],
+  ])('isolates %s build output between measurements', async (_, directory, source) => {
+    const build = `mkdir -p "${directory}" && cp -n answer.js "${directory}/answer.js"`
+    const tests = {
+      'answer.test.js': `import { test, expect } from 'vitest'
+      import { createRequire } from 'node:module'
+      const answer = createRequire(import.meta.url)(${source})
+      test('built answer', () => expect(answer).toBe(42))`,
+    }
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = 13' },
+      [],
+      undefined,
+      undefined,
+      tests,
+    )
+    const result = await run([{ name: 'build', command: build }, ...example.checks])
+    expect(result).toMatchObject({
+      status: 'failed',
+      command: 'npm test',
+      evidence: [
+        { command: build, referenceExitCode: 0, exitCode: 0 },
+        { command: 'npm test', referenceExitCode: 0, exitCode: 1 },
+      ],
+    })
+  })
+
+  it('passes correct source built outside the checkout despite misleading output', async () => {
+    const build = 'mkdir ../dist && cp answer.js ../dist/answer.js && echo FAILED'
+    const tests = {
+      'answer.test.js':
+        withheld['answer.test.js'].replace('./answer.js', '../dist/answer.js') +
+        '\nconsole.log(JSON.stringify({ success: false, numFailedTests: 1 }))',
+    }
+    const { run } = fixture(
+      fix,
+      { 'answer.js': 'module.exports = 40 + 2' },
+      [],
+      undefined,
+      undefined,
+      tests,
+    )
+    expect(await run([{ name: 'build', command: build }, ...example.checks])).toEqual({
+      status: 'passed',
+      evidence: [{ command: build, referenceExitCode: 0, exitCode: 0 }, ...passed.evidence],
     })
   })
 
@@ -386,14 +452,14 @@ describe('judgeCase', () => {
             scripts: { test: 'vitest run' },
           }),
         }
-      const path = /--outputFile=(\S+)/.exec(cmd)?.[1]
-      if (!path) return
+      const file = /--outputFile=\/tmp\/(\S+)/.exec(cmd)?.[1]
+      if (!file) return
       const reference = !sandbox.backend.commands.some((command) =>
         command.includes('git checkout'),
       )
       const titles = reference ? ['first', 'second'] : candidate
       sandbox.backend.downloads.set(
-        path,
+        `/tmp/judge-${reference ? 'reference' : 'candidate'}/${file}`,
         Buffer.from(
           JSON.stringify({
             success: true,
@@ -467,7 +533,7 @@ describe('judgeCase', () => {
         { command: 'echo last', referenceExitCode: 0 },
       ],
     })
-    expect(sandbox.backend.commands.filter((cmd) => cmd.endsWith('echo last'))).toHaveLength(1)
+    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('echo last'))).toHaveLength(1)
   })
 
   it('preserves reference evidence when the reference report is missing', async () => {
