@@ -479,12 +479,10 @@ it.each(['auto', 'trial'] as const)(
   async (mode) => {
     const db = getDb()
     const check = { name: 'format', command: 'pnpm format:check' }
-    await db
-      .update(repository)
-      .set({
-        checksProvenSha: 'abc',
-        checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
-      })
+    await db.update(repository).set({
+      checksProvenSha: 'abc',
+      checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+    })
     const recipe = async () => ({
       egress: [],
       checks: [{ name: 'format', command: 'npm run original' }],
@@ -508,12 +506,10 @@ it.each(['auto', 'trial'] as const)(
 it('reads the recipe outside repository locks and never falls back after a failed read', async () => {
   const db = getDb()
   const check = { name: 'lint', command: 'pnpm lint' }
-  await db
-    .update(repository)
-    .set({
-      checksProvenSha: 'abc',
-      checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
-    })
+  await db.update(repository).set({
+    checksProvenSha: 'abc',
+    checksProven: [{ ...check, status: 'passed', durationMs: 10, exitCode: 0, output: '' }],
+  })
   const change = { kind: 'addCheck', ...check }
   const read = async () => {
     await getPool().query("select id from repository where full_name='a/b' for update nowait")
