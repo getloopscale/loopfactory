@@ -1,3 +1,4 @@
+import { checkTaskBudget } from './overlay'
 import { passSkills, origins } from './skill-catalog'
 import type { SkillBundle, SkillOrigin } from '../../shared/skills'
 import { withInstructions, activeConfiguration } from './role-instructions'
@@ -389,6 +390,7 @@ async function attempt(
   const ready = await readyToDeliver(deps, message)
   if (!('row' in ready)) return ready
   const { row, harness, token, repo } = ready
+  await checkTaskBudget(db, row.id, repo.costLimitUsd)
   const spec = await sandboxSpecFor(deps, ready)
   const branch = `factory/${row.issueNumber}`
   const api = deps.githubApi ?? createGithubApi()

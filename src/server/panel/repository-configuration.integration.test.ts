@@ -1,8 +1,10 @@
+import { changeOverlay, overlayAction } from './overlay'
+import { measureOverlays, ownerDecision, proposeAdjustment } from '../factory/overlay-store'
 import { jobBackend } from '../factory/job-backend'
 import { SKILLS } from '../factory/agent-plugin'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { FACTORY_REPOSITORY } from '../evals/cases'
@@ -28,6 +30,9 @@ beforeEach(async () => {
   ])
 })
 afterAll(() => getStorageManager().dispose())
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 const enqueue = vi.fn(async (id: number) => id)
 const save = (expected: number, text: string, repository = FACTORY_REPOSITORY) =>
   saveConfiguration(
@@ -276,5 +281,88 @@ it('returns the selected repository permissions independently of trigger overrid
   expect(await configurationView(getDb(), 'triggers', 'o/r')).toMatchObject({
     repositoryEnabled: true,
     reviewExternalPulls: true,
+  })
+})
+
+it('holds a factory overlay after successful evaluation until explicit owner application', async () => {
+  const db = getDb()
+  const input = {
+    repository: FACTORY_REPOSITORY,
+    mode: 'auto',
+    why: 'task feedback',
+    evidence: ['task 4'],
+    change: { kind: 'instruction', role: 'builder', text: 'Run focused tests' },
+  }
+  const actor = { proposer: 'specialist' as const, identity: 'coach' }
+  const row = await proposeAdjustment(db, input, actor, enqueue)
+  expect(row.state).toBe('proposed')
+  const apply = () => ownerDecision(db, FACTORY_REPOSITORY, row.id, 'apply')
+  await expect(apply()).rejects.toThrow(/evals:check/)
+  const revision = row.revisionId!
+  expect((await candidate(db, revision)).instructions.builder).toBe(input.change.text)
+  expect(await evaluateConfiguration(db, revision, measured.bind(null, db))).toBe(true)
+  expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({})
+  await apply()
+  expect(await activeConfiguration(db, FACTORY_REPOSITORY, 'instructions')).toEqual({
+    builder: input.change.text,
+  })
+  const second = await proposeAdjustment(db, input, actor, enqueue)
+  expect(await evaluateConfiguration(db, second.revisionId!, measured.bind(null, db))).toBe(true)
+  await ownerDecision(db, FACTORY_REPOSITORY, row.id, 'undo')
+  await expect(ownerDecision(db, FACTORY_REPOSITORY, second.id, 'apply')).rejects.toThrow(
+    /exact proposal/,
+  )
+})
+
+it('refuses owner application when the evaluation measured the candidate but exited unsuccessfully', async () => {
+  const db = getDb()
+  vi.stubEnv('FACTORY_OWN_REPOSITORY', 'O/R')
+  const row = await proposeAdjustment(
+    db,
+    {
+      repository: 'o/r',
+      mode: 'auto',
+      why: 'quality',
+      evidence: ['task 2'],
+      change: { kind: 'instruction', role: 'planner', text: 'Include examples' },
+    },
+    { proposer: 'person', identity: 'owner' },
+    enqueue,
+  )
+  expect(row.state).toBe('proposed')
+  const success = await evaluateConfiguration(db, row.revisionId!, async (id, digest) => {
+    await measured(db, id, digest)
+    throw new Error('failed evaluation')
+  })
+  expect(success).toBe(false)
+  await expect(ownerDecision(db, 'o/r', row.id, 'apply')).rejects.toThrow(/evals:check/)
+  expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({})
+})
+
+it('holds configured fork auto instructions through the panel until evaluated and approved', async () => {
+  const db = getDb()
+  const submit = (body: unknown) => changeOverlay(db, overlayAction.parse(body), enqueue)
+  const input = {
+    action: 'propose',
+    repository: 'o/r',
+    mode: 'auto',
+    why: 'quality',
+    evidence: [],
+    change: { kind: 'instruction', role: 'builder', text: 'Study failures' },
+  }
+  const prior = await submit({ ...input, mode: 'trial' })
+  vi.stubEnv('FACTORY_OWN_REPOSITORY', 'O/R')
+  const row = await submit(input)
+  expect(row).toMatchObject({ state: 'proposed' })
+  const apply = (id: number) => submit({ action: 'apply', repository: 'o/r', id })
+  await expect(apply(prior.id)).rejects.toThrow(/requires evaluation/)
+  await expect(apply(row.id)).rejects.toThrow(/evals:check/)
+  const revision = enqueue.mock.calls.at(-1)![0]
+  expect(await evaluateConfiguration(db, revision, measured.bind(null, db))).toBe(true)
+  await measureOverlays(db)
+  expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({})
+  await apply(row.id)
+  expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({
+    builder: 'Study failures',
   })
 })

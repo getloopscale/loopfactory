@@ -1,3 +1,5 @@
+import { proveOverlayCheck } from '../../test/overlay-proof'
+import { ownerDecision, proposeAdjustment } from './overlay-store'
 import { claudeCodeHarness } from './harness-claude'
 import { codexHarness, parseCodexResult } from './harness-codex'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -11526,5 +11528,177 @@ it.each([true, false])(
       enabled ? [{ name: 'builder', source: 'factory' }] : [],
       [{ name: 'reviewer', source: 'factory' }],
     ])
+  },
+)
+
+it('scopes an overlay to the builder of one repository and always executes only owner fixes', async () => {
+  const db = getDb()
+  await addInstructions({ builder: 'Owner instruction' })
+  await db.update(repository).set({ fixes: ['owner-format'] })
+  const proposal = await proposeAdjustment(
+    db,
+    {
+      repository: 'paulo/app',
+      mode: 'auto',
+      why: 'quality',
+      evidence: ['finding 2'],
+      change: { kind: 'instruction', role: 'builder', text: 'Extra builder instruction' },
+    },
+    { proposer: 'specialist', identity: 'coach' },
+  )
+  const prompts: string[] = []
+  for (const n of [7, 8, 9]) {
+    dirty = true
+    const id = await seedTask(n)
+    if (n === 8) await db.update(task).set({ repository: 'paulo/other' }).where(eq(task.id, id))
+    if (n === 9) await ownerDecision(db, 'paulo/app', proposal.id, 'undo')
+    freshGithub()
+    githubApi.repo('paulo/other').prepare()
+    const sandbox = new FakeSandbox(
+      changed((c) => (c.includes('write-tree') ? { stdout: 'tree0' } : undefined)),
+    )
+    const reviewer = approving()
+    const harness: CodingHarness = {
+      ...okHarness,
+      run: async (backend, input) => {
+        prompts.push(input.prompt)
+        return okHarness.run(backend, input)
+      },
+    }
+    await runOnly(deps(sandbox, { harness, reviewer }), id)
+    expect(sandbox.ran.some((r) => r.command.endsWith('owner-format'))).toBe(n !== 8)
+    expect(reviewer.prompts.join(' ')).not.toContain('Extra builder instruction')
+  }
+  expect(prompts[0]).toMatch(/Owner instruction\n\nExtra builder instruction$/)
+  expect(prompts[1]).not.toContain('Extra builder instruction')
+  expect(prompts[2]).toMatch(/Owner instruction$/)
+})
+it('stops starting agent passes at the task cost limit, including previously billed passes', async () => {
+  const db = getDb()
+  await addInstructions({})
+  await proposeAdjustment(
+    db,
+    {
+      repository: 'paulo/app',
+      mode: 'auto',
+      why: 'budget',
+      evidence: [],
+      change: { kind: 'costLimitUsd', value: 1 },
+    },
+    { proposer: 'person', identity: 'owner' },
+  )
+  const id = await seedTask()
+  await db.insert(agentRun).values({
+    taskId: id,
+    role: 'builder',
+    harness: 'fake',
+    attempt: 1,
+    costUsd: 1,
+    durationMs: 4,
+    ok: true,
+  })
+  const run = vi.fn(okHarness.run)
+  const result = await runOnly(
+    deps(new FakeSandbox(changed()), { harness: { ...okHarness, run } }),
+    id,
+  )
+  expect(result).toMatchObject({ status: 'failed', error: expect.stringMatching(/cost limit/) })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('appends a proven overlay check after recipe checks and respects the adjusted sandbox limit', async () => {
+  const db = getDb()
+  await db.insert(repository).values({
+    fullName: 'paulo/app',
+    enabled: true,
+  })
+  await proveOverlayCheck(db, 'paulo/app', { name: 'lint', command: 'npm run lint' })
+  const actor = { proposer: 'person' as const, identity: 'owner' }
+  const input = { repository: 'paulo/app', mode: 'auto', why: 'quality', evidence: ['task 1'] }
+  const recipe = async () => ({ egress: [], checks: [{ name: 'test', command: 'npm test' }] })
+  const check = await proposeAdjustment(
+    db,
+    { ...input, change: { kind: 'addCheck', name: 'lint', command: 'npm run lint' } },
+    actor,
+    undefined,
+    { recipe, checkout: async () => [] },
+  )
+  expect(check.state).toBe('applied')
+  const sandbox = new FakeSandbox(changed())
+  await runOnly(
+    deps(sandbox, {
+      fetchRecipe: recipe,
+    }),
+    await seedTask(),
+  )
+  for (const command of ['npm test', 'npm run lint'])
+    expect(sandbox.ran.some((s) => s.command.endsWith(command))).toBe(true)
+  await ownerDecision(db, 'paulo/app', check.id, 'undo')
+  await proposeAdjustment(db, { ...input, change: { kind: 'runLimitMinutes', value: 150 } }, actor)
+  const second = new FakeSandbox(changed())
+  await runOnly(deps(second), await seedTask(8))
+  expect(second.specs[0].timeoutMs).toBe(150 * 60_000)
+})
+
+it.each([
+  { kept: false, limit: 1, costs: [0.5, 0.5] },
+  { kept: true, limit: 1, costs: [0.5, 0.5] },
+  { kept: false, limit: 0.9, costs: [0.7, 0.2] },
+  { kept: true, limit: 1.6, costs: [0.7, 0.9] },
+])(
+  'blocks a conversation at the cumulative task cost limit (kept session $kept, limit $limit)',
+  async ({ kept, limit, costs }) => {
+    const db = getDb()
+    await addInstructions({})
+    await proposeAdjustment(
+      db,
+      {
+        repository: 'paulo/app',
+        mode: 'auto',
+        why: 'budget',
+        evidence: [],
+        change: { kind: 'costLimitUsd', value: limit },
+      },
+      { proposer: 'person', identity: 'owner' },
+    )
+    const taskId = await seedTask()
+    await db.update(task).set({ stage: 'done' }).where(eq(task.id, taskId))
+    for (const conversation of [false, true])
+      await db.insert(agentRun).values({
+        taskId,
+        role: 'builder',
+        harness: okHarness.name,
+        attempt: conversation ? 0 : 1,
+        conversation,
+        costUsd: costs[conversation ? 1 : 0],
+        durationMs: 4,
+        ok: true,
+      })
+    if (kept)
+      await db.insert(agentSession).values({
+        taskId,
+        role: 'builder',
+        harness: okHarness.name,
+        sessionId: '7db0be59-83ce-4961-a568-391f7b5c0327',
+        archive: Buffer.from('tgz'),
+        sizeBytes: 3,
+      })
+    const [message] = await db
+      .insert(agentMessage)
+      .values({ taskId, author: 'owner', text: 'why?', mode: 'ask' })
+      .returning()
+    const run = vi.fn(okHarness.run)
+    const resume = vi.fn(async () => ({ ok: true, summary: 'answered' }))
+    const sandbox = new FakeSandbox(changed())
+    const result = await deliverMessage(
+      deps(sandbox, { harness: { ...okHarness, run, resume, sessionFolder: '.fake/sessions' } }),
+      message,
+    )
+    expect(result).toMatchObject({
+      delivery: 'failed',
+      reason: expect.stringMatching(/cost limit/),
+    })
+    expect(run).not.toHaveBeenCalled()
+    expect(resume).not.toHaveBeenCalled()
   },
 )

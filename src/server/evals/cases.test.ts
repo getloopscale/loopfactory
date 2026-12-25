@@ -160,6 +160,17 @@ describe('the change the factory holds for an evaluation', () => {
     ).toEqual(['src/server/factory/harness-codex.ts', 'src/server/agents/prompts/build.md'])
   })
 
+  it('protects overlay prompt composition and the adjustment approval path', () => {
+    const paths = [
+      'src/server/factory/overlay.ts',
+      'src/server/factory/overlay-store.ts',
+      'src/server/panel/overlay.ts',
+      'src/server/routes/panel/overlay.ts',
+    ]
+    expect(heldForEvaluation(FACTORY_REPOSITORY, paths)).toEqual([paths[0]])
+    expect(heldForReview(FACTORY_REPOSITORY, paths)).toEqual(paths)
+  })
+
   it('holds the planning prompts, which every planned run and the goal planner are told', () => {
     expect(
       heldForEvaluation(FACTORY_REPOSITORY, [

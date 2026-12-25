@@ -1,3 +1,4 @@
+import { integrationBranch } from '../../shared/branches'
 import { and, sql, type SQL } from 'drizzle-orm'
 
 import type {
@@ -109,10 +110,14 @@ function stillProving(kind: ProofKind, job: ProofJob) {
 export async function startProof(
   deps: StartProofDeps,
   fullName: string,
-  checks: CheckSpec[] | 'effective',
+  request: CheckSpec[] | 'effective' | { overlay: CheckSpec[] },
   kind: ProofKind = 'checks',
 ): Promise<ChecksProof> {
   const name = await savedName(deps.db, fullName)
+  const overlay = request !== 'effective' && !Array.isArray(request)
+  const checks = overlay ? request.overlay : request
+  if (overlay && kind !== 'checks')
+    throw new ActionRefused('Only repository checks can be added to the overlay.')
   if (checks === 'effective') {
     if (kind !== 'checks')
       throw new ActionRefused('only repository checks can be verified in place')
@@ -129,6 +134,7 @@ export async function startProof(
     ...(checks === 'effective'
       ? { verifyOnly: true, checks: [] }
       : {
+          ...(overlay ? { verifyOnly: true } : {}),
           checks: checks.map((check) => ({ name: check.name, command: check.command.trim() })),
         }),
     sha: null,
@@ -141,7 +147,11 @@ export async function startProof(
     let stored: StoredProof = proof
     if (proof.verifyOnly) {
       const [current] = await tx
-        .select({ proof: repository.checksProof, enabled: repository.enabled })
+        .select({
+          proof: repository.checksProof,
+          enabled: repository.enabled,
+          baseBranch: repository.baseBranch,
+        })
         .from(repository)
         .where(named(name))
         .for('update')
@@ -149,6 +159,7 @@ export async function startProof(
       if (proofView(current.proof, new Date(proof.at))?.status === 'proving') {
         throw new ActionRefused('a proof is already in progress')
       }
+      if (overlay) proof.overlayBranch = integrationBranch(current)
       stored = storeRequest(current.proof, proof)
     }
     await tx
@@ -244,6 +255,8 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
   let byProvider: ProviderProofs | undefined
   try {
     const config = await loadRepoConfig(db, row.fullName)
+    if (proof.overlayBranch && proof.overlayBranch !== integrationBranch(config))
+      throw new ActionRefused('The integration branch changed. Prove the check again.')
     if (proof.verifyOnly) {
       // Check the snapshot in the same write that publishes the result.
       unchanged = and(
@@ -256,8 +269,8 @@ export async function runProof(deps: RunProofDeps, job: ProofJob): Promise<void>
     const found = await proveChecks(
       deps,
       repo,
-      proof.verifyOnly ? 'effective' : proof.checks,
-      OPTIONS[kind],
+      proof.verifyOnly && !proof.overlayBranch ? 'effective' : proof.checks,
+      proof.overlayBranch ? { setup: effectiveChecks, verifyHead: true } : OPTIONS[kind],
     )
     values = settled(proof, found, previous)
     if (!proof.verifyOnly && kind === 'checks' && deps.provider && found.results.length > 0) {

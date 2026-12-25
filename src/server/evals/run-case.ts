@@ -1,3 +1,4 @@
+import { additionalChecks, checkBudget } from '../factory/overlay'
 import { selectSkills } from '../factory/skill-catalog'
 import { checkoutSkills } from '../factory/skill-source'
 import type { SkillConfig, SkillRole, SkillBundle } from '../../shared/skills'
@@ -127,6 +128,8 @@ import { readBounded, TransferTooLarge, type judgeCase, type Delivery } from './
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  costLimitUsd?: number
+  adjustments?: import('../../shared/overlay').OverlayChange[]
   judgeCase?: typeof judgeCase
   skillConfig?: SkillConfig
   skillRepository?: string
@@ -211,6 +214,23 @@ export class CaseClock {
   }
 }
 
+// Align decimal places before adding, as in the live budget's numeric sum.
+// Keep the original pass amounts so no rounded intermediate total feeds the next call.
+function totalUsd(amounts: number[]) {
+  let units = 0n
+  let scale = 0
+  for (const amount of amounts) {
+    const [digits, exponent] = amount.toExponential().split('e')
+    const places = (digits.split('.')[1]?.length ?? 0) - Number(exponent)
+    const next = Math.max(scale, places)
+    units =
+      units * 10n ** BigInt(next - scale) +
+      BigInt(digits.replace('.', '')) * 10n ** BigInt(next - places)
+    scale = next
+  }
+  return Number(String(units) + 'e-' + scale)
+}
+
 /**
  * One case run the way the factory runs a task (`factory/run.ts`): the same prompts, agents, plan, checks,
  * facts about the diff and review, and the same budgets: `MAX_CHECK_REWORKS` for failing checks and the review's own rounds. A step added to `Run` is added here too,
@@ -241,12 +261,17 @@ class CaseRun {
   private earlier: EarlierReview | undefined
   /** What the builder said to the last review's findings, kept across a check rework. */
   private reviewAnswer: string | undefined
-  cost = 0
+  private readonly costs: Record<'builder' | 'reviewer' | 'security' | 'lens', number[]> = {
+    builder: [],
+    reviewer: [],
+    security: [],
+    lens: [],
+  }
+  get cost() {
+    return totalUsd(Object.values(this.costs).flat())
+  }
   private costComplete = true
   private estimated = false
-  private reviewerCost = 0
-  private securityCost = 0
-  private lensCost = 0
   private lensReworks = 0
   private lensEarlier: Finding[] = []
   /** A review gave a valid verdict at some point of the case. */
@@ -305,6 +330,7 @@ class CaseRun {
     start: () => Promise<HarnessResult>,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
+    checkBudget(this.deps.costLimitUsd, this.cost)
     let result: HarnessResult
     try {
       result = await this.clock.time(step, start, role)
@@ -315,7 +341,9 @@ class CaseRun {
     }
     const cost = result.costUsd
     if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
-      this.cost += cost
+      const bucket =
+        step === 'review' ? 'reviewer' : step === 'security' || step === 'lens' ? step : 'builder'
+      this.costs[bucket].push(cost)
       if (result.costEstimated) this.estimated = true
     } else {
       this.costComplete = false
@@ -631,7 +659,7 @@ class CaseRun {
   private headChecks?: CheckSpec[]
 
   private get checks() {
-    return this.headChecks ?? this.c.checks
+    return additionalChecks(this.headChecks ?? this.c.checks, this.deps.adjustments)
   }
 
   private async checkOnce(sha: string): Promise<CheckResult[]> {
@@ -697,7 +725,6 @@ class CaseRun {
     const result = await this.agentCall('review', 'reviewer', () =>
       this.deps.reviewer.run(this.backend, input),
     )
-    this.reviewerCost += result.costUsd ?? 0
     // The reviewer reads and does not write; whatever it wrote anyway is thrown away.
     await must(this.backend, `${this.git} reset --hard ${sha}`)
     await must(this.backend, `${this.git} clean -fd`)
@@ -754,7 +781,6 @@ class CaseRun {
           })),
         }),
       )
-      this.securityCost += result.costUsd ?? 0
       // The security agent reads and does not write; whatever it wrote anyway is thrown away.
       await must(this.backend, `${this.git} reset --hard ${sha}`)
       await must(this.backend, `${this.git} clean -fdx -e node_modules`)
@@ -838,7 +864,6 @@ class CaseRun {
             })),
           }),
         )
-        this.lensCost += result.costUsd ?? 0
         await must(this.backend, `${this.git} reset --hard ${sha}`)
         await must(this.backend, `${this.git} clean -fdx -e node_modules`)
         verdict = result.ok
@@ -1078,10 +1103,10 @@ class CaseRun {
       costComplete: this.costComplete,
       ...(this.estimated ? { codexPricing: CODEX_PRICING } : {}),
       costByRole: {
-        builder: Math.max(0, this.cost - this.reviewerCost - this.securityCost - this.lensCost),
-        reviewer: this.reviewerCost,
-        security: this.securityCost,
-        lens: this.lensCost,
+        builder: totalUsd(this.costs.builder),
+        reviewer: totalUsd(this.costs.reviewer),
+        security: totalUsd(this.costs.security),
+        lens: totalUsd(this.costs.lens),
       },
       ...this.clock.read(),
       attempts: this.attempts,

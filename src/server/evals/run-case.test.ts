@@ -2517,3 +2517,34 @@ it('rejects a factory evaluation with no checkout snapshot before starting a fix
     ),
   ).rejects.toThrow(/checkout snapshot/)
 })
+
+it('respects a task cost ceiling before review and keeps the original checks', async () => {
+  const provider = sandbox()
+  const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+  const builder = agent('builder', planned(built('done', 1)))
+  await runCase(
+    {
+      ...deps(provider, builder, reviewer),
+      costLimitUsd: 1,
+      adjustments: [{ kind: 'addCheck', name: 'lint', command: 'pnpm lint' }],
+    },
+    evalCase,
+  )
+  expect(reviewer.prompts).toEqual([])
+  for (const cmd of ['pnpm test', 'pnpm lint'])
+    expect(provider.ran.some((r) => r.command.endsWith(cmd))).toBe(true)
+})
+
+it.each([0.9, 0.900001])(
+  'uses decimal pass costs before review at a ceiling of %s',
+  async (limit) => {
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0 }])
+    const builder = agent('builder', [{ ...planned()[0], costUsd: 0.7 }, built('done', 0.2)])
+    const result = await runCase(
+      { ...deps(sandbox(), builder, reviewer), costLimitUsd: limit },
+      evalCase,
+    )
+    expect(reviewer.prompts).toHaveLength(limit === 0.9 ? 0 : 1)
+    expect(result.costUsd).toBe(0.9)
+  },
+)

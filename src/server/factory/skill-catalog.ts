@@ -1,3 +1,4 @@
+import { activeChanges } from './overlay'
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, sql } from 'drizzle-orm'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -45,7 +46,7 @@ export async function savedSkills(db: Database): Promise<SkillConfig> {
   const [row] = await db.select().from(setting).where(eq(setting.key, SKILL_KEY))
   return row ? readSkillConfig(JSON.parse(row.value)) : emptyConfig()
 }
-export async function activeSkills(db: Database, repo: string): Promise<SkillConfig> {
+async function baseSkills(db: Database, repo: string): Promise<SkillConfig> {
   if (!isFactoryRepository(repo)) return savedSkills(db)
   const [row] = await db
     .select({ value: configurationRevision.value })
@@ -168,4 +169,33 @@ export async function passSkills(
     trusted ? await checkoutSkills(backend, cwd, repo) : [],
     trusted,
   )
+}
+
+/** Only enable an existing catalog entry. Sources, hook permissions and checkout trust stay with the owner. */
+export function enableSkills(
+  config: SkillConfig,
+  repo: string,
+  changes: import('../../shared/overlay').OverlayChange[],
+) {
+  if (!changes.some((c) => c.kind === 'enableSkill')) return config
+  const scope = repo.toLowerCase()
+  const entries = catalog(config)
+  const assignments = { ...config.assignments[scope] }
+  for (const c of changes) {
+    if (c.kind !== 'enableSkill') continue
+    const skill = entries.find((s) => s.id === c.id && !s.refused && !s.hooks)
+    if (!skill) continue
+    const current = assignments[c.id] ?? rolesFor(config, skill, repo)
+    assignments[c.id] = [...new Set([...current, c.role])]
+  }
+  return { ...config, assignments: { ...config.assignments, [scope]: assignments } }
+}
+
+export async function activeSkills(
+  db: Database,
+  repo: string,
+  adjustments?: import('../../shared/overlay').OverlayChange[],
+) {
+  const base = await baseSkills(db, repo)
+  return enableSkills(base, repo, adjustments ?? (await activeChanges(db, repo)))
 }

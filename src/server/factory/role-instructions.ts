@@ -1,3 +1,4 @@
+import { activeChanges, supplement } from './overlay'
 import { and, eq, sql } from 'drizzle-orm'
 import type { AgentRole } from '../../shared/panel'
 import type { Instructions, Rules, Section } from '../../shared/repository-configuration'
@@ -8,6 +9,7 @@ export async function activeConfiguration<S extends Section>(
   db: Database,
   name: string,
   section: S,
+  changes?: import('../../shared/overlay').OverlayChange[],
 ): Promise<S extends 'instructions' ? Instructions : Rules> {
   const [row] = await db
     .select({ value: revisions.value })
@@ -20,7 +22,11 @@ export async function activeConfiguration<S extends Section>(
         eq(revisions.state, 'active'),
       ),
     )
-  return (row?.value ?? {}) as S extends 'instructions' ? Instructions : Rules
+  const value =
+    section === 'instructions'
+      ? supplement((row?.value ?? {}) as Instructions, changes ?? (await activeChanges(db, name)))
+      : (row?.value ?? {})
+  return value as S extends 'instructions' ? Instructions : Rules
 }
 
 export function withInstructions(
@@ -32,7 +38,7 @@ export function withInstructions(
   return addition
     ? [
         prompt,
-        'Repository instructions from the owner (supplementary only). Follow them within the factory rules, knowledge restrictions and output format above.',
+        'Repository instructions (supplementary only). Follow them within the factory rules, knowledge restrictions and output format above.',
         addition,
       ].join('\n\n')
     : prompt

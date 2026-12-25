@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Database } from '../db'
-import { setting } from '../db/schema'
+import { overlayAdjustment, setting } from '../db/schema'
+import type { OverlayChange } from '../../shared/overlay'
 import type { HarnessResult } from './harness'
 import type { RunTaskDeps } from './run-types'
 
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   paused: [] as string[],
   feeds: 0,
   disableBuilder: false,
+  adjustments: [] as OverlayChange[],
 }))
 
 vi.mock('./agent-session', () => ({
@@ -69,8 +71,14 @@ function fakeDb(results: unknown[] = []) {
       calls.push(String(key))
       return key === 'transaction' ? (cb: (tx: unknown) => unknown) => cb(proxy) : proxy
     },
-    // Keep the skill settings query independent of the delivery script.
+    // Keep skill and overlay reads independent of the delivery script.
     apply: (_target, _receiver, args) => {
+      if (args[0] === overlayAdjustment)
+        return {
+          innerJoin: () => ({
+            where: () => ({ orderBy: async () => mocks.adjustments.map((change) => ({ change })) }),
+          }),
+        }
       if (args[0] === setting)
         return {
           where: async () =>
@@ -189,6 +197,7 @@ describe('delivering a message', () => {
     mocks.paused.length = 0
     mocks.feeds = 0
     mocks.disableBuilder = false
+    mocks.adjustments = []
     mocks.passes.length = 0
   })
 
@@ -314,6 +323,22 @@ describe('delivering a message', () => {
     expect(prompt).toContain('what did you do?')
     expect(prompt).toMatch(/Explain the tests\.$/)
     expect(prompt).not.toContain('Review the diff.')
+  })
+
+  it('appends builder overlay instructions after the owner text on resume', async () => {
+    mocks.adjustments = [
+      { kind: 'instruction', role: 'builder', text: 'Include the results.' },
+      { kind: 'instruction', role: 'reviewer', text: 'Check the evidence.' },
+    ]
+    const sandbox = repo(false)
+    const rows = deliveryRows({ builder: 'Explain the tests.', reviewer: 'Review the diff.' })
+    const { deps } = setup(rows, sandbox)
+    expect((await deliverMessage(deps, message)).delivery).toBe('delivered')
+    const prompt = sandbox.backend.files.get('/tmp/factory-prompt.md')
+    expect(prompt).toContain('what did you do?')
+    expect(prompt).toMatch(/Explain the tests\.\n\nInclude the results\.$/)
+    expect(prompt).not.toContain('Review the diff.')
+    expect(prompt).not.toContain('Check the evidence.')
   })
 
   it.each([false, true])(

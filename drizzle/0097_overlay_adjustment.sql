@@ -1,0 +1,24 @@
+CREATE TABLE "overlay_adjustment" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"repository_id" integer NOT NULL,
+	"proposer" text NOT NULL,
+	"identity" text NOT NULL,
+	"change" jsonb NOT NULL,
+	"why" text NOT NULL,
+	"evidence" jsonb NOT NULL,
+	"mode" text NOT NULL,
+	"state" text NOT NULL,
+	"reason" text,
+	"at" timestamp with time zone DEFAULT now() NOT NULL,
+	"applied_at" timestamp with time zone,
+	"decided_at" timestamp with time zone,
+	"before" jsonb,
+	"after" jsonb,
+	"revision_id" integer,
+	"evaluated" text
+);
+--> statement-breakpoint
+ALTER TABLE "overlay_adjustment" ADD CONSTRAINT "overlay_adjustment_repository_id_repository_id_fk" FOREIGN KEY ("repository_id") REFERENCES "public"."repository"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "overlay_adjustment" ADD CONSTRAINT "overlay_adjustment_revision_id_configuration_revision_id_fk" FOREIGN KEY ("revision_id") REFERENCES "public"."configuration_revision"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "overlay_history" ON "overlay_adjustment" USING btree ("repository_id","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "overlay_measuring" ON "overlay_adjustment" USING btree ("repository_id") WHERE "overlay_adjustment"."state" = 'applied';

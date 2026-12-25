@@ -171,6 +171,11 @@ describe('kindOf', () => {
 })
 
 describe('effectiveChecks', () => {
+  it('runs active overlay checks after the inherited checks during verification', () => {
+    expect(effectiveChecks({ ...NO_CONFIG, adjustments: [{ kind: 'addCheck', ...LINT }] })).toEqual(
+      [...DEFAULT_CHECKS, LINT],
+    )
+  })
   it('is what the owner saved, and npm test when nothing was', () => {
     expect(effectiveChecks({ ...NO_CONFIG, checks: [LINT] })).toEqual([LINT])
     expect(effectiveChecks(NO_CONFIG)).toEqual(DEFAULT_CHECKS)

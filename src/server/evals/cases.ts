@@ -144,6 +144,7 @@ export const AGENT_CONFIGURATION = [
   'src/server/panel/skills.ts',
   'src/server/routes/panel/skills.ts',
   'src/server/factory/role-instructions.ts',
+  'src/server/factory/overlay.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
@@ -197,6 +198,10 @@ export const QUALITY_GATES = [
   'src/server/evals/configuration-check.ts',
   'src/server/jobs/evaluate-configuration.ts',
   'src/server/panel/repository-configuration.ts',
+  'src/server/factory/overlay.ts',
+  'src/server/factory/overlay-store.ts',
+  'src/server/panel/overlay.ts',
+  'src/server/routes/panel/overlay.ts',
   'src/server/evals/suite.ts',
   'src/server/evals/compare.ts',
   'src/server/evals/check-database.ts',
@@ -282,10 +287,11 @@ export const FORMER_FACTORY_REPOSITORIES = [
 
 /**
  * Whether `repository` is the factory's own. With no `own` it is the factory's name now or any name it had;
- * a fork names its `own`, and then only that one counts. GitHub compares names without case, and so does this.
+ * a fork names its `own` explicitly or via FACTORY_OWN_REPOSITORY, and then only that one counts. GitHub compares names without case, and so does this.
  */
 export function isFactoryRepository(repository: string, own?: string): boolean {
   const name = repository.toLowerCase()
+  own ??= process.env.FACTORY_OWN_REPOSITORY?.trim() || undefined
   if (own !== undefined) return name === own.toLowerCase()
   return [FACTORY_REPOSITORY, ...FORMER_FACTORY_REPOSITORIES].some((n) => n.toLowerCase() === name)
 }

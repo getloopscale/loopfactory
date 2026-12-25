@@ -1,3 +1,4 @@
+import { checkTaskBudget } from './overlay'
 import { fetchIssue as defaultFetchIssue } from '../github/issues'
 import { createGithubApi } from '../github/pulls'
 import { KnowledgeFeed } from '../knowledge/feed'
@@ -78,6 +79,7 @@ export async function openTerminalSession(
   const { token } = await deps.github.installationToken(row.repository)
   const issue = await (deps.fetchIssue ?? defaultFetchIssue)(row.repository, row.issueNumber, token)
   const repo = await loadRepoConfig(db, row.repository)
+  await checkTaskBudget(db, row.id, repo.costLimitUsd)
   const labels = labelsWithRepoChoice(issue.labels ?? [], repo)
   const harness = typeof deps.harness === 'function' ? deps.harness(labels) : deps.harness
   if (stored.harness !== harness.name) {

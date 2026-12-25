@@ -1,3 +1,4 @@
+import { additionalChecks } from './overlay'
 import type { ChecksProof, ProofKind, ProvenCheck, StoredProof } from '../../shared/panel'
 import type { GithubApp } from '../github/app'
 import type { GithubApi } from '../github/pulls'
@@ -39,6 +40,8 @@ export type ProveDeps = {
 export type Proof = { sha: string; limitMs: number; results: ProvenCheck[]; setup?: ProvenCheck[] }
 
 export type ProveOptions = {
+  /** Reject a proof of proposed additions if the integration head moves. */
+  verifyHead?: boolean
   /**
    * The checks to run before the proposed ones, read from the repository's configuration with its recipe
    * in it. Integration checks usually need the project installed, and the repository's checks are what
@@ -89,7 +92,7 @@ export function kindOf(value: { kind?: ProofKind }): ProofKind {
 
 /** The checks a run of the repository makes before its changeset check: the owner's, the recipe's or the default. */
 export function effectiveChecks(config: RepoConfig): CheckSpec[] {
-  return config.checks ?? DEFAULT_CHECKS
+  return additionalChecks(config.checks ?? DEFAULT_CHECKS, config.adjustments)
 }
 
 /** The checks a proof may store: the ones that passed. */
@@ -194,7 +197,7 @@ export async function proveChecks(
       throw new Error('Verification requires distinct check names')
     }
     const results = await run(list)
-    if (checks === 'effective') {
+    if (checks === 'effective' || options.verifyHead) {
       if (!results.length || results.length !== list.length)
         throw new Error('Incomplete check results')
       if (!sha || (await deps.api.branchHead(fullName, token, integration)) !== sha) {
