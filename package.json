@@ -14,7 +14,7 @@
     "start": "loopzero start",
     "preview": "loopzero preview",
     "test": "vitest run --project unit",
-    "test:integration": "vitest run --project integration --no-file-parallelism",
+    "test:integration": "sh ops/ci-postgres.sh && vitest run --project integration --no-file-parallelism",
     "test:e2e": "node --env-file=.env.local node_modules/vitest/vitest.mjs run --project e2e --no-file-parallelism",
     "evals": "node --env-file=.env.local node_modules/vitest/vitest.mjs run --project evals",
     "evals:cases": "EVALS_MODE=cases node --env-file=.env.local node_modules/vitest/vitest.mjs run --project evals",

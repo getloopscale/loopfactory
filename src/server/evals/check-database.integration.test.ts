@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import pg from 'pg'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { getPool, readDatabaseUrl } from '../db'
 import { checkDatabase, postgres } from './check-database'
@@ -25,6 +25,13 @@ function journal(...tags: string[]) {
   const entries = tags.map((tag, idx) => ({ idx, when: idx + 1, tag, breakpoints: true }))
   writeFileSync(join(folder, 'meta/_journal.json'), JSON.stringify({ entries }))
 }
+
+beforeEach(() => {
+  expect(
+    postgres.localTools(),
+    'Install PostgreSQL 17 server binaries for integration tests',
+  ).toBeDefined()
+})
 
 beforeAll(async () => {
   await admin.connect()
