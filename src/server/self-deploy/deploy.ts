@@ -110,18 +110,23 @@ export function workerUnits(output: string): string[] {
 export const DRAIN_MS = 120_000
 const FORCE_RESERVE_MS = 10_000
 
+function workerProperties(block: string) {
+  const fields = new Map<string, string>()
+  for (const line of block.split('\n')) {
+    const [name, value, extra] = line.split('=')
+    if (!name || value === undefined || extra !== undefined || fields.has(name))
+      throw new Error('Invalid worker properties during drain')
+    fields.set(name, value)
+  }
+  return fields
+}
+
 // Read named properties together. A unit with only leftover children has no live job owner.
 function drainTargets(output: string, expected: string[]) {
   const missing = new Set(expected)
   const targets: { unit: string; invocation?: string }[] = []
   for (const block of output.trim().split(/\n\n+/)) {
-    const fields = new Map<string, string>()
-    for (const line of block.split('\n')) {
-      const [name, value, extra] = line.split('=')
-      if (!name || value === undefined || extra !== undefined || fields.has(name))
-        throw new Error('Invalid worker properties during drain')
-      fields.set(name, value)
-    }
+    const fields = workerProperties(block)
     const unit = fields.get('Id')
     const state = fields.get('ActiveState')
     const pid = fields.get('MainPID')
@@ -226,7 +231,28 @@ export async function drainWorkers(
     const killBy = confirm ? forceBy - 2000 : forceBy
     const results = await Promise.allSettled(
       targets.map(async ({ unit, invocation }) => {
-        await control(killBy, 'kill', '--signal=KILL', unit)
+        // systemd can signal the main process and still fail on auxiliary processes.
+        // Check the actual outcome even on a zero exit, before confirming this invocation.
+        let killError = ''
+        try {
+          await control(killBy, 'kill', '--signal=KILL', unit)
+        } catch (error) {
+          killError = message(error) + ': '
+        }
+        try {
+          for (;;) {
+            const output = await control(killBy, 'show', '--property=ActiveState,MainPID', unit)
+            const fields = workerProperties(output.trim())
+            const state = fields.get('ActiveState')
+            const pid = fields.get('MainPID')
+            if (!state || !pid || !/^\d+$/.test(pid))
+              throw new Error('Invalid worker state after kill')
+            if ((state === 'inactive' || state === 'failed') && pid === '0') break
+            await bounded(killBy, () => wait(Math.min(100, killBy - now())))
+          }
+        } catch (error) {
+          throw new Error(`${unit}: ${killError}${message(error)}`)
+        }
         if (confirm && invocation) await bounded(forceBy, (signal) => confirm(signal, invocation))
       }),
     )
