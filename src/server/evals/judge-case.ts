@@ -462,7 +462,10 @@ async function measureCase(
           '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
           '--ro-bind /tmp/judge-modules /tmp/node_modules',
           '--unsetenv NODE_PATH',
-          '--setenv PATH "/tmp/node_modules/.bin:$PATH"',
+          // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
+          // shadows it on PATH and only pnpm is prepared in the offline cache.
+          '--setenv PATH "/tmp/node_modules/.bin:/opt/yarn-v1.22.22/bin:$PATH"',
+          '--setenv YARN_OFFLINE true --setenv YARN_DISABLE_SELF_UPDATE_CHECK true',
           '--setenv COREPACK_HOME "$HOME/.cache/node/corepack" --setenv COREPACK_ENABLE_NETWORK 0',
           '--setenv npm_config_offline true',
           `--chdir ${dir} -- sh -c`,

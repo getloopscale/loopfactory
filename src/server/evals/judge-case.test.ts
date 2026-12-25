@@ -161,14 +161,31 @@ describe('judgeCase', () => {
     'pnpm vitest run',
     'pnpm exec vitest run',
     'npm run test+unit',
+    'pnpm run test+unit',
+    'yarn test',
+    'yarn run test+unit',
   ])('runs %s offline in a fresh checkout with no installed dependencies', async (command) => {
-    const { run } = fixture(fix, { 'answer.js': 'module.exports = -1' })
+    const { run, sandbox } = fixture(fix, { 'answer.js': 'module.exports = -1' })
+    const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await run([{ name: 'test', command }])).toMatchObject({
       status: 'failed',
       command,
       failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
       evidence: [{ command, referenceExitCode: 0, exitCode: 1 }],
     })
+    expect(sandbox.specs).toHaveLength(1)
+    const checks = execute.mock.calls.filter(([cmd]) => cmd.startsWith('bwrap '))
+    expect(checks).toHaveLength(2)
+    for (const [i, phase] of ['reference', 'candidate'].entries()) {
+      expect(checks[i]).toEqual([
+        expect.stringContaining(`--bind /tmp/judge-${phase} /tmp`),
+        { timeoutMs: DEFAULT_CHECK_MS },
+      ])
+      expect(checks[i][0]).toContain(command.replace(/^npx /, 'npx --no-install '))
+      expect(checks[i][0]).toContain('--setenv YARN_OFFLINE true')
+      expect(checks[i][0]).toContain('--setenv COREPACK_ENABLE_NETWORK 0')
+      expect(checks[i][0]).toContain('--setenv npm_config_offline true')
+    }
   })
 
   it.each([
