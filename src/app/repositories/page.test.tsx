@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { OverlayView } from '../../shared/overlay'
 import type { DoctorItem, RepositoriesView } from '../../shared/panel'
 import { CopyProvider, LANGUAGE_KEY, type Language } from '../lib/copy'
 import { en } from '../lib/copy/en'
@@ -42,11 +43,26 @@ const on = {
   unprovenIntegrationChecks: [],
 } as unknown as RepositoriesView['repositories'][number]
 
+function overlayResponse(url: string) {
+  const name = new URL(url, 'http://localhost').searchParams.get('repository')
+  return Response.json({
+    incomplete: false,
+    proven: [],
+    instructions: { builder: `Instructions for ${name}` },
+    checks: [],
+    fixes: [],
+    runLimitMinutes: 90,
+    skills: [],
+    history: [],
+  } satisfies OverlayView)
+}
+
 function show(language: Language, body: RepositoriesView, items: DoctorItem[] = []) {
   window.localStorage.setItem(LANGUAGE_KEY, language)
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
+      if (url.startsWith('/api/panel/overlay?')) return overlayResponse(url)
       // The doctor of an enabled repository asks for its own report.
       const answer = String(url).endsWith('/doctor')
         ? { at: '2026-11-04T10:00:00Z', items }
@@ -148,12 +164,15 @@ describe('the repositories page in two languages', () => {
 
     const current = () => document.querySelector('[aria-current="true"]')?.textContent ?? ''
     expect(current()).toContain('paulo/one')
+    expect(await screen.findByText(/Instructions for paulo\/one/)).toBeTruthy()
     expect(screen.getAllByText(/· paulo\/one/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/· paulo\/two/)).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: `${en.repositories.settingsOf} paulo/two` }))
 
     await waitFor(() => expect(current()).toContain('paulo/two'))
+    expect(await screen.findByText(/Instructions for paulo\/two/)).toBeTruthy()
+    expect(screen.queryByText(/Instructions for paulo\/one/)).toBeNull()
     expect(screen.getAllByText(/· paulo\/two/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/· paulo\/one/)).toBeNull()
   })
@@ -172,6 +191,7 @@ describe('the repositories page in two languages', () => {
     expect(await screen.findByText('No proof yet')).toBeTruthy()
     const prove = await screen.findByRole('button', { name: en.doctor.prove })
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/panel/overlay?')) return overlayResponse(url)
       if (url.endsWith('/checks/prove')) {
         return Response.json(
           init?.method === 'POST'
@@ -227,6 +247,7 @@ describe('the settings form of a repository', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/panel/overlay?')) return overlayResponse(url)
         if (url === '/api/agents/assist-setup' && assistant) return assistant()
         if (url === '/api/panel/repositories/paulo/app/setup')
           return Response.json({
