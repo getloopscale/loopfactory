@@ -11,6 +11,7 @@ import {
 import { businessRequest, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
+import { commitAuthorProblem } from '../factory/commit-author'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
 import { DOMAIN, validBranch } from '../factory/repo-config'
 import { NEEDS_APPROVAL } from '../factory/run-types'
@@ -96,6 +97,8 @@ export type RepositoryPatch = {
   releaseMode?: 'manual' | 'trial' | 'auto' | null
   /** How long a run may last, in minutes; `null` clears it, so the factory's default applies. */
   runLimitMinutes?: number | null
+  /** The author of every commit the factory makes there (#1551); `null` clears it, so the App is author. */
+  commitAuthor?: { name: string; email: string } | null
   /** The sandbox image: `browser` has a headless browser preinstalled, `go` a Go toolchain. */
   sandboxImage?: 'default' | 'browser' | 'go'
   /** From this many minutes of lead time a task is at risk; `null` clears it, so the default applies. */
@@ -150,6 +153,10 @@ export function patchProblem(patch: RepositoryPatch, agents: string[]): string |
     (patch.fixes ? fixesProblem(patch.fixes) : undefined) ??
     (patch.riskPatterns ? riskPatternsProblem(patch.riskPatterns) : undefined)
   if (listed) return listed
+  if (patch.commitAuthor) {
+    const author = commitAuthorProblem(patch.commitAuthor)
+    if (author) return author
+  }
   const minutes = patch.runLimitMinutes
   if (minutes != null && (minutes < MIN_RUN_MINUTES || minutes > MAX_RUN_MINUTES)) {
     return `a run may last from ${MIN_RUN_MINUTES} to ${MAX_RUN_MINUTES} minutes`
@@ -222,6 +229,7 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       reviewer: row?.reviewer ?? null,
       releaseMode: row?.releaseMode ?? null,
       runLimitMinutes: row?.runLimitMinutes ?? null,
+      commitAuthor: row?.commitAuthor ?? null,
       sandboxImage: row?.sandboxImage ?? 'default',
       leadTimeAtRiskMinutes: row?.leadTimeAtRiskMinutes ?? null,
       leadTimeOverdueMinutes: row?.leadTimeOverdueMinutes ?? null,
@@ -424,6 +432,14 @@ export async function saveRepository(
     ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
     ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
     ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
+    ...(patch.commitAuthor === undefined
+      ? {}
+      : {
+          commitAuthor: patch.commitAuthor && {
+            name: patch.commitAuthor.name.trim(),
+            email: patch.commitAuthor.email.trim(),
+          },
+        }),
     ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
     ...(patch.leadTimeAtRiskMinutes === undefined
       ? {}

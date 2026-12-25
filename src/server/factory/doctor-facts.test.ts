@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { FakeGithub } from '../../test/fake-github'
+
 import { AGENT_GUIDES, LOCKFILES, appAccessItem, readOf, unread } from './doctor'
 import {
   firstFile,
@@ -7,6 +9,7 @@ import {
   readBranches,
   readCodebase,
   readImage,
+  readMergeQueues,
   readSecurityPass,
 } from './doctor-facts'
 
@@ -23,6 +26,45 @@ it('reports when the latest security pass could not be read', async () => {
     read: false,
     error: 'database down',
     what: { code: 'security_pass', values: { repo: 'o/r' } },
+  })
+})
+
+describe('readMergeQueues (#1552)', () => {
+  it('reads the merge queue of the integration and the pre-release branch', async () => {
+    const api = new FakeGithub()
+    api.repo('o/r').prepare().mergeQueues.set('develop', 'REBASE')
+    expect(
+      await readMergeQueues({ api, name: 'o/r', token: 't', integration: 'workspace' }),
+    ).toEqual(
+      readOf({
+        integration: 'workspace',
+        preRelease: 'develop',
+        queued: [{ branch: 'develop', mergeMethod: 'REBASE' }],
+      }),
+    )
+    expect(api.callsTo('mergeQueue').map(([branch]) => branch)).toEqual(['workspace', 'develop'])
+  })
+
+  it('reads a branch once when the integration branch is the pre-release branch', async () => {
+    const api = new FakeGithub()
+    api.repo('o/r').prepare()
+    expect(await readMergeQueues({ api, name: 'o/r', token: 't', integration: 'develop' })).toEqual(
+      readOf({ integration: 'develop', preRelease: 'develop', queued: [] }),
+    )
+    expect(api.callsTo('mergeQueue')).toHaveLength(1)
+  })
+
+  it('is not read when the rulesets could not be read, never fine', async () => {
+    const api = new FakeGithub()
+    api.repo('o/r').prepare()
+    api.fail('mergeQueue', new Error('GitHub answered 502 reading the rules'))
+    expect(
+      await readMergeQueues({ api, name: 'o/r', token: 't', integration: 'workspace' }),
+    ).toMatchObject({
+      read: false,
+      error: 'GitHub answered 502 reading the rules',
+      what: { code: 'merge_queue', values: { repo: 'o/r', branches: 'workspace, develop' } },
+    })
   })
 })
 

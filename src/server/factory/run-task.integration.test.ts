@@ -656,6 +656,11 @@ class RealGit {
     return this.git('rev-parse', `refs/heads/${branch}`)
   }
 
+  /** One line per commit of `range` on the remote, in `format`. */
+  log(range: string, format: string): string[] {
+    return this.git('log', `--format=${format}`, range).split('\n').filter(Boolean)
+  }
+
   show(sha: string, path: string): string {
     return execFileSync('git', ['--git-dir', this.remote, 'show', `${sha}:${path}`], {
       encoding: 'utf8',
@@ -1759,6 +1764,50 @@ describe('runTask', () => {
       const remote = git.remoteHead('factory/7')
       expect(remote).toMatch(/^[0-9a-f]{40}$/)
       expect(git.show(remote, 'detached.txt')).toBe('made on a detached HEAD\n')
+    } finally {
+      await git.close()
+    }
+  })
+
+  it("gives every pushed commit the repository's commit author, the App committing, with no trailer (#1551)", async () => {
+    const id = await seedTask()
+    await getDb()
+      .insert(repository)
+      .values({
+        fullName: 'paulo/app',
+        enabled: true,
+        commitAuthor: { name: 'Paulo Owner', email: 'paulo@example.com' },
+      })
+    const git = await RealGit.open()
+    try {
+      const builder: CodingHarness = {
+        name: 'f',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          // A commit the agent made by itself, under the sandbox's own identity, then work left uncommitted.
+          await writeFile(join(input.cwd, 'own.txt'), 'committed by the agent\n')
+          const agent = ['-c', 'user.name=agent', '-c', 'user.email=agent@sandbox']
+          execFileSync('git', [...agent, 'add', '-A'], { cwd: input.cwd })
+          execFileSync('git', [...agent, 'commit', '-qm', 'the agent commits'], { cwd: input.cwd })
+          await writeFile(join(input.cwd, 'left.txt'), 'left for the factory\n')
+          return { ok: true, timedOut: false, summary: 'done' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id)
+
+      const pushed = git.log(`workspace..factory/7`, '%an <%ae>|%cn <%ce>|%(trailers:only)')
+      expect(pushed.length).toBeGreaterThanOrEqual(2)
+      for (const line of pushed) {
+        expect(line).toBe(
+          'Paulo Owner <paulo@example.com>|aifactory[bot] <bot@users.noreply.github.com>|',
+        )
+      }
+      const head = git.remoteHead('factory/7')
+      expect(git.show(head, 'own.txt')).toBe('committed by the agent\n')
+      expect(git.show(head, 'left.txt')).toBe('left for the factory\n')
+      // The integration branch's own commit is untouched.
+      expect(git.log('workspace', '%H')).toEqual([git.baseHead])
     } finally {
       await git.close()
     }

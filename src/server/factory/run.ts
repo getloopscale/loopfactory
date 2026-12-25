@@ -36,6 +36,7 @@ import {
   resolutionProblems,
   withConflictFiles,
 } from './merge-base'
+import { rewriteAuthors } from './commit-author'
 import { artifactsAt, storeEvidence } from './artifacts'
 import { evidenceOfNote } from './ci-wait'
 import { BaseProbe, sameChecks } from './base-checks'
@@ -418,6 +419,8 @@ export class Run {
 
   /** The merge commit the merge agent resolved: the review reads only that resolution (#227). */
   private resolvedMerge: string | undefined
+  /** The integration heads this run merged into the work: their commits are never given the commit author. */
+  private mergedHeads: string[] = []
   /** The head of the integration branch `mergedBeforeIntegration` fetched, which approved work is compared with. */
   private integrationHead: string | undefined
   /**
@@ -471,6 +474,17 @@ export class Run {
     // tools this sandbox does not have, and they are not this factory's gate, which is the checks and the
     // review. `-c` outranks the repository's own `core.hooksPath`.
     return `GIT_CONFIG_GLOBAL=${GITCONFIG} git -c core.hooksPath=/dev/null -C ${this.repoDir}`
+  }
+  /**
+   * Writes the factory's commit identity into the sandbox: the App, and the repository's commit author when it
+   * has one (#1551). Written again before each of the factory's own commits, since an agent pass may have
+   * changed the file in between.
+   */
+  private async writeIdentity(): Promise<void> {
+    await this.backend.uploadFile(
+      GITCONFIG,
+      gitConfig(this.c.deps.author, this.c.repo.commitAuthor),
+    )
   }
   private get timeouts(): Timeouts {
     return fitToSession(this.c.deps.timeouts ?? DEFAULT_TIMEOUTS, this.c.deps.sandbox.maxSessionMs)
@@ -1431,10 +1445,21 @@ export class Run {
     // ever parsed by a shell (the SDK does not export its quoting helper).
     // What the agent committed by itself (a merge, say) goes as it is, with nothing added to it.
     if (uncommitted) {
-      await backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+      await this.writeIdentity()
       await backend.uploadFile(COMMIT_MESSAGE, `${message}\n`)
       await must(backend, `${git} add -A`)
       await must(backend, `${git} commit -F ${COMMIT_MESSAGE}`)
+    }
+    // A repository with a commit author gets it on every commit that leaves, a merge the agent made by itself
+    // included; commits the integration branch or GitHub already has are never rewritten (#1551).
+    const commitAuthor = this.c.repo.commitAuthor
+    if (commitAuthor) {
+      await this.writeIdentity()
+      await rewriteAuthors(backend, git, commitAuthor, [
+        this.remoteHead,
+        this.baseSha,
+        ...this.mergedHeads,
+      ])
     }
     // What is about to leave the sandbox, kept so a refused push can be explained.
     const since = uncommitted ? 'HEAD~1' : this.remoteHead || this.baseSha
@@ -2281,7 +2306,8 @@ export class Run {
         `the checkout has uncommitted changes before merging ${head.slice(0, 7)}: ${dirty.split('\n').slice(0, 5).join(', ')}`,
       )
     }
-    await backend.uploadFile(GITCONFIG, gitConfig(this.c.deps.author))
+    await this.writeIdentity()
+    this.mergedHeads.push(head)
     const merged = await mergeIntegration(backend, git, head)
     if ('upToDate' in merged) return merged
     if ('merged' in merged) {
@@ -2353,7 +2379,11 @@ export class Run {
     }
     const merging = await backend.execute(`${git} rev-parse -q --verify MERGE_HEAD`)
     const left = (await must(backend, `${git} diff --name-only --diff-filter=U`)).stdout.trim()
-    if (merging.exitCode === 0 && left === '') await must(backend, `${git} commit --no-edit`)
+    if (merging.exitCode === 0 && left === '') {
+      // The merge agent's pass could have written the identity file: the factory's commit takes its own.
+      await this.writeIdentity()
+      await must(backend, `${git} commit --no-edit`)
+    }
     const problems = await resolutionProblems(backend, git, { work, base: head })
     if (problems.length > 0) {
       throw new StageFailure(
@@ -2510,9 +2540,9 @@ export class Run {
    * agent has to do it: a conflict that needs judgement leaves the branch as it was.
    */
   private async mergeWithoutAgent(): Promise<string | undefined> {
-    const { deps, branch } = this.c
+    const { branch } = this.c
     if (!this.c.continuation?.feedback?.startsWith(CONFLICT_NOTE_OPENING)) return undefined
-    await this.backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+    await this.writeIdentity()
     const merged = await mergeIntegration(this.backend, this.git, this.baseSha)
     if (!('merged' in merged)) return undefined
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
