@@ -57,6 +57,13 @@ describe('parseQuestion', () => {
 describe('builderQuestion', () => {
   it.each([
     'Can I edit ./.github/workflows/ci.yml?',
+    'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    'Can I edit README.md or can I edit .github/workflows/ci.yml?',
+    'Can I edit README.md and .github/workflows/ci.yml?',
+    'May I add the CI workflow file at `.github/workflows/ci.yml`?',
+    'Can I edit README.md or add the workflow at .github/workflows/ci.yml?',
+    'Can I edit README.md or could you grant an exception for the file ".github/workflows/ci.yml"?',
+    'Can you grant an exception for docs/ or can you grant an exception for .github/workflows/ci.yml?',
     'Will you allow me to update `.github/workflows/ci.yml`?',
     'Can you grant an exception for .github/workflows/ci.yml?',
   ])('offers a feasible choice for %s', (asked) => {
@@ -68,6 +75,12 @@ describe('builderQuestion', () => {
 
   it.each([
     'May I add `.github-example/ci.yml`?',
+    'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?',
+    'Should I add `.github/workflows/ci.yml` to the list of manual steps?',
+    'Can I remove the file `.github/workflows/ci.yml` from scope?',
+    'Should I add .github/workflows/ci.yml as a manual step?',
+    'Should I remove .github/workflows/ci.yml and README.md from scope?',
+    'Should I change `.github/workflows/ci.yml` in the documentation or keep the example?',
     'I lack permission to edit .github/workflows/ci.yml. Should I deliver the rest?',
     'You cannot grant an exception for .github/. Should I document the manual step?',
     'Can I edit README.md to describe .github/workflows/ci.yml?',

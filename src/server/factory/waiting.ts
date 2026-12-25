@@ -42,28 +42,57 @@ export function parseQuestion(text: string): string | undefined {
   return body.slice(0, QUESTION_MAX)
 }
 
-// Match the object of a permission request. A path mentioned elsewhere may just explain the options.
-const EDIT_REQUEST =
-  /\b(?:(?:may|can|could|should) (?:I|we)|(?:can|could|will|would) you (?:allow|permit) (?:me|us) to|(?:do I have|do we have) permission to) (?:add|create|edit|change|modify|update|remove|delete|write to)\s+/i
-const EXCEPTION_REQUEST =
-  /\b(?:can|could|will|would) you (?:grant|allow|make) (?:an|the) exception for\s+/i
+// Inspect each request, keeping the path tied to its verb rather than scanning the rest of the question.
+const PERMISSION =
+  /\b(?:(?:may|can|could|should) (?:I|we)|(?:can|could|will|would) you (?:allow|permit) (?:me|us) to|(?:do I have|do we have) permission to|(?:can|could|will|would) you(?= (?:grant|allow|make) (?:an|the) exception))\s+/gi
+const ACTION =
+  /^(?:add|create|edit|change|modify|update|remove|delete|write to|(?:grant|allow|make) (?:an|the) exception for)\s+/i
+const TARGET =
+  /^(?:(?:the|a|an)\s+)?(?:(?:(?:CI\s+)?workflow(?:\s+file)?|file|directory|folder|path)\s+(?:(?:at|named|under)\s+)?)?(?:[`"']([^`"'\n]+)[`"']|([^\s?,;]+))/i
+// Adding a path to a checklist or removing it from scope changes the requirements, not the file.
+const REFERENCE =
+  /^\s+(?:to|from|in|on|under|as)\s+(?:(?:the|our|this|my|a)\s+)?(?:acceptance|criteria|requirements?|scope|plan|issue|description|docs?|documentation|readme|example|list|checklist|manual steps?|instructions?)\b/i
+
+function* requestedFiles(asked: string) {
+  for (const request of asked.matchAll(PERMISSION)) {
+    let rest = asked.slice(request.index + request[0].length)
+    // A final qualifier such as "from scope" can apply to a whole list of files.
+    const files: string[] = []
+    while (rest) {
+      const action = ACTION.exec(rest)
+      if (action) {
+        yield* files
+        files.length = 0
+        rest = rest.slice(action[0].length)
+      } else if (!files.length) break
+      const target = TARGET.exec(rest)
+      if (!target) break
+      const file = target[1] ?? target[2]
+      if (!file) break
+      files.push(file)
+      rest = rest.slice(target[0].length)
+      const next = /^(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)/i.exec(rest)
+      if (!next) break
+      rest = rest.slice(next[0].length)
+    }
+    if (!REFERENCE.test(rest)) yield* files
+  }
+}
 
 /** An answer can settle scope, but cannot authorize the builder to change a forbidden file. */
 export function builderQuestion(asked: string): string {
-  const request = EDIT_REQUEST.exec(asked) ?? EXCEPTION_REQUEST.exec(asked)
-  if (!request) return asked
-  const target = asked.slice(request.index + request[0].length)
-  const file = /^`([^`\n]+)`/.exec(target)?.[1] ?? /^[^\s?,;]+/.exec(target)?.[0]
-  if (!file) return asked
-  const root = forbiddenRoot(file)
-  if (!root) return asked
-  const path = file.replace(/^(\.\/)+/, '')
-  return (
-    `The factory cannot edit files under \`${root}\`, even with your permission. ` +
-    `Should I continue without changing \`${path}\`?\n\n` +
-    'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
-    'No: Tell me what to do instead within that restriction.'
-  )
+  for (const file of requestedFiles(asked)) {
+    const root = forbiddenRoot(file)
+    if (!root) continue
+    const path = file.replace(/^(\.\/)+/, '')
+    return (
+      `The factory cannot edit files under \`${root}\`, even with your permission. ` +
+      `Should I continue without changing \`${path}\`?\n\n` +
+      'Yes: I’ll finish the permitted work and leave that change to a person.\n' +
+      'No: Tell me what to do instead within that restriction.'
+    )
+  }
+  return asked
 }
 
 /**

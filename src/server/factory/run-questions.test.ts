@@ -60,11 +60,12 @@ describe('a question at the end of a builder summary (#871)', () => {
     })
   }
 
-  it('parks on a scope decision instead of asking for a workflow exception (#1543)', async () => {
-    const run = builderRun(
-      true,
-      'QUESTION: May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
-    )
+  it.each([
+    'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    'Can I edit README.md or can I edit .github/workflows/ci.yml?',
+  ])('parks on a scope decision for %s (#1543)', async (question) => {
+    const run = builderRun(true, `QUESTION: ${question}`)
     await expect(run.rework()).rejects.toThrow('parked')
     expect(run.asked).toEqual([
       [
@@ -75,6 +76,20 @@ describe('a question at the end of a builder summary (#871)', () => {
         3,
       ],
     ])
+  })
+
+  it('parks on the original scope options when the workflow is only a requirement', async () => {
+    const question =
+      'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?'
+    const run = builderRun(true, `QUESTION: ${question}`)
+    await expect(run.rework()).rejects.toThrow('parked')
+    expect(run.asked).toEqual([[question, 3]])
+  })
+
+  it('never parks on a forbidden edit request when questions are disabled', async () => {
+    const run = builderRun(false, 'QUESTION: May I add the file `.github/workflows/ci.yml`?')
+    await run.rework()
+    expect(run.asked).toEqual([])
   })
 
   it('asks a question with a blank line before its options, whole', async () => {
