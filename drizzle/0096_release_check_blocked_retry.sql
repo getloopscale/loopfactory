@@ -1,0 +1,2 @@
+DROP INDEX "release_check_round_repository_tag";--> statement-breakpoint
+CREATE UNIQUE INDEX "release_check_round_repository_tag" ON "release_check_round" USING btree ("repository","tag") WHERE "release_check_round"."state" <> 'blocked';
