@@ -218,6 +218,23 @@ export async function createIsolatedSandbox(
   return whenSlotFree(() => provider.create(spec), slot)
 }
 
+/** Only meaningful for a provider refusal while restoring a named snapshot. */
+export function missingSnapshot(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { statusCode, status, response, message } = error as {
+    statusCode?: number
+    status?: number
+    response?: { status?: number }
+    message?: string
+  }
+  return (
+    statusCode === 404 ||
+    status === 404 ||
+    response?.status === 404 ||
+    (typeof message === 'string' && /^404: template '[^']+' not found$/i.test(message))
+  )
+}
+
 /**
  * Restores a sandbox from a snapshot, after the same check as a new one, and waits for a slot the same way. Saving
  * the snapshot stopped the run's own sandbox, so another run can take that slot before the restore asks for it.

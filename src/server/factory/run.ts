@@ -204,6 +204,7 @@ import {
 import {
   assertIsolated,
   createIsolatedSandbox,
+  missingSnapshot,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
   type EgressRule,
@@ -451,10 +452,11 @@ export class Run {
     private readonly baseSha: string,
     /** When the first sandbox started, which is when the run's time began to run out. */
     private readonly startedAt: number,
+    private readonly restored: boolean,
   ) {
     this.sessionStartedAt = startedAt
     this.cost = c.resuming?.costUsd ?? 0
-    this.sessionId = c.resuming?.sessionId
+    this.sessionId = restored ? c.resuming?.sessionId : undefined
     this.requestedChange = ownerRequest(c.continuation ?? c.startingOver)
   }
 
@@ -712,19 +714,28 @@ export class Run {
    * Creates the run's sandbox, or restores it when the run resumes. A run waits for a slot as long as it holds its
    * job (#405): only an abort ends the wait. The run's time starts when it has a sandbox, not while it waited.
    */
-  static async startSandbox(
-    c: RunContext,
-    spec: SandboxSpec,
-    prep: Preparation,
-  ): Promise<{ started: IsolatedSandbox; startedAt: number }> {
+  static async startSandbox(c: RunContext, spec: SandboxSpec, prep: Preparation) {
     const { deps, resuming } = c
     const slot = { limitMs: Infinity, signal: c.signal }
-    const started = await prep.step('sandbox', () =>
-      resuming
-        ? restoreIsolatedSandbox(deps.sandbox, resuming.snapshotId, withoutCredential(spec), slot)
-        : createIsolatedSandbox(deps.sandbox, withoutCredential(spec), slot),
-    )
-    return { started, startedAt: Date.now() }
+    const bare = withoutCredential(spec)
+    return prep.step('sandbox', async () => {
+      if (resuming) {
+        try {
+          const started = await restoreIsolatedSandbox(
+            deps.sandbox,
+            resuming.snapshotId,
+            bare,
+            slot,
+          )
+          return { started, startedAt: Date.now(), restored: true }
+        } catch (error) {
+          // A snapshot can belong to a previous provider account. Keep the answer claim and run budgets.
+          if (!missingSnapshot(error)) throw error
+        }
+      }
+      const started = await createIsolatedSandbox(deps.sandbox, bare, slot)
+      return { started, startedAt: Date.now(), restored: false }
+    })
   }
 
   static async open(given: RunContext): Promise<Run> {
@@ -784,12 +795,13 @@ export class Run {
     const sandboxRun = randomUUID()
     await deps.db.update(task).set({ sandboxRun }).where(eq(task.id, c.taskId))
     spec.owner = { owner: 'task', taskId: c.taskId, run: sandboxRun }
-    const { started, startedAt } = await Run.startSandbox(c, spec, prep)
+    const { started, startedAt, restored } = await Run.startSandbox(c, spec, prep)
     c.state.sandbox = started
     const sandbox = await Run.withFreshCredentials(c, started, spec.egress)
     c.state.sandbox = sandbox
     // The snapshot did its job; keeping it only costs storage.
-    if (resuming) await deps.sandbox.deleteSnapshot?.(resuming.snapshotId).catch(() => {})
+    if (restored && resuming)
+      await deps.sandbox.deleteSnapshot?.(resuming.snapshotId).catch(() => {})
     // A renewed session replaces the sandbox, so an abort stops the one the run is in when it comes.
     c.signal?.addEventListener('abort', () => void c.state.sandbox?.stop().catch(() => {}), {
       once: true,
@@ -798,7 +810,7 @@ export class Run {
     // The clone and the fetch of the branch are the factory's own git: the credential is on only for them.
     const online: GithubStep = (step) => gateOf(spec.egress).during(step)
     const { repoDir, baseSha } = await prep.step('clone', () =>
-      Run.checkout(c, sandbox.backend, online),
+      Run.checkout(c, sandbox.backend, online, restored),
     )
     // A restored disk can still hold another role's or a formerly trusted pass's files.
     if (c.resuming) await must(sandbox.backend, resetSkills)
@@ -822,6 +834,7 @@ export class Run {
         repoDir,
         baseSha,
         startedAt,
+        restored,
       )
       run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
       if (c.knowledge !== false) {
@@ -910,9 +923,14 @@ export class Run {
    * The clone and the fetch of the branch are the factory's own git: `online` attaches the credential for each of
    * them alone, and every local step (the checkout, `rev-parse`) runs without it.
    */
-  private static async checkout(c: RunContext, backend: SandboxBackend, online: GithubStep) {
+  private static async checkout(
+    c: RunContext,
+    backend: SandboxBackend,
+    online: GithubStep,
+    restored: boolean,
+  ) {
     const { resuming, continuation, branch, row } = c
-    if (resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
+    if (restored && resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
     const { repoDir } = await cloneRepository(
       backend,
       {
@@ -923,7 +941,7 @@ export class Run {
       online,
     )
     const baseSha = (await must(backend, `git -C ${repoDir} rev-parse HEAD`)).stdout.trim()
-    if (continuation) {
+    if (continuation || (resuming && (await c.api.branchHead(row.repository, c.token, branch)))) {
       // The agent's earlier work is on the remote branch; start from it, not from the default branch.
       const network = networkGit(repoDir, githubUrl(row.repository))
       await must(backend, network.prepare)
@@ -1498,7 +1516,8 @@ export class Run {
     const guided = this.c.continuation?.conversation ? this.c.continuation.feedback : undefined
     if (guided !== undefined) return this.guidedPass(guided, timeoutMs)
     if (resuming) {
-      if (!builder.resume) throw new StageFailure(`${builder.name} cannot resume a session`)
+      if (this.restored && !builder.resume)
+        throw new StageFailure(`${builder.name} cannot resume a session`)
       await this.restoreWaitingState(resuming)
       await enterRunStage(deps.db, taskId, 'build', {
         ...agentFacts(builder),
@@ -1516,17 +1535,26 @@ export class Run {
             ? `\n\nThe answer above is the owner's change request. ${OWNER_CHANGE_RULE}`
             : `\n\nOwner's change request:\n\n${this.requestedChange}\n\n${OWNER_CHANGE_RULE}`
       }
-      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, selection) =>
-        builder.resume!(backend, resuming.sessionId, {
+      if (!this.restored) {
+        const context = this.plan
+          ? givenPlanPrompt(this.buildInput(), this.plan, 'the planner')
+          : buildPrompt(this.buildInput())
+        prompt = `${context}\n\nThe previous sandbox was lost. Check the checkout for earlier work.\n\n${prompt}`
+      }
+      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, selection) => {
+        const input = {
           onEvent,
           ...selection,
           live,
           cwd: repoDir,
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
-          role: 'builder',
-        }),
-      )
+          role: 'builder' as const,
+        }
+        return this.restored
+          ? builder.resume!(backend, resuming.sessionId, input)
+          : builder.run(backend, input)
+      })
     }
     await enterRunStage(deps.db, taskId, 'build', {
       ...agentFacts(builder),
@@ -1620,7 +1648,7 @@ export class Run {
    * builder's uncommitted work, which putting the checkout back after the install would throw away.
    */
   private async installProject(): Promise<void> {
-    if (this.c.resuming) return
+    if (this.restored) return
     this.installed = await prepareInstall(
       this.backend,
       this.repoDir,

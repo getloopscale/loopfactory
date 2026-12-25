@@ -6777,6 +6777,83 @@ describe('runTask waiting for an answer', () => {
     })
   })
 
+  it.each(['pushed branch', 'integration branch'])(
+    'recovers an answered question from the %s when the snapshot template is missing',
+    async (source) => {
+      const id = await seedTask()
+      const pushed = source === 'pushed branch'
+      const note = 'Keep the existing function signature.'
+      if (pushed) branchPushed()
+      const original = new FakeSandbox(changed())
+      const builder = askingBuilder()
+      await runTask(
+        deps(original, { harness: builder }),
+        id,
+        undefined,
+        pushed ? { feedback: note } : undefined,
+      )
+      replies(owner())
+      await poll(original)
+
+      const sandbox = new FakeSandbox(changed())
+      const restore = vi
+        .spyOn(sandbox, 'restore')
+        .mockRejectedValue(new Error("404: template 'snap-1' not found"))
+      const prompts: string[] = []
+      builder.run = async (_backend, input) => {
+        prompts.push(input.prompt)
+        dirty = true
+        return { ok: true, summary: 'Counted the ellipsis.', sessionId: 'fresh', costUsd: 0.1 }
+      }
+      const result = await resumeTask(deps(sandbox, { harness: builder }), id)
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+      expect(restore).toHaveBeenCalledExactlyOnceWith('snap-1', expect.anything())
+      expect(sandbox.specs).toHaveLength(1)
+      expectCredentialOnlyForNetworkSteps(sandbox)
+      const commands = sandbox.backend.commands
+      expect(commands.some((c) => c.includes('fetch origin factory/7'))).toBe(pushed)
+      expect(
+        commands.some((c) =>
+          c.includes(pushed ? 'checkout -B factory/7 FETCH_HEAD' : 'checkout -b factory/7'),
+        ),
+      ).toBe(true)
+      expect(builder.seen).toEqual([])
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('Write truncate(text, max).')
+      expect(prompts[0]).toContain('Should max count the ellipsis?')
+      expect(prompts[0]).toContain('Yes, count it.')
+      expect(prompts[0]).toContain('from paulo')
+      if (pushed) expect(prompts[0]).toContain(note)
+      const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
+      expect(stored.resumedAt).not.toBeNull()
+      const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+      expect(events.map((e) => e.detail)).toContainEqual(
+        expect.objectContaining({ resumed: true, attempt: stored.attempt }),
+      )
+      const done = events.find((e) => e.stage === 'done')!
+      expect((done.detail as { costUsd: number }).costUsd).toBeGreaterThan(0.15)
+    },
+  )
+
+  it.each(['restore', 'create'])(
+    'propagates a %s failure without retrying a fresh sandbox',
+    async (step) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const run = deps(sandbox, { harness: askingBuilder() })
+      await runTask(run, id)
+      replies(owner())
+      await poll(sandbox)
+      const failure = new Error('503: provider unavailable')
+      vi.spyOn(sandbox, 'restore').mockRejectedValue(
+        step === 'restore' ? failure : new Error("404: template 'snap-1' not found"),
+      )
+      const create = vi.spyOn(sandbox, 'create').mockRejectedValue(failure)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'failed', stage: 'sandbox' })
+      expect(create).toHaveBeenCalledTimes(step === 'restore' ? 0 : 1)
+    },
+  )
+
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(changed())
