@@ -1180,6 +1180,13 @@ export const en = {
       ask: 'Let the agent ask me questions on the issue when something is unclear',
       reviewPulls:
         'Review pull requests the factory did not open, when their author can write to the repository (a comment, never an approval)',
+      commitAuthor: 'Commit author',
+      commitAuthorName: 'Commit author name',
+      commitAuthorEmail: 'Commit author email',
+      commitAuthorNamePlaceholder: 'The App (the default)',
+      commitAuthorEmailPlaceholder: 'owner@example.com',
+      commitAuthorHelp:
+        "The author of every commit the factory makes in this repository: the builder's, the merge agent's and its own merges, with no Co-authored-by or other trailer. The GitHub App stays the committer, so GitHub shows the commit as authored by this person and committed by the App. The factory does not sign its commits, so GitHub shows no Verified badge on them, as on its other commits. Merges GitHub makes itself through a pull request keep the App as author. Leave both empty to keep the App as author.",
       builder: 'Builder',
       reviewer: 'Reviewer',
       release: 'Release',

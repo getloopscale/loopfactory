@@ -1664,6 +1664,13 @@ export const ptBR: Copy = {
       ask: 'Deixar o agente me fazer perguntas na issue quando algo não estiver claro',
       reviewPulls:
         'Revisar pull requests que a fábrica não abriu, quando o autor pode escrever no repositório (um comentário, nunca uma aprovação)',
+      commitAuthor: 'Autor dos commits',
+      commitAuthorName: 'Nome do autor dos commits',
+      commitAuthorEmail: 'E-mail do autor dos commits',
+      commitAuthorNamePlaceholder: 'O App (o padrão)',
+      commitAuthorEmailPlaceholder: 'dono@example.com',
+      commitAuthorHelp:
+        'O autor de cada commit que a fábrica faz neste repositório: os do construtor, os do agente de merge e os merges dela, sem Co-authored-by nem outro trailer. O GitHub App continua sendo o committer, então o GitHub mostra o commit como de autoria desta pessoa e commitado pelo App. A fábrica não assina os commits, então o GitHub não mostra o selo Verified neles, como nos outros commits dela. Os merges que o próprio GitHub faz em um pull request mantêm o App como autor. Deixe os dois vazios para manter o App como autor.',
       builder: 'Construtor',
       reviewer: 'Revisor',
       release: 'Versão final',

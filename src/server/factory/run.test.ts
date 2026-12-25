@@ -808,12 +808,27 @@ describe('the push of a run', () => {
   /** A run with only what `commitAndPush` touches, on a fake sandbox wrapped as `Run.open` wraps it. */
   function pushing(
     paths: string,
-    over: { remoteHead?: string; known?: boolean; refused?: boolean } = {},
+    over: {
+      remoteHead?: string
+      known?: boolean
+      refused?: boolean
+      commitAuthor?: { name: string; email: string }
+    } = {},
   ) {
+    const log: string[] = []
     const fake = new FakeSandbox((command) => {
+      log.push(command)
       if (over.refused && command.includes(' push origin ')) {
         return { exitCode: 1, stderr: 'refused' }
       }
+      // The agent merged by itself: one outgoing commit, by the agent, which the commit author replaces.
+      if (command.includes(' rev-list --reverse --topo-order --parents HEAD ')) {
+        return { stdout: 'abc123 base000\n' }
+      }
+      if (command.includes(' log -1 --date=raw ')) {
+        return { stdout: 'agent\x00agent@sandbox\x001 +0000\x00tree1\n' }
+      }
+      if (command.includes(' commit-tree ')) return { stdout: 'new1234\n' }
       if (command.includes('status --porcelain')) return { stdout: ' M src/a.ts\n' }
       if (command.includes('log --format= --name-only')) return { stdout: paths }
       if (command.includes('cat-file -e')) return { exitCode: over.known === false ? 1 : 0 }
@@ -835,6 +850,7 @@ describe('the push of a run', () => {
         },
       },
       row: { repository: 'o/r' },
+      repo: { egress: [], ...(over.commitAuthor ? { commitAuthor: over.commitAuthor } : {}) },
       taskId: 1,
       branch: 'factory/7',
       state: { current: 'build' },
@@ -847,6 +863,7 @@ describe('the push of a run', () => {
     run.baseSha = 'base000'
     run.remoteHead = over.remoteHead ?? ''
     run.summary = ''
+    run.mergedHeads = []
     run.sandbox = (
       Run as unknown as { withCredentials: (c: unknown, s: unknown, e: EgressRule[]) => unknown }
     ).withCredentials(
@@ -862,13 +879,53 @@ describe('the push of a run', () => {
       rules,
     )
     fake.inForce = withoutGithubCredential(rules)
+    const upload = fake.backend.uploadFile.bind(fake.backend)
+    fake.backend.uploadFile = async (path: string, content: string | Buffer) => {
+      log.push(`upload ${path}\n${String(content)}`)
+      await upload(path, content)
+    }
     const push = () =>
       (
         run as unknown as { commitAndPush: (m: string, d: object) => Promise<string> }
       ).commitAndPush('msg', {})
     const ran = (pattern: RegExp) => fake.ran.filter(({ command }) => pattern.test(command))
-    return { push, asked, ran, fake }
+    return { push, asked, ran, fake, log }
   }
+
+  describe("the repository's commit author (#1551)", () => {
+    const at = (log: string[], pattern: RegExp) => log.findIndex((line) => pattern.test(line))
+
+    it('changes nothing without one: the App alone in the identity, and no rewrite', async () => {
+      const { push, log } = pushing('src/a.ts\n')
+      await push()
+      const identities = log.filter((line) => line.startsWith('upload /tmp/factory.gitconfig'))
+      expect(identities).toEqual([
+        'upload /tmp/factory.gitconfig\n[user]\n\tname = bot\n\temail = bot@example.com\n',
+      ])
+      expect(log.some((line) => / (rev-list --reverse|commit-tree|update-ref) /.test(line))).toBe(
+        false,
+      )
+    })
+
+    it('commits with it and gives it to every outgoing commit before the push', async () => {
+      const { push, log } = pushing('src/a.ts\n', {
+        commitAuthor: { name: 'Ana Owner', email: 'ana@example.com' },
+      })
+      await push()
+      const identity = /^upload \/tmp\/factory\.gitconfig\n.*\[author\]\n\tname = "Ana Owner"/s
+      expect(at(log, identity)).toBeGreaterThanOrEqual(0)
+      expect(at(log, identity)).toBeLessThan(at(log, / commit -F /))
+      const made = log.find((line) => line.includes(' commit-tree '))!
+      expect(made).toContain("GIT_AUTHOR_NAME='Ana Owner'")
+      expect(made).toContain("GIT_AUTHOR_EMAIL='ana@example.com'")
+      expect(made).toContain('commit-tree tree1 -p base000')
+      const moved = at(log, / update-ref HEAD new1234 abc123$/)
+      expect(moved).toBeGreaterThan(at(log, / commit -F /))
+      expect(moved).toBeLessThan(at(log, / push origin /))
+      // The author is never in a file the agent reads, only in the identity file and on this command line.
+      expect(log.filter((line) => line.includes('Ana Owner')).length).toBe(3)
+    })
+  })
 
   it("pushes with the run's token, without workflows, and only the push holds the credential", async () => {
     const { push, asked, ran, fake } = pushing('src/a.ts\nREADME.md\n')
@@ -1359,6 +1416,7 @@ describe('a conflict whose merge agent starts in a renewed session (#1213)', () 
         },
         timeouts: { sandboxMs: 360 * MINUTE, agentMs: 60 * MINUTE },
         github: { installationToken: async () => ({ token: 't2' }) },
+        author: { name: 'bot', email: 'bot@example.com' },
       },
       taskId: 1,
       row: { repository: 'o/r', issueNumber: 7 },
