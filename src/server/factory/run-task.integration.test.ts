@@ -132,7 +132,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   // No worker runs here: a test takes the merge-task job its run queued, and none is left for the next.
-  await getPool().query(`delete from loopzero_jobs where name = 'merge-task'`)
+  await getPool().query(`delete from loopzero_jobs where name in ('merge-task','evaluate-change')`)
   await getPool().query(
     'truncate table setting, promotion_wait, agent_event, agent_run, watch, delivery, decision, question, review, evidence, stage_event, task, ingress, repository restart identity cascade',
   )
@@ -5518,7 +5518,7 @@ describe('runTask merging an integration branch that passes the checks again', (
     const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
     const reviewer = reviewerSaying(verdictJson('approve'))
     const result = await runTask(
-      deps(sandbox, { ownRepository: 'paulo/app', reviewer }),
+      deps(sandbox, { ownRepository: 'paulo/app', reviewer, evaluationMode: 'off' }),
       id,
       undefined,
       runContinuation(undefined, undefined, undefined, queued[0]!.mergeBase),
@@ -6438,7 +6438,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
 
     const taskId = await deliverIssue(request, sandbox, okHarness, {
       readiness: { judge, drafter },
-      overrides: { ownRepository: 'paulo/app' },
+      overrides: { ownRepository: 'paulo/app', evaluationMode: 'off' },
     })
 
     expect(judged).toEqual([expect.stringContaining(request.body)])
@@ -7394,6 +7394,32 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
+  it.each([
+    ['src/server/evals/compare.ts'],
+    ['src/server/agents/prompts/readiness.ts'],
+    ['evals/baseline.json'],
+    ['src/server/evals/cases.ts'],
+  ])(
+    'hands over mixed configuration and protected changes to %s without evaluating',
+    async (path) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.includes('diff --name-status')
+            ? { stdout: `M\tsrc/server/factory/review.ts\nM\t${path}\n` }
+            : undefined,
+        ),
+      )
+      const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+      expect(result.status).toBe('handoff')
+      expect(
+        (await getPool().query("select input from loopzero_jobs where name='evaluate-change'"))
+          .rows,
+      ).toEqual([])
+      expect(seen.merges).toEqual([])
+    },
+  )
+
   it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(
@@ -7407,6 +7433,7 @@ describe('the factory always makes a pre-release', () => {
     const result = await runTask(
       deps(sandbox, {
         ownRepository: 'paulo/app',
+        evaluationMode: 'off',
         fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
       }),
       id,
@@ -7426,7 +7453,7 @@ describe('the factory always makes a pre-release', () => {
     expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
   })
 
-  it('leaves the pull request an earlier pass made ready, with auto-merge on, a draft with auto-merge off (#1073)', async () => {
+  it('queues trial by default after disabling auto-merge and restoring the draft (#1073)', async () => {
     const id = await seedTask()
     // The first pass was approved and waited for CI; the owner sent it back, and the rework touches a gate.
     const earlier = repo().pullRequest({
@@ -7440,15 +7467,24 @@ describe('the factory always makes a pre-release', () => {
     })
     const sandbox = new FakeSandbox(
       changed((c) =>
-        c.includes('diff --name-status')
-          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
-          : undefined,
+        c.endsWith('rev-parse HEAD')
+          ? { stdout: 'a'.repeat(40) }
+          : c.includes('diff --name-status')
+            ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+            : undefined,
       ),
     )
 
     const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
 
-    expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
+    expect(result).toMatchObject({ status: 'evaluating', pullRequestUrl: PR_URL })
+    const { rows } = await getPool().query(
+      "select input from loopzero_jobs where name='evaluate-change'",
+    )
+    expect(rows).toEqual([
+      { input: { taskId: id, sha: 'a'.repeat(40), eventId: expect.any(Number) } },
+    ])
+    expect(seen.comments).toEqual([])
     expect(earlier).toMatchObject({
       state: 'open',
       merged: false,

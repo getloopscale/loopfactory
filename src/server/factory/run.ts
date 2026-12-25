@@ -67,6 +67,7 @@ import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
+import { queueEvaluation } from '../evals/evaluate-change'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
   DEFAULT_CHECKS,
@@ -261,7 +262,7 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
  */
 
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
-type Held = { headline: string; reason: string; cause: HandoffCause }
+type Held = { trial?: boolean; headline: string; reason: string; cause: HandoffCause }
 
 const reviewDisagreement = (reason: string): Held => ({
   headline: 'The code and security reviewers disagree',
@@ -2381,10 +2382,17 @@ export class Run {
   /** The hold of approved work over `paths` in this task's repository (#139), or nothing. */
   private heldOver(paths: string[]): Held | undefined {
     const { row, deps } = this.c
-    return heldFor(
-      heldForEvaluation(row.repository, paths, deps.ownRepository),
-      heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts),
-    )
+    const evaluated = heldForEvaluation(row.repository, paths, deps.ownRepository)
+    const reviewed = heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts)
+    const held = heldFor(evaluated, reviewed)
+    if (held && evaluated.length && !reviewed.length && deps.evaluationMode !== 'off') {
+      return {
+        ...held,
+        trial: true,
+        reason: `${HELD_FOR_A_PERSON}: review the trial evaluation of ${evaluated.join(', ')} and merge the draft yourself`,
+      }
+    }
+    return held
   }
 
   /** The stored results of the checks on `sha`. */
@@ -3538,53 +3546,49 @@ export class Run {
       })
     // The pull request opened earlier comes back as an earlier pass left it: ready, and with auto-merge on.
     await this.holdForPerson(pull.url)
-    await api.commentOnIssue(
-      row.repository,
-      this.c.token,
-      row.issueNumber,
-      handoffComment({
-        taskId,
-        // The task as the `handoff` stage leaves it: its commit on a draft pull request.
-        facts: {
-          stage: 'handoff',
-          headSha: sha,
-          mergedSha: row.mergedSha,
-          resolvedSha: row.resolvedSha,
-          draft: true,
-        },
-        headline: held?.headline ?? 'The factory could not get this approved',
-        reason,
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        summary: outcome.summary,
-        // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
-        untrusted: this.c.knowledge === false,
-      }),
-    )
-    const handed = await this.deliver(sha, pull.url, attempt)
-    await enterRunStage(
-      deps.db,
+    const comment = handoffComment({
       taskId,
-      'handoff',
-      {
-        branch,
-        sha,
-        reason,
-        cause:
-          held?.cause ??
-          ((outcome.verdict === 'invalid'
-            ? 'review_unusable'
-            : 'review_plateau') satisfies HandoffCause),
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        costUsd: this.cost,
-        ...(this.changeFacts ? { change: this.changeFacts } : {}),
-        ...(this.risk ? { risk: this.risk } : {}),
-        attempts: attempt,
-        ...describeDelivery(handed),
+      // The task as the `handoff` stage leaves it: its commit on a draft pull request.
+      facts: {
+        stage: 'handoff',
+        headSha: sha,
+        mergedSha: row.mergedSha,
+        resolvedSha: row.resolvedSha,
+        draft: true,
       },
-      { pullRequestUrl: pull.url },
-    )
+      headline: held?.headline ?? 'The factory could not get this approved',
+      reason,
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      summary: outcome.summary,
+      // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
+      untrusted: this.c.knowledge === false,
+    })
+    if (!held?.trial)
+      await api.commentOnIssue(row.repository, this.c.token, row.issueNumber, comment)
+    const handed = await this.deliver(sha, pull.url, attempt)
+    const detail = {
+      branch,
+      sha,
+      reason,
+      cause:
+        held?.cause ??
+        ((outcome.verdict === 'invalid'
+          ? 'review_unusable'
+          : 'review_plateau') satisfies HandoffCause),
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      costUsd: this.cost,
+      ...(this.changeFacts ? { change: this.changeFacts } : {}),
+      ...(this.risk ? { risk: this.risk } : {}),
+      attempts: attempt,
+      ...describeDelivery(handed),
+    }
+    if (held?.trial) {
+      await queueEvaluation(taskId, { ...detail, cause: 'agent_configuration' }, comment)
+      return { status: 'evaluating', branch, sha, pullRequestUrl: pull.url }
+    }
+    await enterRunStage(deps.db, taskId, 'handoff', detail, { pullRequestUrl: pull.url })
     return {
       status: 'handoff',
       branch,

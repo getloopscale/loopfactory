@@ -71,6 +71,7 @@ describe('the transition table', () => {
       integrate: true,
       merged_by_person: true,
       needs_refinement: true,
+      evaluation_due: true,
       merge_due: true,
       run_step: true,
       run_stopped: true,
@@ -88,7 +89,7 @@ describe('the transition table', () => {
     }
     expect([...EVENTS].sort()).toEqual(Object.keys(events).sort())
     const pairs = EVENTS.flatMap((event) => TASK_STAGES.map((stage) => ({ event, stage })))
-    expect(pairs).toHaveLength(37 * 15)
+    expect(pairs).toHaveLength(38 * 15)
     for (const { event, stage } of pairs) {
       const declared = outcome({ stage }, event)
       expect(['action', 'ignored', 'refused'], `${stage} + ${event}`).toContain(declared?.kind)
@@ -327,6 +328,10 @@ describe('approved work while the factory merges it', () => {
       expect(outcome({ ...facts, stage: 'merge' }, event)).toEqual(merging)
     },
   )
+
+  it('only evaluates work waiting on a draft', () => {
+    expect(acting('evaluation_due', facts)).toEqual({ pr: 'evaluate_approved' })
+  })
 
   it('lets the merge-task job take it to its pull request only while it is in merge', () => {
     expect(acting('merge_due', facts)).toEqual({ merge: 'integrate_approved' })

@@ -140,6 +140,7 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     sandbox: sandboxProviderFromEnv(env),
     harness: pick,
     releaseMode: releaseModeFromEnv(env),
+    evaluationMode: env.FACTORY_EVALUATION_MODE === 'off' ? 'off' : 'trial',
     reviewer: (labels, builder) => reviewerFor(registry, reviewerChoice(labels, builder)),
     automaticReviewers: (labels, builder) =>
       automaticReviewers(registry, reviewerChoice(labels, builder)),

@@ -50,6 +50,7 @@ export type HandoffCause =
 export type HarnessChoice = CodingHarness | ((labels: string[]) => CodingHarness)
 
 export type RunTaskDeps = {
+  evaluationMode?: 'off' | 'trial'
   db: Database
   github: GithubApp
   sandbox: IsolatedSandboxProvider
@@ -127,6 +128,7 @@ export type RunTaskDeps = {
 }
 
 export type RunResult =
+  | { status: 'evaluating'; branch: string; sha: string; pullRequestUrl: string }
   | {
       status: 'done'
       branch: string

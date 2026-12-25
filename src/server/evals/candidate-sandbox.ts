@@ -1,0 +1,113 @@
+import { randomUUID } from 'node:crypto'
+import { githubEgress, dropGithubCredential } from '../factory/credential-renewal'
+import { anthropicEgress } from '../factory/harness-claude'
+import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
+import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
+import type { EvalCase } from './cases'
+import { readBounded } from './judge-case'
+
+export type EvaluationAccess = {
+  sandbox: IsolatedSandboxProvider
+  github: string
+  login: string
+}
+
+export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
+  const {
+    FACTORY_EVALUATION_E2B_API_KEY: key,
+    FACTORY_EVALUATION_GITHUB_TOKEN: github,
+    FACTORY_EVALUATION_CLAUDE_TOKEN: login,
+  } = env
+  if (!key || !github || !login) throw new Error('Missing evaluation credentials')
+  return {
+    sandbox: sandboxProviderFromEnv({
+      FACTORY_SANDBOX: 'e2b',
+      E2B_API_KEY: key,
+      // Saved panel credentials normally take precedence over the environment.
+      FACTORY_PROVIDER_KEYS_DIR: `.secrets/evaluation-${randomUUID()}`,
+    }),
+    github,
+    login,
+  }
+}
+
+function fetchCommit(repo: string, sha: string, dir: string) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[0-9a-f]{40}$/.test(sha))
+    throw new Error('Invalid evaluation checkout')
+  return `git init -q ${dir} && git -C ${dir} remote add origin https://github.com/${repo}.git && git -C ${dir} fetch --no-tags origin ${sha}`
+}
+
+/** One fresh VM per case. Only fetches precede withdrawal of the read-only GitHub token. */
+export async function runCandidate(
+  access: EvaluationAccess,
+  repository: string,
+  sha: string,
+  c: EvalCase,
+  signal: AbortSignal,
+) {
+  if (!Number.isSafeInteger(c.issueNumber)) throw new Error('Invalid case number')
+  const fetch = [
+    fetchCommit(repository, sha, '/tmp/candidate'),
+    fetchCommit(c.repository, c.baseSha, '/tmp/case'),
+  ]
+  const timeoutMs = Math.min(access.sandbox.maxSessionMs ?? Infinity, 90 * 60_000)
+  const egress = [
+    githubEgress(access.github),
+    anthropicEgress({ kind: 'subscription', secret: access.login }),
+    ...['registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
+  ]
+  const vm = await createIsolatedSandbox(
+    access.sandbox,
+    {
+      owner: { owner: 'eval', caseId: c.id, runId: randomUUID() },
+      timeoutMs,
+      egress,
+    },
+    { signal },
+  )
+  let stopping: Promise<void> | undefined
+  const stop = () =>
+    (stopping ??= vm.stop().catch(() => console.warn('Could not stop evaluation sandbox')))
+  const abort = () => void stop()
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    const { backend } = vm
+    const execute = async (command: string, limit: number) => {
+      signal.throwIfAborted()
+      const result = await backend.execute(command, { timeoutMs: limit })
+      if (result.exitCode !== 0 || result.timedOut) throw new Error('Evaluation command failed')
+    }
+    await execute(fetch.join(' && '), 180_000)
+    await dropGithubCredential(vm, egress)
+    await backend.uploadFile('/tmp/case.json', JSON.stringify(c))
+    await execute(
+      `git -C /tmp/case checkout -B factory/${c.issueNumber} ${c.baseSha} && cd /tmp/candidate && git checkout --detach ${sha} && pnpm install --frozen-lockfile && pnpm exec tsx src/server/evals/candidate-runner.ts`,
+      timeoutMs,
+    )
+    const bundle = await readBounded(
+      backend,
+      '/tmp/delivery.bundle',
+      'Delivery bundle',
+      64 << 20,
+      60_000,
+    )
+    const transcript = await readBounded(
+      backend,
+      '/tmp/transcript.jsonl',
+      'Transcript',
+      2 << 20,
+      30_000,
+    )
+    // Only the advertised HEAD identifies the bundle. The judge verifies the named commit in a separate VM.
+    const head = bundle
+      ?.subarray(0, 4096)
+      .toString('latin1')
+      .split('\n\n')[0]
+      .match(/^([a-f0-9]{40}) HEAD$/m)
+    if (!bundle || !head || !transcript) throw new Error('Incomplete evaluation delivery')
+    return { delivery: { sha: head[1], bundle }, transcript }
+  } finally {
+    signal.removeEventListener('abort', abort)
+    await stop()
+  }
+}

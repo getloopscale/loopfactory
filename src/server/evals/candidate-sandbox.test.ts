@@ -1,0 +1,88 @@
+import { readFileSync } from 'node:fs'
+import { expect, it } from 'vitest'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import { evaluationAccess, runCandidate } from './candidate-sandbox'
+import type { EvalCase } from './cases'
+
+const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
+const sha = 'a'.repeat(40)
+const head = 'b'.repeat(40)
+const framed = (text: string) => ({ stdout: Buffer.from(text).toString('base64') + '.' })
+
+it('refuses production credentials alone', () => {
+  expect(() =>
+    evaluationAccess({
+      E2B_API_KEY: 'prod',
+      CLAUDE_CODE_OAUTH_TOKEN: 'prod',
+      GITHUB_TOKEN: 'prod',
+    }),
+  ).toThrow('Missing evaluation credentials')
+})
+
+it('uses a pinned checkout and passes only the case, with evaluation credentials on the firewall', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('dd if='))
+      return framed(
+        command.includes('delivery.bundle')
+          ? `# v2 git bundle\n${head} HEAD\n\nPACK`
+          : 'reviewer approved',
+      )
+    return { stdout: '{"passed":true}' }
+  })
+  // The candidate can write anything in its VM. Only the two bounded artifacts cross back.
+  sandbox.backend.downloads.set('/tmp/result.json', Buffer.from('{"passed":true}'))
+  const env = {
+    FACTORY_EVALUATION_E2B_API_KEY: 'sandbox-key',
+    FACTORY_EVALUATION_CLAUDE_TOKEN: 'agent-login',
+    FACTORY_EVALUATION_GITHUB_TOKEN: 'read-only',
+    DATABASE_URL: 'production-db',
+    GITHUB_APP_PRIVATE_KEY_PATH: 'production-app',
+    E2B_API_KEY: 'production-provider',
+  }
+  const access = evaluationAccess(env)
+  const result = await runCandidate(
+    { ...access, sandbox },
+    'owner/factory',
+    sha,
+    c,
+    new AbortController().signal,
+  )
+  expect(result.delivery.sha).toBe(head)
+  expect(sandbox.backend.commands.filter((command) => command.includes('dd if='))).toEqual([
+    expect.stringContaining('/tmp/delivery.bundle'),
+    expect.stringContaining('/tmp/transcript.jsonl'),
+  ])
+  expect([...sandbox.backend.files]).toEqual([['/tmp/case.json', JSON.stringify(c)]])
+  const inside = JSON.stringify([sandbox.backend.commands, [...sandbox.backend.files]])
+  for (const value of [
+    ...Object.values(env),
+    '.env.local',
+    'DATABASE_URL',
+    '.state/knowledge',
+    'aifactory-evals',
+  ])
+    expect(inside).not.toContain(value)
+  expect(sandbox.ran[0].command).toContain(`fetch --no-tags origin ${sha}`)
+  expect(sandbox.ran[0].command).toContain(c.baseSha)
+  expect(sandbox.ran[0].egress[0].headers).toBeDefined()
+  expect(sandbox.ran[1].command).toContain(`git checkout --detach ${sha}`)
+  expect(sandbox.ran[1].egress.filter((r) => r.headers)).toEqual([
+    { domain: 'api.anthropic.com', headers: { authorization: 'Bearer agent-login' } },
+  ])
+  expect(sandbox.specs[0].cacheKey).toBeUndefined()
+  expect(sandbox.stopped).toBe(1)
+})
+
+it('stops the sandbox when the delivery is malformed', async () => {
+  const sandbox = new FakeSandbox(() => framed('forged receipt'))
+  await expect(
+    runCandidate(
+      { sandbox, github: 'read', login: 'agent' },
+      'owner/factory',
+      sha,
+      c,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('Incomplete')
+  expect(sandbox.stopped).toBe(1)
+})
