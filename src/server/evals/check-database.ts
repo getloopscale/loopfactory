@@ -1,8 +1,18 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs'
+import {
+  accessSync,
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 
 import { DrizzleQueryError } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -87,7 +97,133 @@ export function isolatedPostgres(socket: string, docker = dockerCommand) {
   }
 }
 
-function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) {
+const toolNames = ['initdb', 'pg_ctl', 'pg_dump', 'pg_restore'] as const
+type Tools = Record<(typeof toolNames)[number], string>
+
+function localTools() {
+  const dirs = new Set([
+    '/usr/lib/postgresql/17/bin',
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
+  ])
+  function executable(path: string) {
+    try {
+      accessSync(path, constants.X_OK)
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return false
+      throw error
+    }
+  }
+  const candidates = [...dirs].map((dir) => {
+    const tools: Partial<Tools> = {}
+    for (const name of toolNames) {
+      const path = resolve(dir, name)
+      if (executable(path)) tools[name] = path
+    }
+    return tools
+  })
+  return candidates.some(({ initdb, pg_ctl }) => initdb || pg_ctl) ? candidates : undefined
+}
+
+function compatibleTools(candidates: Partial<Tools>[], sourceMajor: number): Tools {
+  // Prefer a complete installation over wrappers or individual tools earlier on PATH.
+  const byMajor = new Map<number, Partial<Tools>>()
+  let firstInitdb: string | undefined
+  const failures: unknown[] = []
+  for (const candidate of candidates) {
+    const installation: Partial<Tools> = {}
+    for (const name of toolNames) {
+      const path = candidate[name]
+      if (!path) continue
+      let version: string
+      try {
+        version = localCommand(path, ['--version'])
+      } catch (error) {
+        failures.push(error)
+        continue
+      }
+      const major = Number(version.match(/PostgreSQL\) (\d+)/)?.[1])
+      if (!major) {
+        failures.push(new Error(`Cannot determine PostgreSQL version of ${path}: ${version}`))
+        continue
+      }
+      if (name === 'initdb') firstInitdb ??= version
+      const tools = byMajor.get(major) ?? {}
+      tools[name] ??= path
+      byMajor.set(major, tools)
+      if (major === 17) installation[name] = path
+    }
+    const { initdb, pg_ctl, pg_dump, pg_restore } = installation
+    if (sourceMajor === 17 && initdb && pg_ctl && pg_dump && pg_restore)
+      return { initdb, pg_ctl, pg_dump, pg_restore }
+  }
+
+  const { initdb, pg_ctl } = byMajor.get(17) ?? {}
+  if (firstInitdb && (!initdb || sourceMajor !== 17))
+    throw new Error(
+      `Local ${initdb ? 'initdb (PostgreSQL) 17' : firstInitdb}, source PostgreSQL ${sourceMajor}. Both must be PostgreSQL 17`,
+    )
+
+  // Split installations can use a matching pair of newer dump and restore clients.
+  if (initdb && pg_ctl) {
+    for (const major of [...byMajor.keys()].sort((a, b) => a - b)) {
+      const { pg_dump, pg_restore } = byMajor.get(major)!
+      if (major >= 17 && pg_dump && pg_restore) return { initdb, pg_ctl, pg_dump, pg_restore }
+    }
+  }
+  throw new Error(
+    'Local evaluation requires PostgreSQL 17 initdb, pg_ctl, pg_dump and pg_restore',
+    { cause: failures[0] },
+  )
+}
+
+function localCommand(tool: string, args: string[]) {
+  // The temporary server must not inherit the factory's credentials.
+  return execFileSync(tool, args, {
+    env: { PATH: process.env.PATH, LANG: process.env.LANG },
+    encoding: 'utf8',
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
+  }).trim()
+}
+
+function localPostgres(tools: Tools, dir: string, socket: string) {
+  const data = join(dir, 'data')
+  localCommand(tools.initdb, [
+    '-U',
+    'postgres',
+    '-D',
+    data,
+    '--encoding=UTF8',
+    '--auth-host=reject',
+    '--auth-local=trust',
+    '-c',
+    'listen_addresses=',
+    '-c',
+    `unix_socket_directories=${socket}`,
+  ])
+  const stop = () => {
+    localCommand(tools.pg_ctl, ['-D', data, '-m', 'immediate', '-w', 'stop'])
+  }
+  try {
+    localCommand(tools.pg_ctl, ['-D', data, '-l', join(dir, 'server.log'), '-w', 'start'])
+    return stop
+  } catch (error) {
+    try {
+      if (existsSync(join(data, 'postmaster.pid'))) stop()
+    } catch (cleanup) {
+      throw new CleanupError(
+        [error, cleanup],
+        `${String(error)}. Could not stop ${data}: ${String(cleanup)}`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
+}
+
+function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string, tools?: Tools) {
   const dumping = tool === 'pg_dump'
   const args = dumping ? ['-Fc'] : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
   const connection = {
@@ -106,8 +242,8 @@ function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) 
         timeout: 5 * 60_000,
         killSignal: 'SIGKILL',
       })
-    let result = run(tool, args)
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    let result = run(tools?.[tool] ?? tool, args)
+    if (!tools && (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
       result = run('docker', [
         'run',
         '--rm',
@@ -131,9 +267,9 @@ function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) 
   }
 }
 
-async function connected(
+async function connected<T>(
   db: Connection,
-  work: (client: pg.Client) => Promise<void>,
+  work: (client: pg.Client) => Promise<T>,
   signal?: AbortSignal,
 ) {
   const client = new pg.Client({
@@ -152,7 +288,7 @@ async function connected(
   signal?.addEventListener('abort', stop, { once: true })
   try {
     signal?.throwIfAborted()
-    await work(client)
+    return await work(client)
   } finally {
     signal?.removeEventListener('abort', stop)
     await (closing ?? client.end())
@@ -160,6 +296,12 @@ async function connected(
 }
 
 export const postgres = {
+  localTools,
+  sourceMajor: (db: Connection) =>
+    connected(db, async (client) => {
+      const { rows } = await client.query('show server_version_num')
+      return Math.floor(Number(rows[0].server_version_num) / 10000)
+    }),
   start: isolatedPostgres,
   sql: (db: Connection, statement: string) =>
     connected(db, async (client) => {
@@ -233,10 +375,19 @@ export async function checkDatabase(
     }
   }
   try {
-    // The parent is mode 0700. Allow the container's postgres uid to create its socket.
     mkdirSync(host)
-    chmodSync(host, 0o777)
-    stop = io.start(host)
+    const candidates = io.localTools()
+    let tools: Tools | undefined
+    if (candidates) {
+      const major = await io.sourceMajor(origin)
+      signal.throwIfAborted()
+      tools = compatibleTools(candidates, major)
+      stop = localPostgres(tools, dir, host)
+    } else {
+      // The parent is mode 0700. Allow the container's postgres uid to create its socket.
+      chmodSync(host, 0o777)
+      stop = io.start(host)
+    }
     await io.sql(admin, 'create role candidate login')
     signal.throwIfAborted()
     await io.sql(admin, `create database ${name} owner candidate`)
@@ -244,8 +395,8 @@ export async function checkDatabase(
     signal.throwIfAborted()
     const file = join(dir, 'source.dump')
     try {
-      io.transfer('pg_dump', origin, file)
-      io.transfer('pg_restore', scratch, file)
+      io.transfer('pg_dump', origin, file, tools)
+      io.transfer('pg_restore', scratch, file, tools)
     } finally {
       rmSync(file, { force: true })
     }

@@ -192,6 +192,7 @@ export const QUALITY_GATES = [
   'src/server/factory/base-checks.ts',
   'src/server/evals/cases.ts',
   'src/server/evals/run-case.ts',
+  'src/server/evals/judge-case.ts',
   'src/server/evals/check-receipt.ts',
   'src/server/evals/configuration-check.ts',
   'src/server/jobs/evaluate-configuration.ts',
