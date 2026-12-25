@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,7 +11,7 @@ import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 import { getPool, readDatabaseUrl } from '../db'
-import { checkDatabase } from './check-database'
+import { checkDatabase, isolatedPostgres, postgres } from './check-database'
 import { checkWithRecord } from './suite'
 
 const admin = new pg.Client({ connectionString: readDatabaseUrl() })
@@ -20,6 +21,39 @@ const source = new pg.Client({ connectionString: url.href })
 const folder = mkdtempSync(join(tmpdir(), 'check-migrations-'))
 const env = { DATABASE_URL: url.href, EVALS_MODE: 'check' }
 let created = false
+
+// Integration tests forbid Docker. Execute the same initdb and pg_ctl commands
+// against a fresh local cluster, translating only the container's paths.
+const local = {
+  ...postgres,
+  start(socket: string) {
+    const data = join(socket, 'data')
+    function run(tool: string, args: string[]) {
+      try {
+        execFileSync(tool, args)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        const bin = execFileSync('pg_config', ['--bindir'], { encoding: 'utf8' }).trim()
+        execFileSync(join(bin, tool), args)
+      }
+    }
+    return isolatedPostgres(socket, ([command, , tool, ...args]) => {
+      if (command === 'exec')
+        run(
+          tool,
+          args.map((arg) =>
+            arg
+              .replace('/tmp/data', data)
+              .replace('/tmp/server.log', join(socket, 'server.log'))
+              .replace('/socket', socket),
+          ),
+        )
+      if (command === 'rm' && existsSync(join(data, 'postmaster.pid')))
+        run('pg_ctl', ['-D', data, '-m', 'immediate', 'stop'])
+      return 'local'
+    })
+  },
+}
 
 function journal(...tags: string[]) {
   const entries = tags.map((tag, idx) => ({ idx, when: idx + 1, tag, breakpoints: true }))
@@ -73,7 +107,7 @@ async function evaluate(
   runQuick: () => Promise<{ results: (typeof result)[]; skipped: string[] }>,
 ) {
   writeFileSync(join(folder, 'candidate.sql'), sql)
-  const db = await checkDatabase(env, undefined, folder)
+  const db = await checkDatabase(env, local, folder)
   try {
     getStorageManager().configure(db.storage)
     return await checkWithRecord(Date.now(), {
@@ -98,6 +132,7 @@ async function evaluate(
       await getStorageManager().dispose()
     } finally {
       await db.dispose()
+      expect(existsSync(db.storage.servers!.primary.host)).toBe(false)
     }
     const dropped = await admin.query('select 1 from pg_database where datname = $1', [
       db.storage.databases!.main.database,
@@ -139,16 +174,46 @@ it('bounds the whole migration and removes its database before returning the tim
   )
   const queries = vi.spyOn(pg.Client.prototype, 'query')
   try {
-    await expect(checkDatabase(env, undefined, folder, 450)).rejects.toThrow(/migration timed out/i)
+    await expect(checkDatabase(env, local, folder, 450)).rejects.toThrow(/migration timed out/i)
     const create = queries.mock.calls.find(([sql]) =>
       String(sql).startsWith('create database evals_'),
     )
     expect(create).toBeDefined()
     const scratch = String(create![0]).split(' ')[2]
+    expect(
+      queries.mock.calls.some(([sql]) => sql === `drop database ${scratch} with (force)`),
+    ).toBe(true)
     const dropped = await admin.query('select 1 from pg_database where datname = $1', [scratch])
     expect(dropped.rowCount).toBe(0)
   } finally {
     queries.mockRestore()
+  }
+  expect(await sourceState()).toEqual(original)
+})
+
+it('runs migrations in a separate cluster as an unprivileged role', async () => {
+  writeFileSync(
+    join(folder, 'candidate.sql'),
+    `create table migration_identity as select current_user as role_name,
+      rolsuper or rolcreaterole or rolcreatedb as privileged,
+      exists(select from pg_database where datname = '${name}') as sees_source
+      from pg_roles where rolname = current_user`,
+  )
+  const db = await checkDatabase(env, local, folder)
+  const client = new pg.Client({
+    ...db.storage.servers!.primary,
+    database: db.storage.databases!.main.database,
+  })
+  try {
+    await client.connect()
+    const { rows } = await client.query('select * from migration_identity')
+    expect(rows).toEqual([{ role_name: 'candidate', privileged: false, sees_source: false }])
+  } finally {
+    try {
+      await client.end()
+    } finally {
+      await db.dispose()
+    }
   }
   expect(await sourceState()).toEqual(original)
 })

@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs'
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { DrizzleQueryError } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -14,17 +14,88 @@ import { readDatabaseUrl, readLeaseUrl, storageFromUrl } from '../db/config'
 const MIGRATION_MS = 120_000
 class CleanupError extends AggregateError {}
 
-// Keep the dump off the command line and out of memory. On the factory host the
-// Postgres tools may only be available in the image used by compose.yaml.
-function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
+const IMAGE = 'postgres:17-alpine'
+type Connection = { host: string; port: number; user: string; password: string; database: string }
+
+function dockerCommand(args: string[]) {
+  return execFileSync('docker', args, {
+    encoding: 'utf8',
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
+  }).trim()
+}
+
+// The private socket is the only route into the instance. Neither the dump,
+// the factory's credentials nor its network are available inside the server.
+export function isolatedPostgres(socket: string, docker = dockerCommand) {
+  const id = docker([
+    'create',
+    '--network=none',
+    '--user=postgres',
+    '--mount',
+    `type=bind,src=${socket},dst=/socket`,
+    '--entrypoint=sleep',
+    IMAGE,
+    '2147483647',
+  ])
+  const stop = () => {
+    const remove = () => docker(['rm', '-fv', id])
+    try {
+      remove()
+    } catch {
+      remove()
+    }
+  }
+  try {
+    docker(['start', id])
+    docker([
+      'exec',
+      id,
+      'initdb',
+      '-U',
+      'postgres',
+      '-D',
+      '/tmp/data',
+      '--auth-host=reject',
+      '--auth-local=trust',
+    ])
+    docker([
+      'exec',
+      id,
+      'pg_ctl',
+      '-D',
+      '/tmp/data',
+      '-l',
+      '/tmp/server.log',
+      '-w',
+      '-o',
+      '-c listen_addresses= -k /socket',
+      'start',
+    ])
+    return stop
+  } catch (error) {
+    try {
+      stop()
+    } catch (cleanup) {
+      throw new CleanupError(
+        [error, cleanup],
+        `${String(error)}. Could not remove ${id}: ${String(cleanup)}`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
+}
+
+function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) {
   const dumping = tool === 'pg_dump'
-  const args = dumping ? ['-Fc'] : ['--no-owner', '--exit-on-error', '-d', url.pathname.slice(1)]
+  const args = dumping ? ['-Fc'] : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
   const connection = {
-    PGHOST: url.hostname,
-    PGPORT: url.port || '5432',
-    PGUSER: decodeURIComponent(url.username),
-    PGPASSWORD: decodeURIComponent(url.password),
-    PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
+    PGHOST: db.host,
+    PGPORT: String(db.port),
+    PGUSER: db.user,
+    PGPASSWORD: db.password,
+    PGDATABASE: db.database,
   }
   const fd = openSync(file, dumping ? 'wx' : 'r', 0o600)
   try {
@@ -41,10 +112,11 @@ function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
         'run',
         '--rm',
         '-i',
-        '--network',
-        'host',
+        ...(dumping
+          ? ['--network', 'host']
+          : ['--network=none', '--mount', `type=bind,src=${db.host},dst=${db.host}`]),
         ...Object.keys(connection).flatMap((key) => ['-e', key]),
-        'postgres:17-alpine',
+        IMAGE,
         tool,
         ...args,
       ])
@@ -60,16 +132,12 @@ function transfer(tool: 'pg_dump' | 'pg_restore', url: URL, file: string) {
 }
 
 async function connected(
-  url: URL,
+  db: Connection,
   work: (client: pg.Client) => Promise<void>,
   signal?: AbortSignal,
 ) {
-  // Use the same server and database fields as the suite, even when the URL
-  // has query parameters that node-postgres would interpret as overrides.
-  const storage = storageFromUrl(url.href)
   const client = new pg.Client({
-    ...storage.servers!.primary,
-    database: storage.databases!.main.database,
+    ...db,
     connectionTimeoutMillis: 30_000,
     statement_timeout: signal ? MIGRATION_MS : 30_000,
     query_timeout: signal ? MIGRATION_MS + 5000 : 35_000,
@@ -91,18 +159,19 @@ async function connected(
   }
 }
 
-const postgres = {
-  sql: (url: URL, statement: string) =>
-    connected(url, async (client) => {
+export const postgres = {
+  start: isolatedPostgres,
+  sql: (db: Connection, statement: string) =>
+    connected(db, async (client) => {
       await client.query(statement)
     }),
   transfer,
-  migrate: (url: URL, migrationsFolder: string, signal: AbortSignal) =>
+  migrate: (db: Connection, migrationsFolder: string, signal: AbortSignal) =>
     connected(
-      url,
+      db,
       async (client) => {
         const { rows } = await client.query('select current_database() as name')
-        if (rows[0].name !== url.pathname.slice(1)) throw new Error('Wrong evaluation database')
+        if (rows[0].name !== db.database) throw new Error('Wrong evaluation database')
         try {
           await migrate(drizzle(client), { migrationsFolder })
         } catch (error) {
@@ -138,21 +207,47 @@ export async function checkDatabase(
   if (!source.hostname || !source.pathname.slice(1))
     throw new Error('An evaluation copy needs an explicit database host and name')
   const name = 'evals_' + randomUUID().replaceAll('-', '')
-  const scratch = new URL(source)
-  scratch.pathname = '/' + name
-  const drop = () => io.sql(source, `drop database ${name} with (force)`)
-  const dispose = () => drop().catch(drop)
-  // Never drop a database if creation failed, even on a name collision.
-  await io.sql(source, `create database ${name}`)
-  try {
-    signal.throwIfAborted()
-    const dir = mkdtempSync(join(tmpdir(), 'evals-'))
+  const config = storageFromUrl(source.href)
+  const origin = {
+    ...config.servers!.primary,
+    port: config.servers!.primary.port ?? 5432,
+    database: config.databases!.main.database,
+  }
+  const dir = mkdtempSync(resolve(tmpdir(), 'evals-'))
+  const host = join(dir, 'socket')
+  const admin = { host, port: 5432, user: 'postgres', password: randomUUID(), database: 'postgres' }
+  const server = { host, port: 5432, user: 'candidate', password: randomUUID() }
+  const scratch = { ...server, database: name }
+  let stop: (() => void) | undefined
+  let created = false
+  const drop = () => io.sql(admin, `drop database ${name} with (force)`)
+  const dispose = async () => {
     try {
-      const file = join(dir, 'source.dump')
-      io.transfer('pg_dump', source, file)
+      if (created) await drop().catch(drop)
+    } finally {
+      try {
+        stop?.()
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  }
+  try {
+    // The parent is mode 0700. Allow the container's postgres uid to create its socket.
+    mkdirSync(host)
+    chmodSync(host, 0o777)
+    stop = io.start(host)
+    await io.sql(admin, 'create role candidate login')
+    signal.throwIfAborted()
+    await io.sql(admin, `create database ${name} owner candidate`)
+    created = true
+    signal.throwIfAborted()
+    const file = join(dir, 'source.dump')
+    try {
+      io.transfer('pg_dump', origin, file)
       io.transfer('pg_restore', scratch, file)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(file, { force: true })
     }
     const deadline = AbortSignal.timeout(migrationMs)
     const migration = AbortSignal.any([signal, deadline])
@@ -163,7 +258,9 @@ export async function checkDatabase(
       if (deadline.aborted) throw new Error('Evaluation migration timed out', { cause: error })
       throw error
     }
-    return { storage: storageFromUrl(scratch.href, lease), dispose }
+    const storage = storageFromUrl(`postgres://candidate@localhost/${name}`, lease)
+    storage.servers!.primary = server
+    return { storage, dispose }
   } catch (error) {
     try {
       await dispose()

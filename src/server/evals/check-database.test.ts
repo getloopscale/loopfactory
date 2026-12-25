@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 
-import { checkDatabase, startCheckDatabase } from './check-database'
+import { checkDatabase, startCheckDatabase, isolatedPostgres } from './check-database'
 
 const env = {
   DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
@@ -9,13 +9,16 @@ const env = {
 }
 
 function fake() {
+  const stop = vi.fn(() => {})
   return {
-    sql: vi.fn(async (_url: URL, _statement: string) => {}),
-    transfer: vi.fn((tool: string, _url: URL, file: string) => {
+    stop,
+    start: vi.fn((_socket: string) => stop),
+    sql: vi.fn(async (_url: object, _statement: string) => {}),
+    transfer: vi.fn((tool: string, _url: object, file: string) => {
       if (tool === 'pg_dump') writeFileSync(file, 'dump')
       else expect(existsSync(file)).toBe(true)
     }),
-    migrate: vi.fn(async (_url: URL, _folder: string) => {}),
+    migrate: vi.fn(async (_url: object, _folder: string) => {}),
   }
 }
 
@@ -28,6 +31,7 @@ it.each([
   const db = await checkDatabase({ ...env, ...options }, io)
   expect(db.storage.databases!.main.database).toBe('factory')
   await db.dispose()
+  expect(io.start).not.toHaveBeenCalled()
   expect(io.sql).not.toHaveBeenCalled()
   expect(io.transfer).not.toHaveBeenCalled()
   expect(io.migrate).not.toHaveBeenCalled()
@@ -41,17 +45,19 @@ it('restores and migrates a distinct copy per check and preserves explicit lease
   expect(new Set(names).size).toBe(2)
   for (const [i, name] of names.entries()) {
     expect(name).toMatch(/^evals_[a-f0-9]{32}$/)
-    const target = new URL('/' + name, env.DATABASE_URL)
+    const host = io.start.mock.calls[i][0]
+    const target = { ...[a, b][i].storage.servers!.primary, database: name }
+    expect(target).toMatchObject({ host, user: 'candidate' })
     expect(io.sql).toHaveBeenNthCalledWith(
-      i + 1,
-      new URL(env.DATABASE_URL),
-      'create database ' + name,
+      i + 3,
+      expect.objectContaining({ host, user: 'postgres', database: 'postgres' }),
+      'create database ' + name + ' owner candidate',
     )
     const file = io.transfer.mock.calls[i * 2][2]
     expect(io.transfer).toHaveBeenNthCalledWith(
       i * 2 + 1,
       'pg_dump',
-      new URL(env.DATABASE_URL),
+      { host: 'localhost', port: 54329, user: 'factory', password: 'p@ss', database: 'factory' },
       file,
     )
     expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file)
@@ -62,10 +68,12 @@ it('restores and migrates a distinct copy per check and preserves explicit lease
     )
   }
   expect(a.storage.databases!.lease.database).toBe('leases')
-  expect(a.storage.servers!.primary).toMatchObject({ port: 54329, password: 'p@ss' })
+  expect(a.storage.servers!.primary.host).not.toBe(b.storage.servers!.primary.host)
   await a.dispose()
   await b.dispose()
-  expect(io.sql.mock.calls.slice(2).map(([, sql]) => sql)).toEqual(
+  expect(io.stop).toHaveBeenCalledTimes(2)
+  for (const [socket] of io.start.mock.calls) expect(existsSync(socket)).toBe(false)
+  expect(io.sql.mock.calls.slice(4).map(([, sql]) => sql)).toEqual(
     names.map((name) => `drop database ${name} with (force)`),
   )
 })
@@ -75,14 +83,15 @@ it('refuses to dump an implicit database', async () => {
   await expect(
     checkDatabase({ ...env, DATABASE_URL: 'postgres://factory@localhost/' }, io),
   ).rejects.toThrow('explicit database')
+  expect(io.start).not.toHaveBeenCalled()
   expect(io.sql).not.toHaveBeenCalled()
 })
 
 it('never drops a database it could not create', async () => {
   const io = fake()
-  io.sql.mockRejectedValueOnce(new Error('already exists'))
+  io.sql.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('already exists'))
   await expect(checkDatabase(env, io)).rejects.toThrow('already exists')
-  expect(io.sql).toHaveBeenCalledTimes(1)
+  expect(io.sql).toHaveBeenCalledTimes(2)
   expect(io.transfer).not.toHaveBeenCalled()
 })
 
@@ -98,8 +107,10 @@ it.each(['pg_dump', 'pg_restore', 'migrate'])(
     io.migrate.mockRejectedValueOnce(failure)
     await expect(checkDatabase(env, io)).rejects.toBe(failure)
     expect(existsSync(io.transfer.mock.calls[0][2])).toBe(false)
-    expect(io.sql.mock.calls[1][1]).toBe(
-      io.sql.mock.calls[0][1].replace('create', 'drop') + ' with (force)',
+    expect(io.stop).toHaveBeenCalledOnce()
+    expect(io.sql.mock.calls[2][1]).toBe(
+      io.sql.mock.calls[1][1].replace('create', 'drop').replace(' owner candidate', '') +
+        ' with (force)',
     )
     if (step !== 'migrate') expect(io.migrate).not.toHaveBeenCalled()
   },
@@ -113,17 +124,20 @@ it.each(['create', 'migrate'])(
     const pending = new Promise<void>((resolve) => {
       finish = resolve
     })
-    if (step === 'create') io.sql.mockReturnValueOnce(pending)
+    if (step === 'create') io.sql.mockResolvedValueOnce(undefined).mockReturnValueOnce(pending)
     else io.migrate.mockReturnValueOnce(pending)
     const check = startCheckDatabase(env, io)
     await Promise.resolve()
+    await Promise.resolve()
     const cleanup = check.dispose()
-    expect(io.sql).toHaveBeenCalledTimes(1)
+    expect(io.sql).toHaveBeenCalledTimes(2)
     finish()
     await cleanup
     expect(io.sql.mock.calls.map(([, sql]) => sql)).toEqual([
+      'create role candidate login',
       expect.stringMatching(/^create database evals_/),
-      io.sql.mock.calls[0][1].replace('create', 'drop') + ' with (force)',
+      io.sql.mock.calls[1][1].replace('create', 'drop').replace(' owner candidate', '') +
+        ' with (force)',
     ])
     if (step === 'create') expect(io.transfer).not.toHaveBeenCalled()
     else expect(existsSync(io.transfer.mock.calls[0][2])).toBe(false)
@@ -132,10 +146,13 @@ it.each(['create', 'migrate'])(
 
 it('retries a failed drop after a migration error without losing the original failure', async () => {
   const io = fake()
-  io.sql.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('busy'))
+  io.sql
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('busy'))
   io.migrate.mockRejectedValueOnce(new Error('invalid migration'))
   await expect(checkDatabase(env, io)).rejects.toThrow('invalid migration')
-  expect(io.sql.mock.calls[2]).toEqual(io.sql.mock.calls[1])
+  expect(io.sql.mock.calls[3]).toEqual(io.sql.mock.calls[2])
 })
 
 it('retries cleanup after a successful check and reports persistent drop failures', async () => {
@@ -143,12 +160,75 @@ it('retries cleanup after a successful check and reports persistent drop failure
   const db = await checkDatabase(env, io)
   io.sql.mockRejectedValue(new Error('drop failed'))
   await expect(db.dispose()).rejects.toThrow('drop failed')
-  expect(io.sql).toHaveBeenCalledTimes(3)
+  expect(io.sql).toHaveBeenCalledTimes(4)
+  expect(io.stop).toHaveBeenCalledOnce()
 })
 
 it('reports a failed cleanup even when preparation outlives the hook', async () => {
   const io = fake()
-  io.sql.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('drop failed'))
+  io.sql
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValue(new Error('drop failed'))
   const check = startCheckDatabase(env, io)
+  await Promise.resolve()
   await expect(check.dispose()).rejects.toThrow('Could not remove evaluation database')
+})
+
+it('only sends the source connection to pg_dump', async () => {
+  const io = fake()
+  const db = await checkDatabase(env, io)
+  try {
+    expect(db.storage.servers!.primary.host).toMatch(/^\//)
+    expect(db.storage.servers!.primary.user).toBe('candidate')
+    expect(
+      JSON.stringify([
+        io.sql.mock.calls,
+        io.transfer.mock.calls[1],
+        io.migrate.mock.calls,
+        db.storage,
+      ]),
+    ).not.toMatch(/factory|p%40ss|p@ss|54329/)
+  } finally {
+    await db.dispose()
+  }
+})
+
+it('starts a networkless server with only its private socket mounted and removes it on setup failure', () => {
+  const docker = vi.fn((args: string[]) => {
+    if (args[0] === 'exec') throw new Error('init failed')
+    return 'container-id'
+  })
+  expect(() => isolatedPostgres('/tmp/private/socket', docker)).toThrow('init failed')
+  const args = docker.mock.calls[0][0]
+  expect(args).toContain('--network=none')
+  expect(args.filter((arg) => arg.includes('type=bind'))).toEqual([
+    'type=bind,src=/tmp/private/socket,dst=/socket',
+  ])
+  expect(args.join(' ')).not.toMatch(/PGPASSWORD|DATABASE_URL|--publish|--privileged/)
+  expect(docker).toHaveBeenLastCalledWith(['rm', '-fv', 'container-id'])
+})
+
+it('retries container removal when Docker is temporarily unavailable', () => {
+  const docker = vi.fn((_args: string[]) => 'container-id')
+  const stop = isolatedPostgres('/tmp/private/socket', docker)
+  docker.mockImplementationOnce(() => {
+    throw new Error('busy')
+  })
+  stop()
+  expect(docker.mock.calls.slice(-2)).toEqual([
+    [['rm', '-fv', 'container-id']],
+    [['rm', '-fv', 'container-id']],
+  ])
+})
+
+it('keeps the setup and cleanup failures when the container cannot be removed', () => {
+  const docker = (args: string[]) => {
+    if (args[0] === 'start') throw new Error('start failed')
+    if (args[0] === 'rm') throw new Error('remove failed')
+    return 'container-id'
+  }
+  expect(() => isolatedPostgres('/tmp/private/socket', docker)).toThrow(
+    /start failed.*remove failed/,
+  )
 })
