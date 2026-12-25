@@ -12,6 +12,7 @@ import {
   PROOF_STALE_MS,
   effectiveChecks,
   kindOf,
+  mergeProven,
   passedChecks,
   proofView,
   proveChecks,
@@ -482,5 +483,38 @@ describe('proveChecks', () => {
 
     expect(cloned(sandbox)).toMatch(/checkout[^\n]*trunk/)
     expect(cloned(sandbox)).not.toContain('workspace')
+  })
+})
+
+describe('mergeProven', () => {
+  const INSTALL = { name: 'install', command: 'npm ci' }
+  const installed = proven({ ...INSTALL })
+
+  it('keeps the saved checks a proof of only the unproven ones did not run', () => {
+    const merged = mergeProven([INSTALL, TEST], [installed], [proven()])
+
+    expect(merged.checks).toEqual([INSTALL, TEST])
+    expect(merged.checksProven).toEqual([installed, proven()])
+  })
+
+  it('replaces a saved check of the same name in place and appends one not saved yet', () => {
+    const changed = proven({ name: 'test', command: 'npm run test:unit' })
+    const merged = mergeProven([TEST, LINT], [], [changed, installed])
+
+    expect(merged.checks).toEqual([{ name: 'test', command: 'npm run test:unit' }, LINT, INSTALL])
+    expect(merged.checksProven).toEqual([changed, installed])
+  })
+
+  it('keeps a saved check that failed, still unproven, and drops a proof of a command no longer saved', () => {
+    const stale = proven({ ...LINT, command: 'eslint .' })
+    const merged = mergeProven([INSTALL, LINT, TEST], [stale], [installed])
+
+    expect(merged.checks).toEqual([INSTALL, LINT, TEST])
+    expect(merged.checksProven).toEqual([installed])
+    expect(unprovenChecks(merged.checks, merged.checksProven)).toEqual(['lint', 'test'])
+  })
+
+  it('saves only what passed when nothing was saved', () => {
+    expect(mergeProven(null, [], [proven()])).toEqual({ checks: [TEST], checksProven: [proven()] })
   })
 })

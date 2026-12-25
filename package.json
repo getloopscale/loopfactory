@@ -50,7 +50,7 @@
     "loopzero-auth-github": "^0.3.0",
     "loopzero-auth-google": "^0.3.0",
     "loopzero-sdk": "^0.6.0",
-    "loopzero-ui": "^0.12.0",
+    "loopzero-ui": "^0.13.1",
     "lucide-react": "^1.16.0",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
