@@ -625,7 +625,11 @@ reads that file, not a convention.
   module that calls the network and uses the `web-push` package because LoopZero ships no push sender (to be filed on
   `getloopscale/loopzero`). The private VAPID key is never logged or returned. A crash between the push service
   accepting a message and its `push_sent` row can send it twice.
-- **Commits carry no co-author trailer.**
+- **Commits carry no co-author trailer.** A repository's commit author (`repository.commit_author`, #1551) is the
+  author of every commit the factory makes there: `gitConfig` puts it in `[author]` of the identity file, written
+  again before each of the factory's own commits, and `rewriteAuthors` (`factory/commit-author.ts`) gives it to any
+  other outgoing commit (a merge the agent made itself) before the push, never to one the integration branch or
+  GitHub already has. The App's bot stays committer, and the commits are unsigned, so GitHub shows no Verified badge.
 - **Validate at the boundary.** A route validates input with Zod once, then trusts it.
 - **Side effects get a human.** A tool that touches the real world is gated with `.approval(...)`
   in `chat.ts`, not with a check buried inside the tool.
