@@ -11587,17 +11587,15 @@ it('stops starting agent passes at the task cost limit, including previously bil
     { proposer: 'person', identity: 'owner' },
   )
   const id = await seedTask()
-  await db
-    .insert(agentRun)
-    .values({
-      taskId: id,
-      role: 'builder',
-      harness: 'fake',
-      attempt: 1,
-      costUsd: 1,
-      durationMs: 4,
-      ok: true,
-    })
+  await db.insert(agentRun).values({
+    taskId: id,
+    role: 'builder',
+    harness: 'fake',
+    attempt: 1,
+    costUsd: 1,
+    durationMs: 4,
+    ok: true,
+  })
   const run = vi.fn(okHarness.run)
   const result = await runOnly(
     deps(new FakeSandbox(changed()), { harness: { ...okHarness, run } }),
@@ -11609,23 +11607,21 @@ it('stops starting agent passes at the task cost limit, including previously bil
 
 it('appends a proven overlay check after recipe checks and respects the adjusted sandbox limit', async () => {
   const db = getDb()
-  await db
-    .insert(repository)
-    .values({
-      fullName: 'paulo/app',
-      enabled: true,
-      checksProvenSha: 'abc123',
-      checksProven: [
-        {
-          name: 'lint',
-          command: 'npm run lint',
-          status: 'passed',
-          exitCode: 0,
-          durationMs: 50,
-          output: '',
-        },
-      ],
-    })
+  await db.insert(repository).values({
+    fullName: 'paulo/app',
+    enabled: true,
+    checksProvenSha: 'abc123',
+    checksProven: [
+      {
+        name: 'lint',
+        command: 'npm run lint',
+        status: 'passed',
+        exitCode: 0,
+        durationMs: 50,
+        output: '',
+      },
+    ],
+  })
   const actor = { proposer: 'person' as const, identity: 'owner' }
   const input = { repository: 'paulo/app', mode: 'auto', why: 'quality', evidence: ['task 1'] }
   const check = await proposeAdjustment(
