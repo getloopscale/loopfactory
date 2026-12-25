@@ -104,6 +104,11 @@ type Waiting = {
   token: string
   /** The detail of the `done` stage the run ended with: what the pre-release needs. */
   done: Record<string, unknown>
+  /**
+   * The repository keeps the merge (`delivery: 'pull_request'` on the `done` event, #1550): the factory turned no
+   * auto-merge on, so it turns none off, and it never merges, promotes or tags.
+   */
+  pullRequestOnly?: boolean
 }
 
 const pullNumber = (url: string | null): number => {
@@ -355,8 +360,8 @@ async function toPerson(
   w: Waiting,
   step: Extract<WaitingStep, { kind: 'person' }>,
 ): Promise<boolean> {
-  const { row, verifiedSha, token, number } = w
-  if (step.stopAutoMerge) await deps.api.disableAutoMerge(row.repository, token, number)
+  const { row, verifiedSha, token } = w
+  if (step.stopAutoMerge) await stopAutoMerge(deps, w)
   const moved = await deps.db.transaction(async (tx) => {
     const claimed = await tx
       .update(task)
@@ -524,6 +529,100 @@ async function settleBase(
   await deps.db.update(stageEvent).set({ detail }).where(eq(stageEvent.id, done.id))
 }
 
+/** Whether a `done` event records work handed to a repository that keeps the merge (#1550). */
+export function deliveredAsPullRequest(detail: unknown): boolean {
+  return (detail as { delivery?: unknown } | null | undefined)?.delivery === 'pull_request'
+}
+
+/**
+ * Turns off the auto-merge the factory turned on, before the work goes back or to a person. A repository that keeps
+ * the merge had none turned on by the factory, and whatever its owner set is theirs, so nothing is called there.
+ */
+async function stopAutoMerge(deps: Pick<AwaitCiDeps, 'api'>, w: Waiting): Promise<void> {
+  if (w.pullRequestOnly) return
+  await deps.api.disableAutoMerge(w.row.repository, w.token, w.number)
+}
+
+/**
+ * Someone else merged the pull request of a repository that keeps the merge (#1550): the task is integrated from that
+ * merge, as `adoptMergedHandoffs` records a person's merge, and its issue is closed now, since no release of the
+ * factory's will close it. Nothing is merged, promoted or tagged, and the `done` event keeps no pending completion, so
+ * `resumeCompletions` never makes a pre-release of it. The task is claimed by clearing its wait, so a second pass that
+ * sees the same merge does nothing. An issue that will not close is recorded on the event, never thrown. The work
+ * branch the `done` event names is deleted then (#1566), never the integration branch `base`; a branch that will not
+ * delete is recorded on the event too.
+ */
+async function adoptPullRequestMerge(
+  deps: AwaitCiDeps,
+  w: Waiting,
+  mergedSha: string,
+  base: string,
+): Promise<boolean> {
+  const { row, verifiedSha, token } = w
+  const risk = readRisk(w.done.risk)
+  const detail: Record<string, unknown> = {
+    sha: verifiedSha,
+    pullRequestUrl: row.pullRequestUrl,
+    attempts: Number(w.done.attempts ?? 1),
+    agentSummary: String(w.done.agentSummary ?? ''),
+    ...(risk ? { risk } : {}),
+    delivery: 'pull_request',
+    integratedBy: 'pull_request',
+    mergedSha,
+  }
+  const eventId = await deps.db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(task)
+      .set({ mergedSha, awaitingCiSha: null, integrationHeld: false })
+      .where(and(eq(task.id, row.id), eq(task.awaitingCiSha, verifiedSha)))
+      .returning({ id: task.id })
+    if (claimed.length === 0) return undefined
+    const [event] = await tx
+      .insert(stageEvent)
+      .values({ taskId: row.id, stage: 'done', detail })
+      .returning({ id: stageEvent.id })
+    return event.id
+  })
+  if (eventId === undefined) return false
+  const closing: Record<string, unknown> = {}
+  try {
+    await deps.api.commentOnIssue(
+      row.repository,
+      token,
+      row.issueNumber,
+      `${row.pullRequestUrl ?? 'The pull request'} was merged as ${mergedSha.slice(0, 7)}, so this is done. The repository keeps its own merge: the factory merged, promoted and tagged nothing.`,
+    )
+    await deps.api.closeIssue(row.repository, token, row.issueNumber)
+    closing.issueClosed = true
+  } catch (error) {
+    closing.issueError = errorMessage(error)
+  }
+  Object.assign(closing, await deleteWorkBranch(deps, w, base))
+  await deps.db
+    .update(stageEvent)
+    .set({ detail: { ...detail, ...closing } })
+    .where(eq(stageEvent.id, eventId))
+  return true
+}
+
+/** Deletes the work branch of a merged pull request, never the base: what happened, for the `done` event. */
+async function deleteWorkBranch(
+  deps: Pick<AwaitCiDeps, 'api'>,
+  w: Waiting,
+  base: string,
+): Promise<Record<string, unknown>> {
+  const branch = typeof w.done.branch === 'string' ? w.done.branch : ''
+  if (branch === '' || branch === base) {
+    return { branchKept: branch === '' ? 'no work branch recorded' : `${branch} is the base` }
+  }
+  try {
+    await deps.api.deleteBranch(w.row.repository, w.token, branch)
+    return { branchDeleted: branch }
+  } catch (error) {
+    return { branchError: errorMessage(error) }
+  }
+}
+
 async function look(
   deps: AwaitCiDeps,
   row: typeof task.$inferSelect,
@@ -547,6 +646,8 @@ async function look(
   const base = integrationBranch(await loadRepoConfig(deps.db, row.repository))
   const required = await deps.api.requiredChecks(row.repository, token, base)
   const blamed = blamedOnBase(done?.detail, verifiedSha)
+  // What the task was delivered as, not what the repository says now: a change of setting moves no waiting task.
+  const pullRequestOnly = deliveredAsPullRequest(done?.detail)
   const pull = await deps.api.readPullRequest(row.repository, token, number)
   // A deleted branch closes its pull request, so the branch is looked for only when it is closed unmerged.
   const branchGone =
@@ -575,6 +676,7 @@ async function look(
               : ('released' as const),
         }
       : {}),
+    ...(pullRequestOnly ? { pullRequestOnly } : {}),
   }
   let step = decideWaitingIntegration(input)
   // The base is read only when a required check failed: whose failure it is is the question.
@@ -589,6 +691,7 @@ async function look(
     number,
     token,
     done: (done?.detail ?? {}) as Record<string, unknown>,
+    ...(pullRequestOnly ? { pullRequestOnly } : {}),
   }
   await take(deps, w, step, { required, base, result })
 }
@@ -600,7 +703,7 @@ async function take(
   step: WaitingStep,
   at: { required: string[]; base: string; result: AwaitCiResult },
 ) {
-  const { row, token, number } = w
+  const { row } = w
   const { result } = at
   switch (step.kind) {
     case 'wait':
@@ -608,23 +711,30 @@ async function take(
       if (step.baseRed) result.waitingOnBase.push(row.id)
       return
     case 'finish':
-      if (await finish(deps, w, step.mergedSha)) result.merged.push(row.id)
+      if (w.pullRequestOnly) {
+        if (await adoptPullRequestMerge(deps, w, step.mergedSha, at.base)) {
+          result.merged.push(row.id)
+        }
+      } else if (await finish(deps, w, step.mergedSha)) result.merged.push(row.id)
       return
     case 'integrate':
+      // Never for a repository that keeps the merge (`decideWaitingIntegration` gives none), and never merged here.
+      if (w.pullRequestOnly)
+        throw new Error('the factory integrates nothing in a repository that keeps the merge')
       if (await integrateHeld(deps, w, at.required)) result.merged.push(row.id)
       else result.waiting += 1
       return
     case 'send_back': {
       const note = await readFailure(deps, w, step.reports, result)
       // Off first: the new commit the agent pushes must not merge before the factory verifies it.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      await stopAutoMerge(deps, w)
       await deps.sendBack(row.id, note)
       result.sentBack.push(row.id)
       return
     }
     case 'merge_base':
       // Off first: the merge the run pushes is a new commit, verified and reviewed before it lands.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      await stopAutoMerge(deps, w)
       await deps.mergeBase(row.id, fixedBaseNote(at.base, step.checks))
       result.baseFixed.push(row.id)
       return
@@ -637,7 +747,7 @@ async function take(
       return
     case 'send_back_conflict':
       // Off first: the run merges the base into this pull request, and that merge must be verified before it lands.
-      await deps.api.disableAutoMerge(row.repository, token, number)
+      await stopAutoMerge(deps, w)
       await deps.sendBackConflict(row.id, at.base)
       result.conflictSentBack.push(row.id)
       return

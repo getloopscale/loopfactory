@@ -18,6 +18,7 @@ const quiet = (over: Partial<RepoFacts> = {}): RepoFacts => ({
   openIssue: null,
   scouted: {},
   proposedToday: false,
+  delivery: 'integrate',
   ...over,
 })
 
@@ -43,6 +44,16 @@ describe('decideRepository', () => {
       action: 'skip',
       reason: 'pass_limit',
     })
+  })
+
+  it('skips a repository that keeps the merge, before any other reason', () => {
+    expect(decideRepository(quiet({ delivery: 'pull_request' }), 0)).toMatchObject({
+      action: 'skip',
+      reason: 'delivery_pull_request',
+    })
+    expect(
+      decideRepository(quiet({ delivery: 'pull_request', busy: true, baseHeld: true }), 0),
+    ).toMatchObject({ reason: 'delivery_pull_request' })
   })
 
   it('names a red base before the owner’s work it holds', () => {

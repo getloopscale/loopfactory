@@ -245,6 +245,27 @@ export async function integrate(
 }
 
 /**
+ * Hands approved work to a repository that keeps the merge (`delivery: 'pull_request'`, #1550): the pull request the
+ * job opened, or the one already open, is marked ready for review with its title restored when it is a draft, and
+ * that is all. Nothing is merged, no auto-merge is turned on, the pre-release branch does not move and no tag is made:
+ * whoever owns the merge does it, and the `integrate-after-ci` cron integrates the task from that merge. A pull request
+ * that does not go into the integration branch, or does not come from the repository itself, is refused untouched.
+ */
+export async function openForMerge(
+  work: Pick<ApprovedWork, 'api' | 'repository' | 'token' | 'integration' | 'title'>,
+  opened: OpenedPullRequest,
+): Promise<{ ready: true } | { error: string }> {
+  const { api, repository, token, title } = work
+  const mismatch = pullRequestMismatch(opened, { repository, base: work.integration })
+  if (mismatch) return { error: mismatch }
+  const restored = titleToRestore(opened, title)
+  if (restored !== undefined) {
+    await api.markReadyForReview(repository, token, opened.number, restored)
+  }
+  return { ready: true }
+}
+
+/**
  * Merges the pull request and records its merge commit on the task under the task's row lock, so a relabel or a
  * cancel that comes in meanwhile waits for `mergedSha` (#1044): `startOverOnLabel` locks the same row, and a task
  * whose work is in the integration branch is never started over. The lock is held only across the merge call.

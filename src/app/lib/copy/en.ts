@@ -838,6 +838,8 @@ export const en = {
     heading: 'What do you want to do?',
     waitingForChecks:
       "GitHub merges this pull request once the repository's required checks pass, and the factory finishes the integration then. A check that fails sends the work back to the agent.",
+    waitingForMerge:
+      'This repository keeps its own merge: the pull request is open and ready, and the factory merges, promotes and tags nothing. Once someone merges it, the task is integrated and its issue closed. A required check that fails sends the work back to the agent.',
     waitingOnBase: (checks: string, branch: string) =>
       `This task waits for ${checks} to pass on the integration branch ${branch}: the checks it failed fail there too, so they are not the task's. The factory goes on once the branch passes them.`,
     releaseWaitBefore: 'The release pull request',
@@ -1188,6 +1190,11 @@ export const en = {
       manual: 'Only me, from the panel',
       trial: 'Record what an agent would do',
       auto: 'An agent may release',
+      delivery: 'Delivery',
+      integrate: 'The factory merges, pre-releases and releases',
+      pullRequest: 'Open the pull request and stop: someone else merges it',
+      deliveryAssistContext:
+        'How the factory delivers approved work in this repository. Answer with exactly one word: `integrate` when the factory merges its own pull request, promotes it to develop with a pre-release tag and releases it, or `pull_request` when it only opens the pull request against the integration branch, marks it ready and waits, because a person or a merge queue run by someone else merges it. With `pull_request` the factory never merges, promotes or tags; a required check that fails still sends the work back, and the task is integrated and its issue closed once someone merges.',
       save: 'Save settings',
     },
   },
@@ -1890,6 +1897,7 @@ export const en = {
       harness: 'Builder agent',
       reviewer: 'Reviewer',
       releaseMode: 'Release',
+      delivery: 'Delivery',
       yes: 'yes',
       no: 'no',
       theDefault: 'the default',
@@ -1900,6 +1908,10 @@ export const en = {
         manual: 'only a person releases',
         trial: 'only records what it would do',
         auto: 'an agent may release',
+      } as Record<string, string>,
+      deliveries: {
+        integrate: 'the factory merges and releases',
+        pull_request: 'opens the pull request and stops',
       } as Record<string, string>,
     },
   },

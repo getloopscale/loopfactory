@@ -115,6 +115,22 @@ function sendBackNote(a: Extract<UnblockAnswer, { action: 'send_back' }>): strin
 }
 
 /**
+ * A rerun asked for in a repository that keeps the merge (`firstRunOnly`, #1566): every check must pass on its first
+ * run there, so the failure goes back to the builder as a new commit, with what failed, or to a person with nothing.
+ */
+function firstRunSendBack(exception: TaskException, why: string): Decision {
+  const output = exception.evidence || exception.checkOutput || exception.ciOutput || ''
+  const refused = `${why}. It asked for a rerun, and this repository keeps the merge: every check must pass on its first run`
+  if (output === '') return escalated(`${refused}, but nothing said what failed to send back`)
+  return {
+    action: 'send_back',
+    by: 'unblocker',
+    reason: `${refused}: sent back on its branch with what failed`,
+    note: `The coordinator sent this back: a check failed, and this repository reruns no check, so it must pass on a new commit. Fix what it reports.\n\n${output}`,
+  }
+}
+
+/**
  * What the decision that escalated becomes, given the unblocker's answer: one action of the closed set, or
  * the same escalation with what the unblocker found. A `retry` needs a finding to retry from; an `answer` is
  * only for a question of the builder.
@@ -160,7 +176,9 @@ export function unblockDecision(
       return { action: 'send_back', by, reason: why, note: sendBackNote(a) }
     }
     case 'rerun_checks':
-      return { action: 'rerun_checks', by, reason: why }
+      return exception.firstRunOnly
+        ? firstRunSendBack(exception, why)
+        : { action: 'rerun_checks', by, reason: why }
     case 'merge_base':
       return {
         action: 'merge_base',

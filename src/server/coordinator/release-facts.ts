@@ -328,7 +328,8 @@ export async function readReleaseFacts(deps: ReleaseFactsDeps): Promise<Reposito
       releaseBranch: repository.releaseBranch,
     })
     .from(repository)
-    .where(eq(repository.enabled, true))
+    // A repository that keeps the merge gets no release from the train (#1550): the factory tags nothing there.
+    .where(and(eq(repository.enabled, true), eq(repository.delivery, 'integrate')))
     .orderBy(asc(repository.id))
   const out: RepositoryReleaseFacts[] = []
   for (const repo of repos) {

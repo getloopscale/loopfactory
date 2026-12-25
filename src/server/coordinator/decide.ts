@@ -185,8 +185,9 @@ function sendBack(exception: TaskException, context: Context): Decision {
     const why = `the last run changed nothing after the required checks failed on ${short(head)}`
     return mergeConflictingBase(conflictsWith, what, why, context)
   }
-  // Failed on GitHub and passed on the factory's own run of this commit: run the failed jobs again, once.
-  if (exception.rerunnable && !rerunDone(context.recorded, head)) {
+  // Failed on GitHub and passed on the factory's own run of this commit: run the failed jobs again, once. Not in a
+  // repository that keeps the merge, where every check must pass on its first run: the failure goes back instead.
+  if (exception.rerunnable && !exception.firstRunOnly && !rerunDone(context.recorded, head)) {
     return {
       action: 'rerun_checks',
       reason: `${what}, but the same commit passed the factory's own checks: the failed GitHub Actions jobs run again, once`,

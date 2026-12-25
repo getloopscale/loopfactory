@@ -85,6 +85,19 @@ describe('unblockDecision', () => {
     expect(run({ action: 'scope', reason: 'r' }).action).toBe('scope')
   })
 
+  it('rerun_checks is a send back with what failed in a repository that keeps the merge (#1566)', () => {
+    const first = exception({
+      firstRunOnly: true,
+      kind: 'checks_unchanged',
+      evidence: 'lint: 1 error',
+    })
+    const d = run({ action: 'rerun_checks', reason: 'flaky' }, [], first)
+    expect(d).toMatchObject({ action: 'send_back', by: 'unblocker' })
+    expect(d.note).toContain('lint: 1 error')
+    const quiet = exception({ firstRunOnly: true, evidence: '' })
+    expect(run({ action: 'rerun_checks', reason: 'flaky' }, [], quiet).action).toBe('escalate')
+  })
+
   it('retry needs a finding', () => {
     expect(run({ action: 'retry', reason: 'r' }).action).toBe('escalate')
     const d = run({ action: 'retry', reason: 'r' }, [], exception({ findingId: 7 }))
