@@ -198,6 +198,7 @@ export const QUALITY_GATES = [
   'src/server/panel/repository-configuration.ts',
   'src/server/evals/suite.ts',
   'src/server/evals/compare.ts',
+  'src/server/evals/check-database.ts',
   'src/server/evals/suite.evals.test.ts',
   'evals/baseline.json',
   'evals/cases.json',
