@@ -12,9 +12,9 @@ import {
   evidence,
   decision,
 } from '../db/schema'
-import { proposeAdjustment } from './overlay-store'
+import { proposeAdjustment, measureOverlays } from './overlay-store'
 import { activeConfiguration } from './role-instructions'
-import { measureOverlays, WINDOW } from './overlay-measure'
+import { WINDOW } from './overlay-measure'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -22,12 +22,13 @@ beforeAll(async () => {
 })
 afterAll(() => getStorageManager().dispose())
 it.each([
-  { worse: true, history: WINDOW },
-  { worse: false, history: WINDOW },
-  { worse: true, history: 2 },
+  { worse: true, history: WINDOW, split: false },
+  { worse: false, history: WINDOW, split: false },
+  { worse: false, history: WINDOW, split: true },
+  { worse: true, history: 2, split: false },
 ])(
-  'measures only subsequent tasks on this repository (regression $worse, history $history)',
-  async ({ worse, history }) => {
+  'measures only subsequent tasks on this repository (regression $worse, history $history, split $split)',
+  async ({ worse, history, split }) => {
     await getPool().query(
       "truncate repository,ingress restart identity cascade; insert into repository(full_name) values ('o/r')",
     )
@@ -57,15 +58,17 @@ it.each([
         .returning()
       const taskId = row.id
       await db.insert(stageEvent).values({ taskId, stage: 'released', detail: { tag: 'v1.0.0' } })
-      await db.insert(agentRun).values({
-        taskId,
-        role: 'builder',
-        harness: 'fake',
-        attempt: 1,
-        durationMs: 10,
-        ok: true,
-        costUsd: after && worse ? 2 : 1,
-      })
+      const passes = split && !after ? 10 : 1
+      for (let attempt = 1; attempt <= passes; attempt++)
+        await db.insert(agentRun).values({
+          taskId,
+          role: 'builder',
+          harness: 'fake',
+          attempt,
+          durationMs: 10,
+          ok: true,
+          costUsd: after && worse ? 2 : 1 / passes,
+        })
       if (worse && issueNumber === WINDOW) {
         await db.insert(evidence).values({
           taskId,
@@ -98,21 +101,46 @@ it.each([
     )
     expect(proposal.before).toMatchObject({ costUsd: 1, autonomous: 1, red: 0, sentBack: 0 })
     expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({ builder: 'Use lint' })
+    const waiting = await proposeAdjustment(
+      db,
+      {
+        repository: 'o/r',
+        mode: 'auto',
+        why: 'budget',
+        evidence: [],
+        change: { kind: 'costLimitUsd', value: 2 },
+      },
+      { proposer: 'person', identity: 'owner' },
+    )
+    expect(waiting.state).toBe('proposed')
     await add(WINDOW, true, 'other/project')
     for (let i = WINDOW; i < 2 * WINDOW - 1; i++) await add(i, true)
     await measureOverlays(db)
-    expect((await db.select().from(overlayAdjustment))[0].state).toBe('applied')
+    expect((await db.select().from(overlayAdjustment).orderBy(overlayAdjustment.id))[0].state).toBe(
+      'applied',
+    )
     await add(2 * WINDOW, true)
     await measureOverlays(db)
+    const [measured, next] = await db.select().from(overlayAdjustment).orderBy(overlayAdjustment.id)
+    expect(next.state).toBe(history < WINDOW ? 'proposed' : 'applied')
+    if (history < WINDOW) {
+      expect(measured).toMatchObject({
+        state: 'applied',
+        decidedAt: null,
+        reason: null,
+      })
+      expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({ builder: 'Use lint' })
+      return
+    }
     if (!worse) {
-      expect((await db.select().from(overlayAdjustment))[0]).toMatchObject({
+      expect(measured).toMatchObject({
         state: 'kept',
         after: { costUsd: 1, red: 0, sentBack: 0, autonomous: 1 },
       })
       expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({ builder: 'Use lint' })
       return
     }
-    expect((await db.select().from(overlayAdjustment))[0]).toMatchObject({
+    expect(measured).toMatchObject({
       state: 'undone',
       reason: expect.stringMatching(/failed checks/),
       after: { costUsd: 2, red: 0.1, sentBack: 0.1, autonomous: 0.9 },

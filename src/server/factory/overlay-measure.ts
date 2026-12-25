@@ -1,26 +1,15 @@
-import { and, asc, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm'
+import { and, asc, count, countDistinct, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm'
 import type { Measures } from '../../shared/overlay'
 import type { ColumnEvent } from '../../shared/business-board'
 import type { Database } from '../db'
-import {
-  agentRun,
-  decision,
-  evidence,
-  overlayAdjustment as adjustments,
-  question,
-  repository,
-  stageEvent,
-  task,
-} from '../db/schema'
+import { agentRun, decision, evidence, question, stageEvent, task } from '../db/schema'
 import { liveAt, personStepped, sentBack } from '../panel/business-metrics'
+import { recordedCost } from './overlay'
 import { personDecisions } from '../metrics/history'
 
 export const WINDOW = 10
 export function verdict(before: Measures, after: Measures) {
-  if (after.tasks.length < WINDOW) return
-  // The baseline is frozen. Compare rates over whatever history existed at application.
-  if (!before.tasks.length)
-    return { state: 'kept' as const, reason: 'No prior tasks were available for comparison.' }
+  if (before.tasks.length < WINDOW || after.tasks.length < WINDOW) return
   const worse = [
     after.autonomous < before.autonomous && 'fewer releases without a person',
     after.sentBack > before.sentBack && 'more send-backs',
@@ -76,13 +65,18 @@ export async function sample(
     .selectDistinct({ id: evidence.taskId })
     .from(evidence)
     .where(and(inArray(evidence.taskId, tasks), eq(evidence.passed, false)))
-  const costs = await db
-    .select({ id: agentRun.taskId, cost: agentRun.costUsd })
+  const [costs] = await db
+    .select({
+      tasks: countDistinct(agentRun.taskId),
+      passes: count(),
+      priced: count(agentRun.costUsd),
+      total: recordedCost(),
+    })
     .from(agentRun)
     .where(inArray(agentRun.taskId, tasks))
   result.red = failures.length / tasks.length
-  if (tasks.every((id) => costs.some((c) => c.id === id)) && costs.every((c) => c.cost !== null))
-    result.costUsd = costs.reduce((sum, c) => sum + (c.cost ?? 0), 0) / tasks.length
+  if (costs.tasks === tasks.length && costs.passes === costs.priced)
+    result.costUsd = Number(costs.total) / tasks.length
   for (const { id, createdAt } of rows) {
     const metric = {
       createdAt: createdAt.toISOString(),
@@ -111,21 +105,4 @@ export async function sample(
   result.autonomous /= tasks.length
   result.sentBack /= tasks.length
   return result
-}
-
-export async function measureOverlays(db: Database) {
-  const pending = await db
-    .select({ row: adjustments, name: repository.fullName })
-    .from(adjustments)
-    .innerJoin(repository, eq(repository.id, adjustments.repositoryId))
-    .where(eq(adjustments.state, 'applied'))
-  for (const { row, name } of pending) {
-    if (!row.before || !row.appliedAt) continue
-    const after = await sample(db, name, row.appliedAt, true)
-    const decision = verdict(row.before, after)
-    await db
-      .update(adjustments)
-      .set({ after, ...decision, decidedAt: decision ? new Date() : undefined })
-      .where(and(eq(adjustments.id, row.id), eq(adjustments.state, 'applied')))
-  }
 }

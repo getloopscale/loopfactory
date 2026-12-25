@@ -14,7 +14,7 @@ const kinds = ['instruction', 'runLimitMinutes', 'costLimitUsd', 'addCheck', 'en
 const blank = { instruction: '', why: '', evidence: '', value: '' }
 function describe(c: OverlayChange) {
   if ('text' in c) return [c.role, c.text].join(' · ')
-  if ('command' in c) return c.command
+  if ('command' in c) return [c.name, c.command].join(' · ')
   if ('value' in c) return c.value
   if ('target' in c) return c.target
   return [c.role, c.id].join(' · ')
@@ -65,11 +65,14 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
   }
   const options =
     kind === 'addCheck'
-      ? data?.proven.map((check) => check.command)
+      ? data?.proven.map((check) => ({
+          value: check.name,
+          label: check.name + ' · ' + check.command,
+        }))
       : kind === 'enableSkill'
         ? data?.skills
             .filter((s) => s.eligible && !s.roles.includes(role as (typeof skillRoles)[number]))
-            .map((s) => s.id)
+            .map((s) => ({ value: s.id, label: s.id }))
         : undefined
   function propose() {
     const value = fields.value
@@ -79,7 +82,7 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
         : kind === 'enableSkill'
           ? { kind, id: value, role }
           : kind === 'addCheck'
-            ? { kind, ...data?.proven.find((check) => check.command === value) }
+            ? { kind, ...data?.proven.find((check) => check.name === value) }
             : { kind, value: Number(value) }
     void send({
       action: 'propose',
@@ -185,8 +188,10 @@ export function RepositoryOverlay({ repository }: { repository: string }) {
                     onChange={(e) => edit({ ...fields, value: e.target.value })}
                   >
                     <option value="">{c[kind]}</option>
-                    {options.map((v) => (
-                      <option key={v}>{v}</option>
+                    {options.map(({ value, label }) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
                     ))}
                   </select>
                 ) : (

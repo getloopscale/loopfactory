@@ -1,11 +1,11 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, sum } from 'drizzle-orm'
 import { z } from 'zod'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import { roles, type Instructions } from '../../shared/repository-configuration'
 import { skillRoles } from '../../shared/skills'
 import type { OverlayChange } from '../../shared/overlay'
 import type { Database } from '../db'
-import { overlayAdjustment as adjustments, repository } from '../db/schema'
+import { agentRun, overlayAdjustment as adjustments, repository } from '../db/schema'
 import type { CheckSpec } from './evidence'
 
 const line = (max: number) =>
@@ -106,4 +106,18 @@ export function limits(changes: OverlayChange[], minutes?: number | null) {
 export function checkBudget(limit: number | undefined, spent: number) {
   if (limit !== undefined && spent >= limit)
     throw new Error('Task cost limit reached ($' + limit + ').')
+}
+
+// Add the decimal amounts reported by Postgres. SUM(real) can round 0.7 + 0.9 below 1.6.
+export function recordedCost() {
+  return sum(sql`${agentRun.costUsd}::text::numeric`)
+}
+
+export async function checkTaskBudget(db: Database, taskId: number, limit?: number) {
+  if (limit === undefined) return
+  const [total] = await db
+    .select({ cost: recordedCost() })
+    .from(agentRun)
+    .where(eq(agentRun.taskId, taskId))
+  checkBudget(limit, Number(total.cost))
 }

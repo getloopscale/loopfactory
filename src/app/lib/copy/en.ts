@@ -13,7 +13,7 @@ const setupSentences: SetupSentences = SETUP_SAY_EN
 export const en = {
   overlay: {
     window:
-      'One adjustment is measured at a time. The factory compares ten tasks before and ten after. If there were fewer than ten before, undo the adjustment manually to end measurement.',
+      'One adjustment is measured at a time. The factory needs ten tasks before and ten after. With fewer than ten prior tasks, the adjustment remains under measurement until you undo it.',
     title: 'Project overlay',
     instruction: 'Extra instructions',
     runLimitMinutes: 'Run limit (minutes)',

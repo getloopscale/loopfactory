@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { RepositoryOverlay } from './RepositoryOverlay'
@@ -39,4 +41,58 @@ it('shows measures, blocks pending factory application and sends repository-scop
   expect(screen.getByRole('button', { name: 'Apply' }).hasAttribute('disabled')).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
   await waitFor(() => expect(writes).toEqual([{ repository: 'o/r', id: 1, action: 'undo' }]))
+})
+
+it('explains incomplete measurement in both languages', () => {
+  expect(en.overlay.window).toContain('remains under measurement')
+  expect(ptBR.overlay.window).toContain('continua em medição')
+})
+
+it('proposes the chosen proven check by name, shows the decision, and applies a trial', async () => {
+  const writes: unknown[] = []
+  const proven = ['first', 'second'].map((name) => ({ name, command: 'npm run check' }))
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push(JSON.parse(String(init.body)))
+    const row = {
+      id: 5,
+      state: 'proposed',
+      mode: 'trial',
+      proposer: 'person',
+      identity: 'owner',
+      at: new Date().toISOString(),
+      change: { kind: 'addCheck', ...proven[1] },
+      why: 'quality',
+      evidence: ['task 2'],
+    }
+    return Response.json({
+      runLimitMinutes: 60,
+      checks: [],
+      skills: [],
+      fixes: [],
+      instructions: {},
+      proven,
+      history: writes.length
+        ? [row, { ...row, id: 4, state: 'refused', reason: 'Check already exists' }]
+        : [],
+    })
+  })
+  render(<RepositoryOverlay repository="o/r" />)
+  fireEvent.click(await screen.findByText('Propose adjustment', { selector: 'summary' }))
+  fireEvent.change(screen.getByLabelText('Propose adjustment'), { target: { value: 'addCheck' } })
+  const option = screen.getByRole('option', { name: /second.*npm run check/ }) as HTMLOptionElement
+  fireEvent.change(screen.getByLabelText('Add a proven check'), { target: { value: option.value } })
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'quality' } })
+  fireEvent.change(screen.getByLabelText(/Tasks or findings/), { target: { value: 'task 2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Propose adjustment' }))
+  expect(await screen.findByText('Check already exists')).toBeTruthy()
+  expect(writes[0]).toEqual({
+    action: 'propose',
+    repository: 'o/r',
+    mode: 'trial',
+    why: 'quality',
+    evidence: ['task 2'],
+    change: { kind: 'addCheck', ...proven[1] },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+  await waitFor(() => expect(writes[1]).toEqual({ action: 'apply', repository: 'o/r', id: 5 }))
 })

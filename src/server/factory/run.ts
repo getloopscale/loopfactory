@@ -1,4 +1,4 @@
-import { additionalChecks, checkBudget } from './overlay'
+import { additionalChecks, checkTaskBudget } from './overlay'
 import { activeSkills, emptyConfig, origins, selectSkills } from './skill-catalog'
 import { resetSkills } from './skill-install'
 import { checkoutSkills } from './skill-source'
@@ -10,10 +10,9 @@ import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
 
 import { type SandboxBackend } from 'loopzero-agents/sandbox'
-import { sum, and, asc, desc, eq, gt, inArray, notLike } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, notLike } from 'drizzle-orm'
 
 import {
-  agentRun,
   agentSession,
   changePlan,
   evidence,
@@ -977,13 +976,7 @@ export class Run {
   ): Promise<HarnessResult> {
     const { db } = this.c.deps
     const { taskId } = this.c
-    if (this.c.repo.costLimitUsd !== undefined) {
-      const [total] = await db
-        .select({ cost: sum(agentRun.costUsd) })
-        .from(agentRun)
-        .where(eq(agentRun.taskId, taskId))
-      checkBudget(this.c.repo.costLimitUsd, Number(total.cost))
-    }
+    await checkTaskBudget(db, taskId, this.c.repo.costLimitUsd)
     this.transcript ??= await Transcript.open(db, taskId)
     const started = Date.now()
     const firstSeq = this.transcript.last + 1

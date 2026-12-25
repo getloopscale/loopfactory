@@ -286,10 +286,11 @@ export const FORMER_FACTORY_REPOSITORIES = [
 
 /**
  * Whether `repository` is the factory's own. With no `own` it is the factory's name now or any name it had;
- * a fork names its `own`, and then only that one counts. GitHub compares names without case, and so does this.
+ * a fork names its `own` explicitly or via FACTORY_OWN_REPOSITORY, and then only that one counts. GitHub compares names without case, and so does this.
  */
 export function isFactoryRepository(repository: string, own?: string): boolean {
   const name = repository.toLowerCase()
+  own ??= process.env.FACTORY_OWN_REPOSITORY?.trim() || undefined
   if (own !== undefined) return name === own.toLowerCase()
   return [FACTORY_REPOSITORY, ...FORMER_FACTORY_REPOSITORIES].some((n) => n.toLowerCase() === name)
 }

@@ -11624,16 +11624,19 @@ it('appends a proven overlay check after recipe checks and respects the adjusted
   })
   const actor = { proposer: 'person' as const, identity: 'owner' }
   const input = { repository: 'paulo/app', mode: 'auto', why: 'quality', evidence: ['task 1'] }
+  const recipe = async () => ({ egress: [], checks: [{ name: 'test', command: 'npm test' }] })
   const check = await proposeAdjustment(
     db,
     { ...input, change: { kind: 'addCheck', name: 'lint', command: 'npm run lint' } },
     actor,
+    undefined,
+    { recipe, checkout: async () => [] },
   )
   expect(check.state).toBe('applied')
   const sandbox = new FakeSandbox(changed())
   await runOnly(
     deps(sandbox, {
-      fetchRecipe: async () => ({ egress: [], checks: [{ name: 'test', command: 'npm test' }] }),
+      fetchRecipe: recipe,
     }),
     await seedTask(),
   )
@@ -11645,3 +11648,66 @@ it('appends a proven overlay check after recipe checks and respects the adjusted
   await runOnly(deps(second), await seedTask(8))
   expect(second.specs[0].timeoutMs).toBe(150 * 60_000)
 })
+
+it.each([
+  { kept: false, limit: 1, costs: [0.5, 0.5] },
+  { kept: true, limit: 1, costs: [0.5, 0.5] },
+  { kept: false, limit: 0.9, costs: [0.7, 0.2] },
+  { kept: true, limit: 1.6, costs: [0.7, 0.9] },
+])(
+  'blocks a conversation at the cumulative task cost limit (kept session $kept, limit $limit)',
+  async ({ kept, limit, costs }) => {
+    const db = getDb()
+    await addInstructions({})
+    await proposeAdjustment(
+      db,
+      {
+        repository: 'paulo/app',
+        mode: 'auto',
+        why: 'budget',
+        evidence: [],
+        change: { kind: 'costLimitUsd', value: limit },
+      },
+      { proposer: 'person', identity: 'owner' },
+    )
+    const taskId = await seedTask()
+    await db.update(task).set({ stage: 'done' }).where(eq(task.id, taskId))
+    for (const conversation of [false, true])
+      await db.insert(agentRun).values({
+        taskId,
+        role: 'builder',
+        harness: okHarness.name,
+        attempt: conversation ? 0 : 1,
+        conversation,
+        costUsd: costs[conversation ? 1 : 0],
+        durationMs: 4,
+        ok: true,
+      })
+    if (kept)
+      await db.insert(agentSession).values({
+        taskId,
+        role: 'builder',
+        harness: okHarness.name,
+        sessionId: '7db0be59-83ce-4961-a568-391f7b5c0327',
+        archive: Buffer.from('tgz'),
+        sizeBytes: 3,
+      })
+    const [message] = await db
+      .insert(agentMessage)
+      .values({ taskId, author: 'owner', text: 'why?', mode: 'ask' })
+      .returning()
+    const run = vi.fn(okHarness.run)
+    const resume = vi.fn(async () => ({ ok: true, summary: 'answered' }))
+    const sandbox = new FakeSandbox(changed())
+    const result = await deliverMessage(
+      deps(sandbox, { harness: { ...okHarness, run, resume, sessionFolder: '.fake/sessions' } }),
+      message,
+    )
+    expect(result).toMatchObject({
+      delivery: 'failed',
+      reason: expect.stringMatching(/cost limit/),
+    })
+    expect(run).not.toHaveBeenCalled()
+    expect(resume).not.toHaveBeenCalled()
+  },
+)

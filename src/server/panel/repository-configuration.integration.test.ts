@@ -1,9 +1,10 @@
-import { ownerDecision, proposeAdjustment } from '../factory/overlay-store'
+import { changeOverlay, overlayAction } from './overlay'
+import { measureOverlays, ownerDecision, proposeAdjustment } from '../factory/overlay-store'
 import { jobBackend } from '../factory/job-backend'
 import { SKILLS } from '../factory/agent-plugin'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { FACTORY_REPOSITORY } from '../evals/cases'
@@ -29,6 +30,9 @@ beforeEach(async () => {
   ])
 })
 afterAll(() => getStorageManager().dispose())
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 const enqueue = vi.fn(async (id: number) => id)
 const save = (expected: number, text: string, repository = FACTORY_REPOSITORY) =>
   saveConfiguration(
@@ -312,6 +316,7 @@ it('holds a factory overlay after successful evaluation until explicit owner app
 
 it('refuses owner application when the evaluation measured the candidate but exited unsuccessfully', async () => {
   const db = getDb()
+  vi.stubEnv('FACTORY_OWN_REPOSITORY', 'O/R')
   const row = await proposeAdjustment(
     db,
     {
@@ -323,7 +328,6 @@ it('refuses owner application when the evaluation measured the candidate but exi
     },
     { proposer: 'person', identity: 'owner' },
     enqueue,
-    'O/R',
   )
   expect(row.state).toBe('proposed')
   const success = await evaluateConfiguration(db, row.revisionId!, async (id, digest) => {
@@ -333,4 +337,32 @@ it('refuses owner application when the evaluation measured the candidate but exi
   expect(success).toBe(false)
   await expect(ownerDecision(db, 'o/r', row.id, 'apply')).rejects.toThrow(/evals:check/)
   expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({})
+})
+
+it('holds configured fork auto instructions through the panel until evaluated and approved', async () => {
+  const db = getDb()
+  const submit = (body: unknown) => changeOverlay(db, overlayAction.parse(body), enqueue)
+  const input = {
+    action: 'propose',
+    repository: 'o/r',
+    mode: 'auto',
+    why: 'quality',
+    evidence: [],
+    change: { kind: 'instruction', role: 'builder', text: 'Study failures' },
+  }
+  const prior = await submit({ ...input, mode: 'trial' })
+  vi.stubEnv('FACTORY_OWN_REPOSITORY', 'O/R')
+  const row = await submit(input)
+  expect(row).toMatchObject({ state: 'proposed' })
+  const apply = (id: number) => submit({ action: 'apply', repository: 'o/r', id })
+  await expect(apply(prior.id)).rejects.toThrow(/requires evaluation/)
+  await expect(apply(row.id)).rejects.toThrow(/evals:check/)
+  const revision = enqueue.mock.calls.at(-1)![0]
+  expect(await evaluateConfiguration(db, revision, measured.bind(null, db))).toBe(true)
+  await measureOverlays(db)
+  expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({})
+  await apply(row.id)
+  expect(await activeConfiguration(db, 'o/r', 'instructions')).toEqual({
+    builder: 'Study failures',
+  })
 })

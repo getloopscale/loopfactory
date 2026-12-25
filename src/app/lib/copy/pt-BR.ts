@@ -207,7 +207,7 @@ function setupError(error: string): string {
 export const ptBR: Copy = {
   overlay: {
     window:
-      'A fábrica mede um ajuste por vez e compara dez tarefas anteriores com dez posteriores. Se havia menos de dez antes, desfaça o ajuste manualmente para encerrar a medição.',
+      'A fábrica mede um ajuste por vez e compara dez tarefas anteriores com dez posteriores. Com menos de dez tarefas anteriores, o ajuste continua em medição até você desfazê-lo.',
     title: 'Ajustes do projeto',
     instruction: 'Instruções extras',
     runLimitMinutes: 'Limite de execução (minutos)',

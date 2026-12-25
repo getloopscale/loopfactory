@@ -113,6 +113,18 @@ async function changedTests(
 const npmCi = (check: CheckSpec) => /^npm[ \t]+ci$/.test(check.command.trim())
 const isInstall = (check: CheckSpec) => check.name === 'install' || npmCi(check)
 
+// Reserve this name before a task exists, even though only a head with changed tests needs it.
+export function fallbackCheck(checks: CheckSpec[]) {
+  const configured = checks.filter(
+    (c) => c.name !== CHANGESET_CHECK || !c.command.startsWith(`node ${CHANGESET_CHECK_PATH} `),
+  )
+  if (configured.length !== 1 || !npmCi(configured[0])) return
+
+  // Evidence and the gate group results by name. Keep the owner's name for the install.
+  const [test] = DEFAULT_CHECKS
+  return configured[0].name === test.name ? { ...test, name: 'npm-test' } : test
+}
+
 /**
  * Installation alone cannot verify a changed test. Use the default npm test on the work itself,
  * independently of whether the optional proof on the base runs. A failed diff must stop verification.
@@ -122,15 +134,8 @@ export async function checksForHead(
   run: Omit<ProofRun, 'timeoutMs'>,
 ): Promise<CheckSpec[]> {
   const { checks } = run
-  const configured = checks.filter(
-    (c) => c.name !== CHANGESET_CHECK || !c.command.startsWith(`node ${CHANGESET_CHECK_PATH} `),
-  )
-  if (configured.length !== 1 || !npmCi(configured[0])) return checks
-  if (!(await changedTests(backend, run)).length) return checks
-
-  // Evidence and the gate group results by name. Keep the owner's name for the install.
-  const [test] = DEFAULT_CHECKS
-  const fallback = configured[0].name === test.name ? { ...test, name: 'npm-test' } : test
+  const fallback = fallbackCheck(checks)
+  if (!fallback || !(await changedTests(backend, run)).length) return checks
   return [...checks, fallback]
 }
 

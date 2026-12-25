@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   beats: 0,
   gate: undefined as Promise<void> | undefined,
   feeds: 0,
+  costLimitUsd: undefined as number | undefined,
 }))
 
 vi.mock('./task-writer', () => ({
@@ -33,7 +34,11 @@ vi.mock('./agent-session', () => ({
   },
 }))
 vi.mock('./repo-config', () => ({
-  loadRepoConfig: async () => ({ egress: [], runLimitMs: undefined }),
+  loadRepoConfig: async () => ({
+    costLimitUsd: state.costLimitUsd,
+    egress: [],
+    runLimitMs: undefined,
+  }),
   labelsWithRepoChoice: (labels: string[]) => labels,
 }))
 vi.mock('./clone', () => ({
@@ -81,7 +86,7 @@ function build(options: { terminal?: boolean } = { terminal: true }) {
   const db = {
     select: () => ({
       from: () => ({
-        where: async () => [{ id: 3, repository: 'o/r', issueNumber: 9 }],
+        where: async () => [{ cost: '1', id: 3, repository: 'o/r', issueNumber: 9 }],
       }),
     }),
   }
@@ -114,6 +119,7 @@ beforeEach(() => {
   state.saveFails = false
   state.beats = 0
   state.gate = undefined
+  state.costLimitUsd = undefined
   state.feeds = 0
 })
 afterEach(() => vi.useRealTimers())
@@ -361,4 +367,11 @@ describe('openTerminalSession', () => {
       expect(state.feeds).toBe(3)
     })
   })
+})
+
+it('refuses to open the interactive agent on a task already at its cost limit', async () => {
+  state.costLimitUsd = 1
+  const { deps, sandbox } = build()
+  await expect(openTerminalSession(deps, input())).rejects.toThrow(/cost limit/)
+  expect(sandbox.specs).toHaveLength(0)
 })
