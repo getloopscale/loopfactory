@@ -9,6 +9,7 @@ import {
   releaseCheckJourney,
   releaseCheckRound,
   releaseCheckShot,
+  setting,
   task,
 } from '../db/schema'
 import { appBotUserId, byFactory, recordFactoryEdit, textWritten } from '../factory/issue-trust'
@@ -42,7 +43,9 @@ import {
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
 import {
   FILED_STATES,
+  QUOTA_PAUSE_KEY,
   filedBefore,
+  readQuotaPause,
   roundFacts,
   roundProgress,
   type FiledFinding,
@@ -223,6 +226,57 @@ ${signature}`,
   if (done && 'filed' in done && !recovered) result.filed++
   else if (number) result.duplicate++
   return result
+}
+
+/**
+ * Ends a running round stopped by its agents' quota (#1558) as `blocked`, not `incomplete`: what the agents could
+ * not finish is no result. The journey the stop cut short goes back to `planned`, and the wait is kept until
+ * `until`, so the next pass opens a round for the same tag only once the quota is back. One transaction.
+ */
+export async function stopForQuota(
+  db: Database,
+  round: { id: number; tag: string },
+  stop: { journey?: string; message: string; until: Date },
+  now = new Date(),
+): Promise<Settled> {
+  const reason = redactSecrets(
+    `The agents' quota ran out: ${stop.message}. The round opens again for ${round.tag} after ${stop.until.toISOString()}.`,
+  )
+  await db.transaction(async (tx) => {
+    const ended = await tx
+      .update(releaseCheckRound)
+      .set({ state: 'blocked', endedAt: now, reason })
+      .where(and(eq(releaseCheckRound.id, round.id), eq(releaseCheckRound.state, 'running')))
+      .returning({ id: releaseCheckRound.id })
+    if (!ended.length) return
+    if (stop.journey !== undefined) {
+      await tx
+        .update(releaseCheckJourney)
+        .set({ state: 'planned', startedAt: null })
+        .where(
+          and(
+            eq(releaseCheckJourney.roundId, round.id),
+            eq(releaseCheckJourney.journey, stop.journey),
+            eq(releaseCheckJourney.state, 'running'),
+          ),
+        )
+    }
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${QUOTA_PAUSE_KEY}))`)
+    const previous = await readQuotaPause(tx as unknown as Database)
+    // A stop never shortens a wait in force.
+    const previousEnd = previous ? Date.parse(previous.until) : Number.NaN
+    const until = previousEnd > stop.until.getTime() ? previous!.until : stop.until.toISOString()
+    const value = JSON.stringify({
+      until,
+      since: previous && previousEnd > now.getTime() ? previous.since : now.toISOString(),
+      reason: redactSecrets(stop.message).slice(0, 300),
+    })
+    await tx
+      .insert(setting)
+      .values({ key: QUOTA_PAUSE_KEY, value, updatedAt: now })
+      .onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: now } })
+  })
+  return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
 }
 
 /** One pass: end a round past its limit, then read, decide, and open the round when the newest release has none. */
