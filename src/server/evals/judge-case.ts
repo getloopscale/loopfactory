@@ -450,7 +450,7 @@ async function measureCase(
       await backend.uploadFile('/tmp/prepare.cjs', PREPARE)
       await backend.uploadFile('/tmp/delivery.bundle', delivery.bundle)
       const prepared = await backend.execute(
-        `mkdir -p ${referenceRoot}/judge-work ${referenceRoot}/home ${candidateRoot}/home && cd ${referenceRoot}/judge-work && node ../../prepare.cjs https://github.com/${c.repository}.git ${c.baseSha} ${merge} ${delivery.sha} ${shellEscapePosix(c.integrationBranch)}`,
+        `mkdir -p ${referenceRoot}/judge-work ${referenceRoot}/home ${candidateRoot}/home && cd ${referenceRoot}/judge-work && node ../../prepare.cjs https://github.com/${c.repository}.git ${c.baseSha} ${merge} ${delivery.sha} ${shellEscapePosix(c.integrationBranch)} 2>/dev/null`,
         { timeoutMs: 180_000 },
       )
       if (deps.evaluationReadToken) await dropGithubCredential(sandbox, egress)
@@ -492,7 +492,7 @@ async function measureCase(
         const root = phase === 'reference' ? referenceRoot : candidateRoot
         if (phase === 'candidate') {
           const checkout = await backend.execute(
-            `cd ${root}/judge-work && git checkout --force --detach ${result.head}`,
+            `cd ${root}/judge-work && git checkout --force --detach ${result.head} >/dev/null 2>&1`,
             { timeoutMs: 180_000 },
           )
           if (checkout.timedOut || checkout.exitCode !== 0)
@@ -521,8 +521,10 @@ async function measureCase(
           // unfiltered command. The reference reports together must cover every path.
           const selection = runner.filtered ? '' : ' ' + filters
           const check = `${runner.command} --pool=forks --reporter=json --outputFile=/tmp/${file}${selection}`
+          // The provider buffers both streams. Keep them inside the VM for both phases,
+          // preserving the check's exit status and reading only the bounded report below.
           const { exitCode, timedOut } = await backend.execute(
-            `${isolate} ${shellEscapePosix(check)}`,
+            `${isolate} ${shellEscapePosix(check)} >/dev/null 2>&1`,
             {
               timeoutMs,
             },

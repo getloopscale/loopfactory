@@ -736,6 +736,57 @@ describe('answer', () => {
     return sandbox
   }
 
+  it('keeps noisy judge commands inside the VM and preserves exit evidence and bounded reports', async () => {
+    const sandbox = reports(['first'], 9, false, ['second'])
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    const streams: [string, number | null, number, number][] = []
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
+      const result = await execute(cmd)
+      const phase = cmd.includes('prepare.cjs')
+        ? 'prepare'
+        : cmd.includes('git checkout')
+          ? 'checkout'
+          : cmd.startsWith('bwrap ')
+            ? cmd.includes('judge-candidate')
+              ? 'candidate'
+              : 'reference'
+            : undefined
+      if (!phase) return result
+      // Exercise the actual outer shell redirections with a small provider buffer.
+      // Preparation returns trusted metadata on stdout, even when Git is noisy.
+      const probe = spawnSync(
+        'bash',
+        [
+          '-c',
+          `
+        mkdir() { :; }
+        cd() { :; }
+        node() { head -c 200000 /dev/zero >&2; printf metadata; }
+        git() { head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; }
+        bwrap() { git; return ${result.exitCode}; }
+        ${cmd}
+      `,
+        ],
+        { maxBuffer: 4096 },
+      )
+      streams.push([phase, probe.status, probe.stdout.length, probe.stderr.length])
+      return { ...result, exitCode: probe.status ?? 1 }
+    })
+    const verdict = await judgeCase({ sandbox }, example, delivery)
+    expect(streams).toEqual([
+      ['prepare', 0, 8, 0],
+      ['reference', 0, 0, 0],
+      ['checkout', 0, 0, 0],
+      ['candidate', 9, 0, 0],
+    ])
+    expect(verdict).toMatchObject({
+      status: 'failed',
+      failedTestIds: [testId('second')],
+      evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 9 }],
+    })
+    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('dd if='))).toHaveLength(2)
+  })
+
   it.each(['npx vitest run', 'npm test'])(
     'prevents an implicit npx install for %s',
     async (command) => {
