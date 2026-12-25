@@ -918,6 +918,11 @@ export type RepositoryView = {
   delivery: RepositoryDelivery
   /** How long a run may last, in minutes; null means the factory's default. */
   runLimitMinutes: number | null
+  /**
+   * The author of every commit the factory makes in this repository; null means the App's bot. The App stays
+   * committer either way.
+   */
+  commitAuthor: { name: string; email: string } | null
   /** The sandbox image the repository's runs start from. */
   sandboxImage: 'default' | 'browser'
   /** From this many minutes of lead time a task is at risk; null means the factory's default. */
@@ -1046,6 +1051,7 @@ export type DoctorItemId =
   | 'branches'
   | 'label'
   | 'auto_merge'
+  | 'merge_queue'
   | 'ci_silent'
   | 'checks_parity'
   | 'publish_mode'

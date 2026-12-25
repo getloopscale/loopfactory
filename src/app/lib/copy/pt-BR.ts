@@ -24,6 +24,7 @@ const TRIED: DoctorTriedSentences = {
   token: (v) => `gerar um token para ${v.repo}`,
   merge_settings: (v) => `ler as configurações de merge de ${v.repo}`,
   security_pass: (v) => `ler a última revisão de segurança de ${v.repo}`,
+  merge_queue: (v) => `ler os rulesets de ${v.branches} em ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
 }
@@ -1180,6 +1181,12 @@ export const ptBR: Copy = {
           `${v.integration} exige checks, então a fábrica espera por eles com o auto-merge, e ${v.repo} está com ${settingsOff(v).join(', ')} desligado.`,
         repair: (v) => `Ligue ${settingsOff(v).join(' e ')} em Settings, General, Pull Requests.`,
       },
+      merge_queue: {
+        cause: (v) =>
+          `${v.queued} faz merge por uma merge queue, e a fábrica não coloca pull requests na fila: ela nunca liga o auto-merge nem faz o merge ali, então se recusa a integrar ou promover para essa branch, com o motivo, e deixa o pull request aberto.`,
+        repair: (v) =>
+          `Faça o merge dos pull requests da fábrica em ${v.branches} pela fila, ou remova a merge queue do ruleset de ${v.branches}.`,
+      },
       ci_silent: {
         cause: (v) =>
           `${v.integration} exige ${v.silent}, que não apareceu em nenhum dos ${v.commits} commits e pull requests mais recentes: um workflow está desativado, ou nada o dispara.`,
@@ -1356,6 +1363,11 @@ export const ptBR: Copy = {
       ok_auto_merge_allowed: {
         cause: (v) =>
           `${v.integration} exige checks, e ${v.repo} permite auto-merge e commits de merge.`,
+        repair: () => '',
+      },
+      ok_merge_queue_none: {
+        cause: (v) =>
+          `Nem ${v.integration} nem ${v.preRelease} fazem merge por uma merge queue, então a fábrica faz o merge nelas como configurado.`,
         repair: () => '',
       },
       ok_ci_free: {
@@ -1654,6 +1666,13 @@ export const ptBR: Copy = {
       ask: 'Deixar o agente me fazer perguntas na issue quando algo não estiver claro',
       reviewPulls:
         'Revisar pull requests que a fábrica não abriu, quando o autor pode escrever no repositório (um comentário, nunca uma aprovação)',
+      commitAuthor: 'Autor dos commits',
+      commitAuthorName: 'Nome do autor dos commits',
+      commitAuthorEmail: 'E-mail do autor dos commits',
+      commitAuthorNamePlaceholder: 'O App (o padrão)',
+      commitAuthorEmailPlaceholder: 'dono@example.com',
+      commitAuthorHelp:
+        'O autor de cada commit que a fábrica faz neste repositório: os do construtor, os do agente de merge e os merges dela, sem Co-authored-by nem outro trailer. O GitHub App continua sendo o committer, então o GitHub mostra o commit como de autoria desta pessoa e commitado pelo App. A fábrica não assina os commits, então o GitHub não mostra o selo Verified neles, como nos outros commits dela. Os merges que o próprio GitHub faz em um pull request mantêm o App como autor. Deixe os dois vazios para manter o App como autor.',
       builder: 'Construtor',
       reviewer: 'Revisor',
       release: 'Versão final',

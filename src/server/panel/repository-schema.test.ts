@@ -42,3 +42,16 @@ describe('delivery (#1550)', () => {
     expect(delivery(null).success).toBe(false)
   })
 })
+
+describe('commitAuthor (#1551)', () => {
+  const parse = (commitAuthor: unknown) => repositoryPatchSchema.safeParse({ commitAuthor })
+  it('accepts a name and an email, and null to clear it', () => {
+    expect(parse({ name: 'Paulo Owner', email: 'paulo@example.com' }).success).toBe(true)
+    expect(parse(null).success).toBe(true)
+  })
+  it('refuses one without its email, or a value that is not text', () => {
+    expect(parse({ name: 'Paulo Owner' }).success).toBe(false)
+    expect(parse({ name: 1, email: 'paulo@example.com' }).success).toBe(false)
+    expect(parse('Paulo Owner <paulo@example.com>').success).toBe(false)
+  })
+})

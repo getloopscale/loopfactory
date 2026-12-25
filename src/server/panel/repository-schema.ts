@@ -34,6 +34,10 @@ export const repositoryPatchSchema = z.object({
   releaseMode: z.enum(['manual', 'trial', 'auto']).nullable().optional(),
   delivery: z.enum(['integrate', 'pull_request']).optional(),
   sandboxImage: z.enum(['default', 'browser']).optional(),
+  commitAuthor: z
+    .object({ name: z.string().max(200), email: z.string().max(300) })
+    .nullable()
+    .optional(),
   runLimitMinutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES).nullable().optional(),
   leadTimeAtRiskMinutes: z
     .number()

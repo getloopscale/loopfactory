@@ -125,6 +125,7 @@ type Form = {
   delivery: RepositoryDelivery
   image: 'default' | 'browser'
   runLimit: string
+  author: { name: string; email: string }
   atRisk: string
   overdue: string
 }
@@ -147,6 +148,7 @@ const formOf = (repo: RepositoryView): Form => ({
   delivery: repo.delivery ?? 'integrate',
   image: repo.sandboxImage ?? 'default',
   runLimit: repo.runLimitMinutes?.toString() ?? '',
+  author: repo.commitAuthor ?? { name: '', email: '' },
   atRisk: repo.leadTimeAtRiskMinutes?.toString() ?? '',
   overdue: repo.leadTimeOverdueMinutes?.toString() ?? '',
 })
@@ -188,6 +190,11 @@ const FIELDS: { [K in keyof Form]: (value: Form[K]) => Record<string, unknown> }
   delivery: (v) => ({ delivery: v }),
   image: (v) => ({ sandboxImage: v }),
   runLimit: (v) => ({ runLimitMinutes: minutesOf(v) }),
+  // Both boxes empty clears it; one filled goes as it is, and the server says what is missing.
+  author: (v) => {
+    const author = { name: v.name.trim(), email: v.email.trim() }
+    return { commitAuthor: author.name || author.email ? author : null }
+  },
   atRisk: (v) => ({ leadTimeAtRiskMinutes: minutesOf(v) }),
   overdue: (v) => ({ leadTimeOverdueMinutes: minutesOf(v) }),
 }
@@ -240,6 +247,7 @@ function Settings({
     delivery,
     image,
     runLimit,
+    author,
     atRisk,
     overdue,
   } = form
@@ -260,6 +268,7 @@ function Settings({
   const setDelivery = edit('delivery')
   const setImage = edit('image')
   const setRunLimit = edit('runLimit')
+  const setAuthor = edit('author')
   const setAtRisk = edit('atRisk')
   const setOverdue = edit('overdue')
   const [message, setMessage] = useState<string>()
@@ -457,6 +466,27 @@ function Settings({
         </label>
         <span className="text-muted-foreground sm:col-span-2">{t.leadTimeLimits.help}</span>
       </div>
+      <fieldset className="block">
+        <legend className="text-foreground">{s.commitAuthor}</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            aria-label={s.commitAuthorName}
+            value={author.name}
+            placeholder={s.commitAuthorNamePlaceholder}
+            onChange={(e) => setAuthor({ ...author, name: e.target.value })}
+            className="mt-1 w-full"
+          />
+          <Input
+            aria-label={s.commitAuthorEmail}
+            type="email"
+            value={author.email}
+            placeholder={s.commitAuthorEmailPlaceholder}
+            onChange={(e) => setAuthor({ ...author, email: e.target.value })}
+            className="mt-1 w-full"
+          />
+        </div>
+        <span className="text-muted-foreground">{s.commitAuthorHelp}</span>
+      </fieldset>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
         <span className="text-foreground">{s.ask}</span>

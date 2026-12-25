@@ -45,6 +45,7 @@ import { raiseFinding, type Found } from './findings'
 import { appBotUserId } from './issue-trust'
 import { itemRef } from './item-ref'
 import { itemIdentifier, squashTitle } from './run-support'
+import { mergeQueueRefusal } from './merge-queue'
 import { selfCiRefusal } from './self-ci'
 
 export type AwaitCiDeps = {
@@ -416,11 +417,19 @@ async function readFailure(
  * The hold ended on an integration a promotion held out: it is integrated now, as the run would have done.
  * An integration branch that requires checks gets auto-merge pinned to the verified commit, and the task waits
  * for them like any other; otherwise, or when GitHub finds the pull request clean, it is merged pinned to the
- * same commit and finished.
+ * same commit and finished. An integration branch that merges through a merge queue gets neither: the integration
+ * is refused with the reason (`mergeQueueRefusal`).
  */
-async function integrateHeld(deps: AwaitCiDeps, w: Waiting, required: string[]): Promise<boolean> {
+async function integrateHeld(
+  deps: AwaitCiDeps,
+  w: Waiting,
+  at: { required: string[]; base: string },
+): Promise<boolean> {
   const { row, verifiedSha, token, number } = w
-  const refusal = selfCiRefusal(row.repository, required)
+  const { required } = at
+  const refusal =
+    selfCiRefusal(row.repository, required) ??
+    (await mergeQueueRefusal(deps.api, row.repository, token, at.base))
   if (refusal) throw new Error(refusal)
   const pull = { repo: row.repository, token, number, sha: verifiedSha }
   if (required.length > 0 && (await autoMergeOrMergeable(deps.api, pull)) === 'waiting') {
@@ -697,7 +706,7 @@ async function take(
       // Never for a repository that keeps the merge (`decideWaitingIntegration` gives none), and never merged here.
       if (w.pullRequestOnly)
         throw new Error('the factory integrates nothing in a repository that keeps the merge')
-      if (await integrateHeld(deps, w, at.required)) result.merged.push(row.id)
+      if (await integrateHeld(deps, w, at)) result.merged.push(row.id)
       else result.waiting += 1
       return
     case 'send_back': {

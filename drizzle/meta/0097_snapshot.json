@@ -1,5 +1,5 @@
 {
-  "id": "80e9ba49-c867-4989-aaeb-129d9deec489",
+  "id": "40f59511-69cd-4e1d-a336-d03b7f72101a",
   "prevId": "347d008a-ff71-4e46-9f1b-b64d594442c0",
   "version": "7",
   "dialect": "postgresql",
@@ -5175,13 +5175,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "delivery": {
-          "name": "delivery",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'integrate'"
-        },
         "review_external_pulls": {
           "name": "review_external_pulls",
           "type": "boolean",
@@ -5204,6 +5197,12 @@
         "lead_time_overdue_minutes": {
           "name": "lead_time_overdue_minutes",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "commit_author": {
+          "name": "commit_author",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
