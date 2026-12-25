@@ -11531,18 +11531,16 @@ describe('repository overlay', () => {
     await db
       .insert(stageEvent)
       .values({ taskId, stage: 'handoff', detail: { cause: 'issue_changed' } })
-    await db
-      .insert(agentRun)
-      .values({
-        taskId,
-        role: 'builder',
-        harness: 'fake',
-        attempt: 1,
-        durationMs: 1,
-        ok: true,
-        conversation: true,
-        costUsd: 1,
-      })
+    await db.insert(agentRun).values({
+      taskId,
+      role: 'builder',
+      harness: 'fake',
+      attempt: 1,
+      durationMs: 1,
+      ok: true,
+      conversation: true,
+      costUsd: 1,
+    })
     async function settle(n: number) {
       const id = await seedTask(n)
       await loadRepoConfig(db, 'paulo/app', id)
