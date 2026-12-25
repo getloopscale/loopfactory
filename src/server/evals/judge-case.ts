@@ -169,7 +169,24 @@ require('node:fs').cpSync('.git', '../../judge-candidate/judge-work/.git', { rec
 git('checkout', '--force', '--detach', merge)
 const manifest = fileAt(merge, 'package.json')
 const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scripts : {}
-console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts }))
+// Ask the installed npm parser which words are positional. Option values may themselves
+// be script names. This reads CLI definitions only and never invokes a recorded check.
+function npmScripts() {
+  const fs = require('node:fs')
+  if (!fs.existsSync('../../npm-commands.json')) return {}
+  const commands = JSON.parse(fs.readFileSync('../../npm-commands.json'))
+  const cli = execFileSync('sh', ['-c', 'command -v npm'], { encoding: 'utf8' }).trim()
+  const fromNpm = require('node:module').createRequire(fs.realpathSync(cli))
+  const { definitions, shorthands } = fromNpm('@npmcli/config/lib/definitions')
+  const types = Object.fromEntries(Object.entries(definitions).map(([key, def]) => [key, def.type]))
+  const nopt = fromNpm('nopt')
+  return Object.fromEntries(commands.map(command => {
+    const words = command.split(/[ \t]+/)
+    const [verb, name] = nopt(types, shorthands, words, 1).argv.remain
+    return [command, verb === 'run' || verb === 'run-script' ? name : verb]
+  }))
+}
+console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts, npm: npmScripts() }))
 `
 
 const reportSchema = z.object({
@@ -280,17 +297,38 @@ function splitOptions(args: string) {
   return at < 0 ? [args, ''] : [args.slice(0, at), args.slice(at)]
 }
 
-function packageScript(command: string) {
+function packageScript(command: string, scripts: Record<string, string>, npmName?: string) {
   if (!/^(npm|pnpm|yarn)(?:[ \t]+[\w./=@:-]+)+$/.test(command)) return
+  if (npmName && command.startsWith('npm')) {
+    const [invocation, args] = splitOptions(command)
+    return { manager: 'npm', invocation, name: npmName, args }
+  }
   const words = command.split(/[ \t]+/)
+  // Keep manager options verbatim. A separate value can follow a flag on either side
+  // of "run". Stop at the trusted script, never at a name in its forwarded arguments.
   let i = 1
-  while (words[i]?.startsWith('-') && words[i] !== '--') i++
-  if (words[i] === 'run') {
-    i++
-    while (words[i]?.startsWith('-') && words[i] !== '--') i++
+  let explicitRun = false
+  while (i < words.length) {
+    const word = words[i]
+    if (word === '--') return
+    if (word.startsWith('-')) {
+      i++
+      const value = words[i]
+      if (
+        value &&
+        !word.includes('=') &&
+        !value.startsWith('-') &&
+        (explicitRun || value !== 'run') &&
+        !Object.hasOwn(scripts, value)
+      )
+        i++
+    } else if (!explicitRun && (word === 'run' || (words[0] === 'npm' && word === 'run-script'))) {
+      explicitRun = true
+      i++
+    } else break
   }
   const name = words[i]
-  if (!name || name === '--') return
+  if (!name || !Object.hasOwn(scripts, name)) return
   return {
     manager: words[0],
     invocation: words.slice(0, i + 1).join(' '),
@@ -300,10 +338,10 @@ function packageScript(command: string) {
 }
 
 // Only simple direct invocations and trusted scripts with shell-free arguments are supported.
-function vitestCommand(command: string, scripts: Record<string, string> = {}) {
+function vitestCommand(command: string, scripts: Record<string, string> = {}, npmName?: string) {
   const direct =
     /^(?:pnpm (?:exec )?|npx (?:--no-install )?|yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:[ \t]+[\w./=@:-]+)*$/
-  const script = direct.test(command) ? undefined : packageScript(command)
+  const script = direct.test(command) ? undefined : packageScript(command, scripts, npmName)
   const source = script ? scripts[script.name] : command
   if (typeof source !== 'string' || !direct.test(source)) return
   const [options, tail] = splitOptions(source)
@@ -403,6 +441,12 @@ async function measureCase(
     try {
       deps.signal?.throwIfAborted()
       const { backend } = sandbox
+      // Only options preceding the script name need npm's argument parser.
+      const npmCommands = c.checks
+        .map(({ command }) => command)
+        .filter((command) => /^npm[ \t]+(?:run(?:-script)?[ \t]+)?-/.test(command))
+      if (npmCommands.length)
+        await backend.uploadFile('/tmp/npm-commands.json', Buffer.from(JSON.stringify(npmCommands)))
       await backend.uploadFile('/tmp/prepare.cjs', PREPARE)
       await backend.uploadFile('/tmp/delivery.bundle', delivery.bundle)
       const prepared = await backend.execute(
@@ -419,7 +463,9 @@ async function measureCase(
       if (result.reason) return { status: 'unverified', reason: result.reason }
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
-      const runners = c.checks.map(({ command }) => vitestCommand(command, result.scripts))
+      const runners = c.checks.map(({ command }) =>
+        vitestCommand(command, result.scripts, result.npm?.[command]),
+      )
       if (!tests.length || !runners.some(Boolean)) return noVitest
 
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')

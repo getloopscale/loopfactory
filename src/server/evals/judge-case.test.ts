@@ -67,7 +67,7 @@ function fixture(
     repo,
     {
       'package.json': JSON.stringify({
-        scripts: { test: testScript, pretest: 'node runner.js' },
+        scripts: { test: testScript, pretest: 'node runner.js', silent: 'node runner.js' },
       }),
       'runner.js': '// trusted pretest',
       'vitest.config.ts': 'export default { test: { setupFiles: ["./bootstrap.js"] } }',
@@ -155,6 +155,10 @@ describe('judgeCase', () => {
   it.each([
     ['vitest run --', 'vitest run'],
     ['vitest --run -- --pool=threads', 'vitest run'],
+    ['npm --loglevel silent run test', 'vitest run'],
+    ['npm run --loglevel silent test', 'vitest run'],
+    ['npm --loglevel silent test -- --pool=threads', 'vitest --run'],
+    ['npm --prefix . run --loglevel warn --if-present test', 'vitest run'],
     ['npm run test --if-present', 'vitest run'],
     ['npm run --if-present test', 'vitest run'],
     ['npm --silent test -- --run', 'vitest run'],
@@ -606,6 +610,21 @@ describe('answer', () => {
       const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
       expect(runs).toHaveLength(2)
       for (const run of runs) expect(run).toContain('npx --no-install vitest')
+    },
+  )
+
+  it.each(['pnpm --dir . run test', 'yarn run --cwd . test'])(
+    'keeps the manager option and its value together in %s',
+    async (command) => {
+      const sandbox = reports(['first'], 1, false, ['second'])
+      const checks = [{ name: 'test', command }]
+      expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+        status: 'failed',
+        failedTestIds: [testId('second')],
+      })
+      const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
+      expect(runs).toHaveLength(2)
+      for (const run of runs) expect(run).toContain(command + ' --pool=forks')
     },
   )
 
