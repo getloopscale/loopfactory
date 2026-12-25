@@ -17,7 +17,10 @@ import { personDecisions } from '../metrics/history'
 
 export const WINDOW = 10
 export function verdict(before: Measures, after: Measures) {
-  if (before.tasks.length < WINDOW || after.tasks.length < WINDOW) return
+  if (after.tasks.length < WINDOW) return
+  // The baseline is frozen. Compare rates over whatever history existed at application.
+  if (!before.tasks.length)
+    return { state: 'kept' as const, reason: 'No prior tasks were available for comparison.' }
   const worse = [
     after.autonomous < before.autonomous && 'fewer releases without a person',
     after.sentBack > before.sentBack && 'more send-backs',

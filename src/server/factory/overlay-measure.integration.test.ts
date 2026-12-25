@@ -21,9 +21,13 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 afterAll(() => getStorageManager().dispose())
-it.each([true, false])(
-  'measures only subsequent tasks on this repository (regression %s)',
-  async (worse) => {
+it.each([
+  { worse: true, history: WINDOW },
+  { worse: false, history: WINDOW },
+  { worse: true, history: 2 },
+])(
+  'measures only subsequent tasks on this repository (regression $worse, history $history)',
+  async ({ worse, history }) => {
     await getPool().query(
       "truncate repository,ingress restart identity cascade; insert into repository(full_name) values ('o/r')",
     )
@@ -80,7 +84,7 @@ it.each([true, false])(
         await db.insert(decision).values({ taskId, kind: 'request_changes' })
       }
     }
-    for (let i = 0; i < WINDOW; i++) await add(i, false)
+    for (let i = 0; i < history; i++) await add(i, false)
     const proposal = await proposeAdjustment(
       db,
       {
