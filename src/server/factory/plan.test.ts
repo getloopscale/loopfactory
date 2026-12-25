@@ -93,7 +93,12 @@ describe('runPlanner', () => {
   const deps = (sandbox: FakeSandbox, harness: CodingHarness): PlanDeps => ({
     // No row for the repository: the planner reads it with the defaults.
     db: {
-      select: () => ({ from: () => ({ where: async () => [] }) }),
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+          innerJoin: () => ({ where: () => ({ orderBy: async () => [] }) }),
+        }),
+      }),
     } as unknown as PlanDeps['db'],
     github: {
       installationToken: async () => ({
