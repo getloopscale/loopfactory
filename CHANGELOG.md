@@ -143,6 +143,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An evaluation case no longer sees work merged after its base. The case cloned its repository as it is today, so `origin/main` and the tags held the case's own answer, and the builder of `loopscale-evals/ui#178` read that the issue had shipped and changed nothing in about half the runs, failing `evals:check` for changes that never reach it. The clone now keeps only the history of the base, and a case that ends because the agent made no change records what the builder said last, redacted (#1576).
 - Owner actions that send a body (ask for changes, merge the base) work again. The server-side redirect of old plan links consumed the request body of every owner route, so each one answered 500; the old links now redirect only in the browser (#1308).
 - A run whose job lease expired, as when a deploy restarts the workers on a loaded host, is now retried on its own like an environment failure; it used to stay failed until a person restarted it.
 - Staging and production share one sandbox account, and each stopped the other's running sandboxes as orphans, since their tasks and leases live in another database: a task, an evaluation case or a release check pass then failed with "the sandbox was not found". Each sandbox now records the instance that made it (`FACTORY_INSTANCE`, production unless set), and the supervisor stops only its own instance's

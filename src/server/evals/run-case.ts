@@ -124,6 +124,7 @@ import {
   type FailedCheckOutput,
 } from './compare'
 import { readBounded, TransferTooLarge, type judgeCase, type Delivery } from './judge-case'
+import { keepOnlyBaseHistory } from './base-history'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
@@ -237,6 +238,9 @@ export class CaseClock {
  * - `heldFor`: approved work the factory hands over instead of integrating ends here as approved.
  * - `Run.verify` refuses a checkout that is not the pushed commit or is dirty, and decides by `gate` over the stored
  *   checks; a case commits what is left and decides by `failingChecks` on this round alone.
+ * - The clone holds only the history of the case's base (`keepOnlyBaseHistory`): a `Run` clones the repository as
+ *   it was when the task ran, and a case cloning it today would find the work merged since, its own answer among
+ *   it, on `origin/main` and in the tags (#1576).
  * - The knowledge feed is always opened: a case has no issue author or repository visibility, so it never asks
  *   `knowledgeAllowed`, and a case from a stranger's issue of a public repository reads the base a `Run` on it
  *   would not (#843, #933).
@@ -1162,7 +1166,7 @@ async function specFor(deps: EvalDeps, c: EvalCase): Promise<SandboxSpec> {
   }
 }
 
-/** Puts the clone on the case's base commit, on the branch the task had. */
+/** Puts the clone on the case's base commit, on the branch the task had, with no history after the base. */
 async function checkout(backend: SandboxBackend, c: EvalCase): Promise<string> {
   const { repoDir } = await cloneRepository(backend, {
     repoUrl: `https://github.com/${c.repository}.git`,
@@ -1171,6 +1175,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase): Promise<string> {
   })
   await must(backend, `git -C ${repoDir} fetch origin ${c.baseSha}`)
   await must(backend, `git -C ${repoDir} checkout -B factory/${c.issueNumber} ${c.baseSha}`)
+  await keepOnlyBaseHistory(backend, repoDir, c.baseSha, `factory/${c.issueNumber}`)
   await prepareDeclaredPackageManager(backend, repoDir)
   return repoDir
 }
