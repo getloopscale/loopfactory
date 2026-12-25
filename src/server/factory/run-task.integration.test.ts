@@ -7396,6 +7396,7 @@ describe('the factory always makes a pre-release', () => {
 
   it.each([
     ['src/server/evals/compare.ts'],
+    ['src/shared/skills.ts'],
     ['src/server/agents/prompts/readiness.ts'],
     ['evals/baseline.json'],
     ['src/server/evals/cases.ts'],

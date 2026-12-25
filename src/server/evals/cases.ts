@@ -202,6 +202,8 @@ export const CHECK_IMPLEMENTATION = [
  */
 export const QUALITY_GATES = [
   ...CHECK_IMPLEMENTATION,
+  // skillRoots determines which checkout files trigger the configuration hold.
+  'src/shared/skills.ts',
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).

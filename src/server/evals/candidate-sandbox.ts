@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { shellEscapePosix } from 'loopzero-agents/sandbox'
 import { githubEgress, dropGithubCredential } from '../factory/credential-renewal'
 import { anthropicEgress } from '../factory/harness-claude'
 import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/sandbox'
@@ -80,8 +81,17 @@ export async function runCandidate(
     await execute(fetch.join(' && '), 180_000)
     await dropGithubCredential(vm, egress)
     await backend.uploadFile('/tmp/case.json', JSON.stringify(c))
+    // Fetching a SHA alone leaves no origin/<branch> for checks such as changeset status.
+    const baseRef = shellEscapePosix('refs/remotes/origin/' + c.integrationBranch)
     await execute(
-      `git -C /tmp/case checkout -B factory/${c.issueNumber} ${c.baseSha} && cd /tmp/candidate && git checkout --detach ${sha} && pnpm install --frozen-lockfile && pnpm exec tsx src/server/evals/candidate-runner.ts`,
+      [
+        `git -C /tmp/case update-ref ${baseRef} ${c.baseSha}`,
+        `git -C /tmp/case checkout -B factory/${c.issueNumber} ${c.baseSha}`,
+        'cd /tmp/candidate',
+        `git checkout --detach ${sha}`,
+        'pnpm install --frozen-lockfile',
+        'pnpm exec tsx src/server/evals/candidate-runner.ts',
+      ].join(' && '),
       timeoutMs,
     )
     const bundle = await readBounded(
@@ -91,20 +101,22 @@ export async function runCandidate(
       64 << 20,
       60_000,
     )
+    // A missing or malformed transcript cannot suppress judgement of a delivered branch.
     const transcript = await readBounded(
       backend,
       '/tmp/transcript.jsonl',
       'Transcript',
       2 << 20,
       30_000,
-    )
+    ).catch(() => undefined)
+    signal.throwIfAborted()
     // Only the advertised HEAD identifies the bundle. The judge verifies the named commit in a separate VM.
     const head = bundle
       ?.subarray(0, 4096)
       .toString('latin1')
       .split('\n\n')[0]
       .match(/^([a-f0-9]{40}) HEAD$/m)
-    if (!bundle || !head || !transcript) throw new Error('Incomplete evaluation delivery')
+    if (!bundle || !head) throw new Error('Incomplete evaluation delivery')
     return { delivery: { sha: head[1], bundle }, transcript }
   } finally {
     signal.removeEventListener('abort', abort)

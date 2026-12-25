@@ -65,6 +65,9 @@ it('uses a pinned checkout and passes only the case, with evaluation credentials
   expect(sandbox.ran[0].command).toContain(`fetch --no-tags origin ${sha}`)
   expect(sandbox.ran[0].command).toContain(c.baseSha)
   expect(sandbox.ran[0].egress[0].headers).toBeDefined()
+  expect(sandbox.ran[1].command).toContain(
+    `update-ref 'refs/remotes/origin/${c.integrationBranch}' ${c.baseSha}`,
+  )
   expect(sandbox.ran[1].command).toContain(`git checkout --detach ${sha}`)
   expect(sandbox.ran[1].egress.filter((r) => r.headers)).toEqual([
     { domain: 'api.anthropic.com', headers: { authorization: 'Bearer agent-login' } },
@@ -84,5 +87,22 @@ it('stops the sandbox when the delivery is malformed', async () => {
       new AbortController().signal,
     ),
   ).rejects.toThrow('Incomplete')
+  expect(sandbox.stopped).toBe(1)
+})
+
+it('keeps the delivery for judgement when the candidate omits the transcript', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('delivery.bundle')) return framed(`# v2 git bundle\n${head} HEAD\n\nPACK`)
+    if (command.includes('transcript.jsonl')) return { exitCode: 1 }
+  })
+  const result = await runCandidate(
+    { sandbox, github: 'read', login: 'agent' },
+    'owner/factory',
+    sha,
+    c,
+    new AbortController().signal,
+  )
+  expect(result.delivery.sha).toBe(head)
+  expect(result.transcript).toBeUndefined()
   expect(sandbox.stopped).toBe(1)
 })
