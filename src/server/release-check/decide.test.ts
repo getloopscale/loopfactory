@@ -6,6 +6,7 @@ import {
   ROUND_LIMIT_MS,
   decideFilings,
   environmentSignature,
+  incompleteReason,
   decideRound,
   decideVerifications,
   filedLabels,
@@ -27,11 +28,27 @@ const facts = (over: Partial<RoundFacts> = {}): RoundFacts => ({
   stagingUrl: 'https://staging.example',
   releases: [release('v1.2.0', 10)],
   tested: [],
+  blocked: [],
+  pause: null,
+  now: at(10),
   running: false,
   ...over,
 })
 
 describe('a round with a journey nobody saw end', () => {
+  it('names only unknown journeys and uses the first available cause', () => {
+    const unknown = { journey: 'one', state: 'unknown' as const, observed: ' ' }
+    expect(
+      incompleteReason([
+        unknown,
+        { journey: 'two', state: 'passed', observed: 'ok' },
+        { ...unknown, journey: 'three', observed: 'timed out' },
+        { ...unknown, journey: 'four', observed: 'later' },
+      ]),
+    ).toBe('Unknown journeys: one, three, four. timed out')
+    expect(incompleteReason([unknown])).toContain('No observation was recorded.')
+  })
+
   it('is incomplete when nothing else was found', () => {
     expect(roundState({ journeys: ['passed', 'unknown'], findings: [], explored: true })).toBe(
       'incomplete',
@@ -46,6 +63,24 @@ describe('a round with a journey nobody saw end', () => {
 })
 
 describe('whether a release check round starts', () => {
+  it('waits to retry a blocked tag only while the pause holds', () => {
+    const pause = {
+      reason: 'credit exhausted',
+      since: at(5).toISOString(),
+      until: at(15).toISOString(),
+    }
+    const blocked = ['v1.2.0']
+    expect(decideRound(facts({ pause, blocked }))).toEqual({
+      action: 'none',
+      reason: 'provider_paused',
+    })
+    expect(decideRound(facts({ pause, blocked, now: at(15) }))).toMatchObject({ action: 'start' })
+    expect(decideRound(facts({ blocked, tested: blocked }))).toEqual({
+      action: 'none',
+      reason: 'tested',
+    })
+  })
+
   it('starts a round for the newest release that has none', () => {
     expect(decideRound(facts())).toEqual({
       action: 'start',

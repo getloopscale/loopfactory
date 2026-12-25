@@ -14,6 +14,7 @@ import {
   releaseCheckRound,
   releaseCheckShot,
 } from '../db/schema'
+import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
 
 import {
   blockRound,
@@ -36,6 +37,7 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 beforeEach(async () => {
+  await endPause(getDb())
   await getPool().query(
     'truncate table release_check_shot, release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )
@@ -108,6 +110,27 @@ const findings = async () =>
   ])
 
 describe('running a release check round', () => {
+  it('blocks a queued round before preflight without filing an environment issue', async () => {
+    const id = await round()
+    const { round: d, passes, opened } = deps({})
+    const reason = '403: team is blocked: credit_exhausted'
+    await pauseOnRefusal(getDb(), reason)
+    try {
+      d.preflight = vi.fn(async () => undefined)
+      expect(await runRound(d, id)).toMatchObject({ state: 'blocked', filed: 0 })
+      expect((await roundProgress(getDb(), id)).round).toMatchObject({
+        state: 'blocked',
+        reason,
+        endedAt: expect.any(Date),
+      })
+      expect(d.preflight).not.toHaveBeenCalled()
+      expect(passes).toEqual([])
+      expect(opened).toEqual([])
+    } finally {
+      await endPause(getDb())
+    }
+  })
+
   it('ends blocked with the reason, and runs no agent, when staging serves another commit', async () => {
     const id = await round()
     const { round: d, passes } = deps({})
@@ -528,8 +551,14 @@ describe('running a release check round', () => {
       ['release', 'unknown'],
       ['send-work-back', 'unknown'],
     ])
-    const [row] = await getDb().select().from(releaseCheckJourney)
+    const {
+      round: ended,
+      journeys: [row],
+    } = await roundProgress(getDb(), id)
     expect(row.observed).toBe('The agent did not finish: the sandbox timed out')
+    expect(ended.reason).toBe(
+      'Unknown journeys: release, send-work-back. The agent did not finish: the sandbox timed out',
+    )
   })
 
   it('does not count a second agent that did not answer as a reproduction', async () => {

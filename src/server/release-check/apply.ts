@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 
 import { fileOnce } from '../coordinator/file-once'
 import type { Database } from '../db'
@@ -21,6 +21,7 @@ import {
   MAX_ISSUES_PER_ROUND,
   decideFilings,
   environmentSignature,
+  incompleteReason,
   type PreflightFailure,
   decideRound,
   decideVerifications,
@@ -56,17 +57,35 @@ export type StartedRound = { id: number; tag: string; skipped: string[] }
 
 /**
  * Opens the round a decision asks for, with every journey planned and its oracle copied, in one transaction.
- * Returns nothing when another pass opened a round first: the repository has one round per tag and one
- * running, and the indexes say so, not this function.
+ * The indexes allow one non-blocked round per tag and one running round per repository.
+ * A paused attempt ends in the same transaction, so it needs no queued job.
  */
 export async function startRound(
   db: Database,
   repository: string,
   mode: Exclude<ReleaseCheckMode, 'off'>,
-  decision: { action?: 'start'; release: { tag: string; sha: string }; skipped: string[] },
+  decision: {
+    action?: 'start'
+    release: { tag: string; sha: string }
+    skipped: string[]
+    pauseReason?: string
+    previousBlocks?: number
+  },
   journeys: readonly Journey[] = JOURNEYS,
 ): Promise<StartedRound | undefined> {
   return db.transaction(async (tx) => {
+    // A blocked attempt leaves both unique indexes before commit. Serialize opens for this
+    // tag and reject decisions made before another attempt appeared, even if it already ended.
+    const tag = decision.release.tag
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${repository + ':' + tag}, 1524))`,
+    )
+    const [history] = await tx
+      .select({ attempts: count() })
+      .from(releaseCheckRound)
+      .where(and(eq(releaseCheckRound.repository, repository), eq(releaseCheckRound.tag, tag)))
+    if (history.attempts !== (decision.previousBlocks ?? 0)) return undefined
+
     const [round] = await tx
       .insert(releaseCheckRound)
       .values({
@@ -82,6 +101,16 @@ export async function startRound(
     await tx
       .insert(releaseCheckJourney)
       .values(journeys.map((j) => ({ roundId: round.id, journey: j.key, oracle: j.oracle })))
+    if (decision.pauseReason !== undefined) {
+      await tx
+        .update(releaseCheckRound)
+        .set({
+          state: 'blocked',
+          endedAt: sql`now()`,
+          reason: redactSecrets(decision.pauseReason),
+        })
+        .where(eq(releaseCheckRound.id, round.id))
+    }
     return { id: round.id, tag: decision.release.tag, skipped: decision.skipped }
   })
 }
@@ -89,6 +118,8 @@ export async function startRound(
 export type ReleaseCheckPass =
   | { started: StartedRound }
   | { started: null; reason: Extract<RoundDecision, { action: 'none' }>['reason'] | 'lost_race' }
+
+const TIMEOUT_REASON = 'The round exceeded its six-hour time limit.'
 
 /**
  * Ends browser work for rounds past `ROUND_LIMIT_MS` and returns their ids. A redelivered job can
@@ -108,7 +139,7 @@ export async function endExpiredRounds(db: Database, repository: string, now = n
     .set({
       state: 'incomplete',
       endedAt: now,
-      reason: 'The round exceeded its six-hour time limit.',
+      reason: TIMEOUT_REASON,
     })
     .where(and(inArray(releaseCheckRound.id, expired), eq(releaseCheckRound.state, 'running')))
     .returning({ id: releaseCheckRound.id })
@@ -126,7 +157,9 @@ export async function blockRound(
   failure: PreflightFailure,
 ): Promise<Settled> {
   const now = deps.now?.() ?? new Date()
-  const reason = redactSecrets(`${failure.step}: ${failure.reason}`)
+  const reason = redactSecrets(
+    failure.step === 'provider' ? failure.reason : `${failure.step}: ${failure.reason}`,
+  )
   const ended = await deps.db
     .update(releaseCheckRound)
     .set({ state: 'blocked', endedAt: now, reason })
@@ -201,11 +234,19 @@ export async function releaseCheckPass(
 ): Promise<ReleaseCheckPass> {
   if (env.mode === 'off') return { started: null, reason: 'off' }
   await endExpiredRounds(db, repository, env.now)
-  const decision = decideRound(await roundFacts(db, source, repository, env))
+  const facts = await roundFacts(db, source, repository, env)
+  const decision = decideRound(facts)
   if (decision.action === 'none') return { started: null, reason: decision.reason }
   const sha = await source.commitOf(repository, decision.release.tag)
   const release = { tag: decision.release.tag, sha }
-  const started = await startRound(db, repository, env.mode, { ...decision, release })
+  const previousBlocks = facts.blocked.filter((tag) => tag === release.tag).length
+  const started = await startRound(db, repository, env.mode, {
+    ...decision,
+    release,
+    previousBlocks,
+  })
+  if (started && decision.pauseReason !== undefined)
+    return { started: null, reason: 'provider_paused' }
   return started ? { started } : { started: null, reason: 'lost_race' }
 }
 
@@ -1000,7 +1041,7 @@ type ReplayRound = Pick<RoundRead, 'state' | 'reason' | 'startedAt'>
 
 export function allowsReplay(round: ReplayRound, deps: SettleDeps) {
   return (
-    round.reason === null &&
+    round.reason !== TIMEOUT_REASON &&
     round.state !== 'blocked' &&
     !roundExpired(round.startedAt, deps.now?.() ?? new Date())
   )
@@ -1193,12 +1234,16 @@ export async function settleRound(
   if (state !== 'running') {
     const [ended] = await db
       .update(releaseCheckRound)
-      .set({ state, endedAt: now })
+      .set({
+        state,
+        endedAt: now,
+        reason: state === 'incomplete' ? redactSecrets(incompleteReason(after.journeys)) : null,
+      })
       .where(
         and(
           eq(releaseCheckRound.id, roundId),
           // A late recurrence can supersede ordinary settlement, never a timeout or block.
-          isNull(releaseCheckRound.reason),
+          sql`${releaseCheckRound.reason} is distinct from ${TIMEOUT_REASON}`,
           state === 'found'
             ? inArray(releaseCheckRound.state, ['running', 'passed', 'incomplete'])
             : eq(releaseCheckRound.state, 'running'),

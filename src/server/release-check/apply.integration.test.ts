@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { delivery, releaseCheckJourney, releaseCheckRound, ingress, task } from '../db/schema'
+import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
 
 import { releaseCheckPass } from './apply'
 import { ROUND_LIMIT_MS } from './decide'
@@ -16,6 +17,7 @@ beforeAll(async () => {
   await migrate(getDb(), { migrationsFolder: 'drizzle' })
 })
 beforeEach(async () => {
+  await endPause(getDb())
   await getPool().query(
     'truncate table release_check_finding, release_check_journey, release_check_round, delivery, stage_event, task, ingress restart identity cascade',
   )
@@ -115,6 +117,75 @@ async function delivered(tag: string, minute: number) {
 const rounds = () => getDb().select().from(releaseCheckRound).orderBy(releaseCheckRound.id)
 
 describe('a release check pass', () => {
+  it('records only one blocked round when two paused passes both decided to start', async () => {
+    released('v1.1.0', 5)
+    const reason = '403: team is blocked: credit_exhausted'
+    await pauseOnRefusal(getDb(), reason)
+    try {
+      // Both passes must finish reading round history before either can insert.
+      let resume!: () => void
+      const ready = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      const concurrent: ReleaseSource = {
+        ...source,
+        async commitOf(repository, tag) {
+          const sha = await source.commitOf(repository, tag)
+          if (commitReads.length === 2) resume()
+          await ready
+          return sha
+        },
+      }
+      const run = () => releaseCheckPass(getDb(), concurrent, REPO, STAGING)
+      const results = await Promise.all([run(), run()])
+      expect(results.map((result) => result.started)).toEqual([null, null])
+      expect(await rounds()).toMatchObject([{ tag: 'v1.1.0', state: 'blocked', reason }])
+    } finally {
+      await endPause(getDb())
+    }
+  })
+
+  it('discards an earlier start decision if another pass recorded a block during the commit lookup', async () => {
+    released('v1.1.0', 5)
+    const reason = '403: team is blocked: spend_limit'
+    const delayed: ReleaseSource = {
+      ...source,
+      async commitOf(repository, tag) {
+        await pauseOnRefusal(getDb(), reason)
+        expect(await pass()).toEqual({ started: null, reason: 'provider_paused' })
+        return source.commitOf(repository, tag)
+      },
+    }
+    try {
+      expect((await releaseCheckPass(getDb(), delayed, REPO, STAGING)).started).toBeNull()
+      expect(await rounds()).toMatchObject([{ tag: 'v1.1.0', state: 'blocked', reason }])
+    } finally {
+      await endPause(getDb())
+    }
+  })
+
+  it('records one blocked attempt during a pause and retries the newest tag once after recovery', async () => {
+    released('v1.0.0', 1)
+    released('v1.1.0', 5)
+    const reason = '403: team is blocked: credit_exhausted'
+    await pauseOnRefusal(getDb(), reason)
+    try {
+      expect(await pass()).toEqual({ started: null, reason: 'provider_paused' })
+      expect(await pass()).toEqual({ started: null, reason: 'provider_paused' })
+      expect(await rounds()).toMatchObject([
+        { tag: 'v1.1.0', state: 'blocked', reason, endedAt: expect.any(Date) },
+      ])
+    } finally {
+      await endPause(getDb())
+    }
+    const results = await Promise.all([pass(), pass()])
+    expect(results.filter((r) => r.started)).toHaveLength(1)
+    expect(await rounds()).toMatchObject([
+      { tag: 'v1.1.0', state: 'blocked', reason },
+      { tag: 'v1.1.0', state: 'running', reason: null, skippedTags: ['v1.0.0'] },
+    ])
+  })
+
   it('opens one round for the newest release, with every journey planned and its oracle copied', async () => {
     await delivered('v1.0.0', 1)
     await delivered('v1.1.0', 5)
@@ -198,10 +269,10 @@ describe('a release check pass', () => {
     ])
   })
 
-  it('never tests a release twice', async () => {
+  it.each(['found', 'passed', 'incomplete'] as const)('never retries a %s round', async (state) => {
     await delivered('v1.1.0', 5)
     await pass()
-    await getDb().update(releaseCheckRound).set({ state: 'found', endedAt: new Date() })
+    await getDb().update(releaseCheckRound).set({ state, endedAt: new Date() })
 
     expect(await pass()).toEqual({
       started: null,

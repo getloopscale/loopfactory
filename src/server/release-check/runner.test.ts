@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+const readPause = vi.hoisted(() =>
+  vi.fn(async (): Promise<import('../factory/provider-pause').ProviderPause | null> => null),
+)
+vi.mock('../factory/provider-pause-store', () => ({ readPause }))
+
 const calls = vi.hoisted(() => [] as string[])
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
@@ -367,6 +372,31 @@ describe('runRound and staging', () => {
     expect(calls[0]).toBe('preflight v0.24.0 bbbb')
     expect(calls).toContain('agent journey:release')
     expect(calls.at(-1)).toBe('settle')
+  })
+
+  it('starts no agent if the pause begins during staging preparation', async () => {
+    const d = deps(async () => {
+      readPause.mockResolvedValueOnce({
+        since: new Date().toISOString(),
+        until: new Date(Date.now() + 60_000).toISOString(),
+        reason: 'team is blocked: spend_limit',
+      })
+      return undefined
+    })
+    expect((await runRound(d, 7)).state).toBe('blocked')
+    expect(calls).toEqual(['end 7: team is blocked: spend_limit'])
+  })
+
+  it('checks the provider pause before preparing staging or starting an agent', async () => {
+    const preflight = vi.fn(async () => undefined)
+    readPause.mockResolvedValueOnce({
+      since: new Date().toISOString(),
+      until: new Date(Date.now() + 60_000).toISOString(),
+      reason: 'team is blocked: credit_exhausted',
+    })
+    expect((await runRound(deps(preflight), 7)).state).toBe('blocked')
+    expect(preflight).not.toHaveBeenCalled()
+    expect(calls).toEqual(['end 7: team is blocked: credit_exhausted'])
   })
 
   it('ends the round blocked with the reason, starting no agent and settling nothing', async () => {
