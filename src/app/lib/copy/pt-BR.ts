@@ -511,6 +511,7 @@ export const ptBR: Copy = {
     retry: {
       quota: 'O agente bateu no limite de uso',
       environment: 'O ambiente falhou',
+      deploy: 'Um deploy interrompeu a execução',
       blocked: 'Bloqueada por uma issue aberta',
       base: 'A branch de integração está vermelha',
     },
