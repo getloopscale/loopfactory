@@ -1,7 +1,8 @@
-import { existsSync, writeFileSync } from 'node:fs'
-import { expect, it, vi } from 'vitest'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
 
-import { checkDatabase, startCheckDatabase, isolatedPostgres } from './check-database'
+import { checkDatabase, startCheckDatabase, isolatedPostgres, postgres } from './check-database'
 
 const env = {
   DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
@@ -12,6 +13,8 @@ function fake() {
   const stop = vi.fn(() => {})
   return {
     stop,
+    localTools: vi.fn<typeof postgres.localTools>(() => undefined),
+    sourceMajor: vi.fn<typeof postgres.sourceMajor>(async () => 17),
     start: vi.fn((_socket: string) => stop),
     sql: vi.fn(async (_url: object, _statement: string) => {}),
     transfer: vi.fn((tool: string, _url: object, file: string) => {
@@ -59,8 +62,9 @@ it('restores and migrates a distinct copy per check and preserves explicit lease
       'pg_dump',
       { host: 'localhost', port: 54329, user: 'factory', password: 'p@ss', database: 'factory' },
       file,
+      undefined,
     )
-    expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file)
+    expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file, undefined)
     expect(existsSync(file)).toBe(false)
     expect(io.migrate).toHaveBeenNthCalledWith(i + 1, target, 'drizzle', expect.any(AbortSignal))
     expect(io.migrate.mock.invocationCallOrder[i]).toBeGreaterThan(
@@ -175,7 +179,7 @@ it('reports a failed cleanup even when preparation outlives the hook', async () 
   await expect(check.dispose()).rejects.toThrow('Could not remove evaluation database')
 })
 
-it('only sends the source connection to pg_dump', async () => {
+it('only sends the source connection to pg_dump on the Docker path', async () => {
   const io = fake()
   const db = await checkDatabase(env, io)
   try {
@@ -231,4 +235,146 @@ it('keeps the setup and cleanup failures when the container cannot be removed', 
   expect(() => isolatedPostgres('/tmp/private/socket', docker)).toThrow(
     /start failed.*remove failed/,
   )
+})
+
+const commands = vi.hoisted(() => ({
+  access: vi.fn<(path: string) => void>(),
+  exec: vi.fn<(tool: string, args: string[]) => string>(),
+  spawn: vi.fn<(tool: string) => { status: number | null; error?: NodeJS.ErrnoException }>(),
+}))
+vi.mock('node:fs', async (original) => ({
+  ...(await original<typeof import('node:fs')>()),
+  accessSync: commands.access,
+}))
+vi.mock('node:child_process', () => ({
+  execFileSync: commands.exec,
+  spawnSync: commands.spawn,
+}))
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.resetAllMocks()
+})
+
+function local(bin: string) {
+  vi.stubEnv('PATH', '/test/bin')
+  commands.access.mockImplementation((path) => {
+    if (dirname(path) !== bin) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+  })
+  commands.exec.mockReturnValue('initdb (PostgreSQL) 17.4')
+  commands.spawn.mockReturnValue({ status: 0 })
+  return { ...fake(), localTools: postgres.localTools, transfer: postgres.transfer }
+}
+
+it.each(['/test/bin', '/usr/lib/postgresql/17/bin'])(
+  'uses local PostgreSQL tools without Docker from %s',
+  async (bin) => {
+    const io = local(bin)
+    const db = await checkDatabase(env, io)
+    const socket = db.storage.servers!.primary.host
+    const root = dirname(socket)
+    try {
+      expect(io.start).not.toHaveBeenCalled()
+      expect(io.sourceMajor).toHaveBeenCalledWith(expect.objectContaining({ database: 'factory' }))
+      expect(commands.exec.mock.calls.map(([tool]) => tool)).toEqual([
+        join(bin, 'initdb'),
+        join(bin, 'initdb'),
+        join(bin, 'pg_ctl'),
+      ])
+      expect(commands.exec.mock.calls[1][1]).toEqual(
+        expect.arrayContaining([
+          join(root, 'data'),
+          '--auth-host=reject',
+          'listen_addresses=',
+          'unix_socket_directories=' + socket,
+        ]),
+      )
+      expect(commands.spawn.mock.calls.map(([tool]) => tool)).toEqual([
+        join(bin, 'pg_dump'),
+        join(bin, 'pg_restore'),
+      ])
+      commands.exec.mockImplementationOnce((_, args) => {
+        expect(args).toContain('stop')
+        expect(existsSync(socket)).toBe(true)
+        return ''
+      })
+    } finally {
+      await db.dispose()
+    }
+    expect(commands.exec).toHaveBeenCalledTimes(4)
+    expect(existsSync(root)).toBe(false)
+  },
+)
+
+it('refuses a local initdb that differs from the source major version', async () => {
+  const io = local('/test/bin')
+  commands.exec.mockReturnValue('initdb (PostgreSQL) 16.9')
+  await expect(checkDatabase(env, io)).rejects.toThrow(/16\.9.*source PostgreSQL 17/)
+  expect(commands.exec).toHaveBeenCalledTimes(1)
+  expect(commands.spawn).not.toHaveBeenCalled()
+  expect(io.start).not.toHaveBeenCalled()
+})
+
+it('falls back to Docker when local server tools are absent', async () => {
+  const io = local('/missing')
+  commands.exec.mockReturnValue('container-id')
+  commands.spawn.mockImplementation((tool) =>
+    tool === 'docker'
+      ? { status: 0 }
+      : {
+          status: null,
+          error: Object.assign(new Error('missing'), { code: 'ENOENT' }),
+        },
+  )
+  const db = await checkDatabase(env, { ...io, start: isolatedPostgres })
+  await db.dispose()
+  expect(io.sourceMajor).not.toHaveBeenCalled()
+  expect(commands.spawn.mock.calls.map(([tool]) => tool)).toEqual([
+    'pg_dump',
+    'docker',
+    'pg_restore',
+    'docker',
+  ])
+  expect(commands.exec.mock.calls.map(([tool, args]) => [tool, args[0]])).toEqual([
+    ['docker', 'create'],
+    ['docker', 'start'],
+    ['docker', 'exec'],
+    ['docker', 'exec'],
+    ['docker', 'rm'],
+  ])
+})
+
+it('reports incomplete local tools without starting Docker', async () => {
+  const io = local('/test/bin')
+  commands.access.mockImplementation((path) => {
+    if (path.endsWith('/pg_restore')) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+  })
+  await expect(checkDatabase(env, io)).rejects.toThrow(/pg_restore/)
+  expect(io.start).not.toHaveBeenCalled()
+  expect(commands.spawn).not.toHaveBeenCalled()
+})
+
+it.each(['initdb', 'start', 'migrate'])('removes local files after %s fails', async (step) => {
+  const io = local('/test/bin')
+  const failure = new Error(step)
+  let data = ''
+  commands.exec.mockImplementation((_, args) => {
+    if (args[0] === '--version') return 'initdb (PostgreSQL) 17.4'
+    data = args[args.indexOf('-D') + 1]
+    if (args[0] === '-U') {
+      mkdirSync(data)
+      if (step === 'initdb') throw failure
+    }
+    if (args.includes('start')) {
+      writeFileSync(join(data, 'postmaster.pid'), '123')
+      if (step === 'start') throw failure
+    }
+    return ''
+  })
+  io.migrate.mockRejectedValue(failure)
+  await expect(checkDatabase(env, io)).rejects.toBe(failure)
+  expect(data).toBeTruthy()
+  expect(existsSync(dirname(data))).toBe(false)
+  expect(commands.exec.mock.calls.some(([, args]) => args.includes('stop'))).toBe(step !== 'initdb')
+  expect(io.start).not.toHaveBeenCalled()
 })

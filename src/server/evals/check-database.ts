@@ -1,8 +1,18 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs'
+import {
+  accessSync,
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 
 import { DrizzleQueryError } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -87,7 +97,85 @@ export function isolatedPostgres(socket: string, docker = dockerCommand) {
   }
 }
 
-function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) {
+function localTools() {
+  const dirs = [
+    '/usr/lib/postgresql/17/bin',
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
+  ]
+  function find(tool: string) {
+    for (const dir of dirs) {
+      const path = resolve(dir, tool)
+      try {
+        accessSync(path, constants.X_OK)
+        return path
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+  }
+  const initdb = find('initdb')
+  const pg_ctl = find('pg_ctl')
+  if (!initdb && !pg_ctl) return undefined
+  const pg_dump = find('pg_dump')
+  const pg_restore = find('pg_restore')
+  if (!initdb || !pg_ctl || !pg_dump || !pg_restore)
+    throw new Error('Local evaluation requires initdb, pg_ctl, pg_dump and pg_restore')
+  return { initdb, pg_ctl, pg_dump, pg_restore }
+}
+
+type Tools = NonNullable<ReturnType<typeof localTools>>
+
+function localCommand(tool: string, args: string[]) {
+  // The temporary server must not inherit the factory's credentials.
+  return execFileSync(tool, args, {
+    env: { PATH: process.env.PATH, LANG: process.env.LANG },
+    encoding: 'utf8',
+    timeout: 30_000,
+    killSignal: 'SIGKILL',
+  }).trim()
+}
+
+function localPostgres(tools: Tools, dir: string, socket: string, sourceMajor: number) {
+  const version = localCommand(tools.initdb, ['--version'])
+  const major = version.match(/PostgreSQL\) (\d+)/)?.[1]
+  if (Number(major) !== sourceMajor)
+    throw new Error(`Local ${version} does not match source PostgreSQL ${sourceMajor}`)
+
+  const data = join(dir, 'data')
+  localCommand(tools.initdb, [
+    '-U',
+    'postgres',
+    '-D',
+    data,
+    '--encoding=UTF8',
+    '--auth-host=reject',
+    '--auth-local=trust',
+    '-c',
+    'listen_addresses=',
+    '-c',
+    `unix_socket_directories=${socket}`,
+  ])
+  const stop = () => {
+    localCommand(tools.pg_ctl, ['-D', data, '-m', 'immediate', '-w', 'stop'])
+  }
+  try {
+    localCommand(tools.pg_ctl, ['-D', data, '-l', join(dir, 'server.log'), '-w', 'start'])
+    return stop
+  } catch (error) {
+    try {
+      if (existsSync(join(data, 'postmaster.pid'))) stop()
+    } catch (cleanup) {
+      throw new CleanupError(
+        [error, cleanup],
+        `${String(error)}. Could not stop ${data}: ${String(cleanup)}`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
+}
+
+function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string, tools?: Tools) {
   const dumping = tool === 'pg_dump'
   const args = dumping ? ['-Fc'] : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
   const connection = {
@@ -106,8 +194,8 @@ function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) 
         timeout: 5 * 60_000,
         killSignal: 'SIGKILL',
       })
-    let result = run(tool, args)
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    let result = run(tools?.[tool] ?? tool, args)
+    if (!tools && (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
       result = run('docker', [
         'run',
         '--rm',
@@ -131,9 +219,9 @@ function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string) 
   }
 }
 
-async function connected(
+async function connected<T>(
   db: Connection,
-  work: (client: pg.Client) => Promise<void>,
+  work: (client: pg.Client) => Promise<T>,
   signal?: AbortSignal,
 ) {
   const client = new pg.Client({
@@ -152,7 +240,7 @@ async function connected(
   signal?.addEventListener('abort', stop, { once: true })
   try {
     signal?.throwIfAborted()
-    await work(client)
+    return await work(client)
   } finally {
     signal?.removeEventListener('abort', stop)
     await (closing ?? client.end())
@@ -160,6 +248,12 @@ async function connected(
 }
 
 export const postgres = {
+  localTools,
+  sourceMajor: (db: Connection) =>
+    connected(db, async (client) => {
+      const { rows } = await client.query('show server_version_num')
+      return Math.floor(Number(rows[0].server_version_num) / 10000)
+    }),
   start: isolatedPostgres,
   sql: (db: Connection, statement: string) =>
     connected(db, async (client) => {
@@ -233,10 +327,17 @@ export async function checkDatabase(
     }
   }
   try {
-    // The parent is mode 0700. Allow the container's postgres uid to create its socket.
     mkdirSync(host)
-    chmodSync(host, 0o777)
-    stop = io.start(host)
+    const tools = io.localTools()
+    if (tools) {
+      const major = await io.sourceMajor(origin)
+      signal.throwIfAborted()
+      stop = localPostgres(tools, dir, host, major)
+    } else {
+      // The parent is mode 0700. Allow the container's postgres uid to create its socket.
+      chmodSync(host, 0o777)
+      stop = io.start(host)
+    }
     await io.sql(admin, 'create role candidate login')
     signal.throwIfAborted()
     await io.sql(admin, `create database ${name} owner candidate`)
@@ -244,8 +345,8 @@ export async function checkDatabase(
     signal.throwIfAborted()
     const file = join(dir, 'source.dump')
     try {
-      io.transfer('pg_dump', origin, file)
-      io.transfer('pg_restore', scratch, file)
+      io.transfer('pg_dump', origin, file, tools)
+      io.transfer('pg_restore', scratch, file, tools)
     } finally {
       rmSync(file, { force: true })
     }
