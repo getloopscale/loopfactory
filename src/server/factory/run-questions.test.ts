@@ -64,6 +64,7 @@ describe('a question at the end of a builder summary (#871)', () => {
     'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
     'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
     'Can I edit README.md or can I edit .github/workflows/ci.yml?',
+    'Can I edit .github/workflows/ci.yml to list the required checks?',
   ])('parks on a scope decision for %s (#1543)', async (question) => {
     const run = builderRun(true, `QUESTION: ${question}`)
     await expect(run.rework()).rejects.toThrow('parked')
@@ -78,9 +79,16 @@ describe('a question at the end of a builder summary (#871)', () => {
     ])
   })
 
-  it('parks on the original scope options when the workflow is only a requirement', async () => {
-    const question =
-      'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?'
+  it('asks about proceeding without the requested workflow directory change', async () => {
+    const run = builderRun(true, 'QUESTION: May I add a workflow in `.github/workflows/`?')
+    await expect(run.rework()).rejects.toThrow('parked')
+    expect(run.asked[0]?.[0]).toContain('without changing `.github/workflows/`')
+  })
+
+  it.each([
+    'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?',
+    'Should I add `.github/workflows/ci.yml` to `README.md` or keep the instructions generic?',
+  ])('parks on the original scope options for %s', async (question) => {
     const run = builderRun(true, `QUESTION: ${question}`)
     await expect(run.rework()).rejects.toThrow('parked')
     expect(run.asked).toEqual([[question, 3]])

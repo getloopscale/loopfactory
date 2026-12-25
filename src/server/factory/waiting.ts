@@ -47,11 +47,33 @@ const PERMISSION =
   /\b(?:(?:may|can|could|should) (?:I|we)|(?:can|could|will|would) you (?:allow|permit) (?:me|us) to|(?:do I have|do we have) permission to|(?:can|could|will|would) you(?= (?:grant|allow|make) (?:an|the) exception))\s+/gi
 const ACTION =
   /^(?:add|create|edit|change|modify|update|remove|delete|write to|(?:grant|allow|make) (?:an|the) exception for)\s+/i
-const TARGET =
-  /^(?:(?:the|a|an)\s+)?(?:(?:(?:CI\s+)?workflow(?:\s+file)?|file|directory|folder|path)\s+(?:(?:at|named|under)\s+)?)?(?:[`"']([^`"'\n]+)[`"']|([^\s?,;]+))/i
-// Adding a path to a checklist or removing it from scope changes the requirements, not the file.
-const REFERENCE =
-  /^\s+(?:to|from|in|on|under|as)\s+(?:(?:the|our|this|my|a)\s+)?(?:acceptance|criteria|requirements?|scope|plan|issue|description|docs?|documentation|readme|example|list|checklist|manual steps?|instructions?)\b/i
+// A request can name the file directly or describe what to put in a directory.
+const FILE_DESCRIPTION =
+  /^(?:(?:new|existing|CI|release|build|test|deployment|GitHub|Actions)\s+)*(?:workflow(?:\s+file)?|file|directory|folder|path)\s+/i
+const LOCATION =
+  /^(?:at|named|under|in|inside|into|to|within)\s+(?:the\s+)?(?:(?:directory|folder|path)\s+)?/i
+const TARGET = /^(?:[`"']([^`"'\n]+)[`"']|([^\s?,;]+))/
+
+// A destination can make the path a reference instead of an edit. In "to list the checks",
+// "list" is a verb. In "to the list of checks", it names the destination.
+function isReference(rest: string): boolean {
+  const suffix = rest.replace(/\[[^\]\n]*\]\(([^)\n]+)\)/g, '$1').replace(/[`"'*]/g, '')
+  const destination = /^\s+(to|from|in|on|under|as)\s+(.*)/i.exec(suffix)
+  if (!destination) return false
+  const [, preposition, phrase] = destination
+  const noun = phrase.replace(/^(?:the|our|this|my|a|an)\s+/i, '')
+  if (/^(?:file\s+)?\S+\.(?:mdx?|rst|txt)\b/i.test(noun)) return true
+  if (
+    /^to$/i.test(preposition) &&
+    noun === phrase &&
+    /^(?:list|plan|issue|scope)\s+(?!(?:or|and|of)\b)/i.test(noun)
+  ) {
+    return false
+  }
+  return /^(?:acceptance|criteria|requirements?|scope|plan|issue|description|docs?|documentation|readme|example|list|checklist|manual steps?|instructions?)\b/i.test(
+    noun,
+  )
+}
 
 function* requestedFiles(asked: string) {
   for (const request of asked.matchAll(PERMISSION)) {
@@ -65,6 +87,9 @@ function* requestedFiles(asked: string) {
         files.length = 0
         rest = rest.slice(action[0].length)
       } else if (!files.length) break
+      rest = rest.replace(/^(?:the|a|an)\s+/i, '')
+      const description = FILE_DESCRIPTION.exec(rest)
+      if (description) rest = rest.slice(description[0].length).replace(LOCATION, '')
       const target = TARGET.exec(rest)
       if (!target) break
       const file = target[1] ?? target[2]
@@ -75,7 +100,7 @@ function* requestedFiles(asked: string) {
       if (!next) break
       rest = rest.slice(next[0].length)
     }
-    if (!REFERENCE.test(rest)) yield* files
+    if (!isReference(rest)) yield* files
   }
 }
 

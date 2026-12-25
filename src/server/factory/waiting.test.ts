@@ -56,7 +56,20 @@ describe('parseQuestion', () => {
 
 describe('builderQuestion', () => {
   it.each([
+    'May I add a workflow in `.github/workflows/`?',
+    'Could we create a new release workflow inside ".github/workflows/"?',
+    'Can I add a file to .github/workflows/?',
+    'Can I add a workflow in the `.github/workflows/` directory?',
+    'May I create a workflow under the directory `.github/workflows/`?',
+  ])('recognizes the requested directory in %s', (asked) => {
+    expect(builderQuestion(asked)).toContain('without changing `.github/workflows/`')
+  })
+
+  it.each([
     'Can I edit ./.github/workflows/ci.yml?',
+    'Can I edit .github/workflows/ci.yml to list the required checks?',
+    'Can I update `.github/workflows/ci.yml` to issue a warning?',
+    'Should I edit .github/workflows/ci.yml to plan the release?',
     'May I add the file `.github/workflows/ci.yml` as the sole exception to that restriction?',
     'Can I edit README.md or can I edit .github/workflows/ci.yml?',
     'Can I edit README.md and .github/workflows/ci.yml?',
@@ -75,6 +88,13 @@ describe('builderQuestion', () => {
 
   it.each([
     'May I add `.github-example/ci.yml`?',
+    'Should I add `.github/workflows/ci.yml` to `README.md` or keep the instructions generic?',
+    'Can I remove .github/workflows/ci.yml from "docs/setup.md"?',
+    'Should I add .github/workflows/ci.yml to the file `CONTRIBUTING.md`?',
+    'Should I change `.github/workflows/ci.yml` in **the acceptance criteria**?',
+    'May I add a note about the file `.github/workflows/ci.yml`?',
+    'Should I add .github/workflows/ci.yml to scope or leave it out?',
+    'Can I add .github/workflows/ci.yml to [the guide](docs/guide.md)?',
     'Should I remove .github/workflows/ci.yml from the acceptance criteria or leave it as a manual step?',
     'Should I add `.github/workflows/ci.yml` to the list of manual steps?',
     'Can I remove the file `.github/workflows/ci.yml` from scope?',
