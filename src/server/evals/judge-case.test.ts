@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { commit } from '../../test/diverged-repository'
+import { DEFAULT_CHECK_MS } from '../factory/agent-time'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
 import { findPass, RECEIPT_VERSION, recordPass } from './check-receipt'
@@ -152,6 +153,13 @@ describe('judgeCase', () => {
   })
 
   it.each([
+    ['vitest run --', 'vitest run'],
+    ['vitest --run -- --pool=threads', 'vitest run'],
+    ['npm run test --if-present', 'vitest run'],
+    ['npm run --if-present test', 'vitest run'],
+    ['npm --silent test -- --run', 'vitest run'],
+    ['npm test --silent -- --pool=threads --', 'vitest --run'],
+    ['npm test -- --run', 'vitest run --'],
     ['vitest --run', 'vitest run'],
     ['vitest run --pool=forks', 'vitest run'],
     ['vitest --pool threads --reporter=verbose --outputFile other.json', 'vitest run'],
@@ -376,7 +384,7 @@ describe('answer', () => {
     expect(await run()).toEqual(unverified)
   })
 
-  it('shares state across passing commands and ignores their output', async () => {
+  it('runs each check once per phase in order with shared state and no extra commands', async () => {
     const { run, sandbox } = fixture(fix, fix)
     const commands = [
       'echo failed > state && cat state',
@@ -395,7 +403,7 @@ describe('answer', () => {
     for (const [cmd] of checks) expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
     const ordered = commands.map((command) => [
       expect.stringContaining(command),
-      { timeoutMs: expect.any(Number) },
+      { timeoutMs: DEFAULT_CHECK_MS },
     ])
     expect(checks).toEqual([...ordered, ...ordered])
     expect(sandbox.backend.commands).toHaveLength(8)
@@ -543,6 +551,7 @@ describe('answer', () => {
     timedOut = false,
     failures: string[] = [],
     referenceTitles = ['first', 'second'],
+    testScript = 'vitest run',
   ) {
     const sandbox: FakeSandbox = new FakeSandbox((cmd) => {
       if (cmd.includes('prepare.cjs'))
@@ -550,7 +559,7 @@ describe('answer', () => {
           stdout: JSON.stringify({
             head: delivery.sha,
             tests: ['answer.test.js'],
-            scripts: { test: 'vitest run' },
+            scripts: { test: testScript },
           }),
         }
       const file = /--outputFile=\/tmp\/(\S+)/.exec(cmd)?.[1]
@@ -587,6 +596,18 @@ describe('answer', () => {
     })
     return sandbox
   }
+
+  it.each(['npx vitest', 'npm test'])(
+    'prevents an implicit npx install for %s',
+    async (command) => {
+      const sandbox = reports(['first', 'second'], 0, false, [], undefined, 'npx vitest run')
+      const checks = [{ name: 'test', command }]
+      await judgeCase({ sandbox }, { ...example, checks }, delivery)
+      const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
+      expect(runs).toHaveLength(2)
+      for (const run of runs) expect(run).toContain('npx --no-install vitest')
+    },
+  )
 
   it.each(['pnpm vitest', 'yarn vitest'])('keeps %s as a direct invocation', async (command) => {
     const sandbox = reports(['first'], 1, false, ['second'])

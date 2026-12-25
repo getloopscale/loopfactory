@@ -274,24 +274,64 @@ function withoutJudgeOptions(args: string) {
     .replace(/\s+--(?:pool|reporters?|output(?:File|-file)(?:\.[\w-]+)?)(?:=|\s+)\S+/g, '')
 }
 
+// Keep the separator and everything after it opaque to option normalization.
+function splitOptions(args: string) {
+  const at = args.search(/\s+--(?=\s|$)/)
+  return at < 0 ? [args, ''] : [args.slice(0, at), args.slice(at)]
+}
+
+function packageScript(command: string) {
+  if (!/^(npm|pnpm|yarn)(?:[ \t]+[\w./=@:-]+)+$/.test(command)) return
+  const words = command.split(/[ \t]+/)
+  let i = 1
+  while (words[i]?.startsWith('-') && words[i] !== '--') i++
+  if (words[i] === 'run') {
+    i++
+    while (words[i]?.startsWith('-') && words[i] !== '--') i++
+  }
+  const name = words[i]
+  if (!name || name === '--') return
+  return {
+    manager: words[0],
+    invocation: words.slice(0, i + 1).join(' '),
+    name,
+    args: i + 1 < words.length ? ' ' + words.slice(i + 1).join(' ') : '',
+  }
+}
+
 // Only simple direct invocations and trusted scripts with shell-free arguments are supported.
 function vitestCommand(command: string, scripts: Record<string, string> = {}) {
   const direct =
-    /^(?:pnpm (?:exec )?|npx |yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:[ \t]+[\w./=@:-]+)*$/
-  const script = direct.test(command)
-    ? null
-    : /^((npm|pnpm|yarn) (?:run )?([\w:-]+))(?: --)?((?: [\w./=@:-]+)*)$/.exec(command)
-  const source = script ? scripts[script[3]] : command
+    /^(?:pnpm (?:exec )?|npx (?:--no-install )?|yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:[ \t]+[\w./=@:-]+)*$/
+  const script = direct.test(command) ? undefined : packageScript(command)
+  const source = script ? scripts[script.name] : command
   if (typeof source !== 'string' || !direct.test(source)) return
-  const normalized = withoutJudgeOptions(source)
+  const [options, tail] = splitOptions(source)
+  const normalized = withoutJudgeOptions(options).replace(
+    /^npx vitest\b/,
+    'npx --no-install vitest',
+  )
   let runner = normalized
+  let suffix = tail
   if (script) {
-    const [, invocation, manager, name, args] = script
-    runner = invocation + (manager === 'npm' ? ' --' : '') + withoutJudgeOptions(args)
+    const { invocation, manager, name, args } = script
+    runner = invocation
+    let forwarded = args
+    if (manager === 'npm') {
+      // npm consumes options up to its own separator. Only the remainder reaches Vitest.
+      const [npmOptions, rest] = splitOptions(args)
+      runner += npmOptions + ' --'
+      forwarded = rest.replace(/^\s+--/, '')
+    }
+    // Arguments appended to a script already ending in -- are positional too.
+    const [flags, positional] = splitOptions(tail + forwarded)
+    runner += withoutJudgeOptions(flags)
+    suffix = positional
     if (normalized !== source)
       runner = `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(normalized)} ${runner}`
   }
-  return /\bvitest\s+run(?:\s|$)/.test(normalized) ? runner : runner + ' --run'
+  if (!/\bvitest\s+run(?:\s|$)/.test(normalized)) runner += ' --run'
+  return { prefix: runner, suffix }
 }
 
 const noVitest = {
@@ -409,7 +449,7 @@ async function measureCase(
           const runner = runners[i]
           const file = `${randomUUID()}.json`
           const check = runner
-            ? `${runner} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}`
+            ? `${runner.prefix} --pool=forks --reporter=json --outputFile=/tmp/${file} ${filters}${runner.suffix}`
             : command
           const { exitCode, timedOut } = await backend.execute(
             `${isolate} ${shellEscapePosix(check)}`,
