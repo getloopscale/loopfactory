@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import type { Database } from '../db'
 import { repository } from '../db/schema'
 
+import type { CommitAuthor } from './commit-author'
 import type { CheckSpec } from './evidence'
 import type { ReleaseMode } from './deliver'
 import type { SandboxImage } from './sandbox'
@@ -33,6 +34,8 @@ export type RepoConfig = {
   sandboxImage?: SandboxImage
   /** How long a run may last, in ms; absent means the factory's default. */
   runLimitMs?: number
+  /** The author of every commit the factory makes here; absent means the App's bot, as committer too. */
+  commitAuthor?: CommitAuthor
 }
 
 export const NO_CONFIG: RepoConfig = { egress: [] }
@@ -77,6 +80,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     releaseMode: row.releaseMode ?? undefined,
     sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
     runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
+    commitAuthor: row.commitAuthor ?? undefined,
   }
 }
 

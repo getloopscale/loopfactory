@@ -25,6 +25,7 @@ import {
   issuesItem,
   labelItem,
   manifestVersion,
+  mergeQueueItem,
   sandboxProviderRefused,
   publishItem,
   publishMode,
@@ -251,6 +252,57 @@ describe('label', () => {
       canRepair: true,
       say: { code: 'label_missing', values: { repo: 'o/r', missing: 'factory' } },
     })
+  })
+})
+
+describe('merge_queue (#1552)', () => {
+  const queues = (queued: { branch: string; mergeMethod: string }[]) =>
+    readOf({ integration: 'workspace', preRelease: 'develop', queued })
+
+  it('is fine when neither the integration nor the pre-release branch has a merge queue', () => {
+    const item = mergeQueueItem(queues([]))
+    expect(item).toMatchObject({ id: 'merge_queue', status: 'ok' })
+    expect(item.cause).toBe(
+      'Neither workspace nor develop merges through a merge queue, so the factory merges into them as configured.',
+    )
+  })
+
+  it('warns about a merge queue on the pre-release branch, saying what the factory will do', () => {
+    expect(mergeQueueItem(queues([{ branch: 'develop', mergeMethod: 'REBASE' }]))).toEqual({
+      id: 'merge_queue',
+      status: 'warn',
+      cause:
+        'develop (rebase) merges through a merge queue, and the factory does not enqueue pull requests: it never turns on auto-merge or merges there itself, so it refuses to integrate or promote into it, with the reason, and leaves the pull request open.',
+      repair:
+        "Merge the factory's pull requests into develop through the queue yourself, or remove the merge queue from the ruleset of develop.",
+      canRepair: false,
+      say: { code: 'merge_queue', values: { queued: 'develop (rebase)', branches: 'develop' } },
+    })
+  })
+
+  it('blocks when the integration branch has a merge queue, naming every branch with one', () => {
+    const item = mergeQueueItem(
+      queues([
+        { branch: 'workspace', mergeMethod: 'SQUASH' },
+        { branch: 'develop', mergeMethod: 'REBASE' },
+      ]),
+    )
+    expect(item.status).toBe('blocked')
+    expect(item.say?.values).toEqual({
+      queued: 'workspace (squash), develop (rebase)',
+      branches: 'workspace, develop',
+    })
+  })
+
+  it('is unknown when the rulesets could not be read', () => {
+    const what = triedOf('merge_queue', { repo: REPO, branches: 'workspace, develop' })
+    const item = mergeQueueItem(unread(triedText(what), 'GitHub answered 502', what))
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain('reading the rulesets of workspace, develop on o/r')
+  })
+
+  it('cannot be repaired by the factory', () => {
+    expect(repairRefusal('merge_queue')).toContain('rulesets')
   })
 })
 
@@ -827,6 +879,7 @@ describe('the report', () => {
       { name: 'needs-approval', exists: true },
     ]),
     required: readOf([]),
+    mergeQueues: readOf({ integration: 'workspace', preRelease: 'develop', queued: [] }),
     recent: readOf({ commits: [], pullRequests: 0 }),
     factoryChecks: readOf(['test']),
     publish: readOf({
@@ -862,6 +915,7 @@ describe('the report', () => {
       'branches',
       'label',
       'auto_merge',
+      'merge_queue',
       'ci_silent',
       'checks_parity',
       'publish_mode',
@@ -874,7 +928,7 @@ describe('the report', () => {
       'lockfile',
       'test_entry',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(14)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(15)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -897,6 +951,11 @@ describe('the report', () => {
       branches: readOf({ names: { ...branchNames, integration: 'staging' }, missing: ['staging'] }),
       label: readOf([{ name: 'needs-approval', exists: false }]),
       required: readOf(['lint']),
+      mergeQueues: readOf({
+        integration: 'staging',
+        preRelease: 'develop',
+        queued: [{ branch: 'staging', mergeMethod: 'REBASE' }],
+      }),
       recent: readOf({ commits: [{ sha: 's', checks: [] }], pullRequests: 1 }),
     })
     const status = Object.fromEntries(items.map((i) => [i.id, i.status]))
@@ -907,6 +966,7 @@ describe('the report', () => {
       branches: 'blocked',
       label: 'warn',
       auto_merge: 'blocked',
+      merge_queue: 'blocked',
       ci_silent: 'blocked',
       checks_parity: 'warn',
       publish_mode: 'ok',
@@ -920,6 +980,7 @@ describe('the report', () => {
       test_entry: 'ok',
     })
     expect(items.find((i) => i.id === 'auto_merge')?.cause).toContain('staging requires')
+    expect(items.find((i) => i.id === 'merge_queue')?.cause).toContain('staging (rebase)')
     expect(items.find((i) => i.id === 'ci_silent')?.cause).toContain('staging requires lint')
     expect(items.find((i) => i.id === 'checks_parity')?.cause).toContain('staging requires lint')
   })
@@ -933,6 +994,7 @@ describe('the report', () => {
       branches: down,
       label: down,
       required: down,
+      mergeQueues: down,
       recent: down,
       factoryChecks: down,
       publish: down,

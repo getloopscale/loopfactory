@@ -267,6 +267,12 @@ export type RepositorySettings = {
   allowMergeCommit: boolean | undefined
 }
 
+/**
+ * A merge queue a branch's rulesets put in front of it: GitHub merges a pull request there only through the
+ * queue, with the queue's own method, and refuses auto-merge and a direct merge.
+ */
+export type MergeQueue = { mergeMethod: string }
+
 export type GithubApi = {
   /** The settings of the repository the factory depends on. */
   repositorySettings(repo: string, token: string): Promise<RepositorySettings>
@@ -362,6 +368,11 @@ export type GithubApi = {
    * its rulesets, each named once. Empty when it requires none.
    */
   requiredChecks(repo: string, token: string, branch: string): Promise<string[]>
+  /**
+   * The merge queue the rulesets of `branch` require, or undefined when they require none. Only rulesets are
+   * read: GitHub configures a merge queue through a ruleset.
+   */
+  mergeQueue(repo: string, token: string, branch: string): Promise<MergeQueue | undefined>
   readPullRequest(repo: string, token: string, number: number): Promise<PullRequestDetail>
   /**
    * Posts one review on a pull request, pinned to the commit `sha` it read, and returns its id. The event is
@@ -1328,6 +1339,17 @@ export function createGithubApi(
             .map((c) => c.context),
         ]),
       ]
+    },
+
+    async mergeQueue(repo, token, branch) {
+      const path = branch.split('/').map(encodeURIComponent).join('/')
+      const rules = await call(repo, token, `/rules/branches/${path}`)
+      if (rules.status === 404) return undefined
+      const list = (await (
+        await ensure(rules, `reading the rules of the branch ${branch} of ${repo}`, [200])
+      ).json()) as { type: string; parameters?: { merge_method?: string } }[]
+      const queue = list.find((rule) => rule.type === 'merge_queue')
+      return queue ? { mergeMethod: queue.parameters?.merge_method ?? 'MERGE' } : undefined
     },
 
     async readPullRequest(repo, token, number) {

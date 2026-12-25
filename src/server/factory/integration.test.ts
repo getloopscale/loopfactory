@@ -186,3 +186,26 @@ describe('integrate a pull request that is not the expected one', () => {
     expect(api.repo(REPO).pull(4)?.merged).toBe(false)
   })
 })
+
+describe('integrate into a branch that merges through a merge queue (#1552)', () => {
+  it.each([[[]], [['CI gate']]])(
+    'refuses with the reason and neither turns on auto-merge nor merges (required: %j)',
+    async (required) => {
+      const pr = open('paulo/app')
+      api.repo('paulo/app').mergeQueues.set('workspace', 'REBASE')
+      api.repo('paulo/app').required.set('workspace', required)
+
+      const result = await integrate(work('paulo/app'), SHA, pr)
+
+      expect(result).toEqual({
+        error: expect.stringContaining(
+          'workspace of paulo/app merges through a merge queue (rebase)',
+        ),
+      })
+      expect(api.callsTo('enableAutoMerge')).toEqual([])
+      expect(api.callsTo('mergePullRequest')).toEqual([])
+      expect(api.repo('paulo/app').pull(5)?.state).toBe('open')
+      expect(steps).toEqual([])
+    },
+  )
+})

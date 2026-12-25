@@ -236,7 +236,11 @@ reads that file, not a convention.
   anything opens (`ReleaseAlreadyRefused`), and `releaseByMode` does not record it again; a person may still ask. Every release, tagged by the factory or published by changesets, releases each finished task
   whose merge is in the promoted commit and closes its issue through `shipContained` in `factory/ship.ts`; an
   issue that will not close is recorded, never thrown. `ensureBranches` creates the two missing
-  branches, never touches one that exists, and refuses the default branch as the integration branch.
+  branches, never touches one that exists, and refuses the default branch as the integration branch. An integration
+  or pre-release branch whose rulesets require a merge queue gets neither auto-merge nor a merge from the factory,
+  which does not enqueue: `integrate`, the held integration of `integrate-after-ci` and the promotion pin refuse with
+  the reason (`mergeQueueRefusal` in `factory/merge-queue.ts`) and leave the pull request open, and the doctor's
+  `merge_queue` item says so.
 - **A tag a workflow publishes is not a release until the workflow succeeded.** In a repository whose
   `publish_mode` is `tag`, `completeRelease` pushes the tag and records a `publication` of `kind` `tag` instead
   of releasing the tasks. The `publish-changesets` cron reads the workflow runs of the tag
@@ -625,7 +629,11 @@ reads that file, not a convention.
   module that calls the network and uses the `web-push` package because LoopZero ships no push sender (to be filed on
   `getloopscale/loopzero`). The private VAPID key is never logged or returned. A crash between the push service
   accepting a message and its `push_sent` row can send it twice.
-- **Commits carry no co-author trailer.**
+- **Commits carry no co-author trailer.** A repository's commit author (`repository.commit_author`, #1551) is the
+  author of every commit the factory makes there: `gitConfig` puts it in `[author]` of the identity file, written
+  again before each of the factory's own commits, and `rewriteAuthors` (`factory/commit-author.ts`) gives it to any
+  other outgoing commit (a merge the agent made itself) before the push, never to one the integration branch or
+  GitHub already has. The App's bot stays committer, and the commits are unsigned, so GitHub shows no Verified badge.
 - **Validate at the boundary.** A route validates input with Zod once, then trusts it.
 - **Side effects get a human.** A tool that touches the real world is gated with `.approval(...)`
   in `chat.ts`, not with a check buried inside the tool.

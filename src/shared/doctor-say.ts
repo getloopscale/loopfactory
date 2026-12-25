@@ -15,6 +15,7 @@ export const DOCTOR_SAY_CODES = [
   'branches_missing',
   'label_missing',
   'auto_merge_off',
+  'merge_queue',
   'ci_silent',
   'checks_alone',
   'tag_no_version',
@@ -42,6 +43,7 @@ export const DOCTOR_SAY_CODES = [
   'ok_label',
   'ok_auto_merge_free',
   'ok_auto_merge_allowed',
+  'ok_merge_queue_none',
   'ok_ci_free',
   'ok_ci_reported',
   'ok_checks_parity',
@@ -77,6 +79,7 @@ export const DOCTOR_TRIED_CODES = [
   'token',
   'merge_settings',
   'security_pass',
+  'merge_queue',
   'proofs',
   'file',
 ] as const
@@ -104,6 +107,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   token: (v) => `minting a token for ${v.repo}`,
   merge_settings: (v) => `reading the merge settings of ${v.repo}`,
   security_pass: (v) => `reading the latest security pass of ${v.repo}`,
+  merge_queue: (v) => `reading the rulesets of ${v.branches} on ${v.repo}`,
   proofs: (v) => `reading the proofs of the checks of ${v.repo}`,
   file: (v) => `reading ${v.path} on ${v.ref} of ${v.repo}`,
 }
@@ -248,6 +252,12 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: (v) =>
       `Turn on ${settingsOff(v).join(' and ')} under Settings, General, Pull Requests.`,
   },
+  merge_queue: {
+    cause: (v) =>
+      `${v.queued} merges through a merge queue, and the factory does not enqueue pull requests: it never turns on auto-merge or merges there itself, so it refuses to integrate or promote into it, with the reason, and leaves the pull request open.`,
+    repair: (v) =>
+      `Merge the factory's pull requests into ${v.branches} through the queue yourself, or remove the merge queue from the ruleset of ${v.branches}.`,
+  },
   ci_silent: {
     cause: (v) =>
       `${v.integration} requires ${v.silent}, which reported on none of its ${v.commits} most recent commits and pull requests: a workflow is disabled, or nothing triggers it.`,
@@ -380,6 +390,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   ok_auto_merge_allowed: {
     cause: (v) =>
       `${v.integration} requires status checks, and ${v.repo} allows auto-merge and merge commits.`,
+    repair: () => '',
+  },
+  ok_merge_queue_none: {
+    cause: (v) =>
+      `Neither ${v.integration} nor ${v.preRelease} merges through a merge queue, so the factory merges into them as configured.`,
     repair: () => '',
   },
   ok_ci_free: {
