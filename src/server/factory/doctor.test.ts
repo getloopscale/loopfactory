@@ -1210,18 +1210,24 @@ describe('a Go repository', () => {
     expect(testEntryItem({ ...go, image: 'browser' }).say?.code).toBe('go_image_needed')
   })
 
-  it('test_entry: on the go image, ok with checks of its own, warn without, unknown when the recipe was not read', () => {
+  it('test_entry: ok on the go image, whatever checks it has or could not read', () => {
     const onGo = { ...go, image: 'go' as const }
-    expect(testEntryItem({ ...onGo, savedChecks: true }).status).toBe('ok')
-    expect(testEntryItem({ ...onGo, recipeChecks: readOf(true) }).status).toBe('ok')
-    const none = testEntryItem(onGo)
-    expect(none.status).toBe('warn')
-    expect(none.say?.code).toBe('go_checks_missing')
-    const unread_ = testEntryItem({
-      ...onGo,
-      recipeChecks: unread('reading .factory/setup.json', 'GitHub answered 502'),
-    })
-    expect(unread_.status).toBe('unknown')
+    for (const facts of [
+      onGo,
+      { ...onGo, savedChecks: true },
+      { ...onGo, recipeChecks: readOf(true) },
+      { ...onGo, recipeChecks: unread('reading .factory/setup.json', 'GitHub answered 502') },
+    ]) {
+      const item = testEntryItem(facts)
+      expect(item.status).toBe('ok')
+      expect(item.say).toEqual({
+        code: 'ok_go_module',
+        values: { repo: REPO, ref: 'workspace', file: 'go.work' },
+      })
+    }
+    expect(ptBR.doctor.say.ok_go_module.cause(testEntryItem(onGo).say!.values)).toContain(
+      'go.work em workspace',
+    )
   })
 
   it('lockfile: ok as a Go module, whose go.sum pins its modules', () => {

@@ -1318,7 +1318,7 @@ export const ptBR: Copy = {
       },
       ok_go_module: {
         cause: (v) =>
-          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go, que roda na imagem de sandbox Go; o go.sum fixa os módulos dele, não um lockfile.`,
+          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go: a imagem de sandbox Go tem Go, task e golangci-lint para ele, e o go.sum fixa os módulos dele, não um lockfile.`,
         repair: () => '',
       },
       ok_security_model: {
@@ -1337,12 +1337,6 @@ export const ptBR: Copy = {
         cause: (v) =>
           `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go, e a imagem de sandbox dele é ${v.image}, que não tem o toolchain Go, então os testes e linters dele não rodam.`,
         repair: () => 'Escolha a imagem Go na página do repositório.',
-      },
-      go_checks_missing: {
-        cause: (v) =>
-          `${v.repo} é um repositório Go (${v.file} em ${v.ref}) sem checks salvos e sem nenhum na receita, então o check padrão npm test não tem o que rodar.`,
-        repair: () =>
-          'Salve os checks no painel ou em .factory/setup.json, por exemplo test: go test ./... e lint: golangci-lint run.',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
       ok_app_access: {

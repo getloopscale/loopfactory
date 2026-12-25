@@ -802,15 +802,12 @@ export function testEntryItem(
 ): DoctorItem {
   const { repo, integration: ref, manifest, recipeChecks, savedChecks } = facts
   const ok = (source: string) => fine('test_entry', 'ok_test_entry', { source })
-  const none = withoutManifest('test_entry', facts, (file) => {
-    const values = { repo, ref, file, image: facts.image }
-    // Only the go image has the toolchain, and without checks of its own the default npm test runs.
-    if (facts.image !== 'go') return problem('test_entry', 'warn', 'go_image_needed', values)
-    if (savedChecks) return ok('the checks saved for the repository')
-    if (!recipeChecks.read) return unknownItem('test_entry', recipeChecks)
-    if (recipeChecks.value) return ok('the recipe')
-    return problem('test_entry', 'warn', 'go_checks_missing', values)
-  })
+  // Only the go image has the Go toolchain a Go repository's tests and linters need.
+  const none = withoutManifest('test_entry', facts, (file) =>
+    facts.image === 'go'
+      ? fine('test_entry', 'ok_go_module', { repo, ref, file })
+      : problem('test_entry', 'warn', 'go_image_needed', { repo, ref, file, image: facts.image }),
+  )
   if (none) return none
   if (savedChecks) return ok('the checks saved for the repository')
   if (recipeChecks.read && recipeChecks.value) return ok('the recipe')
