@@ -135,6 +135,14 @@ describe('loadRepoConfig', () => {
     })
   })
 
+  it('carries the image the owner chose, and leaves the default one out', async () => {
+    const image = async (sandboxImage: string) =>
+      (await loadRepoConfig(fakeDb([{ ...full, sandboxImage }]), 'a/b')).sandboxImage
+    expect(await image('go')).toBe('go')
+    expect(await image('browser')).toBe('browser')
+    expect(await image('default')).toBeUndefined()
+  })
+
   it('turns empty lists and nulls into nothing', async () => {
     const config = await loadRepoConfig(
       fakeDb([

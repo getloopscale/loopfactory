@@ -32,7 +32,7 @@ export const repositoryPatchSchema = z.object({
   harness: z.string().max(40).nullable().optional(),
   reviewer: z.string().max(40).nullable().optional(),
   releaseMode: z.enum(['manual', 'trial', 'auto']).nullable().optional(),
-  sandboxImage: z.enum(['default', 'browser']).optional(),
+  sandboxImage: z.enum(['default', 'browser', 'go']).optional(),
   runLimitMinutes: z.number().int().min(MIN_RUN_MINUTES).max(MAX_RUN_MINUTES).nullable().optional(),
   leadTimeAtRiskMinutes: z
     .number()

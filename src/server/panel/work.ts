@@ -96,8 +96,8 @@ export type RepositoryPatch = {
   releaseMode?: 'manual' | 'trial' | 'auto' | null
   /** How long a run may last, in minutes; `null` clears it, so the factory's default applies. */
   runLimitMinutes?: number | null
-  /** The sandbox image: `browser` has a headless browser preinstalled. */
-  sandboxImage?: 'default' | 'browser'
+  /** The sandbox image: `browser` has a headless browser preinstalled, `go` a Go toolchain. */
+  sandboxImage?: 'default' | 'browser' | 'go'
   /** From this many minutes of lead time a task is at risk; `null` clears it, so the default applies. */
   leadTimeAtRiskMinutes?: number | null
   /** From this many minutes of lead time a task is overdue; `null` clears it, so the default applies. */

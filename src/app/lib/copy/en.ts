@@ -1141,8 +1141,9 @@ export const en = {
       sandboxImage: 'Sandbox image',
       imageDefault: 'Default',
       imageBrowser: 'With a headless browser',
+      imageGo: 'With Go, task and golangci-lint',
       sandboxImageHelp:
-        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
+        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. The Go image has Go, task and golangci-lint, and fetches modules through proxy.golang.org. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
       checksPlaceholder: 'Empty runs npm test. For example: unit: pnpm test',
       integrationChecks: 'Integration checks, one per line as name: command',
       integrationChecksPlaceholder: 'Empty runs none. For example: e2e: pnpm test:e2e',

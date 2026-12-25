@@ -11,7 +11,7 @@ import { DEFAULT_CHECKS, runChecks, type CheckResult, type CheckSpec } from './e
 import { withRecipe, type Recipe } from './recipe'
 import type { RepoConfig } from './repo-config'
 import { must } from './run-support'
-import { createIsolatedSandbox, type IsolatedSandboxProvider } from './sandbox'
+import { createIsolatedSandbox, imageEgress, type IsolatedSandboxProvider } from './sandbox'
 
 /**
  * Proving checks: the checks proposed for a repository are run on the head of its integration branch, in
@@ -162,6 +162,7 @@ export async function proveChecks(
   const egress = [
     githubEgress(token),
     { domain: 'registry.npmjs.org' },
+    ...imageEgress(config.sandboxImage),
     ...config.egress.map((domain) => ({ domain })),
   ]
   const sandbox = await createIsolatedSandbox(deps.sandbox, {

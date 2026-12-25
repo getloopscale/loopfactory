@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { AGENT_GUIDES, LOCKFILES, appAccessItem, readOf, unread } from './doctor'
-import { firstFile, readAccess, readBranches, readImage, readSecurityPass } from './doctor-facts'
+import {
+  firstFile,
+  readAccess,
+  readBranches,
+  readCodebase,
+  readImage,
+  readSecurityPass,
+} from './doctor-facts'
 
 const reader = (readFile: (...a: unknown[]) => Promise<string | undefined>) =>
   ({ api: { readFile }, name: 'o/r', token: 't' }) as unknown as Parameters<typeof firstFile>[0]
@@ -133,6 +140,16 @@ describe('readImage', () => {
     })
   })
 
+  it('reads whether the provider has the template of the go image', async () => {
+    const check = vi.fn(async () => true)
+    expect(await readImage(provider(check), 'go')).toEqual({
+      read: true,
+      value: { name: 'go', provider: 'e2b', available: true },
+    })
+    expect(check).toHaveBeenCalledWith('go')
+    expect(await readImage(provider(check), 'default')).toBeUndefined()
+  })
+
   it('is not known when the read failed', async () => {
     const failing = async () => {
       throw new Error('403: forbidden')
@@ -177,5 +194,39 @@ describe('readAccess', () => {
     const item = appAccessItem('o/r', { read: true, value: facts })
     expect(item.status).not.toBe('ok')
     expect(item.cause).toContain('lacks statuses: read.')
+  })
+})
+
+describe('readCodebase', () => {
+  const codebase = (files: Record<string, string>, sandboxImage?: 'go', fails?: string) =>
+    readCodebase({
+      api: {
+        readFile: async (_name: string, _token: string, path: string) => {
+          if (path === fails) throw new Error('GitHub answered 502')
+          return files[path]
+        },
+      },
+      name: 'o/r',
+      token: 't',
+      integration: 'workspace',
+      config: { egress: [], ...(sandboxImage ? { sandboxImage } : {}) },
+    } as unknown as Parameters<typeof readCodebase>[0])
+
+  it('finds the Go manifest, go.work before go.mod, and the image the repository chose', async () => {
+    const both = await codebase({ 'go.work': 'go 1.25', 'go.mod': 'module x' }, 'go')
+    expect(both.goModule).toEqual(readOf('go.work'))
+    expect(both.image).toBe('go')
+    const mod = await codebase({ 'go.mod': 'module x' })
+    expect(mod.goModule).toEqual(readOf('go.mod'))
+    expect(mod.image).toBe('default')
+    expect((await codebase({ 'package.json': '{}' })).goModule).toEqual(readOf(undefined))
+  })
+
+  it('says the Go manifest was not read when GitHub failed', async () => {
+    const failed = await codebase({}, undefined, 'go.work')
+    expect(failed.goModule).toMatchObject({
+      read: false,
+      tried: expect.stringContaining('go.work on workspace'),
+    })
   })
 })

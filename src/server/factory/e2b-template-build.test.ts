@@ -1,8 +1,13 @@
 import { Template } from 'e2b'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { E2B_TEMPLATE, E2B_BROWSER_TEMPLATE, E2B_TEMPLATE_RESOURCES } from './e2b-template'
-import { prepareTemplates } from './e2b-template-build'
+import {
+  E2B_TEMPLATE,
+  E2B_BROWSER_TEMPLATE,
+  E2B_GO_TEMPLATE,
+  E2B_TEMPLATE_RESOURCES,
+} from './e2b-template'
+import { buildTemplate, prepareTemplates, templateDockerfile } from './e2b-template-build'
 
 // The SDK proxy caches bound methods, so replacing them between tests has no effect.
 vi.mock('e2b', async (original) => {
@@ -56,4 +61,19 @@ it('refuses activation if the standard tag disappears during the browser build',
     return {} as Awaited<ReturnType<typeof Template.build>>
   })
   await expect(prepareTemplates('candidate', async () => {})).rejects.toThrow(/tag unavailable/)
+})
+
+it('builds the go template from the default Dockerfile followed by Dockerfile.go, without its FROM and BASE', async () => {
+  const content = templateDockerfile('go')
+  expect(content.match(/^FROM /gm)).toHaveLength(1)
+  expect(content).not.toMatch(/^ARG BASE=/m)
+  expect(content).toMatch(/^ARG GO_VERSION=/m)
+  expect(content).toContain('go env -w GOPROXY=https://proxy.golang.org')
+  expect(templateDockerfile('default')).not.toContain('golang')
+
+  const build = vi
+    .mocked(Template.build)
+    .mockResolvedValue({} as Awaited<ReturnType<typeof Template.build>>)
+  await buildTemplate('go', 'key')
+  expect(build.mock.calls[0][1]).toBe(E2B_GO_TEMPLATE)
 })

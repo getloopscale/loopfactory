@@ -204,6 +204,7 @@ import {
 import {
   assertIsolated,
   createIsolatedSandbox,
+  imageEgress,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
   type EgressRule,
@@ -776,6 +777,7 @@ export class Run {
         githubEgress(c.token),
         ...agentEgress,
         { domain: 'registry.npmjs.org' },
+        ...imageEgress(c.repo.sandboxImage),
         ...c.repo.egress.map((domain) => ({ domain })),
       ],
     }

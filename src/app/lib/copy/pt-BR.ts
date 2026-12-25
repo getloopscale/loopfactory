@@ -1230,7 +1230,7 @@ export const ptBR: Copy = {
           `Este repositório usa a imagem de sandbox ${v.image}, e a conta do provedor ${v.provider} não tem o template dela, então uma execução não consegue começar.`,
         repair: (v) =>
           v.provider === 'e2b'
-            ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
+            ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
       ...openRouterSentences({
@@ -1313,7 +1313,12 @@ export const ptBR: Copy = {
       },
       ok_not_applicable: {
         cause: (v) =>
-          `Não se aplica: ${v.repo} não tem package.json em ${v.ref}, e a fábrica ainda não conhece arquivos de outros ecossistemas.`,
+          `Não se aplica: ${v.repo} não tem package.json, go.work nem go.mod em ${v.ref}.`,
+        repair: () => '',
+      },
+      ok_go_module: {
+        cause: (v) =>
+          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go, que roda na imagem de sandbox Go; o go.sum fixa os módulos dele, não um lockfile.`,
         repair: () => '',
       },
       ok_security_model: {
@@ -1327,6 +1332,17 @@ export const ptBR: Copy = {
       ok_provider_checks: {
         cause: (v) => `Os checks passaram em ${v.providers}.`,
         repair: () => '',
+      },
+      go_image_needed: {
+        cause: (v) =>
+          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go, e a imagem de sandbox dele é ${v.image}, que não tem o toolchain Go, então os testes e linters dele não rodam.`,
+        repair: () => 'Escolha a imagem Go na página do repositório.',
+      },
+      go_checks_missing: {
+        cause: (v) =>
+          `${v.repo} é um repositório Go (${v.file} em ${v.ref}) sem checks salvos e sem nenhum na receita, então o check padrão npm test não tem o que rodar.`,
+        repair: () =>
+          'Salve os checks no painel ou em .factory/setup.json, por exemplo test: go test ./... e lint: golangci-lint run.',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
       ok_app_access: {
@@ -1613,8 +1629,9 @@ export const ptBR: Copy = {
       sandboxImage: 'Imagem do sandbox',
       imageDefault: 'Padrão',
       imageBrowser: 'Com navegador headless',
+      imageGo: 'Com Go, task e golangci-lint',
       sandboxImageHelp:
-        'A imagem com navegador traz o Chromium em /usr/bin/chromium. Acrescente ` @artifacts dir/` ao fim da linha de uma verificação para guardar os arquivos que ela gera ali.',
+        'A imagem com navegador traz o Chromium em /usr/bin/chromium. A imagem Go traz Go, task e golangci-lint, e baixa os módulos pelo proxy.golang.org. Acrescente ` @artifacts dir/` ao fim da linha de uma verificação para guardar os arquivos que ela gera ali.',
       checksPlaceholder: 'Vazio roda npm test. Por exemplo: unit: pnpm test',
       integrationChecks: 'Checks de integração, um por linha no formato nome: comando',
       integrationChecksPlaceholder: 'Vazio não roda nenhum. Por exemplo: e2e: pnpm test:e2e',

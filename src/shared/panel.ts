@@ -902,7 +902,7 @@ export type RepositoryView = {
   /** How long a run may last, in minutes; null means the factory's default. */
   runLimitMinutes: number | null
   /** The sandbox image the repository's runs start from. */
-  sandboxImage: 'default' | 'browser'
+  sandboxImage: 'default' | 'browser' | 'go'
   /** From this many minutes of lead time a task is at risk; null means the factory's default. */
   leadTimeAtRiskMinutes: number | null
   /** From this many minutes of lead time a task is overdue; null means the factory's default. */

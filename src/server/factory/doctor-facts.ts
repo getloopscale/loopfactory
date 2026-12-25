@@ -22,6 +22,7 @@ import type { DoctorTried, RecipeWhy } from '../../shared/doctor-say'
 import {
   AGENT_GUIDES,
   fileTried,
+  GO_MANIFESTS,
   LOCKFILES,
   manifestVersion,
   sandboxProviderRefused,
@@ -159,7 +160,7 @@ export async function readImage(
   provider: DoctorSources['sandboxes'],
   image: RepoConfig['sandboxImage'],
 ): Promise<SandboxFacts['image']> {
-  if (image !== 'browser' || !provider?.imageAvailable) return undefined
+  if (!image || image === 'default' || !provider?.imageAvailable) return undefined
   const check = provider.imageAvailable.bind(provider)
   return attempt(triedOf('image'), async () => ({
     name: image,
@@ -405,12 +406,13 @@ export async function firstFile(
 /** What the code of the repository gives an agent, read on the integration branch. */
 export async function readCodebase(reader: Reader) {
   const { api, name, token, integration: ref } = reader
-  const [guide, manifest, lockfile, recipeText] = await Promise.all([
+  const [guide, manifest, lockfile, goModule, recipeText] = await Promise.all([
     firstFile(reader, AGENT_GUIDES, ref),
     attempt(fileTried(name, 'package.json', ref), () =>
       api.readFile(name, token, 'package.json', ref),
     ),
     firstFile(reader, LOCKFILES, ref),
+    firstFile(reader, GO_MANIFESTS, ref),
     attempt(fileTried(name, RECIPE_PATH, ref), () => api.readFile(name, token, RECIPE_PATH, ref)),
   ])
   const recipeChecks: Read<boolean> = !recipeText.read
@@ -422,8 +424,10 @@ export async function readCodebase(reader: Reader) {
     guide,
     manifest,
     lockfile,
+    goModule,
     recipeChecks,
     savedChecks: (reader.config.checks ?? []).length > 0,
+    image: reader.config.sandboxImage ?? 'default',
   }
 }
 
@@ -478,8 +482,10 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
       guide: token,
       manifest: token,
       lockfile: token,
+      goModule: token,
       recipeChecks: token,
       savedChecks: (config.checks ?? []).length > 0,
+      image: config.sandboxImage ?? 'default',
       settings: token,
       branches: token,
       label: token,
