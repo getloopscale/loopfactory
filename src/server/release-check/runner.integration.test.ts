@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +14,7 @@ import {
   releaseCheckJourney,
   releaseCheckRound,
   releaseCheckShot,
+  setting,
 } from '../db/schema'
 import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
 
@@ -27,7 +29,7 @@ import {
 } from './apply'
 import { runCanary } from './canary'
 import { ROUND_LIMIT_MS, MAX_ISSUES_PER_ROUND } from './decide'
-import { roundProgress } from './facts'
+import { QUOTA_PAUSE_KEY, readQuotaPause, roundProgress } from './facts'
 import { JOURNEYS as catalogue, type Journey } from './journeys'
 import { runRound, type AgentRun, type RoundDeps } from './runner'
 import { PREREQUISITES, stagingPreflight } from './staging'
@@ -38,6 +40,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await endPause(getDb())
+  await getDb().delete(setting).where(eq(setting.key, QUOTA_PAUSE_KEY))
   await getPool().query(
     'truncate table release_check_shot, release_check_finding, release_check_journey, release_check_round, failure_signature restart identity cascade',
   )
@@ -559,6 +562,33 @@ describe('running a release check round', () => {
     expect(ended.reason).toBe(
       'Unknown journeys: release, send-work-back. The agent did not finish: the sandbox timed out',
     )
+  })
+
+  it('blocks the round on a quota stop instead of ending it incomplete, and keeps the wait (#1558)', async () => {
+    const id = await round()
+    const message = "You've hit your weekly limit"
+    const resumesAt = new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString()
+    const { round: d, passes } = deps({
+      'journey:send-work-back': {
+        ok: false,
+        reason: `the quota ran out: ${message}`,
+        quota: { message, resumesAt },
+      },
+    })
+
+    expect((await runRound(d, id)).state).toBe('blocked')
+
+    expect(passes).toEqual(['journey:release', 'journey:send-work-back'])
+    expect(await journeys()).toEqual([
+      ['release', 'passed'],
+      ['send-work-back', 'planned'],
+    ])
+    const { round: ended } = await roundProgress(getDb(), id)
+    expect(ended.state).toBe('blocked')
+    expect(ended.reason).toBe(
+      `The agents' quota ran out: ${message}. The round opens again for v1.0.0 after ${resumesAt}.`,
+    )
+    expect(await readQuotaPause(getDb())).toMatchObject({ until: resumesAt, reason: message })
   })
 
   it('does not count a second agent that did not answer as a reproduction', async () => {
