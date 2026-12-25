@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
-import { shellEscapePosix } from 'loopzero-agents/sandbox'
+import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
+import { z } from 'zod'
 
 import { DEFAULT_CHECK_MS } from '../factory/agent-time'
 import { uploadChangesetCheck } from '../factory/changeset-check'
@@ -9,8 +10,10 @@ import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
 
 export type Delivery = { bundle: Buffer; sha: string }
+type Evidence = { command: string; referenceExitCode: number; exitCode: number }
 export type Judgement =
-  | { status: 'passed' | 'unjudged' }
+  | { status: 'passed'; evidence: Evidence[] }
+  | { status: 'unjudged' }
   | { status: 'unmeasured'; reason: string }
   | { status: 'failed'; reason: string; command?: string; exitCode?: number }
   | { status: 'too_slow'; command: string }
@@ -156,11 +159,79 @@ for (const { path, file } of changes) {
 const tree = git('write-tree').toString().trim()
 const head = git('-c', 'user.name=Judge', '-c', 'user.email=judge@example.invalid',
   'commit-tree', tree, '-p', base, '-m', 'Judged changes').toString().trim()
-git('checkout', '--force', '--detach', head)
-console.log(JSON.stringify({ ready: true }))
+// The candidate tree exists only in Git until the host has saved the reference results.
+git('checkout', '--force', '--detach', merge)
+const manifest = fileAt(merge, 'package.json')
+const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scripts : {}
+console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts }))
 `
 
-/** Judge only the recorded checks. runChecks retries failures, which would lose the first exit. */
+const reportSchema = z.object({
+  success: z.literal(true),
+  numFailedTests: z.literal(0),
+  numFailedTestSuites: z.literal(0),
+  numTotalTests: z.number().int().positive(),
+  numPassedTests: z.number().int().positive(),
+  testResults: z.array(
+    z.object({
+      name: z.string(),
+      status: z.literal('passed'),
+      assertionResults: z.array(
+        z.object({
+          ancestorTitles: z.array(z.string()),
+          title: z.string(),
+          status: z.enum(['passed', 'pending', 'skipped', 'todo']),
+        }),
+      ),
+    }),
+  ),
+})
+
+async function readReport(backend: SandboxBackend, path: string) {
+  try {
+    const bytes =
+      'downloadFile' in backend && typeof backend.downloadFile === 'function'
+        ? await backend.downloadFile(path)
+        : (await backend.execute('cat ' + path, { timeoutMs: 10_000 })).stdout
+    const report = reportSchema.parse(JSON.parse(bytes.toString()))
+    const passed = new Map<string, number>()
+    let total = 0
+    let count = 0
+    const files = new Set<string>()
+    for (const file of report.testResults) {
+      for (const test of file.assertionResults) {
+        total++
+        if (test.status !== 'passed') continue
+        files.add(file.name)
+        count++
+        // Keep multiplicity even when two tests share a title.
+        const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
+        passed.set(id, (passed.get(id) ?? 0) + 1)
+      }
+    }
+    if (count === report.numPassedTests && total === report.numTotalTests)
+      return { total, passed, files }
+  } catch {
+    // An absent, incomplete or failing report cannot establish a pass.
+  }
+  return undefined
+}
+
+// Forward options only to a direct Vitest invocation or a trusted script running it.
+function vitestCommand(command: string, scripts: Record<string, string> = {}) {
+  const direct =
+    /^(?:pnpm (?:exec )?|npx |yarn |(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+[\w./=@:-]+)*$/
+  if (direct.test(command)) return command
+  const script = /^(npm|pnpm|yarn) (?:run )?([\w:-]+)$/.exec(command)
+  if (!script || !direct.test(scripts[script[2]] ?? '')) return
+  return command + (script[1] === 'npm' ? ' --' : '')
+}
+
+const noVitest = {
+  status: 'unmeasured',
+  reason: 'Withheld tests were not run successfully by Vitest on the reference',
+} as const
+
 export async function judgeCase(
   deps: { sandbox: IsolatedSandboxProvider; checkMs?: number },
   c: EvalCase,
@@ -185,7 +256,7 @@ export async function judgeCase(
       egress: ['github.com', 'registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
       timeoutMs: Math.min(
         deps.sandbox.maxSessionMs ?? Infinity,
-        180_000 + timeoutMs * c.checks.length,
+        360_000 + 2 * timeoutMs * c.checks.length,
       ),
     })
     try {
@@ -201,21 +272,70 @@ export async function judgeCase(
       }
       const result = JSON.parse(prepared.stdout)
       if (result.reason) return { status: 'unmeasured', reason: result.reason }
-      if (result.ready !== true) throw new Error('Incomplete judge checkout')
+      if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
+      const tests: string[] = result.tests
+      const runners = c.checks.map(({ command }) => vitestCommand(command, result.scripts))
+      if (!tests.length || !runners.some(Boolean)) return noVitest
+
+      const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
+      const measure = async (runner: string) => {
+        const path = `/tmp/${randomUUID()}.json`
+        const run = await backend.execute(
+          `cd ${dir} && ${runner} --run --pool=forks --reporter=json --outputFile=${path} ${filters}`,
+          { timeoutMs },
+        )
+        const report = run.timedOut ? undefined : await readReport(backend, path)
+        return { report, exitCode: run.exitCode, timedOut: run.timedOut }
+      }
       await uploadChangesetCheck(backend, c.checks)
-      for (const { command } of c.checks) {
-        const run = await backend.execute(`cd ${dir} && ${command}`, { timeoutMs })
-        if (run.timedOut) return { status: 'too_slow', command }
-        if (run.exitCode !== 0) {
+      const references = []
+      const remaining = new Set(tests.map((path) => dir + '/' + path))
+      for (const [i, { command }] of c.checks.entries()) {
+        const runner = runners[i]
+        if (!runner) {
+          // Recorded prerequisites (including installs) run only on the trusted checkout.
+          const run = await backend.execute(`cd ${dir} && ${command}`, { timeoutMs })
+          if (run.timedOut) return { status: 'too_slow', command }
+          continue
+        }
+        const reference = await measure(runner)
+        if (reference.timedOut) return { status: 'too_slow', command }
+        if (!reference.report) return noVitest
+        for (const file of reference.report.files) remaining.delete(file)
+        references.push({
+          command,
+          runner,
+          report: reference.report,
+          referenceExitCode: reference.exitCode,
+        })
+      }
+      if (remaining.size) return noVitest
+
+      const checkout = await backend.execute(
+        `cd ${dir} && git checkout --force --detach ${result.head}`,
+        { timeoutMs: 180_000 },
+      )
+      if (checkout.timedOut || checkout.exitCode !== 0)
+        return { status: 'failed', reason: 'Could not apply the delivery' }
+      const evidence: Evidence[] = []
+      for (const { command, runner, report, referenceExitCode } of references) {
+        const { report: candidate, timedOut, exitCode } = await measure(runner)
+        if (timedOut) return { status: 'too_slow', command }
+        if (
+          !candidate ||
+          candidate.total !== report.total ||
+          [...report.passed].some(([id, count]) => (candidate.passed.get(id) ?? 0) < count)
+        ) {
           return {
             status: 'failed',
             command,
-            exitCode: run.exitCode,
-            reason: `${command} exited ${run.exitCode}`,
+            exitCode,
+            reason: 'Vitest did not reproduce the passing reference tests and totals',
           }
         }
+        evidence.push({ command, referenceExitCode, exitCode })
       }
-      return { status: 'passed' }
+      return { status: 'passed', evidence }
     } finally {
       await sandbox.stop()
     }
