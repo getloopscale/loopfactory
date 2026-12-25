@@ -1545,7 +1545,7 @@ export const pullRequestCiCooldown = pgTable('pull_request_ci_cooldown', {
 
 /**
  * One release check round (`release-check/`): a team of agents uses one released version on staging as an end
- * user would. A repository has at most one round per tag, and at most one that has not ended.
+ * user would. Only blocked rounds can be retried. At most one round per repository runs at a time.
  */
 export const releaseCheckRound = pgTable(
   'release_check_round',
@@ -1561,11 +1561,13 @@ export const releaseCheckRound = pgTable(
     skippedTags: jsonb('skipped_tags').$type<string[]>().notNull().default([]),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp('ended_at', { withTimezone: true }),
-    /** Why a round ended before any agent ran: staging could not be deployed or serves another commit (#1143). */
+    /** Why a round was blocked or incomplete. */
     reason: text('reason'),
   },
   (t) => [
-    uniqueIndex('release_check_round_repository_tag').on(t.repository, t.tag),
+    uniqueIndex('release_check_round_repository_tag')
+      .on(t.repository, t.tag)
+      .where(sql`${t.state} <> 'blocked'`),
     uniqueIndex('release_check_round_one_running')
       .on(t.repository)
       .where(sql`${t.state} = 'running'`),
