@@ -186,7 +186,8 @@ describe('the repositories page in two languages', () => {
     })
     fireEvent.click(prove)
     expect(await screen.findByText(en.doctor.allProven)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.doctor.prove })).toBeNull()
+    // Proven checks can still be proven again, to record what they do on the current sandbox provider.
+    expect(await screen.findByRole('button', { name: en.doctor.prove })).toBeTruthy()
     expect(await screen.findByText(/This repository is ready/)).toBeTruthy()
     expect(screen.queryByText('No proof yet')).toBeNull()
   })

@@ -1,7 +1,7 @@
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { whenSlotFree } from './sandbox-slot'
-import { GO_PROXY, GO_SUMDB } from './sandbox-toolchain'
+import { GO_PROXY, GO_PROXY_FALLBACK, GO_SUMDB } from './sandbox-toolchain'
 
 /** A destination the sandbox may reach, optionally with headers the firewall attaches to it. */
 export type EgressRule = {
@@ -35,10 +35,12 @@ export type SandboxImage = 'default' | 'browser' | 'go'
 
 /**
  * The domains an image needs beyond what every run allows: the `go` image fetches modules and toolchains from the
- * Go module proxy and checks them against the checksum database. Never with a credential: neither rule has headers.
+ * Go module proxies and checks them against the checksum database. Never with a credential: no rule has headers.
  */
 export function imageEgress(image: SandboxImage | undefined): EgressRule[] {
-  return image === 'go' ? [{ domain: GO_PROXY }, { domain: GO_SUMDB }] : []
+  return image === 'go'
+    ? [{ domain: GO_PROXY }, { domain: GO_PROXY_FALLBACK }, { domain: GO_SUMDB }]
+    : []
 }
 
 export type SandboxSpec = {

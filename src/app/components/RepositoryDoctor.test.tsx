@@ -151,6 +151,26 @@ describe('the repository doctor', () => {
     expect(api.get).toHaveBeenCalledWith(`${base}/doctor`)
   })
 
+  it('opens a link to a page of the panel in place', async () => {
+    api.get.mockResolvedValue({
+      ...blocked,
+      items: [
+        {
+          id: 'provider_checks',
+          status: 'unknown',
+          cause: 'The checks have not passed on any sandbox provider',
+          repair: 'Prove the checks',
+          link: '/repositories#prove-checks',
+          canRepair: false,
+        },
+      ],
+    })
+    mount()
+    const link = await screen.findByRole('link', { name: 'Open' })
+    expect(link.getAttribute('href')).toBe('/repositories#prove-checks')
+    expect(link.getAttribute('target')).toBeNull()
+  })
+
   it('repairs an item and shows the new report', async () => {
     api.get.mockResolvedValue(blocked)
     api.post.mockResolvedValue(allOk)
@@ -379,6 +399,45 @@ describe('proving the checks', () => {
     expect(block.textContent?.startsWith('ok 1 - case')).toBe(true)
     expect(block.className).toContain('overflow-auto')
     expect(block.className).toContain('max-h-96')
+  })
+
+  it('offers to prove the saved checks again when all are already proven', async () => {
+    const checks = [
+      { name: 'unit', command: 'pnpm test' },
+      { name: 'lint', command: 'pnpm lint' },
+    ]
+    api.post.mockResolvedValue(started())
+    api.get.mockResolvedValue({ proof: { ...started(), status: 'done' } })
+    mount(<ProveChecks repo={{ ...repo, checks, unprovenChecks: [] }} />)
+    expect(screen.getByText('Every saved check has been proven.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Prove these checks' }))
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${base}/checks/prove`, { checks }))
+  })
+
+  it('proves only the unproven checks when some are', async () => {
+    const checks = [
+      { name: 'unit', command: 'pnpm test' },
+      { name: 'lint', command: 'pnpm lint' },
+    ]
+    api.post.mockResolvedValue(started())
+    api.get.mockResolvedValue({ proof: { ...started(), status: 'done' } })
+    mount(<ProveChecks repo={{ ...repo, checks, unprovenChecks: ['lint'] }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Prove these checks' }))
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${base}/checks/prove`, {
+        checks: [{ name: 'lint', command: 'pnpm lint' }],
+      }),
+    )
+  })
+
+  it('has no prove button without saved checks', () => {
+    mount(<ProveChecks repo={{ ...repo, checks: null, unprovenChecks: [] }} />)
+    expect(screen.queryByRole('button', { name: 'Prove these checks' })).toBeNull()
+  })
+
+  it('is the section a health item links to', () => {
+    const { container } = mount(<ProveChecks repo={repo} />)
+    expect(container.querySelector('#prove-checks')).toBeTruthy()
   })
 })
 
