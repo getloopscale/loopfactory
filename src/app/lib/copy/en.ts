@@ -724,6 +724,16 @@ export const en = {
     notReviewed: 'Not reviewed yet.',
     reviewLine: (round: number, verdict: string) => `Attempt ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} on ${sha}`,
+    failedChecks: 'Checks that failed',
+    failedCheckMeta: (exit: number) => `exit ${exit}`,
+    failedCheckTimedOut: 'stopped at its time limit',
+    failedCheckNext: {
+      waiting:
+        'Next: answer the question below. The checks run again on what the agent does after it.',
+      handoff: 'Next: the factory stopped with this check red. Decide with the actions above.',
+      failed: 'Next: the run ended with this check red. Retry it, or change the issue.',
+    },
+    openEvidence: 'See every check in Evidence',
   },
   conversation: {
     goesTo: (role: string) => `your messages go to the ${role}, not to this agent`,
@@ -2729,6 +2739,7 @@ export const en = {
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
     queueIdle: 'No worker takes the queued runs',
     queueIdleAction: 'Check that the workers are running. Health has the details.',
+    checkFailed: 'failed',
   },
   code: {
     heading: 'Code Mode',

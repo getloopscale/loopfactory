@@ -3,7 +3,7 @@ import type { SQL } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 
 import type { Database } from '../db'
-import { coordinatorAction, stageEvent, task } from '../db/schema'
+import { coordinatorAction, evidence, stageEvent, task } from '../db/schema'
 
 import { inbox, lastStageEvents, listFailedTasks } from './queries'
 
@@ -166,5 +166,48 @@ describe('inbox', () => {
       ]),
     )
     expect(view).toHaveLength(3)
+  })
+
+  it('names the checks that failed in the latest verification of each task (#1593)', async () => {
+    const check = (id: number, taskId: number, sha: string, passed: boolean, name = 'test') => ({
+      id,
+      taskId,
+      name,
+      command: name === 'test' ? 'npm test' : 'npm ci',
+      sha,
+      passed,
+      exitCode: passed ? 0 : 1,
+      timedOut: false,
+      output: passed ? '# pass 1' : 'ok 71 - fine\nnot ok 72 - always red\n# fail 1',
+    })
+    const { db, reads } = fakeDb((read) => {
+      if (read.table === task) return [taskRow(1, 'waiting'), taskRow(2, 'failed')]
+      if (read.table === evidence && read.method === 'selectDistinctOn')
+        return [
+          check(1, 1, 'c5357c3', true, 'install'),
+          check(2, 1, 'c5357c3', false),
+          check(3, 2, 'old', false),
+          check(4, 2, 'new', true, 'install'),
+        ]
+      if (read.method === 'selectDistinctOn' && read.fields === 0)
+        return [eventRow(1, 'waiting', { question: 'Keep the test?' }), eventRow(2, 'failed', {})]
+      return []
+    })
+    const items = await inbox(db)
+    expect(items.find((i) => i.task.id === 1)?.failedChecks).toEqual([
+      {
+        name: 'test',
+        command: 'npm test',
+        exitCode: 1,
+        timedOut: false,
+        excerpt: 'not ok 72 - always red',
+      },
+    ])
+    // Task 2's newest commit passed every check it ran there: the older failure is not named.
+    expect(items.find((i) => i.task.id === 2)?.failedChecks).toBeUndefined()
+    // One read of the evidence for every card, with a projection, so it is never taken for the stage events.
+    const read = reads.filter((r) => r.table === evidence && r.method === 'selectDistinctOn')
+    expect(read).toHaveLength(1)
+    expect(read[0].fields).toBe(1)
   })
 })

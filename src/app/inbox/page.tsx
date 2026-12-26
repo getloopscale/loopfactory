@@ -173,7 +173,7 @@ export default function InboxPage() {
                 {queues.map((alert) => (
                   <QueueIdleRow key={alert.repository} alert={alert} />
                 ))}
-                {items.map(({ task, kind, summary, coordinatorReason, at }) => (
+                {items.map(({ task, kind, summary, coordinatorReason, at, failedChecks }) => (
                   <Row
                     key={`${task.id}:${kind}:${at}`}
                     to={beside ? `/inbox?task=${task.id}` : `/tasks/${task.id}`}
@@ -211,6 +211,19 @@ export default function InboxPage() {
                     }
                     detail={
                       <>
+                        {failedChecks?.map((check) => (
+                          // A failed check leads, so the card alone says what broke (#1593).
+                          <span key={check.name} data-failed-check className="mb-1 block">
+                            <span className="block font-medium text-foreground">
+                              <code>{check.command}</code> {t.inbox.checkFailed}
+                            </span>
+                            {check.excerpt ? (
+                              <code className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                                {check.excerpt}
+                              </code>
+                            ) : null}
+                          </span>
+                        ))}
                         {summary}
                         {coordinatorReason ? (
                           <span className="mt-0.5 block text-muted-foreground">
