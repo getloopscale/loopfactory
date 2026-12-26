@@ -37,6 +37,87 @@ export async function mergeIntegration(
   return after === before ? { upToDate: true } : { merged: true }
 }
 
+/**
+ * What rebasing the work branch onto the integration branch left: the rebased work (with the files a resolver
+ * settled, none when git and `keepBothAdditions` did it all), nothing to rebase, or a conflict nobody resolved.
+ */
+export type BaseRebase =
+  { rebased: true; resolved: string[] } | { upToDate: true } | { conflicts: string[] }
+
+/**
+ * Resolves the conflicts of one commit a rebase stopped on, in place: it stages each file and commits nothing.
+ * `commit` is the work commit being replayed; `files` are the conflicts git and `keepBothAdditions` left.
+ */
+export type RebaseResolver = (stop: { commit: string; files: string[] }) => Promise<void>
+
+/**
+ * Rebases the work branch checked out onto `baseSha` (the head of the integration branch), for a repository whose
+ * owner keeps the merge and merges with a rebase (#1611): the work's commits are replayed one by one on that head,
+ * so the branch never holds a merge commit. Merge commits the branch already had are dropped, as `git rebase` does.
+ * A commit that stops on a conflict is first resolved as a merge is (`keepBothAdditions`); what needs judgement goes
+ * to `resolve`, commit by commit. A conflict left unresolved, or with no resolver, aborts the rebase, so the branch
+ * stays as it was, and its files are named; any other refusal throws what git said.
+ */
+export async function rebaseIntegration(
+  backend: SandboxBackend,
+  git: string,
+  baseSha: string,
+  resolve?: RebaseResolver,
+): Promise<BaseRebase> {
+  const held = await backend.execute(`${git} merge-base --is-ancestor ${baseSha} HEAD`)
+  if (held.exitCode === 0) return { upToDate: true }
+  const resolved: string[] = []
+  // No editor opens for a message: a replayed commit keeps its own.
+  let step = await backend.execute(`${git} -c core.editor=true rebase ${baseSha}`)
+  while (step.exitCode !== 0) {
+    const conflicts = await unmergedFiles(backend, git)
+    if (conflicts.length === 0) {
+      const said = (step.stderr || step.stdout).trim().slice(-500)
+      if (await rebasing(backend, git)) await backend.execute(`${git} rebase --abort`)
+      throw new Error(`git rebase onto ${baseSha} exited ${step.exitCode}: ${said}`)
+    }
+    const unresolved = await keepBothAdditions(backend, git, conflicts)
+    if (unresolved.length > 0) {
+      if (!resolve) return abortRebase(backend, git, unresolved)
+      const commit = (await must(backend, `${git} rev-parse REBASE_HEAD`)).stdout.trim()
+      await resolve({ commit, files: unresolved })
+      const left = await unmergedFiles(backend, git)
+      if (left.length > 0) return abortRebase(backend, git, left)
+      resolved.push(...unresolved)
+    }
+    // A resolution that leaves the commit empty (the base already had its change) drops it.
+    const staged = await backend.execute(`${git} diff --cached --quiet`)
+    step = await backend.execute(
+      staged.exitCode === 0
+        ? `${git} -c core.editor=true rebase --skip`
+        : `${git} -c core.editor=true rebase --continue`,
+    )
+  }
+  return { rebased: true, resolved: [...new Set(resolved)] }
+}
+
+async function unmergedFiles(backend: SandboxBackend, git: string): Promise<string[]> {
+  const unmerged = await must(backend, `${git} diff --name-only --diff-filter=U`)
+  return unmerged.stdout.split('\n').filter((file) => file !== '')
+}
+
+/** Whether a rebase is in progress in the checkout. */
+async function rebasing(backend: SandboxBackend, git: string): Promise<boolean> {
+  const dir = await backend.execute(
+    `d=$(${git} rev-parse --absolute-git-dir) && { test -d "$d/rebase-merge" || test -d "$d/rebase-apply"; }`,
+  )
+  return dir.exitCode === 0
+}
+
+async function abortRebase(
+  backend: SandboxBackend,
+  git: string,
+  conflicts: string[],
+): Promise<{ conflicts: string[] }> {
+  await must(backend, `${git} rebase --abort`)
+  return { conflicts }
+}
+
 const SAFE_PATH = /^[\w./@+-]+$/
 
 /** Whether every line of `ancestor` is in `side`, in order: the side only added lines. */
@@ -177,6 +258,39 @@ export async function resolutionProblems(
   }
   // `git diff --check` names a conflict marker in a line the merge added, by file and line.
   const marked = await backend.execute(`${git} diff --check ${merge.work} HEAD`)
+  for (const line of `${marked.stdout}\n${marked.stderr}`.split('\n')) {
+    const found = /^(.+?):\d+: leftover conflict marker/.exec(line)
+    if (found) problems.push(`${found[1]} still has a conflict marker`)
+  }
+  return [...new Set(problems)]
+}
+
+/**
+ * What is wrong with work a rebase onto `base` left (#1611), one sentence for each: a rebase still in progress, a
+ * file unmerged or uncommitted, a head that does not hold `base`, a merge commit between `base` and the head, or a
+ * conflict marker a replayed commit added. An empty list means the result may be checked and reviewed.
+ */
+export async function rebaseProblems(
+  backend: SandboxBackend,
+  git: string,
+  rebase: { base: string },
+): Promise<string[]> {
+  const problems: string[] = []
+  if (await rebasing(backend, git)) problems.push('the rebase is still in progress')
+  for (const file of await unmergedFiles(backend, git)) problems.push(`${file} is still unmerged`)
+  const dirty = await must(backend, `${git} status --porcelain`)
+  for (const line of dirty.stdout.split('\n').filter((l) => l !== '')) {
+    problems.push(`${line.slice(3)} is not committed`)
+  }
+  const held = await backend.execute(`${git} merge-base --is-ancestor ${rebase.base} HEAD`)
+  if (held.exitCode !== 0) problems.push(`the head does not hold ${rebase.base.slice(0, 7)}`)
+  else {
+    const merges = (await must(backend, `${git} rev-list --merges ${rebase.base}..HEAD`)).stdout
+      .split('\n')
+      .filter((sha) => sha !== '')
+    for (const sha of merges) problems.push(`${sha.slice(0, 7)} is a merge commit`)
+  }
+  const marked = await backend.execute(`${git} diff --check ${rebase.base} HEAD`)
   for (const line of `${marked.stdout}\n${marked.stderr}`.split('\n')) {
     const found = /^(.+?):\d+: leftover conflict marker/.exec(line)
     if (found) problems.push(`${found[1]} still has a conflict marker`)

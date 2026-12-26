@@ -33,8 +33,11 @@ import {
   CONFLICT_NOTE_OPENING,
   conflictingFiles,
   mergeIntegration,
+  rebaseIntegration,
+  rebaseProblems,
   resolutionProblems,
   withConflictFiles,
+  type RebaseResolver,
 } from './merge-base'
 import { rewriteAuthors } from './commit-author'
 import { artifactsAt, storeEvidence } from './artifacts'
@@ -2278,13 +2281,147 @@ export class Run {
     const { branch, state } = this.c
     state.current = 'push'
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
-    const merged = await this.mergeHead(this.baseSha, 1, { mergeBase: this.baseSha })
+    const merged = await this.integrateHead(this.baseSha, 1, { mergeBase: this.baseSha })
     if ('upToDate' in merged) {
       throw new StageFailure(
         `${branch} already holds ${base}, so merging it makes no commit for the required checks to run on again`,
       )
     }
     return merged.sha
+  }
+
+  /**
+   * Whether the integration branch is brought into the work by rebasing the work onto it (#1611): a repository that
+   * keeps the merge (`delivery: 'pull_request'`) merges the factory's pull requests with a rebase, which a merge
+   * commit on the branch would refuse.
+   */
+  private get rebasesOntoBase(): boolean {
+    return this.c.repo.delivery === 'pull_request'
+  }
+
+  /** Brings `head`, a commit of the integration branch, into the work: a rebase or a merge, as the repository merges. */
+  private integrateHead(
+    head: string,
+    attempt: number,
+    detail: Record<string, unknown>,
+  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+    return this.rebasesOntoBase
+      ? this.rebaseHead(head, attempt, detail)
+      : this.mergeHead(head, attempt, detail)
+  }
+
+  /**
+   * Rebases the checked-out work onto `head`, a commit of the integration branch, and pushes it with the lease pinned
+   * to the head the factory pushed last (`commitAndPush`). Replaying a commit that needs no judgement is the factory's
+   * own git step; each commit that stops on a conflict that does goes to the merge agent (`resolveRebaseStop`). A result
+   * with a merge commit, an unmerged file or a conflict marker is refused (`rebaseProblems`). A rebase the merge agent
+   * resolved is remembered, so it is reviewed, as a resolved merge is.
+   */
+  private async rebaseHead(
+    head: string,
+    attempt: number,
+    detail: Record<string, unknown>,
+  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+    const { branch } = this.c
+    const { git } = this
+    const base = `${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}`
+    const dirty = (
+      await must(this.backend, `git -C ${this.repoDir} status --porcelain`)
+    ).stdout.trim()
+    if (dirty !== '') {
+      throw new StageFailure(
+        `the checkout has uncommitted changes before rebasing onto ${head.slice(0, 7)}: ${dirty.split('\n').slice(0, 5).join(', ')}`,
+      )
+    }
+    await this.writeIdentity()
+    this.mergedHeads.push(head)
+    const work = (await must(this.backend, `${git} rev-parse HEAD`)).stdout.trim()
+    // The merge agent's pass can renew the session, which replaces the backend: each command reads the current one.
+    const live = { execute: (command: string) => this.backend.execute(command) } as SandboxBackend
+    const resolve: RebaseResolver = (stop) => this.resolveRebaseStop(head, work, stop, attempt)
+    const rebased = await rebaseIntegration(live, git, head, resolve)
+    if ('upToDate' in rebased) return rebased
+    if ('conflicts' in rebased) {
+      throw new StageFailure(
+        `the rebase of ${branch} onto ${base} was not resolved: ${rebased.conflicts.join(', ')} still conflict`,
+      )
+    }
+    const problems = await rebaseProblems(this.backend, git, { base: head })
+    if (problems.length > 0) {
+      throw new StageFailure(
+        `the rebase of ${branch} onto ${base} was not resolved: ${problems.join('; ')}`,
+      )
+    }
+    const message = `Rebase ${branch} onto ${base}`
+    if (rebased.resolved.length === 0) {
+      return {
+        sha: await this.commitAndPush(message, { ...detail, rebased: true }),
+        resolved: false,
+      }
+    }
+    const merger = this.merger ?? this.builder
+    const pushed = await this.commitAndPush(message, {
+      ...detail,
+      rebased: true,
+      resolvedBy: merger.name,
+      files: rebased.resolved.slice(0, 50),
+    })
+    this.resolvedMerge = pushed
+    this.resolutionPaths = rebased.resolved
+    return { sha: pushed, resolved: true }
+  }
+
+  /** The merge agent resolves the conflicts of one work commit a rebase onto `head` stopped on, staging them. */
+  private async resolveRebaseStop(
+    head: string,
+    work: string,
+    stop: { commit: string; files: string[] },
+    attempt: number,
+  ): Promise<void> {
+    const { deps, taskId, issue, row, branch, state } = this.c
+    const merger = this.merger ?? this.builder
+    const timeoutMs = await this.agentTimeout()
+    // Read after the agent's time is planned: a renewal there replaces the sandbox (#1213).
+    const { backend } = this
+    state.current = 'build'
+    await enterRunStage(deps.db, taskId, 'build', {
+      ...agentFacts(merger),
+      attempt,
+      merger: true,
+      rebase: true,
+      files: stop.files.slice(0, 50),
+    })
+    const result = await this.settle(merger, 'merger', attempt, (onEvent, live, selection) =>
+      merger.run(backend, {
+        onEvent,
+        ...selection,
+        live,
+        cwd: this.repoDir,
+        timeoutMs,
+        prompt: withInstructions(
+          this.instructions,
+          'merger',
+          mergerPrompt({
+            repo: row.repository,
+            issueNumber: row.issueNumber,
+            title: issue.title,
+            body: issue.body,
+            branch,
+            integration: integrationBranch(this.c.repo),
+            workSha: work,
+            baseSha: head,
+            files: stop.files,
+            knowledgeDir: this.feed?.dir,
+            rebase: { commit: stop.commit },
+          }),
+        ),
+      }),
+    )
+    if (!result.ok) {
+      throw new StageFailure(`the merge agent did not finish the conflicts: ${result.summary}`)
+    }
+    // The merge agent's pass could have written the identity file: the replayed commits take the factory's own.
+    await this.writeIdentity()
   }
 
   /**
@@ -2443,7 +2580,7 @@ export class Run {
     )
     let target = sha
     if (held.exitCode !== 0) {
-      const merged = await this.mergeHead(head, attempt, {
+      const merged = await this.integrateHead(head, attempt, {
         mergeBeforeIntegration: true,
         base: head,
       })
@@ -2510,7 +2647,7 @@ export class Run {
       sha: merge,
       reviewer: last.reviewer,
       verdict: 'approve',
-      summary: `The approval of ${approved.slice(0, 7)} holds: merging ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} was clean and the checks passed on the merge. ${last.summary}`,
+      summary: `The approval of ${approved.slice(0, 7)} holds: ${this.rebasesOntoBase ? 'rebasing onto' : 'merging'} ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} was clean and the checks passed on the merge. ${last.summary}`,
       findings: last.findings as Finding[],
     })
   }
@@ -2542,6 +2679,12 @@ export class Run {
   private async mergeWithoutAgent(): Promise<string | undefined> {
     const { branch } = this.c
     if (!this.c.continuation?.feedback?.startsWith(CONFLICT_NOTE_OPENING)) return undefined
+    // A repository that keeps the merge gets the work rebased, never a merge commit (#1611); a conflict that
+    // needs judgement goes to the merge agent, commit by commit, since the builder would merge.
+    if (this.rebasesOntoBase) {
+      const rebased = await this.rebaseHead(this.baseSha, 1, { mergeBase: this.baseSha })
+      return 'upToDate' in rebased ? undefined : rebased.sha
+    }
     await this.writeIdentity()
     const merged = await mergeIntegration(this.backend, this.git, this.baseSha)
     if (!('merged' in merged)) return undefined
