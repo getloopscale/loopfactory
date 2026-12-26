@@ -24,9 +24,12 @@ export type RepoFacts = {
   scouted: Partial<Record<ImproverKind, Date>>
   /** The repository already got a proposal on this UTC day, in `trial` or in `auto`. */
   proposedToday: boolean
+  /** The repository keeps its own merge (`delivery: 'pull_request'`, #1550): nobody asked for work there. */
+  pullRequestDelivery: boolean
 }
 
 export type SkipReason =
+  | 'delivery_pull_request'
   | 'owner_work'
   | 'line_stopped'
   | 'base_held'
@@ -36,6 +39,8 @@ export type SkipReason =
   | 'pass_limit'
 
 export const SKIP_TEXT: Record<SkipReason, string> = {
+  delivery_pull_request:
+    'the repository keeps its own merge (delivery: pull request): the factory proposes no maintenance there',
   owner_work: 'a task of the repository is queued, running or waiting: the owner’s work goes first',
   line_stopped: 'the repository’s line is stopped',
   base_held: 'a task of the repository is held by a red integration branch',
@@ -77,6 +82,7 @@ export function orderRepositories<T extends { repository: string }>(repos: T[], 
 
 /** Why a repository is skipped, or nothing when it may be scouted. */
 export function skipReason(repo: RepoFacts, proposedInPass: number, perPass = PER_PASS) {
+  if (repo.pullRequestDelivery) return 'delivery_pull_request'
   if (repo.baseHeld) return 'base_held'
   if (repo.lineStopped) return 'line_stopped'
   if (repo.busy) return 'owner_work'
