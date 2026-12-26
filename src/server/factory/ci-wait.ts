@@ -124,6 +124,12 @@ export type WaitingIntegration = {
    * `holding` while the hold runs, `released` once it expired. Undefined for an integration never held.
    */
   held?: 'holding' | 'released'
+  /**
+   * The repository keeps the merge (`delivery: 'pull_request'`, #1550): the factory turned no auto-merge on and
+   * integrates nothing itself, so a pull request without auto-merge is what it expects, never a reason to hand it
+   * over, and it is never integrated here. Its checks still send the work back, and its merge finishes the task.
+   */
+  pullRequestOnly?: boolean
 }
 
 const short = (sha: string) => sha.slice(0, 7)
@@ -230,6 +236,8 @@ export function decideWaitingIntegration(input: WaitingIntegration): WaitingStep
           cause: 'pull_conflict',
         }
   }
+  // Someone else merges it: only its checks are the factory's business while it waits.
+  if (input.pullRequestOnly) return decideOnChecks(input, runsLeft, runs)
   if (input.held && !input.pull.autoMerge) {
     return input.held === 'holding' ? { kind: 'wait' } : { kind: 'integrate' }
   }

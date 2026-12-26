@@ -316,7 +316,15 @@ export async function adoptPromotions(
     .selectDistinct({ fullName: repository.fullName, baseBranch: repository.baseBranch })
     .from(task)
     .innerJoin(repository, eq(repository.fullName, task.repository))
-    .where(and(eq(repository.enabled, true), eq(task.stage, 'done'), isNotNull(task.mergedSha)))
+    .where(
+      and(
+        eq(repository.enabled, true),
+        // A repository that keeps the merge is never promoted by the factory (#1550).
+        eq(repository.delivery, 'integrate'),
+        eq(task.stage, 'done'),
+        isNotNull(task.mergedSha),
+      ),
+    )
     .orderBy(repository.fullName)
   for (const repo of candidates) {
     if (await waitingIn(deps.db, repo.fullName)) continue
@@ -375,6 +383,8 @@ async function idleWithResolvedWork(db: Database, defaultMode: ReleaseMode | und
     .where(
       and(
         eq(repository.enabled, true),
+        // A repository that keeps the merge is never promoted by the factory (#1550).
+        eq(repository.delivery, 'integrate'),
         eq(task.stage, 'done'),
         isNotNull(task.resolvedSha),
         isNull(task.mergedSha),
