@@ -238,7 +238,7 @@ export type BusinessCard = {
   /** Its place in the line of runs and resumes the worker serves, from 1; null when it is not queued or has no place yet. */
   queuePosition: number | null
   /** The question it waits on, in "Needs your answer". */
-  question: { id: number; text: string } | null
+  question: { id: number; text: string; automaticAnswerAt?: string } | null
   /**
    * The question answered from the board whose comment on the issue is not confirmed: the answer counts already, and
    * sending it again posts the comment unless GitHub has it. Its step may differ from the active question or review.

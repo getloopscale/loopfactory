@@ -419,8 +419,7 @@ export function RequestCard({
       {card.question && card.taskId !== null ? (
         role === 'viewer' ? (
           <div className="space-y-2 rounded-lg bg-muted/40 p-3">
-            <p className="text-xs text-muted-foreground">{t.requests.question}</p>
-            <p className="whitespace-pre-wrap">{card.question.text}</p>
+            <QuestionText question={card.question} />
           </div>
         ) : (
           <Answer
@@ -635,6 +634,21 @@ function LiveActions({
   )
 }
 
+function QuestionText({ question }: { question: NonNullable<BusinessCard['question']> }) {
+  const { t } = useCopy()
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">{t.requests.question}</p>
+      <p className="whitespace-pre-wrap">{question.text}</p>
+      {question.automaticAnswerAt ? (
+        <p className="text-xs text-muted-foreground">
+          {t.requests.automaticAnswer(new Date(question.automaticAnswerAt).toLocaleString())}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 function Answer({
   taskId,
   question,
@@ -651,8 +665,7 @@ function Answer({
   const sent = message === t.requests.answered
   return (
     <div className="space-y-2 rounded-lg bg-muted/40 p-3">
-      <p className="text-xs text-muted-foreground">{t.requests.question}</p>
-      <p className="whitespace-pre-wrap">{question.text}</p>
+      <QuestionText question={question} />
       {sent ? (
         <p role="status">{t.requests.answered}</p>
       ) : (

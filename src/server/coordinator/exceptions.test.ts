@@ -905,7 +905,9 @@ describe('a question of the builder', () => {
     question: { id: 8, body: 'A or B?', askedAt: new Date(at.getTime() - askedAgo) },
   })
 
-  it('is an exception once it waited fifteen minutes, identified by the question', () => {
+  it('is an exception once it waited an hour, identified by the question', () => {
+    expect(recognise(waiting(16 * 60_000))).toEqual([])
+    expect(QUESTION_WAIT_MS).toBe(60 * 60_000)
     expect(recognise(waiting(QUESTION_WAIT_MS - 1))).toEqual([])
     expect(recognise(waiting(QUESTION_WAIT_MS))).toEqual([
       { kind: 'builder_question', taskId: 3, head: 'question:8', evidence: 'A or B?' },

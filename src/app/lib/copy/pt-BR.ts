@@ -409,6 +409,7 @@ export const ptBR: Copy = {
     openJourneys: 'Ver o que foi verificado',
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',
+    automaticAnswer: (when: string) => `A fábrica poderá responder automaticamente após ${when}.`,
     answerLabel: 'Sua resposta',
     send: 'Enviar resposta',
     answered: 'Resposta enviada. O trabalho continua.',
