@@ -241,6 +241,14 @@ reads that file, not a convention.
   which does not enqueue: `integrate`, the held integration of `integrate-after-ci` and the promotion pin refuse with
   the reason (`mergeQueueRefusal` in `factory/merge-queue.ts`) and leave the pull request open, and the doctor's
   `merge_queue` item says so.
+- **A repository that keeps its own merge gets a pull request and nothing more.** With `repository.delivery` set to
+  `pull_request` (the settings page, default `integrate`), the `merge-task` job opens the pull request against the
+  integration branch, marks it ready (`openForMerge` in `factory/integration.ts`) and leaves the task `done` with
+  `awaiting_ci_sha` and `delivery: 'pull_request'` on its `done` event. The `integrate-after-ci` cron still sends it
+  back when a required check fails, never turns auto-merge on or off for it, and once someone else merges it records
+  the task as integrated from that merge and closes its issue (`adoptPullRequestMerge` in `factory/await-ci.ts`). A
+  waiting task follows what its `done` event recorded, not the current setting. Nothing promotes, tags or releases
+  there: `release()` refuses it, the release train and `promotion-merge.ts` skip it, and a handoff makes no pre-release.
 - **A tag a workflow publishes is not a release until the workflow succeeded.** In a repository whose
   `publish_mode` is `tag`, `completeRelease` pushes the tag and records a `publication` of `kind` `tag` instead
   of releasing the tasks. The `publish-changesets` cron reads the workflow runs of the tag

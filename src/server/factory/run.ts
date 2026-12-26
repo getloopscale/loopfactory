@@ -3591,7 +3591,11 @@ export class Run {
         untrusted: this.c.knowledge === false,
       }),
     )
-    const handed = await this.deliver(sha, pull.url, attempt)
+    // A repository that keeps the merge gets no pre-release tag from the factory (#1550).
+    const handed =
+      this.c.repo.delivery === 'pull_request'
+        ? undefined
+        : await this.deliver(sha, pull.url, attempt)
     await enterRunStage(
       deps.db,
       taskId,
@@ -3611,7 +3615,7 @@ export class Run {
         ...(this.changeFacts ? { change: this.changeFacts } : {}),
         ...(this.risk ? { risk: this.risk } : {}),
         attempts: attempt,
-        ...describeDelivery(handed),
+        ...(handed ? describeDelivery(handed) : {}),
       },
       { pullRequestUrl: pull.url },
     )
@@ -3621,7 +3625,7 @@ export class Run {
       sha,
       pullRequestUrl: pull.url,
       reason,
-      preRelease: 'tag' in handed ? handed.tag : undefined,
+      preRelease: handed && 'tag' in handed ? handed.tag : undefined,
     }
   }
 
