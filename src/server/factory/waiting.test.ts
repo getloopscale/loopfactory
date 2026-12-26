@@ -8,6 +8,7 @@ import {
   answerMarker,
   answerPrompt,
   dropSnapshot,
+  FORBIDDEN_PATH_NOTE,
   freeSnapshot,
   parseQuestion,
   pickAnswer,
@@ -51,6 +52,37 @@ describe('parseQuestion', () => {
     expect(parseQuestion('done\nQUESTION:   ')).toBeUndefined()
     expect(parseQuestion(`QUESTION: ${'x'.repeat(5000)}`)).toHaveLength(1500)
   })
+})
+
+describe('questionComment on a forbidden path (#1543)', () => {
+  it.each([
+    'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?',
+    'Should I remove .github/workflows/ci.yml from scope?',
+    'May I add a workflow in `.github/workflows/`?',
+  ])('states the restriction under %s and keeps the question as written', (asked) => {
+    const text = questionComment(4, asked)
+    expect(text).toContain(asked)
+    expect(text).toContain(FORBIDDEN_PATH_NOTE)
+    expect(text.indexOf(asked)).toBeLessThan(text.indexOf(FORBIDDEN_PATH_NOTE))
+  })
+
+  it('says the factory never changes files there and a person must', () => {
+    expect(FORBIDDEN_PATH_NOTE).toBe(
+      'The factory never changes files under `.github/`; a person must make any change there.',
+    )
+  })
+
+  it('keeps the options exactly as the builder wrote them', () => {
+    const asked = 'Should I deliver without `.github/workflows/ci.yml`?\n\nA) Yes\nB) No'
+    expect(questionComment(4, asked)).toContain(asked)
+  })
+
+  it.each(['A or B?', 'May I add `.github-example/ci.yml`?', 'Should I edit `docs/github/ci.md`?'])(
+    'adds nothing under %s',
+    (asked) => {
+      expect(questionComment(4, asked)).not.toContain(FORBIDDEN_PATH_NOTE)
+    },
+  )
 })
 
 describe('questionComment and answerPrompt', () => {

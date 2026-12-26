@@ -60,6 +60,14 @@ describe('a question at the end of a builder summary (#871)', () => {
     })
   }
 
+  it('asks a question about a forbidden path exactly as the builder wrote it (#1543)', async () => {
+    const question =
+      'May I add `.github/workflows/ci.yml` as the sole exception to that restriction?'
+    const run = builderRun(true, `QUESTION: ${question}`)
+    await expect(run.rework()).rejects.toThrow('parked')
+    expect(run.asked).toEqual([[question, 3]])
+  })
+
   it('asks a question with a blank line before its options, whole', async () => {
     const run = builderRun(
       true,
