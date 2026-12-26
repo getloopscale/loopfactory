@@ -1210,6 +1210,10 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     fetchIssue.mockResolvedValue({ labels: ['needs-approval'] })
     await approved()
     expect(handed).toMatchObject([{ sha: MERGE, cause: 'owner_approval' }])
+    // The inbox shows this reason: it says why the work waits and that approving merges nothing (#1592).
+    expect(handed[0]!.reason).toMatch(/needs-approval label/)
+    expect(handed[0]!.reason).toMatch(/merges nothing/)
+    expect(handed[0]!.reason).toMatch(/merge it on GitHub/)
     expect(enterMerge).not.toHaveBeenCalled()
   })
 

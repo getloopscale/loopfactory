@@ -162,6 +162,9 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
           {t.taskActions.releaseRefused(releaseRefused)}
         </p>
       ) : null}
+      {task.stage === 'handoff' && hasPullRequest && !task.integrated ? (
+        <p className={`text-sm text-muted-foreground ${READABLE}`}>{t.taskActions.handoffHelp}</p>
+      ) : null}
       {canWithdraw ? (
         <WithdrawSendBack
           busy={busy}

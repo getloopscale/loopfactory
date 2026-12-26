@@ -2280,6 +2280,32 @@ describe('the task page in two languages', () => {
       expect(screen.getByRole('button', { name })).toBeDefined()
     }
     expect(screen.getByText(t.heading)).toBeDefined()
+    expect(screen.getByText(t.handoffHelp)).toBeDefined()
+    expect(t.handoffHelp).toContain(t.mergeBase)
+  })
+
+  it('says on a handoff what approving does and that the merge-base button merges no pull request', () => {
+    const handoff = detail({ task: { ...base, stage: 'handoff', column: 'attention' } })
+    render(<TaskActions detail={handoff} onDone={() => {}} />)
+    const t = en.taskActions
+    const help = screen.getByText(t.handoffHelp)
+    expect(help.textContent).toMatch(/merges nothing/)
+    expect(help.textContent).toMatch(/merge it on GitHub/)
+    expect(t.handoffHelp).toContain(t.mergeBase)
+  })
+
+  it('does not explain the handoff on a done task or on integrated work', () => {
+    render(<TaskActions detail={detail({ task: base })} onDone={() => {}} />)
+    expect(screen.queryByText(en.taskActions.handoffHelp)).toBeNull()
+    cleanup()
+    const merged = {
+      ...base,
+      stage: 'handoff' as const,
+      column: 'attention' as const,
+      integrated: true,
+    }
+    render(<TaskActions detail={detail({ task: merged })} onDone={() => {}} />)
+    expect(screen.queryByText(en.taskActions.handoffHelp)).toBeNull()
   })
 })
 

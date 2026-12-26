@@ -878,7 +878,9 @@ describe('runTask', () => {
       expect(await inbox(getDb())).toMatchObject([
         {
           kind: 'handoff',
-          summary: expect.stringMatching(/issue.*needs-approval.*owner must approve/i),
+          summary: expect.stringMatching(
+            /issue.*needs-approval.*merges nothing.*merge it on GitHub/i,
+          ),
           task: { id, approved: false },
         },
       ])

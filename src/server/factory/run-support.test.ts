@@ -589,6 +589,14 @@ describe('handoffComment', () => {
     ])
   })
 
+  it('says that approving merges nothing and the pull request is merged on GitHub', () => {
+    const comment = handoffComment(base)
+    expect(comment).toContain(
+      `**${en.taskActions.approve}**: you accept this commit; it merges nothing, so merge the pull request on GitHub to deliver it.`,
+    )
+    expect(comment).not.toContain('takes this commit to the integration branch')
+  })
+
   it('lists the decisions outcome() allows in handoff and none it refuses', () => {
     const comment = handoffComment(base)
     const allowed = HANDOFF_DECISIONS.filter(
