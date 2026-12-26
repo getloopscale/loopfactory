@@ -479,10 +479,14 @@ export type GithubApi = {
  * name it, with ` (#<number>)` after it and no body.
  */
 export type PullRequestMerge =
-  { readonly method: 'merge' } | { readonly method: 'squash'; readonly title: string }
+  | { readonly method: 'merge' }
+  | { readonly method: 'squash'; readonly title: string }
+  /** Each commit lands on the base with its own author, as a repository that keeps the merge wants (#1611). */
+  | { readonly method: 'rebase' }
 
 function mergeFields(number: number, merge: PullRequestMerge): Record<string, string> {
   if (merge.method === 'merge') return { merge_method: 'merge' }
+  if (merge.method === 'rebase') return { merge_method: 'rebase' }
   return { merge_method: 'squash', commit_title: `${merge.title} (#${number})`, commit_message: '' }
 }
 

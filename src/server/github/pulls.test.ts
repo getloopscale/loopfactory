@@ -867,6 +867,16 @@ describe('pull request state and merge', () => {
     expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'merge' })
   })
 
+  it('rebases when asked, so each commit keeps its author (#1611)', async () => {
+    const { fetch, calls } = fakeFetch({
+      'PUT /pulls/9/merge': { status: 200, body: { sha: 'merge1' } },
+    })
+
+    await createGithubApi(fetch).mergePullRequest('o/r', 't', 9, 'abc', { method: 'rebase' })
+
+    expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'rebase' })
+  })
+
   it('throws when GitHub refuses the merge, as it does when the head moved', async () => {
     const { fetch } = fakeFetch({
       'PUT /pulls/9/merge': { status: 409, body: { message: 'Head branch was modified' } },
