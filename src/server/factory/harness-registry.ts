@@ -111,6 +111,19 @@ export function plannerFor(
   return planner.name === choice.builder ? undefined : planner
 }
 
+/**
+ * Whether the planner is the factory's own choice: no `planner:` label and no configured one. Only such a planner
+ * hands its turn to the builder when its quota runs out (#1584); an agent someone chose waits for its quota.
+ */
+export function plannerIsDefault(configured: string | undefined, labels: string[]): boolean {
+  return !configured && !labels.some((l) => /^planner:/i.test(l))
+}
+
+/** Why an agent the factory chose by itself was passed over: its quota is out until `reset`. */
+export function quotaSkip(name: string, reset: string): string {
+  return `Skipped ${name} because its quota is exhausted until ${reset}.`
+}
+
 export type ReviewerCandidate = { name: string; harness: () => CodingHarness }
 
 /** Ready alternatives in preference order. Only the selected reviewer needs sandbox setup. */
@@ -139,7 +152,7 @@ export function availableReviewer(
   for (const candidate of candidates) {
     const reset = quotas.get(candidate.name)
     if (!reset) return { reviewer: candidate.harness(), reason: skipped.join(' ') }
-    skipped.push(`Skipped ${candidate.name} because its quota is exhausted until ${reset}.`)
+    skipped.push(quotaSkip(candidate.name, reset))
   }
   return { reviewer: builder, reason: skipped.join(' ') }
 }

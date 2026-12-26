@@ -11,6 +11,8 @@ import {
   harnessRegistry,
   pickHarness,
   plannerFor,
+  plannerIsDefault,
+  quotaSkip,
   reviewerFor,
 } from './harness-registry'
 
@@ -169,6 +171,21 @@ describe('plannerFor', () => {
         engine === 'codex' ? { model: 'gpt-6.1-terra', effort: 'high' } : undefined,
     })
     expect(planner).toMatchObject({ name: 'codex', model: 'gpt-6.1-terra', effort: 'high' })
+  })
+})
+
+describe('plannerIsDefault', () => {
+  it('is the default only when neither a setting nor a label chose the planner', () => {
+    expect(plannerIsDefault(undefined, [])).toBe(true)
+    expect(plannerIsDefault('', ['factory'])).toBe(true)
+    expect(plannerIsDefault('codex', [])).toBe(false)
+    expect(plannerIsDefault(undefined, ['Planner:codex'])).toBe(false)
+  })
+
+  it('says which agent was passed over and until when', () => {
+    expect(quotaSkip('codex', '2026-12-30T13:29:00.000Z')).toBe(
+      'Skipped codex because its quota is exhausted until 2026-12-30T13:29:00.000Z.',
+    )
   })
 })
 
