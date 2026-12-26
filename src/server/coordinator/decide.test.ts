@@ -793,6 +793,24 @@ describe('rerunning the checks that passed on the own run of the factory', () =>
     expect(decide(rerunnable, [before]).action).not.toBe('rerun_checks')
   })
 
+  it('never reruns in a repository that keeps its own merge: the work goes back with what failed (#1573)', () => {
+    const kept = exception({
+      rerunnable: true,
+      pullRequestDelivery: true,
+      head: 'abc1234def@9',
+      evidence: '',
+      checkOutput: 'lint: boom',
+    })
+    const d = decide(kept, [])
+    expect(d.action).toBe('send_back')
+    expect(d.note).toContain('lint: boom')
+  })
+
+  it('escalates in such a repository when nothing said what failed (#1573)', () => {
+    const silent = exception({ rerunnable: true, pullRequestDelivery: true, evidence: '' })
+    expect(decide(silent, [])).toMatchObject({ action: 'escalate' })
+  })
+
   it('a question of the builder that waited is escalated, for the unblocker to answer', () => {
     const asked = exception({ kind: 'builder_question', head: 'question:4', evidence: 'A or B?' })
     expect(decide(asked, [])).toMatchObject({ action: 'escalate' })

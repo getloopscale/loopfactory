@@ -5,6 +5,7 @@ import {
   handoffMergeFinding,
   mergedByPerson,
   pendingCompletionOf,
+  workBranchToDelete,
 } from './await-ci'
 
 describe('the pending completion of an integration (#803)', () => {
@@ -88,5 +89,17 @@ describe('what a waiting task was delivered as (#1550)', () => {
     expect(deliveredAsPullRequest({ awaitingChecks: ['CI'] })).toBe(false)
     expect(deliveredAsPullRequest(null)).toBe(false)
     expect(deliveredAsPullRequest(undefined)).toBe(false)
+  })
+})
+
+describe('the work branch deleted after a person merges its pull request (#1573)', () => {
+  it('is the issue’s factory branch', () => {
+    expect(workBranchToDelete(7, ['develop', 'main'])).toBe('factory/7')
+    expect(workBranchToDelete(7, ['develop', undefined])).toBe('factory/7')
+  })
+
+  it('is never a branch the repository keeps, its integration or release branch', () => {
+    expect(workBranchToDelete(7, ['factory/7', 'main'])).toBeUndefined()
+    expect(workBranchToDelete(7, ['develop', 'Factory/7'])).toBeUndefined()
   })
 })

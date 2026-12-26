@@ -48,8 +48,10 @@ const MERGING_CALLS = [
   'deleteBranch',
   'createRelease',
 ] as const
-const nothingMerged = () => {
-  for (const method of MERGING_CALLS) expect(api.callsTo(method), method).toEqual([])
+const nothingMerged = (allowed: readonly string[] = []) => {
+  for (const method of MERGING_CALLS) {
+    if (!allowed.includes(method)) expect(api.callsTo(method), method).toEqual([])
+  }
 }
 
 const checks: EvidenceApi = {
@@ -251,13 +253,18 @@ describe('a repository that keeps the merge (#1550)', () => {
     })
     expect(done.at(-1)?.detail).not.toHaveProperty('pendingCompletion')
     expect(api.callsTo('closeIssue')).toEqual([[7]])
+    // The work branch goes, and only it: never the base (#1573).
+    expect(api.callsTo('deleteBranch')).toEqual([['factory/7']])
+    expect(repo().heads.has('develop')).toBe(true)
+    expect(done.at(-1)?.detail).toMatchObject({ branchDeleted: 'factory/7' })
     // A second pass sees the same merge and does nothing.
     expect(await pollAwaitingIntegrations(ciDeps())).toMatchObject({ merged: [] })
     expect(await adoptPromotions({ db: getDb(), api, github })).toEqual({
       adopted: [],
       errors: [],
     })
-    nothingMerged()
+    // The delete of the work branch, checked above, is the one move allowed.
+    nothingMerged(['deleteBranch'])
   })
 
   it('release() refuses a pull-request-only repository', async () => {

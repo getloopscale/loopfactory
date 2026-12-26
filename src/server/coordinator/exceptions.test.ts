@@ -96,6 +96,19 @@ describe('recognising the exceptions of a task', () => {
     ])
   })
 
+  it('marks every exception of a repository that keeps its own merge, so no check of it is rerun (#1573)', () => {
+    const facts: TaskFacts = {
+      ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
+      findings: [{ id: 3, kind: 'stalled', detail: 'no output' }],
+      repository: { fullName: 'o/r', integrationBranch: 'develop', pullRequestDelivery: true },
+    }
+    const found = recognise(facts)
+    expect(found.map((e) => e.kind)).toEqual(['stalled', 'checks_unchanged'])
+    for (const e of found) expect(e.pullRequestDelivery).toBe(true)
+    const integrating = { ...facts, repository: { fullName: 'o/r', integrationBranch: 'develop' } }
+    for (const e of recognise(integrating)) expect(e).not.toHaveProperty('pullRequestDelivery')
+  })
+
   it('gives an unknown exception when the pull request of the failed checks could not be read', () => {
     const facts = {
       ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
