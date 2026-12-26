@@ -921,6 +921,18 @@ export const ptBR: Copy = {
     notReviewed: 'Ainda não foi revisada.',
     reviewLine: (round: number, verdict: string) => `Tentativa ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} em ${sha}`,
+    failedChecks: 'Verificações que falharam',
+    failedCheckMeta: (exit: number) => `saída ${exit}`,
+    failedCheckTimedOut: 'parou no limite de tempo',
+    failedCheckNext: {
+      waiting:
+        'Próximo passo: responda à pergunta abaixo. As verificações rodam de novo no que o agente fizer depois.',
+      handoff:
+        'Próximo passo: a fábrica parou com esta verificação vermelha. Decida com as ações acima.',
+      failed:
+        'Próximo passo: a execução terminou com esta verificação vermelha. Tente de novo ou mude a issue.',
+    },
+    openEvidence: 'Ver todas as verificações em Evidências',
   },
   conversation: {
     goesTo: (role) => `suas mensagens vão para o ${role}, não para este agente`,
@@ -3316,6 +3328,7 @@ export const ptBR: Copy = {
       `${provider} recusa a chave dos assistentes que rodam nele, então eles falham até ela ser trocada.`,
     queueIdle: 'Nenhum worker pega as execuções na fila',
     queueIdleAction: 'Confira se os workers estão rodando. Saúde tem os detalhes.',
+    checkFailed: 'falhou',
   },
   code: {
     heading: 'Modo Código',

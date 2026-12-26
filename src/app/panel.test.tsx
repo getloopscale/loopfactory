@@ -324,6 +324,80 @@ describe('task page', () => {
     expect(disclosure?.querySelector('pre')?.textContent).toBe(output)
   })
 
+  describe('a check that failed (#1593)', () => {
+    const failing = (stage: TaskCard['stage']) => {
+      const ok = detail().evidence[0]
+      return detail({
+        task: { ...base, stage },
+        evidence: [
+          { ...ok, id: 1, name: 'install', command: 'npm ci', sha: 'c5357c3aa', output: '' },
+          {
+            ...ok,
+            id: 2,
+            sha: 'c5357c3aa',
+            passed: false,
+            exitCode: 1,
+            output: 'ok 71 - fine\nnot ok 72 - always red\n# fail 1',
+            artifacts: [],
+          },
+        ],
+        questions: [
+          {
+            id: 1,
+            body: 'Should I preserve the required failing test?',
+            askedAt: '2026-11-04T10:04:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+    }
+
+    it('is said on the conversation tab with its output and the next step', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('waiting') })
+      render(
+        <MemoryRouter>
+          <TaskDetailView id={5} tabbed />
+        </MemoryRouter>,
+      )
+      const block = await screen.findByRole('region', { name: en.task.failedChecks })
+      expect(
+        screen.getByRole('tab', { name: en.task.tabs.conversation }).getAttribute('aria-selected'),
+      ).toBe('true')
+      expect(block.closest('.hidden')).toBeNull()
+      const inside = within(block)
+      expect(inside.getByText('npm test')).toBeDefined()
+      expect(inside.queryByText('npm ci')).toBeNull()
+      expect(inside.getByText(/exit 1/)).toBeDefined()
+      expect(inside.getByText('not ok 72 - always red')).toBeDefined()
+      expect(block.querySelector('pre')?.textContent).toContain('# fail 1')
+      expect(inside.getByText(en.task.failedCheckNext.waiting)).toBeDefined()
+      expect(screen.getByText('Should I preserve the required failing test?')).toBeDefined()
+
+      fireEvent.click(inside.getByRole('button', { name: en.task.openEvidence }))
+      expect(
+        screen
+          .getByRole('tab', { name: new RegExp(en.task.tabs.evidence) })
+          .getAttribute('aria-selected'),
+      ).toBe('true')
+    })
+
+    it('is not said once the task is done', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('done') })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
+
+    it('is not said when the latest checks passed', async () => {
+      serve({ 'GET /api/panel/tasks/5': detail({ task: { ...base, stage: 'waiting' } }) })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
+  })
+
   it('shows the outcome of the test proof beside the checks', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
