@@ -118,10 +118,16 @@ export function parseAudit(output: string): Advisory[] | undefined {
 
 /**
  * The high or critical advisories the head has and the base does not, as blockers. When either audit could
- * not be read, the answer is one blocker saying so: a person decides, nothing passes by default.
+ * not be read, the answer is one blocker saying so: a person decides, nothing passes by default. A base
+ * without a `package.json` (`baseManifest: false`) has no dependencies, so its advisories are the empty list
+ * and its audit is not read (#1548); an unreadable head audit still blocks.
  */
-export function advisoriesAdded(baseAudit: string, headAudit: string): Finding[] {
-  const base = parseAudit(baseAudit)
+export function advisoriesAdded(
+  baseAudit: string,
+  headAudit: string,
+  { baseManifest = true }: { baseManifest?: boolean } = {},
+): Finding[] {
+  const base = baseManifest ? parseAudit(baseAudit) : []
   const head = parseAudit(headAudit)
   if (!base || !head) {
     return [
@@ -152,7 +158,8 @@ const auditCommand = (lockfile: string) =>
 /**
  * The advisories a change adds, as blockers, when it touches a lockfile: the audit of the base (its manifest
  * and lockfile extracted to a directory of its own) against the audit of the head. A change that touches no
- * lockfile adds none. An audit that cannot be run or read is a blocker, never a pass (#241).
+ * lockfile adds none. An audit that cannot be run or read is a blocker, never a pass (#241), except the base's
+ * when the base has no package.json: it has nothing to audit (#1548).
  */
 export async function auditBlockers(
   backend: SandboxBackend,
@@ -181,10 +188,16 @@ export async function auditBlockers(
     }
   }
   const git = `git -C ${repoDir}`
+  // Only a clean answer of "no package.json" counts as an empty base; a check that fails keeps the audit.
+  const manifest = await backend
+    .execute(`${git} ls-tree --name-only ${base} -- package.json`, { timeoutMs: 60_000 })
+    .catch(() => undefined)
+  const baseManifest = !(manifest && manifest.exitCode === 0 && manifest.stdout.trim() === '')
+  const headAudit = await run(`cd ${repoDir} && ${audit}`)
+  if (!baseManifest) return advisoriesAdded('', headAudit, { baseManifest })
   const files = `$(${git} ls-tree --name-only ${base} | grep -E '^(package.json|${lockfile}|pnpm-workspace.yaml|.npmrc)$')`
   const baseAudit = await run(
     `d=$(mktemp -d) && ${git} archive ${base} -- ${files} | tar -x -C "$d" && (cd "$d" && ${audit}); rm -rf "$d"`,
   )
-  const headAudit = await run(`cd ${repoDir} && ${audit}`)
   return advisoriesAdded(baseAudit, headAudit)
 }

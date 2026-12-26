@@ -78,6 +78,7 @@ export async function diffFacts(
   )
   const guards = diffGuards({
     changes,
+    baseManifest: baseManifest !== undefined,
     baseTestScript: testScriptOf(baseManifest),
     headTestScript: testScriptOf(headManifest),
     tests: { patch: tests.stdout, issue: input.issue },

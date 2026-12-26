@@ -11,7 +11,7 @@ import { DEFAULT_CHECKS, runChecks, type CheckResult, type CheckSpec } from './e
 import { withRecipe, type Recipe } from './recipe'
 import type { RepoConfig } from './repo-config'
 import { must } from './run-support'
-import { createIsolatedSandbox, type IsolatedSandboxProvider } from './sandbox'
+import { createIsolatedSandbox, imageEgress, type IsolatedSandboxProvider } from './sandbox'
 
 /**
  * Proving checks: the checks proposed for a repository are run on the head of its integration branch, in
@@ -125,6 +125,36 @@ export function provenAfter(
 }
 
 /**
+ * What a proof that passed `passed` leaves saved, when the owner proved only some of the saved checks: every
+ * saved check stays, in its order, one that passed takes the place of the saved check of its name, and one
+ * not saved yet is added at the end. A check the proof did not run, or that failed, stays saved as it was;
+ * the proofs of the saved checks it left alone are kept.
+ */
+export function mergeProven(
+  saved: CheckSpec[] | null,
+  provenBefore: ProvenCheck[],
+  passed: ProvenCheck[],
+): { checks: CheckSpec[]; checksProven: ProvenCheck[] } {
+  const byName = new Map(passed.map((check) => [check.name, check]))
+  const kept = (saved ?? []).map((check) => {
+    const won = byName.get(check.name)
+    return won ? { name: won.name, command: won.command } : check
+  })
+  const added = passed
+    .filter((check) => !kept.some((known) => known.name === check.name))
+    .map(({ name, command }) => ({ name, command }))
+  const checks = [...kept, ...added]
+  const earlier = provenBefore.filter(
+    (known) => !byName.has(known.name) && checks.some((check) => sameCheck(known, check)),
+  )
+  const proven = checks.flatMap((check) => {
+    const found = byName.get(check.name) ?? earlier.find((known) => sameCheck(known, check))
+    return found ? [found] : []
+  })
+  return { checks, checksProven: proven }
+}
+
+/**
  * The stored proof as it is shown: one left `proving` by a job that died is shown as failed, and one stored
  * before proofs had a kind is a proof of checks.
  */
@@ -162,6 +192,7 @@ export async function proveChecks(
   const egress = [
     githubEgress(token),
     { domain: 'registry.npmjs.org' },
+    ...imageEgress(config.sandboxImage),
     ...config.egress.map((domain) => ({ domain })),
   ]
   const sandbox = await createIsolatedSandbox(deps.sandbox, {

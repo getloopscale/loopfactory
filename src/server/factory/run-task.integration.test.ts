@@ -85,6 +85,7 @@ import { mergeTask } from './merge-task'
 import { queuedMerges, thenMerge } from '../../test/merge-job'
 import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
+import { NO_CHANGE } from './failure-reasons'
 import { fixedBaseNote } from './ci-wait'
 import {
   conflictNote,
@@ -654,6 +655,11 @@ class RealGit {
 
   remoteHead(branch: string): string {
     return this.git('rev-parse', `refs/heads/${branch}`)
+  }
+
+  /** One line per commit of `range` on the remote, in `format`. */
+  log(range: string, format: string): string[] {
+    return this.git('log', `--format=${format}`, range).split('\n').filter(Boolean)
   }
 
   show(sha: string, path: string): string {
@@ -1759,6 +1765,50 @@ describe('runTask', () => {
       const remote = git.remoteHead('factory/7')
       expect(remote).toMatch(/^[0-9a-f]{40}$/)
       expect(git.show(remote, 'detached.txt')).toBe('made on a detached HEAD\n')
+    } finally {
+      await git.close()
+    }
+  })
+
+  it("gives every pushed commit the repository's commit author, the App committing, with no trailer (#1551)", async () => {
+    const id = await seedTask()
+    await getDb()
+      .insert(repository)
+      .values({
+        fullName: 'paulo/app',
+        enabled: true,
+        commitAuthor: { name: 'Paulo Owner', email: 'paulo@example.com' },
+      })
+    const git = await RealGit.open()
+    try {
+      const builder: CodingHarness = {
+        name: 'f',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          // A commit the agent made by itself, under the sandbox's own identity, then work left uncommitted.
+          await writeFile(join(input.cwd, 'own.txt'), 'committed by the agent\n')
+          const agent = ['-c', 'user.name=agent', '-c', 'user.email=agent@sandbox']
+          execFileSync('git', [...agent, 'add', '-A'], { cwd: input.cwd })
+          execFileSync('git', [...agent, 'commit', '-qm', 'the agent commits'], { cwd: input.cwd })
+          await writeFile(join(input.cwd, 'left.txt'), 'left for the factory\n')
+          return { ok: true, timedOut: false, summary: 'done' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id)
+
+      const pushed = git.log(`workspace..factory/7`, '%an <%ae>|%cn <%ce>|%(trailers:only)')
+      expect(pushed.length).toBeGreaterThanOrEqual(2)
+      for (const line of pushed) {
+        expect(line).toBe(
+          'Paulo Owner <paulo@example.com>|aifactory[bot] <bot@users.noreply.github.com>|',
+        )
+      }
+      const head = git.remoteHead('factory/7')
+      expect(git.show(head, 'own.txt')).toBe('committed by the agent\n')
+      expect(git.show(head, 'left.txt')).toBe('left for the factory\n')
+      // The integration branch's own commit is untouched.
+      expect(git.log('workspace', '%H')).toEqual([git.baseHead])
     } finally {
       await git.close()
     }
@@ -10850,6 +10900,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       documents?: boolean
       /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
       fastForward?: boolean
+      /** The work has commits beyond `base` that cancel each other: the merge has the tree of `base` (#1572). */
+      netEmpty?: boolean
     } = {},
   ) {
     let merged = false
@@ -10870,6 +10922,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
             return { exitCode: 0 }
           }
           if (command.includes('merge-base --is-ancestor')) return { exitCode: 1 }
+          if (command.includes('diff --quiet')) return { exitCode: options.netEmpty ? 0 : 1 }
           if (options.fastForward && command.endsWith('rev-parse HEAD') && merged) {
             return { stdout: `${base}\n` }
           }
@@ -10955,6 +11008,34 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     })
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).toBe('handoff')
+    expect(row.pullRequestUrl).toBeNull()
+  })
+
+  it('opens no pull request for approved work whose commits cancel each other, and ends it as no change (#1572)', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ netEmpty: true })
+
+    const result = await runTask(deps(world.sandbox), id)
+
+    // Before #1572 the run entered merge, and merge-task opened and merged a pull request of 0 files.
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(new RegExp(`^${NO_CHANGE}: .*no net change`)),
+    })
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(await queuedMerges(id)).toEqual([])
+    const stages = await stagesOf(id)
+    expect(stages).not.toContain('merge')
+    expect(stages).not.toContain('pr')
+    expect(stages).not.toContain('done')
+    expect(world.sandbox.backend.commands.some((c) => c.includes(`diff --quiet ${base} `))).toBe(
+      true,
+    )
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.stage).toBe('failed')
+    expect(row.mergedSha).toBeNull()
     expect(row.pullRequestUrl).toBeNull()
   })
 

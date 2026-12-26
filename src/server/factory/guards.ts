@@ -233,6 +233,11 @@ export type ScriptChange = { manifest: string; scripts: string[]; keys?: string[
  */
 export function diffGuards(input: {
   changes: Change[]
+  /**
+   * Whether the base has a root package.json; leaving it out counts as yes. With no manifest at the base nothing ran
+   * the checks' `test` script before, so one the change adds is not a change of what they run (#1549).
+   */
+  baseManifest?: boolean
   baseTestScript?: string
   headTestScript?: string
   /** `git diff -U0` of the test files, with the issue it is for: what the change took from the tests. */
@@ -243,7 +248,8 @@ export function diffGuards(input: {
   for (const path of new Set(github.filter((p) => p.startsWith('.github/')))) {
     findings.push({ severity: 'blocker', file: path, issue: 'the change touches .github/' })
   }
-  if (input.baseTestScript !== input.headTestScript) {
+  const firstManifest = input.baseManifest === false && input.baseTestScript === undefined
+  if (input.baseTestScript !== input.headTestScript && !firstManifest) {
     findings.push({
       severity: 'blocker',
       file: 'package.json',

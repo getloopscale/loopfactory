@@ -838,6 +838,8 @@ export const en = {
     heading: 'What do you want to do?',
     waitingForChecks:
       "GitHub merges this pull request once the repository's required checks pass, and the factory finishes the integration then. A check that fails sends the work back to the agent.",
+    waitingForMerge:
+      'This repository keeps its own merge: the pull request is open and ready, and the factory merges, promotes and tags nothing. Once someone merges it, the task is integrated and its issue closed. A required check that fails sends the work back to the agent.',
     waitingOnBase: (checks: string, branch: string) =>
       `This task waits for ${checks} to pass on the integration branch ${branch}: the checks it failed fail there too, so they are not the task's. The factory goes on once the branch passes them.`,
     releaseWaitBefore: 'The release pull request',
@@ -1141,8 +1143,9 @@ export const en = {
       sandboxImage: 'Sandbox image',
       imageDefault: 'Default',
       imageBrowser: 'With a headless browser',
+      imageGo: 'With Go, task and golangci-lint',
       sandboxImageHelp:
-        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
+        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. The Go image has Go, task and golangci-lint, and fetches modules through proxy.golang.org. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
       checksPlaceholder: 'Empty runs npm test. For example: unit: pnpm test',
       integrationChecks: 'Integration checks, one per line as name: command',
       integrationChecksPlaceholder: 'Empty runs none. For example: e2e: pnpm test:e2e',
@@ -1180,6 +1183,13 @@ export const en = {
       ask: 'Let the agent ask me questions on the issue when something is unclear',
       reviewPulls:
         'Review pull requests the factory did not open, when their author can write to the repository (a comment, never an approval)',
+      commitAuthor: 'Commit author',
+      commitAuthorName: 'Commit author name',
+      commitAuthorEmail: 'Commit author email',
+      commitAuthorNamePlaceholder: 'The App (the default)',
+      commitAuthorEmailPlaceholder: 'owner@example.com',
+      commitAuthorHelp:
+        "The author of every commit the factory makes in this repository: the builder's, the merge agent's and its own merges, with no Co-authored-by or other trailer. The GitHub App stays the committer, so GitHub shows the commit as authored by this person and committed by the App. The factory does not sign its commits, so GitHub shows no Verified badge on them, as on its other commits. Merges GitHub makes itself through a pull request keep the App as author. Leave both empty to keep the App as author.",
       builder: 'Builder',
       reviewer: 'Reviewer',
       release: 'Release',
@@ -1188,6 +1198,11 @@ export const en = {
       manual: 'Only me, from the panel',
       trial: 'Record what an agent would do',
       auto: 'An agent may release',
+      delivery: 'Delivery',
+      integrate: 'The factory merges, pre-releases and releases',
+      pullRequest: 'Open the pull request and stop: someone else merges it',
+      deliveryAssistContext:
+        'How the factory delivers approved work in this repository. Answer with exactly one word: `integrate` when the factory merges its own pull request, promotes it to develop with a pre-release tag and releases it, or `pull_request` when it only opens the pull request against the integration branch, marks it ready and waits, because a person or a merge queue run by someone else merges it. With `pull_request` the factory never merges, promotes or tags; a required check that fails still sends the work back, and the task is integrated and its issue closed once someone merges.',
       save: 'Save settings',
     },
   },
@@ -1890,6 +1905,7 @@ export const en = {
       harness: 'Builder agent',
       reviewer: 'Reviewer',
       releaseMode: 'Release',
+      delivery: 'Delivery',
       yes: 'yes',
       no: 'no',
       theDefault: 'the default',
@@ -1900,6 +1916,10 @@ export const en = {
         manual: 'only a person releases',
         trial: 'only records what it would do',
         auto: 'an agent may release',
+      } as Record<string, string>,
+      deliveries: {
+        integrate: 'the factory merges and releases',
+        pull_request: 'opens the pull request and stops',
       } as Record<string, string>,
     },
   },

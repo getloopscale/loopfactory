@@ -36,6 +36,7 @@ import {
   resolutionProblems,
   withConflictFiles,
 } from './merge-base'
+import { rewriteAuthors } from './commit-author'
 import { artifactsAt, storeEvidence } from './artifacts'
 import { evidenceOfNote } from './ci-wait'
 import { BaseProbe, sameChecks } from './base-checks'
@@ -204,6 +205,7 @@ import {
 import {
   assertIsolated,
   createIsolatedSandbox,
+  imageEgress,
   missingSnapshot,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
@@ -418,6 +420,8 @@ export class Run {
 
   /** The merge commit the merge agent resolved: the review reads only that resolution (#227). */
   private resolvedMerge: string | undefined
+  /** The integration heads this run merged into the work: their commits are never given the commit author. */
+  private mergedHeads: string[] = []
   /** The head of the integration branch `mergedBeforeIntegration` fetched, which approved work is compared with. */
   private integrationHead: string | undefined
   /**
@@ -472,6 +476,17 @@ export class Run {
     // tools this sandbox does not have, and they are not this factory's gate, which is the checks and the
     // review. `-c` outranks the repository's own `core.hooksPath`.
     return `GIT_CONFIG_GLOBAL=${GITCONFIG} git -c core.hooksPath=/dev/null -C ${this.repoDir}`
+  }
+  /**
+   * Writes the factory's commit identity into the sandbox: the App, and the repository's commit author when it
+   * has one (#1551). Written again before each of the factory's own commits, since an agent pass may have
+   * changed the file in between.
+   */
+  private async writeIdentity(): Promise<void> {
+    await this.backend.uploadFile(
+      GITCONFIG,
+      gitConfig(this.c.deps.author, this.c.repo.commitAuthor),
+    )
   }
   private get timeouts(): Timeouts {
     return fitToSession(this.c.deps.timeouts ?? DEFAULT_TIMEOUTS, this.c.deps.sandbox.maxSessionMs)
@@ -787,6 +802,7 @@ export class Run {
         githubEgress(c.token),
         ...agentEgress,
         { domain: 'registry.npmjs.org' },
+        ...imageEgress(c.repo.sandboxImage),
         ...c.repo.egress.map((domain) => ({ domain })),
       ],
     }
@@ -1447,10 +1463,21 @@ export class Run {
     // ever parsed by a shell (the SDK does not export its quoting helper).
     // What the agent committed by itself (a merge, say) goes as it is, with nothing added to it.
     if (uncommitted) {
-      await backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+      await this.writeIdentity()
       await backend.uploadFile(COMMIT_MESSAGE, `${message}\n`)
       await must(backend, `${git} add -A`)
       await must(backend, `${git} commit -F ${COMMIT_MESSAGE}`)
+    }
+    // A repository with a commit author gets it on every commit that leaves, a merge the agent made by itself
+    // included; commits the integration branch or GitHub already has are never rewritten (#1551).
+    const commitAuthor = this.c.repo.commitAuthor
+    if (commitAuthor) {
+      await this.writeIdentity()
+      await rewriteAuthors(backend, git, commitAuthor, [
+        this.remoteHead,
+        this.baseSha,
+        ...this.mergedHeads,
+      ])
     }
     // What is about to leave the sandbox, kept so a refused push can be explained.
     const since = uncommitted ? 'HEAD~1' : this.remoteHead || this.baseSha
@@ -2307,7 +2334,8 @@ export class Run {
         `the checkout has uncommitted changes before merging ${head.slice(0, 7)}: ${dirty.split('\n').slice(0, 5).join(', ')}`,
       )
     }
-    await backend.uploadFile(GITCONFIG, gitConfig(this.c.deps.author))
+    await this.writeIdentity()
+    this.mergedHeads.push(head)
     const merged = await mergeIntegration(backend, git, head)
     if ('upToDate' in merged) return merged
     if ('merged' in merged) {
@@ -2379,7 +2407,11 @@ export class Run {
     }
     const merging = await backend.execute(`${git} rev-parse -q --verify MERGE_HEAD`)
     const left = (await must(backend, `${git} diff --name-only --diff-filter=U`)).stdout.trim()
-    if (merging.exitCode === 0 && left === '') await must(backend, `${git} commit --no-edit`)
+    if (merging.exitCode === 0 && left === '') {
+      // The merge agent's pass could have written the identity file: the factory's commit takes its own.
+      await this.writeIdentity()
+      await must(backend, `${git} commit --no-edit`)
+    }
     const problems = await resolutionProblems(backend, git, { work, base: head })
     if (problems.length > 0) {
       throw new StageFailure(
@@ -2536,9 +2568,9 @@ export class Run {
    * agent has to do it: a conflict that needs judgement leaves the branch as it was.
    */
   private async mergeWithoutAgent(): Promise<string | undefined> {
-    const { deps, branch } = this.c
+    const { branch } = this.c
     if (!this.c.continuation?.feedback?.startsWith(CONFLICT_NOTE_OPENING)) return undefined
-    await this.backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+    await this.writeIdentity()
     const merged = await mergeIntegration(this.backend, this.git, this.baseSha)
     if (!('merged' in merged)) return undefined
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
@@ -3090,6 +3122,15 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
+    if (await this.noNetChange(sha)) {
+      // Commits that cancel each other are no work (#1572): the run ends as one that changed nothing.
+      const head = (this.integrationHead ?? '').slice(0, 7)
+      throw new StageFailure(
+        `${NO_CHANGE}: ${branch} has commits beyond ${integrationBranch(this.c.repo)} at ${head} but no net change against it, so there is no pull request to open${
+          this.summary ? `. The agent said: ${oneLine(this.summary).slice(0, 700)}` : ''
+        }`,
+      )
+    }
     // Labels can change while the builder works. Only the current issue decides this hold.
     const readIssue = this.c.deps.fetchIssue ?? fetchIssue
     const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
@@ -3156,6 +3197,23 @@ export class Run {
     const said = (ancestor.stderr || ancestor.stdout).trim().slice(-500)
     throw new StageFailure(
       `could not tell whether ${sha.slice(0, 7)} has commits beyond ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${ancestor.exitCode}: ${said}`,
+    )
+  }
+
+  /**
+   * Whether `sha` has the same tree as the integration head `mergedBeforeIntegration` fetched (#1572): commits that
+   * add and then remove the same files are ahead of it and change nothing. That head is merged into `sha` by then,
+   * so comparing the two trees is the net change of the work. As in `nothingAhead`, only git's own answer counts.
+   */
+  private async noNetChange(sha: string): Promise<boolean> {
+    const head = this.integrationHead
+    if (!head) return false
+    const diff = await this.backend.execute(`git -C ${this.repoDir} diff --quiet ${head} ${sha} --`)
+    if (diff.exitCode === 0) return true
+    if (diff.exitCode === 1) return false
+    const said = (diff.stderr || diff.stdout).trim().slice(-500)
+    throw new StageFailure(
+      `could not tell whether ${sha.slice(0, 7)} changes anything against ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${diff.exitCode}: ${said}`,
     )
   }
 
@@ -3589,7 +3647,11 @@ export class Run {
         untrusted: this.c.knowledge === false,
       }),
     )
-    const handed = await this.deliver(sha, pull.url, attempt)
+    // A repository that keeps the merge gets no pre-release tag from the factory (#1550).
+    const handed =
+      this.c.repo.delivery === 'pull_request'
+        ? undefined
+        : await this.deliver(sha, pull.url, attempt)
     await enterRunStage(
       deps.db,
       taskId,
@@ -3609,7 +3671,7 @@ export class Run {
         ...(this.changeFacts ? { change: this.changeFacts } : {}),
         ...(this.risk ? { risk: this.risk } : {}),
         attempts: attempt,
-        ...describeDelivery(handed),
+        ...(handed ? describeDelivery(handed) : {}),
       },
       { pullRequestUrl: pull.url },
     )
@@ -3619,7 +3681,7 @@ export class Run {
       sha,
       pullRequestUrl: pull.url,
       reason,
-      preRelease: 'tag' in handed ? handed.tag : undefined,
+      preRelease: handed && 'tag' in handed ? handed.tag : undefined,
     }
   }
 

@@ -543,6 +543,11 @@ export type TaskCard = {
    * and the factory finishes the integration then. It is not a merge GitHub refused.
    */
   waitingForChecks: boolean
+  /**
+   * The pull request is open and ready in a repository that keeps the merge (`delivery: 'pull_request'`, #1550): the
+   * factory merges nothing, and integrates the task once someone else merges it.
+   */
+  waitingForMerge?: boolean
   /** The state of the pull request's GitHub checks; null or absent when it has no pull request or no check reported. */
   ci?: PullRequestCi | null
   /**
@@ -872,6 +877,13 @@ export type RiskLevel = 'low' | 'medium' | 'high'
 /** The risk of the change on one reviewed commit (#470), with the reasons. Recorded and shown; nothing acts on it. */
 export type RiskAssessment = { sha: string; level: RiskLevel; reasons: string[] }
 
+/**
+ * How a repository takes approved work (#1550): `integrate` merges it into the integration branch, promotes it and
+ * tags it; `pull_request` opens the pull request against the configured base and stops, for an owner who keeps the merge.
+ */
+export const REPOSITORY_DELIVERIES = ['integrate', 'pull_request'] as const
+export type RepositoryDelivery = (typeof REPOSITORY_DELIVERIES)[number]
+
 export type RepositoryView = {
   fullName: string
   private: boolean
@@ -899,10 +911,20 @@ export type RepositoryView = {
   harness: string | null
   reviewer: string | null
   releaseMode: 'manual' | 'trial' | 'auto' | null
+  /**
+   * How approved work is delivered: `integrate` (the factory merges, promotes and tags) or `pull_request` (it opens
+   * the pull request and stops; the repository's owner merges it).
+   */
+  delivery: RepositoryDelivery
   /** How long a run may last, in minutes; null means the factory's default. */
   runLimitMinutes: number | null
+  /**
+   * The author of every commit the factory makes in this repository; null means the App's bot. The App stays
+   * committer either way.
+   */
+  commitAuthor: { name: string; email: string } | null
   /** The sandbox image the repository's runs start from. */
-  sandboxImage: 'default' | 'browser'
+  sandboxImage: 'default' | 'browser' | 'go'
   /** From this many minutes of lead time a task is at risk; null means the factory's default. */
   leadTimeAtRiskMinutes: number | null
   /** From this many minutes of lead time a task is overdue; null means the factory's default. */
@@ -1029,6 +1051,7 @@ export type DoctorItemId =
   | 'branches'
   | 'label'
   | 'auto_merge'
+  | 'merge_queue'
   | 'ci_silent'
   | 'checks_parity'
   | 'publish_mode'

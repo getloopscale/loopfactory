@@ -24,6 +24,7 @@ const TRIED: DoctorTriedSentences = {
   token: (v) => `gerar um token para ${v.repo}`,
   merge_settings: (v) => `ler as configurações de merge de ${v.repo}`,
   security_pass: (v) => `ler a última revisão de segurança de ${v.repo}`,
+  merge_queue: (v) => `ler os rulesets de ${v.branches} em ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
 }
@@ -1038,6 +1039,8 @@ export const ptBR: Copy = {
     heading: 'O que você quer fazer?',
     waitingForChecks:
       'O GitHub une este pull request assim que as verificações exigidas do repositório passarem, e a fábrica termina a integração depois. Uma verificação que falhar devolve o trabalho ao agente.',
+    waitingForMerge:
+      'Este repositório faz o próprio merge: o pull request está aberto e pronto, e a fábrica não faz merge, promoção nem tag. Quando alguém fizer o merge, a tarefa é integrada e a issue fechada. Uma verificação exigida que falhar devolve o trabalho ao agente.',
     waitingOnBase: (checks: string, branch: string) =>
       `Esta tarefa espera ${checks} passar na branch de integração ${branch}: as verificações que ela falhou falham lá também, então não são dela. A fábrica segue quando a branch passar.`,
     releaseWaitBefore: 'O pull request do lançamento',
@@ -1178,6 +1181,12 @@ export const ptBR: Copy = {
           `${v.integration} exige checks, então a fábrica espera por eles com o auto-merge, e ${v.repo} está com ${settingsOff(v).join(', ')} desligado.`,
         repair: (v) => `Ligue ${settingsOff(v).join(' e ')} em Settings, General, Pull Requests.`,
       },
+      merge_queue: {
+        cause: (v) =>
+          `${v.queued} faz merge por uma merge queue, e a fábrica não coloca pull requests na fila: ela nunca liga o auto-merge nem faz o merge ali, então se recusa a integrar ou promover para essa branch, com o motivo, e deixa o pull request aberto.`,
+        repair: (v) =>
+          `Faça o merge dos pull requests da fábrica em ${v.branches} pela fila, ou remova a merge queue do ruleset de ${v.branches}.`,
+      },
       ci_silent: {
         cause: (v) =>
           `${v.integration} exige ${v.silent}, que não apareceu em nenhum dos ${v.commits} commits e pull requests mais recentes: um workflow está desativado, ou nada o dispara.`,
@@ -1230,7 +1239,7 @@ export const ptBR: Copy = {
           `Este repositório usa a imagem de sandbox ${v.image}, e a conta do provedor ${v.provider} não tem o template dela, então uma execução não consegue começar.`,
         repair: (v) =>
           v.provider === 'e2b'
-            ? 'Construa o template: pnpm e2b:template --browser. Ou escolha a imagem padrão na página do repositório.'
+            ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
             : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
       ...openRouterSentences({
@@ -1313,7 +1322,12 @@ export const ptBR: Copy = {
       },
       ok_not_applicable: {
         cause: (v) =>
-          `Não se aplica: ${v.repo} não tem package.json em ${v.ref}, e a fábrica ainda não conhece arquivos de outros ecossistemas.`,
+          `Não se aplica: ${v.repo} não tem package.json, go.work nem go.mod em ${v.ref}.`,
+        repair: () => '',
+      },
+      ok_go_module: {
+        cause: (v) =>
+          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go: a imagem de sandbox Go tem Go, task e golangci-lint para ele, e o go.sum fixa os módulos dele, não um lockfile.`,
         repair: () => '',
       },
       ok_security_model: {
@@ -1327,6 +1341,11 @@ export const ptBR: Copy = {
       ok_provider_checks: {
         cause: (v) => `Os checks passaram em ${v.providers}.`,
         repair: () => '',
+      },
+      go_image_needed: {
+        cause: (v) =>
+          `${v.file} em ${v.ref} faz de ${v.repo} um repositório Go, e a imagem de sandbox dele é ${v.image}, que não tem o toolchain Go, então os testes e linters dele não rodam.`,
+        repair: () => 'Escolha a imagem Go na página do repositório.',
       },
       ok_issues: { cause: () => 'As Issues estão ligadas.', repair: () => '' },
       ok_app_access: {
@@ -1354,6 +1373,11 @@ export const ptBR: Copy = {
       ok_auto_merge_allowed: {
         cause: (v) =>
           `${v.integration} exige checks, e ${v.repo} permite auto-merge e commits de merge.`,
+        repair: () => '',
+      },
+      ok_merge_queue_none: {
+        cause: (v) =>
+          `Nem ${v.integration} nem ${v.preRelease} fazem merge por uma merge queue, então a fábrica faz o merge nelas como configurado.`,
         repair: () => '',
       },
       ok_ci_free: {
@@ -1613,8 +1637,9 @@ export const ptBR: Copy = {
       sandboxImage: 'Imagem do sandbox',
       imageDefault: 'Padrão',
       imageBrowser: 'Com navegador headless',
+      imageGo: 'Com Go, task e golangci-lint',
       sandboxImageHelp:
-        'A imagem com navegador traz o Chromium em /usr/bin/chromium. Acrescente ` @artifacts dir/` ao fim da linha de uma verificação para guardar os arquivos que ela gera ali.',
+        'A imagem com navegador traz o Chromium em /usr/bin/chromium. A imagem Go traz Go, task e golangci-lint, e baixa os módulos pelo proxy.golang.org. Acrescente ` @artifacts dir/` ao fim da linha de uma verificação para guardar os arquivos que ela gera ali.',
       checksPlaceholder: 'Vazio roda npm test. Por exemplo: unit: pnpm test',
       integrationChecks: 'Checks de integração, um por linha no formato nome: comando',
       integrationChecksPlaceholder: 'Vazio não roda nenhum. Por exemplo: e2e: pnpm test:e2e',
@@ -1652,6 +1677,13 @@ export const ptBR: Copy = {
       ask: 'Deixar o agente me fazer perguntas na issue quando algo não estiver claro',
       reviewPulls:
         'Revisar pull requests que a fábrica não abriu, quando o autor pode escrever no repositório (um comentário, nunca uma aprovação)',
+      commitAuthor: 'Autor dos commits',
+      commitAuthorName: 'Nome do autor dos commits',
+      commitAuthorEmail: 'E-mail do autor dos commits',
+      commitAuthorNamePlaceholder: 'O App (o padrão)',
+      commitAuthorEmailPlaceholder: 'dono@example.com',
+      commitAuthorHelp:
+        'O autor de cada commit que a fábrica faz neste repositório: os do construtor, os do agente de merge e os merges dela, sem Co-authored-by nem outro trailer. O GitHub App continua sendo o committer, então o GitHub mostra o commit como de autoria desta pessoa e commitado pelo App. A fábrica não assina os commits, então o GitHub não mostra o selo Verified neles, como nos outros commits dela. Os merges que o próprio GitHub faz em um pull request mantêm o App como autor. Deixe os dois vazios para manter o App como autor.',
       builder: 'Construtor',
       reviewer: 'Revisor',
       release: 'Versão final',
@@ -1660,6 +1692,11 @@ export const ptBR: Copy = {
       manual: 'Só eu, pelo painel',
       trial: 'Registrar o que um agente faria',
       auto: 'Um agente pode publicar',
+      delivery: 'Entrega',
+      integrate: 'A fábrica faz o merge, a pré-versão e a versão',
+      pullRequest: 'Abrir o pull request e parar: outra pessoa faz o merge',
+      deliveryAssistContext:
+        'Como a fábrica entrega o trabalho aprovado neste repositório. Responda com exatamente uma palavra: `integrate` quando a fábrica faz o merge do próprio pull request, promove para develop com uma tag de pré-versão e publica, ou `pull_request` quando ela só abre o pull request contra a branch de integração, marca como pronto e espera, porque uma pessoa ou uma fila de merge de outra pessoa faz o merge. Com `pull_request` a fábrica nunca faz merge, promoção ou tag; uma verificação obrigatória que falha ainda devolve o trabalho, e a tarefa é integrada e a issue fechada quando alguém fizer o merge.',
       save: 'Salvar configurações',
     },
   },
@@ -2438,6 +2475,7 @@ export const ptBR: Copy = {
       harness: 'Agente construtor',
       reviewer: 'Revisor',
       releaseMode: 'Release',
+      delivery: 'Entrega',
       yes: 'sim',
       no: 'não',
       theDefault: 'o padrão',
@@ -2448,6 +2486,10 @@ export const ptBR: Copy = {
         manual: 'só uma pessoa libera',
         trial: 'só registra o que faria',
         auto: 'um agente pode liberar',
+      } as Record<string, string>,
+      deliveries: {
+        integrate: 'a fábrica faz o merge e publica',
+        pull_request: 'abre o pull request e para',
       } as Record<string, string>,
     },
   },

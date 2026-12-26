@@ -25,6 +25,7 @@ import {
   issuesItem,
   labelItem,
   manifestVersion,
+  mergeQueueItem,
   sandboxProviderRefused,
   publishItem,
   publishMode,
@@ -251,6 +252,57 @@ describe('label', () => {
       canRepair: true,
       say: { code: 'label_missing', values: { repo: 'o/r', missing: 'factory' } },
     })
+  })
+})
+
+describe('merge_queue (#1552)', () => {
+  const queues = (queued: { branch: string; mergeMethod: string }[]) =>
+    readOf({ integration: 'workspace', preRelease: 'develop', queued })
+
+  it('is fine when neither the integration nor the pre-release branch has a merge queue', () => {
+    const item = mergeQueueItem(queues([]))
+    expect(item).toMatchObject({ id: 'merge_queue', status: 'ok' })
+    expect(item.cause).toBe(
+      'Neither workspace nor develop merges through a merge queue, so the factory merges into them as configured.',
+    )
+  })
+
+  it('warns about a merge queue on the pre-release branch, saying what the factory will do', () => {
+    expect(mergeQueueItem(queues([{ branch: 'develop', mergeMethod: 'REBASE' }]))).toEqual({
+      id: 'merge_queue',
+      status: 'warn',
+      cause:
+        'develop (rebase) merges through a merge queue, and the factory does not enqueue pull requests: it never turns on auto-merge or merges there itself, so it refuses to integrate or promote into it, with the reason, and leaves the pull request open.',
+      repair:
+        "Merge the factory's pull requests into develop through the queue yourself, or remove the merge queue from the ruleset of develop.",
+      canRepair: false,
+      say: { code: 'merge_queue', values: { queued: 'develop (rebase)', branches: 'develop' } },
+    })
+  })
+
+  it('blocks when the integration branch has a merge queue, naming every branch with one', () => {
+    const item = mergeQueueItem(
+      queues([
+        { branch: 'workspace', mergeMethod: 'SQUASH' },
+        { branch: 'develop', mergeMethod: 'REBASE' },
+      ]),
+    )
+    expect(item.status).toBe('blocked')
+    expect(item.say?.values).toEqual({
+      queued: 'workspace (squash), develop (rebase)',
+      branches: 'workspace, develop',
+    })
+  })
+
+  it('is unknown when the rulesets could not be read', () => {
+    const what = triedOf('merge_queue', { repo: REPO, branches: 'workspace, develop' })
+    const item = mergeQueueItem(unread(triedText(what), 'GitHub answered 502', what))
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain('reading the rulesets of workspace, develop on o/r')
+  })
+
+  it('cannot be repaired by the factory', () => {
+    expect(repairRefusal('merge_queue')).toContain('rulesets')
   })
 })
 
@@ -720,6 +772,16 @@ describe('sandbox', () => {
     expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
   })
 
+  it('names the build of the go template when that one is missing, in both languages', () => {
+    const image = readOf({ name: 'go', provider: 'e2b', available: false })
+    const item = sandboxItem(readOf({ image }))
+    expect(item.status).toBe('blocked')
+    expect(item.repair).toContain('pnpm e2b:template --go')
+    expect(ptBR.doctor.say.sandbox_image_missing.repair(item.say!.values)).toContain(
+      'pnpm e2b:template --go',
+    )
+  })
+
   it('is fine when the template exists, and unknown when it could not be read', () => {
     const there = readOf({ name: 'browser', provider: 'e2b', available: true })
     expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
@@ -827,6 +889,7 @@ describe('the report', () => {
       { name: 'needs-approval', exists: true },
     ]),
     required: readOf([]),
+    mergeQueues: readOf({ integration: 'workspace', preRelease: 'develop', queued: [] }),
     recent: readOf({ commits: [], pullRequests: 0 }),
     factoryChecks: readOf(['test']),
     publish: readOf({
@@ -848,6 +911,8 @@ describe('the report', () => {
     guide: readOf('AGENTS.md'),
     manifest: readOf('{"scripts":{"test":"vitest"}}'),
     lockfile: readOf('pnpm-lock.yaml'),
+    goModule: readOf(undefined),
+    image: 'default',
     recipeChecks: readOf(false),
     savedChecks: false,
   }
@@ -862,6 +927,7 @@ describe('the report', () => {
       'branches',
       'label',
       'auto_merge',
+      'merge_queue',
       'ci_silent',
       'checks_parity',
       'publish_mode',
@@ -874,7 +940,7 @@ describe('the report', () => {
       'lockfile',
       'test_entry',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(14)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(15)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -897,6 +963,11 @@ describe('the report', () => {
       branches: readOf({ names: { ...branchNames, integration: 'staging' }, missing: ['staging'] }),
       label: readOf([{ name: 'needs-approval', exists: false }]),
       required: readOf(['lint']),
+      mergeQueues: readOf({
+        integration: 'staging',
+        preRelease: 'develop',
+        queued: [{ branch: 'staging', mergeMethod: 'REBASE' }],
+      }),
       recent: readOf({ commits: [{ sha: 's', checks: [] }], pullRequests: 1 }),
     })
     const status = Object.fromEntries(items.map((i) => [i.id, i.status]))
@@ -907,6 +978,7 @@ describe('the report', () => {
       branches: 'blocked',
       label: 'warn',
       auto_merge: 'blocked',
+      merge_queue: 'blocked',
       ci_silent: 'blocked',
       checks_parity: 'warn',
       publish_mode: 'ok',
@@ -920,6 +992,7 @@ describe('the report', () => {
       test_entry: 'ok',
     })
     expect(items.find((i) => i.id === 'auto_merge')?.cause).toContain('staging requires')
+    expect(items.find((i) => i.id === 'merge_queue')?.cause).toContain('staging (rebase)')
     expect(items.find((i) => i.id === 'ci_silent')?.cause).toContain('staging requires lint')
     expect(items.find((i) => i.id === 'checks_parity')?.cause).toContain('staging requires lint')
   })
@@ -933,6 +1006,7 @@ describe('the report', () => {
       branches: down,
       label: down,
       required: down,
+      mergeQueues: down,
       recent: down,
       factoryChecks: down,
       publish: down,
@@ -944,6 +1018,7 @@ describe('the report', () => {
       guide: down,
       manifest: down,
       lockfile: down,
+      goModule: down,
       recipeChecks: down,
     })
     expect(items.map((i) => i.status)).toEqual(items.map(() => 'unknown'))
@@ -1100,7 +1175,11 @@ describe('suggested setup checks', () => {
 })
 
 describe('the codebase items', () => {
-  const base = { repo: REPO, integration: 'workspace' }
+  const base = {
+    repo: REPO,
+    integration: 'workspace',
+    goModule: readOf<string | undefined>(undefined),
+  }
   const tried = (path: string) =>
     unread(
       triedText(fileTried(REPO, path, 'workspace')),
@@ -1112,6 +1191,7 @@ describe('the codebase items', () => {
     manifest,
     recipeChecks: readOf(false),
     savedChecks: false,
+    image: 'default' as const,
   })
 
   it('agent_guide: ok with a guide, warn with none, unknown naming the path and ref', () => {
@@ -1165,6 +1245,77 @@ describe('the codebase items', () => {
     const item = testEntryItem(tests(readOf(undefined)))
     expect(item.status).toBe('ok')
     expect(item.cause).toContain('Does not apply')
+  })
+})
+
+describe('a Go repository', () => {
+  const go = {
+    repo: REPO,
+    integration: 'workspace',
+    manifest: readOf<string | undefined>(undefined),
+    lockfile: readOf<string | undefined>(undefined),
+    goModule: readOf<string | undefined>('go.work'),
+    recipeChecks: readOf(false),
+    savedChecks: false,
+    image: 'default' as const,
+  }
+
+  it('test_entry: warns which image it needs while the repository is on another', () => {
+    const item = testEntryItem({ ...go, savedChecks: true })
+    expect(item.status).toBe('warn')
+    expect(item.say).toEqual({
+      code: 'go_image_needed',
+      values: { repo: REPO, ref: 'workspace', file: 'go.work', image: 'default' },
+    })
+    expect(item.cause).toContain('go.work on workspace makes o/r a Go repository')
+    expect(item.repair).toBe('Choose the Go image on the page of the repository.')
+    expect(testEntryItem({ ...go, image: 'browser' }).say?.code).toBe('go_image_needed')
+  })
+
+  it('test_entry: ok on the go image, whatever checks it has or could not read', () => {
+    const onGo = { ...go, image: 'go' as const }
+    for (const facts of [
+      onGo,
+      { ...onGo, savedChecks: true },
+      { ...onGo, recipeChecks: readOf(true) },
+      { ...onGo, recipeChecks: unread('reading .factory/setup.json', 'GitHub answered 502') },
+    ]) {
+      const item = testEntryItem(facts)
+      expect(item.status).toBe('ok')
+      expect(item.say).toEqual({
+        code: 'ok_go_module',
+        values: { repo: REPO, ref: 'workspace', file: 'go.work' },
+      })
+    }
+    expect(ptBR.doctor.say.ok_go_module.cause(testEntryItem(onGo).say!.values)).toContain(
+      'go.work em workspace',
+    )
+  })
+
+  it('lockfile: ok as a Go module, whose go.sum pins its modules', () => {
+    const item = lockfileItem(go)
+    expect(item.status).toBe('ok')
+    expect(item.say?.code).toBe('ok_go_module')
+    expect(item.cause).toContain('go.sum')
+  })
+
+  it('is unknown when the Go manifest could not be read, and not applicable with none', () => {
+    const down = {
+      ...go,
+      goModule: unread('reading go.work on workspace of o/r', 'GitHub answered 502'),
+    }
+    expect(lockfileItem(down).status).toBe('unknown')
+    expect(testEntryItem(down).status).toBe('unknown')
+    const none = testEntryItem({ ...go, goModule: readOf(undefined) })
+    expect(none.status).toBe('ok')
+    expect(none.cause).toBe(
+      'Does not apply: o/r has no package.json, go.work or go.mod on workspace.',
+    )
+  })
+
+  it('ignores the Go manifest when there is a package.json', () => {
+    const item = lockfileItem({ ...go, manifest: readOf('{}'), lockfile: readOf('pnpm-lock.yaml') })
+    expect(item.say?.code).toBe('ok_lockfile')
   })
 })
 

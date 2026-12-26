@@ -96,6 +96,19 @@ describe('recognising the exceptions of a task', () => {
     ])
   })
 
+  it('marks every exception of a repository that keeps its own merge, so no check of it is rerun (#1573)', () => {
+    const facts: TaskFacts = {
+      ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
+      findings: [{ id: 3, kind: 'stalled', detail: 'no output' }],
+      repository: { fullName: 'o/r', integrationBranch: 'develop', pullRequestDelivery: true },
+    }
+    const found = recognise(facts)
+    expect(found.map((e) => e.kind)).toEqual(['stalled', 'checks_unchanged'])
+    for (const e of found) expect(e.pullRequestDelivery).toBe(true)
+    const integrating = { ...facts, repository: { fullName: 'o/r', integrationBranch: 'develop' } }
+    for (const e of recognise(integrating)) expect(e).not.toHaveProperty('pullRequestDelivery')
+  })
+
   it('gives an unknown exception when the pull request of the failed checks could not be read', () => {
     const facts = {
       ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),
@@ -313,6 +326,14 @@ describe('the cause of a failure', () => {
     ).toBe('checks_red_on_merge')
     expect(failureCause(`unexpected error: ${reason}`)).toBe('failure')
     expect(failureCause('"test" fails on workspace at 07de7d1 too')).toBe('failure')
+  })
+
+  it('is no_change for approved work whose commits cancel each other (#1572)', () => {
+    expect(
+      failureCause(
+        'the agent made no change to the repository: factory/1566 has commits beyond workspace at 63368fd but no net change against it, so there is no pull request to open. The agent said: done',
+      ),
+    ).toBe('no_change')
   })
 
   it('is out_of_time for a step that was not started because the sandbox had too little time left', () => {

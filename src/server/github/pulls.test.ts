@@ -1687,6 +1687,36 @@ describe('what integrating through the repository CI needs', () => {
     )
   })
 
+  it('reads the merge queue a ruleset puts in front of a branch, with its merge method', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /rules/branches/develop': {
+        status: 200,
+        body: [
+          { type: 'required_status_checks', parameters: { required_status_checks: [] } },
+          { type: 'merge_queue', parameters: { merge_method: 'REBASE' } },
+        ],
+      },
+    })
+    expect(await createGithubApi(fetch).mergeQueue('o/r', 't', 'develop')).toEqual({
+      mergeMethod: 'REBASE',
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/rules/branches/develop'])
+  })
+
+  it('finds no merge queue on a branch whose rules hold none, or that has no rules', async () => {
+    const none = fakeFetch({
+      'GET /rules/branches/develop': { status: 200, body: [{ type: 'deletion' }] },
+    })
+    expect(await createGithubApi(none.fetch).mergeQueue('o/r', 't', 'develop')).toBeUndefined()
+    const missing = fakeFetch({ 'GET /rules/branches/develop': { status: 404 } })
+    expect(await createGithubApi(missing.fetch).mergeQueue('o/r', 't', 'develop')).toBeUndefined()
+  })
+
+  it('throws when the rules of a branch cannot be read, rather than saying it has no merge queue', async () => {
+    const { fetch } = fakeFetch({ 'GET /rules/branches/develop': { status: 500 } })
+    await expect(createGithubApi(fetch).mergeQueue('o/r', 't', 'develop')).rejects.toThrow(/500/)
+  })
+
   it('reads a pull request by number, with its merge commit and whether auto-merge is on', async () => {
     const { fetch } = fakeFetch({
       'GET /pulls/12': {

@@ -27,6 +27,7 @@ import type { RepositorySettings } from '../github/pulls'
 import { missingRoutedEvents } from '../ingest/decide'
 
 import { highestVersion, nextVersion } from './release'
+import type { SandboxImage } from './sandbox'
 
 /**
  * The repository doctor: what stands between a repository and a delivered pull request, found before a
@@ -82,6 +83,7 @@ export const DOCTOR_ITEMS = [
   'branches',
   'label',
   'auto_merge',
+  'merge_queue',
   'ci_silent',
   'checks_parity',
   'publish_mode',
@@ -171,6 +173,12 @@ export type DoctorFacts = {
   label: Read<{ name: string; exists: boolean }[]>
   /** The status checks the integration branch requires. */
   required: Read<string[]>
+  /** The merge queues the rulesets of the integration and pre-release branches require: the branches with one. */
+  mergeQueues: Read<{
+    integration: string
+    preRelease: string
+    queued: { branch: string; mergeMethod: string }[]
+  }>
   recent: Read<RecentChecks>
   /** The names of the checks the factory runs for the repository. */
   factoryChecks: Read<string[]>
@@ -198,6 +206,10 @@ export type DoctorFacts = {
   manifest: Read<string | undefined>
   /** The lockfile beside it, when there is one. */
   lockfile: Read<string | undefined>
+  /** The Go manifest at the root of the integration branch (`go.work`, else `go.mod`), undefined when there is none. */
+  goModule: Read<string | undefined>
+  /** The sandbox image the repository chose; a setting, not a read. */
+  image: SandboxImage
   /** Whether the recipe on the integration branch declares checks. */
   recipeChecks: Read<boolean>
   /** Whether the owner saved checks for the repository. */
@@ -379,6 +391,28 @@ export function autoMergeItem(
     })
   }
   return fine('auto_merge', 'ok_auto_merge_allowed', { integration, repo })
+}
+
+/**
+ * A branch whose rulesets require a merge queue takes a pull request only through that queue. The factory does not
+ * enqueue, so it never turns on auto-merge or merges there: it refuses to integrate (`integrate`) or promote
+ * (`pinPromotion`) into it, with the reason, and leaves the pull request open. A queue on the integration branch
+ * blocks every integration; one on the pre-release branch only holds the promotion.
+ */
+export function mergeQueueItem(queues: DoctorFacts['mergeQueues']): DoctorItem {
+  if (!queues.read) return unknownItem('merge_queue', queues)
+  const { integration, preRelease, queued } = queues.value
+  if (queued.length === 0)
+    return fine('merge_queue', 'ok_merge_queue_none', { integration, preRelease })
+  return problem(
+    'merge_queue',
+    queued.some((q) => q.branch === integration) ? 'blocked' : 'warn',
+    'merge_queue',
+    {
+      queued: queued.map((q) => `${q.branch} (${q.mergeMethod.toLowerCase()})`).join(', '),
+      branches: queued.map((q) => q.branch).join(', '),
+    },
+  )
 }
 
 /** The required checks that are the repository's own: the factory reports its own check itself. */
@@ -690,21 +724,29 @@ export function providerChecksItem(
 /** The files the doctor looks for at the root, which `doctor-facts.ts` reads. */
 export const AGENT_GUIDES = ['AGENTS.md', 'CLAUDE.md'] as const
 export const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lockb'] as const
+/** The files that make a repository a Go one, the workspace first. */
+export const GO_MANIFESTS = ['go.work', 'go.mod'] as const
 
 /** What was tried for a file of the repository, with the ref it was read on. */
 export const fileTried = (repo: string, path: string, ref: string) =>
   triedOf('file', { repo, path, ref })
 
-/** Whether `package.json` says the item does not apply, or could not be read. */
+type CodebaseFacts = Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'goModule'>
+
+/**
+ * With no package.json, what the item is: not applicable for a repository the factory knows no files of, unknown
+ * when the Go manifest could not be read, and for a Go repository what `go` says. Undefined with a package.json.
+ */
 function withoutManifest(
   id: DoctorItemId,
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest'>,
+  facts: CodebaseFacts,
+  go: (file: string) => DoctorItem,
 ): DoctorItem | undefined {
-  const { manifest, repo, integration } = facts
-  if (manifest.read && manifest.value === undefined) {
-    return fine(id, 'ok_not_applicable', { repo, ref: integration })
-  }
-  return undefined
+  const { manifest, goModule, repo, integration } = facts
+  if (!manifest.read || manifest.value !== undefined) return undefined
+  if (!goModule.read) return unknownItem(id, goModule)
+  if (goModule.value !== undefined) return go(goModule.value)
+  return fine(id, 'ok_not_applicable', { repo, ref: integration })
 }
 
 export function agentGuideItem(facts: Pick<DoctorFacts, 'repo' | 'integration' | 'guide'>) {
@@ -715,12 +757,13 @@ export function agentGuideItem(facts: Pick<DoctorFacts, 'repo' | 'integration' |
   return problem('agent_guide', 'warn', 'agent_guide_missing', { repo, ref })
 }
 
-export function lockfileItem(
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'lockfile'>,
-): DoctorItem {
+export function lockfileItem(facts: CodebaseFacts & Pick<DoctorFacts, 'lockfile'>): DoctorItem {
   const { repo, integration: ref, manifest, lockfile } = facts
   if (!manifest.read) return unknownItem('lockfile', manifest)
-  const none = withoutManifest('lockfile', facts)
+  // go.sum pins the modules of a Go repository, and the go command checks it: no lockfile to look for.
+  const none = withoutManifest('lockfile', facts, (file) =>
+    fine('lockfile', 'ok_go_module', { repo, ref, file }),
+  )
   if (none) return none
   if (!lockfile.read) return unknownItem('lockfile', lockfile)
   if (lockfile.value !== undefined)
@@ -784,12 +827,17 @@ export function suggestedChecks({
 }
 
 export function testEntryItem(
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'recipeChecks' | 'savedChecks'>,
+  facts: CodebaseFacts & Pick<DoctorFacts, 'recipeChecks' | 'savedChecks' | 'image'>,
 ): DoctorItem {
   const { repo, integration: ref, manifest, recipeChecks, savedChecks } = facts
-  const none = withoutManifest('test_entry', facts)
-  if (none) return none
   const ok = (source: string) => fine('test_entry', 'ok_test_entry', { source })
+  // Only the go image has the Go toolchain a Go repository's tests and linters need.
+  const none = withoutManifest('test_entry', facts, (file) =>
+    facts.image === 'go'
+      ? fine('test_entry', 'ok_go_module', { repo, ref, file })
+      : problem('test_entry', 'warn', 'go_image_needed', { repo, ref, file, image: facts.image }),
+  )
+  if (none) return none
   if (savedChecks) return ok('the checks saved for the repository')
   if (recipeChecks.read && recipeChecks.value) return ok('the recipe')
   const script =
@@ -878,6 +926,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     branchesItem(repo, facts.branches),
     labelItem(repo, facts.label),
     autoMergeItem(repo, integration, required, settings),
+    mergeQueueItem(facts.mergeQueues),
     ciSilentItem(repo, integration, required, facts.recent),
     checksParityItem(integration, required, facts.factoryChecks),
     publishItem(repo, facts.publish),
@@ -902,6 +951,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   app_access: 'only the owner of the account can change what the GitHub App reaches and may do',
   app_events: 'only the owner of the GitHub App can change the events it subscribes to',
   auto_merge: 'the GitHub App has no permission to change the settings of a repository',
+  merge_queue: 'the GitHub App has no permission to change the rulesets of a repository',
   ci_silent: 'the GitHub App has no permission to enable a workflow or to see why it is silent',
   checks_parity: 'which command stands for a check of the repository is for its owner to say',
   publish_mode: 'the version a release carries is decided in the repository, by a commit',

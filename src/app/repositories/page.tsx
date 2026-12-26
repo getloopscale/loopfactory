@@ -3,7 +3,12 @@ import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } 
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import type { DoctorReport, RepositoriesView, RepositoryView } from '../../shared/panel'
+import type {
+  DoctorReport,
+  RepositoriesView,
+  RepositoryDelivery,
+  RepositoryView,
+} from '../../shared/panel'
 import { Assist } from '../components/Assist'
 import { AgentIcon } from '../components/cockpit/AgentIcon'
 import { RecipeCard } from '../components/RecipeCard'
@@ -30,7 +35,7 @@ import {
   MAX_LEAD_TIME_MINUTES,
   MIN_LEAD_TIME_MINUTES,
 } from '../../shared/lead-time'
-import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
+import { MAX_RUN_MINUTES, MIN_RUN_MINUTES, REPOSITORY_DELIVERIES } from '../../shared/panel'
 import {
   formatChecks,
   formatDomains,
@@ -117,8 +122,10 @@ type Form = {
   harness: string
   reviewer: string
   release: string
-  image: 'default' | 'browser'
+  delivery: RepositoryDelivery
+  image: 'default' | 'browser' | 'go'
   runLimit: string
+  author: { name: string; email: string }
   atRisk: string
   overdue: string
 }
@@ -138,11 +145,24 @@ const formOf = (repo: RepositoryView): Form => ({
   harness: repo.harness ?? '',
   reviewer: repo.reviewer ?? '',
   release: repo.releaseMode ?? '',
+  delivery: repo.delivery ?? 'integrate',
   image: repo.sandboxImage ?? 'default',
   runLimit: repo.runLimitMinutes?.toString() ?? '',
+  author: repo.commitAuthor ?? { name: '', email: '' },
   atRisk: repo.leadTimeAtRiskMinutes?.toString() ?? '',
   overdue: repo.leadTimeOverdueMinutes?.toString() ?? '',
 })
+
+/** The delivery an assistant's answer names (#1550), or nothing when it names neither. */
+function deliveryOf(text: string): RepositoryDelivery | undefined {
+  const word = text
+    .trim()
+    .toLowerCase()
+    .replace(/[`'".]/g, '')
+  return (REPOSITORY_DELIVERIES as readonly string[]).includes(word)
+    ? (word as RepositoryDelivery)
+    : undefined
+}
 
 const minutesOf = (text: string) => (text.trim() ? Number(text) : null)
 
@@ -167,8 +187,14 @@ const FIELDS: { [K in keyof Form]: (value: Form[K]) => Record<string, unknown> }
   harness: (v) => ({ harness: v || null }),
   reviewer: (v) => ({ reviewer: v || null }),
   release: (v) => ({ releaseMode: v || null }),
+  delivery: (v) => ({ delivery: v }),
   image: (v) => ({ sandboxImage: v }),
   runLimit: (v) => ({ runLimitMinutes: minutesOf(v) }),
+  // Both boxes empty clears it; one filled goes as it is, and the server says what is missing.
+  author: (v) => {
+    const author = { name: v.name.trim(), email: v.email.trim() }
+    return { commitAuthor: author.name || author.email ? author : null }
+  },
   atRisk: (v) => ({ leadTimeAtRiskMinutes: minutesOf(v) }),
   overdue: (v) => ({ leadTimeOverdueMinutes: minutesOf(v) }),
 }
@@ -218,8 +244,10 @@ function Settings({
     harness,
     reviewer,
     release,
+    delivery,
     image,
     runLimit,
+    author,
     atRisk,
     overdue,
   } = form
@@ -237,8 +265,10 @@ function Settings({
   const setHarness = edit('harness')
   const setReviewer = edit('reviewer')
   const setRelease = edit('release')
+  const setDelivery = edit('delivery')
   const setImage = edit('image')
   const setRunLimit = edit('runLimit')
+  const setAuthor = edit('author')
   const setAtRisk = edit('atRisk')
   const setOverdue = edit('overdue')
   const [message, setMessage] = useState<string>()
@@ -371,11 +401,16 @@ function Settings({
         <select
           aria-label={s.sandboxImage}
           value={image}
-          onChange={(e) => setImage(e.target.value === 'browser' ? 'browser' : 'default')}
+          onChange={(e) =>
+            setImage(
+              e.target.value === 'browser' || e.target.value === 'go' ? e.target.value : 'default',
+            )
+          }
           className={`mt-1 ${selectClass}`}
         >
           <option value="default">{s.imageDefault}</option>
           <option value="browser">{s.imageBrowser}</option>
+          <option value="go">{s.imageGo}</option>
         </select>
         <span className="text-muted-foreground">{s.sandboxImageHelp}</span>
       </label>
@@ -436,6 +471,27 @@ function Settings({
         </label>
         <span className="text-muted-foreground sm:col-span-2">{t.leadTimeLimits.help}</span>
       </div>
+      <fieldset className="block">
+        <legend className="text-foreground">{s.commitAuthor}</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            aria-label={s.commitAuthorName}
+            value={author.name}
+            placeholder={s.commitAuthorNamePlaceholder}
+            onChange={(e) => setAuthor({ ...author, name: e.target.value })}
+            className="mt-1 w-full"
+          />
+          <Input
+            aria-label={s.commitAuthorEmail}
+            type="email"
+            value={author.email}
+            placeholder={s.commitAuthorEmailPlaceholder}
+            onChange={(e) => setAuthor({ ...author, email: e.target.value })}
+            className="mt-1 w-full"
+          />
+        </div>
+        <span className="text-muted-foreground">{s.commitAuthorHelp}</span>
+      </fieldset>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
         <span className="text-foreground">{s.ask}</span>
@@ -492,6 +548,28 @@ function Settings({
           </select>
         </label>
       </div>
+      <Assist
+        kind="changes"
+        context={s.deliveryAssistContext}
+        text={delivery}
+        repository={repo.fullName}
+        onUse={(p) => {
+          const chosen = deliveryOf(p.text)
+          if (chosen) setDelivery(chosen)
+        }}
+      />
+      <label className="block">
+        <span className="text-foreground">{s.delivery}</span>
+        <select
+          aria-label={s.delivery}
+          value={delivery}
+          onChange={(e) => setDelivery(e.target.value as RepositoryDelivery)}
+          className={selectClass}
+        >
+          <option value="integrate">{s.integrate}</option>
+          <option value="pull_request">{s.pullRequest}</option>
+        </select>
+      </label>
       <div className="flex items-center gap-3">
         <Button size="sm" disabled={busy} onClick={() => void save()}>
           {s.save}

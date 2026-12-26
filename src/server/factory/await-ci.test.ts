@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { handoffMergeFinding, mergedByPerson, pendingCompletionOf } from './await-ci'
+import {
+  deliveredAsPullRequest,
+  handoffMergeFinding,
+  mergedByPerson,
+  pendingCompletionOf,
+  workBranchToDelete,
+} from './await-ci'
 
 describe('the pending completion of an integration (#803)', () => {
   it('reads what a claimed integration still has to do', () => {
@@ -73,5 +79,27 @@ describe('who merged a handed-over pull request (#1073)', () => {
     const { detail } = handoffMergeFinding(5, 'https://github.com/paulo/app/pull/12', app, 4242)
     expect(detail).toContain('revert it there, or accept the merge with "Accept the merge"')
     expect(detail).not.toContain('integrate it.')
+  })
+})
+
+describe('what a waiting task was delivered as (#1550)', () => {
+  it('is a pull request only when its done event says so', () => {
+    expect(deliveredAsPullRequest({ delivery: 'pull_request', sha: 's' })).toBe(true)
+    expect(deliveredAsPullRequest({ delivery: 'integrate' })).toBe(false)
+    expect(deliveredAsPullRequest({ awaitingChecks: ['CI'] })).toBe(false)
+    expect(deliveredAsPullRequest(null)).toBe(false)
+    expect(deliveredAsPullRequest(undefined)).toBe(false)
+  })
+})
+
+describe('the work branch deleted after a person merges its pull request (#1573)', () => {
+  it('is the issue’s factory branch', () => {
+    expect(workBranchToDelete(7, ['develop', 'main'])).toBe('factory/7')
+    expect(workBranchToDelete(7, ['develop', undefined])).toBe('factory/7')
+  })
+
+  it('is never a branch the repository keeps, its integration or release branch', () => {
+    expect(workBranchToDelete(7, ['factory/7', 'main'])).toBeUndefined()
+    expect(workBranchToDelete(7, ['develop', 'Factory/7'])).toBeUndefined()
   })
 })

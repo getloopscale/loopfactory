@@ -12,6 +12,7 @@ import {
   resolutionProblems,
   withConflictFiles,
 } from './merge-base'
+import { gitConfig } from './run-support'
 
 /** A backend that runs each command in a shell on this machine, as the sandbox runs it in its own. */
 const local = {
@@ -106,6 +107,37 @@ describe('mergeIntegration', () => {
     expect(text).toContain('- the base')
     expect(text).not.toContain('<<<<<<<')
     expect(run('status --porcelain')).toBe('')
+  })
+
+  describe("with the repository's commit author (#1551)", () => {
+    const bot = { name: 'aifactory[bot]', email: '1+aifactory[bot]@users.noreply.github.com' }
+    /** The command prefix of the run: the identity in the factory's config file, as `Run.git` carries it. */
+    const withAuthor = () => {
+      const config = join(dir, '.git', 'factory.gitconfig')
+      writeFileSync(config, gitConfig(bot, { name: 'Ana Owner', email: 'ana@example.com' }))
+      return `GIT_CONFIG_GLOBAL=${config} git -C ${dir}`
+    }
+    const identity = () => run("log -1 --format='%an <%ae>|%cn <%ce>|%(trailers)'")
+    const expected = `Ana Owner <ana@example.com>|${bot.name} <${bot.email}>|`
+
+    it('authors a clean merge with it, the App committing, and adds no trailer', async () => {
+      const base = baseMoves('# Changelog\n\n## 1.0.0\n')
+      expect(await mergeIntegration(local, withAuthor(), base)).toEqual({ merged: true })
+      expect(identity()).toBe(expected)
+    })
+
+    it('authors the merge whose conflicts kept both additions with it too', async () => {
+      const shape = '# Changelog\n\n## Unreleased\n\n## 1.0.0\n'
+      run('switch -q workspace')
+      commit('CHANGELOG.md', shape, 'shape')
+      run('switch -q factory/7')
+      run('merge -q workspace')
+      commit('CHANGELOG.md', shape.replace('\n\n## 1.0.0', '\n- the work\n\n## 1.0.0'), 'work')
+      const base = baseMoves(shape.replace('\n\n## 1.0.0', '\n- the base\n\n## 1.0.0'))
+      expect(await mergeIntegration(local, withAuthor(), base)).toEqual({ merged: true })
+      expect(run('rev-list --parents -n 1 HEAD').split(' ')).toHaveLength(3)
+      expect(identity()).toBe(expected)
+    })
   })
 
   it('leaves a Markdown conflict that edits an existing line to the agent', async () => {

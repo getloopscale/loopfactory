@@ -13,3 +13,9 @@ export const E2B_TEMPLATE_RESOURCES = { cpuCount: 4, memoryMB: 8192 }
 
 /** The same template with a headless browser, built from ops/sandbox/Dockerfile.browser, for the repositories that chose it. */
 export const E2B_BROWSER_TEMPLATE = 'aifactory-sandbox-browser:1'
+
+/**
+ * The same template with a Go toolchain, `task` and `golangci-lint`, built from ops/sandbox/Dockerfile.go by
+ * `pnpm e2b:template --go`, for the repositories that chose the go image.
+ */
+export const E2B_GO_TEMPLATE = 'aifactory-sandbox-go:1'

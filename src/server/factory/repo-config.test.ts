@@ -120,6 +120,7 @@ describe('loadRepoConfig', () => {
     harness: 'codex',
     reviewer: 'claude-code',
     releaseMode: 'auto',
+    delivery: 'pull_request',
     runLimitMinutes: 30,
   }
 
@@ -133,6 +134,14 @@ describe('loadRepoConfig', () => {
       runLimitMinutes: undefined,
       runLimitMs: 1_800_000,
     })
+  })
+
+  it('carries the image the owner chose, and leaves the default one out', async () => {
+    const image = async (sandboxImage: string) =>
+      (await loadRepoConfig(fakeDb([{ ...full, sandboxImage }]), 'a/b')).sandboxImage
+    expect(await image('go')).toBe('go')
+    expect(await image('browser')).toBe('browser')
+    expect(await image('default')).toBeUndefined()
   })
 
   it('turns empty lists and nulls into nothing', async () => {
@@ -165,6 +174,8 @@ describe('loadRepoConfig', () => {
     expect(config.harness).toBeUndefined()
     expect(config.reviewer).toBeUndefined()
     expect(config.releaseMode).toBeUndefined()
+    // A repository the factory integrates says nothing about its delivery (#1550).
+    expect(config.delivery).toBeUndefined()
     expect(config.runLimitMs).toBeUndefined()
     expect(config.askQuestions).toBe(true)
   })
