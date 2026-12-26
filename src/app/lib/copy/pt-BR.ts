@@ -112,6 +112,59 @@ function okfProblem(problem: string): string {
   }
 }
 
+// The supervisor writes a finding's detail in English (`server/factory/supervise.ts`).
+// Translate only its fixed sentences; anything else, such as a job's error, is shown as is.
+const JOB_VERBS: Record<string, string> = {
+  run: 'executá-la',
+  merge: 'fazer o merge dela',
+  resume: 'retomá-la',
+}
+
+const findingDetails: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^a snapshot(?: of (\d+) MB)? that no waiting question needs$/,
+    (m) =>
+      m[1] === undefined
+        ? 'um instantâneo de que nenhuma pergunta em espera precisa'
+        : `um instantâneo de ${m[1]} MB de que nenhuma pergunta em espera precisa`,
+  ],
+  [
+    /^in (\S+) and silent for (\d+) minutes, longer than any run should take$/,
+    (m) =>
+      `em ${m[1]} e sem notícias há ${m[2]} minutos, mais do que qualquer execução deveria levar`,
+  ],
+  [
+    /^it was answered (\d+) minutes ago and no job is left to resume it$/,
+    (m) => `foi respondida há ${m[1]} minutos e não sobrou nenhum job para retomá-la`,
+  ],
+  [
+    /^it is queued, and no job is left to run it$/,
+    () => 'está na fila e não sobrou nenhum job para executá-la',
+  ],
+  [
+    /^the review approved it and it waits in merge, and no job is left to merge it$/,
+    () => 'a revisão aprovou e ela espera no merge, e não sobrou nenhum job para fazer o merge',
+  ],
+  [
+    /^the default branch went red and the revert was never confirmed opened; check the repository$/,
+    () =>
+      'a branch padrão ficou vermelha e a abertura da reversão nunca foi confirmada; verifique o repositório',
+  ],
+  [
+    /^the job that should (run|merge|resume) it failed: (.*)$/s,
+    (m) =>
+      `o job que deveria ${JOB_VERBS[m[1]]} falhou: ${m[2] === 'no reason given' ? 'nenhum motivo informado' : m[2]}`,
+  ],
+]
+
+function findingDetail(detail: string): string {
+  for (const [pattern, say] of findingDetails) {
+    const m = pattern.exec(detail)
+    if (m) return say(m)
+  }
+  return detail
+}
+
 function dockerReason(reason: string): string {
   switch (reason) {
     case "the docker command is not on the server's PATH":
@@ -1915,6 +1968,10 @@ export const ptBR: Copy = {
     setupUnknown: 'A Configuração ainda não disse se a fábrica está pronta para receber trabalho.',
     since: (when: string) => `desde ${when}`,
     task: (id: number) => `Tarefa ${id}`,
+    snapshot: (id: string) => `Instantâneo ${id}`,
+    confirmSnapshot: (id: string) => `Apagar o instantâneo ${id}? Não dá para recuperá-lo.`,
+    findingKind: { stalled: 'parado', orphaned: 'órfão' },
+    findingDetail,
     kind: {
       run: 'Uma execução parou de andar',
       queued_run: 'Uma tarefa está na fila e nada vai executá-la',
