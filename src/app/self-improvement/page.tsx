@@ -174,8 +174,11 @@ export default function SelfImprovementPage() {
             passing={data.limits.passingScore}
           />
         ))}
-        <PendingScorers pending={pending.data?.scorers ?? []} />
-        {pending.error ? <p className="mt-2 text-xs text-destructive">{pending.error}</p> : null}
+        <PendingScorers
+          pending={pending.data?.scorers ?? []}
+          error={pending.error}
+          onRetry={pending.reload}
+        />
       </Pane>
       <Pane>
         <Surface padded={false}>
