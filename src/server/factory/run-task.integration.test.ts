@@ -85,6 +85,7 @@ import { mergeTask } from './merge-task'
 import { queuedMerges, thenMerge } from '../../test/merge-job'
 import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
+import { NO_CHANGE } from './failure-reasons'
 import { fixedBaseNote } from './ci-wait'
 import {
   conflictNote,
@@ -10822,6 +10823,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       documents?: boolean
       /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
       fastForward?: boolean
+      /** The work has commits beyond `base` that cancel each other: the merge has the tree of `base` (#1572). */
+      netEmpty?: boolean
     } = {},
   ) {
     let merged = false
@@ -10842,6 +10845,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
             return { exitCode: 0 }
           }
           if (command.includes('merge-base --is-ancestor')) return { exitCode: 1 }
+          if (command.includes('diff --quiet')) return { exitCode: options.netEmpty ? 0 : 1 }
           if (options.fastForward && command.endsWith('rev-parse HEAD') && merged) {
             return { stdout: `${base}\n` }
           }
@@ -10927,6 +10931,34 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     })
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).toBe('handoff')
+    expect(row.pullRequestUrl).toBeNull()
+  })
+
+  it('opens no pull request for approved work whose commits cancel each other, and ends it as no change (#1572)', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ netEmpty: true })
+
+    const result = await runTask(deps(world.sandbox), id)
+
+    // Before #1572 the run entered merge, and merge-task opened and merged a pull request of 0 files.
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(new RegExp(`^${NO_CHANGE}: .*no net change`)),
+    })
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(await queuedMerges(id)).toEqual([])
+    const stages = await stagesOf(id)
+    expect(stages).not.toContain('merge')
+    expect(stages).not.toContain('pr')
+    expect(stages).not.toContain('done')
+    expect(world.sandbox.backend.commands.some((c) => c.includes(`diff --quiet ${base} `))).toBe(
+      true,
+    )
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.stage).toBe('failed')
+    expect(row.mergedSha).toBeNull()
     expect(row.pullRequestUrl).toBeNull()
   })
 
