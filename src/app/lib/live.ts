@@ -81,6 +81,8 @@ export function announceChange() {
 export type Resource<T> = {
   data: T | undefined
   error: string | undefined
+  /** The HTTP status of the last failed read, such as 404 for a task that does not exist. */
+  status?: number
   /** True when the API said nobody is signed in. */
   signedOut: boolean
   /** Reads again; settles once the read ended, whatever it answered (an error lands in `error` or `signedOut`). */
@@ -96,6 +98,7 @@ type Loaded<T> = {
   path: string
   data: T | undefined
   error: string | undefined
+  status?: number
   signedOut: boolean
 }
 
@@ -163,7 +166,10 @@ export function useResource<T>(
         const failure =
           e instanceof ApiError && (e.status === 403 || e.status === 401)
             ? { signedOut: true }
-            : { error: e instanceof Error ? e.message : String(e) }
+            : {
+                error: e instanceof Error ? e.message : String(e),
+                status: e instanceof ApiError ? e.status : undefined,
+              }
         setState((last) => ({ ...samePath(last, path), ...failure }))
         return false
       }
@@ -193,5 +199,12 @@ export function useResource<T>(
   }, [path, only, everyMs, stream, enabled])
 
   const kept = enabled ? samePath(state, path) : nothing<T>(path)
-  return { data: kept.data, error: kept.error, signedOut: kept.signedOut, reload, refresh }
+  return {
+    data: kept.data,
+    error: kept.error,
+    status: kept.status,
+    signedOut: kept.signedOut,
+    reload,
+    refresh,
+  }
 }
