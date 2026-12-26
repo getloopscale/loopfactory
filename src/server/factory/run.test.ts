@@ -21,6 +21,7 @@ import { FakeBackend, FakeSandbox } from './fake-sandbox'
 import { codexHarness } from './harness-codex'
 import { LocalBackend } from '../../test/local-backend'
 import { CONFLICT_NOTE_OPENING } from './merge-base'
+import { NO_CHANGE } from './failure-reasons'
 import { budgetsOf, heldFor, Run } from './run'
 import { Asked, MAX_CHECK_REWORKS, StageFailure } from './run-support'
 import { Preparation } from './sandbox-prepared'
@@ -1281,15 +1282,18 @@ describe('approved work with nothing beyond the integration branch (#1230)', () 
    * A Run at the approval of #1219: the integration head was fetched and merged, and `git merge-base --is-ancestor`
    * answers `exitCode` for the work against that head.
    */
-  function approving(exitCode: number) {
+  function approving(exitCode: number, diffExit = 1) {
     enterMerge.mockClear()
     stages.entered = []
     const comments: string[] = []
-    const backend = new FakeBackend((command) =>
-      command.includes('merge-base --is-ancestor')
-        ? { exitCode, stderr: exitCode > 1 ? 'fatal: Not a valid commit name' : '' }
-        : undefined,
-    )
+    const backend = new FakeBackend((command) => {
+      if (command.includes('merge-base --is-ancestor'))
+        return { exitCode, stderr: exitCode > 1 ? 'fatal: Not a valid commit name' : '' }
+      // `git diff --quiet` answers 0 for the same tree, 1 for a net change (#1572).
+      if (command.includes('diff --quiet'))
+        return { exitCode: diffExit, stderr: diffExit > 1 ? 'fatal: bad object' : '' }
+      return undefined
+    })
     const run = Object.create(Run.prototype) as Record<string, unknown>
     run.c = {
       deps: { fetchIssue: async () => ({ labels: [] }) },
@@ -1359,6 +1363,37 @@ describe('approved work with nothing beyond the integration branch (#1230)', () 
   it('fails rather than call work empty when git cannot compare', async () => {
     const { approved, comments } = approving(128)
     await expect(approved()).rejects.toThrow(StageFailure)
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toEqual([])
+    expect(stages.entered).toEqual([])
+  })
+
+  it('ends as no change, opening no pull request, for commits that cancel each other (#1572)', async () => {
+    const { approved, comments, backend } = approving(1, 0)
+    const failure = await approved().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(failure).toBeInstanceOf(StageFailure)
+    const message = (failure as Error).message
+    expect(message.startsWith(NO_CHANGE)).toBe(true)
+    expect(message).toContain('no net change')
+    expect(message).toContain('how the staging host is configured')
+    expect(backend.commands).toContainEqual(expect.stringContaining(`diff --quiet ${HEAD} ${WORK}`))
+    expect(enterMerge).not.toHaveBeenCalled()
+    expect(comments).toEqual([])
+    expect(stages.entered).toEqual([])
+  })
+
+  it('fails rather than call work empty when git cannot diff against the integration head (#1572)', async () => {
+    const { approved, comments } = approving(1, 128)
+    const failure = await approved().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(failure).toBeInstanceOf(StageFailure)
+    expect((failure as Error).message.startsWith(NO_CHANGE)).toBe(false)
+    expect((failure as Error).message).toContain('git exited 128')
     expect(enterMerge).not.toHaveBeenCalled()
     expect(comments).toEqual([])
     expect(stages.entered).toEqual([])

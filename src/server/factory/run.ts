@@ -3092,6 +3092,15 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
+    if (await this.noNetChange(sha)) {
+      // Commits that cancel each other are no work (#1572): the run ends as one that changed nothing.
+      const head = (this.integrationHead ?? '').slice(0, 7)
+      throw new StageFailure(
+        `${NO_CHANGE}: ${branch} has commits beyond ${integrationBranch(this.c.repo)} at ${head} but no net change against it, so there is no pull request to open${
+          this.summary ? `. The agent said: ${oneLine(this.summary).slice(0, 700)}` : ''
+        }`,
+      )
+    }
     // Labels can change while the builder works. Only the current issue decides this hold.
     const readIssue = this.c.deps.fetchIssue ?? fetchIssue
     const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
@@ -3158,6 +3167,23 @@ export class Run {
     const said = (ancestor.stderr || ancestor.stdout).trim().slice(-500)
     throw new StageFailure(
       `could not tell whether ${sha.slice(0, 7)} has commits beyond ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${ancestor.exitCode}: ${said}`,
+    )
+  }
+
+  /**
+   * Whether `sha` has the same tree as the integration head `mergedBeforeIntegration` fetched (#1572): commits that
+   * add and then remove the same files are ahead of it and change nothing. That head is merged into `sha` by then,
+   * so comparing the two trees is the net change of the work. As in `nothingAhead`, only git's own answer counts.
+   */
+  private async noNetChange(sha: string): Promise<boolean> {
+    const head = this.integrationHead
+    if (!head) return false
+    const diff = await this.backend.execute(`git -C ${this.repoDir} diff --quiet ${head} ${sha} --`)
+    if (diff.exitCode === 0) return true
+    if (diff.exitCode === 1) return false
+    const said = (diff.stderr || diff.stdout).trim().slice(-500)
+    throw new StageFailure(
+      `could not tell whether ${sha.slice(0, 7)} changes anything against ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${diff.exitCode}: ${said}`,
     )
   }
 
