@@ -854,6 +854,11 @@ export const ptBR: Copy = {
       reviews: 'Revisões',
     },
     loading: 'Carregando…',
+    notFound: {
+      title: (id: number) => `Tarefa #${id} não encontrada`,
+      body: 'Ela pode ter sido removida, ou o link é antigo ou foi digitado errado.',
+      back: 'Voltar à caixa de entrada',
+    },
     attempts: (n: number) => `${n} de 3 tentativas`,
     preRelease: (tag: string) => `Pré-lançamento ${tag}`,
     release: (tag: string) => `Lançamento ${tag}`,

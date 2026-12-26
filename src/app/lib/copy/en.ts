@@ -657,6 +657,11 @@ export const en = {
       reviews: 'Reviews',
     },
     loading: 'Loading…',
+    notFound: {
+      title: (id: number) => `Task #${id} not found`,
+      body: 'It may have been removed, or the link is old or mistyped.',
+      back: 'Back to the inbox',
+    },
     attempts: (n: number) => `${n} of 3 attempts`,
     preRelease: (tag: string) => `Pre-release ${tag}`,
     release: (tag: string) => `Release ${tag}`,
