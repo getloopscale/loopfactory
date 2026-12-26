@@ -274,6 +274,22 @@ describe('proveChecks', () => {
     expect(cloned(sandbox)).toContain(`https://github.com/${NAME}.git`)
   })
 
+  it('keeps a long passing test log from its first line', async () => {
+    const log = Array.from(
+      { length: 100 },
+      (_, i) => `ok ${i + 1} - displays the approved support email address\n`,
+    ).join('')
+    expect(log.length).toBeGreaterThan(4_000)
+    const { deps, repository } = world(
+      script((command) => (command.endsWith('npm test') ? { stdout: log } : undefined)),
+    )
+
+    const proof = await proveChecks(deps, repository, [TEST])
+
+    expect(proof.results[0].output).toBe(log)
+    expect(proof.results[0].output.startsWith('ok 1 - ')).toBe(true)
+  })
+
   it('runs the setup first and keeps its results apart from the proposed checks', async () => {
     const INSTALL = { name: 'install', command: 'pnpm install' }
     const E2E = { name: 'e2e', command: 'pnpm test:e2e' }
