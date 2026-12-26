@@ -33,6 +33,7 @@ import {
   describeDelivery,
   describeIntegration,
   releaseByMode,
+  taskMerge,
   type Handed,
 } from './integration'
 import { fixGoesFirst, lineHolds } from '../line/incident'
@@ -439,10 +440,17 @@ async function integrateHeld(
       .where(and(eq(task.id, row.id), eq(task.awaitingCiSha, verifiedSha)))
     return false
   }
-  const merged = await deps.api.mergePullRequest(row.repository, token, number, verifiedSha, {
-    method: 'squash',
-    title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
-  })
+  // A repository that keeps the merge is never squashed by the factory (#1611).
+  const merged = await deps.api.mergePullRequest(
+    row.repository,
+    token,
+    number,
+    verifiedSha,
+    taskMerge(
+      w.pullRequestOnly ? 'pull_request' : undefined,
+      squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+    ),
+  )
   return finish(deps, w, merged.sha)
 }
 

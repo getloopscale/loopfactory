@@ -668,6 +668,11 @@ class RealGit {
     })
   }
 
+  /** The patch from `from` to `to` on the remote. */
+  diff(from: string, to: string): string {
+    return this.git('diff', from, to)
+  }
+
   parentOf(sha: string): string {
     return this.git('rev-parse', `${sha}^`)
   }
@@ -4845,6 +4850,87 @@ describe('runTask continuing from a branch a person sent back', () => {
     } finally {
       await git.close()
     }
+  })
+
+  describe('in a repository that keeps the merge, whose owner rebase-merges (#1611)', () => {
+    const keepsTheMerge = () =>
+      getDb()
+        .insert(repository)
+        .values({ fullName: 'paulo/app', enabled: true, delivery: 'pull_request' })
+    let git: RealGit
+
+    afterEach(() => git?.close())
+
+    it('rebases the work onto the moved base: no merge commit, the same patch, and asks no agent', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeClean()
+      const before = git.remoteHead('factory/7')
+      const patch = git.diff(`${before}^`, before)
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(head).not.toBe(before)
+      expect(git.log(`${base}..${head}`, '%P').every((parents) => !parents.includes(' '))).toBe(
+        true,
+      )
+      expect(git.parentOf(head)).toBe(base)
+      expect(git.diff(base, head)).toBe(patch)
+    })
+
+    it('rebases an appended changelog keeping both entries, with no merge commit', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeAppending()
+      const before = git.remoteHead('factory/7')
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(git.parentsOf(head)).toEqual([base])
+      const pushed = git.show(head, 'CHANGELOG.md')
+      expect(pushed).toContain('- the work')
+      expect(pushed).toContain('- the base')
+    })
   })
 
   it('hands to a person work whose required checks failed when the agent finds nothing to change', async () => {
