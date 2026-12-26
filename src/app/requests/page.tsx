@@ -122,10 +122,13 @@ function Board() {
             }}
           />
         ) : null}
-        {view?.metrics ? (
-          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
-        ) : null}
       </div>
+      {/* The measures sit outside the capped part and never scroll, so every figure shows in full (#1585). */}
+      {view?.metrics ? (
+        <div data-measures="" className="mt-2 shrink-0">
+          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
+        </div>
+      ) : null}
       {view ? (
         view.cards.length === 0 && !view.olderLive ? (
           <Surface padded className="mt-2">
