@@ -175,12 +175,35 @@ const AGENTS_FOLDER = 'src/server/agents/'
 
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
 
+/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
+export const CHECK_IMPLEMENTATION = [
+  'src/server/evals/candidate-runner.ts',
+  'src/server/evals/candidate-sandbox.ts',
+  'src/server/evals/evaluate-change.ts',
+  'src/server/jobs/evaluate-change.ts',
+  'src/server/evals/cases.ts',
+  'src/server/evals/configuration-check.ts',
+  'src/server/evals/compare.ts',
+  'src/server/evals/suite.ts',
+  'src/server/evals/run-case.ts',
+  'src/server/evals/judge-case.ts',
+  'src/server/evals/check-receipt.ts',
+  'src/server/evals/check-database.ts',
+  'src/server/evals/suite.evals.test.ts',
+  'src/server/scheduler/judge.ts',
+  'src/server/scheduler/readiness.ts',
+  'src/server/agents/prompts/readiness.ts',
+]
+
 /**
  * The quality gates and the guard against weakened tests: what decides whether work is good enough. A change
  * to one is never integrated by the factory on its own, since no evaluation measures it: the owner reads it.
  * A path that ends in `/` names a folder.
  */
 export const QUALITY_GATES = [
+  ...CHECK_IMPLEMENTATION,
+  // skillRoots determines which checkout files trigger the configuration hold.
+  'src/shared/skills.ts',
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).
@@ -190,17 +213,8 @@ export const QUALITY_GATES = [
   'src/server/factory/test-proof.ts',
   'src/server/factory/merge-base.ts',
   'src/server/factory/base-checks.ts',
-  'src/server/evals/cases.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/judge-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/configuration-check.ts',
   'src/server/jobs/evaluate-configuration.ts',
   'src/server/panel/repository-configuration.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/check-database.ts',
-  'src/server/evals/suite.evals.test.ts',
   'evals/baseline.json',
   'evals/cases.json',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
@@ -292,7 +306,7 @@ export function isFactoryRepository(repository: string, own?: string): boolean {
 
 /**
  * The agent configuration a change of `repository` touches. The factory never integrates such a change on
- * its own: it waits for `pnpm evals:check` and the owner. Another repository's files of the same name are
+ * its own: it waits for evaluation and the owner. Another repository's files of the same name are
  * its own code, so nothing there is held. `own` is the factory's repository, another name for a fork.
  */
 export function heldForEvaluation(

@@ -128,6 +128,8 @@ import { keepOnlyBaseHistory } from './base-history'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
+  /** The outer evaluation sandbox has already cloned this case and removed GitHub access. */
+  trial?: { repoDir: '/tmp/case'; transcript: (role: string, summary: string) => void }
   judgeCase?: typeof judgeCase
   skillConfig?: SkillConfig
   skillRepository?: string
@@ -322,6 +324,7 @@ class CaseRun {
       this.costComplete = false
       throw error
     }
+    this.deps.trial?.transcript(role, redactSecrets(result.summary))
     const cost = result.costUsd
     if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
       this.cost += cost
@@ -1239,7 +1242,8 @@ export async function runCase(
     live()
     const created = sandbox
     const { repoDir, feed } = await clock.time('clone', async () => {
-      const repoDir = await checkout(created.backend, c)
+      const repoDir = deps.trial?.repoDir ?? (await checkout(created.backend, c))
+      if (deps.trial) await prepareDeclaredPackageManager(created.backend, repoDir)
       live()
       for (const agent of caseAgents(deps)) {
         await agent.prepare?.(created.backend)
@@ -1281,6 +1285,15 @@ export async function runCase(
     return stoppedAs(message, errorCause(message))
   } finally {
     signal?.removeEventListener('abort', onAbort)
-    await stopSandbox()
+    try {
+      if (deps.trial && held.sandbox && !signal?.aborted) {
+        await must(
+          held.sandbox.backend,
+          `git -C ${deps.trial.repoDir} bundle create /tmp/delivery.bundle ${c.baseSha}..HEAD`,
+        )
+      }
+    } finally {
+      await stopSandbox()
+    }
   }
 }
