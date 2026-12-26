@@ -36,6 +36,7 @@ export const DOCTOR_SAY_CODES = [
   'agent_guide_missing',
   'lockfile_missing',
   'test_entry_missing',
+  'go_image_needed',
   'ok_issues',
   'ok_app_access',
   'ok_app_events',
@@ -60,6 +61,7 @@ export const DOCTOR_SAY_CODES = [
   'ok_lockfile',
   'ok_test_entry',
   'ok_not_applicable',
+  'ok_go_module',
 ] as const
 
 /** Every thing the doctor tries to read; an item it could not read says which, so the panel can name it. */
@@ -305,7 +307,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `This repository uses the ${v.image} sandbox image, and the ${v.provider} account has no template for it, so a run cannot start.`,
     repair: (v) =>
       v.provider === 'e2b'
-        ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
+        ? `Build the template: pnpm e2b:template --${v.image}. Or choose the default image on the page of the repository.`
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
   ...openRouterSentences({
@@ -366,6 +368,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `${v.repo} has no saved checks, its recipe declares none and package.json on ${v.ref} has no test script, so the default check npm test has nothing to run.`,
     repair: () =>
       'Add a "test" script to package.json, or save the checks in the panel or in .factory/setup.json.',
+  },
+  go_image_needed: {
+    cause: (v) =>
+      `${v.file} on ${v.ref} makes ${v.repo} a Go repository, and its sandbox image is ${v.image}, which has no Go toolchain, so its tests and linters cannot run.`,
+    repair: () => 'Choose the Go image on the page of the repository.',
   },
   ok_issues: { cause: () => 'Issues are on.', repair: () => '' },
   ok_app_access: {
@@ -457,8 +464,12 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_not_applicable: {
+    cause: (v) => `Does not apply: ${v.repo} has no package.json, go.work or go.mod on ${v.ref}.`,
+    repair: () => '',
+  },
+  ok_go_module: {
     cause: (v) =>
-      `Does not apply: ${v.repo} has no package.json on ${v.ref}, and the factory knows no other ecosystem's files yet.`,
+      `${v.file} on ${v.ref} makes ${v.repo} a Go repository: the Go sandbox image has Go, task and golangci-lint for it, and go.sum pins its modules, not a lockfile.`,
     repair: () => '',
   },
   ok_sandbox_slots: {

@@ -1,6 +1,7 @@
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
 import { whenSlotFree } from './sandbox-slot'
+import { GO_PROXY, GO_SUMDB } from './sandbox-toolchain'
 
 /** A destination the sandbox may reach, optionally with headers the firewall attaches to it. */
 export type EgressRule = {
@@ -30,7 +31,15 @@ export type ListedSandbox = { id: string; startedAt: Date; metadata: Record<stri
 export type ListedSnapshot = { id: string; createdAt?: Date; sizeBytes?: number }
 
 /** The images a repository may choose between. */
-export type SandboxImage = 'default' | 'browser'
+export type SandboxImage = 'default' | 'browser' | 'go'
+
+/**
+ * The domains an image needs beyond what every run allows: the `go` image fetches modules and toolchains from the
+ * Go module proxy and checks them against the checksum database. Never with a credential: neither rule has headers.
+ */
+export function imageEgress(image: SandboxImage | undefined): EgressRule[] {
+  return image === 'go' ? [{ domain: GO_PROXY }, { domain: GO_SUMDB }] : []
+}
 
 export type SandboxSpec = {
   /** Recorded on the sandbox when the provider can, so a listing says who owns it. */
@@ -43,7 +52,10 @@ export type SandboxSpec = {
    * downloads, so the next sandbox does not fetch them again. A provider that cannot keeps nothing.
    */
   cacheKey?: string
-  /** The image the sandbox starts from. Absent is `default`; `browser` has a headless browser preinstalled. */
+  /**
+   * The image the sandbox starts from. Absent is `default`; `browser` has a headless browser preinstalled; `go` has
+   * a Go toolchain, `task` and `golangci-lint`.
+   */
   image?: SandboxImage
 }
 

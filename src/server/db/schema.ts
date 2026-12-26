@@ -818,8 +818,11 @@ export const repository = pgTable('repository', {
   linearLabel: text('linear_label'),
   /** The checks a commit must pass: `[{ name, command }]`. Empty means `npm test`. */
   checks: jsonb('checks').$type<{ name: string; command: string; artifacts?: string[] }[]>(),
-  /** The sandbox image: `browser` has a headless browser preinstalled; `default` is the plain one. */
-  sandboxImage: text('sandbox_image', { enum: ['default', 'browser'] })
+  /**
+   * The sandbox image: `browser` has a headless browser preinstalled, `go` a Go toolchain with `task` and
+   * `golangci-lint`; `default` is the plain one.
+   */
+  sandboxImage: text('sandbox_image', { enum: ['default', 'browser', 'go'] })
     .notNull()
     .default('default'),
   /** Commands that rewrite files (a formatter) and decide nothing, run before each round of checks. */

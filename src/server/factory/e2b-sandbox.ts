@@ -23,7 +23,7 @@ import {
   waitAfterDrop,
   wrapCommand,
 } from './e2b-reattach'
-import { E2B_BROWSER_TEMPLATE, E2B_TEMPLATE } from './e2b-template'
+import { E2B_BROWSER_TEMPLATE, E2B_GO_TEMPLATE, E2B_TEMPLATE } from './e2b-template'
 import { SANDBOX_TOOLCHAIN } from './sandbox-toolchain'
 import type {
   ExecuteResult,
@@ -103,13 +103,17 @@ export async function templateTagExists(template: string, getTags: TagReader): P
   }
 }
 
+/**
+ * The go image needs no variables of its own: its Go settings are in the user's `go env` file and its tools in
+ * /usr/local/bin, which E2B keeps although it drops the Dockerfile's `ENV`.
+ */
 export function envFor(image?: SandboxSpec['image']): Record<string, string> {
   return image === 'browser' ? { ...SANDBOX_ENV, ...BROWSER_ENV } : SANDBOX_ENV
 }
 
 /** The template an image starts from. */
 export const templateFor = (image?: SandboxSpec['image']) =>
-  image === 'browser' ? E2B_BROWSER_TEMPLATE : E2B_TEMPLATE
+  image === 'browser' ? E2B_BROWSER_TEMPLATE : image === 'go' ? E2B_GO_TEMPLATE : E2B_TEMPLATE
 
 /**
  * The egress policy for a spec: only the listed domains, everything else denied, and the headers of a rule

@@ -350,6 +350,26 @@ describe('creating a docker sandbox', () => {
     expect(all().filter((c) => c.includes('mitmdump --listen-port 18080')).length).toBe(1)
   })
 
+  it('builds the go image on the default one from Dockerfile.go, once, and starts a go sandbox from it', async () => {
+    const { docker, all } = fakeDocker((args) =>
+      args.join(' ').startsWith('image inspect') ? { stdout: '', stderr: '', code: 1 } : undefined,
+    )
+    const sandboxes = provider({ docker, sleep: instant })
+
+    await (await sandboxes.create({ ...spec, image: 'go' })).stop()
+    await (await sandboxes.create({ ...spec, image: 'go' })).stop()
+
+    const builds = all().filter((c) => c.startsWith('build '))
+    expect(builds).toHaveLength(2)
+    expect(builds[0]).toMatch(/^build -t aifactory-sandbox:5 /)
+    expect(builds[1]).toMatch(
+      /^build -t aifactory-sandbox-go:1 --build-arg BASE=aifactory-sandbox:5 -f \S*ops\/sandbox\/Dockerfile\.go /,
+    )
+    const sandboxRun = all().find((c) => c.includes('-e HTTPS_PROXY'))!
+    expect(sandboxRun).toContain('aifactory-sandbox-go:1')
+    expect(sandboxRun).not.toContain('aifactory-sandbox-browser')
+  })
+
   it('says so when the proxy can make no certificate', async () => {
     const { docker } = fakeDocker((args) =>
       args[0] === 'run' && args.includes('cat') ? ok('') : undefined,
