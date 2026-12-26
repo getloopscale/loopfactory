@@ -9,6 +9,7 @@ import type { CodexLoginState } from '../../shared/panel'
 
 import { saveCodexLogin } from './codex-auth'
 import { parseCodexResult } from './harness-codex'
+import { ownMessage as message } from './error-message'
 
 /**
  * Changing the factory's Codex account from the panel. It is LoopZero's OpenAI device login: the owner opens
@@ -123,8 +124,6 @@ export function verdictOf(exitCode: number, stdout: string, stderr: string): str
   }
   return result.summary.slice(0, 200) || 'o Codex recusou a conta'
 }
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
  * Starts the login and answers with the code and the address, without waiting for the owner. A login

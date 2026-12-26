@@ -22,8 +22,7 @@ import {
 } from './promotion-merge'
 import { mergeQueueRefusal } from './merge-queue'
 import { selfCiRefusal } from './self-ci'
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+import { ownMessage as message } from './error-message'
 
 /** GitHub failing: not a refusal of the work, so whatever was doing it fails and repeats. */
 export const GITHUB_SERVER_ERROR = /^GitHub answered 5\d\d\b/
