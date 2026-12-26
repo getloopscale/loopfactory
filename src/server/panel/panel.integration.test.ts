@@ -54,6 +54,7 @@ import {
   roleModels,
   taskDetail,
 } from './queries'
+import type { enterMergeFrom } from '../factory/merge-task'
 import { runContinuation } from '../factory/run-support'
 import { sendBackWithdrawn } from '../factory/send-back'
 import { retryWaiting, runConflictRetries, runDueRetries } from './retry-waiting'
@@ -879,14 +880,29 @@ describe('actions', () => {
         ),
       ),
   })
+  /** The merges an approval queued: the `merge-task` jobs, by task and commit. */
+  const merges: { taskId: number; sha: string }[] = []
+  /** `enterMergeFrom` with the job recorded here instead of the job backend; the rest as the real one writes it. */
+  const approveDeps = () => ({
+    ...deps(),
+    enterMerge: (async (taskId, detail, claim) =>
+      getDb().transaction(async (tx) => {
+        if (!(await claim(tx as never))) return false
+        await tx.insert(stageEvent).values({ taskId, stage: 'merge', detail })
+        await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
+        merges.push({ taskId, sha: detail.sha })
+        return true
+      })) satisfies typeof enterMergeFrom,
+  })
   beforeEach(() => {
     queued.length = 0
+    merges.length = 0
     api = new FakeGithub()
     resumed.length = 0
     snapshotsDeleted.length = 0
   })
 
-  it('exposes a newly handed-over task in an empty inbox and approves its pushed commit', async () => {
+  it('exposes a newly handed-over task in an empty inbox, and its approval takes it to merge and out of the inbox', async () => {
     const db = getDb()
     expect(await inbox(db)).toEqual([])
 
@@ -895,7 +911,18 @@ describe('actions', () => {
     const id = await seed(
       'handoff',
       { headSha, pullRequestUrl: 'https://github.com/paulo/app/pull/1' },
-      [{ stage: 'handoff', detail: { reason } }],
+      [
+        {
+          stage: 'handoff',
+          detail: {
+            reason,
+            branch: 'factory/303',
+            attempts: 2,
+            costUsd: 1.5,
+            cause: 'owner_approval',
+          },
+        },
+      ],
     )
 
     const items = await inbox(db)
@@ -903,21 +930,56 @@ describe('actions', () => {
       { kind: 'handoff', summary: reason, task: { id, headSha, approved: false } },
     ])
     const selected = items[0].task.id
-    expect(await approve(deps(), selected)).toMatchObject({ sha: headSha })
+    expect(await approve(approveDeps(), selected)).toMatchObject({ sha: headSha, merging: true })
     expect(await taskDetail(db, selected)).toMatchObject({
-      task: { approved: true },
+      task: { approved: true, stage: 'merge' },
       decisions: [{ kind: 'approve', sha: headSha }],
     })
+    expect(merges).toEqual([{ taskId: id, sha: headSha }])
+    const [merge] = await db
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'merge')))
+    const issueNumber = (await db.select().from(task).where(eq(task.id, id)))[0].issueNumber
+    expect(merge.detail).toMatchObject({
+      branch: 'factory/303',
+      sha: headSha,
+      attempts: 2,
+      costUsd: 1.5,
+      title: `Issue ${issueNumber} (#${issueNumber})`,
+    })
+    expect(await inbox(db)).toEqual([])
+  })
+
+  it('refuses to merge a handed-over task whose commit moved before the approval, and records nothing', async () => {
+    const db = getDb()
+    const id = await seed('handoff', { headSha: 'abc' }, [{ stage: 'handoff', detail: {} }])
+    const moving = {
+      ...approveDeps(),
+      enterMerge: (async (taskId, detail, claim) => {
+        // A new push lands between the page's read and the claim.
+        await db.update(task).set({ headSha: 'def' }).where(eq(task.id, taskId))
+        return approveDeps().enterMerge(taskId, detail, claim)
+      }) satisfies typeof enterMergeFrom,
+    }
+
+    await expect(approve(moving, id)).rejects.toThrow(ActionRefused)
+    expect(await db.select().from(decision).where(eq(decision.taskId, id))).toEqual([])
+    expect(merges).toEqual([])
+    expect((await db.select().from(task).where(eq(task.id, id)))[0].stage).toBe('handoff')
   })
 
   it('approves the commit the pull request is at, and only a task that has one', async () => {
     const id = await seed('done', { headSha: 'abc' })
-    expect(await approve(deps(), id)).toMatchObject({ sha: 'abc' })
+    expect(await approve(approveDeps(), id)).toMatchObject({ sha: 'abc' })
     expect(await getDb().select().from(decision)).toMatchObject([{ kind: 'approve', sha: 'abc' }])
+    // Work that is done is approved and nothing more: no merge is queued and it stays where it is.
+    expect(merges).toEqual([])
+    expect((await getDb().select().from(task).where(eq(task.id, id)))[0].stage).toBe('done')
 
     const running = await seed('build')
-    await expect(approve(deps(), running)).rejects.toThrow(ActionRefused)
-    await expect(approve(deps(), 999)).rejects.toThrow(/does not exist/)
+    await expect(approve(approveDeps(), running)).rejects.toThrow(ActionRefused)
+    await expect(approve(approveDeps(), 999)).rejects.toThrow(/does not exist/)
   })
 
   // Each case seeds a task in every stage, several times over: more than the default five seconds on a busy machine.
@@ -954,11 +1016,11 @@ describe('actions', () => {
 
       it('approve', async () => {
         const no = 'only a task with a pull request can be approved'
-        expect(await refusals({ headSha: 'abc' }, (id) => approve(deps(), id))).toEqual({
+        expect(await refusals({ headSha: 'abc' }, (id) => approve(approveDeps(), id))).toEqual({
           ...inEvery(except('done', 'handoff'), no),
           ...merging,
         })
-        expect(await refusals({}, (id) => approve(deps(), id))).toEqual({
+        expect(await refusals({}, (id) => approve(approveDeps(), id))).toEqual({
           ...inEvery(TASK_STAGES, no),
           ...merging,
         })
