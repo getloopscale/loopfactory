@@ -230,6 +230,7 @@ export async function release(
   if (!row) throw new ReleaseRefused(`task ${taskId} does not exist`)
   const allowed = outcome(row, 'release')
   if (allowed.kind !== 'action') throw new ReleaseRefused(allowed.reason)
+  if (await keepsTheMerge(deps.db, row.repository)) throw new ReleaseRefused(KEEPS_THE_MERGE)
   // Integrated work with a commit is released; so is work resolved with no change, by its resolving commit.
   const resolvedAnchor = isResolvedAnchor(row)
   const pre = resolvedAnchor ? undefined : await latestPreRelease(deps.db, taskId)
@@ -608,6 +609,19 @@ async function refuseWhilePublishing(
     ? `Version Packages #${waiting.versionPullRequest}`
     : 'its Version Packages pull request'
   throw new ReleaseRefused(`a publication of ${repo} still waits for ${what} to publish`)
+}
+
+/** Why a repository that keeps the merge gets no release from the factory (#1550). */
+export const KEEPS_THE_MERGE =
+  'this repository keeps its own merge (delivery: pull request), so the factory promotes, tags and releases nothing there'
+
+/** Whether the repository's delivery is `pull_request`: the factory opens pull requests there and nothing more (#1550). */
+async function keepsTheMerge(db: Database, fullName: string): Promise<boolean> {
+  const [saved] = await db
+    .select({ delivery: repository.delivery })
+    .from(repository)
+    .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
+  return saved?.delivery === 'pull_request'
 }
 
 /** Whether the workflow a pushed tag starts is what publishes the repository (`repository.publish_mode`). */

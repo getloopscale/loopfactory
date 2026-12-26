@@ -840,6 +840,13 @@ export const repository = pgTable('repository', {
   harness: text('harness'),
   reviewer: text('reviewer'),
   releaseMode: text('release_mode', { enum: ['manual', 'trial', 'auto'] }),
+  /**
+   * How approved work is delivered: `integrate` merges it, promotes and tags it; `pull_request` opens the pull request
+   * and stops, for a repository whose owner keeps the merge (#1550).
+   */
+  delivery: text('delivery', { enum: ['integrate', 'pull_request'] })
+    .notNull()
+    .default('integrate'),
   /** Whether the reviewer reads pull requests the factory did not open, by authors with write access. */
   reviewExternalPulls: boolean('review_external_pulls').notNull().default(false),
   /** How long a run may last in this repository, in minutes; absent means the factory's default. */
