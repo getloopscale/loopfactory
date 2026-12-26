@@ -8142,6 +8142,60 @@ describe('release', () => {
     expect(await stageOf(id)).toBe('done')
   })
 
+  it('finishes the release when GitHub merged the promotion but answered a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}')
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(seen.releases.at(-1)).toMatchObject({ tag: 'v1.3.0', sha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
+  it('still refuses a release whose merge failed and left the release branch without the head', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    // The release branch holds nothing of what was promoted: the merge did not happen.
+    repo().holds(repo().resolve('main'), [])
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(/GitHub did not merge it: GitHub answered 502/)
+
+    expect(await stageOf(id)).toBe('done')
+    expect(seen.releases.filter((r) => r.tag === 'v1.3.0')).toEqual([])
+  })
+
+  it('refuses, giving the task back, when the release branch cannot be read after a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+    githubApi.fail('recentCommits', new Error('GitHub answered 503 listing the commits of main'))
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(
+      /GitHub answered 502 .*reading main to tell whether it merged failed: GitHub answered 503/s,
+    )
+
+    expect(await stageOf(id)).toBe('done')
+  })
+
   it('gives the claim of a resolved task back when GitHub does not merge the promotion', async () => {
     const id = await resolvedWork(10, 'res0001')
     githubApi.fail('mergePullRequest', new Error('GitHub answered 405 merging'))
