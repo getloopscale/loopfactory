@@ -123,7 +123,7 @@ type Form = {
   reviewer: string
   release: string
   delivery: RepositoryDelivery
-  image: 'default' | 'browser'
+  image: 'default' | 'browser' | 'go'
   runLimit: string
   author: { name: string; email: string }
   atRisk: string
@@ -401,11 +401,16 @@ function Settings({
         <select
           aria-label={s.sandboxImage}
           value={image}
-          onChange={(e) => setImage(e.target.value === 'browser' ? 'browser' : 'default')}
+          onChange={(e) =>
+            setImage(
+              e.target.value === 'browser' || e.target.value === 'go' ? e.target.value : 'default',
+            )
+          }
           className={`mt-1 ${selectClass}`}
         >
           <option value="default">{s.imageDefault}</option>
           <option value="browser">{s.imageBrowser}</option>
+          <option value="go">{s.imageGo}</option>
         </select>
         <span className="text-muted-foreground">{s.sandboxImageHelp}</span>
       </label>

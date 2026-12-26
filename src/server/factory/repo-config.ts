@@ -84,7 +84,8 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     reviewer: row.reviewer ?? undefined,
     releaseMode: row.releaseMode ?? undefined,
     delivery: row.delivery === 'pull_request' ? 'pull_request' : undefined,
-    sandboxImage: row.sandboxImage === 'browser' ? 'browser' : undefined,
+    sandboxImage:
+      row.sandboxImage === 'browser' || row.sandboxImage === 'go' ? row.sandboxImage : undefined,
     runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
     commitAuthor: row.commitAuthor ?? undefined,
   }

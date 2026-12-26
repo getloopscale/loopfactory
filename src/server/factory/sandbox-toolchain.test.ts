@@ -1,0 +1,30 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import { GO_PROXY, GO_SUMDB, SANDBOX_TOOLCHAIN } from './sandbox-toolchain'
+
+const goDockerfile = readFileSync(resolve('ops/sandbox/Dockerfile.go'), 'utf8')
+const arg = (name: string) => new RegExp(`^ARG ${name}=(.+)$`, 'm').exec(goDockerfile)?.[1]
+
+describe('the go image', () => {
+  it('installs the versions sandbox-toolchain.ts names', () => {
+    expect(arg('GO_VERSION')).toBe(SANDBOX_TOOLCHAIN.go)
+    expect(arg('TASK_VERSION')).toBe(SANDBOX_TOOLCHAIN.task)
+    expect(arg('GOLANGCI_LINT_VERSION')).toBe(SANDBOX_TOOLCHAIN.golangciLint)
+  })
+
+  it('fetches modules only through the proxy and checks them against the checksum database', () => {
+    expect(goDockerfile).toContain(`GOPROXY=https://${GO_PROXY} `)
+    expect(goDockerfile).not.toMatch(/GOPROXY=\S*direct/)
+    expect(goDockerfile).toContain(`GOSUMDB=${GO_SUMDB}`)
+    expect(goDockerfile).toContain('GOTOOLCHAIN=auto')
+    expect(goDockerfile).toContain('GOMODCACHE=/cache/go/mod')
+  })
+
+  it('is built on the default image', () => {
+    expect(goDockerfile).toMatch(/^ARG BASE=/m)
+    expect(goDockerfile).toMatch(/^FROM \$\{BASE\}$/m)
+  })
+})

@@ -27,6 +27,7 @@ import type { RepositorySettings } from '../github/pulls'
 import { missingRoutedEvents } from '../ingest/decide'
 
 import { highestVersion, nextVersion } from './release'
+import type { SandboxImage } from './sandbox'
 
 /**
  * The repository doctor: what stands between a repository and a delivered pull request, found before a
@@ -205,6 +206,10 @@ export type DoctorFacts = {
   manifest: Read<string | undefined>
   /** The lockfile beside it, when there is one. */
   lockfile: Read<string | undefined>
+  /** The Go manifest at the root of the integration branch (`go.work`, else `go.mod`), undefined when there is none. */
+  goModule: Read<string | undefined>
+  /** The sandbox image the repository chose; a setting, not a read. */
+  image: SandboxImage
   /** Whether the recipe on the integration branch declares checks. */
   recipeChecks: Read<boolean>
   /** Whether the owner saved checks for the repository. */
@@ -719,21 +724,29 @@ export function providerChecksItem(
 /** The files the doctor looks for at the root, which `doctor-facts.ts` reads. */
 export const AGENT_GUIDES = ['AGENTS.md', 'CLAUDE.md'] as const
 export const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lockb'] as const
+/** The files that make a repository a Go one, the workspace first. */
+export const GO_MANIFESTS = ['go.work', 'go.mod'] as const
 
 /** What was tried for a file of the repository, with the ref it was read on. */
 export const fileTried = (repo: string, path: string, ref: string) =>
   triedOf('file', { repo, path, ref })
 
-/** Whether `package.json` says the item does not apply, or could not be read. */
+type CodebaseFacts = Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'goModule'>
+
+/**
+ * With no package.json, what the item is: not applicable for a repository the factory knows no files of, unknown
+ * when the Go manifest could not be read, and for a Go repository what `go` says. Undefined with a package.json.
+ */
 function withoutManifest(
   id: DoctorItemId,
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest'>,
+  facts: CodebaseFacts,
+  go: (file: string) => DoctorItem,
 ): DoctorItem | undefined {
-  const { manifest, repo, integration } = facts
-  if (manifest.read && manifest.value === undefined) {
-    return fine(id, 'ok_not_applicable', { repo, ref: integration })
-  }
-  return undefined
+  const { manifest, goModule, repo, integration } = facts
+  if (!manifest.read || manifest.value !== undefined) return undefined
+  if (!goModule.read) return unknownItem(id, goModule)
+  if (goModule.value !== undefined) return go(goModule.value)
+  return fine(id, 'ok_not_applicable', { repo, ref: integration })
 }
 
 export function agentGuideItem(facts: Pick<DoctorFacts, 'repo' | 'integration' | 'guide'>) {
@@ -744,12 +757,13 @@ export function agentGuideItem(facts: Pick<DoctorFacts, 'repo' | 'integration' |
   return problem('agent_guide', 'warn', 'agent_guide_missing', { repo, ref })
 }
 
-export function lockfileItem(
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'lockfile'>,
-): DoctorItem {
+export function lockfileItem(facts: CodebaseFacts & Pick<DoctorFacts, 'lockfile'>): DoctorItem {
   const { repo, integration: ref, manifest, lockfile } = facts
   if (!manifest.read) return unknownItem('lockfile', manifest)
-  const none = withoutManifest('lockfile', facts)
+  // go.sum pins the modules of a Go repository, and the go command checks it: no lockfile to look for.
+  const none = withoutManifest('lockfile', facts, (file) =>
+    fine('lockfile', 'ok_go_module', { repo, ref, file }),
+  )
   if (none) return none
   if (!lockfile.read) return unknownItem('lockfile', lockfile)
   if (lockfile.value !== undefined)
@@ -813,12 +827,17 @@ export function suggestedChecks({
 }
 
 export function testEntryItem(
-  facts: Pick<DoctorFacts, 'repo' | 'integration' | 'manifest' | 'recipeChecks' | 'savedChecks'>,
+  facts: CodebaseFacts & Pick<DoctorFacts, 'recipeChecks' | 'savedChecks' | 'image'>,
 ): DoctorItem {
   const { repo, integration: ref, manifest, recipeChecks, savedChecks } = facts
-  const none = withoutManifest('test_entry', facts)
-  if (none) return none
   const ok = (source: string) => fine('test_entry', 'ok_test_entry', { source })
+  // Only the go image has the Go toolchain a Go repository's tests and linters need.
+  const none = withoutManifest('test_entry', facts, (file) =>
+    facts.image === 'go'
+      ? fine('test_entry', 'ok_go_module', { repo, ref, file })
+      : problem('test_entry', 'warn', 'go_image_needed', { repo, ref, file, image: facts.image }),
+  )
+  if (none) return none
   if (savedChecks) return ok('the checks saved for the repository')
   if (recipeChecks.read && recipeChecks.value) return ok('the recipe')
   const script =

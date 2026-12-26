@@ -34,9 +34,20 @@ const MAX_OUTPUT = 20 * 1024 * 1024
 /** Everything this provider creates carries this label, so what a crash left behind can be found. */
 const LABEL = 'aifactory.sandbox'
 const IMAGE = 'aifactory-sandbox:5'
-const BROWSER_IMAGE = 'aifactory-sandbox-browser:5'
 
-const imageOf = (image: SandboxSpec['image']) => (image === 'browser' ? BROWSER_IMAGE : IMAGE)
+/** The images built on the default one, each from its own Dockerfile in ops/sandbox. */
+const DERIVED_IMAGES = {
+  browser: { tag: 'aifactory-sandbox-browser:5', dockerfile: 'Dockerfile.browser' },
+  go: { tag: 'aifactory-sandbox-go:1', dockerfile: 'Dockerfile.go' },
+} as const
+type DerivedImage = keyof typeof DERIVED_IMAGES
+const derived = (image: SandboxSpec['image']): DerivedImage | undefined =>
+  image === 'browser' || image === 'go' ? image : undefined
+
+const imageOf = (image: SandboxSpec['image']) => {
+  const name = derived(image)
+  return name ? DERIVED_IMAGES[name].tag : IMAGE
+}
 const PROXY_IMAGE = 'mitmproxy/mitmproxy:11'
 const CA_VOLUME = 'aifactory-mitm-ca'
 const WORKDIR = '/work'
@@ -525,18 +536,19 @@ async function buildImageIfMissing(docker: Docker): Promise<void> {
   await must(docker, ['build', '-t', IMAGE, resolve(process.cwd(), 'ops/sandbox')])
 }
 
-/** The browser image, built on the default one the first time a repository that chose it needs it. */
-async function buildBrowserImageIfMissing(docker: Docker): Promise<void> {
-  if ((await docker(['image', 'inspect', BROWSER_IMAGE])).code === 0) return
+/** An image built on the default one (browser, go), built the first time a repository that chose it needs it. */
+async function buildDerivedImageIfMissing(docker: Docker, image: DerivedImage): Promise<void> {
+  const { tag, dockerfile } = DERIVED_IMAGES[image]
+  if ((await docker(['image', 'inspect', tag])).code === 0) return
   const dir = resolve(process.cwd(), 'ops/sandbox')
   await must(docker, [
     'build',
     '-t',
-    BROWSER_IMAGE,
+    tag,
     '--build-arg',
     `BASE=${IMAGE}`,
     '-f',
-    resolve(dir, 'Dockerfile.browser'),
+    resolve(dir, dockerfile),
     dir,
   ])
 }
@@ -821,27 +833,27 @@ export function dockerSandboxProvider(deps: DockerProviderDeps = {}): IsolatedSa
   const rulesRoot = deps.rulesRoot ?? tmpdir()
   let image: Promise<void> | undefined
   let ca: Promise<string> | undefined
-  let browser: Promise<void> | undefined
+  const builds: Partial<Record<DerivedImage, Promise<void>>> = {}
   const prepared = (wanted: SandboxSpec['image']) => {
-    if (wanted === 'browser') {
-      browser ??= buildImageIfMissing(docker)
-        .then(() => buildBrowserImageIfMissing(docker))
-        .catch((error) => {
-          browser = undefined
-          throw error
-        })
-    }
     image ??= buildImageIfMissing(docker).catch((error) => {
       image = undefined
       throw error
     })
+    const name = derived(wanted)
+    // A derived image is built on the default one, so it waits for that build instead of starting a second.
+    if (name) {
+      builds[name] ??= image
+        .then(() => buildDerivedImageIfMissing(docker, name))
+        .catch((error) => {
+          delete builds[name]
+          throw error
+        })
+    }
     ca ??= readOrMakeCa(docker).catch((error) => {
       ca = undefined
       throw error
     })
-    return Promise.all([image, ca, wanted === 'browser' ? browser : undefined]).then(
-      ([, cert]) => cert,
-    )
+    return Promise.all([image, ca, name ? builds[name] : undefined]).then(([, cert]) => cert)
   }
 
   return {

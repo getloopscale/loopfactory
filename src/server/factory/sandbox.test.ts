@@ -4,6 +4,7 @@ import { FakeSandbox } from './fake-sandbox'
 import {
   assertIsolated,
   createIsolatedSandbox,
+  imageEgress,
   IsolationRefused,
   restoreIsolatedSandbox,
 } from './sandbox'
@@ -134,5 +135,19 @@ describe('terminals', () => {
     await term.resize(100, 30)
     term.write('exit\n')
     expect(await term.wait()).toEqual({ exitCode: 0 })
+  })
+})
+
+describe('imageEgress', () => {
+  it('lets the go image reach the Go module proxy and checksum database, with no credential', () => {
+    const rules = imageEgress('go')
+    expect(rules).toEqual([{ domain: 'proxy.golang.org' }, { domain: 'sum.golang.org' }])
+    expect(rules.every((rule) => rule.headers === undefined)).toBe(true)
+  })
+
+  it('adds nothing for the other images', () => {
+    expect(imageEgress(undefined)).toEqual([])
+    expect(imageEgress('default')).toEqual([])
+    expect(imageEgress('browser')).toEqual([])
   })
 })
