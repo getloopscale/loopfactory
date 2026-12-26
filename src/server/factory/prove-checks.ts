@@ -7,7 +7,13 @@ import { ensureBranches, integrationBranch } from './branches'
 import { cloneRepository } from './clone'
 import { prepareDeclaredPackageManager } from './package-manager'
 import { dropGithubCredential, githubEgress } from './credential-renewal'
-import { DEFAULT_CHECKS, runChecks, type CheckResult, type CheckSpec } from './evidence'
+import {
+  DEFAULT_CHECKS,
+  PROOF_OUTPUT_LIMIT,
+  runChecks,
+  type CheckResult,
+  type CheckSpec,
+} from './evidence'
 import { withRecipe, type Recipe } from './recipe'
 import type { RepoConfig } from './repo-config'
 import { must } from './run-support'
@@ -218,7 +224,12 @@ export async function proveChecks(
     await prepareDeclaredPackageManager(sandbox.backend, repoDir)
     const sha = (await must(sandbox.backend, `git -C ${repoDir} rev-parse HEAD`)).stdout.trim()
     const run = async (list: CheckSpec[]) =>
-      provenResults(list, await runChecks(sandbox.backend, repoDir, list, limitMs))
+      provenResults(
+        list,
+        await runChecks(sandbox.backend, repoDir, list, limitMs, {
+          outputLimit: PROOF_OUTPUT_LIMIT,
+        }),
+      )
     const setup = options.setup ? await run(options.setup(config)) : undefined
     const list = checks === 'effective' ? effectiveChecks(config) : checks
     if (checks === 'effective' && new Set(list.map((check) => check.name)).size !== list.length) {

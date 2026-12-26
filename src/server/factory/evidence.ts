@@ -33,6 +33,30 @@ export type Verdict = { open: true } | { open: false; reasons: string[] }
 const OUTPUT_TAIL = 4_000
 
 /**
+ * How much of a check's output a proof keeps. A proof is read by a person on the Repositories page, who expects the
+ * log from its first line; the sandbox lets a stream grow to megabytes, so a longer one keeps its start and its end.
+ */
+export const PROOF_OUTPUT_LIMIT = 200_000
+
+/**
+ * Output within `limit` characters, from its first line: a longer one keeps its start and its end, each cut at a
+ * line boundary, with one line between them that says how much was left out.
+ */
+export function headAndTail(output: string, limit: number): string {
+  if (output.length <= limit) return output
+  const half = Math.floor(limit / 2)
+  let head = output.slice(0, half)
+  const headEnd = head.lastIndexOf('\n')
+  if (headEnd > 0) head = head.slice(0, headEnd + 1)
+  let tail = output.slice(-half)
+  const tailStart = tail.indexOf('\n')
+  if (tailStart >= 0 && tailStart < tail.length - 1) tail = tail.slice(tailStart + 1)
+  const left = output.length - head.length - tail.length
+  const sep = head.endsWith('\n') ? '' : '\n'
+  return `${head}${sep}… ${left} characters not shown …\n${tail}`
+}
+
+/**
  * Output as Postgres can keep it. Text and jsonb refuse the NUL byte, which a tool may print (Vite names a virtual
  * module `\0@loopzero/route-manifest` in its warnings), and a refused insert of the evidence left the task in verify
  * with nothing recorded. The byte becomes U+2400, the sign for it, so the output still shows where it was.
@@ -53,17 +77,25 @@ export async function runChecks(
   repoDir: string,
   checks: CheckSpec[],
   timeoutMs: number,
-  { fullFailureOutput = false }: { fullFailureOutput?: boolean } = {},
+  {
+    fullFailureOutput = false,
+    outputLimit,
+  }: {
+    fullFailureOutput?: boolean
+    /** Keep the output from its first line up to this many characters (start and end when longer), not its tail. */
+    outputLimit?: number
+  } = {},
 ): Promise<CheckResult[]> {
+  const keep = { fullFailureOutput, outputLimit }
   const results: CheckResult[] = []
   for (const check of checks) {
-    const first = await runCheck(backend, repoDir, check, timeoutMs, fullFailureOutput)
+    const first = await runCheck(backend, repoDir, check, timeoutMs, keep)
     results.push(first)
     // A test that fails under load passes when run again, and failing the task for it costs an attempt the
     // agent cannot use: its change did not cause it. Both runs stay in the evidence, and the gate reads the
     // last. A check that ran out of time is not run again, since that would double the wait.
     if (!first.passed && !first.timedOut) {
-      results.push(await runCheck(backend, repoDir, check, timeoutMs, fullFailureOutput))
+      results.push(await runCheck(backend, repoDir, check, timeoutMs, keep))
     }
   }
   return results
@@ -157,7 +189,10 @@ async function runCheck(
   repoDir: string,
   check: CheckSpec,
   timeoutMs: number,
-  fullFailureOutput = false,
+  {
+    fullFailureOutput = false,
+    outputLimit,
+  }: { fullFailureOutput?: boolean; outputLimit?: number } = {},
 ): Promise<CheckResult> {
   const started = Date.now()
   const run = await backend.execute(`cd ${repoDir} && ${check.command}`, { timeoutMs })
@@ -173,7 +208,13 @@ async function runCheck(
     exitCode: run.exitCode,
     timedOut: run.timedOut ?? false,
     passed,
-    output: storable(fullFailureOutput && !passed ? output : output.slice(-OUTPUT_TAIL)),
+    output: storable(
+      fullFailureOutput && !passed
+        ? output
+        : outputLimit !== undefined
+          ? headAndTail(output, outputLimit)
+          : output.slice(-OUTPUT_TAIL),
+    ),
     durationMs,
     ...(captured ? { artifacts: captured.artifacts, omitted: captured.omitted } : {}),
   }

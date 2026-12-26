@@ -351,6 +351,35 @@ describe('proving the checks', () => {
       checks: [{ name: 'unit', command: 'pnpm test' }],
     })
   })
+
+  it('shows a long proof output from its first line in a block that scrolls', async () => {
+    const output = Array.from({ length: 80 }, (_, i) => `ok ${i + 1} - case`).join('\n')
+    api.post.mockResolvedValue(started())
+    api.get.mockResolvedValue({
+      proof: {
+        status: 'done',
+        results: [
+          {
+            name: 'unit',
+            command: 'pnpm test',
+            status: 'passed',
+            exitCode: 0,
+            durationMs: 10,
+            output,
+          },
+        ],
+        error: null,
+      },
+    })
+    mount(<ProveChecks repo={repo} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Prove these checks' }))
+    const block = await screen.findByText(
+      (_, el) => el?.tagName === 'PRE' && el.textContent === output,
+    )
+    expect(block.textContent?.startsWith('ok 1 - case')).toBe(true)
+    expect(block.className).toContain('overflow-auto')
+    expect(block.className).toContain('max-h-96')
+  })
 })
 
 describe('proving the checks twice in one mount', () => {

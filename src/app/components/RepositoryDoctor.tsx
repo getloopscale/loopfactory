@@ -253,7 +253,7 @@ function ProofResults({ results }: { results: ProvenCheck[] }) {
               </Badge>
             </div>
             {r.output ? (
-              <pre className="mt-1 overflow-x-auto font-mono text-xs text-muted-foreground">
+              <pre className="mt-1 max-h-96 overflow-auto font-mono text-xs text-muted-foreground">
                 {r.output}
               </pre>
             ) : null}
