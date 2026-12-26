@@ -691,7 +691,7 @@ export function providerChecksItem(
   const passedOn = tried.filter((name) => proofs[name]!.failed.length === 0)
   const names = (list: readonly (keyof typeof PROVIDER_LABEL)[]) =>
     list.map((name) => PROVIDER_LABEL[name]).join(', ')
-  const link = '/repositories'
+  const link = '/repositories#prove-checks'
   const failedOn = tried.find((name) => proofs[name]!.failed.length > 0)
   if (passedOn.length > 0 && failedOn) {
     return problem(

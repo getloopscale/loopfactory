@@ -338,12 +338,13 @@ export async function release(
       method: 'merge',
     })
   } catch (error) {
-    // A server error says nothing about the merge: GitHub may have merged it all the same. The release
-    // branch tells, and a release it already holds is finished, never refused and left without its tag.
+    // A failed merge may still have landed: GitHub can answer a server error to a merge it carried out, and
+    // the retry of that release is then refused as not mergeable. The release branch tells, and a promotion it
+    // already holds is finished, never refused and left without its tag.
     let landed: { sha: string } | undefined
     let unread = ''
     try {
-      landed = await mergedDespite(deps, row.repository, token, target, sha, error)
+      landed = await mergedDespite(deps, row.repository, token, target, sha)
     } catch (readError) {
       unread = `; reading ${target} to tell whether it merged failed: ${errorMessage(readError)}`
     }
@@ -372,13 +373,9 @@ export async function release(
   })
 }
 
-/** GitHub answered a server error, which leaves open whether the merge happened. */
-const serverError = (error: unknown) => /GitHub answered 5\d\d\b/.test(errorMessage(error))
-
 /**
- * The merge of a promotion GitHub answered with a server error but carried out: the head of the release
- * branch, when it holds the promoted head. Undefined for any other failure, or when the branch does not hold
- * it, so the release is refused as before.
+ * The merge of a promotion whose call failed but that landed all the same: the head of the release branch,
+ * when it holds the promoted head. Undefined when it does not, so the release is refused as before.
  */
 async function mergedDespite(
   deps: Pick<DeliverDeps, 'api'>,
@@ -386,9 +383,7 @@ async function mergedDespite(
   token: string,
   target: string,
   sha: string,
-  error: unknown,
 ): Promise<{ sha: string } | undefined> {
-  if (!serverError(error)) return undefined
   const [head] = await deps.api.recentCommits(repository, token, target, 1)
   if (!head) return undefined
   return (await deps.api.contains(repository, token, head, sha)) ? { sha: head } : undefined

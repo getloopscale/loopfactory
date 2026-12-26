@@ -9,13 +9,19 @@ export const SANDBOX_TOOLCHAIN = {
   nodeHeaders: '22.23.5',
   nodeHeadersDir: '/usr/local',
   /** The `go` image (ops/sandbox/Dockerfile.go): its Go, and the `task` and `golangci-lint` it installs. */
-  go: '1.25.5',
+  go: '1.26.12',
   task: '3.44.0',
-  golangciLint: '2.5.0',
+  golangciLint: '2.12.2',
 }
 
 /** The module proxy and checksum database the `go` image is set to use, the only Go domains it may reach. */
 export const GO_PROXY = 'proxy.golang.org'
+/**
+ * The proxy Go asks after GO_PROXY fails. GO_PROXY answers a large zip with a redirect to storage.googleapis.com,
+ * which the allowlist never holds (it is all of Google Cloud Storage, a place to upload a checkout to), and this one
+ * serves the zip itself. What it serves is still checked against GO_SUMDB, and a GOPRIVATE module never reaches it.
+ */
+export const GO_PROXY_FALLBACK = 'goproxy.cn'
 export const GO_SUMDB = 'sum.golang.org'
 
 /**

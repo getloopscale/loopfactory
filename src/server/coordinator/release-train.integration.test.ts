@@ -49,6 +49,8 @@ const repo = () => api.repo(REPO)
 beforeEach(() => {
   api = new FakeGithub()
   repo().prepare().ahead('main', 'develop', 1).tags.add('v1.2.3')
+  // The release branch holds nothing of develop until a merge lands: a merge that fails left it as it was.
+  repo().holds(repo().resolve('main'), [])
 })
 
 const deps = (releaseMode: ReleaseMode = 'manual'): CoordinatorDeps => ({
