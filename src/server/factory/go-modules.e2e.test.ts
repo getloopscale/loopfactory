@@ -62,8 +62,14 @@ describe.skipIf(!ready)('a Go module that requires a private one, on a real sand
       `${DIR}/main.go`,
       `package main\n\nimport _ "${imported}"\n\nfunc main() {}\n`,
     )
+    // The committed go.mod is what decides which repositories the token may read, as the integration branch does.
+    const recorded = await sh(
+      `cd ${DIR} && git init -q && git add -A && git -c user.name=e2e -c user.email=e2e@example.com commit -qm base`,
+    )
+    expect(recorded.exitCode).toBe(0)
     // go.sum is written by the download, as GOFLAGS=-mod=mod lets it.
     const downloaded = await downloadPrivateGoModules(sandbox.backend, DIR, owner, {
+      trustedRef: 'HEAD',
       mintRead: async (repositories) =>
         (await app.installationToken(repository, { read: repositories })).token,
       online: (step, read) => gate.during(step, read),

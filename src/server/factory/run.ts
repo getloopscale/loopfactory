@@ -957,7 +957,9 @@ export class Run {
     } else {
       await must(backend, `git -C ${repoDir} checkout -b ${branch}`)
     }
+    // What the token may read comes from the integration branch's commit, never from a branch an agent wrote.
     await downloadPrivateGoModules(backend, repoDir, row.repository.split('/')[0]!, {
+      trustedRef: baseSha,
       mintRead: async (repositories) =>
         (await c.deps.github.installationToken(row.repository, { read: repositories })).token,
       online: withToken,

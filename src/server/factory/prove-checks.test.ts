@@ -441,7 +441,7 @@ describe('proveChecks', () => {
     const owner = NAME.split('/')[0]
     const { deps, sandbox, repository } = world(
       script((command) =>
-        /^cat '[^']*go\.mod'/.test(command)
+        /^cat '[^']*go\.mod'/.test(command) || command.includes(" show 'HEAD:go.mod'")
           ? { stdout: `module x\nrequire github.com/${owner}/contracts v1.0.0\n` }
           : undefined,
       ),
@@ -458,6 +458,8 @@ describe('proveChecks', () => {
     await proveChecks(deps, repository, [TEST])
 
     expect(asked).toEqual([undefined, { read: ['contracts'] }])
+    // What the token may read comes from the commit cloned, the integration branch's head.
+    expect(sandbox.backend.commands.some((c) => c.includes(" show 'HEAD:go.mod'"))).toBe(true)
     const download = sandbox.ran.find(({ command }) => command.includes('go mod download'))
     expect(download?.egress).toContainEqual(githubEgress('read-token'))
     const test = sandbox.ran.find(({ command }) => command.includes('npm test'))

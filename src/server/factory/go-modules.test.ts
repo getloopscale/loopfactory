@@ -53,6 +53,10 @@ describe('the private Go modules of a repository', () => {
 function world(
   files: Record<string, string | undefined>,
   reply: (command: string) => Reply | undefined = () => undefined,
+  /** The files at the integration branch's commit, by path in the repository; the checkout's when absent. */
+  base: Record<string, string | undefined> = Object.fromEntries(
+    Object.entries(files).map(([path, text]) => [path.replace(/^\/w\//, ''), text]),
+  ),
 ) {
   const egress: EgressRule[] = [githubEgress('run-token'), { domain: 'proxy.golang.org' }]
   const updates: EgressRule[][] = []
@@ -62,11 +66,14 @@ function world(
     ran.push({ command, firewall: updates.at(-1) })
     const cat = /^cat '([^']+)'/.exec(command)
     if (cat) return { stdout: files[cat[1]!] ?? '' }
+    const shown = /^git -C '\/w' show 'base:([^']+)'/.exec(command)
+    if (shown) return { stdout: base[shown[1]!] ?? '' }
     if (command === 'command -v go') return { stdout: '/usr/local/bin/go\n' }
     return reply(command)
   })
   const minted: string[][] = []
   const deps = {
+    trustedRef: 'base',
     mintRead: async (repositories: string[]) => {
       minted.push(repositories)
       return 'read-token'
@@ -95,6 +102,49 @@ describe('downloading the private Go modules during the clone', () => {
     expect(goenv?.command).toBe("go env -w GOPRIVATE='github.com/getloopscale/*'")
     expect(attachesGithubCredential(goenv!.firewall!)).toBe(false)
     expect(ran.indexOf(goenv!)).toBeGreaterThan(ran.indexOf(download!))
+  })
+
+  it('mints no token for a private module the integration branch does not require, and names it', async () => {
+    // An earlier pass of the agent wrote the branch: its go.mod must not choose what the factory reads.
+    const branch = `${GO_MOD}\nrequire github.com/getloopscale/secrets v0.0.1\n`
+    const { backend, deps, updates, minted } = world({ '/w/go.mod': branch }, undefined, {
+      'go.mod': GO_MOD,
+    })
+
+    const error = await downloadPrivateGoModules(backend, '/w', 'getloopscale', deps).catch(
+      (e: unknown) => e,
+    )
+
+    expect(error).toBeInstanceOf(PrivateGoModuleError)
+    expect((error as PrivateGoModuleError).modules).toEqual(['github.com/getloopscale/secrets'])
+    expect((error as Error).message).toContain(
+      'the private Go module github.com/getloopscale/secrets is not required on the integration branch',
+    )
+    expect(minted).toEqual([])
+    expect(updates).toEqual([])
+    expect(backend.commands.some((c) => c.includes('go mod download'))).toBe(false)
+  })
+
+  it('takes the modules of a go.work from the integration branch, never from a directory outside the checkout', async () => {
+    const { backend, deps, minted } = world(
+      {
+        '/w/go.work': 'go 1.25\nuse ../elsewhere\nuse /tmp/planted\nuse ./api\n',
+        '/elsewhere/go.mod': 'module e\nrequire github.com/getloopscale/secrets v1.0.0\n',
+        '/tmp/planted/go.mod': 'module p\nrequire github.com/getloopscale/secrets v1.0.0\n',
+        '/w/api/go.mod': 'module a\nrequire github.com/getloopscale/contracts v1.0.0\n',
+      },
+      undefined,
+      {
+        'go.work': 'go 1.25\nuse ../elsewhere\nuse /tmp/planted\nuse ./api\n',
+        'api/go.mod': 'module a\nrequire github.com/getloopscale/contracts v1.0.0\n',
+      },
+    )
+
+    expect(await downloadPrivateGoModules(backend, '/w', 'getloopscale', deps)).toEqual([
+      'github.com/getloopscale/contracts',
+    ])
+    expect(minted).toEqual([['contracts']])
+    expect(backend.commands.some((c) => /elsewhere|planted/.test(c))).toBe(false)
   })
 
   it('downloads in each module go.work lists', async () => {

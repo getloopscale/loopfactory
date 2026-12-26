@@ -71,18 +71,46 @@ export function goWorkModules(goWork: string): string[] {
 /** The repository a module of github.com lives in: `github.com/o/contracts/v2/api` is in `contracts`. */
 export const repositoryOf = (module: string): string => module.split('/')[2] ?? module
 
-const read = async (backend: SandboxBackend, path: string): Promise<string> =>
-  (await backend.execute(`cat ${shellEscapePosix(path)} 2>/dev/null || true`)).stdout
+/** Reads a file of the repository by its path inside it; empty when it is not there. */
+type Reader = (path: string) => Promise<string>
 
-/** Each module directory of the checkout with the private modules its go.mod needs; empty for a repository with none. */
-async function modulesByDirectory(backend: SandboxBackend, repoDir: string, owner: string) {
-  const goWork = await read(backend, posix.join(repoDir, 'go.work'))
+const output = async (backend: SandboxBackend, command: string) =>
+  (await backend.execute(`${command} 2>/dev/null || true`)).stdout
+
+/** The files of the checkout as they are on disk: the branch the run works on. */
+const checkoutReader =
+  (backend: SandboxBackend, repoDir: string): Reader =>
+  (path) =>
+    output(backend, `cat ${shellEscapePosix(posix.join(repoDir, path))}`)
+
+/** The files of the checkout at `ref`, a commit nobody in the sandbox wrote. */
+const commitReader =
+  (backend: SandboxBackend, repoDir: string, ref: string): Reader =>
+  (path) =>
+    output(
+      backend,
+      `git -C ${shellEscapePosix(repoDir)} show ${shellEscapePosix(`${ref}:${path}`)}`,
+    )
+
+/** A directory of a go.work inside the checkout, as a path in it; undefined for one outside it. */
+function inside(dir: string): string | undefined {
+  const path = posix.normalize(dir)
+  return path.startsWith('/') || path === '..' || path.startsWith('../') ? undefined : path
+}
+
+/**
+ * Each module directory of the repository, as a path inside it, with the private modules its go.mod needs; empty for
+ * a repository with none. A go.work directory outside the repository is left out.
+ */
+async function modulesByDirectory(read: Reader, owner: string) {
+  const goWork = await read('go.work')
   const dirs = goWork.trim() ? goWorkModules(goWork) : ['.']
   const found: { dir: string; modules: string[] }[] = []
-  for (const dir of dirs) {
-    const path = posix.join(repoDir, dir)
-    const modules = privateGoModules(await read(backend, posix.join(path, 'go.mod')), owner)
-    if (modules.length) found.push({ dir: path, modules })
+  for (const listed of dirs) {
+    const dir = inside(listed)
+    if (dir === undefined) continue
+    const modules = privateGoModules(await read(posix.join(dir, 'go.mod')), owner)
+    if (modules.length) found.push({ dir, modules })
   }
   return found
 }
@@ -94,17 +122,35 @@ const named = (modules: string[]) =>
  * Downloads the private Go modules of the checkout in `repoDir`, with a read token for their repositories on the
  * firewall (`mintRead`, held by `online`) for the download alone, and writes `GOPRIVATE` to the sandbox's go env. A
  * repository with no private module, or a sandbox with no `go`, gets nothing. Returns the modules downloaded.
+ *
+ * Which repositories the token may read is decided by the go.mod files at `trustedRef`, the integration branch's
+ * commit, never by the checkout: a branch an agent wrote could otherwise name any repository of the owner and have
+ * the factory read it into the sandbox. A module the checkout needs beyond them fails the run, before any token.
  */
 export async function downloadPrivateGoModules(
   backend: SandboxBackend,
   repoDir: string,
   owner: string,
-  deps: { mintRead: (repositories: string[]) => Promise<string>; online: ReadTokenStep },
+  deps: {
+    trustedRef: string
+    mintRead: (repositories: string[]) => Promise<string>
+    online: ReadTokenStep
+  },
 ): Promise<string[]> {
-  const found = await modulesByDirectory(backend, repoDir, owner)
+  const found = await modulesByDirectory(checkoutReader(backend, repoDir), owner)
   const modules = [...new Set(found.flatMap((entry) => entry.modules))]
   if (!modules.length) return []
   if ((await backend.execute('command -v go')).exitCode !== 0) return []
+
+  const trusted = await modulesByDirectory(commitReader(backend, repoDir, deps.trustedRef), owner)
+  const allowed = new Set(trusted.flatMap((entry) => entry.modules.map(repositoryOf)))
+  const beyond = modules.filter((module) => !allowed.has(repositoryOf(module)))
+  if (beyond.length) {
+    throw new PrivateGoModuleError(
+      `the private Go ${named(beyond)} ${beyond.length === 1 ? 'is' : 'are'} not required on the integration branch, so the factory does not read ${beyond.length === 1 ? 'it' : 'them'} for this run: merge the requirement first`,
+      beyond,
+    )
+  }
 
   let token: string
   try {
@@ -119,7 +165,7 @@ export async function downloadPrivateGoModules(
   await deps.online(async () => {
     for (const { dir, modules: needed } of found) {
       const done = await backend.execute(
-        `cd ${shellEscapePosix(dir)} && GOPRIVATE=${shellEscapePosix(goprivate)} GOFLAGS=-mod=mod go mod download`,
+        `cd ${shellEscapePosix(posix.join(repoDir, dir))} && GOPRIVATE=${shellEscapePosix(goprivate)} GOFLAGS=-mod=mod go mod download`,
         { timeoutMs: GO_DOWNLOAD_TIMEOUT_MS },
       )
       if (done.exitCode !== 0) {

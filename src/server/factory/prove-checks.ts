@@ -216,6 +216,8 @@ export async function proveChecks(
     })
     // Private Go modules come from github.com with a read token for their repositories alone (#1605).
     await downloadPrivateGoModules(sandbox.backend, repoDir, fullName.split('/')[0]!, {
+      // The clone is the integration branch's head, and nothing has run in it yet.
+      trustedRef: 'HEAD',
       mintRead: async (repositories) =>
         (await deps.github.installationToken(fullName, { read: repositories })).token,
       online: (step, read) =>

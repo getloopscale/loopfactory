@@ -1790,8 +1790,11 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
   })
 })
 
-describe('the private Go modules of a fresh checkout (#1605)', () => {
-  it('downloads private Go modules during the clone, with the credential off before the agent', async () => {
+describe('the private Go modules of a checkout (#1605)', () => {
+  const BASE = 'module x\nrequire github.com/o/contracts v1.0.0\n'
+
+  /** `Run.checkout` on a sandbox whose firewall goes through a real gate; `branch` is the go.mod on disk. */
+  async function checkout(branch: string, continuation?: object) {
     const egress: EgressRule[] = [githubEgress('github-1'), { domain: 'proxy.golang.org' }]
     const updates: EgressRule[][] = []
     const gate = githubGate(egress, async (rules) => void updates.push(rules()))
@@ -1799,9 +1802,9 @@ describe('the private Go modules of a fresh checkout (#1605)', () => {
     const backend = new FakeBackend((command) => {
       ran.push({ command, firewall: updates.at(-1) })
       if (command.includes('--show-toplevel')) return { stdout: '/work/work\n' }
-      if (/^cat '[^']*\/go\.mod'/.test(command)) {
-        return { stdout: 'module x\nrequire github.com/o/contracts v1.0.0\n' }
-      }
+      if (/rev-parse HEAD$/.test(command)) return { stdout: 'b'.repeat(40) + '\n' }
+      if (command.includes(` show '${'b'.repeat(40)}:go.mod'`)) return { stdout: BASE }
+      if (/^cat '[^']*\/go\.mod'/.test(command)) return { stdout: branch }
       return undefined
     })
     const asked: unknown[] = []
@@ -1817,24 +1820,26 @@ describe('the private Go modules of a fresh checkout (#1605)', () => {
       row: { repository: 'o/r' },
       repo: {},
       branch: 'factory/7',
+      continuation,
     }
-    const checkout = (
-      Run as unknown as {
-        checkout: (
-          c: unknown,
-          b: unknown,
-          online: unknown,
-          withToken: unknown,
-        ) => Promise<{ repoDir: string }>
-      }
-    ).checkout
-    await checkout(
-      c,
-      backend,
-      <T>(step: () => Promise<T>) => gate.during(step),
-      <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
-    )
+    const statics = Run as unknown as {
+      checkout: (c: unknown, b: unknown, online: unknown, withToken: unknown) => Promise<unknown>
+    }
+    const done = statics
+      .checkout(
+        c,
+        backend,
+        <T>(step: () => Promise<T>) => gate.during(step),
+        <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
+      )
+      .catch((error: unknown) => error)
+    return { done: await done, ran, updates, gate, asked }
+  }
 
+  it('downloads private Go modules during the clone, with the credential off before the agent', async () => {
+    const { done, ran, updates, gate, asked } = await checkout(BASE)
+
+    expect(done).not.toBeInstanceOf(Error)
     expect(asked).toEqual([{ read: ['contracts'] }])
     const clone = ran.find((r) => / clone /.test(r.command))
     const download = ran.find((r) => r.command.includes('go mod download'))
@@ -1844,5 +1849,18 @@ describe('the private Go modules of a fresh checkout (#1605)', () => {
     // Nothing of GitHub's is left on the firewall when the checkout hands the sandbox to the agents.
     expect(attachesGithubCredential(updates.at(-1)!)).toBe(false)
     expect(gate.inForce()).toEqual([{ domain: 'github.com' }, { domain: 'proxy.golang.org' }])
+  })
+
+  it('reads no repository a continued branch added to go.mod, and fails before any agent naming it', async () => {
+    const { done, ran, asked } = await checkout(`${BASE}require github.com/o/secrets v0.1.0\n`, {
+      feedback: 'fix it',
+    })
+
+    expect(done).toBeInstanceOf(Error)
+    expect((done as Error).message).toContain(
+      'the private Go module github.com/o/secrets is not required on the integration branch',
+    )
+    expect(asked).toEqual([])
+    expect(ran.some((r) => r.command.includes('go mod download'))).toBe(false)
   })
 })
