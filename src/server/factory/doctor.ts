@@ -82,6 +82,7 @@ export const DOCTOR_ITEMS = [
   'branches',
   'label',
   'auto_merge',
+  'merge_queue',
   'ci_silent',
   'checks_parity',
   'publish_mode',
@@ -171,6 +172,12 @@ export type DoctorFacts = {
   label: Read<{ name: string; exists: boolean }[]>
   /** The status checks the integration branch requires. */
   required: Read<string[]>
+  /** The merge queues the rulesets of the integration and pre-release branches require: the branches with one. */
+  mergeQueues: Read<{
+    integration: string
+    preRelease: string
+    queued: { branch: string; mergeMethod: string }[]
+  }>
   recent: Read<RecentChecks>
   /** The names of the checks the factory runs for the repository. */
   factoryChecks: Read<string[]>
@@ -379,6 +386,28 @@ export function autoMergeItem(
     })
   }
   return fine('auto_merge', 'ok_auto_merge_allowed', { integration, repo })
+}
+
+/**
+ * A branch whose rulesets require a merge queue takes a pull request only through that queue. The factory does not
+ * enqueue, so it never turns on auto-merge or merges there: it refuses to integrate (`integrate`) or promote
+ * (`pinPromotion`) into it, with the reason, and leaves the pull request open. A queue on the integration branch
+ * blocks every integration; one on the pre-release branch only holds the promotion.
+ */
+export function mergeQueueItem(queues: DoctorFacts['mergeQueues']): DoctorItem {
+  if (!queues.read) return unknownItem('merge_queue', queues)
+  const { integration, preRelease, queued } = queues.value
+  if (queued.length === 0)
+    return fine('merge_queue', 'ok_merge_queue_none', { integration, preRelease })
+  return problem(
+    'merge_queue',
+    queued.some((q) => q.branch === integration) ? 'blocked' : 'warn',
+    'merge_queue',
+    {
+      queued: queued.map((q) => `${q.branch} (${q.mergeMethod.toLowerCase()})`).join(', '),
+      branches: queued.map((q) => q.branch).join(', '),
+    },
+  )
 }
 
 /** The required checks that are the repository's own: the factory reports its own check itself. */
@@ -878,6 +907,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     branchesItem(repo, facts.branches),
     labelItem(repo, facts.label),
     autoMergeItem(repo, integration, required, settings),
+    mergeQueueItem(facts.mergeQueues),
     ciSilentItem(repo, integration, required, facts.recent),
     checksParityItem(integration, required, facts.factoryChecks),
     publishItem(repo, facts.publish),
@@ -902,6 +932,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   app_access: 'only the owner of the account can change what the GitHub App reaches and may do',
   app_events: 'only the owner of the GitHub App can change the events it subscribes to',
   auto_merge: 'the GitHub App has no permission to change the settings of a repository',
+  merge_queue: 'the GitHub App has no permission to change the rulesets of a repository',
   ci_silent: 'the GitHub App has no permission to enable a workflow or to see why it is silent',
   checks_parity: 'which command stands for a check of the repository is for its owner to say',
   publish_mode: 'the version a release carries is decided in the repository, by a commit',

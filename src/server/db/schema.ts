@@ -840,6 +840,13 @@ export const repository = pgTable('repository', {
   harness: text('harness'),
   reviewer: text('reviewer'),
   releaseMode: text('release_mode', { enum: ['manual', 'trial', 'auto'] }),
+  /**
+   * How approved work is delivered: `integrate` merges it, promotes and tags it; `pull_request` opens the pull request
+   * and stops, for a repository whose owner keeps the merge (#1550).
+   */
+  delivery: text('delivery', { enum: ['integrate', 'pull_request'] })
+    .notNull()
+    .default('integrate'),
   /** Whether the reviewer reads pull requests the factory did not open, by authors with write access. */
   reviewExternalPulls: boolean('review_external_pulls').notNull().default(false),
   /** How long a run may last in this repository, in minutes; absent means the factory's default. */
@@ -848,6 +855,11 @@ export const repository = pgTable('repository', {
   leadTimeAtRiskMinutes: integer('lead_time_at_risk_minutes'),
   /** From this many minutes of lead time a task is overdue; absent means the factory's default. */
   leadTimeOverdueMinutes: integer('lead_time_overdue_minutes'),
+  /**
+   * The author of every commit the factory makes in this repository (#1551), the App staying committer;
+   * absent means the App is author too.
+   */
+  commitAuthor: jsonb('commit_author').$type<{ name: string; email: string }>(),
   /** The doctor's last report on the repository, with its time. */
   doctor: jsonb('doctor').$type<DoctorReport>(),
   /** How the repository publishes a release, as the doctor last read it. */

@@ -236,7 +236,19 @@ reads that file, not a convention.
   anything opens (`ReleaseAlreadyRefused`), and `releaseByMode` does not record it again; a person may still ask. Every release, tagged by the factory or published by changesets, releases each finished task
   whose merge is in the promoted commit and closes its issue through `shipContained` in `factory/ship.ts`; an
   issue that will not close is recorded, never thrown. `ensureBranches` creates the two missing
-  branches, never touches one that exists, and refuses the default branch as the integration branch.
+  branches, never touches one that exists, and refuses the default branch as the integration branch. An integration
+  or pre-release branch whose rulesets require a merge queue gets neither auto-merge nor a merge from the factory,
+  which does not enqueue: `integrate`, the held integration of `integrate-after-ci` and the promotion pin refuse with
+  the reason (`mergeQueueRefusal` in `factory/merge-queue.ts`) and leave the pull request open, and the doctor's
+  `merge_queue` item says so.
+- **A repository that keeps its own merge gets a pull request and nothing more.** With `repository.delivery` set to
+  `pull_request` (the settings page, default `integrate`), the `merge-task` job opens the pull request against the
+  integration branch, marks it ready (`openForMerge` in `factory/integration.ts`) and leaves the task `done` with
+  `awaiting_ci_sha` and `delivery: 'pull_request'` on its `done` event. The `integrate-after-ci` cron still sends it
+  back when a required check fails, never turns auto-merge on or off for it, and once someone else merges it records
+  the task as integrated from that merge and closes its issue (`adoptPullRequestMerge` in `factory/await-ci.ts`). A
+  waiting task follows what its `done` event recorded, not the current setting. Nothing promotes, tags or releases
+  there: `release()` refuses it, the release train and `promotion-merge.ts` skip it, and a handoff makes no pre-release.
 - **A tag a workflow publishes is not a release until the workflow succeeded.** In a repository whose
   `publish_mode` is `tag`, `completeRelease` pushes the tag and records a `publication` of `kind` `tag` instead
   of releasing the tasks. The `publish-changesets` cron reads the workflow runs of the tag
@@ -445,7 +457,10 @@ reads that file, not a convention.
   nothing. The cron queues the `release-check-round` job, and `runRound` (`release-check/runner.ts`) gives each journey that has
   not ended to one agent, lets one agent explore, has another repeat the steps of every finding, and settles the
   round; `answer.ts` reads what an agent ended with, and an agent that did not answer leaves its journey `unknown` and
-  its finding not reproduced, so a round that found nothing without seeing every journey end is `incomplete`. A round
+  its finding not reproduced, so a round that found nothing without seeing every journey end is `incomplete`. A pass its agent's quota
+  stopped is no result: `stopForQuota` ends the round `blocked` with the quota as its reason and keeps the wait in
+  `setting` (`release_check.quota_pause`, until the reset the quota gave or `QUOTA_RETRY_MS`), and `decideRound`
+  opens no round, the same tag again included, until it ends. A round
   still running after `ROUND_LIMIT_MS` (six hours) is ended as `incomplete` by the next pass. A pass
   (`release-check/session.ts`) is a sandbox of the `browser` image with nothing cloned and no knowledge feed, since the
   agent is an end user and its findings become public issues: the firewall signs
@@ -626,7 +641,11 @@ reads that file, not a convention.
   module that calls the network and uses the `web-push` package because LoopZero ships no push sender (to be filed on
   `getloopscale/loopzero`). The private VAPID key is never logged or returned. A crash between the push service
   accepting a message and its `push_sent` row can send it twice.
-- **Commits carry no co-author trailer.**
+- **Commits carry no co-author trailer.** A repository's commit author (`repository.commit_author`, #1551) is the
+  author of every commit the factory makes there: `gitConfig` puts it in `[author]` of the identity file, written
+  again before each of the factory's own commits, and `rewriteAuthors` (`factory/commit-author.ts`) gives it to any
+  other outgoing commit (a merge the agent made itself) before the push, never to one the integration branch or
+  GitHub already has. The App's bot stays committer, and the commits are unsigned, so GitHub shows no Verified badge.
 - **Validate at the boundary.** A route validates input with Zod once, then trusts it.
 - **Side effects get a human.** A tool that touches the real world is gated with `.approval(...)`
   in `chat.ts`, not with a check buried inside the tool.

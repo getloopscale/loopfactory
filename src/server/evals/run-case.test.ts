@@ -15,7 +15,7 @@ import { parseCodexResult } from '../factory/harness-codex'
 import type { EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, type CaseResult } from './compare'
 import type { judgeCase as judgeDelivery } from './judge-case'
-import { runCase } from './run-case'
+import { AGENT_SUMMARY_MAX_BYTES, runCase } from './run-case'
 import { runSuite, writeJson } from './suite'
 
 const BASE = 'a'.repeat(40)
@@ -1478,6 +1478,31 @@ describe('runCase', () => {
 
     expect(result).toMatchObject({ passed: false, reason: 'the agent made no change' })
     expect(provider.stopped).toBe(1)
+  })
+
+  it('keeps what the builder said, redacted and bounded, when it made no change', async () => {
+    const token = `ghs_${'a'.repeat(30)}`
+    const said = `The changeset is already on origin/main, nothing to add. ${token} ${'x'.repeat(10_000)}`
+
+    const result = await runCase(
+      deps(sandbox({ dirty: false }), agent('builder', planned(built(said))), agent('reviewer', [])),
+      evalCase,
+    )
+
+    expect(result.reason).toBe('the agent made no change')
+    expect(result.agentSummary).toMatch(/^The changeset is already on origin\/main, nothing to add\. \[redacted\] x+/)
+    expect(result.agentSummary).not.toContain(token)
+    expect(Buffer.byteLength(result.agentSummary ?? '')).toBeLessThanOrEqual(AGENT_SUMMARY_MAX_BYTES)
+  })
+
+  it('keeps no summary of the builder for a case that reached a verdict', async () => {
+    const result = await runCase(
+      deps(sandbox(), agent('builder', planned(built('changed it'))), agent('reviewer', [{ ok: true, summary: APPROVE }])),
+      evalCase,
+    )
+
+    expect(result.passed).toBe(true)
+    expect(result).not.toHaveProperty('agentSummary')
   })
 
   it('goes on with a commit the builder made by itself, adding none of its own', async () => {

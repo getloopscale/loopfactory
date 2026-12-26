@@ -197,6 +197,26 @@ describe('diffFacts', () => {
     expect(facts.gateScripts).toEqual([{ manifest: 'package.json', scripts: ['test'] }])
   })
 
+  it('does not block the first package.json of a repository for its test script (#1549)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'empty-'))
+    gitIn(dir, 'init', '-q', '-b', 'workspace')
+    const baseSha = commit(dir, { 'README.md': '# meter\n' }, 'start')
+    gitIn(dir, 'switch', '-q', '-c', 'factory/7')
+    commit(
+      dir,
+      {
+        'package.json':
+          '{"scripts":{"test":"node --experimental-strip-types --test src/*.test.ts"}}\n',
+        'src/meter.test.ts': "import test from 'node:test'\ntest('meters', () => {})\n",
+      },
+      'the task',
+    )
+
+    const facts = await factsOf({ dir, baseSha })
+
+    expect(facts.guards.filter((guard) => guard.issue.includes('"test" script'))).toEqual([])
+  })
+
   it('names a changed mutation script, and no script for a change of a dependency version (#831)', async () => {
     const manifest = (mutation: string, version: string) =>
       `${JSON.stringify({ scripts: { test: 'vitest run', mutation }, dependencies: { zod: version } })}\n`

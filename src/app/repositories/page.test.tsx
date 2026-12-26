@@ -380,6 +380,26 @@ describe('the settings form of a repository', () => {
     expect(puts[0]).toEqual({ baseBranch: 'integration' })
   })
 
+  it('chooses the pull-request-only delivery, with an assistant, and saves only it (#1550)', async () => {
+    const puts = serve(() => withRepo({ delivery: 'integrate' }))
+    await waitFor(() => expect(box(s.delivery).value).toBe('integrate'))
+    // The choice has its assistant, like every box the owner fills in.
+    expect(screen.getAllByRole('button', { name: en.assist.label.changes }).length).toBeGreaterThan(
+      0,
+    )
+    expect(screen.getByRole('option', { name: s.pullRequest })).toBeTruthy()
+
+    type(s.delivery, 'pull_request')
+    save()
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({ delivery: 'pull_request' })
+  })
+
+  it('reads a repository saved before the delivery existed as integrated', async () => {
+    serve(() => withRepo({}))
+    await waitFor(() => expect(box(s.delivery).value).toBe('integrate'))
+  })
+
   it('keeps an edit in progress when the repository is read again, and follows the fields left alone', async () => {
     let current = withRepo({ baseBranch: 'workspace', releaseBranch: 'main' })
     serve(() => current)
@@ -412,6 +432,30 @@ describe('the settings form of a repository', () => {
     save()
     await waitFor(() => expect(puts).toHaveLength(2))
     expect(puts[1]).toEqual({ linearLabel: 'build' })
+  })
+
+  it('sends the commit author as a pair, clears it when both boxes are empty, and says the App stays committer (#1551)', async () => {
+    const puts = serve(() =>
+      withRepo({ commitAuthor: { name: 'Paulo Owner', email: 'paulo@example.com' } }),
+    )
+    await waitFor(() => expect(box(s.commitAuthorName).value).toBe('Paulo Owner'))
+    expect(box(s.commitAuthorEmail).value).toBe('paulo@example.com')
+    expect(screen.getByText(s.commitAuthorHelp)).toBeTruthy()
+    expect(s.commitAuthorHelp).toContain('The GitHub App stays the committer')
+    expect(s.commitAuthorHelp).toContain('no Verified badge')
+
+    type(s.commitAuthorEmail, ' owner@example.com ')
+    save()
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({
+      commitAuthor: { name: 'Paulo Owner', email: 'owner@example.com' },
+    })
+
+    type(s.commitAuthorName, '')
+    type(s.commitAuthorEmail, '')
+    save()
+    await waitFor(() => expect(puts).toHaveLength(2))
+    expect(puts[1]).toEqual({ commitAuthor: null })
   })
 
   it('parses the boxes it sends and still refuses limits that do not fit together', async () => {

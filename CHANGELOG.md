@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A repository can set a commit author (name and email) under its settings, and every commit the factory makes there carries it: the builder's, the merge agent's and the factory's own merges, with no trailer. The GitHub App stays the committer and the commits stay unsigned, so GitHub shows no Verified badge; merges GitHub makes itself keep the App as author. Without it nothing changes (#1551)
 - The panel signs its owner in with GitHub or Google, through the LoopZero plugins `loopzero-auth-github`, `loopzero-auth-google` and `loopzero-auth-access`. Only the accounts in `FACTORY_OWNER_GITHUB_IDS` (numeric ids) and `FACTORY_OWNER_GOOGLE_EMAILS` (verified e-mails) get in; any other account lands back on the login page with a message and no session. The login page shows a button for each provider whose credentials are set, and the token still works
 - `pnpm github-app:setup` registers the factory's GitHub App through GitHub's manifest flow, as the README and the site describe. It saves the key in `.secrets/` and the `GITHUB_APP_*` variables in an env file, both ignored by git, and defaults to an App on the account signed in to GitHub with a name of its own. It writes the key as soon as GitHub creates the App, and reads the App's bot user with `GITHUB_TOKEN` when there is one; when GitHub refuses that read, it leaves the bot user's line empty and prints the command that fills it (#1178)
 - The factory posts its review on the pull request it opens, as a review on the reviewed commit, so GitHub shows it among the pull request's reviews and not only in the description (#1180)
@@ -15,6 +16,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The screens use `loopzero-ui` 0.13: labels are set in the mono font, and the sparkle icon no longer stands for a model or an agent in the shared components.
 - The assistants, the coordinator and the judges on OpenRouter now default to Claude Haiku 5.5 (`openrouter/anthropic/claude-haiku-5.5`), about thirty times cheaper than Claude Sonnet 4.6, which the writing assistant used. The `FACTORY_*_MODEL` variables still choose another.
 - The panel uses the LoopScale theme that ships with `loopzero-ui` 0.12 in place of its own copy, and `accent` is the brand lime again instead of gray. Code in the chat is easier to read, and a long link or table no longer pushes the page sideways
 - The Board page is now Engineering (Engenharia in Portuguese), at `/engineering` with `G` then `E`, and the Floor page is now Cockpit, at `/cockpit` with `G` then `K`, so the menu names the engineering team's work apart from the view the owner follows the whole factory from. The old addresses `/work` and `/floor` no longer exist
@@ -141,6 +143,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An evaluation case no longer sees work merged after its base. The case cloned its repository as it is today, so `origin/main` and the tags held the case's own answer, and the builder of `loopscale-evals/ui#178` read that the issue had shipped and changed nothing in about half the runs, failing `evals:check` for changes that never reach it. The clone now keeps only the history of the base, and a case that ends because the agent made no change records what the builder said last, redacted (#1576).
 - Owner actions that send a body (ask for changes, merge the base) work again. The server-side redirect of old plan links consumed the request body of every owner route, so each one answered 500; the old links now redirect only in the browser (#1308).
 - A run whose job lease expired, as when a deploy restarts the workers on a loaded host, is now retried on its own like an environment failure; it used to stay failed until a person restarted it.
 - Staging and production share one sandbox account, and each stopped the other's running sandboxes as orphans, since their tasks and leases live in another database: a task, an evaluation case or a release check pass then failed with "the sandbox was not found". Each sandbox now records the instance that made it (`FACTORY_INSTANCE`, production unless set), and the supervisor stops only its own instance's

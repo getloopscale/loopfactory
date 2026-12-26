@@ -105,7 +105,7 @@ import {
   type IsolatedSandboxProvider,
   type SandboxSpec,
 } from '../factory/sandbox'
-import { redactSecrets } from '../factory/transcript'
+import { cutToBytes, redactSecrets } from '../factory/transcript'
 import { KnowledgeFeed } from '../knowledge/feed'
 import type { KnowledgeSource } from '../knowledge/source'
 
@@ -124,6 +124,7 @@ import {
   type FailedCheckOutput,
 } from './compare'
 import { readBounded, TransferTooLarge, type judgeCase, type Delivery } from './judge-case'
+import { keepOnlyBaseHistory } from './base-history'
 import { whenSlotFree } from './sandbox-slot'
 
 export type EvalDeps = {
@@ -158,10 +159,15 @@ class Stopped extends Error {
   constructor(
     message: string,
     readonly failureCause?: FailureCause,
+    /** What the builder said last, kept only where nothing else tells why the case stopped. */
+    readonly agentSummary?: string,
   ) {
     super(message)
   }
 }
+
+/** The most of the builder's last words a result keeps, in bytes of UTF-8. */
+export const AGENT_SUMMARY_MAX_BYTES = 4000
 
 const COMMIT = /^[0-9a-f]{40}$/
 
@@ -234,6 +240,9 @@ export class CaseClock {
  * - `heldFor`: approved work the factory hands over instead of integrating ends here as approved.
  * - `Run.verify` refuses a checkout that is not the pushed commit or is dirty, and decides by `gate` over the stored
  *   checks; a case commits what is left and decides by `failingChecks` on this round alone.
+ * - The clone holds only the history of the case's base (`keepOnlyBaseHistory`): a `Run` clones the repository as
+ *   it was when the task ran, and a case cloning it today would find the work merged since, its own answer among
+ *   it, on `origin/main` and in the tags (#1576).
  * - The knowledge feed is always opened: a case has no issue author or repository visibility, so it never asks
  *   `knowledgeAllowed`, and a case from a stranger's issue of a public repository reads the base a `Run` on it
  *   would not (#843, #933).
@@ -523,7 +532,11 @@ class CaseRun {
       // the change. The claim that the issue is resolved, and its review, are not mirrored (see the class header).
       const fixed = this.committed === undefined ? await this.applyFixes(this.c.baseSha) : undefined
       if (fixed && fixed !== this.c.baseSha) return fixed
-      throw new Stopped('the agent made no change')
+      throw new Stopped(
+        'the agent made no change',
+        undefined,
+        cutToBytes(redactSecrets(this.summary), AGENT_SUMMARY_MAX_BYTES),
+      )
     }
     const changes = await must(this.backend, `git -C ${this.repoDir} status --porcelain`)
     if (changes.stdout.trim() !== '')
@@ -1092,6 +1105,7 @@ class CaseRun {
       reachedVerdict: this.verdictSeen,
       reviews: this.reviews,
       ...(end.failedOutput?.length ? { failedOutput: end.failedOutput } : {}),
+      ...('stopped' in end && end.agentSummary !== undefined ? { agentSummary: end.agentSummary } : {}),
     }
   }
 }
@@ -1155,7 +1169,7 @@ async function specFor(deps: EvalDeps, c: EvalCase): Promise<SandboxSpec> {
   }
 }
 
-/** Puts the clone on the case's base commit, on the branch the task had. */
+/** Puts the clone on the case's base commit, on the branch the task had, with no history after the base. */
 async function checkout(backend: SandboxBackend, c: EvalCase): Promise<string> {
   const { repoDir } = await cloneRepository(backend, {
     repoUrl: `https://github.com/${c.repository}.git`,
@@ -1164,6 +1178,7 @@ async function checkout(backend: SandboxBackend, c: EvalCase): Promise<string> {
   })
   await must(backend, `git -C ${repoDir} fetch origin ${c.baseSha}`)
   await must(backend, `git -C ${repoDir} checkout -B factory/${c.issueNumber} ${c.baseSha}`)
+  await keepOnlyBaseHistory(backend, repoDir, c.baseSha, `factory/${c.issueNumber}`)
   await prepareDeclaredPackageManager(backend, repoDir)
   return repoDir
 }
@@ -1254,7 +1269,12 @@ export async function runCase(
       const outOfTime = error instanceof NoTimeForAgent || error instanceof NoTimeForStep
       if (!(error instanceof Stopped || outOfTime)) throw error
       const cause = error instanceof Stopped ? error.failureCause : undefined
-      return run.result({ stopped: error.message, ...(cause ? { cause } : {}) })
+      const said = error instanceof Stopped ? error.agentSummary : undefined
+      return run.result({
+        stopped: error.message,
+        ...(cause ? { cause } : {}),
+        ...(said !== undefined ? { agentSummary: said } : {}),
+      })
     }
   }
   try {

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Database } from '../db'
 import { FakeGithub } from '../../test/fake-github'
 
-import { integrate, type ApprovedWork } from './integration'
+import { integrate, openForMerge, type ApprovedWork } from './integration'
 
 vi.mock('./promotion-merge', async (original) => ({
   ...(await original<object>()),
@@ -185,4 +185,68 @@ describe('integrate a pull request that is not the expected one', () => {
     expect(api.callsTo('mergePullRequest').map(([number]) => number)).toEqual([5])
     expect(api.repo(REPO).pull(4)?.merged).toBe(false)
   })
+})
+
+describe("open for the repository's own merge (#1550)", () => {
+  const REPO = 'getloopscale/loop-runtime'
+  /** Every call that merges, promotes or tags: none is made for a repository that keeps the merge. */
+  const nothingMerged = () => {
+    expect(api.callsTo('mergePullRequest')).toEqual([])
+    expect(api.callsTo('enableAutoMerge')).toEqual([])
+    expect(api.callsTo('disableAutoMerge')).toEqual([])
+    expect(api.callsTo('createRelease')).toEqual([])
+    expect(api.callsTo('createBranch')).toEqual([])
+    expect(api.callsTo('deleteBranch')).toEqual([])
+    expect(api.callsTo('requiredChecks')).toEqual([])
+  }
+
+  it('marks a draft ready, with its title restored, and calls no merge, auto-merge, promotion or tag', async () => {
+    api.repo(REPO).required.set('workspace', ['CI gate'])
+    const pr = { ...open(REPO), draft: true, title: '[needs a person] Fix (#95)' }
+
+    expect(await openForMerge(work(REPO), pr)).toEqual({ ready: true })
+
+    expect(api.callsTo('markReadyForReview')).toEqual([[5, 'Fix (#95)']])
+    nothingMerged()
+  })
+
+  it('leaves a pull request that is already ready as it is', async () => {
+    expect(await openForMerge(work(REPO), open(REPO))).toEqual({ ready: true })
+
+    expect(api.callsTo('markReadyForReview')).toEqual([])
+    nothingMerged()
+  })
+
+  it('refuses a pull request into another base, and touches nothing', async () => {
+    const pr = { ...open(REPO), baseRef: 'main', draft: true }
+
+    expect(await openForMerge(work(REPO), pr)).toEqual({
+      error: 'pull request #5 goes into main, not into workspace',
+    })
+    expect(api.callsTo('markReadyForReview')).toEqual([])
+    nothingMerged()
+  })
+})
+
+describe('integrate into a branch that merges through a merge queue (#1552)', () => {
+  it.each([[[]], [['CI gate']]])(
+    'refuses with the reason and neither turns on auto-merge nor merges (required: %j)',
+    async (required) => {
+      const pr = open('paulo/app')
+      api.repo('paulo/app').mergeQueues.set('workspace', 'REBASE')
+      api.repo('paulo/app').required.set('workspace', required)
+
+      const result = await integrate(work('paulo/app'), SHA, pr)
+
+      expect(result).toEqual({
+        error: expect.stringContaining(
+          'workspace of paulo/app merges through a merge queue (rebase)',
+        ),
+      })
+      expect(api.callsTo('enableAutoMerge')).toEqual([])
+      expect(api.callsTo('mergePullRequest')).toEqual([])
+      expect(api.repo('paulo/app').pull(5)?.state).toBe('open')
+      expect(steps).toEqual([])
+    },
+  )
 })
