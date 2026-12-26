@@ -553,9 +553,24 @@ async function stopAutoMerge(deps: Pick<AwaitCiDeps, 'api'>, w: Waiting): Promis
 }
 
 /**
+ * The work branch of an issue, to delete once a person merged its pull request (#1573), or nothing when that name is
+ * one of the branches the repository keeps (its integration or release branch): the factory never deletes a base.
+ */
+export function workBranchToDelete(
+  issueNumber: number,
+  kept: (string | undefined)[],
+): string | undefined {
+  const branch = `factory/${issueNumber}`
+  return kept.some((name) => name !== undefined && name.toLowerCase() === branch.toLowerCase())
+    ? undefined
+    : branch
+}
+
+/**
  * Someone else merged the pull request of a repository that keeps the merge (#1550): the task is integrated from that
  * merge, as `adoptMergedHandoffs` records a person's merge, and its issue is closed now, since no release of the
- * factory's will close it. Nothing is merged, promoted or tagged, and the `done` event keeps no pending completion, so
+ * factory's will close it. Its work branch is deleted (#1573), never the integration or the release branch; a delete
+ * that fails is recorded on the event. Nothing is merged, promoted or tagged, and the `done` event keeps no pending completion, so
  * `resumeCompletions` never makes a pre-release of it. The task is claimed by clearing its wait, so a second pass that
  * sees the same merge does nothing. An issue that will not close is recorded on the event, never thrown.
  */
@@ -591,6 +606,16 @@ async function adoptPullRequestMerge(
   })
   if (eventId === undefined) return false
   const closing: Record<string, unknown> = {}
+  const repo = await loadRepoConfig(deps.db, row.repository)
+  const branch = workBranchToDelete(row.issueNumber, [integrationBranch(repo), repo.releaseBranch])
+  if (branch) {
+    try {
+      await deps.api.deleteBranch(row.repository, token, branch)
+      closing.branchDeleted = branch
+    } catch (error) {
+      closing.branchError = errorMessage(error)
+    }
+  }
   try {
     await deps.api.commentOnIssue(
       row.repository,

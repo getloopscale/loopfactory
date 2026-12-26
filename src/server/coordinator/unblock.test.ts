@@ -85,6 +85,19 @@ describe('unblockDecision', () => {
     expect(run({ action: 'scope', reason: 'r' }).action).toBe('scope')
   })
 
+  it('rerun_checks in a repository that keeps its own merge is a send_back with what failed (#1573)', () => {
+    const kept = exception({ pullRequestDelivery: true, evidence: '', ciOutput: 'test: 2 failed' })
+    const d = run({ action: 'rerun_checks', reason: 'flaky' }, [], kept)
+    expect(d).toMatchObject({ action: 'send_back', by: 'unblocker' })
+    expect(d.note).toContain('test: 2 failed')
+    expect(d.reason).toContain('never reruns a check')
+  })
+
+  it('rerun_checks in such a repository with no output to send back escalates (#1573)', () => {
+    const silent = exception({ pullRequestDelivery: true, evidence: '' })
+    expect(run({ action: 'rerun_checks', reason: 'flaky' }, [], silent).action).toBe('escalate')
+  })
+
   it('retry needs a finding', () => {
     expect(run({ action: 'retry', reason: 'r' }).action).toBe('escalate')
     const d = run({ action: 'retry', reason: 'r' }, [], exception({ findingId: 7 }))

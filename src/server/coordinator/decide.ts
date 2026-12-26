@@ -178,6 +178,25 @@ export const rerunDone = (recorded: RecordedAction[], head: string): boolean => 
   )
 }
 
+/**
+ * What the failed checks printed, for a send-back: the handoff's output first, then what the factory's own checks
+ * printed on the head, then what the failed GitHub Actions jobs logged when the factory kept nothing. Empty when
+ * nothing said anything.
+ */
+export function failingOutputOf({
+  evidence,
+  checkOutput,
+  ciOutput,
+}: Pick<TaskException, 'evidence' | 'checkOutput' | 'ciOutput'>): {
+  output: string
+  source: string
+} {
+  const kept = evidence || checkOutput || ''
+  const output = kept || ciOutput || ''
+  const source = kept === '' ? 'the failed GitHub Actions jobs logged' : 'the checks reported'
+  return { output, source }
+}
+
 function sendBack(exception: TaskException, context: Context): Decision {
   const { head, evidence, conflictsWith, checkOutput, ciOutput } = exception
   const what = `the required checks failed on ${short(head)} and the last run changed nothing`
@@ -185,21 +204,22 @@ function sendBack(exception: TaskException, context: Context): Decision {
     const why = `the last run changed nothing after the required checks failed on ${short(head)}`
     return mergeConflictingBase(conflictsWith, what, why, context)
   }
-  // Failed on GitHub and passed on the factory's own run of this commit: run the failed jobs again, once.
-  if (exception.rerunnable && !rerunDone(context.recorded, head)) {
+  // Failed on GitHub and passed on the factory's own run of this commit: run the failed jobs again, once. Never in a
+  // repository that keeps its own merge, where every check must pass on its first run (#1573).
+  if (
+    exception.rerunnable &&
+    !exception.pullRequestDelivery &&
+    !rerunDone(context.recorded, head)
+  ) {
     return {
       action: 'rerun_checks',
       reason: `${what}, but the same commit passed the factory's own checks: the failed GitHub Actions jobs run again, once`,
     }
   }
-  // The handoff may have kept no output; what the factory's own checks printed on the head stands in for it,
-  // and what the failed GitHub Actions jobs logged when the factory kept nothing either.
-  const kept = evidence || checkOutput || ''
-  const output = kept || ciOutput || ''
+  const { output, source } = failingOutputOf({ evidence, checkOutput, ciOutput })
   if (output === '') {
     return escalate(`${what}, but the handoff kept no output of the checks to send back`)
   }
-  const source = kept === '' ? 'the failed GitHub Actions jobs logged' : 'the checks reported'
   return {
     action: 'send_back',
     reason: `${what}: sent back on its branch with what ${source}`,
