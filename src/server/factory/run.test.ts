@@ -406,6 +406,7 @@ describe('the install before the builder', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.builder = builder
     run.sandbox = { backend }
     run.repoDir = '/work/repo'
@@ -1671,6 +1672,7 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.securitySeen = new Set<string>()
     run.securityReworks = 0
     run.lensReworks = 0
@@ -1823,7 +1825,13 @@ describe('the private Go modules of a checkout (#1605)', () => {
       continuation,
     }
     const statics = Run as unknown as {
-      checkout: (c: unknown, b: unknown, online: unknown, withToken: unknown) => Promise<unknown>
+      checkout: (
+        c: unknown,
+        b: unknown,
+        online: unknown,
+        withToken: unknown,
+        restored: boolean,
+      ) => Promise<unknown>
     }
     const done = statics
       .checkout(
@@ -1831,6 +1839,7 @@ describe('the private Go modules of a checkout (#1605)', () => {
         backend,
         <T>(step: () => Promise<T>) => gate.during(step),
         <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
+        false,
       )
       .catch((error: unknown) => error)
     return { done: await done, ran, updates, gate, asked }
