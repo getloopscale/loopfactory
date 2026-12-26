@@ -3133,6 +3133,13 @@ export const ptBR: Copy = {
       existing: (n: number) => `Um avaliador com este nome já espera em #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Esperando sua revisão',
+      pendingFailed: {
+        title: 'Não foi possível carregar os avaliadores esperando sua revisão',
+        body: 'O GitHub não respondeu. Os avaliadores acima não foram afetados. Tente de novo em instantes.',
+        detail: (error: string) => `Erro: ${error}`,
+        retry: 'Tentar de novo',
+        retrying: 'Tentando de novo',
+      },
       refusals: {
         empty: () => 'Preencha o campo marcado.',
         invalid: () => 'O nome precisa de pelo menos duas letras ou dígitos.',

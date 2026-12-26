@@ -38,24 +38,62 @@ function refusalOf(error: unknown): { field: Field; reason: string } | undefined
   return { field, reason }
 }
 
-/** The scorers whose draft pull request is open: they judge nothing until it is merged and deployed. */
-export function PendingScorers({ pending }: { pending: PendingScorer[] }) {
+/**
+ * The scorers whose draft pull request is open: they judge nothing until it is merged and deployed. Their list is
+ * read on GitHub apart from the board, so a read that fails says so here, with a way to read it again (#1594).
+ */
+export function PendingScorers({
+  pending,
+  error,
+  onRetry,
+}: {
+  pending: PendingScorer[]
+  error?: string
+  onRetry?: () => Promise<void> | void
+}) {
   const { t } = useCopy()
   const c = t.selfImprovement.create
-  if (pending.length === 0) return null
+  const [retrying, setRetrying] = useState(false)
+  const retry = async () => {
+    if (!onRetry) return
+    setRetrying(true)
+    try {
+      await onRetry()
+    } finally {
+      setRetrying(false)
+    }
+  }
+  if (pending.length === 0 && !error) return null
   return (
     <section aria-label={c.pendingTitle} className="mt-3">
       <h3 className={HEAD}>{c.pendingTitle}</h3>
-      <Rows>
-        {pending.map((scorer) => (
-          <Row
-            key={scorer.key}
-            href={scorer.url}
-            title={scorer.name}
-            meta={c.pullRequest(scorer.number)}
-          />
-        ))}
-      </Rows>
+      {pending.length > 0 ? (
+        <Rows>
+          {pending.map((scorer) => (
+            <Row
+              key={scorer.key}
+              href={scorer.url}
+              title={scorer.name}
+              meta={c.pullRequest(scorer.number)}
+            />
+          ))}
+        </Rows>
+      ) : null}
+      {error ? (
+        <div role="alert" className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm">
+          <p className="flex items-center gap-2 font-medium text-foreground">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-destructive" />
+            {c.pendingFailed.title}
+          </p>
+          <p className="text-muted-foreground">{c.pendingFailed.body}</p>
+          <p className="text-xs text-muted-foreground">{c.pendingFailed.detail(error)}</p>
+          {onRetry ? (
+            <Button size="sm" variant="secondary" disabled={retrying} onClick={() => void retry()}>
+              {retrying ? c.pendingFailed.retrying : c.pendingFailed.retry}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }
