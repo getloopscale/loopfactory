@@ -488,7 +488,13 @@ describe('task page', () => {
   it('says it could not load a task that is not there', async () => {
     serve({})
     renderTask(99)
-    await waitFor(() => expect(screen.getByText('no route')).toBeDefined())
+    // It names the task that is missing and leads back, instead of the bare status (#1603).
+    expect(await screen.findByText(en.task.notFound.title(99))).toBeDefined()
+    expect(screen.getByText(en.task.notFound.body)).toBeDefined()
+    expect(screen.getByRole('link', { name: en.task.notFound.back }).getAttribute('href')).toBe(
+      '/inbox',
+    )
+    expect(screen.queryByText('no route')).toBeNull()
   })
 })
 

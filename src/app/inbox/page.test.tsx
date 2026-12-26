@@ -39,7 +39,7 @@ const item = (id: number) => ({
 })
 
 /** An inbox whose list the test changes, and the address the router holds. */
-function wide(entry = '/inbox') {
+function wide(entry = '/inbox', paneStatus = 500) {
   const list = { items: [item(1), item(2)] }
   vi.stubGlobal(
     'fetch',
@@ -47,7 +47,10 @@ function wide(entry = '/inbox') {
       String(url).includes('/api/panel/inbox')
         ? Response.json(list)
         : // The pane's own read answers with the task it asked for, which is how the test sees it.
-          Response.json({ message: `pane of ${String(url).split('/').pop()}` }, { status: 404 }),
+          Response.json(
+            { message: `pane of ${String(url).split('/').pop()}` },
+            { status: paneStatus },
+          ),
     ),
   )
   const at = { search: '', type: '' }
@@ -226,5 +229,15 @@ describe('the inbox', () => {
     fireEvent.click(await screen.findByText('Task 2'))
     expect(at.search).toBe('?task=2')
     expect(await pane()).toBe('pane of 2')
+  })
+
+  it('explains a task in the address that does not exist (#1603)', async () => {
+    wide('/inbox?task=999999', 404)
+    await screen.findByText('summary 1')
+    expect(await screen.findByText('Task #999999 not found')).toBeDefined()
+    expect(screen.getByRole('link', { name: 'Back to the inbox' }).getAttribute('href')).toBe(
+      '/inbox',
+    )
+    expect(screen.queryByText(/^pane of /)).toBeNull()
   })
 })

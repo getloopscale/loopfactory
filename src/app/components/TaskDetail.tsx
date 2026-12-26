@@ -14,6 +14,7 @@ import {
   Workflow,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import {
@@ -776,6 +777,17 @@ export function TaskDetailView({
   const [closed, setClosed] = useState(false)
   const { layout, beside, split, tab, talking } = arrange({ workbench, wide, tabbed, picked })
 
+  // An old or mistyped link names a task that is not there: say so, with the way back (#1603).
+  if (resource.status === 404)
+    return (
+      <div role="status" className="space-y-2 p-4">
+        <p className="text-sm font-medium">{t.task.notFound.title(id)}</p>
+        <p className="text-sm text-muted-foreground">{t.task.notFound.body}</p>
+        <Link to="/inbox" className="text-sm underline underline-offset-2">
+          {t.task.notFound.back}
+        </Link>
+      </div>
+    )
   if (resource.error) return <p className="text-sm text-destructive">{resource.error}</p>
   if (!detail) return <p className="text-sm text-muted-foreground">{t.task.loading}</p>
   const { task } = detail
