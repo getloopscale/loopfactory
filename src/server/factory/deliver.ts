@@ -338,13 +338,26 @@ export async function release(
       method: 'merge',
     })
   } catch (error) {
-    // Given back only while nothing recorded the release: a catch-up that saw the commit on the release
-    // branch may have released the task meanwhile.
-    await deps.db
-      .update(task)
-      .set({ stage: 'done' })
-      .where(and(eq(task.id, taskId), claimedUnrecorded))
-    throw new ReleaseRefused(`GitHub did not merge it: ${errorMessage(error)}`)
+    // A server error says nothing about the merge: GitHub may have merged it all the same. The release
+    // branch tells, and a release it already holds is finished, never refused and left without its tag.
+    let landed: { sha: string } | undefined
+    let unread = ''
+    try {
+      landed = await mergedDespite(deps, row.repository, token, target, sha, error)
+    } catch (readError) {
+      unread = `; reading ${target} to tell whether it merged failed: ${errorMessage(readError)}`
+    }
+    if (landed) {
+      merged = landed
+    } else {
+      // Given back only while nothing recorded the release: a catch-up that saw the commit on the release
+      // branch may have released the task meanwhile.
+      await deps.db
+        .update(task)
+        .set({ stage: 'done' })
+        .where(and(eq(task.id, taskId), claimedUnrecorded))
+      throw new ReleaseRefused(`GitHub did not merge it: ${errorMessage(error)}${unread}`)
+    }
   }
   return completeRelease(deps, {
     row,
@@ -357,6 +370,28 @@ export async function release(
     changesets: usesChangesets,
     ...options,
   })
+}
+
+/** GitHub answered a server error, which leaves open whether the merge happened. */
+const serverError = (error: unknown) => /GitHub answered 5\d\d\b/.test(errorMessage(error))
+
+/**
+ * The merge of a promotion GitHub answered with a server error but carried out: the head of the release
+ * branch, when it holds the promoted head. Undefined for any other failure, or when the branch does not hold
+ * it, so the release is refused as before.
+ */
+async function mergedDespite(
+  deps: Pick<DeliverDeps, 'api'>,
+  repository: string,
+  token: string,
+  target: string,
+  sha: string,
+  error: unknown,
+): Promise<{ sha: string } | undefined> {
+  if (!serverError(error)) return undefined
+  const [head] = await deps.api.recentCommits(repository, token, target, 1)
+  if (!head) return undefined
+  return (await deps.api.contains(repository, token, head, sha)) ? { sha: head } : undefined
 }
 
 /** Work that finished with no change, resolved at a commit of the integration branch: it has no pre-release. */
