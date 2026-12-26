@@ -1355,6 +1355,12 @@ export const en = {
     setupUnknown: 'Setup has not said yet whether the factory is ready to take work.',
     since: (when: string) => `since ${when}`,
     task: (id: number) => `Task ${id}`,
+    snapshot: (id: string) => `Snapshot ${id}`,
+    confirmSnapshot: (id: string) => `Delete snapshot ${id}? It cannot be recovered.`,
+    /** What kind of problem a finding is, instead of the raw `stalled` or `orphaned`. */
+    findingKind: { stalled: 'stalled', orphaned: 'orphaned' },
+    /** A finding's detail as the supervisor wrote it, which is already English. */
+    findingDetail: (detail: string) => detail,
     kind: {
       run: 'A run stopped moving',
       queued_run: 'A task is queued and nothing will run it',

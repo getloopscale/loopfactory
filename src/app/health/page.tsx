@@ -78,9 +78,13 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
   // A second click can arrive before the render that disables the button.
   const sending = useRef(false)
   const subject = finding.subject
-  const todo: { label: string; confirm?: string } | undefined = actionable(subject)
+  const action: { label: string; confirm?: string } | undefined = actionable(subject)
     ? t.health.actions[subject]
     : undefined
+  // A snapshot has no task to name it, so its row and its confirmation name the snapshot itself.
+  const snapshotId = subject === 'snapshot' ? finding.ref : null
+  const todo =
+    action && snapshotId ? { ...action, confirm: t.health.confirmSnapshot(snapshotId) } : action
 
   async function resolve() {
     if (sending.current || !actionable(subject)) return
@@ -104,7 +108,13 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
       title={t.health.kind[finding.subject]}
       meta={
         <>
-          {finding.kind}
+          {t.health.findingKind[finding.kind]}
+          {snapshotId ? (
+            <>
+              {' · '}
+              <span className="font-mono">{t.health.snapshot(snapshotId)}</span>
+            </>
+          ) : null}
           {finding.taskId !== null ? (
             <>
               {' · '}
@@ -120,7 +130,7 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
           {t.health.since(ago(finding.firstSeenAt, Date.now(), t.time))}
         </>
       }
-      detail={finding.detail}
+      detail={t.health.findingDetail(finding.detail)}
       trail={
         (linked(subject) && finding.ref) || todo ? (
           <span className="flex items-center gap-3">

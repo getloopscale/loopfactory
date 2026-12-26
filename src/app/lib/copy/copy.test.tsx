@@ -39,6 +39,36 @@ describe('the dictionaries', () => {
   })
 })
 
+describe("a health finding's detail", () => {
+  it("is translated from the supervisor's fixed sentences in Portuguese (#1604)", () => {
+    const say = ptBR.health.findingDetail
+    expect(say('a snapshot that no waiting question needs')).toBe(
+      'um instantâneo de que nenhuma pergunta em espera precisa',
+    )
+    expect(say('a snapshot of 823 MB that no waiting question needs')).toBe(
+      'um instantâneo de 823 MB de que nenhuma pergunta em espera precisa',
+    )
+    expect(say('in build and silent for 50 minutes, longer than any run should take')).toBe(
+      'em build e sem notícias há 50 minutos, mais do que qualquer execução deveria levar',
+    )
+    expect(say('the job that should run it failed: no reason given')).toBe(
+      'o job que deveria executá-la falhou: nenhum motivo informado',
+    )
+  })
+
+  it('is left as is when the sentence is not known, and always in English', () => {
+    expect(ptBR.health.findingDetail('exit 137: killed')).toBe('exit 137: killed')
+    expect(en.health.findingDetail('a snapshot that no waiting question needs')).toBe(
+      'a snapshot that no waiting question needs',
+    )
+  })
+
+  it('names the kind of finding in each language', () => {
+    expect(ptBR.health.findingKind).toEqual({ stalled: 'parado', orphaned: 'órfão' })
+    expect(en.health.findingKind).toEqual({ stalled: 'stalled', orphaned: 'orphaned' })
+  })
+})
+
 describe('the run limit field', () => {
   it('has its label, help and error in both languages', () => {
     expect(en.runLimit.label).toBe('Minutes a run may last')

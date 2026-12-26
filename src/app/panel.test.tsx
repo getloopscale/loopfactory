@@ -1624,6 +1624,47 @@ describe('health', () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([])
   })
 
+  it('names the snapshot of each snapshot finding, in Portuguese, and in its confirmation (#1604)', async () => {
+    const snapshotFinding = (id: number, ref: string) =>
+      found({
+        id,
+        kind: 'orphaned',
+        subject: 'snapshot',
+        taskId: null,
+        taskTitle: null,
+        ref,
+        detail: 'a snapshot that no waiting question needs',
+      })
+    serve({
+      'GET /api/panel/health': report({
+        findings: [snapshotFinding(2, 'snap-a'), snapshotFinding(3, 'snap-b')],
+      }),
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    try {
+      render(
+        <MemoryRouter>
+          <CopyProvider>
+            <HealthPage />
+          </CopyProvider>
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(screen.getByText(ptBR.health.snapshot('snap-a'))).toBeDefined())
+      expect(screen.getByText(ptBR.health.snapshot('snap-b'))).toBeDefined()
+      expect(
+        screen.getAllByText('um instantâneo de que nenhuma pergunta em espera precisa'),
+      ).toHaveLength(2)
+      expect(screen.queryByText(/orphaned|no waiting question/)).toBeNull()
+      expect(screen.getAllByText(new RegExp(ptBR.health.findingKind.orphaned))).toHaveLength(2)
+      const buttons = screen.getAllByRole('button', { name: ptBR.health.actions.snapshot.label })
+      fireEvent.click(buttons[1])
+      expect(confirm).toHaveBeenCalledWith(ptBR.health.confirmSnapshot('snap-b'))
+    } finally {
+      window.localStorage.clear()
+    }
+  })
+
   it('offers each kind of finding its own action, and shows a refusal', async () => {
     serve({
       'GET /api/panel/health': report({
