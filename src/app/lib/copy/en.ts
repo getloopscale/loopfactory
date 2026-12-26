@@ -657,6 +657,11 @@ export const en = {
       reviews: 'Reviews',
     },
     loading: 'Loading…',
+    notFound: {
+      title: (id: number) => `Task #${id} not found`,
+      body: 'It may have been removed, or the link is old or mistyped.',
+      back: 'Back to the inbox',
+    },
     attempts: (n: number) => `${n} of 3 attempts`,
     preRelease: (tag: string) => `Pre-release ${tag}`,
     release: (tag: string) => `Release ${tag}`,
@@ -724,6 +729,16 @@ export const en = {
     notReviewed: 'Not reviewed yet.',
     reviewLine: (round: number, verdict: string) => `Attempt ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} on ${sha}`,
+    failedChecks: 'Checks that failed',
+    failedCheckMeta: (exit: number) => `exit ${exit}`,
+    failedCheckTimedOut: 'stopped at its time limit',
+    failedCheckNext: {
+      waiting:
+        'Next: answer the question below. The checks run again on what the agent does after it.',
+      handoff: 'Next: the factory stopped with this check red. Decide with the actions above.',
+      failed: 'Next: the run ended with this check red. Retry it, or change the issue.',
+    },
+    openEvidence: 'See every check in Evidence',
   },
   conversation: {
     goesTo: (role: string) => `your messages go to the ${role}, not to this agent`,
@@ -1340,6 +1355,12 @@ export const en = {
     setupUnknown: 'Setup has not said yet whether the factory is ready to take work.',
     since: (when: string) => `since ${when}`,
     task: (id: number) => `Task ${id}`,
+    snapshot: (id: string) => `Snapshot ${id}`,
+    confirmSnapshot: (id: string) => `Delete snapshot ${id}? It cannot be recovered.`,
+    /** What kind of problem a finding is, instead of the raw `stalled` or `orphaned`. */
+    findingKind: { stalled: 'stalled', orphaned: 'orphaned' },
+    /** A finding's detail as the supervisor wrote it, which is already English. */
+    findingDetail: (detail: string) => detail,
     kind: {
       run: 'A run stopped moving',
       queued_run: 'A task is queued and nothing will run it',
@@ -2557,6 +2578,13 @@ export const en = {
       existing: (n: number) => `A scorer of this name already waits in #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Waiting for your review',
+      pendingFailed: {
+        title: 'Could not load the scorers waiting for your review',
+        body: 'GitHub did not answer. The evaluators above are not affected. Try again in a moment.',
+        detail: (error: string) => `Error: ${error}`,
+        retry: 'Try again',
+        retrying: 'Trying again',
+      },
       refusals: {
         empty: () => 'Fill in the field marked.',
         invalid: () => 'The name needs at least two letters or digits.',
@@ -2729,6 +2757,7 @@ export const en = {
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
     queueIdle: 'No worker takes the queued runs',
     queueIdleAction: 'Check that the workers are running. Health has the details.',
+    checkFailed: 'failed',
   },
   code: {
     heading: 'Code Mode',

@@ -93,6 +93,12 @@ export type TokenOptions = {
    * change a workflow.
    */
   workflows?: boolean
+  /**
+   * A read-only token (`contents: read` and nothing else) for these repositories of the same owner instead of
+   * `repo` itself: the private Go modules a run downloads during its clone (getloopscale/loopfactory#1605).
+   * GitHub refuses the mint when the App cannot read one of them.
+   */
+  read?: string[]
 }
 
 export type GithubAppOptions = {
@@ -120,6 +126,9 @@ export const APP_PERMISSIONS = {
   issues: 'write',
   checks: 'write',
 } as const
+
+/** What a read token carries (`TokenOptions.read`): the contents of the repositories it names, nothing else. */
+export const READ_PERMISSIONS = { contents: 'read' } as const
 
 /**
  * GitHub refuses a push that touches `.github/workflows` from a token without it, and a fix to a repository's
@@ -362,9 +371,14 @@ export function createGithubApp(
       if (!REPO.test(repo)) {
         throw new Error(`repository must be written owner/name, got ${JSON.stringify(repo)}`)
       }
-      const workflows = options.workflows === true
-      // A token with workflows is never handed out for one asked without, nor the other way round.
-      const key = workflows ? `${repo}#workflows` : repo
+      const read = options.read ? [...new Set(options.read)].sort() : undefined
+      if (read && (!read.length || read.some((name) => !REPO.test(`o/${name}`)))) {
+        throw new Error(`repositories to read must be names, got ${JSON.stringify(options.read)}`)
+      }
+      const workflows = options.workflows === true && !read
+      // A token with workflows is never handed out for one asked without, nor the other way round, and a read
+      // token never for either.
+      const key = read ? `${repo}#read:${read.join(',')}` : workflows ? `${repo}#workflows` : repo
       const cached = cache.get(key)
       if (cached && cached.expiresAt.getTime() - now() > TOKEN_LIFE_LEFT_MS) return cached
 
@@ -388,24 +402,32 @@ export function createGithubApp(
 
       const minted = await call(`/app/installations/${id}/access_tokens`, {
         method: 'POST',
-        body: JSON.stringify({
-          repositories: [name],
-          permissions: {
-            ...APP_PERMISSIONS,
-            ...(workflows ? WORKFLOWS_PERMISSION : {}),
-            ...(actionsWrite ? ACTIONS_PERMISSION : {}),
-            ...(statusesRead ? STATUSES_PERMISSION : {}),
-          },
-        }),
+        body: JSON.stringify(
+          read
+            ? { repositories: read, permissions: READ_PERMISSIONS }
+            : {
+                repositories: [name],
+                permissions: {
+                  ...APP_PERMISSIONS,
+                  ...(workflows ? WORKFLOWS_PERMISSION : {}),
+                  ...(actionsWrite ? ACTIONS_PERMISSION : {}),
+                  ...(statusesRead ? STATUSES_PERMISSION : {}),
+                },
+              },
+        ),
       })
       if (minted.status !== 201) {
-        throw new Error(`GitHub answered ${minted.status} minting a token for ${repo}`)
+        throw new Error(
+          read
+            ? `GitHub answered ${minted.status} minting a read token for ${read.map((r) => `${repo.split('/')[0]}/${r}`).join(', ')}`
+            : `GitHub answered ${minted.status} minting a token for ${repo}`,
+        )
       }
       const body = (await minted.json()) as { token: string; expires_at: string }
       const token: InstallationToken = {
         token: body.token,
         expiresAt: new Date(body.expires_at),
-        actionsWrite,
+        actionsWrite: actionsWrite && !read,
       }
       cache.set(key, token)
       return token

@@ -14,7 +14,9 @@ import {
   Workflow,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
+import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import {
   type ReviewView,
   type RunView,
@@ -339,6 +341,77 @@ function Questions({ questions }: { questions: TaskDetail['questions'] }) {
           </Row>
         ))}
       </Rows>
+    </Surface>
+  )
+}
+
+/** The stages where the owner has to act, and so where a failed check is said before any tab (#1593). */
+const OWNER_STAGES = ['waiting', 'handoff', 'failed'] as const
+type OwnerStage = (typeof OWNER_STAGES)[number]
+const ownerStage = (stage: string): stage is OwnerStage =>
+  (OWNER_STAGES as readonly string[]).includes(stage)
+
+/**
+ * The checks that failed in the latest verification, with what they printed and the next step, in the main
+ * column: the owner sees what broke without opening the evidence tab. Nothing when no check failed, or when the
+ * task is not waiting for a person.
+ */
+function FailedChecks({
+  detail,
+  onOpenEvidence,
+}: {
+  detail: TaskDetail
+  /** Opens the evidence tab; given only when the task shows in tabs. */
+  onOpenEvidence?: () => void
+}) {
+  const { t } = useCopy()
+  const stage = detail.task.stage
+  if (!ownerStage(stage)) return null
+  const failed = failedChecksOf(detail.evidence)
+  if (failed.length === 0) return null
+  return (
+    <Surface title={t.task.failedChecks} icon={CircleX} count={failed.length}>
+      <Rows>
+        {failed.map((e) => {
+          const excerpt = failureExcerpt(e.output)
+          return (
+            <Row
+              key={e.id}
+              lead={<RowIcon icon={CircleX} tone="destructive" />}
+              below={
+                e.output ? (
+                  <pre className="ml-10 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs text-foreground">
+                    {e.output}
+                  </pre>
+                ) : undefined
+              }
+            >
+              <code className="block break-words text-[13px]">{e.command}</code>
+              <span className="block font-mono text-[11px] text-muted-foreground">
+                {e.timedOut ? t.task.failedCheckTimedOut : t.task.failedCheckMeta(e.exitCode)} ·{' '}
+                {shortSha(e.sha)}
+              </span>
+              {excerpt ? (
+                <code className="mt-1 block whitespace-pre-wrap break-words text-xs">
+                  {excerpt}
+                </code>
+              ) : null}
+            </Row>
+          )
+        })}
+      </Rows>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[13px] text-muted-foreground">
+        <span className={READABLE}>{t.task.failedCheckNext[stage]}</span>
+        {onOpenEvidence ? (
+          <button
+            type="button"
+            onClick={onOpenEvidence}
+            className="text-foreground underline underline-offset-2"
+          >
+            {t.task.openEvidence}
+          </button>
+        ) : null}
+      </div>
     </Surface>
   )
 }
@@ -704,6 +777,17 @@ export function TaskDetailView({
   const [closed, setClosed] = useState(false)
   const { layout, beside, split, tab, talking } = arrange({ workbench, wide, tabbed, picked })
 
+  // An old or mistyped link names a task that is not there: say so, with the way back (#1603).
+  if (resource.status === 404)
+    return (
+      <div role="status" className="space-y-2 p-4">
+        <p className="text-sm font-medium">{t.task.notFound.title(id)}</p>
+        <p className="text-sm text-muted-foreground">{t.task.notFound.body}</p>
+        <Link to="/inbox" className="text-sm underline underline-offset-2">
+          {t.task.notFound.back}
+        </Link>
+      </div>
+    )
   if (resource.error) return <p className="text-sm text-destructive">{resource.error}</p>
   if (!detail) return <p className="text-sm text-muted-foreground">{t.task.loading}</p>
   const { task } = detail
@@ -739,6 +823,10 @@ export function TaskDetailView({
         </div>
 
         <TaskActions detail={detail} onDone={resource.reload} />
+        <FailedChecks
+          detail={detail}
+          onOpenEvidence={split ? () => setTab('evidence') : undefined}
+        />
         <Questions questions={detail.questions} />
 
         <div className={threadClass(split, tabbed, talking)}>
