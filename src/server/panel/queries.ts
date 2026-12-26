@@ -30,6 +30,7 @@ import {
   type LeadTime,
   type LeadTimeLimits,
 } from '../../shared/lead-time'
+import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import { ofLatestVerification } from '../factory/artifacts'
 import { assistantProviderItem } from '../factory/doctor'
 import { openRouterFacts } from '../factory/openrouter-health'
@@ -69,6 +70,7 @@ import {
   type MessageView,
   type TerminalView,
   type RunView,
+  type FailedCheckView,
   type InboxItem,
   type AssistProviderRefusal,
   type QueueAlert,
@@ -897,6 +899,46 @@ export async function inboxQueueAlerts(db: Database): Promise<QueueAlert[]> {
   }))
 }
 
+/**
+ * The checks that failed in the latest verification of each task (#1593), read in one query for every task: the
+ * newest row of each check, from which `failedChecksOf` keeps the failing ones on the newest commit.
+ */
+async function failedChecksByTask(
+  db: Database,
+  taskIds: number[],
+): Promise<Map<number, FailedCheckView[]>> {
+  if (taskIds.length === 0) return new Map()
+  const rows = await db
+    .selectDistinctOn([evidence.taskId, evidence.name], {
+      id: evidence.id,
+      taskId: evidence.taskId,
+      name: evidence.name,
+      command: evidence.command,
+      sha: evidence.sha,
+      passed: evidence.passed,
+      exitCode: evidence.exitCode,
+      timedOut: evidence.timedOut,
+      output: evidence.output,
+    })
+    .from(evidence)
+    .where(inArray(evidence.taskId, taskIds))
+    .orderBy(evidence.taskId, evidence.name, desc(evidence.id))
+  const byTask = new Map<number, typeof rows>()
+  for (const row of rows) byTask.set(row.taskId, [...(byTask.get(row.taskId) ?? []), row])
+  const failed = new Map<number, FailedCheckView[]>()
+  for (const [taskId, checks] of byTask) {
+    const views = failedChecksOf(checks).map((c): FailedCheckView => ({
+      name: c.name,
+      command: c.command,
+      exitCode: c.exitCode,
+      timedOut: c.timedOut,
+      excerpt: failureExcerpt(c.output),
+    }))
+    if (views.length > 0) failed.set(taskId, views)
+  }
+  return failed
+}
+
 export async function inbox(db: Database): Promise<InboxItem[]> {
   const rows = await db
     .select()
@@ -916,7 +958,13 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
     db,
     all.map((c) => c.id),
   )
+  const failedChecks = await failedChecksByTask(
+    db,
+    all.filter((c) => c.stage !== 'done').map((c) => c.id),
+  )
   for (const card of all) {
+    const failed = failedChecks.get(card.id)
+    const checks = failed ? { failedChecks: failed } : {}
     const last = lastEvents.get(card.id)
     const detail = (last?.detail ?? {}) as Record<string, unknown>
     const at = last ? iso(last.at) : card.updatedAt
@@ -930,6 +978,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: oneLine(String(detail.question ?? 'A question')),
         coordinatorReason: null,
         at,
+        ...checks,
       })
     } else if (card.stage === 'handoff') {
       items.push({
@@ -938,6 +987,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: oneLine(String(detail.reason ?? 'Needs a person')),
         coordinatorReason,
         at,
+        ...checks,
       })
     } else if (card.stage === 'failed') {
       const quota = detail.quota === true
@@ -948,6 +998,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: quota ? `Out of quota. ${error}` : error,
         coordinatorReason,
         at,
+        ...checks,
       })
     } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({
