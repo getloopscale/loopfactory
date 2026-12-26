@@ -68,7 +68,7 @@ it('builds the go template from the default Dockerfile followed by Dockerfile.go
   expect(content.match(/^FROM /gm)).toHaveLength(1)
   expect(content).not.toMatch(/^ARG BASE=/m)
   expect(content).toMatch(/^ARG GO_VERSION=/m)
-  expect(content).toContain('go env -w GOPROXY=https://proxy.golang.org')
+  expect(content).toContain("go env -w GOPROXY='https://proxy.golang.org|https://goproxy.cn'")
   expect(templateDockerfile('default')).not.toContain('golang')
 
   const build = vi

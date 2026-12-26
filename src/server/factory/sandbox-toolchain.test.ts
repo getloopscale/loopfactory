@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { GO_PROXY, GO_SUMDB, SANDBOX_TOOLCHAIN } from './sandbox-toolchain'
+import { GO_PROXY, GO_PROXY_FALLBACK, GO_SUMDB, SANDBOX_TOOLCHAIN } from './sandbox-toolchain'
 
 const goDockerfile = readFileSync(resolve('ops/sandbox/Dockerfile.go'), 'utf8')
 const arg = (name: string) => new RegExp(`^ARG ${name}=(.+)$`, 'm').exec(goDockerfile)?.[1]
@@ -16,7 +16,9 @@ describe('the go image', () => {
   })
 
   it('fetches modules only through the proxy and checks them against the checksum database', () => {
-    expect(goDockerfile).toContain(`GOPROXY=https://${GO_PROXY} `)
+    // `|` moves to the next proxy after any error, such as the redirect to storage.googleapis.com the allowlist
+    // refuses; `,` would move on only after a 404 or 410.
+    expect(goDockerfile).toContain(`GOPROXY='https://${GO_PROXY}|https://${GO_PROXY_FALLBACK}' `)
     expect(goDockerfile).not.toMatch(/GOPROXY=\S*direct/)
     expect(goDockerfile).toContain(`GOSUMDB=${GO_SUMDB}`)
     expect(goDockerfile).toContain('GOTOOLCHAIN=auto')

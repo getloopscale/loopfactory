@@ -76,7 +76,11 @@ function Finding({
         <span className="mt-2 flex gap-2">
           {item.link ? (
             <Button asChild size="sm" variant="secondary">
-              <a href={item.link} target="_blank" rel="noreferrer">
+              <a
+                href={item.link}
+                // A page of the panel opens in place, so a link to a section of this page scrolls to it.
+                {...(item.link.startsWith('/') ? {} : { target: '_blank', rel: 'noreferrer' })}
+              >
                 {t.doctor.open}
               </a>
             </Button>
@@ -265,8 +269,9 @@ function ProofResults({ results }: { results: ProvenCheck[] }) {
 }
 
 /**
- * Which saved checks of one kind no proof ran, and the button that proves them in a sandbox. A repository
- * with no integration checks shows nothing for them until a proof of them is asked for.
+ * Which saved checks of one kind no proof ran, and the button that proves them in a sandbox: the unproven
+ * ones, or all of them when every one is proven. A repository with no integration checks shows nothing for
+ * them until a proof of them is asked for.
  */
 export function ProveChecks({
   repo,
@@ -336,7 +341,9 @@ export function ProveChecks({
     setSending(true)
     setMessage(undefined)
     setProof(null)
-    const wanted = side.checks.filter((c) => side.unproven.includes(c.name))
+    // With every saved check proven, proving them again records what they do on the current sandbox provider.
+    const unproven = side.checks.filter((c) => side.unproven.includes(c.name))
+    const wanted = unproven.length > 0 ? unproven : side.checks
     try {
       const started = await post<ChecksProof>(base, {
         checks: verifyOnly ? 'effective' : wanted,
@@ -356,12 +363,12 @@ export function ProveChecks({
   if (kind === 'integration' && side.checks.length === 0 && !asked) return null
   const proving = sending || (asked && (!proof || proof.status === 'proving'))
   return (
-    <div className="space-y-2 text-sm">
+    <div id={kind === 'checks' ? 'prove-checks' : undefined} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-foreground">
           {side.unproven.length > 0 ? side.unprovenLine(side.unproven.join(', ')) : side.allProven}
         </span>
-        {side.unproven.length > 0 ? (
+        {side.checks.length > 0 ? (
           <Button size="sm" variant="secondary" disabled={proving} onClick={() => void prove()}>
             {proving && !requested?.verifyOnly ? t.doctor.proving : side.prove}
           </Button>

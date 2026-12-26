@@ -8244,6 +8244,23 @@ describe('release', () => {
     expect(await stageOf(id)).toBe('released')
   })
 
+  it('finishes a retried release that GitHub refuses as not mergeable because an earlier merge landed', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error(
+        'GitHub answered 405 merging paulo/app#13: {"message":"Pull Request is not mergeable"}',
+      )
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
   it('still refuses a release whose merge failed and left the release branch without the head', async () => {
     const id = await delivered()
     repo().tags.add('v1.2.3')
@@ -8284,6 +8301,7 @@ describe('release', () => {
 
   it('gives the claim of a resolved task back when GitHub does not merge the promotion', async () => {
     const id = await resolvedWork(10, 'res0001')
+    repo().holds(repo().resolve('main'), [])
     githubApi.fail('mergePullRequest', new Error('GitHub answered 405 merging'))
 
     await expect(release(dependencies(), id, { bump: 'patch', actor: 'human' })).rejects.toThrow(
@@ -8799,6 +8817,7 @@ describe('release', () => {
 
   it('gives the task back when GitHub will not merge, and says what GitHub said', async () => {
     const id = await delivered()
+    repo().holds(repo().resolve('main'), [])
     // Someone pushes to develop between the look at the pull request and the merge.
     githubApi.before('mergePullRequest', (_call, on) => void on.heads.set('develop', 'pushed0001'))
 
