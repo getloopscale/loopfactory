@@ -98,6 +98,22 @@ describe('a refusal whose cause can end by itself', () => {
     ).toBe(true)
   })
 
+  it('is a server error of GitHub, which says nothing about the release', () => {
+    expect(
+      passingRefusal(
+        'GitHub did not merge it: GitHub answered 502 merging o/r#3: {\n  "message": "Server Error"\n}',
+      ),
+    ).toBe(true)
+    expect(
+      passingRefusal('GitHub did not merge it: GitHub answered 503 merging o/r#3: unavailable'),
+    ).toBe(true)
+    expect(
+      passingRefusal(
+        'GitHub did not merge it: GitHub answered 405 merging o/r#3: Pull Request is not mergeable',
+      ),
+    ).toBe(false)
+  })
+
   it('is a head that moved between the look and the merge', () => {
     expect(
       passingRefusal(

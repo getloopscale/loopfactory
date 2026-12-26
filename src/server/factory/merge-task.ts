@@ -229,6 +229,7 @@ async function openAndIntegrate(
     branch: detail.branch,
     integration: integrationBranch(repo),
     title: detail.title,
+    ...(repo.delivery ? { delivery: repo.delivery } : {}),
   }
   // The claim: a task cancelled since the `merge_due` check is not in `merge` any more, and is left as it is.
   const claimed = await enterStageFrom(deps.db, row.id, ['merge'], 'pr', {
