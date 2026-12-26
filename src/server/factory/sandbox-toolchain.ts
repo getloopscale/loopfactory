@@ -9,9 +9,9 @@ export const SANDBOX_TOOLCHAIN = {
   nodeHeaders: '22.23.5',
   nodeHeadersDir: '/usr/local',
   /** The `go` image (ops/sandbox/Dockerfile.go): its Go, and the `task` and `golangci-lint` it installs. */
-  go: '1.25.5',
+  go: '1.26.12',
   task: '3.44.0',
-  golangciLint: '2.5.0',
+  golangciLint: '2.12.2',
 }
 
 /** The module proxy and checksum database the `go` image is set to use, the only Go domains it may reach. */
