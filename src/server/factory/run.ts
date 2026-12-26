@@ -63,6 +63,7 @@ import {
   type GithubGate,
   type GithubStep,
 } from './credential-renewal'
+import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
@@ -813,8 +814,9 @@ export class Run {
 
     // The clone and the fetch of the branch are the factory's own git: the credential is on only for them.
     const online: GithubStep = (step) => gateOf(spec.egress).during(step)
+    const withToken: ReadTokenStep = (step, token) => gateOf(spec.egress).during(step, token)
     const { repoDir, baseSha } = await prep.step('clone', () =>
-      Run.checkout(c, sandbox.backend, online),
+      Run.checkout(c, sandbox.backend, online, withToken),
     )
     // A restored disk can still hold another role's or a formerly trusted pass's files.
     if (c.resuming) await must(sandbox.backend, resetSkills)
@@ -924,9 +926,16 @@ export class Run {
 
   /**
    * The clone and the fetch of the branch are the factory's own git: `online` attaches the credential for each of
-   * them alone, and every local step (the checkout, `rev-parse`) runs without it.
+   * them alone, and every local step (the checkout, `rev-parse`) runs without it. The private Go modules of the
+   * checkout are downloaded last, with a read token for their repositories held by `withToken` (#1605), so no
+   * check or agent needs a credential to build.
    */
-  private static async checkout(c: RunContext, backend: SandboxBackend, online: GithubStep) {
+  private static async checkout(
+    c: RunContext,
+    backend: SandboxBackend,
+    online: GithubStep,
+    withToken: ReadTokenStep,
+  ) {
     const { resuming, continuation, branch, row } = c
     if (resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
     const { repoDir } = await cloneRepository(
@@ -948,6 +957,11 @@ export class Run {
     } else {
       await must(backend, `git -C ${repoDir} checkout -b ${branch}`)
     }
+    await downloadPrivateGoModules(backend, repoDir, row.repository.split('/')[0]!, {
+      mintRead: async (repositories) =>
+        (await c.deps.github.installationToken(row.repository, { read: repositories })).token,
+      online: withToken,
+    })
     return { repoDir, baseSha }
   }
 

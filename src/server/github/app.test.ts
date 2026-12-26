@@ -218,6 +218,41 @@ describe('GitHub App installation tokens', () => {
     }
   })
 
+  it('mints a read-only token for the private module repositories', async () => {
+    const github = fakeGithub({ permissions: { actions: 'write', statuses: 'read' } })
+    const auth = app(github.fetch)
+    const read = await auth.installationToken('o/r', { read: ['contracts', 'b', 'contracts'] })
+
+    const mint = github.calls.find((c) => c.url.endsWith('/access_tokens'))
+    expect(mint?.body).toEqual({
+      repositories: ['b', 'contracts'],
+      permissions: { contents: 'read' },
+    })
+    expect(read.actionsWrite).toBe(false)
+    // Kept apart from the run's own token, both ways.
+    const plain = await auth.installationToken('o/r')
+    expect(plain.token).not.toBe(read.token)
+    expect((await auth.installationToken('o/r', { read: ['b', 'contracts'] })).token).toBe(
+      read.token,
+    )
+    expect(github.minted()).toBe(2)
+  })
+
+  it('names the repositories of a read token GitHub refuses', async () => {
+    const github = fakeGithub()
+    const fetch: FetchLike = async (url, init) =>
+      url.endsWith('/access_tokens')
+        ? Response.json({ message: 'not accessible' }, { status: 422 })
+        : github.fetch(url, init)
+    await expect(app(fetch).installationToken('o/r', { read: ['contracts'] })).rejects.toThrow(
+      'GitHub answered 422 minting a read token for o/contracts',
+    )
+    await expect(app(github.fetch).installationToken('o/r', { read: [] })).rejects.toThrow(/names/)
+    await expect(app(github.fetch).installationToken('o/r', { read: ['x/y'] })).rejects.toThrow(
+      /names/,
+    )
+  })
+
   it.each(['', 'justaname', 'a/b/c', '/b', 'a/', 'a b/c', 'o/*'])(
     'refuses the repository %j before calling GitHub',
     async (repo) => {

@@ -15,6 +15,7 @@ import {
   attachesGithubCredential,
   CREDENTIAL_RENEWAL_MS,
   githubEgress,
+  githubGate,
   withoutGithubCredential,
 } from './credential-renewal'
 import { FakeBackend, FakeSandbox } from './fake-sandbox'
@@ -1786,5 +1787,62 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
         budgets: { checkReworks: 2, securityReworks: 1, securitySeen: ['k', 3], lensReworks: 1 },
       }),
     ).toEqual({ checkReworks: 2, securityReworks: 1, securitySeen: ['k'], lensReworks: 1 })
+  })
+})
+
+describe('the private Go modules of a fresh checkout (#1605)', () => {
+  it('downloads private Go modules during the clone, with the credential off before the agent', async () => {
+    const egress: EgressRule[] = [githubEgress('github-1'), { domain: 'proxy.golang.org' }]
+    const updates: EgressRule[][] = []
+    const gate = githubGate(egress, async (rules) => void updates.push(rules()))
+    const ran: { command: string; firewall?: EgressRule[] }[] = []
+    const backend = new FakeBackend((command) => {
+      ran.push({ command, firewall: updates.at(-1) })
+      if (command.includes('--show-toplevel')) return { stdout: '/work/work\n' }
+      if (/^cat '[^']*\/go\.mod'/.test(command)) {
+        return { stdout: 'module x\nrequire github.com/o/contracts v1.0.0\n' }
+      }
+      return undefined
+    })
+    const asked: unknown[] = []
+    const c = {
+      deps: {
+        github: {
+          installationToken: async (_repo: string, options?: unknown) => {
+            asked.push(options)
+            return { token: 'read-token' }
+          },
+        },
+      },
+      row: { repository: 'o/r' },
+      repo: {},
+      branch: 'factory/7',
+    }
+    const checkout = (
+      Run as unknown as {
+        checkout: (
+          c: unknown,
+          b: unknown,
+          online: unknown,
+          withToken: unknown,
+        ) => Promise<{ repoDir: string }>
+      }
+    ).checkout
+    await checkout(
+      c,
+      backend,
+      <T>(step: () => Promise<T>) => gate.during(step),
+      <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
+    )
+
+    expect(asked).toEqual([{ read: ['contracts'] }])
+    const clone = ran.find((r) => / clone /.test(r.command))
+    const download = ran.find((r) => r.command.includes('go mod download'))
+    expect(clone?.firewall?.[0]).toEqual(githubEgress('github-1'))
+    expect(download?.firewall?.[0]).toEqual(githubEgress('read-token'))
+    expect(ran.indexOf(download!)).toBeGreaterThan(ran.indexOf(clone!))
+    // Nothing of GitHub's is left on the firewall when the checkout hands the sandbox to the agents.
+    expect(attachesGithubCredential(updates.at(-1)!)).toBe(false)
+    expect(gate.inForce()).toEqual([{ domain: 'github.com' }, { domain: 'proxy.golang.org' }])
   })
 })
