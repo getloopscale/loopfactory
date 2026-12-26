@@ -23,6 +23,7 @@ import {
 } from './integration'
 import { AHEAD_OF_RUNS, jobBackend } from './job-backend'
 import { loadRepoConfig } from './repo-config'
+import { itemIdentifier, squashTitle } from './run-support'
 import type { RunResult, RunTaskDeps } from './run-types'
 import { enterStageFrom, refuseUnlessRunMayRecord } from './stages'
 import { outcome } from './transitions'
@@ -68,11 +69,29 @@ export type MergeResult = RunResult | { status: 'skipped'; reason: string }
  * stage event, so approving the same commit again after a send-back queues a new job.
  */
 export async function enterMerge(taskId: number, detail: MergeDetail): Promise<void> {
+  await enterMergeFrom(taskId, detail, async (tx) => {
+    // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
+    await refuseUnlessRunMayRecord(tx, taskId)
+    return true
+  })
+}
+
+/** What may take a task to `merge`: it claims the task in the transaction and says whether it may go. */
+export type MergeClaim = (tx: RunTaskDeps['db']) => Promise<boolean>
+
+/**
+ * `enterMerge` after a claim of the caller's: `claim` runs first in the same transaction (it locks the task and
+ * records what it must), and when it answers false nothing is written. Says whether the task entered `merge`.
+ */
+export async function enterMergeFrom(
+  taskId: number,
+  detail: MergeDetail,
+  claim: MergeClaim,
+): Promise<boolean> {
   const client = await getPool().connect()
   try {
-    await drizzle(client, { schema }).transaction(async (tx) => {
-      // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
-      await refuseUnlessRunMayRecord(tx as never, taskId)
+    return await drizzle(client, { schema }).transaction(async (tx) => {
+      if (!(await claim(tx as never))) return false
       const [event] = await tx
         .insert(stageEvent)
         .values({ taskId, stage: 'merge', detail })
@@ -84,9 +103,59 @@ export async function enterMerge(taskId: number, detail: MergeDetail): Promise<v
         idempotencyKey: `merge-${event.id}`,
         ...AHEAD_OF_RUNS,
       })
+      return true
     })
   } finally {
     client.release()
+  }
+}
+
+/** What a `handoff` stage event records that the merge of the handed-over work needs. */
+type HandoffDetail = {
+  branch?: unknown
+  attempts?: unknown
+  costUsd?: unknown
+  change?: unknown
+  risk?: unknown
+}
+
+/**
+ * The merge of work a handoff left, once the owner approved it (#1591): the commit the owner approved, the branch
+ * and the facts the handoff recorded, and the squash title the run would have used. The pull request is the draft
+ * the handoff opened, which the job finds and marks ready, so the body is only used if that one was closed.
+ */
+export function mergeDetailFromHandoff(input: {
+  row: {
+    issueNumber: number
+    issueTitle: string
+    source: string
+    displayIdentifier: string | null
+    costUsd?: number | null
+  }
+  sha: string
+  handoff: HandoffDetail | null | undefined
+  reviewer: string | undefined
+}): MergeDetail {
+  const { row, sha, reviewer } = input
+  const handoff = input.handoff ?? {}
+  const identifier = itemIdentifier(row)
+  const item = identifier ?? `#${row.issueNumber}`
+  const costOf = typeof handoff.costUsd === 'number' ? handoff.costUsd : (row.costUsd ?? 0)
+  return {
+    branch:
+      typeof handoff.branch === 'string' && handoff.branch
+        ? handoff.branch
+        : `factory/${row.issueNumber}`,
+    sha,
+    attempts: typeof handoff.attempts === 'number' ? handoff.attempts : 1,
+    costUsd: costOf,
+    agentSummary: '',
+    reviewer: reviewer ?? 'reviewer',
+    title: squashTitle(row.issueTitle, row.issueNumber, identifier),
+    issueTitle: row.issueTitle,
+    pullRequestBody: `The work for ${item}, which the owner approved at ${sha} after it was handed over.`,
+    ...(handoff.change ? { change: handoff.change as ChangeFacts } : {}),
+    ...(handoff.risk ? { risk: handoff.risk as RiskAssessment } : {}),
   }
 }
 

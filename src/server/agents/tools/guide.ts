@@ -85,7 +85,7 @@ export const repositoriesTool = tool('list_repositories')
 
 export const approveTool = tool('approve_task')
   .describe(
-    'Approve the pull request of a task at the commit it is at now. It does not merge or release anything.',
+    'Approve the pull request of a task at the commit it is at now. A handed-over task then goes to be merged into the integration branch; nothing is released.',
   )
   .input(z.object({ id: z.number().int().positive() }))
   .execute(async ({ id }) => {

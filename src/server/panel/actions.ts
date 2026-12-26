@@ -1,5 +1,5 @@
 import { issueRef } from '../factory/item-ref'
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, notLike, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -8,6 +8,7 @@ import {
   finding,
   question,
   repository,
+  review,
   stageEvent,
   task,
   watch,
@@ -26,6 +27,8 @@ import { storedSession } from '../factory/agent-session'
 import { fileOnce } from '../coordinator/file-once'
 import { clearFinding } from '../factory/findings'
 import { acceptHandoffMerge, deliveredAsPullRequest } from '../factory/await-ci'
+import { LENS_PREFIX } from '../factory/lens-review'
+import { enterMergeFrom, mergeDetailFromHandoff } from '../factory/merge-task'
 import type { IssuesApi } from '../github/issues-api'
 import {
   outcome,
@@ -398,20 +401,73 @@ function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
   }
 }
 
+/** What approving needs: the database, and how a handed-over task is taken to `merge` (a fake in tests). */
+export type ApproveDeps = Pick<ActionDeps, 'db'> & { enterMerge?: typeof enterMergeFrom }
+
 /**
  * Approves the commit the pull request is at. The approval names that commit: if the branch moves
  * (a rework, a new push), it no longer covers it. Merging is a later step and reads this.
+ *
+ * A handed-over task waits for exactly this decision (#1591): its approval takes it to `merge`, and the
+ * `merge-task` job marks its draft pull request ready and integrates it. The approval, the stage and the job
+ * commit together, and only while the task is still handed over at the commit the owner approved.
  */
-export async function approve(deps: ActionDeps, taskId: number) {
+export async function approve(deps: ApproveDeps, taskId: number) {
   const row = await load(deps.db, taskId)
   mustAllow(row, 'approve')
   // Only a task with a commit is approved.
   const sha = row.headSha!
+  if (row.stage === 'handoff') return approveHandoff(deps, row, sha)
   const [made] = await deps.db
     .insert(decision)
     .values({ taskId, kind: 'approve', sha, note: '' })
     .returning({ id: decision.id })
   return { decisionId: made.id, sha }
+}
+
+async function approveHandoff(deps: ApproveDeps, row: typeof task.$inferSelect, sha: string) {
+  const taskId = row.id
+  const [handoff] = await deps.db
+    .select({ detail: stageEvent.detail })
+    .from(stageEvent)
+    .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'handoff')))
+    .orderBy(desc(stageEvent.id))
+    .limit(1)
+  const [reviewed] = await deps.db
+    .select({ reviewer: review.reviewer })
+    .from(review)
+    .where(and(eq(review.taskId, taskId), notLike(review.reviewer, `${LENS_PREFIX}%`)))
+    .orderBy(desc(review.id))
+    .limit(1)
+  const detail = mergeDetailFromHandoff({
+    row,
+    sha,
+    handoff: handoff?.detail as Parameters<typeof mergeDetailFromHandoff>[0]['handoff'],
+    reviewer: reviewed?.reviewer,
+  })
+  let decisionId: number | undefined
+  const enterMerge = deps.enterMerge ?? enterMergeFrom
+  const entered = await enterMerge(taskId, detail, async (tx) => {
+    const [now] = await tx
+      .select({ stage: task.stage, headSha: task.headSha })
+      .from(task)
+      .where(eq(task.id, taskId))
+      .for('update')
+    // The page was read before a send-back, a new push or a cancel: that is not what the owner approved.
+    if (now?.stage !== 'handoff' || now.headSha !== sha) return false
+    const [made] = await tx
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    decisionId = made.id
+    return true
+  })
+  if (!entered || decisionId === undefined) {
+    throw new ActionRefused(
+      'the task changed since this page was read: it is no longer handed over at this commit',
+    )
+  }
+  return { decisionId, sha, merging: true }
 }
 
 /** Answer the exact question the owner saw, keeping the builder's checkout and remaining rework budget. */
