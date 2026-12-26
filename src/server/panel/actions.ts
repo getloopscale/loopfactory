@@ -25,7 +25,7 @@ import { latestSendBackDecision, pendingSendBack } from '../factory/send-back'
 import { storedSession } from '../factory/agent-session'
 import { fileOnce } from '../coordinator/file-once'
 import { clearFinding } from '../factory/findings'
-import { acceptHandoffMerge } from '../factory/await-ci'
+import { acceptHandoffMerge, deliveredAsPullRequest } from '../factory/await-ci'
 import type { IssuesApi } from '../github/issues-api'
 import {
   outcome,
@@ -560,7 +560,8 @@ export async function withdrawSendBack(deps: ActionDeps, taskId: number) {
     })
     // Last, once the run is withdrawn: a refusal of GitHub rolls all of it back. An intake written before it said
     // whether auto-merge was on was sent back with it turned off, as every send-back of a wait since #1073 was.
-    if (restore.awaitingCiSha && autoMerge !== false) {
+    // A pull request in a repository that keeps the merge never gets auto-merge from the factory (#1550).
+    if (restore.awaitingCiSha && autoMerge !== false && !deliveredAsPullRequest(kept)) {
       await resumeAutoMerge(deps, row.repository, row.pullRequestUrl, restore.awaitingCiSha)
     }
     return { decisionId: made.id, stage: back }

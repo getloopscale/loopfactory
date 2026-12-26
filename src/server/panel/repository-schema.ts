@@ -32,6 +32,7 @@ export const repositoryPatchSchema = z.object({
   harness: z.string().max(40).nullable().optional(),
   reviewer: z.string().max(40).nullable().optional(),
   releaseMode: z.enum(['manual', 'trial', 'auto']).nullable().optional(),
+  delivery: z.enum(['integrate', 'pull_request']).optional(),
   sandboxImage: z.enum(['default', 'browser']).optional(),
   commitAuthor: z
     .object({ name: z.string().max(200), email: z.string().max(300) })

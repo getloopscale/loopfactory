@@ -186,6 +186,11 @@ const FIELDS = (
       of: (r) => r.releaseMode,
       show: (v) => (typeof v === 'string' && v in f.release ? f.release[v] : f.factoryDefault),
     },
+    delivery: {
+      label: f.delivery,
+      of: (r) => r.delivery,
+      show: (v) => (typeof v === 'string' && v in f.deliveries ? f.deliveries[v] : f.theDefault),
+    },
   }
 }
 
