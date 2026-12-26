@@ -363,10 +363,10 @@ describe('creating a docker sandbox', () => {
     expect(builds).toHaveLength(2)
     expect(builds[0]).toMatch(/^build -t aifactory-sandbox:5 /)
     expect(builds[1]).toMatch(
-      /^build -t aifactory-sandbox-go:2 --build-arg BASE=aifactory-sandbox:5 -f \S*ops\/sandbox\/Dockerfile\.go /,
+      /^build -t aifactory-sandbox-go:3 --build-arg BASE=aifactory-sandbox:5 -f \S*ops\/sandbox\/Dockerfile\.go /,
     )
     const sandboxRun = all().find((c) => c.includes('-e HTTPS_PROXY'))!
-    expect(sandboxRun).toContain('aifactory-sandbox-go:2')
+    expect(sandboxRun).toContain('aifactory-sandbox-go:3')
     expect(sandboxRun).not.toContain('aifactory-sandbox-browser')
   })
 

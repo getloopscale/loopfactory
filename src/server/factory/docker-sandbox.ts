@@ -38,7 +38,7 @@ const IMAGE = 'aifactory-sandbox:5'
 /** The images built on the default one, each from its own Dockerfile in ops/sandbox. */
 const DERIVED_IMAGES = {
   browser: { tag: 'aifactory-sandbox-browser:5', dockerfile: 'Dockerfile.browser' },
-  go: { tag: 'aifactory-sandbox-go:2', dockerfile: 'Dockerfile.go' },
+  go: { tag: 'aifactory-sandbox-go:3', dockerfile: 'Dockerfile.go' },
 } as const
 type DerivedImage = keyof typeof DERIVED_IMAGES
 const derived = (image: SandboxSpec['image']): DerivedImage | undefined =>

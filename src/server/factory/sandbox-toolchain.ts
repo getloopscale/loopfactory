@@ -16,6 +16,12 @@ export const SANDBOX_TOOLCHAIN = {
 
 /** The module proxy and checksum database the `go` image is set to use, the only Go domains it may reach. */
 export const GO_PROXY = 'proxy.golang.org'
+/**
+ * The proxy Go asks after GO_PROXY fails. GO_PROXY answers a large zip with a redirect to storage.googleapis.com,
+ * which the allowlist never holds (it is all of Google Cloud Storage, a place to upload a checkout to), and this one
+ * serves the zip itself. What it serves is still checked against GO_SUMDB, and a GOPRIVATE module never reaches it.
+ */
+export const GO_PROXY_FALLBACK = 'goproxy.cn'
 export const GO_SUMDB = 'sum.golang.org'
 
 /**
