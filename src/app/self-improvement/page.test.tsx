@@ -805,6 +805,42 @@ describe('a new scorer written on the self-improvement page (#1102)', () => {
     expect(waiting.getByRole('link').getAttribute('href')).toBe('https://github.com/o/r/pull/41')
     expect(waiting.getByText(k.pullRequest(41))).toBeDefined()
   })
+
+  it('says the scorers waiting for review could not load, with a way to try again, when that read fails (#1594)', async () => {
+    let scorerReads = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path !== SCORERS_PATH) return new Response(JSON.stringify(board()), { status: 200 })
+        scorerReads += 1
+        if (scorerReads === 1) return new Response('<html>Bad Gateway</html>', { status: 502 })
+        const scorers = [
+          {
+            key: 'tests_run',
+            name: 'Tests run',
+            number: 41,
+            url: 'https://github.com/o/r/pull/41',
+          },
+        ]
+        return new Response(JSON.stringify({ scorers }), { status: 200 })
+      }),
+    )
+    render(<Page />)
+    const alert = within(await screen.findByRole('alert'))
+    expect(alert.getByText(k.pendingFailed.title)).toBeDefined()
+    expect(alert.getByText(k.pendingFailed.body)).toBeDefined()
+    expect(alert.getByText(k.pendingFailed.detail('502'))).toBeDefined()
+    expect(screen.queryByText('502')).toBeNull()
+    // The rest of the page does not depend on that read.
+    expect(card(c.scorers.efficiency ?? '').button).toBeDefined()
+    expect(screen.getByRole('tablist', { name: c.tabs.label })).toBeDefined()
+
+    fireEvent.click(alert.getByRole('button', { name: k.pendingFailed.retry }))
+    const waiting = within(await screen.findByRole('region', { name: k.pendingTitle }))
+    expect(await waiting.findByText('Tests run')).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(scorerReads).toBe(2)
+  })
 })
 
 describe('the calibration of the judges (#1235)', () => {

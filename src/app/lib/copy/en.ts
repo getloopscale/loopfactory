@@ -2557,6 +2557,13 @@ export const en = {
       existing: (n: number) => `A scorer of this name already waits in #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Waiting for your review',
+      pendingFailed: {
+        title: 'Could not load the scorers waiting for your review',
+        body: 'GitHub did not answer. The evaluators above are not affected. Try again in a moment.',
+        detail: (error: string) => `Error: ${error}`,
+        retry: 'Try again',
+        retrying: 'Trying again',
+      },
       refusals: {
         empty: () => 'Fill in the field marked.',
         invalid: () => 'The name needs at least two letters or digits.',
