@@ -90,7 +90,11 @@ reads that file, not a convention.
   never written to a command, a file or an env var inside the sandbox. The GitHub credential is on the firewall
   only for the factory's own clone, fetch and push (`GithubGate` and `dropGithubCredential` in
   `factory/credential-renewal.ts`), never during an agent pass or a round of checks, and a token carries
-  `workflows` only for a push whose commits touch `.github/workflows`. Text that came from an issue
+  `workflows` only for a push whose commits touch `.github/workflows`. A Go repository's private modules
+  (`github.com/<owner>/*`) are downloaded during the clone, with a `contents: read` token for their repositories on
+  the firewall, and `GOPRIVATE` is written to the sandbox's go env, so a check or an agent builds from the module
+  cache with no credential (`factory/go-modules.ts`). The repositories that token may read come from the go.mod files
+  of the integration branch's commit, never from a branch an agent wrote. Text that came from an issue
   reaches git by file, never through a shell.
 - **A run waits in the queue for the sandbox provider, never fails for it.** Before its first stage a run waits
   while the account has `maxSandboxes` up (`untilSlotFree` in `factory/sandbox-slot.ts`). A refusal for credit or
