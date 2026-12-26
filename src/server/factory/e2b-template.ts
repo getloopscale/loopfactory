@@ -18,4 +18,4 @@ export const E2B_BROWSER_TEMPLATE = 'aifactory-sandbox-browser:1'
  * The same template with a Go toolchain, `task` and `golangci-lint`, built from ops/sandbox/Dockerfile.go by
  * `pnpm e2b:template --go`, for the repositories that chose the go image.
  */
-export const E2B_GO_TEMPLATE = 'aifactory-sandbox-go:1'
+export const E2B_GO_TEMPLATE = 'aifactory-sandbox-go:2'
