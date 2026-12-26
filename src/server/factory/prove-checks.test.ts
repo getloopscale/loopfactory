@@ -4,7 +4,7 @@ import type { ChecksProof, ProvenCheck, StoredProof } from '../../shared/panel'
 import { FakeGithub } from '../../test/fake-github'
 
 import { DEFAULT_CHECK_MS } from './agent-time'
-import { attachesGithubCredential } from './credential-renewal'
+import { attachesGithubCredential, githubEgress } from './credential-renewal'
 import { DEFAULT_CHECKS, type CheckResult } from './evidence'
 import { FakeSandbox, type Reply } from './fake-sandbox'
 import {
@@ -451,6 +451,36 @@ describe('proveChecks', () => {
       expect(step.egress).toContainEqual({ domain: 'github.com' })
     }
     expect(sandbox.egressUpdates.some(attachesGithubCredential)).toBe(false)
+  })
+
+  it('downloads private Go modules before the credential is dropped', async () => {
+    const owner = NAME.split('/')[0]
+    const { deps, sandbox, repository } = world(
+      script((command) =>
+        /^cat '[^']*go\.mod'/.test(command) || command.includes(" show 'HEAD:go.mod'")
+          ? { stdout: `module x\nrequire github.com/${owner}/contracts v1.0.0\n` }
+          : undefined,
+      ),
+    )
+    const asked: unknown[] = []
+    const mint = deps.github.installationToken
+    deps.github = {
+      installationToken: async (repo, options) => {
+        asked.push(options)
+        return options?.read ? { token: 'read-token', expiresAt: new Date() } : mint(repo, options)
+      },
+    }
+
+    await proveChecks(deps, repository, [TEST])
+
+    expect(asked).toEqual([undefined, { read: ['contracts'] }])
+    // What the token may read comes from the commit cloned, the integration branch's head.
+    expect(sandbox.backend.commands.some((c) => c.includes(" show 'HEAD:go.mod'"))).toBe(true)
+    const download = sandbox.ran.find(({ command }) => command.includes('go mod download'))
+    expect(download?.egress).toContainEqual(githubEgress('read-token'))
+    const test = sandbox.ran.find(({ command }) => command.includes('npm test'))
+    expect(sandbox.ran.indexOf(test!)).toBeGreaterThan(sandbox.ran.indexOf(download!))
+    expect(attachesGithubCredential(test!.egress)).toBe(false)
   })
 
   it('stops a sandbox that cannot take the credential off, before it clones, and says so', async () => {

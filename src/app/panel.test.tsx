@@ -324,6 +324,80 @@ describe('task page', () => {
     expect(disclosure?.querySelector('pre')?.textContent).toBe(output)
   })
 
+  describe('a check that failed (#1593)', () => {
+    const failing = (stage: TaskCard['stage']) => {
+      const ok = detail().evidence[0]
+      return detail({
+        task: { ...base, stage },
+        evidence: [
+          { ...ok, id: 1, name: 'install', command: 'npm ci', sha: 'c5357c3aa', output: '' },
+          {
+            ...ok,
+            id: 2,
+            sha: 'c5357c3aa',
+            passed: false,
+            exitCode: 1,
+            output: 'ok 71 - fine\nnot ok 72 - always red\n# fail 1',
+            artifacts: [],
+          },
+        ],
+        questions: [
+          {
+            id: 1,
+            body: 'Should I preserve the required failing test?',
+            askedAt: '2026-11-04T10:04:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+    }
+
+    it('is said on the conversation tab with its output and the next step', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('waiting') })
+      render(
+        <MemoryRouter>
+          <TaskDetailView id={5} tabbed />
+        </MemoryRouter>,
+      )
+      const block = await screen.findByRole('region', { name: en.task.failedChecks })
+      expect(
+        screen.getByRole('tab', { name: en.task.tabs.conversation }).getAttribute('aria-selected'),
+      ).toBe('true')
+      expect(block.closest('.hidden')).toBeNull()
+      const inside = within(block)
+      expect(inside.getByText('npm test')).toBeDefined()
+      expect(inside.queryByText('npm ci')).toBeNull()
+      expect(inside.getByText(/exit 1/)).toBeDefined()
+      expect(inside.getByText('not ok 72 - always red')).toBeDefined()
+      expect(block.querySelector('pre')?.textContent).toContain('# fail 1')
+      expect(inside.getByText(en.task.failedCheckNext.waiting)).toBeDefined()
+      expect(screen.getByText('Should I preserve the required failing test?')).toBeDefined()
+
+      fireEvent.click(inside.getByRole('button', { name: en.task.openEvidence }))
+      expect(
+        screen
+          .getByRole('tab', { name: new RegExp(en.task.tabs.evidence) })
+          .getAttribute('aria-selected'),
+      ).toBe('true')
+    })
+
+    it('is not said once the task is done', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('done') })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
+
+    it('is not said when the latest checks passed', async () => {
+      serve({ 'GET /api/panel/tasks/5': detail({ task: { ...base, stage: 'waiting' } }) })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
+  })
+
   it('shows the outcome of the test proof beside the checks', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
@@ -414,7 +488,13 @@ describe('task page', () => {
   it('says it could not load a task that is not there', async () => {
     serve({})
     renderTask(99)
-    await waitFor(() => expect(screen.getByText('no route')).toBeDefined())
+    // It names the task that is missing and leads back, instead of the bare status (#1603).
+    expect(await screen.findByText(en.task.notFound.title(99))).toBeDefined()
+    expect(screen.getByText(en.task.notFound.body)).toBeDefined()
+    expect(screen.getByRole('link', { name: en.task.notFound.back }).getAttribute('href')).toBe(
+      '/inbox',
+    )
+    expect(screen.queryByText('no route')).toBeNull()
   })
 })
 
@@ -1542,6 +1622,47 @@ describe('health', () => {
     await waitFor(() => expect(screen.getByText('A snapshot nothing needs')).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: 'Delete the snapshot' }))
     expect(calls.filter((c) => c.method === 'POST')).toEqual([])
+  })
+
+  it('names the snapshot of each snapshot finding, in Portuguese, and in its confirmation (#1604)', async () => {
+    const snapshotFinding = (id: number, ref: string) =>
+      found({
+        id,
+        kind: 'orphaned',
+        subject: 'snapshot',
+        taskId: null,
+        taskTitle: null,
+        ref,
+        detail: 'a snapshot that no waiting question needs',
+      })
+    serve({
+      'GET /api/panel/health': report({
+        findings: [snapshotFinding(2, 'snap-a'), snapshotFinding(3, 'snap-b')],
+      }),
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    try {
+      render(
+        <MemoryRouter>
+          <CopyProvider>
+            <HealthPage />
+          </CopyProvider>
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(screen.getByText(ptBR.health.snapshot('snap-a'))).toBeDefined())
+      expect(screen.getByText(ptBR.health.snapshot('snap-b'))).toBeDefined()
+      expect(
+        screen.getAllByText('um instantâneo de que nenhuma pergunta em espera precisa'),
+      ).toHaveLength(2)
+      expect(screen.queryByText(/orphaned|no waiting question/)).toBeNull()
+      expect(screen.getAllByText(new RegExp(ptBR.health.findingKind.orphaned))).toHaveLength(2)
+      const buttons = screen.getAllByRole('button', { name: ptBR.health.actions.snapshot.label })
+      fireEvent.click(buttons[1])
+      expect(confirm).toHaveBeenCalledWith(ptBR.health.confirmSnapshot('snap-b'))
+    } finally {
+      window.localStorage.clear()
+    }
   })
 
   it('offers each kind of finding its own action, and shows a refusal', async () => {
