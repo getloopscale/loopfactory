@@ -98,6 +98,10 @@ reads that file, not a convention.
   (`factory/provider-pause.ts` decides, `provider-pause-store.ts` keeps it in `setting`): `run-task` and
   `resume-task` queue their job again for after it, one run probes the provider once it ends, and a sandbox that
   starts ends it. The supervisor reports a repository whose queued runs nobody starts (`factory/queue-stall.ts`).
+- **An agent the factory chose by itself never stops a task for its quota.** The default planner (`automaticPlanner`)
+  and an automatic reviewer that run out of quota hand their pass to the builder, or to the next reviewer, and the
+  stage records why (`plannerReason`, `reviewerReason`). An agent the owner chose, and the builder, still stop as a
+  quota wait until the reset (`QuotaStop` in `factory/run.ts`).
 - **A job delivered again fails only the work its own delivery still holds.** A job of one attempt that comes back
   (`redelivered` in `factory/job-redelivery.ts`) knows only its task or session, so the work records the job that
   took it: `task.run_job_id` with `run_job_ended_at` (`whileHoldingRun`), `code_session.turn_job_id` (`claimTurn`) and

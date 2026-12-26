@@ -83,6 +83,11 @@ export type RunTaskDeps = {
    * builder's name. Nothing (or no function) means the builder plans in the session it then builds in.
    */
   planner?: (labels: string[], builder: string) => CodingHarness | undefined
+  /**
+   * Whether nobody chose that planner (no label, no setting), so a quota that runs out hands its turn to the
+   * builder instead of stopping the run (#1584). Not set means the planner was chosen, and its quota is a wait.
+   */
+  automaticPlanner?: (labels: string[]) => boolean
   /** The commit author, so the pull request shows who wrote it. */
   author: { name: string; email: string }
   /** Other open GitHub issues, read on the host for the security reviewer. */

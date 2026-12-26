@@ -22,6 +22,7 @@ import {
   type HarnessRegistry,
   pickHarness,
   plannerFor,
+  plannerIsDefault,
   reviewerFor,
 } from './harness-registry'
 import type { RunTaskDeps } from './run-task'
@@ -148,6 +149,7 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     security: () => securityFor(registry, env),
     listOpenIssues: (repo, token) => listOpenIssues(repo, null, token),
     planner: pickPlanner,
+    automaticPlanner: (labels) => plannerIsDefault(env.FACTORY_PLANNER, labels),
     author,
     knowledge: knowledgeSource(getDb(), knowledgeRoot(env)),
     fetchRecipe: (repo, token) => readRecipe(repo, token),
