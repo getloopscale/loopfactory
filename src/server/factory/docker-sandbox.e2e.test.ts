@@ -286,6 +286,7 @@ describe.runIf(process.env.FACTORY_GO_E2E === '1')('the go image', () => {
       expect((await run('golangci-lint --version')).stdout).toContain(
         SANDBOX_TOOLCHAIN.golangciLint,
       )
+      expect((await run('helm version --short')).stdout).toContain(`v${SANDBOX_TOOLCHAIN.helm}`)
     } finally {
       await go.stop()
     }

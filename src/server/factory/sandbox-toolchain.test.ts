@@ -13,6 +13,7 @@ describe('the go image', () => {
     expect(arg('GO_VERSION')).toBe(SANDBOX_TOOLCHAIN.go)
     expect(arg('TASK_VERSION')).toBe(SANDBOX_TOOLCHAIN.task)
     expect(arg('GOLANGCI_LINT_VERSION')).toBe(SANDBOX_TOOLCHAIN.golangciLint)
+    expect(arg('HELM_VERSION')).toBe(SANDBOX_TOOLCHAIN.helm)
   })
 
   it('fetches modules only through the proxy and checks them against the checksum database', () => {
@@ -23,6 +24,12 @@ describe('the go image', () => {
     expect(goDockerfile).toContain(`GOSUMDB=${GO_SUMDB}`)
     expect(goDockerfile).toContain('GOTOOLCHAIN=auto')
     expect(goDockerfile).toContain('GOMODCACHE=/cache/go/mod')
+  })
+
+  it('checks the helm archive against its SHA-256 before it installs it', () => {
+    // getloopscale/loop-runtime's tests run helm, and a sandbox cannot download it: get.helm.sh is not allowlisted.
+    expect(goDockerfile).toMatch(/sha256sum -c/)
+    expect(goDockerfile).toContain('helm version --short')
   })
 
   it('is built on the default image', () => {
