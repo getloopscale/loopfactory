@@ -12,8 +12,13 @@ import { AgentIcon } from './AgentIcon'
 import { LANE_ICON, STEP_ICON } from './icons'
 import { DOT } from './StageTape'
 
-/** The columns every row and the header share, so a station is the same place on the whole page. */
-const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_27rem_17rem_5.5rem] items-center gap-x-5'
+/**
+ * The columns every row and the header share, so a station is the same place on the whole page. The title has a
+ * floor of its own: with a bare `minmax(0,1fr)` the fixed columns took the whole width and cut it to a few letters.
+ */
+const COLUMNS = 'grid grid-cols-[minmax(20rem,1fr)_22rem_14rem_5rem] items-center gap-x-5'
+/** The narrowest the line gets: every column's floor, the gaps between them and the padding of a row. */
+export const LINE_MIN_WIDTH = 'min-w-[68rem]'
 /** The edge of the mark of a task that left the line, in the colour of who acts on it. */
 const EDGE: Record<CockpitState, string> = {
   moving: 'border-primary',
