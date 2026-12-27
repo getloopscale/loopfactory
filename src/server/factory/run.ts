@@ -68,6 +68,7 @@ import {
 } from './credential-renewal'
 import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
+import { deliveredAsPullRequest } from './await-ci'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
@@ -308,6 +309,25 @@ export function heldFor(evaluated: string[], reviewed: string[]): Held | undefin
 
 /** The stages that end a run; a task goes through them again when a person sends it back. */
 const ENDING_STAGES = ['done', 'released', 'handoff', 'failed', 'cancelled'] as const
+
+/**
+ * What a `done` event delivered when it finished `headSha` at a pull request left open and ready for its repository
+ * to merge (#1550), for an unchanged send-back to give back (#1627); nothing for another commit, another delivery,
+ * or a pull request that was refused and so waited for nobody.
+ */
+export function finishedDelivery(
+  detail: unknown,
+  headSha: string,
+): { delivery: 'pull_request'; change?: unknown; risk?: unknown } | undefined {
+  if (!deliveredAsPullRequest(detail)) return undefined
+  const done = detail as Record<string, unknown>
+  if (done.sha !== headSha || done.integrationError) return undefined
+  return {
+    delivery: 'pull_request',
+    ...(done.change ? { change: done.change } : {}),
+    ...(done.risk ? { risk: done.risk } : {}),
+  }
+}
 
 export const DEFAULT_TIMEOUTS: Timeouts = { sandboxMs: 90 * 60_000, agentMs: 45 * 60_000 }
 
@@ -1904,6 +1924,8 @@ export class Run {
   /**
    * A person asked for a change and the agent found nothing to change (the test was already there,
    * say). That is an answer, not a failure: the pull request stays as it was, and the person reads why.
+   * Work that waited for nothing goes back to a person; work whose head is the commit it last finished on
+   * goes back to `done` and its wait (#1627).
    */
   private async answeredWithNoChange(first: HarnessResult): Promise<RunResult | undefined> {
     const { deps, taskId, row, api, branch, continuation } = this.c
@@ -1919,6 +1941,33 @@ export class Run {
     )
     // `done` means integrated, or waiting for CI to integrate: any other work waits for a person.
     if (!(row.mergedSha || row.resolvedSha || row.awaitingCiSha)) {
+      // The send-back cleared the wait, but the head is the commit the task last finished on (#1627): it goes
+      // back to waiting at its ready pull request, as its `done` event delivered it.
+      const finished = finishedDelivery(await this.lastDone(), row.headSha)
+      if (finished) {
+        await enterRunStage(
+          deps.db,
+          taskId,
+          'done',
+          {
+            branch,
+            sha: row.headSha,
+            pullRequestUrl: row.pullRequestUrl,
+            ...finished,
+            unchanged: true,
+            agentSummary: first.summary.slice(0, 4_000),
+            costUsd: this.cost,
+          },
+          { awaitingCiSha: row.headSha },
+        )
+        return {
+          status: 'done',
+          branch,
+          sha: row.headSha,
+          pullRequestUrl: row.pullRequestUrl,
+          summary: first.summary,
+        }
+      }
       const held = await this.previousHandoff()
       const reason = `the rework changed nothing, so the work still waits for a person${held.reason ? `: ${held.reason}` : ''}`
       await this.holdForPerson(row.pullRequestUrl)
@@ -1956,6 +2005,18 @@ export class Run {
       pullRequestUrl: row.pullRequestUrl,
       summary: first.summary,
     }
+  }
+
+  /** The detail of the task's latest `done` event, or nothing when it never finished. */
+  private async lastDone(): Promise<unknown> {
+    const { deps, taskId } = this.c
+    const [done] = await deps.db
+      .select({ detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'done')))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    return done?.detail
   }
 
   /**
