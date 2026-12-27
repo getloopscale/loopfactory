@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The screens use `loopzero-ui` 0.14: cards, tags and messages are neutral, and the brand color marks what is selected or running. Space separates the details of an item, in place of a middle dot.
+- The tab and the result filter of Self-improvement are kept in the address, so a reload or a shared link shows the same. The help guide has a question mark for its icon.
 - The screens use `loopzero-ui` 0.13: labels are set in the mono font, and the sparkle icon no longer stands for a model or an agent in the shared components.
 - The assistants, the coordinator and the judges on OpenRouter now default to Claude Haiku 5.5 (`openrouter/anthropic/claude-haiku-5.5`), about thirty times cheaper than Claude Sonnet 4.6, which the writing assistant used. The `FACTORY_*_MODEL` variables still choose another.
 - The panel uses the LoopScale theme that ships with `loopzero-ui` 0.12 in place of its own copy, and `accent` is the brand lime again instead of gray. Code in the chat is easier to read, and a long link or table no longer pushes the page sideways

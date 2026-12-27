@@ -1743,8 +1743,8 @@ describe('health', () => {
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
     expect(screen.getByText(d.serving('cccccccccccc'))).toBeDefined()
-    expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
-    expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
+    expect(screen.getByText(`v0.31.0: ${d.outcome.rolled_back}`)).toBeDefined()
+    expect(screen.getByText(`v0.30.0: ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()
     expect(
       screen.getByText('the release check round of v0.30.0 ended found, not passed'),
@@ -1976,7 +1976,7 @@ describe('health', () => {
     })
     renderTask()
     await waitFor(() => expect(screen.getByRole('region', { name: 'Executions' })).toBeDefined())
-    expect(screen.getByText('abc123').parentElement?.textContent).toContain('migrate · team/guide')
+    expect(screen.getByText('abc123').closest('td')?.textContent).toContain('migrate team/guide')
     expect(screen.getByText('No skill history')).toBeDefined()
     expect(screen.getByText('$0.12')).toBeDefined()
     expect(screen.getByText('31.5 s')).toBeDefined()
@@ -2016,7 +2016,7 @@ describe('health', () => {
     renderTask()
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
-    expect(rows[1].textContent).toContain('migrate · team/guide · abc123')
+    expect(rows[1].textContent).toContain('migrate team/guide abc123')
     expect(rows[1].textContent).toContain('failed')
     expect(within(rows[2]).getByText('None')).toBeDefined()
     expect(rows[2].textContent).not.toContain('migrate')
@@ -2073,13 +2073,13 @@ describe('health', () => {
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
     expect(rows[1].textContent).toContain('claude-code')
-    expect(rows[1].textContent).toContain('opus · high')
+    expect(rows[1].textContent).toContain('opus, high')
     expect(rows[1].textContent).toContain('1200 / 300')
     expect(rows[2].textContent).toContain('codex')
-    expect(rows[2].textContent).toContain('gpt-6.1-sol · medium')
+    expect(rows[2].textContent).toContain('gpt-6.1-sol, medium')
     const reviews = screen.getByRole('region', { name: 'Reviews' })
     expect(reviews.textContent).toContain('codex on abcdef1')
-    expect(reviews.textContent).toContain('gpt-6.1-sol · medium')
+    expect(reviews.textContent).toContain('gpt-6.1-sol, medium')
   })
 
   it('says a pass whose model was not recorded is unknown', async () => {
@@ -2107,7 +2107,7 @@ describe('health', () => {
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
     expect(rows[1].textContent).toContain('not recorded')
-    expect(rows[2].textContent).toContain('gpt-6.1-sol · high')
+    expect(rows[2].textContent).toContain('gpt-6.1-sol, high')
     expect(rows[2].textContent).not.toContain('not recorded')
   })
 

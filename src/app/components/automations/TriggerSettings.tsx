@@ -72,16 +72,16 @@ function Editor({ view, save, busy, edit }: EditorProps) {
             <code className="block text-xs text-muted-foreground">{key}</code>
             <div id={`effective-${key}`} className="text-sm">
               <span>
-                {c.effective} · {effective ? c.enabled : c.disabled}
+                {c.effective}: {effective ? c.enabled : c.disabled}
               </span>
               {(key === 'issue_labeled' || key === 'issue_unlabeled') && (
                 <p>
-                  {c.intakeLabels} · {labels}
+                  {c.intakeLabels}: {labels}
                 </p>
               )}
               {hasAuthor(key) && (
                 <p>
-                  {c.author} · {authors}
+                  {c.author}: {authors}
                 </p>
               )}
               {repositoryOff && <p>{c.repositoryOff}</p>}
@@ -111,11 +111,11 @@ function Editor({ view, save, busy, edit }: EditorProps) {
               <details>
                 <summary className="cursor-pointer">
                   {c.author}
-                  {preference !== authors && ' · ' + preference}
+                  {preference !== authors && ': ' + preference}
                 </summary>
                 {restricted && key !== 'answer' && (
                   <p className="text-xs text-muted-foreground">
-                    {c.fixed} · {eligible.join(', ')}
+                    {c.fixed}: {eligible.join(', ')}
                   </p>
                 )}
                 {key === 'answer' && (

@@ -147,21 +147,19 @@ describe('the release check board', () => {
     const lane = async (name: string) => within(await screen.findByRole('region', { name }))
     const failed = await lane(c.lanes.failed)
     expect(failed.getByText('Release what was delivered')).toBeTruthy()
-    expect(failed.getByText(`${c.journey} · ${c.journeyStates.failed}`)).toBeTruthy()
+    expect(failed.getByText(`${c.journey}: ${c.journeyStates.failed}`)).toBeTruthy()
     expect(failed.getByText('No tag.', { exact: false })).toBeTruthy()
     // A journey nobody saw end did not pass: it sits with the failed ones under its own words.
-    expect(failed.getByText(`${c.journey} · ${c.journeyStates.unknown}`)).toBeTruthy()
+    expect(failed.getByText(`${c.journey}: ${c.journeyStates.unknown}`)).toBeTruthy()
     expect((await lane(c.lanes.planned)).getByText('Send work back with a note')).toBeTruthy()
     expect((await lane(c.lanes.passed)).getByText(en.board.nothingHere)).toBeTruthy()
     expect((await lane(c.lanes.findings)).getByText('The menu overlaps')).toBeTruthy()
     const issues = await lane(c.lanes.issues)
     expect(issues.getByText('The tag is missing')).toBeTruthy()
-    expect(
-      issues.getByText(`${c.findingStates.filed} · ${c.severities.high} · release`),
-    ).toBeTruthy()
+    expect(issues.getByText(`${c.findingStates.filed}, ${c.severities.high}, release`)).toBeTruthy()
     expect(screen.getByText(/Also covers v1\.0\.4, v1\.0\.3, v1\.0\.2 and 1 more,/)).toBeTruthy()
     expect(
-      screen.getByText(/v1\.1\.0 · Auto · Found problems · .* 2 of 3 journeys ended · 2 findings/),
+      screen.getByText(/v1\.1\.0, Auto, Found problems, .* 2 of 3 journeys ended, 2 findings/),
     ).toBeTruthy()
   })
 
@@ -240,8 +238,8 @@ describe('the release check board', () => {
     expect(evidence.getByText('Asked for a release.')).toBeTruthy()
     expect(evidence.getByText('The page said "No tag".')).toBeTruthy()
     expect(evidence.getByText(`${c.page}: https://staging.example/work`)).toBeTruthy()
-    expect(evidence.getByText(`${c.firstPass} · journey:release`)).toBeTruthy()
-    expect(evidence.getByText(`${c.secondPass} · reproduce:7`)).toBeTruthy()
+    expect(evidence.getByText('journey:release')).toBeTruthy()
+    expect(evidence.getByText('reproduce:7')).toBeTruthy()
     const shot = evidence.getByRole('img', { name: c.shotOf('The page said "No tag".') })
     expect(shot.getAttribute('src')).toBe('/api/panel/release-check/shots/12')
     expect(shot.closest('a')?.getAttribute('href')).toBe('/api/panel/release-check/shots/12')

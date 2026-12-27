@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render as rtlRender, screen, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -198,7 +198,9 @@ describe('the self-improvement page', () => {
     await screen.findByRole('list', { name: c.cycle.title(7) })
     const efficiency = card(c.scorers.efficiency ?? '')
     expect(efficiency.button.textContent).toContain('75%')
-    expect(efficiency.all.getByText(`75% · ${c.judgedCount(8)}`)).toBeDefined()
+    expect(
+      efficiency.all.getAllByText(c.judgedCount(8)).map((e) => e.parentElement?.textContent),
+    ).toContain(`75% ${c.judgedCount(8)}`)
     expect(efficiency.all.getByText(c.waitingOf(2, 10))).toBeDefined()
     expect(
       efficiency.all.getByRole('img', {
@@ -226,7 +228,7 @@ describe('the self-improvement page', () => {
     await screen.findByRole('table')
     const rows = rowsOfTable()
     expect(rows).toHaveLength(3)
-    expect(rows[1]?.textContent).toContain(`#906 · ${c.roles.builder}`)
+    expect(rows[1]?.textContent).toContain(`#906 ${c.roles.builder}`)
     expect(rows[1]?.textContent).toContain(c.results.failed)
     expect(rows[1]?.textContent).toContain(c.labels.severely_wasteful)
     expect(rows[1]?.textContent).toContain('0.00')
@@ -358,6 +360,36 @@ describe('the self-improvement page', () => {
     expect(card('Later Scorer').button).toBeDefined()
     expect(rowsOfTable()[1]?.textContent).toContain('Later Scorer')
     expect(rowsOfTable()[1]?.textContent).toContain('new_label')
+  })
+
+  it('keeps the tab and the filter in the address, so a reload shows the same', async () => {
+    let address = ''
+    const Address = () => {
+      address = useLocation().search
+      return null
+    }
+    const show = (at: string) =>
+      rtlRender(
+        <MemoryRouter initialEntries={[at]}>
+          <Page />
+          <Address />
+        </MemoryRouter>,
+        { wrapper: CopyProvider },
+      )
+    answer(board())
+    const first = show('/self-improvement?filter=failed')
+    fireEvent.click(await screen.findByRole('tab', { name: c.tabs.rules }))
+    expect(address).toBe('?filter=failed&tab=rules')
+
+    first.unmount()
+    show(`/self-improvement${address}`)
+    const rules = await screen.findByRole('tab', { name: c.tabs.rules })
+    expect(rules.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${c.tabs.verdicts}`) }))
+    expect(address).toBe('?filter=failed')
+    expect(
+      screen.getByRole('button', { name: new RegExp(`^${c.filters.failed}`), pressed: true }),
+    ).toBeDefined()
   })
 
   it('tells a trial proposal from a filed one, under its own tab', async () => {

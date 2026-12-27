@@ -1,5 +1,6 @@
 import { Button, Input } from '@getloopscale/ui'
 import { useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 import { skillIdPrefix, skillRoles, type SkillsView, type SourceSpec } from '../../../shared/skills'
 import { post } from '../../lib/api'
 import { useCopy } from '../../lib/copy'
@@ -63,8 +64,14 @@ export function Skills({ back }: { back: () => void }) {
                   className="flex flex-wrap items-center gap-3 border-b border-border pb-2"
                 >
                   <span>
-                    {repository} · {ref} · {path || '/'} · {c.hooks}{' '}
-                    {allowHooks ? t.configuration.enabled : t.configuration.disabled}
+                    <MetaLine
+                      items={[
+                        repository,
+                        ref,
+                        path || '/',
+                        `${c.hooks} ${allowHooks ? t.configuration.enabled : t.configuration.disabled}`,
+                      ]}
+                    />
                   </span>
                   <code className="break-all">{commit}</code>
                   {latest !== commit && <span>{latest ? c.update + ' ' + latest : c.unknown}</span>}
@@ -168,7 +175,7 @@ export function Skills({ back }: { back: () => void }) {
                       path,
                     ]
                       .filter(Boolean)
-                      .join(' · ')
+                      .join(', ')
                     return (
                       <tr key={entry.id} className={TABLE.row}>
                         <td className={TABLE.td}>
@@ -197,7 +204,7 @@ export function Skills({ back }: { back: () => void }) {
                           <td key={role} className={TABLE.td}>
                             <input
                               type="checkbox"
-                              aria-label={label + ' · ' + t.engine.roleName[role]}
+                              aria-label={label + ', ' + t.engine.roleName[role]}
                               disabled={
                                 busy ||
                                 entry.previousOnly ||
@@ -224,7 +231,7 @@ export function Skills({ back }: { back: () => void }) {
                             t.configuration.disabled}
                           {!!entry.conflicts?.length && (
                             <div>
-                              {c.duplicate} ·{' '}
+                              {c.duplicate}:{' '}
                               {entry.conflicts.map((role) => t.engine.roleName[role]).join(', ')}
                             </div>
                           )}
