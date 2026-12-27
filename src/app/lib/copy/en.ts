@@ -2728,8 +2728,7 @@ export const en = {
     anyRole: 'Any role',
     from: 'From',
     to: 'To',
-    off: (variable: string) =>
-      `History search is off. Set ${variable} to the address of Looptrace to turn it on.`,
+    off: 'History search is not set up. Ask your administrator to turn it on.',
     unavailable: 'Looptrace did not answer, so the search could not run.',
     empty: 'Nothing found.',
     attempt: (n: number) => `attempt ${n}`,
