@@ -105,6 +105,11 @@ function inside(dir: string): string | undefined {
 async function modulesByDirectory(read: Reader, owner: string) {
   const goWork = await read('go.work')
   const dirs = goWork.trim() ? goWorkModules(goWork) : ['.']
+  /**
+   * A go.work that uses a directory outside the checkout (one CI checks out beside it) fails every go command in
+   * workspace mode in a sandbox, so each module is downloaded on its own, from its go.mod.
+   */
+  const workspaceOff = dirs.some((listed) => inside(listed) === undefined)
   const found: { dir: string; modules: string[] }[] = []
   for (const listed of dirs) {
     const dir = inside(listed)
@@ -112,7 +117,7 @@ async function modulesByDirectory(read: Reader, owner: string) {
     const modules = privateGoModules(await read(posix.join(dir, 'go.mod')), owner)
     if (modules.length) found.push({ dir, modules })
   }
-  return found
+  return { found, workspaceOff }
 }
 
 const named = (modules: string[]) =>
@@ -137,12 +142,15 @@ export async function downloadPrivateGoModules(
     online: ReadTokenStep
   },
 ): Promise<string[]> {
-  const found = await modulesByDirectory(checkoutReader(backend, repoDir), owner)
+  const { found, workspaceOff } = await modulesByDirectory(checkoutReader(backend, repoDir), owner)
   const modules = [...new Set(found.flatMap((entry) => entry.modules))]
   if (!modules.length) return []
   if ((await backend.execute('command -v go')).exitCode !== 0) return []
 
-  const trusted = await modulesByDirectory(commitReader(backend, repoDir, deps.trustedRef), owner)
+  const { found: trusted } = await modulesByDirectory(
+    commitReader(backend, repoDir, deps.trustedRef),
+    owner,
+  )
   const allowed = new Set(trusted.flatMap((entry) => entry.modules.map(repositoryOf)))
   const beyond = modules.filter((module) => !allowed.has(repositoryOf(module)))
   if (beyond.length) {
@@ -165,7 +173,7 @@ export async function downloadPrivateGoModules(
   await deps.online(async () => {
     for (const { dir, modules: needed } of found) {
       const done = await backend.execute(
-        `cd ${shellEscapePosix(posix.join(repoDir, dir))} && GOPRIVATE=${shellEscapePosix(goprivate)} GOFLAGS=-mod=mod go mod download`,
+        `cd ${shellEscapePosix(posix.join(repoDir, dir))} && ${workspaceOff ? 'GOWORK=off ' : ''}GOPRIVATE=${shellEscapePosix(goprivate)} GOFLAGS=-mod=mod go mod download`,
         { timeoutMs: GO_DOWNLOAD_TIMEOUT_MS },
       )
       if (done.exitCode !== 0) {
