@@ -1460,6 +1460,22 @@ export class Run {
     return (await deps.github.installationToken(row.repository, { workflows: true })).token
   }
 
+  /** Whether this run already made its open pull request a draft before pushing to it. */
+  private drafted = false
+
+  /**
+   * A repository that keeps its own merge (`delivery: 'pull_request'`) runs its CI once, on the head the factory hands
+   * over: the pull request is a draft while the run pushes to it, and `openForMerge` marks it ready at the end. So an
+   * open pull request is made a draft before the run's first push. A repository the factory integrates, and work with
+   * no pull request yet, are left as they are.
+   */
+  private async draftBeforePush(): Promise<void> {
+    const { repo, row } = this.c
+    if (this.drafted || repo.delivery !== 'pull_request' || !row.pullRequestUrl) return
+    await this.holdForPerson(row.pullRequestUrl)
+    this.drafted = true
+  }
+
   /** Commits whatever the agent left in the checkout and pushes it. Returns the new head. */
   private async commitAndPush(message: string, detail: Record<string, unknown>): Promise<string> {
     const { deps, taskId, branch, state } = this.c
@@ -1509,6 +1525,7 @@ export class Run {
       // HEAD, not the local branch: an agent that ran `git checkout <sha> --` left HEAD detached, and pushing
       // the branch name then sent nothing, exited 0 and let the run verify a commit GitHub never had.
       const token = await this.pushToken()
+      await this.draftBeforePush()
       const network = await this.network()
       await pushWithRetry(
         backend,
