@@ -64,17 +64,16 @@ export default function HistoryPage() {
     if (applied) void run(applied, at)
   }
 
-  const off = status.data && !status.data.enabled ? status.data.variable : undefined
-  const offVariable = report && !report.enabled ? report.variable : off
+  const off = (report && !report.enabled) || status.data?.enabled === false
   const field = 'rounded-md border border-border bg-background px-2 py-1 text-sm'
   return (
     <Workbench
       header={
         <>
           <h1 className="mb-4 text-xl font-semibold">{t.history.heading}</h1>
-          {offVariable ? (
+          {off ? (
             <p role="status" className="text-sm text-muted-foreground">
-              {t.history.off(offVariable)}
+              {t.history.off}
             </p>
           ) : (
             <form onSubmit={submit} className="mb-4 space-y-2">
