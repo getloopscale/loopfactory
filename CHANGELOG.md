@@ -144,6 +144,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An envtest control plane starts in a sandbox of the go image: its kube-apiserver advertises 127.0.0.1 when the caller sets no address, since the sandbox's only route is link-local (#1639)
 - The go sandbox image carries trufflehog and the envtest binaries, at the versions getloopscale/loop-runtime's CI pins and checked against their published hashes, so a Go repository whose tests scan for secrets or start an API server passes its test check (#1635)
 - In a repository that keeps its own merge, a run makes the open pull request a draft before it pushes a rework, and the merge job marks it ready at the end, so the repository's CI runs once on the head that was verified and reviewed instead of on every push (#1633)
 - The `go` sandbox image carries helm 3.22.1, its archive checked against its SHA-256, so a Go repository whose tests run helm passes its test check; a sandbox cannot download it (#1631)
