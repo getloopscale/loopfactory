@@ -13,6 +13,22 @@ describe('the go image', () => {
     expect(arg('GO_VERSION')).toBe(SANDBOX_TOOLCHAIN.go)
     expect(arg('TASK_VERSION')).toBe(SANDBOX_TOOLCHAIN.task)
     expect(arg('GOLANGCI_LINT_VERSION')).toBe(SANDBOX_TOOLCHAIN.golangciLint)
+    expect(arg('HELM_VERSION')).toBe(SANDBOX_TOOLCHAIN.helm)
+    expect(arg('TRUFFLEHOG_VERSION')).toBe(SANDBOX_TOOLCHAIN.trufflehog)
+    expect(arg('ENVTEST_K8S_VERSION')).toBe(SANDBOX_TOOLCHAIN.envtest)
+  })
+
+  it('puts the envtest binaries where envtest looks with no KUBEBUILDER_ASSETS, checked against their SHA-512', () => {
+    // getloopscale/loop-runtime's operators suite starts an API server with envtest, and an E2B sandbox ignores ENV,
+    // so the binaries go to envtest's default directory.
+    expect(goDockerfile).toMatch(/sha512sum -c/)
+    expect(goDockerfile).toContain('for binary in etcd kube-apiserver kubectl')
+    expect(goDockerfile).toContain('"/usr/local/kubebuilder/bin/$binary"')
+  })
+
+  it('installs trufflehog checked against its SHA-256', () => {
+    // Two tests of getloopscale/loop-runtime's cmd/loop-runtime-ops fail without it.
+    expect(goDockerfile).toContain('trufflehog --version')
   })
 
   it('fetches modules only through the proxy and checks them against the checksum database', () => {
@@ -23,6 +39,12 @@ describe('the go image', () => {
     expect(goDockerfile).toContain(`GOSUMDB=${GO_SUMDB}`)
     expect(goDockerfile).toContain('GOTOOLCHAIN=auto')
     expect(goDockerfile).toContain('GOMODCACHE=/cache/go/mod')
+  })
+
+  it('checks the helm archive against its SHA-256 before it installs it', () => {
+    // getloopscale/loop-runtime's tests run helm, and a sandbox cannot download it: get.helm.sh is not allowlisted.
+    expect(goDockerfile).toMatch(/sha256sum -c/)
+    expect(goDockerfile).toContain('helm version --short')
   })
 
   it('is built on the default image', () => {

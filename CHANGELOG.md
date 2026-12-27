@@ -144,6 +144,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The go sandbox image carries trufflehog and the envtest binaries, at the versions getloopscale/loop-runtime's CI pins and checked against their published hashes, so a Go repository whose tests scan for secrets or start an API server passes its test check (#1635)
+- In a repository that keeps its own merge, a run makes the open pull request a draft before it pushes a rework, and the merge job marks it ready at the end, so the repository's CI runs once on the head that was verified and reviewed instead of on every push (#1633)
+- The `go` sandbox image carries helm 3.22.1, its archive checked against its SHA-256, so a Go repository whose tests run helm passes its test check; a sandbox cannot download it (#1631)
 - A Go repository whose `go.work` uses a directory outside the repository (one its CI checks out beside it) downloads its private modules: each module is downloaded on its own with `GOWORK=off`, where workspace mode failed every `go` command in the sandbox (#1626)
 - The `go` sandbox image downloads a module zip that `proxy.golang.org` serves from `storage.googleapis.com`: `GOPROXY` moves on to `goproxy.cn` after any error, and that host joins the image's allowlist with no credential, while `storage.googleapis.com` stays off it and `sum.golang.org` still checks every module (#1617)
 - The `go` sandbox image carries Go 1.26.12 and golangci-lint 2.12.2 (`aifactory-sandbox-go:2`), so a repository whose go.mod asks for Go 1.26 builds: a newer toolchain cannot be fetched in a sandbox, because the module proxy serves it from storage.googleapis.com, which the allowlist does not hold (#1615)
