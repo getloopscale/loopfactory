@@ -287,6 +287,11 @@ describe.runIf(process.env.FACTORY_GO_E2E === '1')('the go image', () => {
         SANDBOX_TOOLCHAIN.golangciLint,
       )
       expect((await run('helm version --short')).stdout).toContain(`v${SANDBOX_TOOLCHAIN.helm}`)
+      const truffle = await run('trufflehog --version 2>&1')
+      expect(truffle.stdout + truffle.stderr).toContain(SANDBOX_TOOLCHAIN.trufflehog)
+      expect((await run('/usr/local/kubebuilder/bin/kube-apiserver --version')).stdout).toContain(
+        `v${SANDBOX_TOOLCHAIN.envtest}`,
+      )
     } finally {
       await go.stop()
     }

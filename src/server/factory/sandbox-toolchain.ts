@@ -8,12 +8,17 @@ export const SANDBOX_TOOLCHAIN = {
   /** The headers are the ones of the image's own Node, in this directory, so node-gyp downloads nothing. */
   nodeHeaders: '22.23.5',
   nodeHeadersDir: '/usr/local',
-  /** The `go` image (ops/sandbox/Dockerfile.go): its Go, and the `task`, `golangci-lint` and `helm` it installs. */
+  /** The `go` image (ops/sandbox/Dockerfile.go): its Go, and the `task`, `golangci-lint`, `helm`,
+   * `trufflehog` and envtest binaries it installs. */
   go: '1.26.12',
   task: '3.44.0',
   golangciLint: '2.12.2',
   /** The helm getloopscale/loop-runtime pins in infra/tools/tools.lock: its tests run it. */
   helm: '3.22.1',
+  /** The trufflehog getloopscale/loop-runtime's CI pins (.github/actions/test-prerequisites): two of its tests run it. */
+  trufflehog: '3.97.4',
+  /** The Kubernetes of the envtest binaries getloopscale/loop-runtime's CI pins (ci.yml): its operators suite starts them. */
+  envtest: '1.34.1',
 }
 
 /** The module proxy and checksum database the `go` image is set to use, the only Go domains it may reach. */
